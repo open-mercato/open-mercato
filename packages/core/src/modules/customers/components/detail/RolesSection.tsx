@@ -8,6 +8,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { hasFeature } from '@open-mercato/shared/security/features'
@@ -77,6 +78,7 @@ async function resolveRosterNames(roles: RoleAssignment[], signal: AbortSignal) 
 
 export function RolesSection(props: RolesSectionProps) {
   const { payload } = useBackendChrome()
+  const staffEnabled = useModuleEnabled('staff')
   const features = payload?.grantedFeatures ?? []
   if (!hasFeature(features, 'customers.roles.view')) return null
 
@@ -86,7 +88,7 @@ export function RolesSection(props: RolesSectionProps) {
       canReadRoleTypes={hasFeature(features, 'customers.people.view')}
       canManageRoleTypes={hasFeature(features, 'customers.settings.manage')}
       canManageRoles={hasFeature(features, 'customers.roles.manage')}
-      canReadRoster={hasFeature(features, 'customers.roles.manage') || hasFeature(features, 'customers.activities.manage')}
+      canReadRoster={staffEnabled !== false && (hasFeature(features, 'customers.roles.manage') || hasFeature(features, 'customers.activities.manage'))}
       organizationId={payload?.currentOrganization?.id ?? null}
     />
   )

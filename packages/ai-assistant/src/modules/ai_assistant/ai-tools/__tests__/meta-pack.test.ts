@@ -301,6 +301,28 @@ describe('meta-pack registry bootstrap', () => {
   })
 })
 
+describe('meta.cite_sources', () => {
+  const tool = findTool('meta.cite_sources')
+
+  it('declares refs through the citation collector', async () => {
+    const declare = jest.fn(() => ({ accepted: 1, rejected: ['x'] }))
+    const ctx = { ...makeCtx({ userFeatures: ['ai_assistant.view'] }), citationCandidates: { register: jest.fn(), declare } }
+    const result = await tool.handler({ refs: ['customers:customer_deal:a', 'x'] }, ctx as never)
+    expect(declare).toHaveBeenCalledWith(['customers:customer_deal:a', 'x'])
+    expect(result).toEqual({ accepted: 1, rejected: ['x'] })
+  })
+
+  it('rejects every ref outside chat', async () => {
+    const ctx = makeCtx({ userFeatures: ['ai_assistant.view'] })
+    expect(await tool.handler({ refs: ['a', 'b'] }, ctx as never)).toEqual({ accepted: 0, rejected: ['a', 'b'] })
+  })
+
+  it('validates the ref count', () => {
+    expect(tool.inputSchema.safeParse({ refs: [] }).success).toBe(false)
+    expect(tool.inputSchema.safeParse({ refs: Array.from({ length: 21 }, (_, index) => `r${index}`) }).success).toBe(false)
+  })
+})
+
 describe('meta-pack tool surface', () => {
   it('exports the read-only meta tools', () => {
     const names = metaAiTools.map((tool) => tool.name)
@@ -308,6 +330,7 @@ describe('meta-pack tool surface', () => {
       'meta.list_agents',
       'meta.describe_agent',
       'meta.update_task_plan',
+      'meta.cite_sources',
       'ai_assistant.get_pending_action',
     ])
     for (const tool of metaAiTools) {
