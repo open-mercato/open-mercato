@@ -74,6 +74,7 @@ import {
   buildCustomFieldResetMap,
 } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
+import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { E } from '#generated/entities.ids.generated'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CUSTOMER_ENTITY_ID, resolveCompanyCustomFieldRouting } from '../lib/customFieldRouting'
@@ -529,8 +530,7 @@ async function loadCompanySnapshot(
       createdAt: todo.createdAt,
       createdByUserId: todo.createdByUserId ?? null,
     })),
-    interactions: await Promise.all(
-      interactions.map(async (interaction) => ({
+    interactions: await mapInteractionsWithCustomFields(em, interactions, scope, (interaction, custom) => ({
         id: interaction.id,
         interactionType: interaction.interactionType,
         title: interaction.title ?? null,
@@ -550,15 +550,34 @@ async function loadCompanySnapshot(
         updatedAt: interaction.updatedAt,
         deletedAt: interaction.deletedAt ?? null,
         ...(options.includeInteractionRestoreDetails ? captureInteractionRestoreDetails(interaction) : {}),
-        custom: await loadCustomFieldSnapshot(em, {
-          entityId: INTERACTION_ENTITY_ID,
-          recordId: interaction.id,
-          tenantId: entity.tenantId,
-          organizationId: entity.organizationId,
-        }),
+        custom,
       })),
-    ),
   }
+}
+
+async function mapInteractionsWithCustomFields<T>(
+  em: EntityManager,
+  interactions: CustomerInteraction[],
+  scope: { tenantId: string; organizationId: string },
+  build: (interaction: CustomerInteraction, custom: Record<string, unknown>) => T,
+): Promise<T[]> {
+  if (!interactions.length) return []
+  const recordIds = interactions.map((interaction) => interaction.id)
+  const values = await loadCustomFieldValues({
+    em,
+    entityId: INTERACTION_ENTITY_ID,
+    recordIds,
+    tenantIdByRecord: Object.fromEntries(recordIds.map((id) => [id, scope.tenantId])),
+    organizationIdByRecord: Object.fromEntries(recordIds.map((id) => [id, scope.organizationId])),
+    tenantFallbacks: [scope.tenantId],
+  })
+  return interactions.map((interaction) => {
+    const custom: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(values[interaction.id] ?? {})) {
+      if (key.startsWith('cf_')) custom[key.slice(3)] = value
+    }
+    return build(interaction, custom)
+  })
 }
 
 async function setCompanyCustomFields(
@@ -1348,8 +1367,17 @@ const updateCompanyCommand = {
     }
   },
   redo({ input, ctx, logEntry }): Promise<{ entityId: string }> {
-    const loggedBefore = extractUndoPayload<CompanyUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)?.before
-    if (loggedBefore && !snapshotCarriesParent(loggedBefore.profile)) {
+    const payload = extractUndoPayload<CompanyUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
+    const loggedBefore = payload?.before
+    const loggedAfter = payload?.after ?? null
+    const keptParent = loggedBefore
+      ? !snapshotCarriesParent(loggedBefore.profile) || Boolean(
+          loggedAfter &&
+          snapshotCarriesParent(loggedAfter.profile) &&
+          (loggedAfter.profile.parentCompanyId ?? null) === (loggedBefore.profile.parentCompanyId ?? null),
+        )
+      : false
+    if (keptParent) {
       const withoutParentInput = { ...input }
       delete withoutParentInput.parentCompanyId
       return updateCompanyCommand.execute(withoutParentInput, ctx, true)

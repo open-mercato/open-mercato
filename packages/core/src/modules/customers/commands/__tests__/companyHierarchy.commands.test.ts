@@ -13,6 +13,12 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   ) => manager.findOne(entity, where, options)),
 }))
 
+const mockLoadCustomFieldValues = jest.fn(async () => ({}))
+jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/crud/custom-fields'),
+  loadCustomFieldValues: (...args: unknown[]) => mockLoadCustomFieldValues(...(args as [])),
+}))
+
 const mockWithCompanyHierarchyLock = jest.fn(
   async (em: unknown, _scope: unknown, fn: (txEm: unknown) => Promise<unknown>) => fn(em),
 )
@@ -31,7 +37,8 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { CustomerCompanyProfile, CustomerEntity } from '../../data/entities'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CustomerCompanyProfile, CustomerEntity, CustomerInteraction } from '../../data/entities'
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111'
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -123,6 +130,7 @@ function handler(id: string): CommandHandler {
 }
 
 beforeEach(() => {
+  mockLoadCustomFieldValues.mockClear()
   mockWithCompanyHierarchyLock.mockClear()
   mockAssertCompanyParentAssignable.mockReset()
   mockAssertCompanyParentAssignable.mockResolvedValue(undefined)
@@ -185,6 +193,21 @@ describe('customers.companies.create — parent company', () => {
       ctx: makeCtx(em),
     } as never) as { payload: { undo: { after: { profile: Record<string, unknown> } } } }
     expect(log.payload.undo.after.profile.parentCompanyId).toBe(PARENT_ID)
+  })
+
+  it('redoes a create logged before the hierarchy without the lock or a parent', async () => {
+    const company = makeCompany()
+    const after = { entity: { ...company }, profile: { id: 'profile-1' }, tagIds: [], custom: {} }
+    const em = makeEm(null, null)
+    await handler('customers.companies.create').redo!({
+      input: undefined,
+      logEntry: { resourceId: COMPANY_ID, commandPayload: { undo: { after } } },
+      ctx: makeCtx(em),
+    } as never)
+    expect(mockWithCompanyHierarchyLock).not.toHaveBeenCalled()
+    expect(mockAssertCompanyParentAssignable).not.toHaveBeenCalled()
+    const profileCreate = (em.create as jest.Mock).mock.calls.find(([ctor]) => ctor === CustomerCompanyProfile)
+    expect(profileCreate?.[1]?.parentCompanyId ?? null).toBeNull()
   })
 
   it('writes nothing when the parent is rejected', async () => {
@@ -387,6 +410,37 @@ describe('customers.companies.update — parent company', () => {
     expect((profile as unknown as { legalName?: string }).legalName).toBe('New')
   })
 
+  it('redoes an edit whose locked log kept the same parent without a conflict', async () => {
+    const THIRD_PARENT_ID = '66666666-6666-4666-8666-666666666666'
+    const company = makeCompany()
+    const profile = makeProfile(THIRD_PARENT_ID)
+    const before = { entity: { ...company }, profile: { id: 'profile-1', legalName: 'Old', parentCompanyId: PARENT_ID }, tagIds: [], custom: {} }
+    const after = { entity: { ...company }, profile: { id: 'profile-1', legalName: 'New', parentCompanyId: PARENT_ID }, tagIds: [], custom: {} }
+    await handler('customers.companies.update').redo!({
+      input: { id: COMPANY_ID, legalName: 'New', parentCompanyId: PARENT_ID },
+      logEntry: { commandPayload: { undo: { before, after } } },
+      ctx: makeCtx(makeEm(company, profile)),
+    } as never)
+    expect(mockWithCompanyHierarchyLock).not.toHaveBeenCalled()
+    expect(profile.parentCompanyId).toBe(THIRD_PARENT_ID)
+    expect((profile as unknown as { legalName?: string }).legalName).toBe('New')
+  })
+
+  it('redoes an update logged before the hierarchy without touching the parent', async () => {
+    const company = makeCompany()
+    const profile = makeProfile(OTHER_PARENT_ID)
+    const before = { entity: { ...company }, profile: { id: 'profile-1', legalName: 'Old' }, tagIds: [], custom: {} }
+    const after = { entity: { ...company }, profile: { id: 'profile-1', legalName: 'New' }, tagIds: [], custom: {} }
+    await handler('customers.companies.update').redo!({
+      input: { id: COMPANY_ID, legalName: 'New' },
+      logEntry: { commandPayload: { undo: { before, after } } },
+      ctx: makeCtx(makeEm(company, profile)),
+    } as never)
+    expect(mockWithCompanyHierarchyLock).not.toHaveBeenCalled()
+    expect(profile.parentCompanyId).toBe(OTHER_PARENT_ID)
+    expect((profile as unknown as { legalName?: string }).legalName).toBe('New')
+  })
+
   it('leaves the parent alone when an older undo payload predates the hierarchy', async () => {
     const company = makeCompany()
     const profile = makeProfile(PARENT_ID)
@@ -437,5 +491,37 @@ describe('customers.companies.delete — child companies', () => {
     } as never)).rejects.toMatchObject({ status: 422 })
     expect(mockWithCompanyHierarchyLock).toHaveBeenCalledTimes(1)
     expect(em.remove).not.toHaveBeenCalled()
+  })
+})
+
+describe('company snapshots', () => {
+  it('loads the custom fields of every interaction in one batched query', async () => {
+    const interactionIds = ['77777777-7777-4777-8777-777777777771', '77777777-7777-4777-8777-777777777772', '77777777-7777-4777-8777-777777777773']
+    const findMock = findWithDecryption as jest.Mock
+    findMock.mockImplementation(async (_em: unknown, ctor: unknown) =>
+      ctor === CustomerInteraction
+        ? interactionIds.map((id) => ({ id, interactionType: 'call', status: 'done', createdAt: LOADED_VERSION, updatedAt: LOADED_VERSION }))
+        : [],
+    )
+    mockLoadCustomFieldValues.mockImplementation(async (...args: unknown[]) => {
+      const opts = args[0] as { entityId: string }
+      return opts.entityId === 'customers:customer_interaction' ? { [interactionIds[1]]: { cf_outcome: 'won' } } : {}
+    })
+    try {
+      const em = makeEm(makeCompany(), makeProfile(null))
+      const snapshot = await handler('customers.companies.update').prepare!(
+        { id: COMPANY_ID, legalName: 'Acme Ltd' },
+        makeCtx(em),
+      ) as { before: { interactions: Array<{ id: string; custom: Record<string, unknown> }> } }
+      const interactionCalls = mockLoadCustomFieldValues.mock.calls
+        .map((call) => (call as unknown[])[0] as { entityId: string; recordIds: string[] })
+        .filter((opts) => opts.entityId === 'customers:customer_interaction')
+      expect(interactionCalls).toHaveLength(1)
+      expect(interactionCalls[0].recordIds).toEqual(interactionIds)
+      expect(snapshot.before.interactions.map((interaction) => interaction.custom)).toEqual([{}, { outcome: 'won' }, {}])
+    } finally {
+      findMock.mockImplementation(async () => [])
+      mockLoadCustomFieldValues.mockImplementation(async () => ({}))
+    }
   })
 })

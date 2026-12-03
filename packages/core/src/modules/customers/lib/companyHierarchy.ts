@@ -111,7 +111,7 @@ export async function buildCompanyHierarchyConflictError(
     ),
     replay: translate(
       'customers.companies.hierarchy.errors.replay',
-      'The company hierarchy changed since this action, so it cannot be reverted.',
+      'The company hierarchy changed since this action, so it can no longer be undone or redone.',
     ),
   }
   return new CrudHttpError(409, { error: messages[key], code: COMPANY_HIERARCHY_CONFLICT_CODE })

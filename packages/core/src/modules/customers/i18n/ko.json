@@ -822,7 +822,7 @@
   "customers.companies.hierarchy.errors.loadFailed": "회사 계층 구조를 불러오지 못했습니다.",
   "customers.companies.hierarchy.errors.parentNotFound": "상위 회사를 찾을 수 없습니다.",
   "customers.companies.hierarchy.errors.repairNeeded": "회사 계층 구조에 잘못된 연결이 있어 변경하기 전에 복구해야 합니다.",
-  "customers.companies.hierarchy.errors.replay": "이 작업 이후 회사 계층 구조가 변경되어 되돌릴 수 없습니다.",
+  "customers.companies.hierarchy.errors.replay": "이 작업 이후 회사 계층 구조가 변경되어 더 이상 실행 취소하거나 다시 실행할 수 없습니다.",
   "customers.companies.hierarchy.errors.selfLink": "회사는 자기 자신의 상위 회사가 될 수 없습니다.",
   "customers.companies.hierarchy.errors.tooDeep": "회사 위에는 상위 회사가 최대 {{max}}단계까지만 있을 수 있습니다.",
   "customers.companies.hierarchy.errors.unavailable": "지금은 회사 계층 구조를 업데이트할 수 없습니다. 다시 시도하세요.",
