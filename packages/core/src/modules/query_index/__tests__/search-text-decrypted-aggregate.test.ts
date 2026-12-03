@@ -187,7 +187,7 @@ describe('reindexSearchTokensForRecord', () => {
     expect(mockReplaceForRecord.mock.calls[0][1].config).toBeDefined()
   })
 
-  it('guards the token write with the health of the service that decrypted the document', async () => {
+  it('guards the token write with the service and the decrypt status of the document', async () => {
     const em = { getKysely: () => ({}) } as any
     const encryption = { isEnabled: () => false }
     mockResolveEncryption.mockReturnValueOnce(encryption as never)
@@ -201,7 +201,7 @@ describe('reindexSearchTokensForRecord', () => {
       doc: { id: 'rec-1', display_name: PLAINTEXT_NAME },
     })
 
-    expect(mockResolveGuard).toHaveBeenCalledWith(encryption)
+    expect(mockResolveGuard).toHaveBeenCalledWith(encryption, {})
     expect(mockReplaceForRecord.mock.calls[0][1].guardCiphertext).toBe(true)
   })
 })

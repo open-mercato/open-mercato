@@ -8,6 +8,7 @@ import {
 import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { createKmsService, resolveEncryptionMode, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
@@ -113,8 +114,14 @@ export type CiphertextGuardSource = { isEnabled?: () => boolean } | null | undef
  * health of the KMS whose `getDek` just called Vault, and it is the same signal
  * `decryptIndexDocForSearch` uses to skip decryption, so the decrypt and the guard cannot disagree.
  * Callers without a service keep the process-level check.
+ *
+ * When the decrypt filled in `status`, its outcome decides instead: the guard is on whenever the
+ * row had no read key or an encrypted field stayed sealed after every read key (D18). A key in
+ * hand does not mean the field opened: in Vault+fallback mode a cold tenant gets the derived key
+ * during an outage while its Vault-sealed fields stay sealed.
  */
-export function resolveCiphertextGuard(encryption: CiphertextGuardSource): boolean {
+export function resolveCiphertextGuard(encryption: CiphertextGuardSource, status?: DecryptStatus): boolean {
+  if (typeof status?.readKeyAvailable === 'boolean') return !status.readKeyAvailable
   if (typeof encryption?.isEnabled !== 'function') return shouldGuardCiphertext()
   return !encryption.isEnabled()
 }

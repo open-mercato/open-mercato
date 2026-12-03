@@ -5,6 +5,7 @@ import { type Kysely, sql } from 'kysely'
 import { DIRECTORY_ORGANIZATION_ENTITY_TYPE, resolveQueryIndexSourceTableMetadata, resolveQueryIndexSourceMetadata } from './subscriber-scope'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { decryptIndexDocForSearch, encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   upsertIndexBatch,
   assertIndexBatchWritesLanded,
@@ -664,6 +665,7 @@ export async function reindexEntity(
       const encryption = resolveTenantEncryptionService(em as any)
       const searchTokenGateQueryEngine = createSearchTokenGateQueryEngine(em)
       const dekKeyCache = new Map<string | null, string | null>()
+      let decryptStatus: DecryptStatus | undefined
       const encryptDoc = async (
         targetEntity: string,
         doc: Record<string, unknown>,
@@ -683,12 +685,16 @@ export async function reindexEntity(
       ) => {
         const tenantId = scope.tenantId ?? null
         if (dekKeyCache.get(tenantId) === null) dekKeyCache.delete(tenantId)
+        const status: DecryptStatus = {}
+        decryptStatus = status
         const result = await decryptIndexDocForSearch(
           targetEntity,
           doc,
           { tenantId, organizationId: scope.organizationId ?? null },
           encryption,
           dekKeyCache,
+          undefined,
+          status,
         )
         if (isSearchDebugEnabled()) {
           logger.debug('Reindex decrypt', buildReindexDecryptDebugPayload(targetEntity, result as Record<string, unknown>, scope))
@@ -701,7 +707,7 @@ export async function reindexEntity(
         encryptDoc,
         decryptDoc,
         searchTokenGateQueryEngine,
-        ciphertextGuard: () => resolveCiphertextGuard(encryption),
+        ciphertextGuard: () => resolveCiphertextGuard(encryption, decryptStatus),
       })
       mergeUpsertIndexBatchResults(writeTotals, batchResult)
 

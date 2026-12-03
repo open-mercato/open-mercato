@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/core'
 import { CrudHttpError } from '../crud/errors'
 import { createLogger } from '../logger'
 import { encryptWithAesGcm, decryptWithAesGcm, isEncryptedPayloadShape } from './aes'
-import { TenantDataEncryptionService } from './tenantDataEncryptionService'
+import { TenantDataEncryptionService, type DecryptStatus } from './tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from './toggles'
 
 const logger = createLogger('shared').child({ component: 'encryption' })
@@ -35,6 +35,8 @@ export type DecryptCustomFieldOptions = {
   /** Field kind, e.g. from `CustomFieldDef.kind`. When string-typed, the helper preserves the decrypted string verbatim. */
   kind?: string | null
   writeContext?: EncryptCustomFieldOptions
+  /** Set to `false` when an encrypted value has no read key or stays sealed after every read key. Plaintext never changes it. */
+  status?: DecryptStatus
 }
 
 function shouldPreserveAsString(kind: string | null | undefined): boolean {
@@ -228,9 +230,16 @@ export async function decryptCustomFieldValue(
     }
     throw error
   }
-  if (!key) return value
+  const status = options?.status
+  if (!key) {
+    if (status && tenantId && service?.isEnabled() && isEncryptedPayloadShape(value)) status.readKeyAvailable = false
+    return value
+  }
   const decrypted = decryptWithAesGcm(value, key) ?? await decryptWithOtherReadKeys(value, tenantId, service, key)
-  if (decrypted === null) return value
+  if (decrypted === null) {
+    if (status && isEncryptedPayloadShape(value)) status.readKeyAvailable = false
+    return value
+  }
   if (shouldPreserveAsString(options?.kind ?? null)) return decrypted
   try {
     return JSON.parse(decrypted)

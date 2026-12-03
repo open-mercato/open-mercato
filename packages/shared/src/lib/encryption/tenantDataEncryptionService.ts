@@ -26,6 +26,13 @@ export type EncryptedFieldRule = {
   hashField?: string | null
 }
 
+/**
+ * Filled in by a decrypt when the caller passes it: `false` when no read key was resolved for the
+ * value or an encrypted value is still sealed after every read key, `true` when a key was resolved
+ * and everything opened. Left undefined when no decrypt reached key resolution. Once `false`, it stays `false`.
+ */
+export type DecryptStatus = { readKeyAvailable?: boolean }
+
 export type EncryptionMapRecord = {
   entityId: string
   keyScope?: EncryptionKeyScope
@@ -862,7 +869,7 @@ export class TenantDataEncryptionService {
     payload: Record<string, unknown>,
     tenantId: string | null | undefined,
     organizationId?: string | null,
-    options?: { em?: EntityManager }
+    options?: { em?: EntityManager; status?: DecryptStatus }
   ): Promise<Record<string, unknown>> {
     if (!isTenantDataEncryptionEnabled()) {
       debug('⚪️ decrypt.skip.disabled', { entityId, tenantId })
@@ -876,19 +883,28 @@ export class TenantDataEncryptionService {
       debug('⚪️ decrypt.skip.no-map', { entityId, tenantId })
       return payload
     }
+    const status = options?.status
+    const finish = (result: Record<string, unknown>) => {
+      if (status) {
+        const sealed = fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field))
+        status.readKeyAvailable = !sealed && status.readKeyAvailable !== false
+      }
+      return result
+    }
     const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
     const dek = await this.getLegacyDek(keyId)
     if (!dek) {
       debug('⚠️ decrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
+      if (status) status.readKeyAvailable = false
       return payload
     }
     debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
     const decrypted = this.decryptFields(payload, fields, [dek])
     const unopened = fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
-    if (!unopened.length || !keyId) return decrypted
+    if (!unopened.length || !keyId) return finish(decrypted)
     const otherDeks = await this.getOtherReadDeks(keyId, dek)
-    if (!otherDeks.length) return decrypted
+    if (!otherDeks.length) return finish(decrypted)
     debug('🔓 decrypt_entity.other_keys', { entityId, tenantId, fields: unopened.length })
-    return this.decryptFields(decrypted, unopened, otherDeks)
+    return finish(this.decryptFields(decrypted, unopened, otherDeks))
   }
 }
