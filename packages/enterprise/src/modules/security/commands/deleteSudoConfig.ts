@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { SudoChallengeService } from '../services/SudoChallengeService'
 import {
-  buildSudoAuthScopeFromAuth,
+  resolveSudoWriteScope,
   buildSudoConfigAuditLog,
   captureSudoConfigBeforeWrite,
   denySudoConfigReplay,
@@ -32,7 +32,7 @@ registerCommand({
   async execute(rawInput, ctx) {
     const { id } = parseSudoConfigCommandInput(commandSchema, rawInput)
     await ctx.container.resolve<SudoChallengeService>('sudoChallengeService')
-      .deleteConfig(id, buildSudoAuthScopeFromAuth(ctx.auth))
+      .deleteConfig(id, await resolveSudoWriteScope(ctx))
     return { ok: true as const }
   },
 

@@ -1,6 +1,6 @@
 # Structured Catalog Module Installation
 
-- **Status:** Draft proposal. Runtime implementation is pending.
+- **Status:** Consumer implemented in `packages/create-app` (searchable terminal picker, validated `installationByLine` recipes with exact legacy parity gate, local disabled-core advice). External catalog publisher dual-publication rollout remains follow-up.
 - **Date:** 2026-11-05. Revisited 2026-12-01.
 - **Scope:** OSS, create-mercato-app and coordinated catalog publication.
 - **Requested architectural reviewer:** @wojciechszyjka
@@ -35,13 +35,14 @@ As a scaffolder user, I can filter eligible catalog modules by title, module ID 
 
 - Keep the existing terminal heading, indentation, row order, source and license text, warnings, and package names for shared IDs. Search matches case-insensitively across the complete eligible list. A blank query restores all eligible rows in source order. The filter keeps each row's original identity and number even if only one of several same-ID rows is visible.
 - Keep selections by package + module across query changes. Up and Down move among matches, Space toggles a focused row, and Enter confirms the current picks, including none. A focused search input accepts spaces in its query. Clearing an empty result restores the list and keeps selection. Preserve Ctrl+C cancellation and the numbered prompt for terminals without the capabilities the searchable prompt needs.
+- Fit the searchable frame to the terminal's physical rows, including wrapped content and warnings. On cancellation, both picker modes exit 130 and show where the scaffold was kept.
 - Resolve picks against the complete original eligible list, even if a required module is hidden by the active query. Existing `required by another pick` annotations, missing and ambiguous requirement warnings, route warnings, and dependency-first command order still come from the current resolver. A missing requirement retains the current warning and whatever manual plan the current resolver produces.
 - Keep the preset's optional capabilities in its own report, with the original two-space indentation and manual enable advice. They never enter search results or get auto-selected as catalog requirements. Keep core toggles outside this proposal.
 - After confirmation, preserve `Success! Created …`, the existing next steps and the catalog plan output, including warning/comment/command indentation and `.mercato/catalog-selection.json`. Blank selection produces no catalog plan. `--modules`, `--no-module-picker`, noninteractive and imported-app behavior stay on their existing paths.
 
 ### Structured recipes and disabled-core advice
 
-Keep one parser-to-renderer path. An additive recipe field supplies the same ordered step representation the existing parser builds. The legacy command continues to determine eligibility during adoption. Use a typed recipe for an already eligible entry only after validating it and proving that it renders exactly the same line-specific instruction. A missing, invalid or mismatched recipe uses the current validated instruction and records a publisher-facing parity failure. Advising how to enable disabled core modules should use the locally known core package and validated module ID. Core advice stays outside the picker and its saved plan.
+Keep one parser-to-renderer path. An additive recipe field supplies the same ordered step representation the existing parser builds. The legacy command continues to determine eligibility during adoption. Use a typed recipe for an already eligible entry only after validating it and proving that it renders exactly the same line-specific instruction. A missing, invalid or mismatched recipe uses the current validated instruction and records a publisher-facing parity failure. For lines with no published legacy command, the audit only reports invalid recipes. Advising how to enable disabled core modules should use the locally known core package and validated module ID. Core advice stays outside the picker and its saved plan.
 
 ## Architecture
 
@@ -133,3 +134,5 @@ The updated draft covers the existing catalog and CLI contracts, carries forward
 
 - **2026-11-05:** Proposed per-line structured installation data, local rendering and a compatibility bridge.
 - **2026-12-01:** Aligned the spec with #8777, preserved compound recipes and catalog eligibility, and added the searchable terminal prototype with required and optional dependency handling.
+- **2026-12-01 (implementation):** Implemented the searchable terminal picker with numbered-prompt fallback, validated typed `installationByLine` recipes with exact legacy parity gating and publisher parity checker, locally rendered disabled-core advice, and PTY/unit/CLI-parity test coverage in `packages/create-app`. External catalog publisher dual-publication remains a follow-up.
+- **2026-12-02:** Budgeted the picker by physical terminal rows, reported the retained scaffold on cancellation, and skipped comparisons for catalog lines without a published legacy command.
