@@ -53,7 +53,7 @@ const flush = jest.fn(async () => {})
 
 const mockDispose = jest.fn(async () => {})
 const mockCreateRequestContainer = jest.fn(async () => {
-  const em = createTransactionalEntityManagerDouble({ findOne, findOneOrFail, create, find, persist, flush })
+  const em = createTransactionalEntityManagerDouble({ findOne, findOneOrFail, create, find, persist, flush, execute: async () => [] })
   const scope = { resolve: () => em, dispose: mockDispose }
   bindRequestScopeContainer(scope as unknown as AppContainer)
   return scope

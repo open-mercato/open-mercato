@@ -687,7 +687,7 @@ const rotateEncryptionKey: ModuleCli = {
       failCli('Unable to access raw connection; aborting.')
     }
 
-    const encryptionService = new TenantDataEncryptionService(em as any, { kms: providers?.kms ?? createKmsService(), isolatedKeyCache: Boolean(providers) })
+    const encryptionService = new TenantDataEncryptionService(em as any, { kms: providers?.kms ?? createKmsService(), isolatedKeyCache: Boolean(providers), pinnedProvider: Boolean(providers) })
     const oldKms = providers ? providers.previousKms : rotate && oldKey ? new DerivedKeyKmsService(oldKey) : null
     if (!encryptionService.isEnabled()) {
       failCli('Encryption service is not enabled (KMS unhealthy or no DEK). Aborting.')

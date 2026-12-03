@@ -480,8 +480,9 @@ export class TenantDataEncryptionService {
       if (this.pinnedProvider) throw err
       cause = err
     }
+    const found = dek !== null
     if (!isUsableDek(dek)) dek = null
-    if (!dek && cause === undefined && !preview && this.kms.isHealthy()) {
+    if (!found && cause === undefined && !preview && this.kms.isHealthy()) {
       try {
         dek = await this.provisionDek(keyId)
       } catch (err) {

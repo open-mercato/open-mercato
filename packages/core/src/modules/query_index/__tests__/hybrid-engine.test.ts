@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
 import { HybridQueryEngine, coerceSortDirection, clearBaseColumnsCache, clearBaseTableExistsCache } from '../../query_index/lib/engine'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
 import { SortDir, type Filter } from '@open-mercato/shared/lib/query/types'
@@ -1419,11 +1420,11 @@ describe('HybridQueryEngine', () => {
 // the real (unmocked) encrypt/decrypt helpers so a wiring regression can't hide behind a mock.
 describe('HybridQueryEngine custom-field kind resolution (#5968)', () => {
   const fixedKey = Buffer.alloc(32, 9).toString('base64')
-  const kindService = {
+  const kindService = withRequireWriteDek({
     isEnabled: () => true,
     getWriteDek: async () => ({ key: fixedKey }),
     getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
-  } as any
+  }) as any
 
   test("resolves each row's cf value by its own organization's definition, not a shared last-row-wins map", async () => {
     const encryptedForOrgA = await encryptCustomFieldValue('123', 'tenant-1', kindService, new Map())
@@ -2927,7 +2928,7 @@ describe('HybridQueryEngine custom-document encryption (#7810)', () => {
       const dek = await getDek()
       return dek ? [dek] : []
     })
-    const service = { isEnabled: () => true, getReadDeks, getCurrentReadDek: getDek, getWriteDek: getDek } as unknown as TenantDataEncryptionService
+    const service = withRequireWriteDek({ isEnabled: () => true, getReadDeks, getCurrentReadDek: getDek, getWriteDek: getDek }) as unknown as TenantDataEncryptionService
     const fallback = { query: jest.fn() }
     const db = createFakeKysely({
       baseTable: 'custom_entities_storage', hasIndexAny: false, baseCount: rows.length, indexCount: 0,
