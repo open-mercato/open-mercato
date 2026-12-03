@@ -138,6 +138,7 @@ await progressService.completeJob(job.id, {
 | `incrementProgress(jobId, delta, ctx)` | Add `delta` to `processedCount`, auto-recalculates percent and ETA |
 | `completeJob(jobId, input, ctx)` | Mark as `completed` with 100% progress and optional result summary |
 | `failJob(jobId, input, ctx)` | Mark as `failed` with error message and optional stack trace |
+| `failJobGuarded(jobId, input, ctx, transactionGuard)` | Optional. Like `failJob`, but `transactionGuard(em)` runs first inside the transaction that writes the failure; if it throws, nothing is written and the error is rethrown. A caller whose stored error depends on that precondition MUST detect the method (`typeof progressService.failJobGuarded === 'function'`) and, when it is absent (an older replacement implementation), store only text that is safe without the check. A replacement that overrides `failJob` MUST also provide its own `failJobGuarded` or leave it out, so guarded failures do not bypass its `failJob` |
 | `cancelJob(jobId, ctx)` | Request cancellation (pending jobs cancel immediately) |
 | `isCancellationRequested(jobId)` | Check if cancellation was requested (for cooperative cancellation) |
 | `touchJobHeartbeat(jobId, ctx)` | Optional. Bump `heartbeatAt` only, on a forked EntityManager — keeps a job alive across a single unit of work longer than the stale timeout. Always optional-chain it |

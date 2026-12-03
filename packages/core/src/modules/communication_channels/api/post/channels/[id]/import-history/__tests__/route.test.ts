@@ -35,6 +35,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: createFallbackTranslator(pl) }),
+  detectLocale: async () => 'pl',
 }))
 
 jest.mock('../../../../../../lib/adapter-registry-singleton', () => ({

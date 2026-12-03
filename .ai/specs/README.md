@@ -49,6 +49,7 @@ Specs awaiting implementation or partially complete. Focus here for actionable w
 
 | SPEC | Date | Title | Description |
 | --- | --- | --- | --- |
+| [Channel Inbound Sources](2026-11-29-channel-inbound-sources.md) | 2026-11-29 | Channel inbound sources | Optional per-channel `inboundSources` so an IMAP or Gmail channel reads only selected folders or labels; additive adapter seams, capability flag, nullable columns, owner-gated route with its own version, default channels unchanged (#11160) |
 | [Customers CrudForm Persistence](2026-11-27-customers-crudform-persistence.md) | 2026-11-27 | Customers CrudForm persistence coverage | Playwright create and update round trips for people, companies, and deals |
 | [Row-Aware Search Authorization](2026-11-21-row-aware-search-authorization.md) | 2026-11-21 | Row-Aware Search Authorization | Adds additive `SearchEntityConfig.aclFeaturesMode` (`'all' \| 'any'`), wires `SearchEntityConfig.filterResults` row-level visibility checks for `messages:message`, `sales:sales_note`, and `sales:sales_document_address`, documents the search extension contracts in `BACKWARD_COMPATIBILITY.md`, and re-enables all three entities with unit and integration coverage (#5183) |
 | [Structured Catalog Module Installation](2026-11-05-structured-catalog-module-installation.md) | 2026-11-05 | Structured Catalog Module Installation | Proposal: searchable terminal module picker and additive typed recipes that preserve catalog eligibility, dependency rules, and manual installation |

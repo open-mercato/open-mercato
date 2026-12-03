@@ -144,6 +144,7 @@
   "auth.acl.features.communication_channels.admin": "Administrar todos los canales de comunicación (en todo el inquilino)",
   "auth.acl.features.communication_channels.assign": "Asignar conversaciones de canales",
   "auth.acl.features.communication_channels.channel.import_history": "Importar historial del canal",
+  "auth.acl.features.communication_channels.channel.inbound_sources.manage": "Administrar las fuentes de entrada del canal",
   "auth.acl.features.communication_channels.channel.push.manage": "Administrar el envío de notificaciones push",
   "auth.acl.features.communication_channels.connect_tenant_channel": "Conectar un canal de comunicación para todo el inquilino",
   "auth.acl.features.communication_channels.connect_user_channel": "Conectar un canal de comunicación propio",

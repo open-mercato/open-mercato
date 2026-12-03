@@ -144,6 +144,7 @@
   "auth.acl.features.communication_channels.admin": "Administruj wszystkimi kanałami komunikacji najemcy",
   "auth.acl.features.communication_channels.assign": "Przypisuj rozmowy z kanałów",
   "auth.acl.features.communication_channels.channel.import_history": "Importuj historię kanału",
+  "auth.acl.features.communication_channels.channel.inbound_sources.manage": "Zarządzaj źródłami poczty przychodzącej kanału",
   "auth.acl.features.communication_channels.channel.push.manage": "Zarządzaj dostarczaniem powiadomień push",
   "auth.acl.features.communication_channels.connect_tenant_channel": "Podłączaj kanały komunikacji najemcy",
   "auth.acl.features.communication_channels.connect_user_channel": "Podłączaj własne kanały komunikacji",

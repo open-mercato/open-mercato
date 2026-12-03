@@ -1,5 +1,12 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ProgressJob } from '../data/entities'
 import type { CreateProgressJobInput, UpdateProgressInput, CompleteJobInput, FailJobInput } from '../data/validators'
+
+/**
+ * Precondition bound to a progress write: it runs first inside the transaction
+ * that writes, and a throw aborts that write and is rethrown.
+ */
+export type ProgressTransactionGuard = (em: EntityManager) => Promise<void>
 
 export interface ProgressServiceContext {
   tenantId: string
@@ -15,6 +22,23 @@ export interface ProgressService {
   incrementProgress(jobId: string, delta: number, ctx: ProgressServiceContext): Promise<ProgressJob>
   completeJob(jobId: string, input: CompleteJobInput | undefined, ctx: ProgressServiceContext): Promise<ProgressJob>
   failJob(jobId: string, input: FailJobInput, ctx: ProgressServiceContext): Promise<ProgressJob>
+  /**
+   * Marks the job failed like `failJob`, but only if `transactionGuard` passes:
+   * the guard runs first in the same transaction as the write, and a throw
+   * writes nothing and is rethrown. Not run when the job is already terminal
+   * (nothing is written then). Optional so existing implementations keep
+   * compiling; a caller whose stored error depends on the precondition MUST
+   * detect it (`typeof service.failJobGuarded === 'function'`) and, when it is
+   * absent, store only text that is safe without the check. A replacement
+   * that overrides `failJob` must provide its own `failJobGuarded` or leave
+   * it out, so guarded failures do not bypass its `failJob`.
+   */
+  failJobGuarded?(
+    jobId: string,
+    input: FailJobInput,
+    ctx: ProgressServiceContext,
+    transactionGuard: ProgressTransactionGuard,
+  ): Promise<ProgressJob>
   cancelJob(jobId: string, ctx: ProgressServiceContext): Promise<ProgressJob>
   markCancelled(jobId: string, ctx: ProgressServiceContext): Promise<ProgressJob>
   isCancellationRequested(jobId: string, tenantId: string, organizationId?: string | null, organizationIds?: string[] | null): Promise<boolean>

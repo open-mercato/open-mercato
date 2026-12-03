@@ -619,6 +619,45 @@ describe('progress service', () => {
     )
   })
 
+  it('failJobGuarded — runs the transaction guard first and writes the failure in the same transaction', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const job = { id: 'job-1', jobType: 'import', status: 'running', tenantId: baseCtx.tenantId } as unknown as ProgressJob
+    em.findOne.mockResolvedValue(job)
+    const transaction = { nativeUpdate: jest.fn().mockResolvedValue(1) }
+    const forked = { transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(transaction)) }
+    em.fork.mockReturnValue(forked)
+    const guard = jest.fn(async () => undefined)
+
+    const service = createProgressService(em as never, eventBus)
+    const result = await service.failJobGuarded!('job-1', { errorMessage: 'provider error' }, baseCtx, guard)
+
+    expect(result.status).toBe('failed')
+    expect(em.fork).toHaveBeenCalledWith({ clear: true })
+    expect(guard).toHaveBeenCalledWith(transaction)
+    expect(guard.mock.invocationCallOrder[0]).toBeLessThan(transaction.nativeUpdate.mock.invocationCallOrder[0])
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('failJobGuarded — writes nothing and rethrows when the transaction guard throws', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    em.findOne.mockResolvedValue({ id: 'job-1', jobType: 'import', status: 'running', tenantId: baseCtx.tenantId } as unknown as ProgressJob)
+    const transaction = { nativeUpdate: jest.fn().mockResolvedValue(1) }
+    em.fork.mockReturnValue({ transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(transaction)) })
+    const refused = new Error('[internal] precondition failed')
+
+    const service = createProgressService(em as never, eventBus)
+    await expect(
+      service.failJobGuarded!('job-1', { errorMessage: 'provider error' }, baseCtx, async () => {
+        throw refused
+      }),
+    ).rejects.toBe(refused)
+    expect(transaction.nativeUpdate).not.toHaveBeenCalled()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(eventBus.emit).not.toHaveBeenCalled()
+  })
+
   it('failJob — no-ops on terminal jobs (no overwrite of completed/cancelled outcomes)', async () => {
     const em = buildEm()
     const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }

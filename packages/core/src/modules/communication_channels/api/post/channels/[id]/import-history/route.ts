@@ -13,6 +13,7 @@ import {
 } from '../../../../../commands/queue-import-history'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { detectLocale } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('communication_channels').child({ component: 'import-history' })
 
@@ -158,6 +159,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         userId: auth.sub as string,
       },
       input: { channelId: id, ...parsed.data },
+      locale: await detectLocale(),
     })
     await guard.afterSuccess()
     // 202 Accepted: durable work runs in the channel-import-history worker; the
