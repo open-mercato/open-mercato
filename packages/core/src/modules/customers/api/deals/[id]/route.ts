@@ -39,6 +39,7 @@ import {
 import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isMissingDealStageTransitionTable, warnMissingDealStageTransitionTable } from '../../../lib/dealStageTransitionTable'
 import { recordReadScope } from '@open-mercato/shared/lib/auth/readScope'
+import { listActionLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.deals.view'] },
@@ -180,11 +181,11 @@ async function loadAuditStageTransitionsFallback({
   } catch {
     return []
   }
-  if (!actionLogs || typeof actionLogs.listScoped !== 'function') return []
+  if (!actionLogs || typeof actionLogs.list !== 'function') return []
   const stageOrderById = new Map(pipelineStages.map((stage) => [stage.id, stage.order]))
   const stageLabelById = new Map(pipelineStages.map((stage) => [stage.id, stage.label]))
   const transitionsByStageId = new Map<string, StageTransitionPayload>()
-  const logsResult = await actionLogs.listScoped(recordReadScope({ tenantId: deal.tenantId, organizationId: deal.organizationId }), {
+  const logsResult = await listActionLogsWithReadScope(actionLogs, recordReadScope({ tenantId: deal.tenantId, organizationId: deal.organizationId }), {
     resourceKind: 'customers.deal',
     resourceId: deal.id,
     limit: 200,

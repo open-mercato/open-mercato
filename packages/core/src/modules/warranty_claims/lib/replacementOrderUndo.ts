@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { recordReadScope } from '@open-mercato/shared/lib/auth/readScope'
+import { listActionLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 import type { WarrantyClaimScope } from '../commands/shared'
 
 type OrderAuditEntry = NonNullable<Awaited<ReturnType<ActionLogService['findById']>>>
@@ -25,8 +26,8 @@ export async function isInitialReplacementOrderApproval(
   } catch {
     return false
   }
-  if (!logs || typeof logs.listScoped !== 'function') return false
-  const history = await logs.listScoped(recordReadScope({ tenantId: scope.tenantId, organizationId: scope.organizationId }), {
+  if (!logs) return false
+  const history = await listActionLogsWithReadScope(logs, recordReadScope({ tenantId: scope.tenantId, organizationId: scope.organizationId }), {
     resourceKind: 'sales.order',
     resourceId: orderId,
     includeRelated: true,
