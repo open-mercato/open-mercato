@@ -139,15 +139,18 @@ test.describe('TC-CHANNEL-MS365-012: contacts import progress and result', () =>
       for (const name of names) {
         await expect(page.getByText(`${name} Uitwelve`).first()).toBeVisible({ timeout: 30_000 })
       }
-      await expect(page.locator('table tbody tr')).toHaveCount(CONTACT_IDS.length)
+      const nameSortButton = page.getByRole('button', { name: 'Name', exact: true })
+      const peopleTable = page.getByRole('table').filter({ has: nameSortButton })
+      const peopleRows = peopleTable.getByRole('row').filter({ has: page.getByRole('cell') })
+      await expect(peopleRows).toHaveCount(CONTACT_IDS.length)
 
       const searchInput = page.getByPlaceholder(/Search by name/i)
       await searchInput.fill(names[0])
       await expect.poll(() => new URL(page.url()).searchParams.get('search'), { timeout: 15_000 }).toBe(names[0])
       expect(new URL(page.url()).searchParams.get('ids')?.split(',').sort()).toEqual([...personIds].sort())
-      await expect(page.locator('table tbody tr')).toHaveCount(1, { timeout: 15_000 })
+      await expect(peopleRows).toHaveCount(1, { timeout: 15_000 })
 
-      await page.locator('table').getByRole('button', { name: 'Name', exact: true }).click()
+      await peopleTable.getByRole('button', { name: 'Name', exact: true }).click()
       await expect.poll(() => new URL(page.url()).searchParams.get('sortField'), { timeout: 15_000 }).toBe('name')
       const sortedUrl = new URL(page.url())
       expect(sortedUrl.searchParams.get('search')).toBe(names[0])

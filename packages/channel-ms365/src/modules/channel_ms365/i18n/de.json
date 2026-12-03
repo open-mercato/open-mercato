@@ -75,6 +75,7 @@
   "channel_ms365.contactsImport.errors.statusLoad": "Der Status des Kontaktimports konnte nicht geladen werden.",
   "channel_ms365.contactsImport.errors.unknown": "Etwas ist schiefgelaufen. Versuchen Sie es erneut.",
   "channel_ms365.contactsImport.errors.validation_failed": "Einige ausgewählte Kontakte können nicht importiert werden. Prüfen Sie die Auswahl und versuchen Sie es erneut.",
+  "channel_ms365.contactsImport.flash.completed": "{status}: {created} importiert, {skipped} übersprungen, {failed} fehlgeschlagen",
   "channel_ms365.contactsImport.flash.started": "Import für {count} Kontakte gestartet.",
   "channel_ms365.contactsImport.gates.crmPermission.description": "Zum Prüfen von Kontakten sind die Berechtigungen „{features}“ erforderlich. Bitten Sie eine Administratorin oder einen Administrator, sie zu erteilen.",
   "channel_ms365.contactsImport.gates.crmPermission.title": "Sie können keine CRM-Datensätze anzeigen",

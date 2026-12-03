@@ -75,6 +75,7 @@
   "channel_ms365.contactsImport.errors.statusLoad": "Could not load the contacts import status.",
   "channel_ms365.contactsImport.errors.unknown": "Something went wrong. Try again.",
   "channel_ms365.contactsImport.errors.validation_failed": "Some selected contacts could not be imported. Review the selection and try again.",
+  "channel_ms365.contactsImport.flash.completed": "{status}: {created} imported, {skipped} skipped, {failed} failed",
   "channel_ms365.contactsImport.flash.started": "Import started for {count} contacts.",
   "channel_ms365.contactsImport.gates.crmPermission.description": "Reviewing contacts requires the \"{features}\" permissions. Ask an administrator to grant them.",
   "channel_ms365.contactsImport.gates.crmPermission.title": "You cannot view CRM records",

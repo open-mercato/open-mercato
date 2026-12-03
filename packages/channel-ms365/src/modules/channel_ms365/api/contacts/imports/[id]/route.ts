@@ -235,6 +235,7 @@ export const openApi: OpenApiRouteDoc = {
         'Returns the import status, counters and per-item results (ids and codes only). Readable by the importer, or by holders of channel_ms365.configure with contact ids stripped and CRM record ids kept only with customers.people.view.',
       responses: [
         { status: 200, description: 'Import record', schema: importRecordSchema },
+        { status: 400, description: 'No single organization selected (organization_scope_required)', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 404, description: 'Import not found or not accessible (import_not_found)', schema: errorSchema },
       ],
@@ -245,8 +246,10 @@ export const openApi: OpenApiRouteDoc = {
         'Cancels a queued import at once, or asks a running import to stop before its next contact. Finished imports are returned unchanged. The import record is kept.',
       responses: [
         { status: 200, description: 'Import status after the cancel request', schema: cancelResponseSchema },
+        { status: 400, description: 'No single organization selected (organization_scope_required)', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 404, description: 'Import not found or not accessible (import_not_found)', schema: errorSchema },
+        { status: 422, description: 'A mutation guard blocked the cancel (default status; a guard may answer with its own status, for example 403, 409 or 423)', schema: errorSchema },
       ],
     },
   },

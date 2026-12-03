@@ -45,11 +45,17 @@ export function ChooseCompanyDialog({
   const t = useT()
   const customersEnabled = useModuleEnabled('customers')
   const [value, setValue] = React.useState<string | null>(null)
+  const valueRef = React.useRef<string | null>(null)
   const itemsRef = React.useRef<Map<string, LookupSelectItem>>(new Map())
 
+  const handleValueChange = React.useCallback((next: string | null) => {
+    valueRef.current = next
+    setValue(next)
+  }, [])
+
   React.useEffect(() => {
-    if (open) setValue(null)
-  }, [open])
+    if (open) handleValueChange(null)
+  }, [handleValueChange, open])
 
   const fetchItems = React.useCallback(async (query: string): Promise<LookupSelectItem[]> => {
     if (customersEnabled === false) return []
@@ -72,10 +78,11 @@ export function ChooseCompanyDialog({
   }, [customersEnabled, t])
 
   const confirm = React.useCallback(() => {
-    if (!value) return
-    const item = itemsRef.current.get(value)
-    onSelect({ entityId: value, displayName: item?.title ?? value })
-  }, [onSelect, value])
+    const current = valueRef.current
+    if (!current) return
+    const item = itemsRef.current.get(current)
+    onSelect({ entityId: current, displayName: item?.title ?? current })
+  }, [onSelect])
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onCancel() }}>
@@ -97,7 +104,7 @@ export function ChooseCompanyDialog({
         </DialogHeader>
         <LookupSelect
           value={value}
-          onChange={setValue}
+          onChange={handleValueChange}
           fetchItems={fetchItems}
           minQuery={0}
           defaultOpen

@@ -27,6 +27,20 @@ describe('contacts import UI error helpers', () => {
     expect(isUnexpectedUiError(new DOMException('aborted', 'AbortError'))).toBe(false)
   })
 
+  it('treats a successful response without a usable body as unexpected', () => {
+    expect(isUnexpectedUiError(new ContactsImportApiError(200, null))).toBe(true)
+    expect(isUnexpectedUiError(new ContactsImportApiError(204, null))).toBe(true)
+    expect(isUnexpectedUiError(new ContactsImportApiError(200, { code: 'rate_limited' }))).toBe(true)
+
+    const failure = new ContactsImportApiError(200, null)
+    reportContactsImportUiError(failure, 'status_load')
+    expect(reportTelemetryError).toHaveBeenCalledWith(failure, {
+      module: 'channel_ms365',
+      code: 'channel_ms365.contacts_import_ui_failed',
+      attributes: { operation: 'status_load' },
+    })
+  })
+
   it('treats server errors with a known contacts import code as expected', () => {
     expect(isUnexpectedUiError(new ContactsImportApiError(503, { code: 'provider_unavailable' }))).toBe(false)
     expect(isUnexpectedUiError(new ContactsImportApiError(503, { code: 'progress_unavailable' }))).toBe(false)

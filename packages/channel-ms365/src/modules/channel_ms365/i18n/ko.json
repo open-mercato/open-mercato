@@ -75,6 +75,7 @@
   "channel_ms365.contactsImport.errors.statusLoad": "연락처 가져오기 상태를 불러오지 못했습니다.",
   "channel_ms365.contactsImport.errors.unknown": "문제가 발생했습니다. 다시 시도하세요.",
   "channel_ms365.contactsImport.errors.validation_failed": "선택한 일부 연락처를 가져올 수 없습니다. 선택 항목을 검토한 후 다시 시도하세요.",
+  "channel_ms365.contactsImport.flash.completed": "{status}: {created}개 가져옴, {skipped}개 건너뜀, {failed}개 실패",
   "channel_ms365.contactsImport.flash.started": "연락처 {count}개 가져오기를 시작했습니다.",
   "channel_ms365.contactsImport.gates.crmPermission.description": "연락처를 검토하려면 \"{features}\" 권한이 필요합니다. 관리자에게 권한을 요청하세요.",
   "channel_ms365.contactsImport.gates.crmPermission.title": "CRM 레코드를 볼 수 없습니다",

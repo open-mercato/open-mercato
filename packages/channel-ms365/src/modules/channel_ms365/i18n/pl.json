@@ -75,6 +75,7 @@
   "channel_ms365.contactsImport.errors.statusLoad": "Nie udało się wczytać statusu importu kontaktów.",
   "channel_ms365.contactsImport.errors.unknown": "Coś poszło nie tak. Spróbuj ponownie.",
   "channel_ms365.contactsImport.errors.validation_failed": "Niektórych wybranych kontaktów nie można zaimportować. Sprawdź wybór i spróbuj ponownie.",
+  "channel_ms365.contactsImport.flash.completed": "{status}: zaimportowano: {created}, pominięto: {skipped}, niepowodzenia: {failed}",
   "channel_ms365.contactsImport.flash.started": "Rozpoczęto import kontaktów: {count}.",
   "channel_ms365.contactsImport.gates.crmPermission.description": "Przeglądanie kontaktów wymaga uprawnień „{features}”. Poproś administratora o ich nadanie.",
   "channel_ms365.contactsImport.gates.crmPermission.title": "Nie możesz przeglądać rekordów CRM",

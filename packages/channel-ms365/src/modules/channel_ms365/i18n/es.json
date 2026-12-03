@@ -75,6 +75,7 @@
   "channel_ms365.contactsImport.errors.statusLoad": "No se pudo cargar el estado de la importación de contactos.",
   "channel_ms365.contactsImport.errors.unknown": "Algo salió mal. Inténtalo de nuevo.",
   "channel_ms365.contactsImport.errors.validation_failed": "Algunos contactos seleccionados no se pueden importar. Revisa la selección e inténtalo de nuevo.",
+  "channel_ms365.contactsImport.flash.completed": "{status}: {created} importados, {skipped} omitidos, {failed} con error",
   "channel_ms365.contactsImport.flash.started": "Importación iniciada para {count} contactos.",
   "channel_ms365.contactsImport.gates.crmPermission.description": "Para revisar contactos se necesitan los permisos «{features}». Pide a un administrador que te los conceda.",
   "channel_ms365.contactsImport.gates.crmPermission.title": "No puedes ver registros del CRM",

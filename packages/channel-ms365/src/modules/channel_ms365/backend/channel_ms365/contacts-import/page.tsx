@@ -39,6 +39,7 @@ import {
   selectionBlockReason,
   summarizeSelection,
   toRequestItems,
+  type SelectionBlockReason,
 } from './selection'
 import { useCursorPager } from './useCursorPager'
 import { useRefetchOnVisible } from './useImportRefetchTriggers'
@@ -59,7 +60,31 @@ const EXTENSION_TABLE_ID = 'channel_ms365.contacts.import'
 const IMPORT_MUTATION_CONTEXT_ID = 'channel-ms365-contacts-import'
 const IMPORT_RESOURCE_KIND = 'channel_ms365.contact_import'
 
-type ContactRow = ContactCandidate & { id: string }
+type ContactRow = ContactCandidate & {
+  id: string
+  draft: ContactRowDraft
+  blockReason: SelectionBlockReason | null
+}
+
+type PageSelection = {
+  checked: boolean | 'indeterminate'
+  disabled: boolean
+  onToggle: (checked: boolean) => void
+}
+
+const PageSelectionContext = React.createContext<PageSelection | null>(null)
+
+function PageSelectHeader({ label }: { label: string }) {
+  const selection = React.useContext(PageSelectionContext)
+  return (
+    <Checkbox
+      checked={selection?.checked ?? false}
+      disabled={!selection || selection.disabled}
+      onCheckedChange={(checked) => selection?.onToggle(checked === true)}
+      aria-label={label}
+    />
+  )
+}
 
 type TrackedImport = { importId: string; progressJobId: string | null }
 
@@ -150,7 +175,8 @@ export default function ContactsImportPage() {
     completedImportsRef.current.add(record.id)
     setLiveJob(null)
     setReloadToken((token) => token + 1)
-    const summary = t('channel_ms365.contactsImport.result.summary', '{created} imported, {skipped} skipped, {failed} failed', {
+    const message = t('channel_ms365.contactsImport.flash.completed', '{status}: {created} imported, {skipped} skipped, {failed} failed', {
+      status: importStatusLabel(t, record.effectiveStatus),
       created: record.createdCount,
       skipped: record.skippedCount,
       failed: record.failedCount,
@@ -160,7 +186,7 @@ export default function ContactsImportPage() {
       : record.effectiveStatus === 'cancelled'
         ? 'info'
         : record.failedCount > 0 ? 'warning' : 'success'
-    flash(`${importStatusLabel(t, record.effectiveStatus)}: ${summary}`, kind)
+    flash(message, kind)
   }, [t])
 
   const refreshImport = React.useCallback(async (importId?: string) => {
@@ -292,10 +318,8 @@ export default function ContactsImportPage() {
 
   const handleLiveRefetch = React.useCallback(() => { void refreshImport() }, [refreshImport])
 
-  const draftFor = React.useCallback(
-    (contact: ContactCandidate): ContactRowDraft => drafts[contact.contactId] ?? createDraft(contact, canCreateCompanies),
-    [canCreateCompanies, drafts],
-  )
+  const draftFor = (contact: ContactCandidate): ContactRowDraft =>
+    drafts[contact.contactId] ?? createDraft(contact, canCreateCompanies)
 
   const updateDraft = React.useCallback((contact: ContactCandidate, patch: Partial<ContactRowDraft>) => {
     setDrafts((prev) => {
@@ -307,25 +331,35 @@ export default function ContactsImportPage() {
   }, [canCreateCompanies, canImport])
 
   const selected = React.useMemo(() => selectedDrafts(drafts), [drafts])
-  const selectableOnPage = React.useMemo(
-    () => contacts.filter((contact) => selectionBlockReason(contact, draftFor(contact), canImport) === null),
-    [canImport, contacts, draftFor],
+
+  const rows = React.useMemo<ContactRow[]>(
+    () => contacts.map((contact) => {
+      const draft = drafts[contact.contactId] ?? createDraft(contact, canCreateCompanies)
+      return { ...contact, id: contact.contactId, draft, blockReason: selectionBlockReason(contact, draft, canImport) }
+    }),
+    [canCreateCompanies, canImport, contacts, drafts],
   )
-  const selectedOnPage = selectableOnPage.filter((contact) => draftFor(contact).selected).length
-  const pageCheckboxState: boolean | 'indeterminate' = selectableOnPage.length > 0 && selectedOnPage === selectableOnPage.length
-    ? true
-    : selectedOnPage > 0 ? 'indeterminate' : false
 
   const togglePage = React.useCallback((checked: boolean) => {
     setDrafts((prev) => {
       const next = { ...prev }
-      for (const contact of selectableOnPage) {
+      for (const contact of contacts) {
         const base = next[contact.contactId] ?? createDraft(contact, canCreateCompanies)
+        if (selectionBlockReason(contact, base, canImport) !== null) continue
         next[contact.contactId] = { ...base, selected: checked }
       }
       return next
     })
-  }, [canCreateCompanies, selectableOnPage])
+  }, [canCreateCompanies, canImport, contacts])
+
+  const pageSelection = React.useMemo<PageSelection>(() => {
+    const selectable = rows.filter((row) => row.blockReason === null)
+    const selectedCount = selectable.filter((row) => row.draft.selected).length
+    const checked = selectable.length > 0 && selectedCount === selectable.length
+      ? true
+      : selectedCount > 0 ? 'indeterminate' : false
+    return { checked, disabled: selectable.length === 0, onToggle: togglePage }
+  }, [rows, togglePage])
 
   const chooseForContact = chooseForId ? contacts.find((contact) => contact.contactId === chooseForId) ?? null : null
 
@@ -338,34 +372,22 @@ export default function ContactsImportPage() {
     setChooseForId(null)
   }, [chooseForContact, updateDraft])
 
-  const rows = React.useMemo<ContactRow[]>(
-    () => contacts.map((contact) => ({ ...contact, id: contact.contactId })),
-    [contacts],
-  )
-
   const columns = React.useMemo<ColumnDef<ContactRow>[]>(() => [
     {
       id: 'select',
       header: () => (
-        <Checkbox
-          checked={pageCheckboxState}
-          disabled={selectableOnPage.length === 0}
-          onCheckedChange={(checked) => togglePage(checked === true)}
-          aria-label={t('channel_ms365.contactsImport.selection.selectPage', 'Select all importable contacts on this page')}
+        <PageSelectHeader
+          label={t('channel_ms365.contactsImport.selection.selectPage', 'Select all importable contacts on this page')}
         />
       ),
       meta: { maxWidth: '48px' },
-      cell: ({ row }) => {
-        const contact = row.original
-        const draft = draftFor(contact)
-        return (
-          <SelectCell
-            draft={draft}
-            blockReason={selectionBlockReason(contact, draft, canImport)}
-            onToggle={(next) => updateDraft(contact, { selected: next })}
-          />
-        )
-      },
+      cell: ({ row }) => (
+        <SelectCell
+          draft={row.original.draft}
+          blockReason={row.original.blockReason}
+          onToggle={(next) => updateDraft(row.original, { selected: next })}
+        />
+      ),
     },
     {
       id: 'name',
@@ -374,7 +396,7 @@ export default function ContactsImportPage() {
       cell: ({ row }) => (
         <NameCell
           contact={row.original}
-          draft={draftFor(row.original)}
+          draft={row.original.draft}
           disabled={!canImport || row.original.state !== 'new'}
           onNameChange={(patch) => updateDraft(row.original, patch)}
         />
@@ -410,7 +432,7 @@ export default function ContactsImportPage() {
         return (
           <CompanyDecisionCell
             contact={contact}
-            decision={draftFor(contact).decision}
+            decision={contact.draft.decision}
             canCreateCompanies={canCreateCompanies}
             disabled={!canImport}
             onChange={(decision: CompanyDecision) => updateDraft(contact, { decision })}
@@ -419,7 +441,7 @@ export default function ContactsImportPage() {
         )
       },
     },
-  ], [canCreateCompanies, canImport, draftFor, pageCheckboxState, selectableOnPage.length, t, togglePage, updateDraft])
+  ], [canCreateCompanies, canImport, t, updateDraft])
 
   const attachActiveImport = React.useCallback(async (submittedScopeVersion: number) => {
     try {
@@ -491,6 +513,7 @@ export default function ContactsImportPage() {
   const handleImportClick = React.useCallback(async () => {
     if (!selected.length || selected.length > maxItems) return
     const summary = summarizeSelection(selected)
+    const confirmedScopeVersion = scopeVersionRef.current
     const confirmed = await confirm({
       title: t('channel_ms365.contactsImport.confirm.title', 'Import {count} contacts?', { count: summary.people }),
       description: t(
@@ -501,11 +524,12 @@ export default function ContactsImportPage() {
       confirmText: t('channel_ms365.contactsImport.confirm.confirm', 'Import'),
       cancelText: t('channel_ms365.contactsImport.actions.cancel', 'Cancel'),
     })
-    if (!confirmed) return
+    if (!confirmed || scopeVersionRef.current !== confirmedScopeVersion) return
     await submitImport(buildSubmittedItems(selected))
   }, [confirm, maxItems, selected, submitImport, t])
 
   const handleImportAnyway = React.useCallback(async (items: SubmittedImportItem[]) => {
+    const confirmedScopeVersion = scopeVersionRef.current
     const confirmed = await confirm({
       title: t('channel_ms365.contactsImport.importAnyway.title', 'Import {count} contacts anyway?', { count: items.length }),
       description: t(
@@ -516,7 +540,7 @@ export default function ContactsImportPage() {
       cancelText: t('channel_ms365.contactsImport.actions.cancel', 'Cancel'),
       variant: 'warning',
     })
-    if (!confirmed) return
+    if (!confirmed || scopeVersionRef.current !== confirmedScopeVersion) return
     await submitImport(items)
   }, [confirm, submitImport, t])
 
@@ -646,21 +670,23 @@ export default function ContactsImportPage() {
                   {t('channel_ms365.contactsImport.mailbox', 'Contacts from {email}', { email: status.channel.email })}
                 </p>
               ) : null}
-              <DataTable<ContactRow>
-                title={t('channel_ms365.contactsImport.title', 'Import contacts from Outlook')}
-                titleHeadingLevel={1}
-                extensionTableId={EXTENSION_TABLE_ID}
-                columns={columns}
-                data={rows}
-                isLoading={contactsLoading}
-                error={contactsError}
-                disableRowClick
-                refreshButton={{
-                  label: t('channel_ms365.contactsImport.actions.refresh', 'Refresh'),
-                  onRefresh: () => setReloadToken((token) => token + 1),
-                }}
-                emptyState={t('channel_ms365.contactsImport.empty', 'No contacts found in your Outlook Contacts folder.')}
-              />
+              <PageSelectionContext.Provider value={pageSelection}>
+                <DataTable<ContactRow>
+                  title={t('channel_ms365.contactsImport.title', 'Import contacts from Outlook')}
+                  titleHeadingLevel={1}
+                  extensionTableId={EXTENSION_TABLE_ID}
+                  columns={columns}
+                  data={rows}
+                  isLoading={contactsLoading}
+                  error={contactsError}
+                  disableRowClick
+                  refreshButton={{
+                    label: t('channel_ms365.contactsImport.actions.refresh', 'Refresh'),
+                    onRefresh: () => setReloadToken((token) => token + 1),
+                  }}
+                  emptyState={t('channel_ms365.contactsImport.empty', 'No contacts found in your Outlook Contacts folder.')}
+                />
+              </PageSelectionContext.Provider>
               <nav
                 className="flex items-center justify-end gap-2"
                 aria-label={t('channel_ms365.contactsImport.pager.label', 'Contacts pages')}

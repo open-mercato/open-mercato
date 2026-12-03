@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -43,6 +43,12 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: jest.fn(),
 }))
 
+let mockScopeVersion = 0
+
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeVersion: () => mockScopeVersion,
+}))
+
 const loaded = {
   defaults: ['gmail.com', 'wp.pl'],
   additional: ['posteo.de'],
@@ -55,6 +61,40 @@ describe('FreeMailDomainsSettings', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     scopedHeaders.length = 0
+    mockScopeVersion = 0
+  })
+
+  it('reloads the lists for the new organization and hides Save until they arrive', async () => {
+    const otherOrganization = {
+      defaults: ['gmail.com'],
+      additional: [],
+      excluded: [],
+      effective: ['gmail.com'],
+      updatedAt: '2026-12-02T10:00:00.000Z',
+    }
+    let resolveOther: (response: ApiResponse) => void = () => {}
+    apiCallMock.mockResolvedValue({ ok: true, status: 200, result: otherOrganization })
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: loaded })
+    apiCallMock.mockImplementationOnce(() => new Promise<ApiResponse>((resolve) => { resolveOther = resolve }))
+
+    const { rerender } = renderWithProviders(<FreeMailDomainsSettings />)
+    expect(await screen.findByText('Effective free-mail domains: 3')).toBeTruthy()
+
+    mockScopeVersion = 1
+    rerender(<FreeMailDomainsSettings />)
+
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('button', { name: 'Save free-mail domains' })).toBeNull()
+    expect(screen.queryByText('Effective free-mail domains: 3')).toBeNull()
+
+    await act(async () => { resolveOther({ ok: true, status: 200, result: otherOrganization }) })
+
+    expect(await screen.findByText('Effective free-mail domains: 1')).toBeTruthy()
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: 'Save free-mail domains' }))
+    await waitFor(() => expect(scopedHeaders).toHaveLength(1))
+    expect(Object.values(scopedHeaders[0])).toContain('2026-12-02T10:00:00.000Z')
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Free-mail domains saved.', 'success'))
   })
 
   it('saves additional and excluded domains with the optimistic-lock header', async () => {

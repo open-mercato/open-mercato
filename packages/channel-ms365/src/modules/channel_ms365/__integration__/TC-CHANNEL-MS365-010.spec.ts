@@ -6,8 +6,8 @@ import {
   MANAGER_FEATURES,
   MAX_ITEMS_PER_IMPORT,
   RUNNING_ABANDON_SECONDS,
-  TERMINAL_IMPORT_STATUSES,
   TEST_SEAM_DISABLED_REASON,
+  backdateImport,
   cancelImport,
   connectContactsChannel,
   createCompanyWithDomain,
@@ -105,6 +105,14 @@ async function expectErrorCode(response: Awaited<ReturnType<typeof startImport>>
  * Assertions that differ between the modes branch on
  * `integrationWorkersAreManaged()`; tests that only work in one mode say so in
  * their skip reason.
+ *
+ * Cancelling a running import is asserted on a frozen row in both modes, so the
+ * row is still `running` when the cancel lands and the outcome must be
+ * `cancelled`. Without managed workers the drained job takes the lease over and
+ * the worker honours the cancel request. With managed workers no job is left,
+ * so the row is aged past the abandon bound and the next reconciliation turns
+ * it `cancelled` (not `failed/abandoned`); a live worker observing the request
+ * mid-run is covered only in the unmanaged mode.
  */
 test.describe('TC-CHANNEL-MS365-010: contacts import validation, ACL and concurrency', () => {
   test('rejects too many items, duplicate ids, company creation without permission and a link to another organization\'s company', async ({ request }) => {
@@ -243,23 +251,23 @@ test.describe('TC-CHANNEL-MS365-010: contacts import validation, ACL and concurr
       const queuedFinal = await waitForImportStatus(sandbox, owner, queuedImport, ['cancelled'], { drain: !managed })
       expect(queuedFinal.status).toBe('cancelled')
 
-      let runningImport: string
-      if (managed) {
-        runningImport = (await startImportOk(sandbox, owner, missingContactItems('o-running', MAX_ITEMS_PER_IMPORT))).importId
-        await waitForImportStatus(sandbox, owner, runningImport, ['running', ...TERMINAL_IMPORT_STATUSES], {
-          drain: false,
-          timeoutMs: 60_000,
-        })
-      } else {
-        runningImport = await freezeImportAsDeadWorker(sandbox, owner, { prefix: 'o-running', ageSeconds: STUCK_SECONDS })
-      }
+      const runningImport = await freezeImportAsDeadWorker(sandbox, owner, { prefix: 'o-running', ageSeconds: STUCK_SECONDS })
       const runningCancel = await cancelImport(sandbox, owner, runningImport)
       expect(runningCancel.status(), await runningCancel.text()).toBe(200)
       const runningCancelStatus = ((await readJsonSafe<CancelBody>(runningCancel)) as CancelBody).status
-      expect(['running', ...TERMINAL_IMPORT_STATUSES]).toContain(runningCancelStatus)
+      expect(runningCancelStatus, 'nothing finishes a frozen row before the cancel request lands').toBe('running')
+      expect((await readImportRow(runningImport))?.cancel_requested_at, 'the cancel request is recorded on the running row').toBeTruthy()
+      if (managed) {
+        const backdated = await backdateImport(sandbox, owner, { importId: runningImport, ageSeconds: ABANDONED_SECONDS })
+        expect(backdated.status(), 'with managed workers no job is left to finish the frozen row, so it is aged past the abandon bound').toBe(200)
+        expect((await readImport(sandbox, owner, runningImport)).effectiveStatus).toBe('cancelled')
+        const reconcileCancel = await cancelImport(sandbox, owner, runningImport)
+        expect(reconcileCancel.status(), await reconcileCancel.text()).toBe(200)
+      }
       const runningFinal = await waitForImportTerminal(sandbox, owner, runningImport)
-      if (managed) expect(['cancelled', 'completed']).toContain(runningFinal.status)
-      else expect(runningFinal.status).toBe('cancelled')
+      expect(runningFinal, managed
+        ? 'the abandoned row with a cancel request reconciles to cancelled, not failed'
+        : 'the drain delivers the frozen job and the worker that takes the lease over honours the cancel request').toMatchObject({ status: 'cancelled', errorCode: null })
 
       const linkedCompany = await createCompanyWithDomain(sandbox, owner, {
         displayName: `Redaction ${sandbox.stamp}`,
@@ -374,7 +382,11 @@ test.describe('TC-CHANNEL-MS365-010: contacts import validation, ACL and concurr
       await expectErrorCode(next, 409, 'import_in_progress')
       expect((await readImportRow(active))?.status).toBe('running')
     } finally {
-      await disposeContactsImportSandbox(sandbox)
+      try {
+        if (!integrationWorkersAreManaged()) await drainContactsImportQueue()
+      } finally {
+        await disposeContactsImportSandbox(sandbox)
+      }
     }
   })
 

@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { FormField } from '@open-mercato/ui/primitives/form-field'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
@@ -86,6 +87,9 @@ function normalizePayload(value: FreeMailDomainsPayload): FreeMailDomainsPayload
 
 export function FreeMailDomainsSettings() {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
+  const scopeVersionRef = React.useRef(scopeVersion)
+  scopeVersionRef.current = scopeVersion
   const [settings, setSettings] = React.useState<FreeMailDomainsPayload | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState<string | null>(null)
@@ -115,6 +119,7 @@ export function FreeMailDomainsSettings() {
     let cancelled = false
     setLoading(true)
     setLoadError(null)
+    setSettings(null)
     apiCall<FreeMailDomainsPayload | ErrorBody>(SETTINGS_PATH)
       .then((call) => {
         if (cancelled) return
@@ -133,7 +138,7 @@ export function FreeMailDomainsSettings() {
         if (!cancelled) setLoading(false)
       })
     return () => { cancelled = true }
-  }, [applyPayload, reloadToken, t])
+  }, [applyPayload, reloadToken, scopeVersion, t])
 
   const reload = React.useCallback(() => setReloadToken((token) => token + 1), [])
 
@@ -151,6 +156,7 @@ export function FreeMailDomainsSettings() {
     const additional = parseDomainList(additionalText)
     const excludedList = settings.defaults.filter((domain) => excluded.has(domain))
     const fallbackError = t('customers.settings.freeMailDomains.saveError', 'Failed to save free-mail domains.')
+    const savedScopeVersion = scopeVersionRef.current
     setSaving(true)
     setFieldErrors([])
     try {
@@ -174,7 +180,7 @@ export function FreeMailDomainsSettings() {
         },
         mutationPayload: { additional, excluded: excludedList },
       })
-      applyPayload(saved)
+      if (scopeVersionRef.current === savedScopeVersion) applyPayload(saved)
       flash(t('customers.settings.freeMailDomains.saved', 'Free-mail domains saved.'), 'success')
     } catch (error) {
       if (surfaceRecordConflict(error, t, { onRefresh: reload })) return

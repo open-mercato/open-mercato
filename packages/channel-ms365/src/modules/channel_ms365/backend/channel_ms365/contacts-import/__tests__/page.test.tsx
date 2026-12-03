@@ -4,6 +4,8 @@
 import * as React from 'react'
 import '@testing-library/jest-dom'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { flexRender } from '@tanstack/react-table'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -18,6 +20,8 @@ type MockColumn = { id: string; header?: string | (() => React.ReactNode); cell:
 
 const mockApiCall = jest.fn<Promise<ApiResponse>, [string, RequestInit?]>()
 const mockRunMutation = jest.fn()
+const mockConfirm = jest.fn<Promise<boolean>, [unknown]>()
+const mockRenderedColumns: MockColumn[][] = []
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (path: string, init?: RequestInit) => mockApiCall(path, init),
@@ -38,7 +42,7 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
-  useConfirmDialog: () => ({ confirm: jest.fn(async () => true), ConfirmDialogElement: null }),
+  useConfirmDialog: () => ({ confirm: mockConfirm, ConfirmDialogElement: null }),
 }))
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({
@@ -47,20 +51,23 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: ({ columns, data }: { columns: MockColumn[]; data: Array<{ id: string }> }) => (
-    <table>
-      <thead>
-        <tr>{columns.map((column) => <th key={column.id}>{typeof column.header === 'function' ? column.header() : column.header}</th>)}</tr>
-      </thead>
-      <tbody>
-        {data.map((row) => (
-          <tr key={row.id} data-testid={`row-${row.id}`}>
-            {columns.map((column) => <td key={column.id}>{column.cell({ row: { original: row } })}</td>)}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  ),
+  DataTable: ({ columns, data }: { columns: MockColumn[]; data: Array<{ id: string }> }) => {
+    mockRenderedColumns.push(columns)
+    return (
+      <table>
+        <thead>
+          <tr>{columns.map((column) => <th key={column.id}>{flexRender(column.header, {})}</th>)}</tr>
+        </thead>
+        <tbody>
+          {data.map((row) => (
+            <tr key={row.id} data-testid={`row-${row.id}`}>
+              {columns.map((column) => <td key={column.id}>{flexRender(column.cell, { row: { original: row } })}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    )
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/detail', () => ({
@@ -172,6 +179,9 @@ describe('ContactsImportPage', () => {
   beforeEach(() => {
     mockApiCall.mockReset()
     mockRunMutation.mockReset()
+    mockConfirm.mockReset()
+    mockConfirm.mockResolvedValue(true)
+    mockRenderedColumns.length = 0
     jest.mocked(reportTelemetryError).mockClear()
     jest.mocked(flash).mockClear()
     mockScopeVersion = 0
@@ -212,6 +222,73 @@ describe('ContactsImportPage', () => {
     expect(screen.getByTestId('contacts-import-select-contact-unnamed')).toBeDisabled()
     fireEvent.change(screen.getByLabelText('Last name'), { target: { value: 'Hopper' } })
     await waitFor(() => expect(screen.getByTestId('contacts-import-select-contact-unnamed')).toBeEnabled())
+  })
+
+  it('keeps focus in the name and company inputs while typing and keeps the columns stable', async () => {
+    const user = userEvent.setup()
+    installRoutes({
+      status: status(),
+      pages: {
+        first: {
+          items: [
+            contact({
+              contactId: 'contact-unnamed',
+              displayName: null,
+              givenName: null,
+              surname: null,
+              needsName: true,
+              emails: ['grace@navy.test'],
+              company: { type: 'new', domain: 'navy.test', suggestedName: 'Navy' },
+            }),
+          ],
+          hasMore: false,
+          nextCursor: null,
+        },
+      },
+    })
+
+    renderWithProviders(<ContactsImportPage />)
+
+    const firstName = await screen.findByLabelText('First name')
+    const columnsBeforeTyping = mockRenderedColumns.at(-1)
+    await user.click(firstName)
+    await user.keyboard('Grace')
+    expect(screen.getByLabelText('First name')).toBe(firstName)
+    expect(firstName).toHaveFocus()
+    expect(firstName).toHaveValue('Grace')
+
+    const companyName = screen.getByLabelText('Name of the new company for grace@navy.test')
+    await user.clear(companyName)
+    await user.type(companyName, 'Fleet')
+    expect(companyName).toHaveFocus()
+    expect(companyName).toHaveValue('Fleet')
+
+    expect(mockRenderedColumns.at(-1)).toBe(columnsBeforeTyping)
+  })
+
+  it('updates the page checkbox without replacing the header', async () => {
+    installRoutes({
+      status: status(),
+      pages: {
+        first: {
+          items: [contact({ contactId: 'contact-1' }), contact({ contactId: 'contact-2' })],
+          hasMore: false,
+          nextCursor: null,
+        },
+      },
+    })
+
+    renderWithProviders(<ContactsImportPage />)
+
+    const pageCheckbox = await screen.findByRole('checkbox', { name: 'Select all importable contacts on this page' })
+    await waitFor(() => expect(pageCheckbox).toBeEnabled())
+    fireEvent.click(screen.getByTestId('contacts-import-select-contact-1'))
+    await waitFor(() => expect(pageCheckbox).toHaveAttribute('data-state', 'indeterminate'))
+
+    fireEvent.click(pageCheckbox)
+    await waitFor(() => expect(screen.getByTestId('contacts-import-selected-count')).toHaveTextContent('2 selected'))
+    expect(screen.getByRole('checkbox', { name: 'Select all importable contacts on this page' })).toBe(pageCheckbox)
+    expect(pageCheckbox).toHaveAttribute('data-state', 'checked')
   })
 
   it('disables every row when the user cannot import', async () => {
@@ -415,6 +492,22 @@ describe('ContactsImportPage', () => {
       expect(screen.queryByRole('button', { name: /Import anyway/ })).not.toBeInTheDocument()
     })
 
+    it('does not submit when the organization changed while the confirmation was open', async () => {
+      installRoutes({ status: status(), pages: newContactPage })
+      let resolveConfirm: (value: boolean) => void = () => {}
+      mockConfirm.mockImplementation(() => new Promise<boolean>((resolve) => { resolveConfirm = resolve }))
+
+      const { rerender } = renderWithProviders(<ContactsImportPage />)
+      await selectAndImport()
+      await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+
+      mockScopeVersion = 1
+      rerender(<ContactsImportPage />)
+      await act(async () => { resolveConfirm(true) })
+
+      expect(mockRunMutation).not.toHaveBeenCalled()
+    })
+
     it('does not attach an import whose request finished after the organization changed', async () => {
       installRoutes({ status: status(), pages: newContactPage, importRecord: runningImport() })
       let resolveCreated: (value: { importId: string; progressJobId: string }) => void = () => {}
@@ -456,6 +549,7 @@ describe('ContactsImportPage', () => {
 
     await act(async () => { pending[1](ok(runningImport({ status: 'completed', effectiveStatus: 'completed', createdCount: 1 }))) })
     expect(await screen.findByTestId('contacts-import-result')).toBeInTheDocument()
+    expect(flash).toHaveBeenCalledWith('Completed: 1 imported, 0 skipped, 0 failed', 'success')
 
     await act(async () => { pending[0](ok(runningImport())) })
 

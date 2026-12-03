@@ -26,6 +26,8 @@ export const CONTACTS_IMPORT_PAGE_PATH = '/backend/channel_ms365/contacts-import
 export const MAX_ITEMS_PER_IMPORT = 500
 export const RUNNING_ABANDON_SECONDS = 300
 export const LEASE_TAKEOVER_SECONDS = 45
+const FREEZE_ATTEMPTS = 6
+const FREEZE_POLL_INTERVALS_MS = [50, 100]
 export const STALE_SWEEP_ERROR_PREFIX = 'Job stale:'
 export const CONTACT_IMPORT_ENCRYPTION_ENTITY_ID = 'channel_ms365:ms365_contact_import'
 export const CONTACT_IMPORT_ENCRYPTED_FIELD = 'request_items'
@@ -427,7 +429,7 @@ export async function waitForImportStatus(
   user: SandboxUser,
   importId: string,
   statuses: ImportStatus[],
-  options: { timeoutMs?: number; drain?: boolean } = {},
+  options: { timeoutMs?: number; drain?: boolean; intervalsMs?: number[] } = {},
 ): Promise<ImportRecord> {
   if (options.drain !== false) await drainContactsImportQueue()
   let latest: ImportRecord | null = null
@@ -439,7 +441,7 @@ export async function waitForImportStatus(
       },
       {
         timeout: options.timeoutMs ?? 90_000,
-        intervals: [250, 500, 1_000, 2_000],
+        intervals: options.intervalsMs ?? [250, 500, 1_000, 2_000],
         message: `import ${importId} should reach one of ${statuses.join(', ')}`,
       },
     )
@@ -468,6 +470,12 @@ export function missingContactItems(prefix: string, count: number): ImportItemIn
  * `updated_at`, which is what a crashed worker leaves behind. With managed
  * workers the row is first observed `running` so the live worker loses its lease
  * and stops; without them the queued row is backdated straight away.
+ *
+ * A managed row is not frozen while still `queued`: its job is already on the
+ * queue and a worker would take the backdated (expired) lease over and finish
+ * it. Instead the row is polled every 100 ms and, when a fast worker finishes
+ * an attempt before it can be frozen (seen terminal, or the backdate answers
+ * 404), a fresh import is started, up to `FREEZE_ATTEMPTS` times.
  */
 export async function freezeImportAsDeadWorker(
   sandbox: ContactsImportSandbox,
@@ -475,7 +483,7 @@ export async function freezeImportAsDeadWorker(
   input: { prefix: string; ageSeconds: number },
 ): Promise<string> {
   const managed = integrationWorkersAreManaged()
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < FREEZE_ATTEMPTS; attempt += 1) {
     const { importId } = await startImportOk(
       sandbox,
       user,
@@ -485,6 +493,7 @@ export async function freezeImportAsDeadWorker(
       const reached = await waitForImportStatus(sandbox, user, importId, ['running', ...TERMINAL_IMPORT_STATUSES], {
         drain: false,
         timeoutMs: 60_000,
+        intervalsMs: FREEZE_POLL_INTERVALS_MS,
       })
       if (reached.status !== 'running') continue
     }
@@ -492,7 +501,7 @@ export async function freezeImportAsDeadWorker(
     if (response.status() === 200) return importId
     await waitForImportTerminal(sandbox, user, importId)
   }
-  throw new Error('[internal] could not freeze a running contacts import')
+  throw new Error(`[internal] could not freeze a running contacts import in ${FREEZE_ATTEMPTS} attempts; the worker finished every attempt first`)
 }
 
 export async function readImportRow(importId: string): Promise<ImportRow | null> {
@@ -730,6 +739,25 @@ async function deleteCrmRecords(sandbox: ContactsImportSandbox, path: string, re
   }
 }
 
+/**
+ * Removes the per-organization retention schedules the first import registers.
+ * The Playwright helpers reach the app only over HTTP and Postgres, not its DI
+ * container, so `schedulerService.unregister()` is not available here, and the
+ * scheduler API's DELETE only soft-deletes the row. Deleting the
+ * `scheduled_jobs` rows is a full cleanup for the local (database-polled)
+ * scheduler strategy the integration environment runs; under the BullMQ
+ * strategy the repeatable job would stay in Redis, and each of its runs would
+ * find no schedule row and skip.
+ */
+async function deleteRetentionSchedulesInDb(organizationIds: string[]): Promise<void> {
+  await withClient(async (client) => {
+    await client.query(`delete from scheduled_jobs where organization_id = any($1::uuid[]) and source_module = $2`, [
+      organizationIds,
+      MS365_INTEGRATION_ID,
+    ])
+  })
+}
+
 export async function disposeContactsImportSandbox(sandbox: ContactsImportSandbox | null): Promise<void> {
   if (!sandbox) return
   const organizationIds = [...sandbox.organizationIds]
@@ -749,13 +777,8 @@ export async function disposeContactsImportSandbox(sandbox: ContactsImportSandbo
       ]) {
         await client.query(`delete from ${table} where organization_id = any($1::uuid[])`, [organizationIds]).catch(() => undefined)
       }
-      await client
-        .query(`delete from scheduled_jobs where organization_id = any($1::uuid[]) and source_module = $2`, [
-          organizationIds,
-          MS365_INTEGRATION_ID,
-        ])
-        .catch(() => undefined)
     }).catch(() => undefined)
+    await deleteRetentionSchedulesInDb(organizationIds).catch(() => undefined)
   }
   for (const organizationId of organizationIds) {
     await deleteIntegrationCredentialsInDb(organizationId).catch(() => undefined)

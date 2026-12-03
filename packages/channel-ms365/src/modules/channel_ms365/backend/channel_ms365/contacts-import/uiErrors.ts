@@ -34,8 +34,9 @@ function errorCode(error: unknown): string | null {
 
 export function isUnexpectedUiError(error: unknown): boolean {
   if (isAbortError(error) || guardBlockMessage(error) !== null) return false
-  if (hasErrorLabel(errorCode(error))) return false
   const status = errorStatus(error)
+  if (status !== null && status < 400) return true
+  if (hasErrorLabel(errorCode(error))) return false
   return status === null || status >= 500
 }
 
