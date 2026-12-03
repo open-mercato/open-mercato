@@ -214,3 +214,6 @@ perf/config/*.local.env
 perf/.state/
 perf/data/
 perf/results/**/raw/
+
+# Perf run reports are kept in a private repository
+perf/results/
