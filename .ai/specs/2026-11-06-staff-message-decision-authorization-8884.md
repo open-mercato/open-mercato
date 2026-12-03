@@ -39,6 +39,10 @@ operators should audit them. No compatibility bypass or emergency waiver is prop
   self-addressed message; exercise both native and message refusals, retryability,
   unchanged request/planner/completed-action state, ordinary acknowledgment,
   explicit/wildcard managers and foreign tenant/organization denial. Clean fixtures.
+- Browser regression: two scoped managers open the same pending leave request.
+  After one saves an updated note, the other sees the conflict banner on stale
+  approval or rejection. The stored row remains unchanged, and Refresh lets
+  the manager complete the decision with the updated version.
 - Existing message recipient, allowlist, terminal concurrency and mutation guard tests.
 - Local verification: 69 focused Jest tests pass; all 16 isolated API cases pass
   in 23.9 seconds, including native API-key ACL checks.
@@ -52,6 +56,8 @@ With enterprise record locking enabled, post-mutation cleanup must not query hum
 - 2026-11-06: Document existing permission enforcement at the owning command boundary.
 
 - 2026-11-10: source re-review replaces the new permission guard's raw HTTP error with the shared forbidden helper; scoped authorization and translated403 body remain identical.
+
+- 2026-12-03: add browser coverage for stale decisions, visible conflict feedback, and recovery.
 
 ## Native decision version guard
 
