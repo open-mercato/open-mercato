@@ -115,6 +115,7 @@ export function expectConcurrentSurcharge(
 test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions', () => {
   test.describe('immediate conversion fixture lifecycle', () => {
     let scenarioPage: Page | null = null
+    let scenarioRequest: APIRequestContext | null = null
     let token: string | null = null
     let settingsToken: string | null = null
     let previousSettings: RecordLockSettings | null = null
@@ -125,7 +126,9 @@ test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions',
     let taxRateName = ''
     const validated: number[] = []
 
-    test.beforeAll(async ({ baseURL, browser, request }, testInfo) => {
+    test.beforeAll(async ({ baseURL, browser, playwright }, testInfo) => {
+      scenarioRequest = await playwright.request.newContext({ baseURL })
+      const request = scenarioRequest
       token = await getAuthToken(request, 'admin')
       settingsToken = await getAuthToken(request, 'superadmin')
       suffix = `${Date.now()}-${testInfo.workerIndex}`
@@ -146,14 +149,22 @@ test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions',
       await openQuote(scenarioPage, quoteId)
     })
 
-    test.afterAll(async ({ request }) => {
-      await scenarioPage?.close()
-      if (token) {
-        await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
-        await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
-        await deleteSalesEntityIfExists(request, token, '/api/sales/tax-rates', taxRateId)
+    test.afterAll(async () => {
+      const request = scenarioRequest
+      try {
+        await scenarioPage?.close()
+        if (request && token) {
+          await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
+          await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
+          await deleteSalesEntityIfExists(request, token, '/api/sales/tax-rates', taxRateId)
+        }
+      } finally {
+        try {
+          if (request && previousSettings && settingsToken) await saveRecordLockSettings(request, settingsToken, previousSettings)
+        } finally {
+          await request?.dispose()
+        }
       }
-      if (previousSettings && settingsToken) await saveRecordLockSettings(request, settingsToken, previousSettings)
     })
 
     test('P0 immediately converts after adding a line, shipping and surcharge', async ({ request }, testInfo) => {
