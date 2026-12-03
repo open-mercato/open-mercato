@@ -21,8 +21,15 @@ const rawKmsGetterAllowlist = new Map<string, string>([
   ['packages/create-app/template/scripts/dev-encryption-preflight.mjs', 'standalone preflight script probes key existence without the shared helpers'],
 ])
 
-const serviceGetDekCall = /(?<!\bthis)(?:\?\.|\.)getDek(?:\?\.)?\(/
-const rawKmsGetterCall = /(?<!\bthis)(?:\?\.|\.)(?:getTenantDek|createTenantDek)(?:\?\.)?\(/
+function keyGetterUse(names: string): RegExp {
+  const member = `(?<!\\bthis)(?:(?:\\?\\.|\\.)\\s*(?:${names})\\b|(?:\\?\\.)?\\[\\s*['"\`](?:${names})['"\`]\\s*\\])`
+  const invocation = `\\s*(?:(?:\\?\\.)?\\(|(?:\\?\\.|\\.)\\s*(?:call|apply|bind)\\b)`
+  const destructuring = `\\{[^{}=]*\\b(?:${names})\\b[^{}=]*\\}\\s*=(?![=>])`
+  return new RegExp(`${member}${invocation}|${destructuring}`)
+}
+
+const serviceGetDekCall = keyGetterUse('getDek')
+const rawKmsGetterCall = keyGetterUse('getTenantDek|createTenantDek')
 
 function findKeyGetterCalls(source: string): { serviceGetDek: boolean; rawKmsGetter: boolean } {
   return { serviceGetDek: serviceGetDekCall.test(source), rawKmsGetter: rawKmsGetterCall.test(source) }
@@ -56,6 +63,17 @@ describe('encryption key getter callers', () => {
     ['kms.getTenantDek(tenantId)', 'rawKmsGetter'],
     ['kms?.createTenantDek?.(tenantId)', 'rawKmsGetter'],
     ['await kms.createTenantDek(tenantId)', 'rawKmsGetter'],
+    ["service['getDek'](tenantId)", 'serviceGetDek'],
+    ['service?.["getDek"]?.(tenantId)', 'serviceGetDek'],
+    ['service.getDek.call(service, tenantId)', 'serviceGetDek'],
+    ['const lookup = service.getDek.bind(service)', 'serviceGetDek'],
+    ['service.getDek?.apply(service, [tenantId])', 'serviceGetDek'],
+    ['const { getDek } = service', 'serviceGetDek'],
+    ['const { isEnabled, getDek: lookup } = service', 'serviceGetDek'],
+    ['service\n  .getDek(tenantId)', 'serviceGetDek'],
+    ["kms['getTenantDek'](tenantId)", 'rawKmsGetter'],
+    ['kms.createTenantDek.call(kms, tenantId)', 'rawKmsGetter'],
+    ['const { getTenantDek, createTenantDek } = kms', 'rawKmsGetter'],
   ] as const)('flags %s', (source, kind) => {
     expect(findKeyGetterCalls(source)[kind]).toBe(true)
   })
@@ -66,6 +84,13 @@ describe('encryption key getter callers', () => {
     'async getTenantDek(tenantId) { return this.getTenantDek(tenantId) }',
     '{ getTenantDek: issue, createTenantDek: issue }',
     'service.getWriteDek(tenantId)',
+    "this['getDek'](tenantId)",
+    'this.getDek.bind(this)',
+    'const kms = { getTenantDek, createTenantDek }',
+    'const kms: KmsService = { isHealthy, getTenantDek: issue }',
+    'jest.fn(async ({ getTenantDek }) => getTenantDek)',
+    'if (typeof kms.getTenantDek === "function") return null',
+    'service.getDekCount(tenantId)',
   ])('does not flag %s', (source) => {
     expect(findKeyGetterCalls(source)).toEqual({ serviceGetDek: false, rawKmsGetter: false })
   })

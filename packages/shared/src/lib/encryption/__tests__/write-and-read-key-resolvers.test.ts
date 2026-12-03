@@ -205,3 +205,72 @@ describe('write key during a Vault outage with an env fallback key (Phases 1 and
     expect(readKeys.map((entry) => decryptWithAesGcm(sealed, entry.key)).filter((value) => value !== null)).toEqual(['written during the outage'])
   })
 })
+
+describe('a subclass that overrides the deprecated getDek', () => {
+  const overrideKey = Buffer.alloc(32, 73).toString('base64')
+  const entityId = 'example:secret_note'
+
+  class PinnedKeyService extends TenantDataEncryptionService {
+    readonly lookups: Array<string | null | undefined> = []
+    pinned: string | null = overrideKey
+
+    async getDek(tenantId: string | null | undefined): Promise<TenantDek | null> {
+      this.lookups.push(tenantId)
+      return tenantId && this.pinned ? dek(tenantId, this.pinned) : null
+    }
+  }
+
+  function buildService(kms: KmsService): PinnedKeyService {
+    const em = {
+      execute: async () => [
+        { entity_id: entityId, tenant_id: 'tenant-a', organization_id: null, fields_json: [{ field: 'note' }] },
+      ],
+    }
+    return new PinnedKeyService(em as never, { kms, isolatedKeyCache: true })
+  }
+
+  beforeEach(() => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+  })
+
+  it('seals entity fields under the key the override returns', async () => {
+    const kms = singleKeyKms()
+    const service = buildService(kms)
+    const sealed = await service.encryptEntityPayload(entityId, { note: 'hello' }, 'tenant-a')
+    expect(decryptWithAesGcm(String(sealed.note), overrideKey)).toBe('hello')
+    expect(decryptWithAesGcm(String(sealed.note), vaultKey)).toBeNull()
+    expect(service.lookups).toEqual(['tenant-a'])
+    expect(kms.getTenantDek).not.toHaveBeenCalled()
+  })
+
+  it('opens entity fields with the key the override returns', async () => {
+    const kms = singleKeyKms()
+    const service = buildService(kms)
+    const stored = { note: encryptWithAesGcm('hello', overrideKey).value }
+    const opened = await service.decryptEntityPayload(entityId, stored, 'tenant-a')
+    expect(opened.note).toBe('hello')
+    expect(kms.getTenantDek).not.toHaveBeenCalled()
+  })
+
+  it('lists the override key first and still tries the other read keys', async () => {
+    const kms = singleKeyKms({
+      getTenantReadDeks: jest.fn(async (tenantId: string) => [dek(tenantId, vaultKey), dek(tenantId, otherKey)]),
+    })
+    const service = buildService(kms)
+    expect((await service.getReadDeks('tenant-a')).map((entry) => entry.key)).toEqual([overrideKey, vaultKey, otherKey])
+    const stored = { note: encryptWithAesGcm('sealed with another read key', otherKey).value }
+    const opened = await service.decryptEntityPayload(entityId, stored, 'tenant-a')
+    expect(opened.note).toBe('sealed with another read key')
+    expect(kms.getTenantDek).not.toHaveBeenCalled()
+  })
+
+  it('never provisions a key on a read when the override has none', async () => {
+    const kms = singleKeyKms()
+    const service = buildService(kms)
+    service.pinned = null
+    const stored = { note: encryptWithAesGcm('hello', vaultKey).value }
+    expect(await service.getReadDeks('tenant-a')).toEqual([])
+    expect(await service.decryptEntityPayload(entityId, stored, 'tenant-a')).toEqual(stored)
+    expect(kms.createTenantDek).not.toHaveBeenCalled()
+  })
+})

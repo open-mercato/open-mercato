@@ -335,7 +335,9 @@ export class TenantDataEncryptionService {
   /**
    * @deprecated Use `getReadDeks(keyId)` to decrypt and `getWriteDek(keyId)` to choose the key a
    * write seals under. Kept with today's results (the legacy key selection and cache); removal no
-   * earlier than 0.14.0.
+   * earlier than 0.14.0. Entity-field encrypt/decrypt and `getReadDeks` still resolve the current key
+   * through this method, so a subclass override keeps applying to them; `getWriteDek` and
+   * `getCurrentReadDek` do not call it and must be overridden separately.
    */
   async getDek(tenantId: string | null | undefined): Promise<TenantDek | null> {
     return this.getLegacyDek(tenantId)
@@ -390,7 +392,7 @@ export class TenantDataEncryptionService {
     tenantId: string | null,
     options?: { createIfMissing?: boolean }
   ): Promise<TenantDek | null> {
-    const existing = await this.getLegacyDek(tenantId)
+    const existing = await this.getDek(tenantId)
     if (existing || !tenantId) return existing ?? null
     if (options?.createIfMissing === false) return null
     if (typeof this.kms.createTenantDek !== 'function') return existing ?? null
@@ -429,7 +431,7 @@ export class TenantDataEncryptionService {
    */
   async getReadDeks(keyId: string | null | undefined): Promise<TenantDek[]> {
     if (!keyId) return []
-    const current = await this.getLegacyDek(keyId)
+    const current = await this.getDek(keyId)
     const others = await this.getOtherReadDeks(keyId, current)
     return current ? [current, ...others] : others
   }
@@ -902,7 +904,7 @@ export class TenantDataEncryptionService {
       return result
     }
     const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
-    const dek = await this.getLegacyDek(keyId)
+    const dek = await this.getDek(keyId)
     if (!dek) {
       debug('⚠️ decrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
       if (status) status.readKeyAvailable = false
