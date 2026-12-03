@@ -16,8 +16,8 @@ import { checkComparability } from '../../perf/scripts/lib/guard.mjs'
 
 const CSV_HEADER = 'metric_name,timestamp,metric_value,check,error,error_code,expected_response,group,method,name,proto,scenario,service,status,subproto,tls_version,url,extra_tags,metadata'
 
-function csvRow({ metric, ts, value, name = '', group = '', extra = '' }) {
-  return `${metric},${ts},${value},,,,true,${group},GET,${name},HTTP/1.1,default,,200,,tls1.3,"https://tls:8443/api/x?a=1,2",${extra},`
+function csvRow({ metric, ts, value, name = '', group = '', extra = '', status = 200, expected = true }) {
+  return `${metric},${ts},${value},,,,${expected},${group},GET,${name},HTTP/1.1,default,,${status},,tls1.3,"https://tls:8443/api/x?a=1,2",${extra},`
 }
 
 function writeFixtureCsv() {
@@ -26,7 +26,7 @@ function writeFixtureCsv() {
   lines.push(csvRow({ metric: 'vus', ts: 1000, value: 10 }))
   lines.push(csvRow({ metric: 'http_req_duration', ts: 1001, value: 9999, name: 'people.list:list', group: 'read', extra: 'step=warmup' }))
   for (let index = 0; index < 100; index += 1) {
-    lines.push(csvRow({ metric: 'http_req_duration', ts: 1100 + index, value: 100 + index, name: 'people.list:list', group: 'read', extra: 'step=1&stage=hold&journey=people.list' }))
+    lines.push(csvRow({ metric: 'http_req_duration', ts: 1100 + index, value: 100 + index, name: 'people.list:list', group: 'read', extra: 'step=1&stage=hold&journey=people.list', status: index < 2 ? 500 : 200, expected: index >= 2 }))
     lines.push(csvRow({ metric: 'http_req_failed', ts: 1100 + index, value: index < 2 ? 1 : 0, name: 'people.list:list', group: 'read', extra: 'step=1&stage=hold' }))
   }
   lines.push(csvRow({ metric: 'vus', ts: 1300, value: 25 }))
@@ -67,7 +67,10 @@ test('CSV helpers parse quoted fields and extra tags', () => {
 test('aggregateCsvFile builds per-tag, per-step statistics and excludes warmup', async () => {
   const result = await aggregateCsvFile(writeFixtureCsv())
   const overall = result.overallTags.find((row) => row.name === 'people.list:list')
-  assert.equal(overall.count, 200)
+  assert.equal(overall.count, 198)
+  assert.equal(overall.requests, 200)
+  assert.equal(overall.failed, 2)
+  assert.deepEqual(overall.statusCounts, { 500: 2 })
   assert.ok(overall.max < 9999)
   assert.equal(overall.errorRate, 2 / 200)
   assert.equal(result.counters.dropped, 3)
@@ -115,8 +118,12 @@ test('markdown helpers format tables and units', () => {
   assert.equal(formatMs(15000), '15.0 s')
   assert.equal(formatPct(0.0123), '1.23%')
   assert.equal(formatBytes(1536), '1.5 KiB')
-  const [row] = tagTableRows([{ name: 't', group: 'read', step: '1', count: 3, p50: 100, p95: 700, p99: 800, max: 900, errorRate: 0, conflictRate: 0 }], { readP95Ms: 500 })
+  const [row] = tagTableRows([{ name: 't', group: 'read', step: '1', count: 30, p50: 100, p95: 700, p99: 800, max: 900, errorRate: 0, conflictRate: 0 }], { readP95Ms: 500 })
   assert.equal(row.at(-1), 'over ref')
+  const [small] = tagTableRows([{ name: 't', group: 'read', step: '1', count: 4, p50: 100, p95: 51016, p99: 58000, max: 60000, errorRate: 0, conflictRate: 0 }], { readP95Ms: 500 })
+  assert.equal(small[5], null)
+  assert.equal(small[6], null)
+  assert.equal(small[7], '60.0 s')
 })
 
 test('tagRowsFromSummary reads k6 submetrics', () => {

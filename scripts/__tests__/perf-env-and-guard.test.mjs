@@ -114,8 +114,8 @@ test('comparability guard flags migration head and dataset age without refusing'
 
 test('compareTagRows computes deltas and marks time-relative tags', () => {
   const rows = compareTagRows(
-    [{ name: 'people.list:list', p50: 100, p95: 200, count: 10 }, { name: 'deals.summary', p50: 300, p95: 600, count: 5 }],
-    [{ name: 'people.list:list', p50: 110, p95: 300, count: 12 }, { name: 'deals.summary', p50: 300, p95: 600, count: 5 }, { name: 'new.tag', p50: 1, p95: 2, count: 1 }],
+    [{ name: 'people.list:list', p50: 100, p95: 200, count: 30 }, { name: 'deals.summary', p50: 300, p95: 600, count: 25 }],
+    [{ name: 'people.list:list', p50: 110, p95: 300, count: 32 }, { name: 'deals.summary', p50: 300, p95: 600, count: 25 }, { name: 'new.tag', p50: 1, p95: 2, count: 1 }],
     { timeRelativeComparable: false },
   )
   const people = rows.find((row) => row.name === 'people.list:list')
