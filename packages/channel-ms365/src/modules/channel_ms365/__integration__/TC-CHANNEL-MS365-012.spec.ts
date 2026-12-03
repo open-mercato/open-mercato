@@ -24,6 +24,8 @@ import {
   type SandboxUser,
 } from './helpers/contactsImportFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 const CONTACT_IDS = ['ui12-1', 'ui12-2', 'ui12-3']
 const EVENTS_STREAM_ROUTE = '**/api/events/stream**'
 const PROGRESS_ACTIVE_ROUTE = '**/api/progress/active**'

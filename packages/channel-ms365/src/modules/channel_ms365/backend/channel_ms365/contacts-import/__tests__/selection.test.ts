@@ -117,7 +117,7 @@ describe('contacts import selection helpers', () => {
       personEntityId: `person-${index}`,
     }))
     results.push({ index: 150, outcome: 'skipped', personEntityId: 'person-skipped' })
-    const links = buildImportedPeopleLinks({ results })
+    const links = buildImportedPeopleLinks({ results }, '/backend/customers/people')
     expect(links).toHaveLength(2)
     const firstIds = new URL(links[0], 'http://localhost').searchParams.get('ids')?.split(',') ?? []
     const secondIds = new URL(links[1], 'http://localhost').searchParams.get('ids')?.split(',') ?? []

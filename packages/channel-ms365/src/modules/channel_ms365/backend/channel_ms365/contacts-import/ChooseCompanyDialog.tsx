@@ -1,9 +1,12 @@
+"use client"
+
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { LookupSelect, type LookupSelectItem } from '@open-mercato/ui/backend/inputs/LookupSelect'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 
 const COMPANIES_LOOKUP_PATH = '/api/customers/companies'
 const LOOKUP_PAGE_SIZE = 20
@@ -40,6 +43,7 @@ export function ChooseCompanyDialog({
   onSelect: (company: ChosenCompany) => void
 }) {
   const t = useT()
+  const customersEnabled = useModuleEnabled('customers')
   const [value, setValue] = React.useState<string | null>(null)
   const itemsRef = React.useRef<Map<string, LookupSelectItem>>(new Map())
 
@@ -48,6 +52,7 @@ export function ChooseCompanyDialog({
   }, [open])
 
   const fetchItems = React.useCallback(async (query: string): Promise<LookupSelectItem[]> => {
+    if (customersEnabled === false) return []
     const params = new URLSearchParams({
       page: '1',
       pageSize: String(LOOKUP_PAGE_SIZE),
@@ -64,7 +69,7 @@ export function ChooseCompanyDialog({
       .filter((item): item is LookupSelectItem => item !== null)
     for (const item of items) itemsRef.current.set(item.id, item)
     return items
-  }, [t])
+  }, [customersEnabled, t])
 
   const confirm = React.useCallback(() => {
     if (!value) return

@@ -2,7 +2,6 @@ export const CONTACTS_IMPORT_PAGE_PATH = '/backend/channel_ms365/contacts-import
 export const CONTACTS_STATUS_PATH = '/api/channel_ms365/contacts/status'
 export const CONTACTS_LIST_PATH = '/api/channel_ms365/contacts'
 export const CONTACT_IMPORTS_PATH = '/api/channel_ms365/contacts/imports'
-export const PEOPLE_LIST_PATH = '/backend/customers/people'
 export const COMMUNICATION_CHANNELS_PROFILE_PATH = '/backend/profile/communication-channels'
 export const MS365_INTEGRATION_PATH = '/backend/integrations/channel_ms365'
 export const CONTACTS_PAGE_SIZE = 50

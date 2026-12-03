@@ -2,7 +2,6 @@ import {
   IMPORTED_PEOPLE_LINK_CHUNK,
   MAX_COMPANY_NAME_LENGTH,
   MAX_PERSON_NAME_LENGTH,
-  PEOPLE_LIST_PATH,
   type CompanyDecision,
   type ContactCandidate,
   type ContactRowDraft,
@@ -151,10 +150,10 @@ export function importedPersonIds(record: Pick<ImportRecord, 'results'>): string
   return Array.from(ids)
 }
 
-export function buildImportedPeopleLinks(record: Pick<ImportRecord, 'results'>): string[] {
+export function buildImportedPeopleLinks(record: Pick<ImportRecord, 'results'>, peopleListPath: string): string[] {
   return chunk(importedPersonIds(record), IMPORTED_PEOPLE_LINK_CHUNK).map((ids) => {
     const params = new URLSearchParams({ ids: ids.join(',') })
-    return `${PEOPLE_LIST_PATH}?${params.toString()}`
+    return `${peopleListPath}?${params.toString()}`
   })
 }
 

@@ -37,6 +37,8 @@ import {
   type SandboxUser,
 } from './helpers/contactsImportFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 const STUCK_SECONDS = 100
 const ABANDONED_SECONDS = 3_600
 const MANAGED_WORKERS_REASON =

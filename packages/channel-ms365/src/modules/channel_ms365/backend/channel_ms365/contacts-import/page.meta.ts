@@ -9,7 +9,7 @@ export const metadata: PageMetadata = {
   pageGroupKey: 'customers.nav.group',
   navHidden: true,
   breadcrumb: [
-    { label: 'People', labelKey: 'customers.nav.people', href: '/backend/customers/people' },
+    { label: 'People', labelKey: 'customers.nav.people' },
   ],
 }
 

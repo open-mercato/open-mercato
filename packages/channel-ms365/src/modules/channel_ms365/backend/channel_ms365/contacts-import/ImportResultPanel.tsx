@@ -1,6 +1,9 @@
+"use client"
+
 import * as React from 'react'
 import Link from 'next/link'
 import { Users } from 'lucide-react'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
@@ -20,6 +23,8 @@ import {
 import { buildImportedPeopleLinks, possibleDuplicateItems } from './selection'
 import type { ImportRecord, ImportResultEntry, SubmittedImportItem } from './types'
 
+const PEOPLE_LIST_PATH = '/backend/customers/people'
+
 type ResultRow = {
   id: string
   label: string
@@ -35,7 +40,8 @@ export type ImportResultPanelProps = {
 
 export function ImportResultPanel({ record, submitted, importAnywayPending, onImportAnyway }: ImportResultPanelProps) {
   const t = useT()
-  const peopleLinks = React.useMemo(() => buildImportedPeopleLinks(record), [record])
+  const customersEnabled = useModuleEnabled('customers') !== false
+  const peopleLinks = React.useMemo(() => buildImportedPeopleLinks(record, PEOPLE_LIST_PATH), [record])
   const duplicates = React.useMemo(
     () => possibleDuplicateItems(record, submitted ?? []),
     [record, submitted],
@@ -91,12 +97,12 @@ export function ImportResultPanel({ record, submitted, importAnywayPending, onIm
         const { entry } = row.original
         return (
           <div className="flex flex-wrap gap-3 text-sm">
-            {entry.personEntityId ? (
+            {customersEnabled && entry.personEntityId ? (
               <Link className="text-primary underline-offset-4 hover:underline" href={`/backend/customers/people-v2/${entry.personEntityId}`}>
                 {t('channel_ms365.contactsImport.result.openPerson', 'Person')}
               </Link>
             ) : null}
-            {entry.companyEntityId ? (
+            {customersEnabled && entry.companyEntityId ? (
               <Link className="text-primary underline-offset-4 hover:underline" href={`/backend/customers/companies-v2/${entry.companyEntityId}`}>
                 {t('channel_ms365.contactsImport.result.openCompany', 'Company')}
               </Link>
@@ -105,7 +111,7 @@ export function ImportResultPanel({ record, submitted, importAnywayPending, onIm
         )
       },
     },
-  ], [t])
+  ], [customersEnabled, t])
 
   const status = record.effectiveStatus
 
@@ -128,7 +134,7 @@ export function ImportResultPanel({ record, submitted, importAnywayPending, onIm
         </Alert>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        {peopleLinks.map((href, index) => (
+        {(customersEnabled ? peopleLinks : []).map((href, index) => (
           <Button key={href} asChild variant="outline">
             <Link href={href}>
               <Users aria-hidden="true" />

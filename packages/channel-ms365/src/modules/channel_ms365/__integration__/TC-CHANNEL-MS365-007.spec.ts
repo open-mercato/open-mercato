@@ -21,6 +21,8 @@ import {
   type ErrorBody,
 } from './helpers/contactsImportFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 type StatusBody = {
   channel: { id: string; email: string | null; status: string } | null
   contactsImportEnabled: boolean

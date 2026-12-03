@@ -1,3 +1,5 @@
+"use client"
+
 import * as React from 'react'
 import Link from 'next/link'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -6,6 +8,7 @@ import { FormField } from '@open-mercato/ui/primitives/form-field'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { MAX_PERSON_NAME_LENGTH, type ContactCandidate, type ContactRowDraft } from './types'
 import type { SelectionBlockReason } from './selection'
 
@@ -113,12 +116,13 @@ export function EmailCell({ contact }: { contact: ContactCandidate }) {
 
 export function StateCell({ contact }: { contact: ContactCandidate }) {
   const t = useT()
+  const customersEnabled = useModuleEnabled('customers')
   let badge: React.ReactNode
   if (contact.state === 'imported') {
     badge = (
       <div className="flex flex-col items-start gap-1">
         <StatusBadge variant="success" dot>{t('channel_ms365.contactsImport.states.imported', 'Imported')}</StatusBadge>
-        {contact.importedPersonEntityId ? (
+        {contact.importedPersonEntityId && customersEnabled !== false ? (
           <Link
             className="text-xs text-primary underline-offset-4 hover:underline"
             href={`/backend/customers/people-v2/${contact.importedPersonEntityId}`}

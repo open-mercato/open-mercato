@@ -166,5 +166,7 @@
   "channel_ms365.contactsImport.title": "Import kontaktów z Outlooka",
   "channel_ms365.contactsImport.toolbarButton": "Importuj z Outlooka",
   "channel_ms365.integration.contactsImportEnabled.help": "Pozwala użytkownikom importować kontakty z Outlooka do CRM. Dodaj delegowane uprawnienie Contacts.Read w rejestracji aplikacji Entra; po włączeniu użytkownicy muszą ponownie połączyć skrzynkę. Włącz tę opcję tylko wtedy, gdy organizacja ma podstawę prawną do importu kontaktów.",
-  "channel_ms365.integration.contactsImportEnabled.label": "Zezwalaj na import kontaktów"
+  "channel_ms365.integration.contactsImportEnabled.label": "Zezwalaj na import kontaktów",
+  "channel_ms365.optionalRequires.customers": "Import kontaktów Outlook jako osób i firm w CRM",
+  "channel_ms365.optionalRequires.scheduler": "Codzienne usuwanie starych rekordów importu kontaktów"
 }

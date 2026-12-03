@@ -24,6 +24,8 @@ import {
   type ImportResultEntry,
 } from './helpers/contactsImportFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 function resultEntries(value: unknown): ImportResultEntry[] {
   return Array.isArray(value) ? (value as ImportResultEntry[]) : []
 }

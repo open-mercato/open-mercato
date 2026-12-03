@@ -49,12 +49,11 @@ export async function GET(req: Request, context?: ContactsRouteHandlerContext): 
       organizationId: ctx.organizationId,
       userId: ctx.userId,
     })
-    const activeImport = active
-      ? {
-          id: active.id,
-          progressJobId: active.progressJobId ?? null,
-          effectiveStatus: await resolveImportEffectiveStatus(resolveProgressService(ctx.container), ctx, active),
-        }
+    const activeEffectiveStatus = active
+      ? await resolveImportEffectiveStatus(resolveProgressService(ctx.container), ctx, active)
+      : null
+    const activeImport = active && (activeEffectiveStatus === 'queued' || activeEffectiveStatus === 'running')
+      ? { id: active.id, progressJobId: active.progressJobId ?? null, effectiveStatus: activeEffectiveStatus }
       : null
 
     return jsonNoStore({

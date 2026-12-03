@@ -180,14 +180,14 @@ describe('GET /api/channel_ms365/contacts/imports/:id', () => {
     setup()
     findContactImportMock.mockResolvedValue(importRow({ status: 'running', updatedAt: new Date(Date.now() - 6 * 60 * 1000) }))
     const body = await readJson(await GET(request('GET'), idContext()))
-    expect(body).toMatchObject({ status: 'running', effectiveStatus: 'failed' })
+    expect(body).toMatchObject({ status: 'running', effectiveStatus: 'failed', errorCode: 'abandoned' })
   })
 
   it('reports a queued row whose job was cancelled from the top bar as cancelled', async () => {
     setup({ progressService: createProgressService({ status: 'cancelled', cancelRequestedAt: new Date() }) })
     findContactImportMock.mockResolvedValue(importRow({ status: 'queued' }))
     const body = await readJson(await GET(request('GET'), idContext()))
-    expect(body).toMatchObject({ status: 'queued', effectiveStatus: 'cancelled' })
+    expect(body).toMatchObject({ status: 'queued', effectiveStatus: 'cancelled', errorCode: null })
   })
 })
 

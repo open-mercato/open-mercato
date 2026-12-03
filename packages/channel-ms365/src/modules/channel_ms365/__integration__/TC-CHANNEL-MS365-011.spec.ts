@@ -26,6 +26,8 @@ import {
   type SandboxUser,
 } from './helpers/contactsImportFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 const NEW_CONTACT_COUNT = 49
 
 function newContactId(index: number): string {

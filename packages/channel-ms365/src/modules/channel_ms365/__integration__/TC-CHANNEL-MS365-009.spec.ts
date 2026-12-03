@@ -27,6 +27,8 @@ import {
   type ImportResultEntry,
 } from './helpers/contactsImportFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 const MS365_CONTACTS_SOURCE = 'ms365_contacts'
 
 function resultFor(record: ImportRecord, contactId: string): ImportResultEntry {

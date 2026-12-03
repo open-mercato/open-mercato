@@ -25,6 +25,8 @@ import {
   type ErrorBody,
 } from './helpers/contactsImportFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 const FREE_MAIL_DOMAINS_PATH = '/api/customers/settings/free-mail-domains'
 
 /**

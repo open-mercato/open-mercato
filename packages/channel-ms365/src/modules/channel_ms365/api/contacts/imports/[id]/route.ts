@@ -1,3 +1,4 @@
+import { CONTACT_IMPORT_ABANDONED_CODE } from '../../../../lib/contact-import-reconciliation'
 import { z } from 'zod'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -89,7 +90,7 @@ export async function GET(req: Request, context?: ContactsRouteHandlerContext): 
       createdCount: row.createdCount,
       skippedCount: row.skippedCount,
       failedCount: row.failedCount,
-      errorCode: row.errorCode ?? null,
+      errorCode: row.errorCode ?? (effectiveStatus === 'failed' && row.status !== 'failed' ? CONTACT_IMPORT_ABANDONED_CODE : null),
       progressJobId: row.progressJobId ?? null,
       createdAt: toIso(row.createdAt),
       completedAt: toIso(row.completedAt),

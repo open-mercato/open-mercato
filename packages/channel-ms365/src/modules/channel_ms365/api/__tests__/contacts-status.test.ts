@@ -147,14 +147,22 @@ describe('GET /api/channel_ms365/contacts/status', () => {
     expect(progressService.getJob).toHaveBeenCalledWith(JOB_ID, { tenantId: TENANT, organizationId: ORG, userId: USER })
   })
 
-  it('applies reconciliation read-only to a stale active import', async () => {
+  it('does not report a stale import as active once it is effectively terminal', async () => {
     setup()
     resolveContactsAccessMock.mockResolvedValue(grantedAccess())
     findActiveContactImportForUserMock.mockResolvedValue(
       importRow({ status: 'queued', updatedAt: new Date(Date.now() - 31 * 60 * 1000) }),
     )
     const body = await readJson(await GET(request(), routeContext()))
-    expect(body.activeImport).toMatchObject({ effectiveStatus: 'failed' })
+    expect(body.activeImport).toBeNull()
+  })
+
+  it('does not report a queued import cancelled from the top bar as active', async () => {
+    setup({ progressService: { getJob: jest.fn(async () => ({ status: 'cancelled', cancelRequestedAt: new Date() })) } })
+    resolveContactsAccessMock.mockResolvedValue(grantedAccess())
+    findActiveContactImportForUserMock.mockResolvedValue(importRow({ status: 'queued', updatedAt: new Date() }))
+    const body = await readJson(await GET(request(), routeContext()))
+    expect(body.activeImport).toBeNull()
   })
 
   it('answers 401 without an authenticated caller', async () => {
