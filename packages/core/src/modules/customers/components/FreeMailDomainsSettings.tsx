@@ -52,15 +52,16 @@ export function parseDomainList(value: string): string[] {
     .filter((entry) => entry.length > 0)
 }
 
-function isUnexpectedSaveError(error: unknown): boolean {
-  if (error instanceof FreeMailDomainsRequestError) return error.status >= 500
-  return !(error instanceof Error && error.constructor === Error && error.message.trim().length > 0)
-}
-
-const EXPECTED_LOAD_ERROR_NAMES = new Set(['AbortError', 'UnauthorizedError', 'ForbiddenError'])
+const EXPECTED_ERROR_NAMES = new Set(['AbortError', 'UnauthorizedError', 'ForbiddenError'])
 
 function isUnexpectedLoadError(error: unknown): boolean {
-  return !(error instanceof Error && EXPECTED_LOAD_ERROR_NAMES.has(error.name))
+  return !(error instanceof Error && EXPECTED_ERROR_NAMES.has(error.name))
+}
+
+function isUnexpectedSaveError(error: unknown): boolean {
+  if (error instanceof FreeMailDomainsRequestError) return error.status >= 500
+  if (!isUnexpectedLoadError(error)) return false
+  return !(error instanceof Error && error.constructor === Error && error.message.trim().length > 0)
 }
 
 function reportUiError(error: unknown, operation: 'load' | 'save'): void {

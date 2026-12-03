@@ -21,6 +21,7 @@ import {
   enforceContactsRateLimit,
   handleContactsRouteError,
   jsonNoStore,
+  reportContactsRouteError,
   resolveContactMatchService,
   resolveContactsRouteContext,
   validationErrorResponse,
@@ -117,6 +118,7 @@ export async function GET(req: Request, context?: ContactsRouteHandlerContext): 
       const classified = classifyContactsGraphError(error)
       if (!classified) throw error
       if (classified.code === 'provider_unavailable') {
+        reportContactsRouteError(error, 'channel_ms365.contacts_provider_unavailable')
         return contactsErrorResponse(ctx.translate, 503, 'provider_unavailable', {
           ...(classified.retryAfterMs !== undefined ? { retryAfterMs: classified.retryAfterMs } : {}),
         })

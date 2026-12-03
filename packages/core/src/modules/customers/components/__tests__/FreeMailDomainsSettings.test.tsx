@@ -185,6 +185,20 @@ describe('FreeMailDomainsSettings', () => {
     )
   })
 
+  it('does not report a forbidden save', async () => {
+    apiCallMock.mockResolvedValue({ ok: true, status: 200, result: loaded })
+    const forbidden = new Error('Forbidden')
+    forbidden.name = 'ForbiddenError'
+    runMutationMock.mockRejectedValueOnce(forbidden)
+
+    renderWithProviders(<FreeMailDomainsSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Save free-mail domains' }))
+
+    await waitFor(() => expect(flash).toHaveBeenCalled())
+    expect(reportTelemetryError).not.toHaveBeenCalled()
+  })
+
   it('shows a mutation-guard block without reporting it', async () => {
     apiCallMock.mockResolvedValue({ ok: true, status: 200, result: loaded })
     runMutationMock.mockRejectedValueOnce(new Error('Blocked by the record lock'))

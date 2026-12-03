@@ -265,6 +265,10 @@ describe('GET /api/channel_ms365/contacts', () => {
     const response = await GET(request(), routeContext())
     expect(response.status).toBe(503)
     expect(await readJson(response)).toEqual({ error: expect.any(String), code: 'provider_unavailable', retryAfterMs: 5000 })
+    expect(reportErrorMock).toHaveBeenCalledWith(
+      throttled,
+      expect.objectContaining({ module: 'channel_ms365', code: 'channel_ms365.contacts_provider_unavailable' }),
+    )
   })
 
   it('returns the shared 429 body when the per-user limit is exceeded', async () => {

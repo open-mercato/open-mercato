@@ -42,8 +42,8 @@ function completedRecord(): ImportRecord {
     failedCount: 0,
     errorCode: null,
     progressJobId: null,
-    createdAt: '2026-12-03T08:00:00.000Z',
-    completedAt: '2026-12-03T08:01:00.000Z',
+    createdAt: '2025-01-01T08:00:00.000Z',
+    completedAt: '2025-01-01T08:01:00.000Z',
     results: [{ index: 0, outcome: 'created', personEntityId: 'person-1', companyEntityId: 'company-1' }],
   }
 }

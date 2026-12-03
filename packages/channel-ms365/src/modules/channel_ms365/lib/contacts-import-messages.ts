@@ -1,4 +1,5 @@
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const CONTACTS_IMPORT_ERROR_FALLBACKS: Record<string, string> = {
   channel_not_connected: 'Your Microsoft 365 mailbox is not connected.',
@@ -25,7 +26,11 @@ export async function translateContactsImportError(code: string): Promise<string
   try {
     const { translate } = await resolveTranslations()
     return translate(`channel_ms365.contactsImport.errors.${code}`, fallback)
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'channel_ms365',
+      code: 'channel_ms365.contacts_import_translate_failed',
+    })
     return fallback
   }
 }
