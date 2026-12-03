@@ -171,5 +171,12 @@ export const openApi = createWmsCrudOpenApi({
     schema: z.object({ id: z.string().uuid() }),
     responseSchema: defaultOkResponseSchema,
     description: 'Soft-deletes a warehouse location by id.',
+    errors: [
+      {
+        status: 409,
+        description: 'The location still holds stock (code `location_has_stock`) or was moved to another warehouse meanwhile (code `location_moved`)',
+        schema: z.object({ error: z.string(), code: z.enum(['location_has_stock', 'location_moved']) }),
+      },
+    ],
   },
 })
