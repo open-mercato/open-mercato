@@ -211,6 +211,19 @@ external TLS proxy, upstream services and certificate signatures have their
 own configuration. If you configure a custom set of TLS groups in Traefik,
 keep the hybrid group enabled on the routers where it is required.
 
+Run the transport regression from the repository root on Linux with Node.js,
+Docker Compose 2.24.4 or later, and OpenSSL 3.5 or later.
+
+```bash
+OM_TEST_TRAEFIK_TLS=1 node --test scripts/__tests__/fullapp-traefik-tls.test.mjs
+```
+
+The test extracts the pinned Traefik binary and exercises the rendered Compose
+router labels with a loopback Docker API fixture, an isolated upstream, and a
+trusted fixture certificate. It checks hybrid and classical TLS, platform and
+verified-customer routing, ForwardAuth denial for an unknown host, HTTP
+redirects, and HSTS. Live ACME issuance remains a staging check.
+
 Use OpenSSL 3.5 or later from a client machine. Set `HOST` to the platform
 hostname and repeat for a verified customer hostname with a trusted
 certificate. For a staging certificate, supply the appropriate trust bundle

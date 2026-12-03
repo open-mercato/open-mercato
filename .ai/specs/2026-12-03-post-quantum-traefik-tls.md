@@ -40,6 +40,8 @@ This feature operates at the deployment transport layer. The existing app, domai
 | Operators assume coverage extends through a CDN or to private backend traffic | Record the terminating endpoint and the group actually negotiated at each tested hop. Document the separately managed certificate and internal transport. |
 | A hostname has a valid route but lacks a trusted certificate, or a CA switch loads a staging certificate | Test platform ACME issuance through staging and provision the intended customer hostnames explicitly. Keep staging and production state files separate and preserve the existing ACME volume during recreation or rollback. |
 
+The opt-in `scripts/__tests__/fullapp-traefik-tls.test.mjs` regression loads the rendered Compose router labels into the pinned Traefik binary and checks the first three acceptance scenarios, HTTP redirects, and HSTS with loopback fixtures. `scripts/__tests__/fullapp-compose-traefik-ports.test.mjs` covers the Compose modes, ACME directory selection, and separate production and staging state paths.
+
 Local probes loaded the rendered production Compose configuration into the exact executable from the pinned image with a loopback Docker API fixture. Hybrid and classical TLS, the platform and customer routes, and local Pebble TLS-ALPN-01 issuance for the platform passed. ACME issuance from the live CA and traffic through the deployed Traefik listener remain operator acceptance checks.
 
 ## Changelog
