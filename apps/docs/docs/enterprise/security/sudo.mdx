@@ -34,6 +34,8 @@ Sudo policies are resolved hierarchically. A more specific scope takes precedenc
 
 Developer-declared defaults in `security.sudo.ts` serve as the baseline. Admins can override any field — including TTL, challenge method, and scope — without changing application code.
 
+A narrower configuration cannot switch off step-up that a broader, administrator-created configuration enables for the same target: the most specific enabled configuration applies instead. Developer defaults can still be disabled at tenant or organisation level. Configurations without an organization apply to the whole tenant, so only super admins and administrators with access to all organizations can create, change or delete them.
+
 ## Use cases
 
 Typical operations protected with sudo:

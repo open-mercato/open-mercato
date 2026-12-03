@@ -87,9 +87,12 @@ function renderPage() {
 describe('SSO config detail page error surfacing', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    apiCallMock.mockReset()
+    apiCallOrThrowMock.mockReset()
     apiCallMock.mockImplementation(async (url: string) => {
       if (url.startsWith('/api/auth/roles')) return respond({ items: [{ id: 'r1', name: 'admin' }, { id: 'r2', name: 'employee' }] })
       if (url.startsWith('/api/sso/scim/')) return respond({ items: [] })
+      if (url.endsWith('/domains')) return respond({ domains: CONFIG.allowedDomains, verification: [], ownershipEnforced: true })
       return respond(CONFIG)
     })
     apiCallOrThrowMock.mockRejectedValue(refusal(CEILING_MESSAGE))
@@ -128,7 +131,14 @@ describe('SSO config detail page error surfacing', () => {
 
   it('uses the loaded version for General save and refreshes the version from the conflict action', async () => {
     const latest = { ...CONFIG, updatedAt: '2026-11-01T00:00:00.001Z', clientId: 'current-client' }
-    apiCallMock.mockResolvedValueOnce(respond(CONFIG)).mockResolvedValueOnce(respond(latest))
+    let configFetches = 0
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/auth/roles')) return respond({ items: [{ id: 'r1', name: 'admin' }, { id: 'r2', name: 'employee' }] })
+      if (url.startsWith('/api/sso/scim/')) return respond({ items: [] })
+      if (url.endsWith('/domains')) return respond({ domains: CONFIG.allowedDomains, verification: [], ownershipEnforced: true })
+      configFetches += 1
+      return respond(configFetches === 1 ? CONFIG : latest)
+    })
     apiCallOrThrowMock.mockRejectedValueOnce(Object.assign(new Error('record_modified'), {
       status: 409,
       body: {
