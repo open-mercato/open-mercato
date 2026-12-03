@@ -73,7 +73,7 @@ describe('company list hierarchy', () => {
     expect(payload.items).toEqual([
       expect.objectContaining({ id: childId, parent_company_id: parentId }),
       expect.objectContaining({ id: parentId, parent_company_id: null }),
-      { id: missingId, parent_company_id: null },
+      { id: missingId, created_by_user_id: null, parent_company_id: null },
     ])
   })
 

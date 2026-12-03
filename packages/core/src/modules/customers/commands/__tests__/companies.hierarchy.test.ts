@@ -138,6 +138,7 @@ function fixture(store = new CompanyStore()) {
   const logs = new Map<string, Record<string, unknown>>()
   const services: Record<string, unknown> = {
     em: store,
+    rbacService: { userHasAllFeaturesWithEntityManager: jest.fn(async () => true) },
     dataEngine: { markOrmEntityChange, setCustomFields: jest.fn(async () => undefined), flushOrmEntityChanges: jest.fn(async () => undefined) },
     eventBus: { emitEvent: jest.fn(async () => undefined) },
     actionLogService: {
@@ -233,6 +234,14 @@ describe('company parent removal and replay', () => {
     expect(store.locks).toBe(1)
     expect(store.entity?.id).toBe(companyId)
     expect(store.nativeDelete).not.toHaveBeenCalled()
+  })
+
+  it('restores the parent when update undo recreates the profile', async () => {
+    const { store, ctx } = fixture(new CompanyStore().seed(parentB))
+    store.profile = null
+    await update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentA)) })
+    expect(store.profile?.parentCompanyId).toBe(parentA)
+    expect(store.locks).toBe(1)
   })
 
   it('takes the hierarchy lock before locking the company row for delete', async () => {

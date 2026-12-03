@@ -113,7 +113,7 @@ describe('CompanyDetailTabs', () => {
     )
     expect(screen.queryByRole('tab', { name: /people/i })).not.toBeInTheDocument()
     expect(screen.getByRole('tab', { name: /deals/i })).toBeInTheDocument()
-    expect(onTabChange).toHaveBeenCalledWith('deals')
+    expect(onTabChange).toHaveBeenCalledWith('hierarchy')
   })
 
   it('folds overflowing tabs into a More menu instead of scrolling the strip (#7487)', () => {
