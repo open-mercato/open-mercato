@@ -698,6 +698,7 @@ export async function disposeContactsImportSandbox(sandbox: ContactsImportSandbo
         'channel_ms365_contact_import_links',
         'channel_ms365_contact_imports',
         'communication_channels',
+        'customer_dictionary_entries',
         'customer_settings',
         'progress_jobs',
       ]) {

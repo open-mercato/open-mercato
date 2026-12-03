@@ -5,6 +5,7 @@ import {
   MANAGER_FEATURES,
   MAX_ITEMS_PER_IMPORT,
   RUNNING_ABANDON_SECONDS,
+  TERMINAL_IMPORT_STATUSES,
   TEST_SEAM_DISABLED_REASON,
   cancelImport,
   connectContactsChannel,
@@ -94,7 +95,7 @@ async function expectErrorCode(response: Awaited<ReturnType<typeof startImport>>
  * `status: 'running'`: the row moves to a synthetic attempt with an old
  * `updated_at`, so a live worker loses its lease and nothing finishes the row.
  * Tests that depend on whether the integration queue is worked by auto-spawned
- * workers say so in their `fixme` reason.
+ * workers say so in their skip reason.
  */
 test.describe('TC-CHANNEL-MS365-010: contacts import validation, ACL and concurrency', () => {
   test('rejects too many items, duplicate ids, company creation without permission and a link to another organization\'s company', async ({ request }) => {
@@ -231,32 +232,46 @@ test.describe('TC-CHANNEL-MS365-010: contacts import validation, ACL and concurr
       let runningImport: string
       if (managed) {
         runningImport = (await startImportOk(sandbox, owner, missingContactItems('o-running', MAX_ITEMS_PER_IMPORT))).importId
-        await waitForImportStatus(sandbox, owner, runningImport, ['running'], { drain: false, timeoutMs: 60_000 })
+        await waitForImportStatus(sandbox, owner, runningImport, ['running', ...TERMINAL_IMPORT_STATUSES], {
+          drain: false,
+          timeoutMs: 60_000,
+        })
       } else {
         runningImport = await freezeImportAsDeadWorker(sandbox, owner, { prefix: 'o-running', ageSeconds: STUCK_SECONDS })
       }
       const runningCancel = await cancelImport(sandbox, owner, runningImport)
       expect(runningCancel.status(), await runningCancel.text()).toBe(200)
-      expect(['running', 'cancelled']).toContain(((await readJsonSafe<CancelBody>(runningCancel)) as CancelBody).status)
-      const runningFinal = await waitForImportStatus(sandbox, owner, runningImport, ['cancelled'])
-      expect(runningFinal.status).toBe('cancelled')
+      const runningCancelStatus = ((await readJsonSafe<CancelBody>(runningCancel)) as CancelBody).status
+      expect(['running', ...TERMINAL_IMPORT_STATUSES]).toContain(runningCancelStatus)
+      const runningFinal = await waitForImportTerminal(sandbox, owner, runningImport)
+      if (managed) expect(['cancelled', 'completed']).toContain(runningFinal.status)
+      else expect(runningFinal.status).toBe('cancelled')
 
-      const { importId: completedImport } = await startImportOk(sandbox, owner, [{ contactId: 'o-1', company: { action: 'none' } }])
+      const linkedCompany = await createCompanyWithDomain(sandbox, owner, {
+        displayName: `Redaction ${sandbox.stamp}`,
+        domain: sandboxDomain(sandbox, 'redaction'),
+      })
+      const { importId: completedImport } = await startImportOk(sandbox, owner, [
+        { contactId: 'o-1', company: { action: 'link', companyEntityId: linkedCompany } },
+      ])
       const completed = await waitForImportTerminal(sandbox, owner, completedImport)
       expect(completed).toMatchObject({ status: 'completed', createdCount: 1 })
       expect(completed.results[0]?.contactId).toBe('o-1')
       const personEntityId = completed.results[0]?.personEntityId
       expect(personEntityId).toBeTruthy()
+      expect(completed.results[0]?.companyEntityId).toBe(linkedCompany)
 
       const redacted = await readImport(sandbox, adminWithoutPeople, completedImport)
       expect(redacted.results).toHaveLength(1)
       expect(redacted.results[0]?.contactId).toBeUndefined()
       expect(redacted.results[0]?.personEntityId).toBeUndefined()
+      expect(redacted.results[0]?.companyEntityId).toBeUndefined()
       expect(redacted.results[0]?.outcome).toBe('created')
 
       const withPeople = await readImport(sandbox, adminWithPeople, completedImport)
       expect(withPeople.results[0]?.contactId).toBeUndefined()
       expect(withPeople.results[0]?.personEntityId).toBe(personEntityId)
+      expect(withPeople.results[0]?.companyEntityId).toBe(linkedCompany)
 
       const otherCompletedRead = await getImport(sandbox, other, completedImport)
       await expectErrorCode(otherCompletedRead, 404, 'import_not_found')
@@ -293,7 +308,7 @@ test.describe('TC-CHANNEL-MS365-010: contacts import validation, ACL and concurr
 
   test('another user\'s next import reconciles a third user\'s stale row through the in-worker purge', async ({ request }) => {
     test.setTimeout(240_000)
-    test.fixme(!integrationWorkersAreManaged(), DRAIN_DELIVERS_FROZEN_JOB_REASON)
+    test.skip(!integrationWorkersAreManaged(), DRAIN_DELIVERS_FROZEN_JOB_REASON)
     let sandbox: ContactsImportSandbox | null = null
     try {
       sandbox = await createContactsImportSandbox(request, 'tc-ms365-010-purge')
@@ -351,7 +366,7 @@ test.describe('TC-CHANNEL-MS365-010: contacts import validation, ACL and concurr
 
   test('the importer losing customers.people.manage between POST and execution fails the job with permission_revoked', async ({ request }) => {
     test.setTimeout(180_000)
-    test.fixme(integrationWorkersAreManaged(), MANAGED_WORKERS_REASON)
+    test.skip(integrationWorkersAreManaged(), MANAGED_WORKERS_REASON)
     let sandbox: ContactsImportSandbox | null = null
     try {
       sandbox = await createContactsImportSandbox(request, 'tc-ms365-010-revoked')

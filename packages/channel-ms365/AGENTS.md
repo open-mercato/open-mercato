@@ -11,7 +11,7 @@ Microsoft 365 / Exchange Online email channel provider for the Communications Hu
 
 | File | Purpose |
 |------|---------|
-| `integration.ts` | `IntegrationDefinition` (tenant credential fields: client id / secret / tenant id / scopes, `healthCheck.service`, detail widget spot) |
+| `integration.ts` | `IntegrationDefinition` (tenant credential fields: client id / secret / tenant id / scopes, the `contactsImportEnabled` boolean that turns on Outlook contacts import and its `Contacts.Read` scope, `healthCheck.service`, detail widget spot) |
 | `di.ts` | `register(container)` — registers the adapter AND `channelMs365HealthCheck` under the exact `healthCheck.service` name |
 | `setup.ts` | Registers the adapter at import time; declares `defaultRoleFeatures` |
 | `acl.ts` | `channel_ms365.view`, `channel_ms365.configure`, `channel_ms365.contacts.import` |

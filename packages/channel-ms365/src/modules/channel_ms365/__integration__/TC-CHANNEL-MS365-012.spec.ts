@@ -200,7 +200,7 @@ test.describe('TC-CHANNEL-MS365-012: contacts import progress and result', () =>
 
   test('a queued import shows the Import queued Alert and can be cancelled from the page', async ({ page, request }) => {
     test.setTimeout(180_000)
-    test.fixme(integrationWorkersAreManaged(), QUEUED_REASON)
+    test.skip(integrationWorkersAreManaged(), QUEUED_REASON)
     let sandbox: ContactsImportSandbox | null = null
     try {
       sandbox = await createContactsImportSandbox(request, 'tc-ms365-012-queued')

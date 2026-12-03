@@ -67,7 +67,7 @@
   "channel_ms365.contactsImport.errors.import_not_found": "가져오기를 찾을 수 없습니다.",
   "channel_ms365.contactsImport.errors.invalid_cursor": "연락처 목록이 변경되었습니다. 첫 페이지를 다시 표시합니다.",
   "channel_ms365.contactsImport.errors.organization_scope_required": "연락처를 가져오려면 하나의 조직을 선택하세요.",
-  "channel_ms365.contactsImport.errors.permission_revoked": "가져오기가 실행되기 전에 권한이 변경되어 아무것도 가져오지 않았습니다.",
+  "channel_ms365.contactsImport.errors.permission_revoked": "권한이 변경되어 가져오기가 중지되었습니다.",
   "channel_ms365.contactsImport.errors.progress_unavailable": "진행 상황 추적을 사용할 수 없어 가져오기를 시작하지 못했습니다.",
   "channel_ms365.contactsImport.errors.provider_unavailable": "Microsoft 365가 응답하지 않습니다. 잠시 후 다시 시도하세요.",
   "channel_ms365.contactsImport.errors.rate_limited": "요청이 너무 많습니다. 잠시 기다린 후 다시 시도하세요.",

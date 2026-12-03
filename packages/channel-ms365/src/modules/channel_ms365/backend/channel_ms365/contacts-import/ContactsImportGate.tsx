@@ -15,6 +15,7 @@ import {
   CONTACTS_IMPORT_PAGE_PATH,
   MS365_INTEGRATION_PATH,
 } from './types'
+import { reportContactsImportUiError } from './uiErrors'
 
 const CONFIGURE_FEATURE = 'channel_ms365.configure'
 const ORGANIZATION_SWITCHER_PATH = '/api/directory/organization-switcher'
@@ -56,7 +57,7 @@ function OtherOrganizationGate({ organizationId, organizationName }: { organizat
         if (cancelled || !call.ok) return
         setResolvedName(findOrganizationName(call.result?.items, organizationId))
       })
-      .catch(() => {})
+      .catch((error: unknown) => reportContactsImportUiError(error, 'organization_lookup'))
     return () => { cancelled = true }
   }, [organizationId, organizationName])
 

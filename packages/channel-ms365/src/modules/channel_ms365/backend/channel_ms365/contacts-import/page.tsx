@@ -41,6 +41,7 @@ import {
 } from './selection'
 import { useCursorPager } from './useCursorPager'
 import { useRefetchOnVisible } from './useImportRefetchTriggers'
+import { guardBlockMessage, reportContactsImportUiError } from './uiErrors'
 import {
   MAX_ITEMS_PER_IMPORT,
   isGateCode,
@@ -115,6 +116,8 @@ export default function ContactsImportPage() {
   const [liveJob, setLiveJob] = React.useState<ProgressJobDto | null>(null)
   const trackedIdRef = React.useRef<string | null>(null)
   const completedImportsRef = React.useRef<Set<string>>(new Set())
+  const scopeVersionRef = React.useRef(scopeVersion)
+  scopeVersionRef.current = scopeVersion
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -171,6 +174,7 @@ export default function ContactsImportPage() {
         setImportRecord(null)
         return
       }
+      reportContactsImportUiError(error, 'import_refresh')
       flash(errorLabel(t, isContactsImportApiError(error) ? error.code : null), 'error')
     }
   }, [handleImportRecord, t])
@@ -211,6 +215,7 @@ export default function ContactsImportPage() {
           setStatusState({ phase: 'ready', status: null })
           return
         }
+        reportContactsImportUiError(error, 'status_load')
         const message = isContactsImportApiError(error) && hasErrorLabel(error.code)
           ? errorLabel(t, error.code)
           : t('channel_ms365.contactsImport.errors.statusLoad', 'Could not load the contacts import status.')
@@ -261,6 +266,7 @@ export default function ContactsImportPage() {
           setContactsError(errorLabel(t, 'rate_limited'))
           return
         }
+        reportContactsImportUiError(error, 'contacts_load')
         setContactsError(
           isContactsImportApiError(error) && hasErrorLabel(error.code)
             ? errorLabel(t, error.code)
@@ -406,8 +412,20 @@ export default function ContactsImportPage() {
     },
   ], [canCreateCompanies, canImport, draftFor, pageCheckboxState, selectableOnPage.length, t, togglePage, updateDraft])
 
+  const attachActiveImport = React.useCallback(async (submittedScopeVersion: number) => {
+    try {
+      const loaded = await fetchContactsStatus()
+      if (scopeVersionRef.current !== submittedScopeVersion || !loaded.activeImport) return
+      attachImport({ importId: loaded.activeImport.id, progressJobId: loaded.activeImport.progressJobId })
+      await refreshImport(loaded.activeImport.id)
+    } catch (error) {
+      reportContactsImportUiError(error, 'status_load')
+    }
+  }, [attachImport, refreshImport])
+
   const submitImport = React.useCallback(async (items: SubmittedImportItem[]) => {
     if (!items.length) return
+    const submittedScopeVersion = scopeVersionRef.current
     setSubmitting(true)
     try {
       const created = await runMutation({
@@ -419,6 +437,7 @@ export default function ContactsImportPage() {
         },
         mutationPayload: { itemCount: items.length },
       })
+      if (scopeVersionRef.current !== submittedScopeVersion) return
       const submittedIds = new Set(items.map((item) => item.contactId))
       setDrafts((prev) => {
         const next = { ...prev }
@@ -432,13 +451,15 @@ export default function ContactsImportPage() {
       setImportRecord(queuedRecord(created.importId, created.progressJobId ?? null, items.length))
       flash(t('channel_ms365.contactsImport.flash.started', 'Import started for {count} contacts.', { count: items.length }), 'info')
     } catch (error) {
+      if (scopeVersionRef.current !== submittedScopeVersion) return
       const gateState = gateFromError(error)
       if (gateState) {
         setContactsGate(gateState)
         return
       }
+      reportContactsImportUiError(error, 'import_start')
       if (!isContactsImportApiError(error)) {
-        flash(errorLabel(t, null), 'error')
+        flash(guardBlockMessage(error) ?? errorLabel(t, null), 'error')
         return
       }
       const fieldErrorValues = Object.values(error.body.fieldErrors ?? {})
@@ -448,10 +469,11 @@ export default function ContactsImportPage() {
         ?? (error.status === 403 ? 'forbidden' : null)
         ?? (error.status === 429 ? 'rate_limited' : null)
       flash(hasErrorLabel(code) ? errorLabel(t, code) : error.body.error ?? errorLabel(t, null), 'error')
+      if (code === 'import_in_progress') await attachActiveImport(submittedScopeVersion)
     } finally {
       setSubmitting(false)
     }
-  }, [attachImport, retryLastMutation, runMutation, t])
+  }, [attachActiveImport, attachImport, retryLastMutation, runMutation, t])
 
   const handleImportClick = React.useCallback(async () => {
     if (!selected.length || selected.length > maxItems) return
@@ -502,7 +524,8 @@ export default function ContactsImportPage() {
       })
       await refreshImport(importId)
     } catch (error) {
-      flash(errorLabel(t, isContactsImportApiError(error) ? error.code : null), 'error')
+      reportContactsImportUiError(error, 'import_cancel')
+      flash(guardBlockMessage(error) ?? errorLabel(t, isContactsImportApiError(error) ? error.code : null), 'error')
     } finally {
       setCancelling(false)
     }
@@ -578,7 +601,7 @@ export default function ContactsImportPage() {
                     : t('channel_ms365.contactsImport.running.description', 'Contacts are being imported. You can leave this page; progress is also shown in the top bar.')}
                 </AlertDescription>
               </Alert>
-              {canViewProgress ? (
+              {canViewProgress && tracked.progressJobId ? (
                 <LiveImportProgress
                   progressJobId={tracked.progressJobId}
                   onRefetch={handleLiveRefetch}

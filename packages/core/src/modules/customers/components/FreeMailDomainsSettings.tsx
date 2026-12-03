@@ -13,9 +13,11 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const SETTINGS_PATH = '/api/customers/settings/free-mail-domains'
 const SAVE_CONTEXT_ID = 'customers-free-mail-domains-settings'
+const UI_ERROR_CODE = 'customers.free_mail_settings_ui_failed'
 
 export type FreeMailDomainsPayload = {
   defaults: string[]
@@ -48,6 +50,15 @@ export function parseDomainList(value: string): string[] {
     .split(/[\s,;]+/)
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0)
+}
+
+function isUnexpectedSaveError(error: unknown): boolean {
+  if (error instanceof FreeMailDomainsRequestError) return error.status >= 500
+  return !(error instanceof Error && error.constructor === Error && error.message.trim().length > 0)
+}
+
+function reportUiError(error: unknown, operation: 'load' | 'save'): void {
+  reportTelemetryError(error, { module: 'customers', code: UI_ERROR_CODE, attributes: { operation } })
 }
 
 function isPayload(value: unknown): value is FreeMailDomainsPayload {
@@ -107,7 +118,8 @@ export function FreeMailDomainsSettings() {
         }
         applyPayload(normalizePayload(call.result))
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        reportUiError(error, 'load')
         if (!cancelled) setLoadError(t('customers.settings.freeMailDomains.loadError', 'Failed to load free-mail domains.'))
       })
       .finally(() => {
@@ -159,6 +171,7 @@ export function FreeMailDomainsSettings() {
       flash(t('customers.settings.freeMailDomains.saved', 'Free-mail domains saved.'), 'success')
     } catch (error) {
       if (surfaceRecordConflict(error, t, { onRefresh: reload })) return
+      if (isUnexpectedSaveError(error)) reportUiError(error, 'save')
       if (error instanceof FreeMailDomainsRequestError && error.body.fieldErrors) {
         const messages = Object.entries(error.body.fieldErrors).map(([path, message]) => {
           const [list, rawIndex] = path.split('.')

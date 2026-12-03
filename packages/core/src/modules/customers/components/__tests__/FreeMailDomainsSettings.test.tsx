@@ -6,6 +6,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import FreeMailDomainsSettings from '../FreeMailDomainsSettings'
 
 type ApiResponse = { ok: boolean; status: number; result: unknown }
@@ -36,6 +37,10 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({
   surfaceRecordConflict: jest.fn(() => false),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: jest.fn(),
 }))
 
 const loaded = {
@@ -134,5 +139,50 @@ describe('FreeMailDomainsSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save free-mail domains' }))
 
     expect(await screen.findByText('bad_domain!: Enter a valid domain name')).toBeTruthy()
+    expect(reportTelemetryError).not.toHaveBeenCalled()
+  })
+
+  it('reports a load request that throws', async () => {
+    const failure = new TypeError('Failed to fetch')
+    apiCallMock.mockRejectedValue(failure)
+
+    renderWithProviders(<FreeMailDomainsSettings />)
+
+    expect(await screen.findByText('Failed to load free-mail domains.')).toBeTruthy()
+    expect(reportTelemetryError).toHaveBeenCalledWith(failure, {
+      module: 'customers',
+      code: 'customers.free_mail_settings_ui_failed',
+      attributes: { operation: 'load' },
+    })
+  })
+
+  it('reports a server-side save failure', async () => {
+    apiCallMock.mockImplementation(async (_path, init) => {
+      if (!init?.method) return { ok: true, status: 200, result: loaded }
+      return { ok: false, status: 500, result: { error: 'Internal error' } }
+    })
+
+    renderWithProviders(<FreeMailDomainsSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Save free-mail domains' }))
+
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Internal error', 'error'))
+    expect(reportTelemetryError).toHaveBeenCalledTimes(1)
+    expect(reportTelemetryError).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 500 }),
+      { module: 'customers', code: 'customers.free_mail_settings_ui_failed', attributes: { operation: 'save' } },
+    )
+  })
+
+  it('shows a mutation-guard block without reporting it', async () => {
+    apiCallMock.mockResolvedValue({ ok: true, status: 200, result: loaded })
+    runMutationMock.mockRejectedValueOnce(new Error('Blocked by the record lock'))
+
+    renderWithProviders(<FreeMailDomainsSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Save free-mail domains' }))
+
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Blocked by the record lock', 'error'))
+    expect(reportTelemetryError).not.toHaveBeenCalled()
   })
 })

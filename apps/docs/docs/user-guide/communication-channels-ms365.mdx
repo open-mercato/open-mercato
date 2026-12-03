@@ -139,7 +139,7 @@ Imported people get the source `ms365_contacts` (an entry in the customers *Sour
 ### What is stored
 
 - Nothing from Outlook is stored until a user imports a contact. The contact list is read live from Graph.
-- While an import runs, the selected items (names and company names the user entered) are stored encrypted and cleared as soon as the job ends. Finished import records keep only outcome codes and record ids. They are deleted after 180 days by a daily retention job that the scheduler runs for each organization; without the scheduler, expired records are deleted the next time someone in the organization imports contacts.
+- While an import runs, the selected items (names and company names the user entered) are stored, encrypted when tenant data encryption is on (`TENANT_DATA_ENCRYPTION`, on by default), and cleared as soon as the job ends. Finished import records keep only outcome codes and record ids. They are deleted after 180 days by a daily retention job that the scheduler runs for each organization; without the scheduler, expired records are deleted the next time someone in the organization imports contacts.
 - For each imported contact, a link between the Outlook contact id and the CRM person prevents importing it twice. Deleting the person deletes the link. Undoing that delete restores the person but not the link: a contact with an email is still recognized by its email, but a contact **without an email** can then be imported a second time.
 
 ### Withdrawing the permission
@@ -154,7 +154,7 @@ If you revoke the Entra grant first, token refresh fails with a consent error an
 
 ### Throughput
 
-Imports run on the `channel-ms365-contacts-import` queue, with 4 parallel imports per worker by default. Set `OM_CHANNEL_MS365_CONTACTS_IMPORT_CONCURRENCY` **before** running `yarn generate` (the value is captured into the generated worker registry), or start the worker with `--concurrency`. Under `worker --all`, `OM_WORKERS_DB_CONNECTION_BUDGET` may lower it.
+Imports run on the `channel-ms365-contacts-import` queue, with 4 parallel imports per worker by default. Set `OM_CHANNEL_MS365_CONTACTS_IMPORT_CONCURRENCY` **before** running `yarn generate` (the value is captured into the generated worker registry), or start the worker with `--concurrency=<n>` (for example `yarn mercato queue worker channel-ms365-contacts-import --concurrency=2`). Under `worker --all`, `OM_WORKERS_DB_CONNECTION_BUDGET` may lower it.
 
 ---
 

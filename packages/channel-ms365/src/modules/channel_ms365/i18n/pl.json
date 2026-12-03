@@ -67,7 +67,7 @@
   "channel_ms365.contactsImport.errors.import_not_found": "Nie znaleziono importu.",
   "channel_ms365.contactsImport.errors.invalid_cursor": "Lista kontaktów się zmieniła. Wyświetlam ponownie pierwszą stronę.",
   "channel_ms365.contactsImport.errors.organization_scope_required": "Wybierz jedną organizację, aby zaimportować kontakty.",
-  "channel_ms365.contactsImport.errors.permission_revoked": "Twoje uprawnienia zmieniły się przed uruchomieniem importu, więc nic nie zostało zaimportowane.",
+  "channel_ms365.contactsImport.errors.permission_revoked": "Twoje uprawnienia zmieniły się, więc import został zatrzymany.",
   "channel_ms365.contactsImport.errors.progress_unavailable": "Nie udało się uruchomić importu, ponieważ śledzenie postępu jest niedostępne.",
   "channel_ms365.contactsImport.errors.provider_unavailable": "Microsoft 365 nie odpowiada. Spróbuj ponownie za chwilę.",
   "channel_ms365.contactsImport.errors.rate_limited": "Zbyt wiele żądań. Poczekaj chwilę i spróbuj ponownie.",

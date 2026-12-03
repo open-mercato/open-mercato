@@ -5,7 +5,10 @@ import * as React from 'react'
 import '@testing-library/jest-dom'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import ContactsImportPage from '../page'
+import { ContactsImportApiError } from '../api'
 import type { ContactCandidate, ContactsImportStatus } from '../types'
 
 type ApiResponse = { ok: boolean; status: number; result: unknown }
@@ -24,6 +27,8 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ reportTelemetryError: jest.fn() }))
 
 let mockScopeVersion = 0
 
@@ -126,6 +131,30 @@ function installRoutes(routes: Routes) {
   })
 }
 
+function runningImport(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'import-1',
+    status: 'running',
+    effectiveStatus: 'running',
+    itemCount: 1,
+    createdCount: 0,
+    skippedCount: 0,
+    failedCount: 0,
+    errorCode: null,
+    progressJobId: 'job-1',
+    createdAt: null,
+    completedAt: null,
+    results: [],
+    ...overrides,
+  }
+}
+
+async function selectAndImport() {
+  fireEvent.click(await screen.findByTestId('contacts-import-select-contact-new'))
+  await waitFor(() => expect(screen.getByTestId('contacts-import-selected-count')).toHaveTextContent('1 selected'))
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Import 1 contacts/ })) })
+}
+
 function contactsCalls(): string[] {
   return mockApiCall.mock.calls
     .map(([path]) => path)
@@ -142,6 +171,8 @@ describe('ContactsImportPage', () => {
   beforeEach(() => {
     mockApiCall.mockReset()
     mockRunMutation.mockReset()
+    jest.mocked(reportTelemetryError).mockClear()
+    jest.mocked(flash).mockClear()
     mockScopeVersion = 0
   })
 
@@ -289,6 +320,87 @@ describe('ContactsImportPage', () => {
     expect(screen.queryByTestId('contacts-import-result')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Cancel import' })).not.toBeInTheDocument()
     expect(importCalls()).toEqual(['/api/channel_ms365/contacts/imports/import-1'])
+  })
+
+  describe('starting an import', () => {
+    const newContactPage = { first: { items: [contact({ contactId: 'contact-new' })], hasMore: false, nextCursor: null } }
+
+    it('reports an unexpected submit failure and shows the generic error', async () => {
+      installRoutes({ status: status(), pages: newContactPage })
+      const failure = new TypeError('Failed to fetch')
+      mockRunMutation.mockRejectedValue(failure)
+
+      renderWithProviders(<ContactsImportPage />)
+      await selectAndImport()
+
+      await waitFor(() => expect(flash).toHaveBeenCalledWith('Something went wrong. Try again.', 'error'))
+      expect(reportTelemetryError).toHaveBeenCalledWith(failure, {
+        module: 'channel_ms365',
+        code: 'channel_ms365.contacts_import_ui_failed',
+        attributes: { operation: 'import_start' },
+      })
+    })
+
+    it('shows the mutation-guard block message without reporting it', async () => {
+      installRoutes({ status: status(), pages: newContactPage })
+      mockRunMutation.mockRejectedValue(new Error('Blocked by the record lock'))
+
+      renderWithProviders(<ContactsImportPage />)
+      await selectAndImport()
+
+      await waitFor(() => expect(flash).toHaveBeenCalledWith('Blocked by the record lock', 'error'))
+      expect(reportTelemetryError).not.toHaveBeenCalled()
+    })
+
+    it('attaches to the already running import on import_in_progress and keeps the selection', async () => {
+      const routes: Routes = { status: status(), pages: newContactPage, importRecord: runningImport() }
+      installRoutes(routes)
+      mockRunMutation.mockImplementation(async () => {
+        routes.status = status({ activeImport: { id: 'import-1', progressJobId: 'job-1', effectiveStatus: 'running' } })
+        throw new ContactsImportApiError(409, { error: 'conflict', code: 'import_in_progress' })
+      })
+
+      renderWithProviders(<ContactsImportPage />)
+      await selectAndImport()
+
+      expect(await screen.findByTestId('contacts-import-active')).toBeInTheDocument()
+      expect(flash).toHaveBeenCalledWith('You already have an import in progress. Wait for it to finish or cancel it.', 'error')
+      expect(importCalls()).toEqual(['/api/channel_ms365/contacts/imports/import-1'])
+      expect(screen.getByTestId('contacts-import-selected-count')).toHaveTextContent('1 selected')
+      expect(reportTelemetryError).not.toHaveBeenCalled()
+    })
+
+    it('does not attach an import whose request finished after the organization changed', async () => {
+      installRoutes({ status: status(), pages: newContactPage, importRecord: runningImport() })
+      let resolveCreated: (value: { importId: string; progressJobId: string }) => void = () => {}
+      mockRunMutation.mockImplementation(() => new Promise((resolve) => { resolveCreated = resolve }))
+
+      const { rerender } = renderWithProviders(<ContactsImportPage />)
+      await selectAndImport()
+      await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+
+      mockScopeVersion = 1
+      rerender(<ContactsImportPage />)
+      await screen.findByTestId('contacts-import-select-contact-new')
+      await act(async () => { resolveCreated({ importId: 'import-1', progressJobId: 'job-1' }) })
+
+      expect(screen.queryByTestId('contacts-import-active')).not.toBeInTheDocument()
+      expect(flash).not.toHaveBeenCalledWith('Import started for 1 contacts.', 'info')
+    })
+  })
+
+  it('offers a manual status refresh when the active import has no progress job', async () => {
+    installRoutes({
+      status: status({
+        canViewProgress: true,
+        activeImport: { id: 'import-1', progressJobId: null, effectiveStatus: 'running' },
+      }),
+      importRecord: runningImport({ progressJobId: null }),
+    })
+
+    renderWithProviders(<ContactsImportPage />)
+
+    expect(await screen.findByRole('button', { name: /Refresh status/ })).toBeInTheDocument()
   })
 
   it('renders the status gate instead of the table', async () => {

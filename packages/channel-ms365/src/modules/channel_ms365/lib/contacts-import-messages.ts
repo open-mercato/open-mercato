@@ -7,7 +7,7 @@ const CONTACTS_IMPORT_ERROR_FALLBACKS: Record<string, string> = {
   reauth_required: 'Reconnect your Microsoft 365 mailbox.',
   contacts_scope_missing: 'Reconnect Microsoft 365 and grant access to your contacts.',
   provider_unavailable: 'Microsoft 365 is not responding. Try again in a moment.',
-  permission_revoked: 'Your permissions changed before the import ran, so nothing was imported.',
+  permission_revoked: 'Your permissions changed, so the import was stopped.',
   channel_changed: 'Your Microsoft 365 mailbox changed after the import started, so it was stopped. Start it again.',
   crm_unavailable: 'The CRM is not available.',
   abandoned: 'The import stopped responding and was abandoned. Contacts imported before that are kept.',
