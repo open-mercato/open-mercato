@@ -20,6 +20,32 @@ The same release adds customer portal quote pages and, as an opt-in, portal link
 - **Deleting a portal user** deletes that user's portal quote visits and objections.
 - **Rate limit.** Portal acceptance uses the optional `RATE_LIMIT_SALES_QUOTES_PORTAL_ACCEPT_*` variables documented in `apps/mercato/.env.example`.
 
+<a id="ai-grounded-answer-sources"></a>
+
+## AI chat sources are grounded in what the answer presents
+
+The in-app AI chat now shows under an answer only the records the model declared with the new `meta.cite_sources` tool that a tool returned in the same turn (**Sources**), plus a collapsed **Records read (N)** list of everything read, which is also the fallback when nothing is declared. Spec: `.ai/specs/2026-12-03-ai-answer-sources-from-record-reads.md`. No database migration.
+
+- **Opting in.** An agent gets grounded sources when its `allowedTools` lists `meta.cite_sources` and at least one tool tagged `citations`. The first-party customers and catalog agents (plus the warranty, inbox, staff and EUDR tools) are opted in. `AiAgentDefinition.citations?: { enabled?, stopAfterDeclaration? }` is a new optional field; `enabled: false` keeps the previous behaviour.
+- **`emitCitations` callers.** Signature and return value are unchanged. In an opted-in chat turn, a tool tagged `citations` now registers candidates instead of enqueueing a Sources part, so its records move from "always shown" to "Records read unless declared". Tools that are not tagged, and every non-chat surface (MCP, `/tools/execute`), keep enqueueing the per-call part. The new `{ candidatesOnly: true }` option skips that legacy part entirely.
+- **Payloads.** `AiCitationsPartPayload` gains optional `read` and `readTotal`; run citations may carry a boolean `cited`; `McpToolContext` gains optional `citationCandidates`. The SSE stream gains one `data-ai-citations` chunk per turn; older clients ignore it. The component id `ai_assistant:citations` is unchanged.
+- **UI.** `mergeConsecutiveCitationParts` is deprecated in favour of `collectMessageCitations`; the alias now merges every citations part of a message (not only consecutive ones) and moves the block after the other parts.
+- **Prompts.** Remove "sources are shown / cite with [1]" sentences from custom agent prompts that allow `meta.cite_sources`; the runtime injects that guidance.
+- **Rollback.** After reverting, stored turns with declared sources show only those; fallback-only turns show no Sources block (the data is still stored).
+
+## CRM company hierarchy (#7700)
+
+Run `yarn db:migrate`. The customers migration adds a nullable `customer_companies.parent_company_id` (foreign key to `customer_entities`, `ON DELETE RESTRICT`) and an index on `(parent_company_id, tenant_id, organization_id)`. Existing companies start as roots.
+
+- The companies API accepts an optional `parentCompanyId` on create and update (`null` clears it). The parent must be a company in the same organization. Self-parenting and more than 32 ancestors return 400, an unknown parent returns 404, and a cycle returns 409 with code `company_hierarchy_conflict`, all with `fieldErrors.parentCompanyId`.
+- Hierarchy writes and company deletes in one organization are serialized. A request that waits more than 5 seconds for that lock returns 409 `company_hierarchy_conflict` and can be retried.
+- List items gain `parent_company_id` and `is_active`, and the list accepts `?parentCompanyId=` to return direct children. Company detail responses gain `profile.parentCompanyId`, `parentCompanyId` and `parentCompany`.
+- New endpoint `GET /api/customers/companies/{id}/hierarchy` returns the ancestors and a page of direct children.
+- Deleting a company that still has child companies returns the existing 422 `COMPANY_HAS_DEPENDENTS`, now listing the child companies.
+- The exported `COMPANY_DETAIL_TAB_IDS` and `CompanyTabId` gain `'hierarchy'`; code that switches exhaustively over company tab ids needs the new case.
+
+To roll back, redeploy the previous version and keep the migration; older versions ignore the new column.
+
 <a id="security-scope-precedence-10604"></a>
 
 ## MFA enforcement and sudo precedence: narrower scopes can only tighten (#10604)

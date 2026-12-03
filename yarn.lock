@@ -9591,6 +9591,7 @@ __metadata:
     "@open-mercato/gateway-stripe": "workspace:*"
     "@open-mercato/gateway-tpay": "workspace:*"
     "@open-mercato/gus-regon": "workspace:*"
+    "@open-mercato/kms-driver-vault": "workspace:*"
     "@open-mercato/onboarding": "workspace:*"
     "@open-mercato/queue": "workspace:*"
     "@open-mercato/queue-provider-bullmq": "workspace:*"
@@ -10797,6 +10798,17 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/kms-driver-vault@workspace:*, @open-mercato/kms-driver-vault@workspace:packages/kms-driver-vault":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/kms-driver-vault@workspace:packages/kms-driver-vault"
+  dependencies:
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    typescript: "npm:7.0.2"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/onboarding@workspace:*, @open-mercato/onboarding@workspace:packages/onboarding":
   version: 0.0.0-use.local
   resolution: "@open-mercato/onboarding@workspace:packages/onboarding"
@@ -10930,6 +10942,7 @@ __metadata:
     "@mikro-orm/postgresql": "npm:^7.1.14"
     "@node-rs/argon2": "npm:^2.2.2"
     "@open-mercato/cache": "workspace:*"
+    "@open-mercato/kms-driver-vault": "workspace:*"
     "@types/big.js": "npm:^7.0.0"
     "@types/html-to-text": "npm:^9.0.4"
     "@types/jest": "npm:^30.0.0"
