@@ -210,7 +210,7 @@ MUST rules for UI parts:
 - MUST keep props serializable (the SSE encoder drops functions, class instances, circular refs).
 - MUST gate any privileged action inside the part behind the same ACL features as the originating tool.
 - MUST keep prompt instructions in sync with the tool, or the model paraphrases instead of emitting the part.
-- Cite sources via `emitCitations(ctx, [...])`: validates, drops unsafe hrefs, dedupes, caps 20/call and 50/run (`citations.mdx`).
+- Offer sources via `emitCitations(ctx, [...], { candidatesOnly: true })` + tool tag `citations`; the model declares the presented ones with `meta.cite_sources` (allowlist it) and the runtime streams one `data-ai-citations` part (Sources + Records read). No source sentences in prompts (`citations.mdx`).
 
 Full reference: `apps/docs/docs/framework/ai-assistant/ui-parts.mdx`.
 
