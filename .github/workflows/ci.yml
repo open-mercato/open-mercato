@@ -1049,9 +1049,12 @@ jobs:
       # app typecheck (tsc --noEmit on the full Next.js app) peaks at ~4 GB;
       # raise the heap so it does not OOM on cache-miss runs.
       NODE_OPTIONS: --max-old-space-size=5120
-      # Opts the queue's real-BullMQ coalescing suite in; it skips itself when unset,
-      # which is what keeps it out of every environment that has no Redis.
-      QUEUE_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      # Opts the real-BullMQ suites in (the queue coalescing suite and the customer_accounts
+      # auth-link delivery boundary suite); they skip themselves when it is unset or empty,
+      # which is what keeps them out of every environment that has no Redis. It must share
+      # the `redis` service's condition: a URL without a server fails those suites with
+      # ECONNREFUSED on any scoped run that still selects them (#11572).
+      QUEUE_TEST_REDIS_URL: ${{ needs.prepare.outputs.run_redis_tests != 'false' && 'redis://127.0.0.1:6379/0' || '' }}
     steps:
       - name: Fail on draft pull request
         if: needs.audit-scope.outputs.draft == 'true'
