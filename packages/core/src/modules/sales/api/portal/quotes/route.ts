@@ -69,6 +69,7 @@ export async function GET(req: Request) {
           SalesQuote,
           where,
           {
+            fields: ['id', 'quoteNumber', 'status', 'sentAt', 'validUntil', 'grandTotalGrossAmount', 'currencyCode'],
             orderBy: { sentAt: 'desc', id: 'desc' },
             limit: pageSize,
             offset: (page - 1) * pageSize,

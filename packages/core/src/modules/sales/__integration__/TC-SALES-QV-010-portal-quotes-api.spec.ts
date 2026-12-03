@@ -158,9 +158,11 @@ test.describe('TC-SALES-QV-010: portal quote API', () => {
     try {
       const viewOnlyRole = await createPortalRole(request, adminToken, registry, [PORTAL_QUOTES_VIEW])
       const noQuotesRole = await createPortalRole(request, adminToken, registry, ['portal.account.manage'])
+      const fullAccessRole = await createPortalRole(request, adminToken, registry, PORTAL_QUOTES_FULL_ACCESS)
       const person = await createPerson(request, adminToken, registry, { label: 'Features' })
       const viewer = await createPortalActor(request, adminToken, registry, { tenantId, roleId: viewOnlyRole, personEntityId: person })
       const outsider = await createPortalActor(request, adminToken, registry, { tenantId, roleId: noQuotesRole })
+      const acceptor = await createPortalActor(request, adminToken, registry, { tenantId, roleId: fullAccessRole, personEntityId: person })
       const quoteId = await createQuoteWithLines(request, adminToken, { data: { customerEntityId: person } })
       registry.quoteIds.push(quoteId)
       await markQuoteSent(quoteId)
@@ -181,10 +183,13 @@ test.describe('TC-SALES-QV-010: portal quote API', () => {
       expect((await getPortalQuote(request, viewer.session, quoteId)).status, 'the refused accept left the quote').toBe(200)
 
       const crossSite = await request.post(portalQuotePath(quoteId, 'accept'), {
-        headers: { Cookie: viewer.session.cookieHeader, 'Sec-Fetch-Site': 'cross-site' },
+        headers: { Cookie: acceptor.session.cookieHeader, 'Sec-Fetch-Site': 'cross-site' },
         data: {},
       })
-      expect(crossSite.status(), 'a cross-site accept is refused').toBe(403)
+      expect(crossSite.status(), 'a cross-site accept by a user who may accept is refused').toBe(403)
+      const afterCrossSite = await getPortalQuote(request, acceptor.session, quoteId)
+      expect(afterCrossSite.status, 'the refused cross-site accept left the quote').toBe(200)
+      expect(afterCrossSite.body.canAccept, 'the quote can still be accepted').toBe(true)
 
       const oversized = await request.get(`${PORTAL_QUOTES_PATH}?pageSize=51`, { headers: { Cookie: viewer.session.cookieHeader } })
       expect(oversized.status(), 'pageSize is capped at 50').toBe(400)

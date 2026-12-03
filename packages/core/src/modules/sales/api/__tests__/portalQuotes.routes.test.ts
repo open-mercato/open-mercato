@@ -287,7 +287,12 @@ describe('GET /api/sales/portal/quotes', () => {
     expect(where).toEqual({
       $and: [{ tenantId: TENANT, organizationId: ORG, deletedAt: null, sentAt: { $ne: null } }, visibility],
     })
-    expect(options).toEqual({ orderBy: { sentAt: 'desc', id: 'desc' }, limit: 5, offset: 5 })
+    expect(options).toEqual({
+      fields: ['id', 'quoteNumber', 'status', 'sentAt', 'validUntil', 'grandTotalGrossAmount', 'currencyCode'],
+      orderBy: { sentAt: 'desc', id: 'desc' },
+      limit: 5,
+      offset: 5,
+    })
     expect(scope).toEqual({ tenantId: TENANT, organizationId: ORG })
   })
 
