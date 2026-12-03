@@ -121,7 +121,10 @@ async function expectHasStockRefusal(response: APIResponse, message?: string) {
 
 async function cleanupFixture(request: APIRequestContext, fixture: Fixture) {
   try {
-    for (const locationId of [...fixture.stocked.keys()]) await zeroStock(request, fixture, locationId)
+    for (const [locationId, quantity] of fixture.stocked) {
+      const { path, data } = stockRequest(fixture, locationId, 'adjust', quantity)
+      await apiRequest(request, 'POST', path, { token: fixture.token, data }).catch(() => undefined)
+    }
     for (const locationId of fixture.locationIds) await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/locations', locationId)
     await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/warehouses', fixture.warehouseId)
     await deleteCatalogProductIfExists(request, fixture.token, fixture.productId)
