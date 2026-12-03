@@ -1,0 +1,230 @@
+import {
+  DummyDriver,
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+} from 'kysely'
+import {
+  applyReadScopeToKysely,
+  isNoneScope,
+  normalizeReadScopeData,
+  readScopeToMikroFilter,
+  systemScope,
+  type ReadScope,
+  type ReadScopeData,
+} from '../readScope'
+import { testScope } from '../../testing/readScope'
+
+type AuditRow = {
+  id: string
+  tenant_id: string | null
+  organization_id: string | null
+}
+
+type TestDatabase = {
+  audit_rows: AuditRow
+}
+
+const db = new Kysely<TestDatabase>({
+  dialect: {
+    createAdapter: () => new PostgresAdapter(),
+    createDriver: () => new DummyDriver(),
+    createIntrospector: (kysely) => new PostgresIntrospector(kysely),
+    createQueryCompiler: () => new PostgresQueryCompiler(),
+  },
+})
+
+const columns = { tenantColumn: 'tenant_id', organizationColumn: 'organization_id' }
+const fields = { tenantField: 'tenantId', organizationField: 'organizationId' }
+
+const TENANT = 't-1'
+const ORG_A = 'org-a'
+const ORG_B = 'org-b'
+
+function compileScoped(scope: ReadScopeData) {
+  const query = applyReadScopeToKysely(db.selectFrom('audit_rows').select('id'), scope, columns)
+  const compiled = query.compile()
+  return { sql: compiled.sql, parameters: [...compiled.parameters] }
+}
+
+describe('applyReadScopeToKysely', () => {
+  it.each<[string, ReadScopeData, string, unknown[]]>([
+    [
+      'allTenants + all',
+      { kind: 'allTenants', organizations: { kind: 'all' } },
+      'select "id" from "audit_rows"',
+      [],
+    ],
+    [
+      'allTenants + some [one]',
+      { kind: 'allTenants', organizations: { kind: 'some', ids: [ORG_A] } },
+      'select "id" from "audit_rows" where "organization_id" = $1',
+      [ORG_A],
+    ],
+    [
+      'allTenants + some [many]',
+      { kind: 'allTenants', organizations: { kind: 'some', ids: [ORG_A, ORG_B] } },
+      'select "id" from "audit_rows" where "organization_id" in ($1, $2)',
+      [ORG_A, ORG_B],
+    ],
+    [
+      'tenant + all',
+      { kind: 'tenant', tenantId: TENANT, organizations: { kind: 'all' } },
+      'select "id" from "audit_rows" where "tenant_id" = $1',
+      [TENANT],
+    ],
+    [
+      'tenant + some [one]',
+      { kind: 'tenant', tenantId: TENANT, organizations: { kind: 'some', ids: [ORG_A] } },
+      'select "id" from "audit_rows" where "tenant_id" = $1 and "organization_id" = $2',
+      [TENANT, ORG_A],
+    ],
+    [
+      'tenant + some [many]',
+      { kind: 'tenant', tenantId: TENANT, organizations: { kind: 'some', ids: [ORG_A, ORG_B] } },
+      'select "id" from "audit_rows" where "tenant_id" = $1 and "organization_id" in ($2, $3)',
+      [TENANT, ORG_A, ORG_B],
+    ],
+    ['none', { kind: 'none' }, 'select "id" from "audit_rows" where false', []],
+  ])('compiles %s', (_label, scope, expectedSql, expectedParameters) => {
+    expect(compileScoped(scope)).toEqual({ sql: expectedSql, parameters: expectedParameters })
+  })
+
+  it('compiles fail-closed data to the none predicate', () => {
+    expect(compileScoped({ kind: 'tenant', tenantId: '  ', organizations: { kind: 'all' } }).sql)
+      .toBe('select "id" from "audit_rows" where false')
+    expect(compileScoped({
+      kind: 'tenant',
+      tenantId: TENANT,
+      organizations: { kind: 'some', ids: [''] as unknown as [string] },
+    }).sql).toBe('select "id" from "audit_rows" where false')
+  })
+
+  it('keeps predicates already on the query', () => {
+    const query = applyReadScopeToKysely(
+      db.selectFrom('audit_rows').select(['id', 'tenant_id']).where('id', '=', 'row-1'),
+      testScope({ kind: 'tenant', tenantId: TENANT, organizations: { kind: 'all' } }),
+      columns,
+    )
+    const compiled = query.compile()
+    expect(compiled.sql).toBe('select "id", "tenant_id" from "audit_rows" where "id" = $1 and "tenant_id" = $2')
+    expect(compiled.parameters).toEqual(['row-1', TENANT])
+  })
+
+  it('accepts a typed Kysely select builder without casts and preserves its type', () => {
+    const base = db.selectFrom('audit_rows').select(['id', 'organization_id'])
+    const scoped: typeof base = applyReadScopeToKysely(base, systemScope({ tenantId: TENANT }), columns)
+    expect(scoped.compile().sql).toBe('select "id", "organization_id" from "audit_rows" where "tenant_id" = $1')
+  })
+})
+
+describe('readScopeToMikroFilter', () => {
+  it.each<[string, ReadScopeData, Record<string, unknown>]>([
+    ['allTenants + all', { kind: 'allTenants', organizations: { kind: 'all' } }, {}],
+    [
+      'allTenants + some [one]',
+      { kind: 'allTenants', organizations: { kind: 'some', ids: [ORG_A] } },
+      { organizationId: ORG_A },
+    ],
+    [
+      'allTenants + some [many]',
+      { kind: 'allTenants', organizations: { kind: 'some', ids: [ORG_A, ORG_B] } },
+      { organizationId: { $in: [ORG_A, ORG_B] } },
+    ],
+    ['tenant + all', { kind: 'tenant', tenantId: TENANT, organizations: { kind: 'all' } }, { tenantId: TENANT }],
+    [
+      'tenant + some [one]',
+      { kind: 'tenant', tenantId: TENANT, organizations: { kind: 'some', ids: [ORG_A] } },
+      { tenantId: TENANT, organizationId: ORG_A },
+    ],
+    [
+      'tenant + some [many]',
+      { kind: 'tenant', tenantId: TENANT, organizations: { kind: 'some', ids: [ORG_A, ORG_B] } },
+      { tenantId: TENANT, organizationId: { $in: [ORG_A, ORG_B] } },
+    ],
+    ['none', { kind: 'none' }, { id: { $in: [] } }],
+  ])('builds %s', (_label, scope, expected) => {
+    expect(readScopeToMikroFilter(scope, fields)).toEqual(expected)
+  })
+
+  it('builds the none filter for a blank tenant', () => {
+    expect(readScopeToMikroFilter({ kind: 'tenant', tenantId: '', organizations: { kind: 'all' } }, fields))
+      .toEqual({ id: { $in: [] } })
+  })
+})
+
+describe('normalizeReadScopeData', () => {
+  it.each<[string, ReadScopeData]>([
+    ['empty tenant', { kind: 'tenant', tenantId: '', organizations: { kind: 'all' } }],
+    ['blank tenant', { kind: 'tenant', tenantId: '   ', organizations: { kind: 'all' } }],
+    [
+      'non-string tenant',
+      { kind: 'tenant', tenantId: null as unknown as string, organizations: { kind: 'all' } },
+    ],
+    [
+      'empty organization ids',
+      { kind: 'tenant', tenantId: TENANT, organizations: { kind: 'some', ids: [] as unknown as [string] } },
+    ],
+    [
+      'blank organization ids',
+      { kind: 'allTenants', organizations: { kind: 'some', ids: [' ', ''] as unknown as [string] } },
+    ],
+    [
+      'missing organization ids',
+      { kind: 'allTenants', organizations: { kind: 'some' } as unknown as { kind: 'some'; ids: [string] } },
+    ],
+  ])('fails closed on %s', (_label, data) => {
+    expect(normalizeReadScopeData(data)).toEqual({ kind: 'none' })
+    expect(isNoneScope(data)).toBe(true)
+  })
+
+  it('trims and dedupes organization ids and trims the tenant', () => {
+    expect(normalizeReadScopeData({
+      kind: 'tenant',
+      tenantId: ` ${TENANT} `,
+      organizations: { kind: 'some', ids: [ORG_A, ` ${ORG_A}`, '', ORG_B, ORG_B] },
+    })).toEqual({ kind: 'tenant', tenantId: TENANT, organizations: { kind: 'some', ids: [ORG_A, ORG_B] } })
+  })
+
+  it('keeps valid scopes unchanged', () => {
+    const data: ReadScopeData = { kind: 'allTenants', organizations: { kind: 'all' } }
+    expect(normalizeReadScopeData(data)).toEqual(data)
+    expect(isNoneScope(data)).toBe(false)
+  })
+})
+
+describe('systemScope', () => {
+  it('returns a tenant scope over all organizations', () => {
+    expect(systemScope({ tenantId: ` ${TENANT} ` }))
+      .toEqual({ kind: 'tenant', tenantId: TENANT, organizations: { kind: 'all' } })
+  })
+
+  it.each(['', '   '])('throws on blank tenant %p', (tenantId) => {
+    expect(() => systemScope({ tenantId })).toThrow('[internal] systemScope requires a non-empty tenantId')
+  })
+
+  it('throws on a non-string tenant', () => {
+    expect(() => systemScope({ tenantId: undefined as unknown as string })).toThrow()
+  })
+
+  it('allTenants reads every tenant and organization', () => {
+    expect(systemScope.allTenants()).toEqual({ kind: 'allTenants', organizations: { kind: 'all' } })
+  })
+})
+
+describe('branded constructors', () => {
+  it('testScope normalizes its input through unsafeCreateReadScope', () => {
+    expect(testScope({ kind: 'tenant', tenantId: ' ', organizations: { kind: 'all' } }))
+      .toEqual({ kind: 'none' })
+    expect(testScope({ kind: 'allTenants', organizations: { kind: 'some', ids: [ORG_A, ORG_A] } }))
+      .toEqual({ kind: 'allTenants', organizations: { kind: 'some', ids: [ORG_A] } })
+  })
+
+  it('rejects a plain object literal as a ReadScope at compile time', () => {
+    // @ts-expect-error a plain literal lacks the ReadScope brand
+    const scope: ReadScope = { kind: 'allTenants', organizations: { kind: 'all' } }
+    const branded: ReadScope = systemScope.allTenants()
+    expect(scope).toEqual(branded)
+  })
+})
