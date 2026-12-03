@@ -1,11 +1,12 @@
 /**
- * Work Inbox — PostgreSQL read session for bounded key-projection pagination (#8165).
+ * Work Inbox — the read session the bounded coordinator selects pages through
+ * (#8165). The coordinator never builds SQL itself; it asks this seam to run a
+ * snapshot, isolate one source's work, count a source's candidate keys and
+ * select one globally ordered page of keys across sources.
  *
- * The coordinator delegates snapshot management, per-source savepoint isolation,
- * aggregate key counting/validation, and globally ordered `UNION ALL` key-page
- * selection to this seam. Registered in DI as `workInboxReadSession` so unit
- * tests can substitute an in-memory session while production and PostgreSQL
- * integration tests execute real SQL through MikroORM's query builder.
+ * `sqlWorkInboxReadSession` is the production implementation (PostgreSQL through
+ * the MikroORM query builder). It is also registered in DI as
+ * `workInboxReadSession`, which is how tests substitute an in-memory one.
  */
 
 import {
@@ -34,13 +35,13 @@ export type WorkInboxSelectedKey = {
 }
 
 export type WorkInboxReadSession = {
-  /** One coherent, read-only repeatable-read snapshot for every query of a request. */
+  /** One coherent, read-only snapshot for every query of a request. */
   run: <T>(em: EntityManager, work: (em: EntityManager) => Promise<T>) => Promise<T>
-  /** A failure inside `work` rolls back only `work` (PostgreSQL SAVEPOINT). */
+  /** A failure inside `work` rolls back only `work` (a savepoint). */
   isolate: <T>(em: EntityManager, work: (em: EntityManager) => Promise<T>) => Promise<T>
-  /** Aggregates only: forces sort-expression evaluation and validates unique ids. */
+  /** Aggregates only: no candidate row ever leaves the database. */
   countKeys: (em: EntityManager, source: WorkInboxKeySource) => Promise<WorkInboxKeyCount>
-  /** At most `window.limit` keys in canonical global order after `window.offset`. */
+  /** At most `window.limit` keys, in canonical order, after `window.offset`. */
   selectKeyPage: (
     em: EntityManager,
     sources: readonly WorkInboxKeySource[],
@@ -70,8 +71,7 @@ function quoteIdentifier(name: string): string {
 
 function columnReference(em: EntityManager, relation: WorkInboxKeyRelation, property: string): string {
   const meta = em.getMetadata().get(relation.entity as never)
-  const props = meta.properties as Record<string, { fieldNames?: string[] } | undefined>
-  const prop = Object.prototype.hasOwnProperty.call(props, property) ? props[property] : undefined
+  const prop = meta.properties[property as never] as { fieldNames?: string[] } | undefined
   const fieldName = prop?.fieldNames?.[0]
   if (!fieldName) {
     throw new Error(`[internal] work inbox key column "${property}" is not mapped on ${meta.className}`)
@@ -80,27 +80,26 @@ function columnReference(em: EntityManager, relation: WorkInboxKeyRelation, prop
 }
 
 /**
- * Canonical key projection (#8165 Q4):
- * - trusted `module_id` and `kind` bound as parameters by the coordinator;
- * - case-insensitive priority ordinal (`extreme=0, high=1, medium/unset/unknown=2, low=3`);
- * - millisecond-truncated timestamps matching JS `Date.prototype.toISOString()`.
+ * Canonical key expressions (#8165 Q4). Priority mirrors
+ * `normalizeWorkInboxPriority` + `workInboxPriorityRank`: case-insensitive, an
+ * unknown or absent label ranks as `medium`. Timestamps are truncated to the
+ * millisecond precision the wire format carries.
  */
 function buildKeyQuery(em: EntityManager, source: WorkInboxKeySource): QueryBuilderLike {
   const { relation } = source
   const id = columnReference(em, relation, relation.columns.id)
   const priority = relation.columns.priority
-    ? `case lower(${columnReference(em, relation, relation.columns.priority)}::text) when 'extreme' then 0 when 'high' then 1 when 'medium' then 2 when 'low' then 3 else 2 end`
+    ? `case lower(${columnReference(em, relation, relation.columns.priority)}) when 'extreme' then 0 when 'high' then 1 when 'medium' then 2 when 'low' then 3 else 2 end`
     : '2'
   const dueAt = relation.columns.dueAt
     ? `date_trunc('milliseconds', ${columnReference(em, relation, relation.columns.dueAt)})::timestamptz`
     : 'null::timestamptz'
   const createdAt = `date_trunc('milliseconds', ${columnReference(em, relation, relation.columns.createdAt)})::timestamptz`
-
   return (em as QueryBuilderEntityManager)
     .createQueryBuilder(relation.entity, KEY_ALIAS)
     .select([
-      raw('cast(? as text) as module_id', [source.moduleId]),
-      raw('cast(? as text) as kind', [source.kind]),
+      raw(`cast(? as text) as module_id`, [source.moduleId]),
+      raw(`cast(? as text) as kind`, [source.kind]),
       raw(`${id}::text as id`),
       raw(`(${priority})::int as priority_rank`),
       raw(`${dueAt} as due_at`),
@@ -119,17 +118,14 @@ const KEY_ORDER = [
 ]
 
 function toSafeCount(value: unknown): number {
-  const parsed =
-    typeof value === 'number'
-      ? value
-      : typeof value === 'bigint'
-        ? Number(value)
-        : Number(value ?? 0)
+  const parsed = typeof value === 'number' ? value : typeof value === 'bigint' ? Number(value) : Number(value ?? 0)
   if (!Number.isSafeInteger(parsed) || parsed < 0) {
     throw new Error('[internal] work inbox candidate count is outside the safe integer range')
   }
   return parsed
 }
+
+export class WorkInboxReadSessionError extends Error {}
 
 export const sqlWorkInboxReadSession: WorkInboxReadSession = {
   async run(em, work) {
@@ -141,9 +137,31 @@ export const sqlWorkInboxReadSession: WorkInboxReadSession = {
   },
 
   async isolate(em, work) {
-    return em.transactional((nested) => work(nested), {
-      propagation: TransactionPropagation.NESTED,
-    })
+    let sourceFailure: { error: unknown } | undefined
+    try {
+      return await em.transactional(async (nested) => {
+        try {
+          return await work(nested)
+        } catch (error) {
+          sourceFailure = { error }
+          throw error
+        }
+      }, { propagation: TransactionPropagation.NESTED })
+    } catch (error) {
+      // A failure creating, releasing or rolling back the savepoint belongs to
+      // the shared snapshot. Only the original source failure can be isolated.
+      if (!sourceFailure || sourceFailure.error !== error) {
+        throw new WorkInboxReadSessionError('Work Inbox read transaction failed', { cause: error })
+      }
+      // MikroORM preserves the callback error even when rollback fails. Check
+      // the parent transaction itself before treating this as a local failure.
+      try {
+        await em.getConnection().execute('select 1', [], 'get', em.getTransactionContext())
+      } catch (cause) {
+        throw new WorkInboxReadSessionError('Work Inbox read transaction failed', { cause })
+      }
+      throw error
+    }
   },
 
   async countKeys(em, source) {

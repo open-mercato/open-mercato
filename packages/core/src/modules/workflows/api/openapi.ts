@@ -308,24 +308,22 @@ export const workInboxListQuerySchema = z.object({
 })
 
 export const workInboxSourceIssueSchema = z.object({
-  moduleId: z.string().describe('Owning module id of the excluded source'),
-  kind: z.string().describe('Source kind that was excluded from this page'),
-  code: z
-    .enum(['bounded-pagination-unsupported', 'source-failed'])
-    .describe('Fixed machine code describing why the source did not contribute'),
+  moduleId: z.string(),
+  kind: z.string(),
+  code: z.enum(['bounded-pagination-unsupported', 'source-failed']),
 })
 
 export const workInboxDiagnosticsSchema = taskListDiagnosticsSchema.extend({
   scope: z
     .literal('page')
     .optional()
-    .describe('Explicitly marks entity-hidden diagnostics as scoped to the returned candidate page'),
+    .describe('Entity-hidden markers cover only this page\'s candidates, not the whole queue'),
   candidateCount: z
     .number()
     .int()
-    .min(0)
+    .nonnegative()
     .optional()
-    .describe('Number of candidate keys consumed by this page (visible plus entity-hidden), ≤ limit'),
+    .describe('Candidates this page consumed (visible plus entity-hidden), at most the page size'),
 })
 
 export const workInboxListResponseSchema = z.object({
@@ -333,13 +331,11 @@ export const workInboxListResponseSchema = z.object({
   pagination: paginationSchema,
   meta: z.object({
     kinds: z.array(z.string()).describe('Source kinds that answered this request'),
-    degradedKinds: z
-      .array(z.string())
-      .describe('Source kinds that failed or lack bounded pagination; their work is missing from this page'),
+    degradedKinds: z.array(z.string()).describe('Source kinds that failed or are unsupported; their work is missing from this page'),
     sourceIssues: z
       .array(workInboxSourceIssueSchema)
       .optional()
-      .describe('Per-source exclusion details with registry identity and fixed code'),
+      .describe('One entry per excluded source, with a fixed reason code'),
   }),
   diagnostics: workInboxDiagnosticsSchema.optional(),
 })

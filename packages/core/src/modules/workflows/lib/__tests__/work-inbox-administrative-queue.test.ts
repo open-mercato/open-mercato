@@ -48,11 +48,7 @@ import {
 import { decideTaskVisibility } from '../task-visibility'
 import type { TaskFacts } from '../task-visibility'
 import { makeTaskVisibilityContext } from './helpers/taskVisibilityContext'
-import {
-  createMemoryWorkInboxReadSession,
-  extractMemoryStubRecords,
-  makeBoundedMemorySource,
-} from './helpers/workInboxMemory'
+import { makeMemoryWorkInboxReadSession } from './helpers/workInboxMemory'
 
 const TENANT_ID = '11111111-2222-4333-8444-aaaaaaaaaaaa'
 const ORG_ID = '11111111-2222-4333-8444-bbbbbbbbbbbb'
@@ -126,25 +122,39 @@ function makeRow(overrides: Partial<WorkInboxRow> = {}): WorkInboxRow {
 function makeQueueSource(
   administrativeQueueFeature: string | undefined,
   seen: WorkInboxSourceContext[],
-  overrides: { kind?: string; moduleId?: string } = {},
 ): WorkInboxSourceProvider {
-  const kind = overrides.kind ?? 'agent_disposition'
-  const moduleId = overrides.moduleId ?? 'agent_orchestrator'
-  return makeBoundedMemorySource(kind, moduleId, [makeRow({ kind, moduleId })], {
-    administrativeQueueFeature,
-    onPrepare: (_query, context) => {
-      seen.push(context)
+  return {
+    kind: 'agent_disposition',
+    moduleId: 'agent_orchestrator',
+    ...(administrativeQueueFeature ? { administrativeQueueFeature } : {}),
+    list: async () => {
+      throw new Error('[internal] the bounded coordinator must not call list()')
     },
-  })
+    bounded: {
+      prepare: async (_query, context) => {
+        seen.push(context)
+        const row = makeRow()
+        return {
+          keys: {
+            entity: { memoryRows: [{ id: row.id, createdAt: row.createdAt }] } as never,
+            where: {},
+            columns: { id: 'id', priority: null, dueAt: null, createdAt: 'createdAt' },
+          },
+          hydrate: async (ids) => ({ rows: ids.includes(row.id) ? [row] : [], total: 1 }),
+        }
+      },
+    },
+  }
 }
 
+const readSession = makeMemoryWorkInboxReadSession()
+
 function makeContext(scope: WorkInboxScope): WorkInboxSourceContext {
-  const session = createMemoryWorkInboxReadSession(extractMemoryStubRecords)
   return {
     scope,
     resolve: <T,>(name: string): T => {
+      if (name === 'workInboxReadSession') return readSession as T
       if (name === 'em') return {} as T
-      if (name === 'workInboxReadSession') return session as T
       throw new Error(`[internal] unexpected resolve(${name})`)
     },
   }
@@ -280,7 +290,7 @@ describe('the merged inbox', () => {
       { moduleId: 'agent_orchestrator', sources: [makeQueueSource(QUEUE_FEATURE, declaring)] },
       {
         moduleId: 'other',
-        sources: [makeQueueSource(undefined, plain, { kind: 'other_kind', moduleId: 'other' })],
+        sources: [{ ...makeQueueSource(undefined, plain), kind: 'other_kind', moduleId: 'other' }],
       },
     ])
 

@@ -69,6 +69,7 @@ export function register(container: AwilixContainer): void {
     // task detail affordances consult them — see lib/task-completion-guards.ts.
     taskCompletionGuards: asFunction(() => taskCompletionGuards).scoped(),
     workInboxService: asFunction(() => workInboxService).scoped(),
+    // The bounded Work Inbox selects pages through this seam (#8165).
     workInboxReadSession: asFunction(() => sqlWorkInboxReadSession).scoped(),
     // Lets another module own a real workflow definition instead of building a
     // second executor for its simple case — see lib/owned-definition.ts.

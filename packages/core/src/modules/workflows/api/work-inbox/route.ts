@@ -18,7 +18,6 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { serializeWorkInboxRow } from '../../lib/work-inbox/provider'
 import { parseWorkInboxQuery } from '../../lib/work-inbox/query'
 import { WORKFLOW_LIST_MAX_OFFSET, WORKFLOW_LIST_OFFSET_ERROR } from '../../data/pagination'
@@ -113,8 +112,7 @@ export async function GET(request: NextRequest) {
       // Only ever populated for a caller who already knows the rows are there —
       // a `workflows.tasks.view_all` holder or a superadmin. Its absence for
       // everyone else discloses nothing, because the entity gate removed those
-      // rows in SQL before the query ran (design §3.6). Since #8165, diagnostics
-      // are explicitly scoped to the selected candidate page.
+      // rows in SQL before the query ran (design §3.6).
       ...(result.entityHidden.length > 0
         ? {
             diagnostics: {
@@ -130,14 +128,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(body)
   } catch (error) {
     logger.error('Error listing the work inbox', { err: error })
-    try {
-      getTelemetryRuntime()?.reportError(error, {
-        module: 'workflows',
-        code: 'workflows.work_inbox_list_failed',
-      })
-    } catch {
-      // ignore secondary telemetry errors
-    }
     return NextResponse.json(
       {
         error: 'Failed to list the work inbox',
@@ -155,7 +145,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List work items across every registered source',
       description:
-        'Merges every registered work-inbox source (workflow user tasks, plus any module that registers a provider) into one queue, filtered by kind/module/entity type/role/priority/status/overdue and ordered by priority, then due date, then age.',
+        'Merges every registered work-inbox source (workflow user tasks, plus any module that registers a provider) into one queue, filtered by kind/module/entity type/role/priority/status/overdue and ordered by priority, then due date, then age. Pages are selected over candidate keys before any record is loaded, so a deep offset never materializes the skipped rows. A source that fails or lacks bounded pagination is listed in `meta.degradedKinds` and `meta.sourceIssues`; entity-hidden diagnostics are page-scoped (`diagnostics.scope: \'page\'`).',
       query: workInboxListQuerySchema,
       responses: [
         { status: 200, description: 'Merged work items with pagination', schema: workInboxListResponseSchema },

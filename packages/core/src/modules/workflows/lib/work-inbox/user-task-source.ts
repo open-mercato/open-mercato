@@ -11,7 +11,7 @@
  */
 
 import type { EntityManager, FilterQuery } from '@mikro-orm/core'
-import type { EntityManager as PostgresEntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager as SqlEntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { UserTask } from '../../data/entities'
 import { serializeUserTask, USER_TASK_INBOX_KIND } from '../../api/tasks/serialize'
@@ -202,11 +202,11 @@ export function toUserTaskWorkInboxRow(task: UserTask, now: Date): WorkInboxRow 
 }
 
 /**
- * Bounded capability (#8165): the key relation is built exclusively from
- * `buildUserTaskWorkInboxWhere` (the single copy of the §6.4 rule), and
- * hydration re-applies that exact WHERE plus `id IN (...)` through
- * `findWithDecryption`. `partitionTaskPage` runs over the selected page only,
- * producing page-scoped entity-hidden diagnostics.
+ * Bounded capability (#8165): the candidate relation is exactly the rows
+ * `buildUserTaskWorkInboxWhere` admits — the same builder, so no second copy of
+ * the §6.4 rule exists — and hydration re-applies that WHERE plus `id IN ids`.
+ * `partitionTaskPage` then runs over the selected page only, so entity-hidden
+ * markers are page-scoped.
  */
 async function prepareUserTaskWorkItems(
   query: WorkInboxQuery,
@@ -216,7 +216,6 @@ async function prepareUserTaskWorkItems(
     administrativeQueueFeature: context.administrativeQueueFeature ?? null,
   }
   const where = buildUserTaskWorkInboxWhere(query, context.scope, options)
-
   return {
     keys: {
       entity: UserTask,
@@ -225,7 +224,7 @@ async function prepareUserTaskWorkItems(
     },
     hydrate: async (ids, hydrationContext) => {
       if (ids.length === 0) return { rows: [], total: 0 }
-      const em = hydrationContext.resolve<PostgresEntityManager>('em')
+      const em = hydrationContext.resolve<SqlEntityManager>('em')
       const tasks = await findWithDecryption(
         em,
         UserTask,
@@ -233,11 +232,7 @@ async function prepareUserTaskWorkItems(
         undefined,
         { tenantId: hydrationContext.scope.tenantId },
       )
-      const { visible, entityHidden } = partitionTaskPage(
-        hydrationContext.scope.visibility,
-        tasks,
-        options,
-      )
+      const { visible, entityHidden } = partitionTaskPage(hydrationContext.scope.visibility, tasks, options)
       return {
         rows: visible.map((task) => toUserTaskWorkInboxRow(task, query.now)),
         total: tasks.length,
@@ -252,9 +247,8 @@ export const userTaskWorkInboxBoundedSource: WorkInboxBoundedSource = {
 }
 
 /**
- * @deprecated Prefix listing retained for direct callers of
- * `userTaskWorkInboxSource.list`; the Work Inbox coordinator reads through
- * `bounded` (#8165).
+ * @deprecated Prefix listing, kept for direct callers of
+ * `userTaskWorkInboxSource.list`; the Work Inbox reads through `bounded` (#8165).
  *
  * SQL orders by due date (Postgres puts NULLs last on ASC, which is what the
  * inbox wants), then by recency, then by `id` so the window is a total order

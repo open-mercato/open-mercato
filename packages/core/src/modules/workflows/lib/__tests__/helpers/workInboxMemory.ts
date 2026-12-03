@@ -1,202 +1,165 @@
 /**
- * In-memory `WorkInboxReadSession` and bounded test-provider helpers (#8165).
+ * Test-only Work Inbox read session and bounded stub sources (#8165).
  *
- * Mirrors the exact PostgreSQL `sqlWorkInboxReadSession` contract so unit and
- * route tests can exercise the bounded coordinator without a database while
- * preserving canonical priority / due-date / created-at / UTF-8 tie ordering,
- * duplicate-id detection, and per-source hydration isolation.
+ * The production read session compiles key relations to SQL; unit suites run
+ * without a database, so this one evaluates the same contract in memory: a stub
+ * source carries its candidate rows on its key relation, and an ORM-backed
+ * source's candidates are read through the suite's mocked `em.findAndCount`
+ * (so existing assertions on the WHERE a source builds keep working). Keys are
+ * ordered with the exported canonical comparator; the SQL order is pinned
+ * against PostgreSQL in `work-inbox-bounded.pg.test.ts`.
  */
 
 import type { EntityManager } from '@mikro-orm/core'
-import {
-  compareWorkInboxUtf8,
-  workInboxPriorityRank,
-  type WorkInboxKeyRelation,
-  type WorkInboxQuery,
-  type WorkInboxRow,
-  type WorkInboxSourceContext,
-  type WorkInboxSourceProvider,
-  type WorkInboxSourceResult,
+import { compareWorkInboxRows, normalizeWorkInboxPriority } from '../../work-inbox/provider'
+import type {
+  WorkInboxKeyRelation,
+  WorkInboxRow,
+  WorkInboxSourceProvider,
+  WorkInboxSourceResult,
 } from '../../work-inbox/provider'
 import type {
-  WorkInboxKeyCount,
   WorkInboxKeySource,
   WorkInboxReadSession,
   WorkInboxSelectedKey,
 } from '../../work-inbox/read-session'
-import type { TaskEntityHiddenMarker } from '../../task-visibility-request'
 
-export type MemoryKeyRecord = {
-  id: string
-  priority?: unknown
-  dueAt?: Date | string | null
-  createdAt?: Date | string | null
+type MemoryEntity = { memoryRows: Array<Record<string, unknown>> }
+
+function isMemoryEntity(entity: unknown): entity is MemoryEntity {
+  return Boolean(entity && typeof entity === 'object' && Array.isArray((entity as MemoryEntity).memoryRows))
 }
 
-function toMs(value: Date | string | null | undefined): number | null {
-  if (!value) return null
-  const ms = value instanceof Date ? value.getTime() : Date.parse(value)
-  return Number.isNaN(ms) ? null : ms
+function toIso(value: unknown): string | null {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString()
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value)
+    return Number.isNaN(parsed) ? null : new Date(parsed).toISOString()
+  }
+  return null
 }
 
-function compareNullableMs(left: number | null, right: number | null): number {
-  if (left === null && right === null) return 0
-  if (left === null) return 1
-  if (right === null) return -1
-  return left < right ? -1 : left > right ? 1 : 0
+async function loadCandidates(em: EntityManager, relation: WorkInboxKeyRelation): Promise<Array<Record<string, unknown>>> {
+  if (isMemoryEntity(relation.entity)) return relation.entity.memoryRows
+  const found = (await (em as unknown as {
+    findAndCount: (entity: unknown, where: unknown, options: unknown) => Promise<[unknown[], number]>
+  }).findAndCount(relation.entity, relation.where, {})) as [Array<Record<string, unknown>>, number]
+  return found[0]
 }
 
-function extractRecordKeys(
-  source: WorkInboxKeySource,
-  record: Record<string, unknown>,
-): {
-  moduleId: string
-  kind: string
-  id: string
-  priorityRank: number
-  dueMs: number | null
-  createdMs: number | null
-} {
+function keyRow(source: WorkInboxKeySource, record: Record<string, unknown>): WorkInboxRow {
   const { columns } = source.relation
-  const id = String(record[columns.id])
-  const priorityValue = columns.priority ? record[columns.priority] : null
-  const dueValue = columns.dueAt ? (record[columns.dueAt] as Date | string | null | undefined) : null
-  const createdValue = record[columns.createdAt] as Date | string | null | undefined
   return {
-    moduleId: source.moduleId,
+    id: String(record[columns.id]),
     kind: source.kind,
-    id,
-    priorityRank: workInboxPriorityRank(priorityValue),
-    dueMs: toMs(dueValue),
-    createdMs: toMs(createdValue),
+    moduleId: source.moduleId,
+    title: '',
+    description: null,
+    status: '',
+    priority: columns.priority ? normalizeWorkInboxPriority(record[columns.priority]) : null,
+    dueDate: columns.dueAt ? toIso(record[columns.dueAt]) : null,
+    overdue: false,
+    createdAt: toIso(record[columns.createdAt]) ?? '',
+    updatedAt: '',
+    assignedTo: null,
+    assignedToRoles: null,
+    claimedBy: null,
+    entityTypes: [],
+    entityBindings: [],
+    detailHref: null,
+    actions: [],
+    details: {},
   }
 }
 
-export function createMemoryWorkInboxReadSession(
-  resolveRecords: (source: WorkInboxKeySource) => Record<string, unknown>[],
-  options: {
-    onRun?: () => void
-    onIsolate?: () => void
-    onCountKeys?: (source: WorkInboxKeySource) => void
-    onSelectKeyPage?: (sources: readonly WorkInboxKeySource[], window: { limit: number; offset: number }) => void
-  } = {},
-): WorkInboxReadSession {
+export type MemoryReadSession = WorkInboxReadSession & {
+  selectedWindows: Array<{ limit: number; offset: number; sources: string[] }>
+}
+
+export function makeMemoryWorkInboxReadSession(): MemoryReadSession {
+  const selectedWindows: MemoryReadSession['selectedWindows'] = []
   return {
-    async run<T>(em: EntityManager, work: (em: EntityManager) => Promise<T>): Promise<T> {
-      options.onRun?.()
-      return work(em)
+    selectedWindows,
+    run: (em, work) => work(em),
+    isolate: (em, work) => work(em),
+    async countKeys(em, source) {
+      const candidates = await loadCandidates(em, source.relation)
+      const ids = candidates.map((record) => String(record[source.relation.columns.id]))
+      return { total: ids.length, distinctIds: new Set(ids).size }
     },
-    async isolate<T>(em: EntityManager, work: (em: EntityManager) => Promise<T>): Promise<T> {
-      options.onIsolate?.()
-      return work(em)
-    },
-    async countKeys(_em: EntityManager, source: WorkInboxKeySource): Promise<WorkInboxKeyCount> {
-      options.onCountKeys?.(source)
-      const records = resolveRecords(source)
-      const distinct = new Set(records.map((record) => String(record[source.relation.columns.id])))
-      return { total: records.length, distinctIds: distinct.size }
-    },
-    async selectKeyPage(
-      _em: EntityManager,
-      sources: readonly WorkInboxKeySource[],
-      window: { limit: number; offset: number },
-    ): Promise<WorkInboxSelectedKey[]> {
-      options.onSelectKeyPage?.(sources, window)
-      if (sources.length === 0 || window.limit <= 0) return []
-      const keys = sources.flatMap((source) =>
-        resolveRecords(source).map((record) => extractRecordKeys(source, record)),
-      )
-      keys.sort((left, right) => {
-        if (left.priorityRank !== right.priorityRank) return left.priorityRank - right.priorityRank
-        const byDue = compareNullableMs(left.dueMs, right.dueMs)
-        if (byDue !== 0) return byDue
-        const byCreated = compareNullableMs(left.createdMs, right.createdMs)
-        if (byCreated !== 0) return byCreated
-        const byId = compareWorkInboxUtf8(left.id, right.id)
-        if (byId !== 0) return byId
-        const byModule = compareWorkInboxUtf8(left.moduleId, right.moduleId)
-        if (byModule !== 0) return byModule
-        return compareWorkInboxUtf8(left.kind, right.kind)
-      })
-      return keys.slice(window.offset, window.offset + window.limit).map((key) => ({
-        moduleId: key.moduleId,
-        kind: key.kind,
-        id: key.id,
-      }))
+    async selectKeyPage(em, sources, window) {
+      selectedWindows.push({ ...window, sources: sources.map((source) => source.kind) })
+      const keys: WorkInboxRow[] = []
+      for (const source of sources) {
+        for (const record of await loadCandidates(em, source.relation)) keys.push(keyRow(source, record))
+      }
+      return keys
+        .sort(compareWorkInboxRows)
+        .slice(window.offset, window.offset + window.limit)
+        .map((key): WorkInboxSelectedKey => ({ moduleId: key.moduleId, kind: key.kind, id: key.id }))
     },
   }
 }
 
-export type BoundedMemoryStubOptions = {
+export type BoundedStubOptions = {
+  hydrate?: (ids: readonly string[]) => Promise<WorkInboxSourceResult>
+  prepareError?: Error
   administrativeQueueFeature?: string
-  entityHiddenIds?: ReadonlyMap<string, TaskEntityHiddenMarker>
-  extraKeys?: WorkInboxRow[]
-  onPrepare?: (query: WorkInboxQuery, context: WorkInboxSourceContext) => void | Promise<void>
-  onHydrate?: (ids: readonly string[], context: WorkInboxSourceContext) => void | Promise<void>
-  hydrateOverride?: (ids: readonly string[], context: WorkInboxSourceContext) => Promise<WorkInboxSourceResult>
-  onList?: () => void
-  returnNullOnPrepare?: boolean
 }
 
-const MEMORY_ROWS_KEY = '__memoryRows'
-
-export function makeBoundedMemorySource(
+/**
+ * A bounded source over fixed rows. `list` throws: the coordinator must never
+ * fall back to a prefix listing.
+ */
+export function makeBoundedStubSource(
   kind: string,
   moduleId: string,
   rows: WorkInboxRow[],
-  options: BoundedMemoryStubOptions = {},
-): WorkInboxSourceProvider {
-  const keyRows = options.extraKeys ? [...rows, ...options.extraKeys] : rows
-  const byId = new Map(rows.map((row) => [row.id, row]))
-
+  options: BoundedStubOptions = {},
+): WorkInboxSourceProvider & { hydratedIds: string[][] } {
+  const hydratedIds: string[][] = []
+  const memoryRows = rows.map((row) => ({
+    id: row.id,
+    priority: row.priority,
+    dueDate: row.dueDate,
+    createdAt: row.createdAt,
+  }))
   return {
     kind,
     moduleId,
+    hydratedIds,
     ...(options.administrativeQueueFeature
       ? { administrativeQueueFeature: options.administrativeQueueFeature }
       : {}),
+    list: async () => {
+      throw new Error('[internal] the bounded coordinator must not call list()')
+    },
     bounded: {
-      prepare: async (query, context) => {
-        await options.onPrepare?.(query, context)
-        if (options.returnNullOnPrepare) return null
+      prepare: async () => {
+        if (options.prepareError) throw options.prepareError
         return {
           keys: {
-            entity: class MemoryRow {},
-            where: { [MEMORY_ROWS_KEY]: keyRows } as WorkInboxKeyRelation['where'],
+            entity: { memoryRows } as never,
+            where: {},
             columns: { id: 'id', priority: 'priority', dueAt: 'dueDate', createdAt: 'createdAt' },
           },
-          hydrate: async (ids, hydrationContext) => {
-            await options.onHydrate?.(ids, hydrationContext)
-            if (options.hydrateOverride) return options.hydrateOverride(ids, hydrationContext)
-            const visible: WorkInboxRow[] = []
-            const entityHidden: TaskEntityHiddenMarker[] = []
-            for (const id of ids) {
-              const hidden = options.entityHiddenIds?.get(id)
-              if (hidden) {
-                entityHidden.push(hidden)
-                continue
-              }
-              const match = byId.get(id)
-              if (match) visible.push(match)
-            }
-            return {
-              rows: visible,
-              total: visible.length + entityHidden.length,
-              ...(entityHidden.length > 0 ? { entityHidden } : {}),
-            }
+          hydrate: async (ids) => {
+            hydratedIds.push([...ids])
+            if (options.hydrate) return options.hydrate(ids)
+            const selected = rows.filter((row) => ids.includes(row.id))
+            return { rows: selected, total: selected.length }
           },
         }
       },
     },
-    list: async () => {
-      options.onList?.()
-      throw new Error(`[internal] legacy list() must not be called on bounded source ${moduleId}:${kind}`)
-    },
   }
 }
 
-export function extractMemoryStubRecords(source: WorkInboxKeySource): Record<string, unknown>[] {
-  const where = source.relation.where as Record<string, unknown> | undefined
-  const rows = where?.[MEMORY_ROWS_KEY]
-  return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []
+/** A legacy prefix-only source: the coordinator must report it and never call it. */
+export function makeLegacyListSource(kind: string, moduleId: string): WorkInboxSourceProvider & { list: jest.Mock } {
+  return {
+    kind,
+    moduleId,
+    list: jest.fn(async () => ({ rows: [], total: 0 })),
+  }
 }

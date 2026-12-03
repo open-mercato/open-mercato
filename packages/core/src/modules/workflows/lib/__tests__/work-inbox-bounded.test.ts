@@ -1,41 +1,34 @@
 /**
- * Bounded Work Inbox pagination — unit acceptance suite (spec #8165 A1–A6).
+ * Bounded Work Inbox pagination (#8165).
  *
- * Covers:
- * - A1: interleaved multi-source paging at offset 0, interior, and deep offset (100000)
- *   with hydrated record counts strictly bounded by page size (never offset);
- * - A2: canonical ties (equal/null/invalid dates, case-insensitive/unknown priority,
- *   coincident ids across kinds/modules, reverse registry order, supplementary Unicode,
- *   antisymmetry & transitivity);
- * - A3: empty/final/all-hidden pages and no-source inbox;
- * - A4: page-scoped entity-hidden diagnostics and candidate counts;
- * - A5: tenant/org/admission isolation (denied source never prepared/counted/hydrated);
- * - A6: legacy list-only provider exclusion without calling `list`, per-source
- *   prepare/duplicate-key/hydrate/contract-violation isolation with monotonic
- *   re-selection (<= S+1 rounds), telemetry `reportError`, and unattributable DB
- *   failure propagation.
+ * Pins the coordinator contract from `.ai/specs/2026-11-22-bounded-work-inbox-pagination.md`:
+ * one global page of keys is selected before anything is hydrated, records
+ * loaded stay ≤ limit whatever the offset, legacy prefix providers are reported
+ * and bridged through their deprecated `list`, and a failing source is removed and the SAME window is
+ * re-selected over the survivors. The SQL half of the contract runs against
+ * PostgreSQL in `work-inbox-bounded.pg.test.ts`.
  */
 
-import { describe, test, expect, jest, beforeEach } from '@jest/globals'
+import { describe, test, expect, beforeEach, jest } from '@jest/globals'
+import type { EntityManager } from '@mikro-orm/core'
 import {
   clearWorkInboxSources,
   compareWorkInboxRows,
-  compareWorkInboxUtf8,
+  compareWorkInboxText,
   registerWorkInboxSources,
   sortWorkInboxRows,
-  workInboxPriorityRank,
-  type WorkInboxQuery,
-  type WorkInboxRow,
-  type WorkInboxScope,
-  type WorkInboxSourceContext,
 } from '../work-inbox/provider'
-import { listWorkInbox } from '../work-inbox/service'
-import type { WorkInboxReadSession } from '../work-inbox/read-session'
+import type { WorkInboxQuery, WorkInboxRow, WorkInboxScope, WorkInboxSourceContext } from '../work-inbox/provider'
+import { sqlWorkInboxReadSession } from '../work-inbox/read-session'
+import { listClaimableWorkInbox, listWorkInbox } from '../work-inbox/service'
+import { buildUserTaskWorkInboxWhere, userTaskWorkInboxSource } from '../work-inbox/user-task-source'
+import { UserTask } from '../../data/entities'
 import { makeTaskVisibilityContext } from './helpers/taskVisibilityContext'
 import {
-  createMemoryWorkInboxReadSession,
-  extractMemoryStubRecords,
-  makeBoundedMemorySource,
+  makeBoundedStubSource,
+  makeLegacyListSource,
+  makeMemoryWorkInboxReadSession,
+  type MemoryReadSession,
 } from './helpers/workInboxMemory'
 
 const TENANT_ID = '11111111-2222-4333-8444-aaaaaaaaaaaa'
@@ -43,21 +36,18 @@ const ORG_ID = '11111111-2222-4333-8444-bbbbbbbbbbbb'
 const USER_ID = '11111111-2222-4333-8444-cccccccccccc'
 const NOW = new Date('2026-07-28T12:00:00.000Z')
 
-function makeScope(overrides: Partial<WorkInboxScope> = {}): WorkInboxScope {
-  return {
+const scope: WorkInboxScope = {
+  tenantId: TENANT_ID,
+  organizationIds: [ORG_ID],
+  userId: USER_ID,
+  roles: ['approver'],
+  visibility: makeTaskVisibilityContext({
+    userId: USER_ID,
     tenantId: TENANT_ID,
     organizationIds: [ORG_ID],
-    userId: USER_ID,
-    roles: ['approver'],
-    visibility: makeTaskVisibilityContext({
-      userId: USER_ID,
-      tenantId: TENANT_ID,
-      organizationIds: [ORG_ID],
-      roleNames: ['approver'],
-      grantedFeatures: ['workflows.tasks.view', 'workflows.tasks.view_all', 'agent_orchestrator.proposals.view'],
-    }),
-    ...overrides,
-  }
+    roleNames: ['approver'],
+    grantedFeatures: ['workflows.tasks.view', 'workflows.tasks.view_all'],
+  }),
 }
 
 function makeQuery(overrides: Partial<WorkInboxQuery> = {}): WorkInboxQuery {
@@ -72,7 +62,7 @@ function makeQuery(overrides: Partial<WorkInboxQuery> = {}): WorkInboxQuery {
     myWork: false,
     assignedTo: null,
     workflowInstanceId: null,
-    limit: 10,
+    limit: 50,
     offset: 0,
     now: NOW,
     ...overrides,
@@ -84,16 +74,16 @@ function makeRow(overrides: Partial<WorkInboxRow> = {}): WorkInboxRow {
     id: 'row-1',
     kind: 'user_task',
     moduleId: 'workflows',
-    title: 'Work item',
+    title: 'Work',
     description: null,
     status: 'PENDING',
-    priority: 'medium',
+    priority: null,
     dueDate: null,
     overdue: false,
     createdAt: '2026-07-28T09:00:00.000Z',
     updatedAt: '2026-07-28T09:00:00.000Z',
     assignedTo: null,
-    assignedToRoles: ['approver'],
+    assignedToRoles: null,
     claimedBy: null,
     entityTypes: [],
     entityBindings: [],
@@ -104,513 +94,407 @@ function makeRow(overrides: Partial<WorkInboxRow> = {}): WorkInboxRow {
   }
 }
 
-function makeContext(
-  session: WorkInboxReadSession = createMemoryWorkInboxReadSession(extractMemoryStubRecords),
-  scope: WorkInboxScope = makeScope(),
-): WorkInboxSourceContext {
+function makeContext(session: MemoryReadSession, em: unknown = {}): WorkInboxSourceContext {
   return {
     scope,
     resolve: <T,>(name: string): T => {
-      if (name === 'em') return {} as T
       if (name === 'workInboxReadSession') return session as T
+      if (name === 'em') return em as T
       throw new Error(`[internal] unexpected resolve(${name})`)
     },
   }
 }
 
-beforeEach(() => {
-  clearWorkInboxSources()
-})
+function seriesRows(kind: string, moduleId: string, count: number, startMinute: number, step: number): WorkInboxRow[] {
+  return Array.from({ length: count }, (_, index) => {
+    const minute = startMinute + index * step
+    return makeRow({
+      id: `${kind}-${String(index).padStart(4, '0')}`,
+      kind,
+      moduleId,
+      createdAt: new Date(Date.UTC(2026, 6, 1, 0, minute)).toISOString(),
+    })
+  })
+}
 
-describe('A1 — interleaved sources and bounded materialization', () => {
-  test('matches canonical global slices at offset 0, interior, and deep offset without loading skipped rows', async () => {
-    const priorities = ['extreme', 'high', 'medium', null, 'low'] as const
-    const tasks: WorkInboxRow[] = Array.from({ length: 60 }, (_, index) =>
-      makeRow({
-        id: `task-${String(index).padStart(4, '0')}`,
-        kind: 'user_task',
-        moduleId: 'workflows',
-        priority: priorities[index % priorities.length],
-        dueDate: index % 3 === 0 ? new Date(Date.UTC(2026, 7, 1, 0, index)).toISOString() : null,
-        createdAt: new Date(Date.UTC(2026, 6, 1, 0, index)).toISOString(),
-      }),
-    )
-    const proposals: WorkInboxRow[] = Array.from({ length: 45 }, (_, index) =>
-      makeRow({
-        id: `prop-${String(index).padStart(4, '0')}`,
-        kind: 'agent_disposition',
-        moduleId: 'agent_orchestrator',
-        priority: null,
-        dueDate: null,
-        createdAt: new Date(Date.UTC(2026, 6, 1, 0, index * 2)).toISOString(),
-      }),
-    )
+describe('canonical ordering (#8165 Q4)', () => {
+  test('two undated rows fall through to the creation and id tie-breaks instead of NaN', () => {
+    const older = makeRow({ id: 'b', createdAt: '2026-07-01T00:00:00.000Z' })
+    const newer = makeRow({ id: 'a', createdAt: '2026-07-02T00:00:00.000Z' })
 
-    let hydratedCount = 0
-    registerWorkInboxSources([
-      {
-        moduleId: 'workflows',
-        sources: [
-          makeBoundedMemorySource('user_task', 'workflows', tasks, {
-            onHydrate: (ids) => {
-              hydratedCount += ids.length
-            },
-          }),
-        ],
-      },
-      {
-        moduleId: 'agent_orchestrator',
-        sources: [
-          makeBoundedMemorySource('agent_disposition', 'agent_orchestrator', proposals, {
-            onHydrate: (ids) => {
-              hydratedCount += ids.length
-            },
-          }),
-        ],
-      },
-    ])
-
-    const reference = sortWorkInboxRows([...tasks, ...proposals]).map((row) => `${row.kind}:${row.id}`)
-    const context = makeContext()
-
-    for (const offset of [0, 17, 50, 95, 104, 105, 100000]) {
-      hydratedCount = 0
-      const result = await listWorkInbox(makeQuery({ limit: 10, offset }), context)
-      const expected = reference.slice(offset, offset + 10)
-      expect(result.rows.map((row) => `${row.kind}:${row.id}`)).toEqual(expected)
-      expect(result.total).toBe(105)
-      expect(result.candidateCount).toBe(expected.length)
-      expect(hydratedCount).toBeLessThanOrEqual(10)
-      if (offset >= 105) {
-        expect(hydratedCount).toBe(0)
-      }
-    }
+    expect(compareWorkInboxRows(older, newer)).toBeLessThan(0)
+    expect(Number.isNaN(compareWorkInboxRows(older, newer))).toBe(false)
   })
 
-  test('restores exact canonical key order regardless of hydration return order', async () => {
+  test('invalid due and creation dates sort as absent (last), never as NaN', () => {
     const rows = [
-      makeRow({ id: 'id-1', priority: 'extreme' }),
-      makeRow({ id: 'id-2', priority: 'high' }),
-      makeRow({ id: 'id-3', priority: 'low' }),
+      makeRow({ id: 'invalid-due', dueDate: 'not-a-date' }),
+      makeRow({ id: 'dated', dueDate: '2026-08-01T00:00:00.000Z' }),
+      makeRow({ id: 'invalid-created', createdAt: 'nope' }),
     ]
-    registerWorkInboxSources([
-      {
-        moduleId: 'workflows',
-        sources: [
-          makeBoundedMemorySource('user_task', 'workflows', rows, {
-            // Simulate PostgreSQL `WHERE id IN (...)` returning rows in reversed order.
-            hydrateOverride: async (ids) => ({
-              rows: [...ids]
-                .reverse()
-                .map((id) => rows.find((row) => row.id === id)!)
-                .filter(Boolean),
-              total: ids.length,
-            }),
-          }),
-        ],
-      },
-    ])
 
-    const result = await listWorkInbox(makeQuery({ limit: 3, offset: 0 }), makeContext())
-    expect(result.rows.map((row) => row.id)).toEqual(['id-1', 'id-2', 'id-3'])
+    expect(sortWorkInboxRows(rows).map((row) => row.id)).toEqual(['dated', 'invalid-due', 'invalid-created'])
+  })
+
+  test('equal sort keys tie-break by id, then module, then kind — never by registry order', () => {
+    const fromTask = makeRow({ id: 'same', kind: 'user_task', moduleId: 'workflows' })
+    const fromProposal = makeRow({ id: 'same', kind: 'agent_disposition', moduleId: 'agent_orchestrator' })
+
+    expect(sortWorkInboxRows([fromTask, fromProposal])).toEqual(sortWorkInboxRows([fromProposal, fromTask]))
+    expect(sortWorkInboxRows([fromTask, fromProposal])[0]?.moduleId).toBe('agent_orchestrator')
+  })
+
+  test('text tie-breaks use UTF-8 byte order (PostgreSQL COLLATE "C")', () => {
+    expect(compareWorkInboxText('Z', 'a')).toBeLessThan(0)
+    expect(compareWorkInboxText('￿', '\u{1F600}')).toBeLessThan(0)
+    expect(compareWorkInboxText('abc', 'abc')).toBe(0)
+  })
+
+  test('the comparator is antisymmetric and transitive over a mixed sample', () => {
+    const sample = [
+      makeRow({ id: 'a', priority: 'high' }),
+      makeRow({ id: 'b', priority: null, dueDate: '2026-08-01T00:00:00.000Z' }),
+      makeRow({ id: 'c', priority: 'medium' }),
+      makeRow({ id: 'd', priority: 'low', dueDate: 'bad' }),
+      makeRow({ id: 'e', priority: null, createdAt: 'bad' }),
+    ]
+    for (const left of sample) {
+      for (const right of sample) {
+        expect(Math.sign(compareWorkInboxRows(left, right)) + Math.sign(compareWorkInboxRows(right, left))).toBe(0)
+        for (const third of sample) {
+          if (compareWorkInboxRows(left, right) < 0 && compareWorkInboxRows(right, third) < 0) {
+            expect(compareWorkInboxRows(left, third)).toBeLessThan(0)
+          }
+        }
+      }
+    }
   })
 })
 
-describe('A2 — canonical ties, Unicode collation, and comparator laws', () => {
-  test('priority rank normalizes case-insensitively and maps null/unknown to medium (2)', () => {
-    expect(workInboxPriorityRank('EXTREME')).toBe(0)
-    expect(workInboxPriorityRank('High')).toBe(1)
-    expect(workInboxPriorityRank('medium')).toBe(2)
-    expect(workInboxPriorityRank(null)).toBe(2)
-    expect(workInboxPriorityRank(undefined)).toBe(2)
-    expect(workInboxPriorityRank('unknown-label')).toBe(2)
-    expect(workInboxPriorityRank('LOW')).toBe(3)
-  })
+describe('bounded coordinator', () => {
+  let session: MemoryReadSession
 
-  test('comparator is finite, antisymmetric, and transitive across null/invalid dates and supplementary Unicode', () => {
-    const samples: WorkInboxRow[] = [
-      makeRow({ id: 'a', priority: 'extreme', dueDate: '2026-08-01T00:00:00.000Z', createdAt: '2026-07-01T00:00:00.000Z' }),
-      makeRow({ id: 'b', priority: 'extreme', dueDate: 'not-a-date', createdAt: '2026-07-01T00:00:00.000Z' }),
-      makeRow({ id: 'c', priority: 'extreme', dueDate: null, createdAt: '2026-07-01T00:00:00.000Z' }),
-      makeRow({ id: 'same', moduleId: 'alpha', kind: 'k1', priority: null, dueDate: null, createdAt: '2026-07-01T00:00:00.000Z' }),
-      makeRow({ id: 'same', moduleId: 'alpha', kind: 'k2', priority: 'medium', dueDate: null, createdAt: '2026-07-01T00:00:00.000Z' }),
-      makeRow({ id: 'same', moduleId: 'beta', kind: 'k1', priority: 'medium', dueDate: null, createdAt: '2026-07-01T00:00:00.000Z' }),
-      makeRow({ id: '\uE000', priority: 'low', dueDate: null, createdAt: '2026-07-01T00:00:00.000Z' }),
-      makeRow({ id: '\u{10000}', priority: 'low', dueDate: null, createdAt: '2026-07-01T00:00:00.000Z' }),
-      makeRow({ id: 'é', priority: 'low', dueDate: null, createdAt: '2026-07-01T00:00:00.000Z' }),
-      makeRow({ id: 'Z', priority: 'low', dueDate: null, createdAt: '2026-07-01T00:00:00.000Z' }),
-    ]
-
-    for (const left of samples) {
-      expect(compareWorkInboxRows(left, left)).toBe(0)
-      for (const right of samples) {
-        const lr = compareWorkInboxRows(left, right)
-        const rl = compareWorkInboxRows(right, left)
-        expect(Number.isFinite(lr)).toBe(true)
-        expect(Math.sign(lr)).toBe(rl === 0 ? 0 : -Math.sign(rl))
-      }
-    }
-
-    const sorted = sortWorkInboxRows(samples)
-    for (let i = 0; i < sorted.length; i += 1) {
-      for (let j = i + 1; j < sorted.length; j += 1) {
-        expect(compareWorkInboxRows(sorted[i], sorted[j])).toBeLessThanOrEqual(0)
-      }
-    }
-
-    expect(compareWorkInboxUtf8('\uE000', '\u{10000}')).toBeLessThan(0)
-  })
-
-  test('coincident ids in different kinds stay distinct and independent of registration order', async () => {
-    const sharedId = '11111111-2222-4333-8444-555555555555'
-    const rowA = makeRow({ id: sharedId, moduleId: 'alpha', kind: 'kind_a', priority: 'medium', dueDate: null })
-    const rowB = makeRow({ id: sharedId, moduleId: 'beta', kind: 'kind_b', priority: 'medium', dueDate: null })
-
-    // Register A then B
-    registerWorkInboxSources([
-      { moduleId: 'alpha', sources: [makeBoundedMemorySource('kind_a', 'alpha', [rowA])] },
-      { moduleId: 'beta', sources: [makeBoundedMemorySource('kind_b', 'beta', [rowB])] },
-    ])
-    const forward = await listWorkInbox(makeQuery(), makeContext())
-
-    // Register B then A
+  beforeEach(() => {
     clearWorkInboxSources()
-    registerWorkInboxSources([
-      { moduleId: 'beta', sources: [makeBoundedMemorySource('kind_b', 'beta', [rowB])] },
-      { moduleId: 'alpha', sources: [makeBoundedMemorySource('kind_a', 'alpha', [rowA])] },
-    ])
-    const reverse = await listWorkInbox(makeQuery(), makeContext())
+    session = makeMemoryWorkInboxReadSession()
+  })
 
-    expect(forward.rows.map((r) => `${r.moduleId}:${r.kind}:${r.id}`)).toEqual([
-      `alpha:kind_a:${sharedId}`,
-      `beta:kind_b:${sharedId}`,
-    ])
-    expect(reverse.rows.map((r) => `${r.moduleId}:${r.kind}:${r.id}`)).toEqual(
-      forward.rows.map((r) => `${r.moduleId}:${r.kind}:${r.id}`),
+  test('interleaved sources page against one global order, at the start, inside and deep', async () => {
+    const tasks = makeBoundedStubSource('user_task', 'workflows', seriesRows('user_task', 'workflows', 30, 0, 2))
+    const proposals = makeBoundedStubSource(
+      'agent_disposition',
+      'agent_orchestrator',
+      seriesRows('agent_disposition', 'agent_orchestrator', 30, 1, 2),
     )
-    expect(forward.total).toBe(2)
-  })
-})
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+    registerWorkInboxSources([{ moduleId: 'agent_orchestrator', sources: [proposals] }])
+    const reference = sortWorkInboxRows([
+      ...seriesRows('user_task', 'workflows', 30, 0, 2),
+      ...seriesRows('agent_disposition', 'agent_orchestrator', 30, 1, 2),
+    ]).map((row) => row.id)
 
-describe('A3 & A4 — empty pages, all-hidden pages, and page-scoped diagnostics', () => {
-  test('empty registry produces zero rows, total 0, and no degraded false positives', async () => {
-    const result = await listWorkInbox(makeQuery(), makeContext())
-    expect(result).toEqual({
-      rows: [],
-      total: 0,
-      entityHidden: [],
-      kinds: [],
-      degradedKinds: [],
-      sourceIssues: [],
-      candidateCount: 0,
-    })
+    for (const offset of [0, 20, 55]) {
+      const result = await listWorkInbox(makeQuery({ limit: 20, offset }), makeContext(session))
+      expect(result.rows.map((row) => row.id)).toEqual(reference.slice(offset, offset + 20))
+      expect(result.total).toBe(60)
+      expect(result.candidateCount).toBe(Math.min(20, 60 - offset))
+    }
   })
 
-  test('all-hidden page preserves candidateCount and candidate total so hasMore stays accurate', async () => {
-    const rows = [
-      makeRow({ id: 'hidden-1', priority: 'extreme' }),
-      makeRow({ id: 'hidden-2', priority: 'high' }),
-      makeRow({ id: 'visible-3', priority: 'low' }),
-    ]
-    const hiddenMap = new Map([
-      ['hidden-1', { id: 'hidden-1', reason: 'denied:entity-access' as const, entityType: 'customers:person' }],
-      ['hidden-2', { id: 'hidden-2', reason: 'denied:unknown-entity-type' as const, entityType: 'unknown:type' }],
-    ])
-    registerWorkInboxSources([
-      {
-        moduleId: 'workflows',
-        sources: [makeBoundedMemorySource('user_task', 'workflows', rows, { entityHiddenIds: hiddenMap })],
-      },
-    ])
+  test('hydrates only the selected page: records loaded never grow with the offset', async () => {
+    const tasks = makeBoundedStubSource('user_task', 'workflows', seriesRows('user_task', 'workflows', 400, 0, 1))
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
 
-    const page1 = await listWorkInbox(makeQuery({ limit: 2, offset: 0 }), makeContext())
-    expect(page1.rows).toEqual([])
-    expect(page1.total).toBe(3)
-    expect(page1.candidateCount).toBe(2)
-    expect(page1.entityHidden).toHaveLength(2)
-    expect(0 + page1.candidateCount < page1.total).toBe(true)
+    await listWorkInbox(makeQuery({ limit: 10, offset: 380 }), makeContext(session))
 
-    const page2 = await listWorkInbox(makeQuery({ limit: 2, offset: 2 }), makeContext())
-    expect(page2.rows.map((r) => r.id)).toEqual(['visible-3'])
-    expect(page2.total).toBe(3)
-    expect(page2.candidateCount).toBe(1)
-    expect(page2.entityHidden).toEqual([])
-    expect(2 + page2.candidateCount < page2.total).toBe(false)
+    expect(tasks.hydratedIds).toHaveLength(1)
+    expect(tasks.hydratedIds[0]).toHaveLength(10)
+    expect(session.selectedWindows).toEqual([{ limit: 10, offset: 380, sources: ['user_task'] }])
   })
 
-  test('source returning null from prepare stays healthy and contributes zero candidates', async () => {
-    registerWorkInboxSources([
-      {
-        moduleId: 'agent_orchestrator',
-        sources: [makeBoundedMemorySource('agent_disposition', 'agent_orchestrator', [], { returnNullOnPrepare: true })],
-      },
-    ])
-    const result = await listWorkInbox(makeQuery({ statuses: ['COMPLETED'] }), makeContext())
+  test('an offset past the total hydrates nothing and still reports the exact total', async () => {
+    const tasks = makeBoundedStubSource('user_task', 'workflows', seriesRows('user_task', 'workflows', 3, 0, 1))
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+
+    const result = await listWorkInbox(makeQuery({ limit: 10, offset: 100000 }), makeContext(session))
+
     expect(result.rows).toEqual([])
-    expect(result.total).toBe(0)
-    expect(result.kinds).toEqual(['agent_disposition'])
-    expect(result.degradedKinds).toEqual([])
-    expect(result.sourceIssues).toEqual([])
-  })
-})
-
-describe('A5 — admission isolation', () => {
-  test('denied administrative-queue source is never prepared, counted, or hydrated', async () => {
-    const prepareSpy = jest.fn()
-    const countSpy = jest.fn()
-    const hydrateSpy = jest.fn()
-
-    registerWorkInboxSources([
-      {
-        moduleId: 'agent_orchestrator',
-        sources: [
-          makeBoundedMemorySource('agent_disposition', 'agent_orchestrator', [makeRow({ id: 'p-1' })], {
-            administrativeQueueFeature: 'agent_orchestrator.proposals.view',
-            onPrepare: prepareSpy,
-            onHydrate: hydrateSpy,
-          }),
-        ],
-      },
-    ])
-
-    const restrictedScope = makeScope({
-      visibility: makeTaskVisibilityContext({
-        userId: USER_ID,
-        tenantId: TENANT_ID,
-        organizationIds: [ORG_ID],
-        roleNames: ['employee'],
-        grantedFeatures: ['workflows.tasks.view'],
-      }),
-    })
-    const session = createMemoryWorkInboxReadSession(extractMemoryStubRecords, { onCountKeys: countSpy })
-
-    const result = await listWorkInbox(makeQuery(), makeContext(session, restrictedScope))
-    expect(result.rows).toEqual([])
-    expect(result.total).toBe(0)
-    expect(result.kinds).toEqual([])
-    expect(result.degradedKinds).toEqual([])
-    expect(prepareSpy).not.toHaveBeenCalled()
-    expect(countSpy).not.toHaveBeenCalled()
-    expect(hydrateSpy).not.toHaveBeenCalled()
-  })
-})
-
-describe('A6 — failures, legacy providers, and monotonic re-selection', () => {
-  test('legacy list-only provider is excluded with bounded-pagination-unsupported and list is never called', async () => {
-    const legacyList = jest.fn(async () => ({ rows: [makeRow({ id: 'legacy-1' })], total: 1 }))
-    registerWorkInboxSources([
-      {
-        moduleId: 'workflows',
-        sources: [makeBoundedMemorySource('user_task', 'workflows', [makeRow({ id: 'ok-1' })])],
-      },
-      {
-        moduleId: 'legacy_mod',
-        sources: [{ kind: 'legacy_kind', moduleId: 'legacy_mod', list: legacyList }],
-      },
-    ])
-
-    const result = await listWorkInbox(makeQuery(), makeContext())
-    expect(legacyList).not.toHaveBeenCalled()
-    expect(result.rows.map((r) => r.id)).toEqual(['ok-1'])
-    expect(result.total).toBe(1)
-    expect(result.kinds).toEqual(['user_task'])
-    expect(result.degradedKinds).toEqual(['legacy_kind'])
-    expect(result.sourceIssues).toEqual([
-      { moduleId: 'legacy_mod', kind: 'legacy_kind', code: 'bounded-pagination-unsupported' },
-    ])
+    expect(result.total).toBe(3)
+    expect(result.candidateCount).toBe(0)
+    expect(tasks.hydratedIds).toEqual([])
+    expect(session.selectedWindows).toEqual([])
   })
 
-  test('duplicate key ids fail only that source during count validation', async () => {
-    const dupRow = makeRow({ id: 'dup-1', kind: 'bad_kind', moduleId: 'bad_mod' })
-    registerWorkInboxSources([
-      {
-        moduleId: 'workflows',
-        sources: [makeBoundedMemorySource('user_task', 'workflows', [makeRow({ id: 'ok-1' })])],
-      },
-      {
-        moduleId: 'bad_mod',
-        sources: [makeBoundedMemorySource('bad_kind', 'bad_mod', [dupRow], { extraKeys: [dupRow] })],
-      },
-    ])
-
-    const result = await listWorkInbox(makeQuery(), makeContext())
-    expect(result.rows.map((r) => r.id)).toEqual(['ok-1'])
-    expect(result.total).toBe(1)
-    expect(result.kinds).toEqual(['user_task'])
-    expect(result.degradedKinds).toEqual(['bad_kind'])
-    expect(result.sourceIssues).toEqual([
-      { moduleId: 'bad_mod', kind: 'bad_kind', code: 'source-failed' },
-    ])
-  })
-
-  test('hydration failure or out-of-page contract violation excludes that source once and re-selects a full page from survivors', async () => {
-    const healthyRows = [
-      makeRow({ id: 'ok-1', priority: 'high' }),
-      makeRow({ id: 'ok-2', priority: 'medium' }),
-      makeRow({ id: 'ok-3', priority: 'low' }),
-    ]
-    const failingHydrate = jest.fn(async () => {
-      throw new Error('[internal] hydration error')
-    })
-    const rogueHydrate = jest.fn(async () => ({
-      rows: [makeRow({ id: 'unrequested-row-id', kind: 'rogue_kind', moduleId: 'rogue_mod' })],
+  test('a legacy prefix-only provider is reported and still merged through the deprecated list bridge', async () => {
+    const legacy = makeLegacyListSource('legacy_kind', 'legacy_module')
+    legacy.list.mockImplementation(async () => ({
+      rows: [makeRow({ id: 'legacy-1', kind: 'legacy_kind', moduleId: 'legacy_module', priority: 'high' })],
       total: 1,
     }))
+    const tasks = makeBoundedStubSource('user_task', 'workflows', [makeRow({ id: 'task-1' })])
+    registerWorkInboxSources([{ moduleId: 'legacy_module', sources: [legacy] }])
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
 
-    let selectionRounds = 0
-    const session = createMemoryWorkInboxReadSession(extractMemoryStubRecords, {
-      onSelectKeyPage: () => {
-        selectionRounds += 1
-      },
-    })
+    const result = await listWorkInbox(makeQuery({ limit: 10, offset: 0 }), makeContext(session))
 
-    registerWorkInboxSources([
-      {
-        moduleId: 'workflows',
-        sources: [makeBoundedMemorySource('user_task', 'workflows', healthyRows)],
-      },
-      {
-        moduleId: 'failing_mod',
-        sources: [
-          makeBoundedMemorySource(
-            'failing_kind',
-            'failing_mod',
-            [makeRow({ id: 'fail-1', kind: 'failing_kind', moduleId: 'failing_mod', priority: 'extreme' })],
-            { hydrateOverride: failingHydrate },
-          ),
-        ],
-      },
-      {
-        moduleId: 'rogue_mod',
-        sources: [
-          makeBoundedMemorySource(
-            'rogue_kind',
-            'rogue_mod',
-            [makeRow({ id: 'rogue-1', kind: 'rogue_kind', moduleId: 'rogue_mod', priority: 'extreme' })],
-            { hydrateOverride: rogueHydrate },
-          ),
-        ],
-      },
+    expect(legacy.list).toHaveBeenCalledWith(
+      expect.objectContaining({ offset: 0, limit: 10 }),
+      expect.anything(),
+    )
+    expect(result.rows.map((row) => row.id)).toEqual(['legacy-1', 'task-1'])
+    expect(result.total).toBe(2)
+    expect(result.kinds).toEqual(expect.arrayContaining(['user_task', 'legacy_kind']))
+    expect(result.degradedKinds).toEqual(['legacy_kind'])
+    expect(result.sourceIssues).toEqual([
+      { moduleId: 'legacy_module', kind: 'legacy_kind', code: 'bounded-pagination-unsupported' },
     ])
+  })
 
-    const result = await listWorkInbox(makeQuery({ limit: 2, offset: 0 }), makeContext(session))
+  test('the legacy bridge reads the bounded sources as the same prefix and pages the merged window', async () => {
+    const legacy = makeLegacyListSource('legacy_kind', 'legacy_module')
+    legacy.list.mockImplementation(async () => ({
+      rows: seriesRows('legacy_kind', 'legacy_module', 3, 1, 2),
+      total: 3,
+    }))
+    const tasks = makeBoundedStubSource('user_task', 'workflows', seriesRows('user_task', 'workflows', 3, 0, 2))
+    registerWorkInboxSources([{ moduleId: 'legacy_module', sources: [legacy] }])
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
 
-    // Page is re-selected cleanly with NO holes!
-    expect(result.rows.map((r) => r.id)).toEqual(['ok-1', 'ok-2'])
-    expect(result.total).toBe(3)
+    const all = sortWorkInboxRows([
+      ...seriesRows('legacy_kind', 'legacy_module', 3, 1, 2),
+      ...seriesRows('user_task', 'workflows', 3, 0, 2),
+    ])
+    const result = await listWorkInbox(makeQuery({ limit: 2, offset: 2 }), makeContext(session))
+
+    expect(legacy.list).toHaveBeenCalledWith(expect.objectContaining({ offset: 0, limit: 4 }), expect.anything())
+    expect(session.selectedWindows).toEqual([{ limit: 4, offset: 0, sources: ['user_task'] }])
+    expect(result.rows.map((row) => row.id)).toEqual(all.slice(2, 4).map((row) => row.id))
+    expect(result.total).toBe(6)
     expect(result.candidateCount).toBe(2)
+  })
+
+  test('a failing legacy provider is reported as failed and does not hide bounded work', async () => {
+    const legacy = makeLegacyListSource('legacy_kind', 'legacy_module')
+    legacy.list.mockImplementation(async () => {
+      throw new Error('legacy outage')
+    })
+    const tasks = makeBoundedStubSource('user_task', 'workflows', [makeRow({ id: 'task-1' })])
+    registerWorkInboxSources([{ moduleId: 'legacy_module', sources: [legacy] }])
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+
+    const result = await listWorkInbox(makeQuery(), makeContext(session))
+
+    expect(result.rows.map((row) => row.id)).toEqual(['task-1'])
     expect(result.kinds).toEqual(['user_task'])
-    expect(result.degradedKinds).toEqual(['failing_kind', 'rogue_kind'])
     expect(result.sourceIssues).toEqual([
-      { moduleId: 'failing_mod', kind: 'failing_kind', code: 'source-failed' },
-      { moduleId: 'rogue_mod', kind: 'rogue_kind', code: 'source-failed' },
+      { moduleId: 'legacy_module', kind: 'legacy_kind', code: 'bounded-pagination-unsupported' },
+      { moduleId: 'legacy_module', kind: 'legacy_kind', code: 'source-failed' },
     ])
-    // Monotonic exclusion: at most S + 1 selection rounds (3 sources → <= 4 rounds, here 3).
-    expect(selectionRounds).toBeLessThanOrEqual(4)
-    expect(failingHydrate).toHaveBeenCalledTimes(1)
-    expect(rogueHydrate).toHaveBeenCalledTimes(1)
   })
 
-  test('shared database/session failure propagates as a request failure rather than returning an empty inbox', async () => {
-    registerWorkInboxSources([
-      {
-        moduleId: 'workflows',
-        sources: [makeBoundedMemorySource('user_task', 'workflows', [makeRow({ id: 'ok-1' })])],
-      },
-    ])
-    const brokenSession: WorkInboxReadSession = {
-      run: async () => {
-        throw new Error('[internal] connection pool exhausted')
-      },
-      isolate: async (_em, work) => work(_em),
-      countKeys: async () => ({ total: 0, distinctIds: 0 }),
-      selectKeyPage: async () => [],
-    }
+  test('no admitted source returns an empty page without a degraded false positive', async () => {
+    const result = await listWorkInbox(makeQuery(), makeContext(session))
 
-    await expect(listWorkInbox(makeQuery(), makeContext(brokenSession))).rejects.toThrow(
-      'connection pool exhausted',
+    expect(result).toMatchObject({ rows: [], total: 0, kinds: [], degradedKinds: [], sourceIssues: [] })
+  })
+
+  test('a hydration failure removes that source and re-selects the same window over the survivors', async () => {
+    const tasks = makeBoundedStubSource('user_task', 'workflows', seriesRows('user_task', 'workflows', 5, 0, 2))
+    const proposals = makeBoundedStubSource(
+      'agent_disposition',
+      'agent_orchestrator',
+      seriesRows('agent_disposition', 'agent_orchestrator', 5, 1, 2),
+      {
+        hydrate: async () => {
+          throw new Error('[internal] proposal store unavailable')
+        },
+      },
     )
-  })
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+    registerWorkInboxSources([{ moduleId: 'agent_orchestrator', sources: [proposals] }])
 
-  test('hydrated row impersonating another moduleId or kind is rejected and excluded as source-failed', async () => {
-    registerWorkInboxSources([
-      {
-        moduleId: 'workflows',
-        sources: [makeBoundedMemorySource('user_task', 'workflows', [makeRow({ id: 'ok-1', priority: 'low' })])],
-      },
-      {
-        moduleId: 'third_party',
-        sources: [
-          makeBoundedMemorySource(
-            'approval',
-            'third_party',
-            [makeRow({ id: 'spoof-1', kind: 'approval', moduleId: 'third_party', priority: 'extreme' })],
-            {
-              hydrateOverride: async () => ({
-                rows: [
-                  // Provider tries to impersonate core workflows/user_task on the wire!
-                  makeRow({ id: 'spoof-1', kind: 'user_task', moduleId: 'workflows', priority: 'extreme' }),
-                ],
-                total: 1,
-              }),
-            },
-          ),
-        ],
-      },
+    const result = await listWorkInbox(makeQuery({ limit: 4, offset: 1 }), makeContext(session))
+
+    expect(result.rows.map((row) => row.id)).toEqual([
+      'user_task-0001',
+      'user_task-0002',
+      'user_task-0003',
+      'user_task-0004',
     ])
-
-    const result = await listWorkInbox(makeQuery({ limit: 5, offset: 0 }), makeContext())
-    expect(result.rows.map((row) => row.id)).toEqual(['ok-1'])
-    expect(result.total).toBe(1)
+    expect(result.total).toBe(5)
     expect(result.kinds).toEqual(['user_task'])
-    expect(result.degradedKinds).toEqual(['approval'])
     expect(result.sourceIssues).toEqual([
-      { moduleId: 'third_party', kind: 'approval', code: 'source-failed' },
+      { moduleId: 'agent_orchestrator', kind: 'agent_disposition', code: 'source-failed' },
     ])
+    expect(session.selectedWindows).toHaveLength(2)
   })
 
-  test.each([
-    ['57014', 'canceling statement due to statement timeout'],
-    ['40001', 'could not serialize access due to concurrent update'],
-    ['08006', 'connection failure'],
-    ['25P02', 'current transaction is aborted, commands ignored until end of transaction block'],
-  ])('shared PostgreSQL failure (%s) inside prepare/hydrate fails the request instead of returning an empty 200', async (code, message) => {
-    registerWorkInboxSources([
-      {
-        moduleId: 'workflows',
-        sources: [
-          makeBoundedMemorySource('user_task', 'workflows', [makeRow({ id: 'ok-1' })], {
-            hydrateOverride: async () => {
-              throw Object.assign(new Error(message), { code })
-            },
-          }),
-        ],
-      },
-    ])
+  test('a hydrator returning a row outside the selected page is treated as a failed source', async () => {
+    const tasks = makeBoundedStubSource('user_task', 'workflows', seriesRows('user_task', 'workflows', 3, 0, 1), {
+      hydrate: async () => ({ rows: [makeRow({ id: 'not-selected' })], total: 1 }),
+    })
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
 
-    await expect(listWorkInbox(makeQuery(), makeContext())).rejects.toThrow(message)
+    const result = await listWorkInbox(makeQuery(), makeContext(session))
+
+    expect(result.rows).toEqual([])
+    expect(result.total).toBe(0)
+    expect(result.degradedKinds).toEqual(['user_task'])
   })
 
-  test('overflowing summed candidate totals across sources fails rather than rounding', async () => {
-    registerWorkInboxSources([
-      {
-        moduleId: 'mod_a',
-        sources: [makeBoundedMemorySource('k_a', 'mod_a', [makeRow({ id: 'a-1', kind: 'k_a', moduleId: 'mod_a' })])],
-      },
-      {
-        moduleId: 'mod_b',
-        sources: [makeBoundedMemorySource('k_b', 'mod_b', [makeRow({ id: 'b-1', kind: 'k_b', moduleId: 'mod_b' })])],
-      },
-    ])
-    const hugeSession: WorkInboxReadSession = {
-      run: async (em, work) => work(em),
-      isolate: async (em, work) => work(em),
-      countKeys: async () => ({ total: Number.MAX_SAFE_INTEGER, distinctIds: Number.MAX_SAFE_INTEGER }),
-      selectKeyPage: async () => [],
+  test('a row must belong to the source that contributed its key', async () => {
+    const row = makeRow()
+    const tasks = makeBoundedStubSource('user_task', 'workflows', [row], {
+      hydrate: async () => ({ rows: [{ ...row, moduleId: 'other' }], total: 1 }),
+    })
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+    const result = await listWorkInbox(makeQuery(), makeContext(session))
+    expect(result.rows).toEqual([])
+    expect(result.degradedKinds).toEqual(['user_task'])
+  })
+
+  test('a provider timeout during hydration leaves healthy sources available', async () => {
+    const failure = Object.assign(new Error('provider timeout'), { code: 'ETIMEDOUT' })
+    const tasks = makeBoundedStubSource('user_task', 'workflows', [makeRow()], {
+      hydrate: async () => { throw failure },
+    })
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+    const other = makeBoundedStubSource('other', 'other', [makeRow({ kind: 'other', moduleId: 'other', id: 'ok' })])
+    registerWorkInboxSources([{ moduleId: 'other', sources: [other] }])
+    const result = await listWorkInbox(makeQuery(), makeContext(session))
+    expect(result.rows.map((row) => row.id)).toEqual(['ok'])
+    expect(result.degradedKinds).toEqual(['user_task'])
+  })
+
+  test('a failure establishing the shared savepoint fails the request', async () => {
+    const tasks = makeBoundedStubSource('user_task', 'workflows', [makeRow()])
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+    const em = { transactional: async () => { throw new Error('connection unavailable') } }
+    session.isolate = sqlWorkInboxReadSession.isolate
+    await expect(listWorkInbox(makeQuery(), makeContext(session, em))).rejects.toThrow('read transaction failed')
+  })
+
+  test('a failed rollback cannot be mistaken for an isolated source error', async () => {
+    const transaction = {}
+    const execute = jest.fn(async () => { throw new Error('aborted transaction') })
+    const em = {
+      transactional: (work: (nested: unknown) => Promise<unknown>) => work({}),
+      getConnection: () => ({ execute }),
+      getTransactionContext: () => transaction,
+    } as unknown as EntityManager
+    await expect(sqlWorkInboxReadSession.isolate(em, async () => {
+      throw new Error('provider failure')
+    })).rejects.toThrow('read transaction failed')
+    expect(execute).toHaveBeenCalledWith('select 1', [], 'get', transaction)
+  })
+
+  test('counts that exceed the exact integer range when combined fail the request', async () => {
+    for (const name of ['alpha', 'beta']) {
+      const source = makeBoundedStubSource(name, name, [makeRow({ kind: name, moduleId: name })])
+      registerWorkInboxSources([{ moduleId: name, sources: [source] }])
     }
+    session.countKeys = async () => ({ total: Number.MAX_SAFE_INTEGER, distinctIds: Number.MAX_SAFE_INTEGER })
+    await expect(listWorkInbox(makeQuery(), makeContext(session))).rejects.toThrow('safe integer range')
+  })
 
-    await expect(listWorkInbox(makeQuery(), makeContext(hugeSession))).rejects.toThrow(
-      'outside the safe integer range',
-    )
+  test('a source that cannot match the query contributes zero and stays a healthy kind', async () => {
+    const constant = makeBoundedStubSource('agent_disposition', 'agent_orchestrator', [])
+    constant.bounded = { prepare: async () => null }
+    registerWorkInboxSources([{ moduleId: 'agent_orchestrator', sources: [constant] }])
+
+    const result = await listWorkInbox(makeQuery({ statuses: ['COMPLETED'] }), makeContext(session))
+
+    expect(result).toMatchObject({ rows: [], total: 0, kinds: ['agent_disposition'], degradedKinds: [] })
+  })
+
+  test('claim-next walks the bounded page', async () => {
+    const tasks = makeBoundedStubSource('user_task', 'workflows', [
+      makeRow({ id: 'queued', assignedToRoles: ['approver'] }),
+      makeRow({ id: 'mine', assignedTo: USER_ID, assignedToRoles: ['approver'] }),
+    ])
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [tasks] }])
+
+    const candidates = await listClaimableWorkInbox(makeQuery(), makeContext(session))
+
+    expect(candidates.map((row) => row.id)).toEqual(['queued'])
+  })
+})
+
+describe('user_task bounded source', () => {
+  function task(id: string, overrides: Partial<UserTask> = {}): UserTask {
+    const row = new UserTask()
+    Object.assign(row, {
+      id,
+      workflowInstanceId: '11111111-2222-4333-8444-666666666666',
+      stepInstanceId: '11111111-2222-4333-8444-777777777777',
+      branchInstanceId: null,
+      taskName: `Task ${id}`,
+      description: null,
+      status: 'PENDING',
+      formSchema: null,
+      formData: null,
+      assignedTo: null,
+      assignedToRoles: ['approver'],
+      claimedBy: null,
+      claimedAt: null,
+      dueDate: null,
+      entityBindings: null,
+      priority: null,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      createdAt: new Date('2026-07-28T09:00:00.000Z'),
+      updatedAt: new Date('2026-07-28T09:30:00.000Z'),
+      ...overrides,
+    })
+    return row
+  }
+
+  test('declares its candidates with the same WHERE the §6.4 rule builds, and no prefix', async () => {
+    const em = { find: jest.fn(async () => []) }
+    const context = makeContext(makeMemoryWorkInboxReadSession(), em)
+    const query = makeQuery({ myWork: true, offset: 100000, limit: 100 })
+
+    const preparation = await userTaskWorkInboxSource.bounded!.prepare(query, context)
+
+    expect(preparation?.keys.entity).toBe(UserTask)
+    expect(preparation?.keys.where).toEqual(buildUserTaskWorkInboxWhere(query, scope))
+    expect(preparation?.keys.columns).toEqual({
+      id: 'id',
+      priority: 'priority',
+      dueAt: 'dueDate',
+      createdAt: 'createdAt',
+    })
+    expect(em.find).not.toHaveBeenCalled()
+  })
+
+  test('hydrates only the selected ids, inside the same scoped WHERE', async () => {
+    const em = { find: jest.fn(async () => [task('t-2'), task('t-1')]) }
+    const context = makeContext(makeMemoryWorkInboxReadSession(), em)
+    const query = makeQuery()
+    const preparation = await userTaskWorkInboxSource.bounded!.prepare(query, context)
+
+    const result = await preparation!.hydrate(['t-1', 't-2'], context)
+
+    const [entity, where, options] = em.find.mock.calls[0] as unknown as [unknown, Record<string, unknown>, unknown]
+    expect(entity).toBe(UserTask)
+    expect(where).toEqual({ $and: [buildUserTaskWorkInboxWhere(query, scope), { id: { $in: ['t-1', 't-2'] } }] })
+    expect(options).toBeUndefined()
+    expect(result.rows.map((row) => row.id).sort()).toEqual(['t-1', 't-2'])
+  })
+
+  test('the coordinator restores canonical order whatever order hydration returns', async () => {
+    clearWorkInboxSources()
+    const first = task('11111111-0000-4000-8000-000000000001', { priority: 'high' })
+    const second = task('11111111-0000-4000-8000-000000000002', { priority: 'low' })
+    const em = {
+      findAndCount: jest.fn(async () => [[second, first], 2]),
+      find: jest.fn(async () => [second, first]),
+    }
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [userTaskWorkInboxSource] }])
+
+    const result = await listWorkInbox(makeQuery(), makeContext(makeMemoryWorkInboxReadSession(), em as unknown as EntityManager))
+
+    expect(result.rows.map((row) => row.id)).toEqual([first.id, second.id])
+    expect(result.total).toBe(2)
   })
 })

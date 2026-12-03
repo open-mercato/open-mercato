@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import {
+  buildAssignedUserTaskDefinitionPayload,
   buildInspectorUserTaskDefinitionPayload,
   cancelWorkflowInstanceIfExists,
   createWorkflowDefinitionFixture,
@@ -261,7 +262,7 @@ test.describe('TC-WF-8165: bounded Work Inbox pagination', () => {
       // Verify the Claim next affordance is rendered and row claim action works.
       await expect(page.getByRole('button', { name: /claim next/i })).toBeVisible()
       const extremeRow = page.locator('tbody tr', { hasText: extremeTitle })
-      const actionsTrigger = extremeRow.getByRole('button', { name: /open actions/i })
+      const actionsTrigger = extremeRow.getByTestId('work-inbox-task-actions').getByRole('button', { name: /open actions/i })
       await actionsTrigger.click()
       const claimMenuItem = page.getByRole('menuitem', { name: /^claim(\s+task)?$/i })
       await expect(claimMenuItem).toBeVisible({ timeout: 5_000 })
@@ -278,6 +279,56 @@ test.describe('TC-WF-8165: bounded Work Inbox pagination', () => {
         await deleteWorkflowDefinitionIfExists(request, adminToken, definitionId)
       }
       await deleteTaskBindingEntityTypeIfExists(request, adminToken, entityType)
+    }
+  })
+
+  test('pages the merged queue by a stable global order, including a deep offset', async ({ request }) => {
+    const adminToken = await getAuthToken(request, 'admin')
+    const assignee = randomUUID()
+    const stamp = Date.now()
+    const definitionIds: string[] = []
+    const instanceIds: string[] = []
+    const filter = `assignedTo=${encodeURIComponent(assignee)}`
+
+    try {
+      const payload = buildAssignedUserTaskDefinitionPayload(stamp, assignee, '-8165')
+      definitionIds.push(await createWorkflowDefinitionFixture(request, adminToken, payload))
+      for (let index = 0; index < 5; index += 1) {
+        instanceIds.push(
+          await startWorkflowInstanceFixture(request, adminToken, { workflowId: payload.workflowId, initialContext: {} }),
+        )
+      }
+
+      const full = await pollWorkInbox(
+        request,
+        adminToken,
+        `?${filter}&limit=100`,
+        (body) => (body.data ?? []).length >= 5,
+        { timeoutMs: 15_000 },
+      )
+      const ordered = (full?.data ?? []).map((row) => row.id)
+      expect(ordered, 'every started instance produced one inbox row').toHaveLength(5)
+      expect(full?.pagination).toMatchObject({ total: 5, hasMore: false })
+      expect(full?.meta?.sourceIssues, 'healthy built-in sources report no issue').toBeUndefined()
+
+      const pages = []
+      for (const offset of [0, 2, 4]) {
+        pages.push(await listWorkInbox(request, adminToken, `?${filter}&limit=2&offset=${offset}`))
+      }
+      expect(pages.flatMap((page) => (page?.data ?? []).map((row) => row.id))).toEqual(ordered)
+      expect(pages.map((page) => page?.pagination?.total)).toEqual([5, 5, 5])
+      expect(pages.map((page) => page?.pagination?.hasMore)).toEqual([true, true, false])
+
+      const deep = await listWorkInbox(request, adminToken, `?${filter}&limit=10&offset=100000`)
+      expect(deep?.data ?? []).toEqual([])
+      expect(deep?.pagination).toMatchObject({ total: 5, offset: 100000, hasMore: false })
+    } finally {
+      for (const instanceId of instanceIds) {
+        await cancelWorkflowInstanceIfExists(request, adminToken, instanceId)
+      }
+      for (const definitionId of definitionIds) {
+        await deleteWorkflowDefinitionIfExists(request, adminToken, definitionId)
+      }
     }
   })
 })

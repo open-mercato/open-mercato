@@ -225,6 +225,12 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   spot — FROZEN once mounted. It exists because this page can only walk a `formSchema` generically;
   the module that owns a proposal renders it in its own vocabulary (the §7.6 draft card).
 
+- **Work Inbox sources page through `bounded` (#8165).** Implement `prepare` (key relation: entity,
+  the source's scoped `where`, `id`/`priority`/`dueAt`/`createdAt` properties) and `hydrate(ids)`
+  loading ONLY those ids. List-only sources are reported `bounded-pagination-unsupported` and read
+  through the deprecated `list` prefix only as a one-minor BC bridge; never route a bounded source
+  through it. SQL lives behind `workInboxReadSession`.
+
 ## Task Completion Guards (issue #7178)
 
 - **`lib/task-completion-guards.ts` is the ONE veto seam for finishing a task.** Host modules call
@@ -370,6 +376,9 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   `FORM_VALIDATION_FAILED` + `invalidFields`, any `formData` key the task's `formSchema` does not
   declare and every reserved name (`isReservedTaskFieldName`); no schema ⇒ only `{}`. This covers
   `formKey` renderers too. Reserved-name fields raise the `taskFieldReservedName` warning.
+- **HTTP signals are untrusted** (#10609): the signal routes call `sendSignal({ origin: 'external' })`,
+  which refuses reserved payload keys, engine-internal signal names and INVOKE_AGENT/SUB_WORKFLOW
+  waits (`lib/signal-input-guard.ts`). Engine senders keep the default `origin`.
 
 ## Task Entity Registration (app-owned bindings)
 
@@ -1085,12 +1094,6 @@ The module injects an order-approval widget into the sales module:
 - Mapping: `widgets/injection-table.ts`
 
 When adding new injected widgets, follow this pattern — keep the widget self-contained with a server component (`widget.ts`) and client component (`widget.client.tsx`).
-
-## Bounded Work Inbox Pagination (#8165)
-
-- `workInboxService.listWorkInbox` runs inside a read-only `REPEATABLE READ` snapshot via DI `workInboxReadSession` (`lib/work-inbox/read-session.ts`), counts each source inside a `SAVEPOINT`, selects at most `limit` keys from a PostgreSQL `UNION ALL` ordered by `(priority_rank, due_at NULLS LAST, created_at NULLS LAST, id COLLATE "C", module_id COLLATE "C", kind COLLATE "C")`, and hydrates only those ids via `findWithDecryption`.
-- Every `WorkInboxSourceProvider` MUST implement `bounded` (`prepare` returning a scoped `WorkInboxKeyRelation` + `hydrate` loading only selected ids). List-only providers are excluded and disclosed via `meta.degradedKinds` + `meta.sourceIssues` (`bounded-pagination-unsupported`); `list` is `@deprecated` and never invoked by the coordinator.
-- Entity-hidden diagnostics are page-scoped (`diagnostics.scope: 'page'`, `diagnostics.candidateCount`), and `pagination.hasMore` uses consumed candidates (`offset + candidateCount < total`). Spec: `.ai/specs/2026-11-22-bounded-work-inbox-pagination.md`.
 
 ## Key Directories
 

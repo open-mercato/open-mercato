@@ -285,19 +285,16 @@ async function resolveAgentDispositionPresentation(
 /**
  * Bounded capability (#8165, `.ai/specs/enterprise/2026-11-22-agent-disposition-bounded-pagination.md`).
  *
- * Constant-projection narrowings return `null` before reading proposals or
- * loading the agent registry. Key rows use priority rank 2, NULL due date,
- * millisecond-truncated `createdAt` (canonical oldest-first), and proposal id.
- * Hydration loads only the selected ids with encryption-aware helpers and
- * resolves labels strictly for those selected proposals.
+ * The key relation is exactly `buildAgentDispositionWhere`; a proposal is
+ * unprioritized and undated, so it sorts as `medium`, undated, oldest first.
+ * Hydration loads only the selected ids, and labels are resolved for those
+ * proposals only — never for a deep prefix.
  */
 async function prepareAgentDispositionWorkItems(
   query: WorkInboxQuery,
   context: WorkInboxSourceContext,
 ): Promise<WorkInboxBoundedPreparation | null> {
-  if (!agentDispositionSourceMatchesQuery(query)) {
-    return null
-  }
+  if (!agentDispositionSourceMatchesQuery(query)) return null
   const where = buildAgentDispositionWhere(query, context.scope)
   return {
     keys: {
@@ -330,7 +327,7 @@ export const agentDispositionWorkInboxBoundedSource: WorkInboxBoundedSource = {
   prepare: prepareAgentDispositionWorkItems,
 }
 
-/** @deprecated Prefix listing retained for compatibility; the Work Inbox reads through `bounded` (#8165). */
+/** @deprecated Prefix listing; the Work Inbox reads through `bounded` (#8165). */
 async function listAgentDispositionWorkItems(
   query: WorkInboxQuery,
   context: WorkInboxSourceContext,

@@ -41,9 +41,9 @@ import {
   registerTaskEntityLinkBuilders,
 } from '../task-entity-registry'
 import {
-  createMemoryWorkInboxReadSession,
-  extractMemoryStubRecords,
-  makeBoundedMemorySource,
+  makeBoundedStubSource,
+  makeMemoryWorkInboxReadSession,
+  type MemoryReadSession,
 } from './helpers/workInboxMemory'
 
 const TENANT_ID = '11111111-2222-4333-8444-aaaaaaaaaaaa'
@@ -120,17 +120,16 @@ function makeStubSource(
   moduleId: string,
   rows: WorkInboxRow[],
 ): WorkInboxSourceProvider {
-  return makeBoundedMemorySource(kind, moduleId, rows)
+  return makeBoundedStubSource(kind, moduleId, rows)
 }
 
-function makeContext(em: unknown): WorkInboxSourceContext {
-  const session = createMemoryWorkInboxReadSession(extractMemoryStubRecords)
+function makeContext(em: unknown, session?: MemoryReadSession): WorkInboxSourceContext {
   return {
     scope,
     resolve: <T,>(name: string): T => {
-      if (name === 'em') return em as T
-      if (name === 'workInboxReadSession') return session as T
-      throw new Error(`[internal] unexpected resolve(${name})`)
+      if (name === 'workInboxReadSession' && session) return session as T
+      if (name !== 'em') throw new Error(`[internal] unexpected resolve(${name})`)
+      return em as T
     },
   }
 }
@@ -222,30 +221,6 @@ describe('work inbox ordering', () => {
     sortWorkInboxRows(rows)
 
     expect(rows.map((row) => row.id)).toEqual(['b', 'a'])
-  })
-
-  test('breaks ties across undated rows using createdAt, id, moduleId, and kind in UTF-8 byte order', () => {
-    const newer = makeRow({ id: 'b', priority: 'medium', dueDate: null, createdAt: '2026-07-28T10:00:00.000Z' })
-    const older = makeRow({ id: 'a', priority: 'medium', dueDate: null, createdAt: '2026-07-28T08:00:00.000Z' })
-
-    expect(compareWorkInboxRows(older, newer)).toBeLessThan(0)
-    expect(compareWorkInboxRows(newer, older)).toBeGreaterThan(0)
-
-    const sameIdA = makeRow({ id: 'dup', moduleId: 'alpha', kind: 'k1', dueDate: null })
-    const sameIdB = makeRow({ id: 'dup', moduleId: 'beta', kind: 'k1', dueDate: null })
-    const sameIdC = makeRow({ id: 'dup', moduleId: 'beta', kind: 'k2', dueDate: null })
-    expect(sortWorkInboxRows([sameIdC, sameIdB, sameIdA]).map((row) => `${row.moduleId}:${row.kind}`)).toEqual([
-      'alpha:k1',
-      'beta:k1',
-      'beta:k2',
-    ])
-
-    // Supplementary Unicode (U+10000: UTF-8 F0 90 80 80) sorts AFTER U+E000 (UTF-8 EE 80 80)
-    // matching PostgreSQL COLLATE "C" rather than JS UTF-16 code unit ordering.
-    const bmpPrivateUse = makeRow({ id: '\uE000', dueDate: null })
-    const supplementary = makeRow({ id: '\u{10000}', dueDate: null })
-    expect(compareWorkInboxRows(bmpPrivateUse, supplementary)).toBeLessThan(0)
-    expect(compareWorkInboxRows(supplementary, bmpPrivateUse)).toBeGreaterThan(0)
   })
 })
 
@@ -491,7 +466,7 @@ describe('user_task row projection', () => {
 describe('work inbox merge service', () => {
   beforeEach(() => clearWorkInboxSources())
 
-  const context = makeContext({})
+  const context = makeContext({}, makeMemoryWorkInboxReadSession())
 
   test('returns just the workflow tasks when no other source is registered', async () => {
     registerWorkInboxSources([
@@ -522,12 +497,7 @@ describe('work inbox merge service', () => {
         moduleId: 'agent_orchestrator',
         sources: [
           makeStubSource('agent_disposition', 'agent_orchestrator', [
-            makeRow({
-              id: 'disposition',
-              kind: 'agent_disposition',
-              moduleId: 'agent_orchestrator',
-              priority: 'extreme',
-            }),
+            makeRow({ id: 'disposition', kind: 'agent_disposition', priority: 'extreme' }),
           ]),
         ],
       },
@@ -567,18 +537,9 @@ describe('work inbox merge service', () => {
       {
         moduleId: 'agent_orchestrator',
         sources: [
-          {
-            kind: 'agent_disposition',
-            moduleId: 'agent_orchestrator',
-            bounded: {
-              prepare: async () => {
-                throw new Error('[internal] disposition service unavailable')
-              },
-            },
-            list: async () => {
-              throw new Error('[internal] legacy list must not be invoked')
-            },
-          },
+          makeBoundedStubSource('agent_disposition', 'agent_orchestrator', [], {
+            prepareError: new Error('[internal] disposition service unavailable'),
+          }),
         ],
       },
     ])

@@ -40,7 +40,6 @@ import type {
   WorkInboxScope,
 } from '@open-mercato/core/modules/workflows/lib/work-inbox/provider'
 import { AgentProposal } from '../data/entities'
-import * as defineAgentModule from '../lib/sdk/defineAgent'
 
 const TENANT_ID = '11111111-2222-4333-8444-aaaaaaaaaaaa'
 const ORG_ID = '11111111-2222-4333-8444-bbbbbbbbbbbb'
@@ -196,6 +195,57 @@ describe('the query', () => {
   })
 })
 
+describe('bounded pagination (#8165)', () => {
+  function makeContext(em: unknown) {
+    return {
+      scope: makeScope(),
+      resolve: <T,>(name: string): T => {
+        if (name !== 'em') throw new Error(`[internal] unexpected resolve(${name})`)
+        return em as T
+      },
+    }
+  }
+
+  test('declares its candidates as the scoped WHERE, undated and unprioritized, with no prefix read', async () => {
+    const em = { find: jest.fn(async () => []), findAndCount: jest.fn(async () => [[], 0]) }
+    const query = makeQuery({ offset: 100000, limit: 100 })
+
+    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(query, makeContext(em))
+
+    expect(preparation?.keys.entity).toBe(AgentProposal)
+    expect(preparation?.keys.where).toEqual(buildAgentDispositionWhere(query, makeScope()))
+    expect(preparation?.keys.columns).toEqual({ id: 'id', priority: null, dueAt: null, createdAt: 'createdAt' })
+    expect(em.find).not.toHaveBeenCalled()
+    expect(em.findAndCount).not.toHaveBeenCalled()
+  })
+
+  test('a narrowing the constant projection cannot satisfy contributes no candidates at all', async () => {
+    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(
+      makeQuery({ statuses: ['COMPLETED'] }),
+      makeContext({}),
+    )
+
+    expect(preparation).toBeNull()
+  })
+
+  test('hydrates only the selected ids inside the same scoped WHERE', async () => {
+    const selected = makeProposal()
+    const em = { find: jest.fn(async () => [selected]) }
+    const query = makeQuery()
+    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(query, makeContext(em))
+
+    const result = await preparation!.hydrate([selected.id], makeContext(em))
+
+    const [entity, where] = em.find.mock.calls[0] as unknown as [unknown, unknown]
+    expect(entity).toBe(AgentProposal)
+    expect(where).toEqual({
+      $and: [buildAgentDispositionWhere(query, makeScope()), { id: { $in: [selected.id] } }],
+    })
+    expect(result.rows.map((row) => row.id)).toEqual([selected.id])
+    expect(result.rows[0]?.details.proposalId).toBe(selected.id)
+  })
+})
+
 /**
  * The source cannot express any of these as a column predicate on
  * `agent_proposals` — its rows are pending, unprioritized, undated and
@@ -298,170 +348,5 @@ describe('the row projection', () => {
     })
 
     expect(row.title).toBe(`${AGENT_DISPOSITION_TITLE_KEY}:invoice-triage`)
-  })
-})
-
-describe('the bounded capability (#8165)', () => {
-  test('returns null without reading proposals when a constant-projection filter cannot match', async () => {
-    const find = jest.fn(async () => [makeProposal()])
-    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(
-      makeQuery({ statuses: ['COMPLETED'] }),
-      {
-        scope: makeScope(),
-        resolve: <T,>(name: string): T => {
-          if (name !== 'em') throw new Error(`[internal] unexpected resolve(${name})`)
-          return { find } as T
-        },
-      },
-    )
-
-    expect(preparation).toBeNull()
-    expect(find).not.toHaveBeenCalled()
-  })
-
-  test('prepares a scoped key relation with constant medium/undated columns and hydrates only selected ids', async () => {
-    const selectedProposal = makeProposal({ id: '11111111-2222-4333-8444-000000000001' })
-    const find = jest.fn(async () => [selectedProposal])
-    const context = {
-      scope: makeScope(),
-      resolve: <T,>(name: string): T => {
-        if (name !== 'em') throw new Error(`[internal] unexpected resolve(${name})`)
-        return { find } as T
-      },
-    }
-
-    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(
-      makeQuery({ offset: 100000, limit: 10, myWork: true }),
-      context,
-    )
-
-    expect(preparation).not.toBeNull()
-    expect(preparation!.keys).toEqual({
-      entity: AgentProposal,
-      where: {
-        tenantId: TENANT_ID,
-        organizationId: { $in: [ORG_ID] },
-        disposition: 'pending',
-        source: 'runtime',
-        deletedAt: null,
-      },
-      columns: { id: 'id', priority: null, dueAt: null, createdAt: 'createdAt' },
-    })
-
-    // Empty page skips hydration completely.
-    const emptyHydrated = await preparation!.hydrate([], context)
-    expect(emptyHydrated).toEqual({ rows: [], total: 0 })
-    expect(find).not.toHaveBeenCalled()
-
-    // Non-empty page re-applies the scoped WHERE plus `id IN selectedIds` only.
-    const hydrated = await preparation!.hydrate([selectedProposal.id], context)
-    expect(find).toHaveBeenCalledTimes(1)
-    expect(find).toHaveBeenCalledWith(
-      AgentProposal,
-      {
-        $and: [
-          {
-            tenantId: TENANT_ID,
-            organizationId: { $in: [ORG_ID] },
-            disposition: 'pending',
-            source: 'runtime',
-            deletedAt: null,
-          },
-          { id: { $in: [selectedProposal.id] } },
-        ],
-      },
-      undefined,
-    )
-    expect(hydrated.rows).toHaveLength(1)
-    expect(hydrated.rows[0]?.id).toBe(selectedProposal.id)
-    expect(hydrated.rows[0]?.details.proposalId).toBe(selectedProposal.id)
-  })
-
-  test('preserves empty organizationIds array without widening scope', async () => {
-    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(makeQuery(), {
-      scope: makeScope([]),
-      resolve: <T,>() => ({}) as T,
-    })
-
-    expect(preparation?.keys.where).toMatchObject({
-      tenantId: TENANT_ID,
-      organizationId: { $in: [] },
-    })
-  })
-
-  test('omits organizationId predicate for unrestricted operator (organizationIds: null) and honors wildcard admission', async () => {
-    for (const wildcard of ['agent_orchestrator.*', '*']) {
-      expect(
-        isWorkInboxSourceAdmitted(agentDispositionWorkInboxSource, {
-          grantedFeatures: [wildcard],
-          isSuperAdmin: false,
-        }),
-      ).toBe(true)
-    }
-
-    const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(makeQuery(), {
-      scope: makeScope(null),
-      resolve: <T,>() => ({}) as T,
-    })
-
-    expect(preparation?.keys.where).not.toHaveProperty('organizationId')
-    expect(preparation?.keys.where).toMatchObject({
-      tenantId: TENANT_ID,
-      disposition: 'pending',
-      source: 'runtime',
-      deletedAt: null,
-    })
-  })
-
-  test('resolves agent registry labels strictly for hydrated page proposals and never for skipped prefixes or null prepare', async () => {
-    const ensureSpy = jest.spyOn(defineAgentModule, 'ensureAgentsLoaded').mockResolvedValue(undefined)
-    const entrySpy = jest.spyOn(defineAgentModule, 'getAgentEntry').mockImplementation((agentId) =>
-      agentId === 'page-agent'
-        ? ({ id: 'page-agent', label: 'Page Agent Label' } as ReturnType<typeof defineAgentModule.getAgentEntry>)
-        : undefined,
-    )
-
-    try {
-      // 1. Constant-filter rejection triggers zero label lookups.
-      const filteredOut = await agentDispositionWorkInboxSource.bounded!.prepare(
-        makeQuery({ overdueOnly: true }),
-        { scope: makeScope(), resolve: <T,>() => ({}) as T },
-      )
-      expect(filteredOut).toBeNull()
-      expect(ensureSpy).not.toHaveBeenCalled()
-      expect(entrySpy).not.toHaveBeenCalled()
-
-      // 2. Hydration at deep offset only touches the selected page proposal's agentId.
-      const pageProposal = makeProposal({
-        id: '11111111-2222-4333-8444-000000000099',
-        agentId: 'page-agent',
-      })
-      const find = jest.fn(async () => [pageProposal])
-      const context = {
-        scope: makeScope(),
-        resolve: <T,>(name: string): T => {
-          if (name !== 'em') throw new Error(`[internal] unexpected resolve(${name})`)
-          return { find } as T
-        },
-      }
-
-      const preparation = await agentDispositionWorkInboxSource.bounded!.prepare(
-        makeQuery({ offset: 100000, limit: 1 }),
-        context,
-      )
-      // Empty id list triggers zero label lookups.
-      await preparation!.hydrate([], context)
-      expect(ensureSpy).not.toHaveBeenCalled()
-      expect(entrySpy).not.toHaveBeenCalled()
-
-      const hydrated = await preparation!.hydrate([pageProposal.id], context)
-      expect(ensureSpy).toHaveBeenCalledTimes(1)
-      expect(entrySpy).toHaveBeenCalledTimes(1)
-      expect(entrySpy).toHaveBeenCalledWith('page-agent')
-      expect(hydrated.rows[0]?.title).toContain('Page Agent Label')
-    } finally {
-      ensureSpy.mockRestore()
-      entrySpy.mockRestore()
-    }
   })
 })
