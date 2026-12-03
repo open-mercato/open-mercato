@@ -179,7 +179,7 @@ describe('loadCustomFieldValues (encryption)', () => {
         ])
       }),
     }
-    const mockService = { isEnabled: () => true, getWriteDek: async () => ({ key: dek }), getReadDeks: async () => [{ key: dek }] }
+    const mockService = { isEnabled: () => true, getWriteDek: async () => ({ key: dek }), getCurrentReadDek: async () => ({ key: dek }), getReadDeks: async () => [{ key: dek }] }
     const values = await loadCustomFieldValues({
       em: em as any,
       entityId: 'demo:entity',
@@ -205,7 +205,7 @@ describe('loadCustomFieldValues (encryption)', () => {
         ])
       }),
     }
-    const mockService = { isEnabled: () => true, getWriteDek: async () => ({ key: dek }), getReadDeks: async () => [{ key: dek }] }
+    const mockService = { isEnabled: () => true, getWriteDek: async () => ({ key: dek }), getCurrentReadDek: async () => ({ key: dek }), getReadDeks: async () => [{ key: dek }] }
     const values = await loadCustomFieldValues({
       em: em as any,
       entityId: 'demo:entity',
@@ -233,7 +233,7 @@ describe('loadCustomFieldValues (encryption)', () => {
         ])
       }),
     }
-    const mockService = { isEnabled: () => true, getWriteDek: async () => ({ key: dek }), getReadDeks: async () => [{ key: dek }] }
+    const mockService = { isEnabled: () => true, getWriteDek: async () => ({ key: dek }), getCurrentReadDek: async () => ({ key: dek }), getReadDeks: async () => [{ key: dek }] }
     const values = await loadCustomFieldValues({
       em: em as any,
       entityId: 'demo:entity',
@@ -285,12 +285,12 @@ describe('loadCustomFieldValues (encryption)', () => {
     let maxInFlight = 0
     const mockService = {
       isEnabled: () => true,
-      getReadDeks: jest.fn(async (tenantId: string) => {
+      getCurrentReadDek: jest.fn(async (tenantId: string) => {
         inFlight += 1
         maxInFlight = Math.max(maxInFlight, inFlight)
         await new Promise((resolve) => setTimeout(resolve, 5))
         inFlight -= 1
-        return [{ key: deks[tenantId] }]
+        return { key: deks[tenantId] }
       }),
     }
     const values = await loadCustomFieldValues({
@@ -324,7 +324,7 @@ describe('loadCustomFieldValues (encryption)', () => {
         ])
       }),
     }
-    const mockService = { isEnabled: () => true, getWriteDek: async () => ({ key: dek }), getReadDeks: async () => [{ key: dek }] }
+    const mockService = { isEnabled: () => true, getWriteDek: async () => ({ key: dek }), getCurrentReadDek: async () => ({ key: dek }), getReadDeks: async () => [{ key: dek }] }
     const values = await loadCustomFieldValues({
       em: em as any,
       entityId: 'demo:entity',

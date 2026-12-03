@@ -74,7 +74,7 @@ async function resolveReadDekKey(
   const scopedTenantId = tenantId ?? null
   if (!service || !service.isEnabled() || !scopedTenantId) return null
   if (cache?.has(scopedTenantId)) return cache.get(scopedTenantId) ?? null
-  const [current] = await service.getReadDeks(scopedTenantId)
+  const current = await service.getCurrentReadDek(scopedTenantId)
   const key = current?.key ?? null
   cache?.set(scopedTenantId, key)
   return key

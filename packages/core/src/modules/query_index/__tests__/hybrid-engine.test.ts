@@ -1421,7 +1421,7 @@ describe('HybridQueryEngine custom-field kind resolution (#5968)', () => {
   const kindService = {
     isEnabled: () => true,
     getWriteDek: async () => ({ key: fixedKey }),
-    getReadDeks: async () => [{ key: fixedKey }],
+    getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
   } as any
 
   test("resolves each row's cf value by its own organization's definition, not a shared last-row-wins map", async () => {
@@ -2926,7 +2926,7 @@ describe('HybridQueryEngine custom-document encryption (#7810)', () => {
       const dek = await getDek()
       return dek ? [dek] : []
     })
-    const service = { isEnabled: () => true, getReadDeks, getWriteDek: getDek } as unknown as TenantDataEncryptionService
+    const service = { isEnabled: () => true, getReadDeks, getCurrentReadDek: getDek, getWriteDek: getDek } as unknown as TenantDataEncryptionService
     const fallback = { query: jest.fn() }
     const db = createFakeKysely({
       baseTable: 'custom_entities_storage', hasIndexAny: false, baseCount: rows.length, indexCount: 0,

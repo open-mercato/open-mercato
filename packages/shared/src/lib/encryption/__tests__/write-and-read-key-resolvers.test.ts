@@ -163,6 +163,15 @@ describe('TenantDataEncryptionService.getWriteDek', () => {
     expect(kms.createTenantDek).not.toHaveBeenCalled()
   })
 
+  it('returns the current read key without listing the other read keys', async () => {
+    const getTenantReadDeks = jest.fn(async (tenantId: string) => [dek(tenantId, vaultKey), dek(tenantId, otherKey)])
+    const kms = singleKeyKms({ getTenantReadDeks })
+    const service = new TenantDataEncryptionService({} as never, { kms, isolatedKeyCache: true })
+    expect((await service.getCurrentReadDek('tenant-current'))?.key).toBe(vaultKey)
+    expect(getTenantReadDeks).not.toHaveBeenCalled()
+    expect((await service.getReadDeks('tenant-current'))[0]?.key).toBe(vaultKey)
+  })
+
   it('keeps the legacy getDek and getTenantDek results with Vault and an env fallback key', async () => {
     configureVaultWithFallback()
     const tenantId = 'legacy-pin-healthy'

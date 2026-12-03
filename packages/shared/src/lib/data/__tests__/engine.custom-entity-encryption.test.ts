@@ -73,6 +73,7 @@ function buildEngine(options: { previousDoc?: Record<string, unknown>; definitio
   const service = {
     isEnabled: () => options.enabled !== false,
     getWriteDek: jest.fn(async () => options.missingKey ? null : { tenantId, key, fetchedAt: 0 }),
+    getCurrentReadDek: jest.fn(async () => options.missingKey ? null : { tenantId, key, fetchedAt: 0 }),
     getReadDeks: jest.fn(async () => options.missingKey ? [] : [{ tenantId, key, fetchedAt: 0 }]),
     createDek: jest.fn(async () => options.cannotCreate ? null : { tenantId, key, fetchedAt: 0 }),
   }

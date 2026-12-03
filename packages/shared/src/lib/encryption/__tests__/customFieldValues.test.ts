@@ -17,7 +17,7 @@ describe('customFieldValues encryption helpers', () => {
     const service = {
       isEnabled: () => true,
       getWriteDek: async () => ({ key: fixedKey }),
-      getReadDeks: async () => [{ key: fixedKey }],
+      getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
     } as any
     const cache = new Map<string | null, string | null>()
 
@@ -36,6 +36,7 @@ describe('customFieldValues encryption helpers', () => {
     const service = {
       isEnabled: () => true,
       getWriteDek: jest.fn(async () => (created ? { key: fixedKey } : null)),
+      getCurrentReadDek: jest.fn(async () => (created ? { key: fixedKey } : null)),
       getReadDeks: jest.fn(async () => (created ? [{ key: fixedKey }] : [])),
       createDek: jest.fn(async () => {
         created = true
@@ -57,7 +58,7 @@ describe('customFieldValues encryption helpers', () => {
     const disabledService = {
       isEnabled: () => false,
       getWriteDek: async () => ({ key: fixedKey }),
-      getReadDeks: async () => [{ key: fixedKey }],
+      getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
     } as any
     expect(await decryptCustomFieldValue('plain', 'tenant-1', disabledService)).toBe('plain')
     expect(await encryptCustomFieldValue('plain', null, disabledService)).toBe('plain')
@@ -67,7 +68,7 @@ describe('customFieldValues encryption helpers', () => {
     const service = {
       isEnabled: () => true,
       getWriteDek: async () => ({ key: fixedKey }),
-      getReadDeks: async () => [{ key: fixedKey }],
+      getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
     } as any
     const cache = new Map<string | null, string | null>()
 
@@ -89,7 +90,7 @@ describe('customFieldValues encryption helpers', () => {
     const service = {
       isEnabled: () => true,
       getWriteDek: async () => ({ key: fixedKey }),
-      getReadDeks: async () => [{ key: fixedKey }],
+      getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
     } as any
     const cache = new Map<string | null, string | null>()
 
@@ -106,7 +107,7 @@ describe('customFieldValues encryption helpers', () => {
     const service = {
       isEnabled: () => true,
       getWriteDek: async () => ({ key: fixedKey }),
-      getReadDeks: async () => [{ key: fixedKey }],
+      getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
     } as any
     const cache = new Map<string | null, string | null>()
 

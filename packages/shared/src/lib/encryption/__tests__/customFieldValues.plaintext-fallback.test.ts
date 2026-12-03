@@ -34,6 +34,7 @@ function unresolvableDekService(overrides: Record<string, unknown> = {}) {
   return {
     isEnabled: () => true,
     getWriteDek: jest.fn(async () => null),
+    getCurrentReadDek: jest.fn(async () => null),
     getReadDeks: jest.fn(async () => []),
     createDek: jest.fn(async () => null),
     ...overrides,
@@ -191,7 +192,7 @@ describe('encryptCustomFieldValue with an unavailable tenant key', () => {
   // hide every later one — the exact blind spot this warning exists to remove.
   it('reports a second outage after the key has recovered in between', async () => {
     const field = { entityId: 'customers:person', fieldKey: 'national_id' }
-    const recovered = { isEnabled: () => true, getWriteDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }] } as unknown as TenantDataEncryptionService
+    const recovered = { isEnabled: () => true, getWriteDek: async () => ({ key: fixedKey }), getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }] } as unknown as TenantDataEncryptionService
 
     await expectUnavailable(encryptCustomFieldValue('a', 'tenant-1', unresolvableDekService(), undefined, field))
     expect(warnCalls()).toHaveLength(1)
@@ -231,7 +232,7 @@ describe('encryptCustomFieldValue with an unavailable tenant key', () => {
 
   it('does not let one tenant recovering unthrottle another tenant still degraded', async () => {
     const field = { entityId: 'customers:person', fieldKey: 'national_id' }
-    const recovered = { isEnabled: () => true, getWriteDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }] } as unknown as TenantDataEncryptionService
+    const recovered = { isEnabled: () => true, getWriteDek: async () => ({ key: fixedKey }), getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }] } as unknown as TenantDataEncryptionService
 
     await expectUnavailable(encryptCustomFieldValue('a', 'tenant-1', unresolvableDekService(), undefined, field))
     await expectUnavailable(encryptCustomFieldValue('b', 'tenant-2', unresolvableDekService(), undefined, field))

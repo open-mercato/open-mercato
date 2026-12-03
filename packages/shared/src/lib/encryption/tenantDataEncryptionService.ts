@@ -351,6 +351,15 @@ export class TenantDataEncryptionService {
     return this.getLegacyDek(keyId)
   }
 
+  /**
+   * The first key `getReadDeks(keyId)` would return, without listing the other read keys. Use it to
+   * try the current key first and reach for `getReadDeks` only when a value does not open under it,
+   * so a read that the current key serves never asks the KMS for the other keys.
+   */
+  async getCurrentReadDek(keyId: string | null | undefined): Promise<TenantDek | null> {
+    return this.getLegacyDek(keyId)
+  }
+
   private async getLegacyDek(tenantId: string | null | undefined): Promise<TenantDek | null> {
     if (!tenantId) return null
     const cached = this.dekCache.get(tenantId)

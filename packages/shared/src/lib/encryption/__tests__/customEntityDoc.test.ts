@@ -18,6 +18,7 @@ function buildService(options: { enabled?: boolean; missingKey?: boolean; cannot
   const mock = {
     isEnabled: () => options.enabled !== false,
     getWriteDek: jest.fn(async () => current),
+    getCurrentReadDek: jest.fn(async () => current),
     getReadDeks: jest.fn(async () => (current ? [current] : [])),
     createDek: jest.fn(async () => {
       current = options.cannotCreate ? null : dek

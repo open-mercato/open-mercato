@@ -48,7 +48,7 @@ function createEnabledEncryptionService(): TenantDataEncryptionService {
   return {
     isEnabled: () => true,
     getWriteDek: async () => ({ key: TEST_DEK }),
-    getReadDeks: async () => [{ key: TEST_DEK }],
+    getCurrentReadDek: async () => ({ key: TEST_DEK }), getReadDeks: async () => [{ key: TEST_DEK }],
     createDek: async () => ({ key: TEST_DEK }),
   } as unknown as TenantDataEncryptionService
 }
@@ -96,6 +96,7 @@ describe('setRecordCustomFields', () => {
         const encryptionService = {
           isEnabled: () => true,
           getWriteDek: async () => null,
+          getCurrentReadDek: async () => null,
           getReadDeks: async () => [],
           createDek: async () => null,
         } as unknown as TenantDataEncryptionService
@@ -129,6 +130,7 @@ describe('setRecordCustomFields', () => {
       const encryptionService = {
         isEnabled: () => true,
         getWriteDek: async () => { throw cause },
+        getCurrentReadDek: async () => { throw cause },
         getReadDeks: async () => { throw cause },
       } as unknown as TenantDataEncryptionService
 
@@ -150,7 +152,7 @@ describe('setRecordCustomFields', () => {
         const { rows, em, emMock } = createValueStore(true)
         rows.push({ ...scope, id: 'existing', fieldKey: 'protected', valueText: 'existing value' })
         const getDek = jest.fn(async () => { throw new Error('[internal] test key provider failure') })
-        const encryptionService = { isEnabled: () => true, getWriteDek: getDek, getReadDeks: getDek } as unknown as TenantDataEncryptionService
+        const encryptionService = { isEnabled: () => true, getWriteDek: getDek, getCurrentReadDek: getDek, getReadDeks: getDek } as unknown as TenantDataEncryptionService
 
         await setRecordCustomFields(em, { ...scope, encryptionService, values: { protected: values } })
 
