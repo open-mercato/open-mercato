@@ -104,7 +104,9 @@ export function EmailCell({ contact }: { contact: ContactCandidate }) {
   }
   return (
     <div className="flex min-w-0 flex-col">
-      <span className="truncate text-sm">{first}</span>
+      <SimpleTooltip content={contact.emails.join(', ')}>
+        <span className="truncate text-sm">{first}</span>
+      </SimpleTooltip>
       {rest.length ? (
         <span className="text-xs text-muted-foreground">
           {t('channel_ms365.contactsImport.moreEmails', '+{count} more', { count: rest.length })}

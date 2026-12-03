@@ -629,6 +629,55 @@ describe('ContactsImportPage', () => {
       expect(new URLSearchParams(window.location.search).get('importId')).toBeNull()
     })
 
+    it('does not touch the URL during mount when the status shows a gate', async () => {
+      window.history.replaceState(null, '', `/?importId=${FINISHED_ID}`)
+      const replaceState = jest.spyOn(window.history, 'replaceState')
+      installRoutes({ status: status({ channel: null }) })
+
+      renderWithProviders(<ContactsImportPage />)
+
+      expect(await screen.findByTestId('gate')).toBeInTheDocument()
+      expect(replaceState).not.toHaveBeenCalled()
+      expect(importCalls()).toEqual([])
+      replaceState.mockRestore()
+    })
+
+    it('drops the importId parameter once the import cannot be found', async () => {
+      window.history.replaceState(null, '', `/?importId=${FINISHED_ID}`)
+      installRoutes({ status: status() })
+      const routed = mockApiCall.getMockImplementation()
+      mockApiCall.mockImplementation(async (path: string, ...rest: unknown[]) => {
+        if (path.startsWith('/api/channel_ms365/contacts/imports/')) {
+          return { ok: false, status: 404, result: { error: 'Not found', code: 'import_not_found' } }
+        }
+        return routed?.(path, ...rest)
+      })
+
+      renderWithProviders(<ContactsImportPage />)
+
+      await waitFor(() => expect(importCalls()).toEqual([`/api/channel_ms365/contacts/imports/${FINISHED_ID}`]))
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get('importId')).toBeNull())
+      expect(screen.queryByTestId('contacts-import-result')).not.toBeInTheDocument()
+      expect(reportTelemetryError).not.toHaveBeenCalled()
+    })
+
+    it('does not write the URL after the page unmounts', async () => {
+      installRoutes({
+        status: status(),
+        pages: { first: { items: [contact({ contactId: 'contact-new' })], hasMore: false, nextCursor: null } },
+        importRecord: runningImport({ id: FINISHED_ID }),
+      })
+      let resolveCreated: (value: unknown) => void = () => undefined
+      mockRunMutation.mockImplementation(() => new Promise((resolve) => { resolveCreated = resolve }))
+
+      const view = renderWithProviders(<ContactsImportPage />)
+      await selectAndImport()
+      view.unmount()
+      await act(async () => { resolveCreated({ importId: FINISHED_ID, progressJobId: 'job-1' }) })
+
+      expect(new URLSearchParams(window.location.search).get('importId')).toBeNull()
+    })
+
     it('records the started import in the URL', async () => {
       installRoutes({
         status: status(),

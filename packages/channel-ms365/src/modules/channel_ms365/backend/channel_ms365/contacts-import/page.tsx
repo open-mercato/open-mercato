@@ -164,6 +164,13 @@ export default function ContactsImportPage() {
   scopeVersionRef.current = scopeVersion
   const restoreImportIdRef = React.useRef<string | null | undefined>(undefined)
   if (restoreImportIdRef.current === undefined) restoreImportIdRef.current = readImportIdFromUrl()
+  const mountedRef = React.useRef(false)
+  const resetScopeVersionRef = React.useRef(scopeVersion)
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -221,7 +228,7 @@ export default function ContactsImportPage() {
         trackedIdRef.current = null
         setTracked(null)
         setImportRecord(null)
-        writeImportIdToUrl(null)
+        if (mountedRef.current) writeImportIdToUrl(null)
         return
       }
       reportContactsImportUiError(error, 'import_refresh')
@@ -234,7 +241,7 @@ export default function ContactsImportPage() {
     trackedIdRef.current = next?.importId ?? null
     setTracked(next)
     setLiveJob(null)
-    writeImportIdToUrl(next?.importId ?? null)
+    if (mountedRef.current) writeImportIdToUrl(next?.importId ?? null)
   }, [])
 
   const attachExistingImport = React.useCallback((next: TrackedImport) => {
@@ -246,16 +253,22 @@ export default function ContactsImportPage() {
     try {
       const record = await fetchImportRecord(importId)
       if (scopeVersionRef.current !== requestScopeVersion || trackedIdRef.current) return
-      if (!isTerminalImportStatus(record.effectiveStatus)) return
+      if (!isTerminalImportStatus(record.effectiveStatus)) {
+        if (mountedRef.current) writeImportIdToUrl(null)
+        return
+      }
       completedImportsRef.current.add(record.id)
       attachExistingImport({ importId: record.id, progressJobId: record.progressJobId })
       handleImportRecord(record)
     } catch (error) {
       reportContactsImportUiError(error, 'import_restore')
+      if (mountedRef.current && !trackedIdRef.current) writeImportIdToUrl(null)
     }
   }, [attachExistingImport, handleImportRecord])
 
   React.useEffect(() => {
+    if (resetScopeVersionRef.current === scopeVersion) return
+    resetScopeVersionRef.current = scopeVersion
     attachImport(null)
     setImportRecord(null)
     setSubmitted(null)
@@ -272,12 +285,16 @@ export default function ContactsImportPage() {
       .then((loaded) => {
         if (cancelled) return
         setStatusState({ phase: 'ready', status: loaded })
-        const restoreImportId = restoreImportIdRef.current
-        restoreImportIdRef.current = null
         if (loaded.activeImport) {
+          restoreImportIdRef.current = null
           attachExistingImport({ importId: loaded.activeImport.id, progressJobId: loaded.activeImport.progressJobId })
           void refreshImport(loaded.activeImport.id)
-        } else if (restoreImportId) {
+          return
+        }
+        if (resolveStatusGate(loaded)) return
+        const restoreImportId = restoreImportIdRef.current
+        restoreImportIdRef.current = null
+        if (restoreImportId) {
           void restoreFinishedImport(restoreImportId, scopeVersionRef.current)
         }
       })
@@ -444,7 +461,7 @@ export default function ContactsImportPage() {
     {
       id: 'email',
       header: t('channel_ms365.contactsImport.columns.email', 'Email'),
-      meta: { maxWidth: '240px', tooltipContent: (row: ContactRow) => row.emails.join(', ') },
+      meta: { maxWidth: '240px' },
       cell: ({ row }) => <EmailCell contact={row.original} />,
     },
     {
