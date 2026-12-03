@@ -105,23 +105,21 @@ test.describe('TC-CAT-UOM-003: default sales unit guard on conversion update', (
       const inactiveRow = await readConversion(request, token, productId, inactiveId)
       expect(inactiveRow?.unit_code ?? inactiveRow?.unitCode).toBe('set')
 
-      const defaultUnitId = await createConversion(request, token, {
-        productId,
-        unitCode: 'box',
-        toBaseFactor: 12,
-        isActive: true,
+      const moveAndActivate = await apiRequest(request, 'PUT', CONVERSIONS_PATH, {
+        token,
+        data: { id: inactiveId, unitCode: 'box', isActive: true },
       })
-      conversionIds.push(defaultUnitId)
+      expect(moveAndActivate.status(), `Moving an active conversion onto the default unit should succeed: ${moveAndActivate.status()}`).toBe(200)
 
       const moveOffDefault = await apiRequest(request, 'PUT', CONVERSIONS_PATH, {
         token,
-        data: { id: defaultUnitId, unitCode: 'dozen', isActive: false },
+        data: { id: inactiveId, unitCode: 'dozen', isActive: false },
       })
       expect(moveOffDefault.status()).toBe(409)
       expect((await readJsonSafe<{ error?: string }>(moveOffDefault))?.error).toBe(
         'uom.default_sales_unit_conversion_required',
       )
-      const defaultUnitRow = await readConversion(request, token, productId, defaultUnitId)
+      const defaultUnitRow = await readConversion(request, token, productId, inactiveId)
       expect(defaultUnitRow?.unit_code ?? defaultUnitRow?.unitCode).toBe('box')
       expect(defaultUnitRow?.is_active ?? defaultUnitRow?.isActive).toBe(true)
     } finally {
