@@ -6,13 +6,13 @@ import { Button } from '../../primitives/button'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { hasMoreFromPage } from '@open-mercato/shared/lib/pagination/load-more'
+import { buildAttachmentFileUrl } from '@open-mercato/core/modules/attachments/lib/imageUrls'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { AttachmentVisualPreview, formatAttachmentFileSize } from './AttachmentVisualPreview'
 import { AttachmentDeleteDialog } from './AttachmentDeleteDialog'
 import { AttachmentMetadataDialog, type AttachmentItem, type AttachmentMetadataSavePayload } from './AttachmentMetadataDialog'
 import { ComponentReplacementHandles } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '../injection/useRegisteredComponent'
-import { buildAttachmentFileUrl } from '@open-mercato/core/modules/attachments/lib/imageUrls'
 
 type AttachmentsResponse = {
   items?: AttachmentItem[]
@@ -33,8 +33,8 @@ type Props = {
   className?: string
   showHeader?: boolean
   compact?: boolean
-  hideWhenUnavailable?: boolean
   readOnly?: boolean
+  hideWhenUnavailable?: boolean
   onChanged?: () => void
 }
 
@@ -46,8 +46,8 @@ function AttachmentsSectionImpl({
   className,
   showHeader = true,
   compact = false,
-  hideWhenUnavailable = false,
   readOnly = false,
+  hideWhenUnavailable = false,
   onChanged,
 }: Props) {
   const t = useT()
@@ -310,7 +310,7 @@ function AttachmentsSectionImpl({
           compact ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-5' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3',
         )}>
           {items.map((item) => {
-            const cardContent = (
+            const preview = (
               <>
                 <AttachmentVisualPreview
                   fileName={item.fileName}
@@ -334,37 +334,44 @@ function AttachmentsSectionImpl({
                 role="group"
                 className="group relative flex flex-col overflow-hidden rounded-lg border bg-card text-left transition-shadow hover:shadow-sm focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2"
               >
-                <Button
-                  asChild={readOnly}
-                  type={readOnly ? undefined : 'button'}
-                  variant="ghost"
-                  aria-label={item.fileName}
-                  onClick={readOnly ? undefined : () => openMetadataDialog(item)}
-                  onKeyDown={readOnly ? undefined : (event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault()
-                      openMetadataDialog(item)
-                    }
-                  }}
-                  className="flex h-auto w-full flex-col items-stretch rounded-lg p-0 text-left hover:bg-transparent focus-visible:outline-none focus-visible:ring-0"
-                >
-                  {readOnly ? (
-                    <a href={buildAttachmentFileUrl(item.id, { download: true })} download>{cardContent}</a>
-                  ) : cardContent}
-                </Button>
-                {!readOnly ? <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="absolute right-2 top-2 z-10 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    openDeleteDialog(item)
-                  }}
-                  aria-label={t('attachments.library.delete', 'Delete attachment')}
-                >
-                  <Trash2 className="h-4 w-4 text-destructive" />
-                </Button> : null}
+                {readOnly ? (
+                  <Button variant="ghost" asChild className="flex h-auto w-full flex-col items-stretch rounded-lg p-0 text-left hover:bg-transparent focus-visible:outline-none focus-visible:ring-0">
+                    <a href={buildAttachmentFileUrl(item.id, { download: true })} download aria-label={item.fileName}>
+                      {preview}
+                    </a>
+                  </Button>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      aria-label={item.fileName}
+                      onClick={() => openMetadataDialog(item)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          openMetadataDialog(item)
+                        }
+                      }}
+                      className="flex h-auto w-full flex-col items-stretch rounded-lg p-0 text-left hover:bg-transparent focus-visible:outline-none focus-visible:ring-0"
+                    >
+                      {preview}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="absolute right-2 top-2 z-10 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        openDeleteDialog(item)
+                      }}
+                      aria-label={t('attachments.library.delete', 'Delete attachment')}
+                    >
+                      <Trash2 className="h-4 w-4 text-destructive" />
+                    </Button>
+                  </>
+                )}
               </div>
             )
           })}
@@ -389,20 +396,24 @@ function AttachmentsSectionImpl({
         </div>
       ) : null}
 
-      <AttachmentMetadataDialog
-        open={!readOnly && metadataOpen}
-        onOpenChange={setMetadataOpen}
-        item={selectedItem}
-        availableTags={[]}
-        onSave={handleMetadataSave}
-      />
-      <AttachmentDeleteDialog
-        open={!readOnly && deleteOpen}
-        onOpenChange={setDeleteOpen}
-        fileName={deleteTarget?.fileName}
-        onConfirm={handleDelete}
-        isDeleting={false}
-      />
+      {!readOnly ? (
+        <>
+          <AttachmentMetadataDialog
+            open={metadataOpen}
+            onOpenChange={setMetadataOpen}
+            item={selectedItem}
+            availableTags={[]}
+            onSave={handleMetadataSave}
+          />
+          <AttachmentDeleteDialog
+            open={deleteOpen}
+            onOpenChange={setDeleteOpen}
+            fileName={deleteTarget?.fileName}
+            onConfirm={handleDelete}
+            isDeleting={false}
+          />
+        </>
+      ) : null}
     </div>
   )
 }

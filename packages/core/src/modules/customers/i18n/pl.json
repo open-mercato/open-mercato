@@ -2175,7 +2175,7 @@
   "customers.notifications.deal.lost.title": "Transakcja przegrana",
   "customers.notifications.deal.won.body": "{dealTitle} została oznaczona jako wygrana{dealValue, select, other { ({dealValue})}}",
   "customers.notifications.deal.won.title": "Transakcja wygrana",
-  "customers.optionalRequires.attachments": "Załączniki na karcie osoby w CRM",
+  "customers.optionalRequires.attachments": "Pliki w szczegółach osób i szans sprzedaży w CRM",
   "customers.optionalRequires.communication_channels": "Podłączanie skrzynek i odpowiedzi e-mail w CRM",
   "customers.optionalRequires.example": "Linki do starszych zadań przykładowych",
   "customers.optionalRequires.messages": "Wiadomości wewnętrzne z karty osoby w CRM",

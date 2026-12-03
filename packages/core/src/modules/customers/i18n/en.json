@@ -2175,7 +2175,7 @@
   "customers.notifications.deal.lost.title": "Deal Lost",
   "customers.notifications.deal.won.body": "{dealTitle} has been marked as won{dealValue, select, other { ({dealValue})}}",
   "customers.notifications.deal.won.title": "Deal Won",
-  "customers.optionalRequires.attachments": "Attachments in CRM person details",
+  "customers.optionalRequires.attachments": "Files on CRM person and deal details",
   "customers.optionalRequires.communication_channels": "Mailbox connections and email replies in CRM",
   "customers.optionalRequires.example": "Links to legacy example tasks",
   "customers.optionalRequires.messages": "Internal messaging from CRM person details",
