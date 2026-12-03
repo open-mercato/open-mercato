@@ -71,22 +71,17 @@ async function setUpFixture(request: APIRequestContext, fixture: Fixture) {
     timezone: 'UTC',
     isActive: true,
   })
-  fixture.activeLocationId = await createCrudFixture(request, token, '/api/wms/locations', {
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    warehouseId: fixture.warehouseId,
-    code: `TCIL-ON-${suffix}`,
-    type: 'bin',
-    isActive: true,
-  })
-  fixture.inactiveLocationId = await createCrudFixture(request, token, '/api/wms/locations', {
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    warehouseId: fixture.warehouseId,
-    code: `TCIL-OFF-${suffix}`,
-    type: 'bin',
-    isActive: true,
-  })
+  const createBin = (code: string) =>
+    createCrudFixture(request, token, '/api/wms/locations', {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      warehouseId: fixture.warehouseId,
+      code,
+      type: 'bin',
+      isActive: true,
+    })
+  fixture.activeLocationId = await createBin(`TCIL-ON-${suffix}`)
+  fixture.inactiveLocationId = await createBin(`TCIL-OFF-${suffix}`)
   for (const locationId of [fixture.activeLocationId, fixture.inactiveLocationId]) {
     await postAction(request, token, '/api/wms/inventory/adjust', {
       ...scoped(fixture),

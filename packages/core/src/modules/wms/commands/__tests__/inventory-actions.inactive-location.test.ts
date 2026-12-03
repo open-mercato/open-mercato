@@ -126,9 +126,13 @@ const baseInput = {
 }
 
 async function run(commandId: string, input: Record<string, unknown>) {
-  const em = createEm()
-  return commandRegistry.get(commandId)!.execute(input, createCtx(em) as never)
+  return commandRegistry.get(commandId)!.execute({ ...baseInput, ...input }, createCtx(createEm()) as never)
 }
+
+const intoInactive = { locationId: INACTIVE_LOCATION_ID }
+const moveInto = { fromLocationId: ACTIVE_LOCATION_ID, toLocationId: INACTIVE_LOCATION_ID, quantity: 1, reason: 'relocate' }
+const moveOut = { fromLocationId: INACTIVE_LOCATION_ID, toLocationId: ACTIVE_LOCATION_ID, quantity: 1, reason: 'relocate' }
+const count = { ...intoInactive, autoAdjust: true, reason: 'cycle_count' }
 
 describe('wms inventory writes into an inactive location', () => {
   beforeAll(async () => {
@@ -140,83 +144,23 @@ describe('wms inventory writes into an inactive location', () => {
     findWithDecryption.mockReset()
   })
 
-  it('rejects receiving into an inactive location', async () => {
+  it.each([
+    ['rejects receiving into an inactive location', 'wms.inventory.receive', { ...intoInactive, quantity: 1 }],
+    ['rejects moving stock into an inactive location', 'wms.inventory.move', moveInto],
+    ['rejects a positive adjustment on an inactive location', 'wms.inventory.adjust', { ...intoInactive, delta: 2, reason: 'found' }],
+    ['rejects a cycle count that raises stock on an inactive location', 'wms.inventory.cycleCount', { ...count, countedQuantity: 8 }],
+  ])('%s', async (_title, commandId, input) => {
     mockLookups({ existingMovement: false })
-    await expect(
-      run('wms.inventory.receive', { ...baseInput, locationId: INACTIVE_LOCATION_ID, quantity: 1 }),
-    ).rejects.toMatchObject(INACTIVE_LOCATION_ERROR)
+    await expect(run(commandId, input)).rejects.toMatchObject(INACTIVE_LOCATION_ERROR)
   })
 
-  it('still replays a receipt posted before the location was deactivated', async () => {
-    mockLookups({ existingMovement: true })
-    await expect(
-      run('wms.inventory.receive', { ...baseInput, locationId: INACTIVE_LOCATION_ID, quantity: 1 }),
-    ).resolves.toMatchObject({ movementId: MOVEMENT_ID })
-  })
-
-  it('rejects moving stock into an inactive location', async () => {
-    mockLookups({ existingMovement: false })
-    await expect(
-      run('wms.inventory.move', {
-        ...baseInput,
-        fromLocationId: ACTIVE_LOCATION_ID,
-        toLocationId: INACTIVE_LOCATION_ID,
-        quantity: 1,
-        reason: 'relocate',
-      }),
-    ).rejects.toMatchObject(INACTIVE_LOCATION_ERROR)
-  })
-
-  it('still moves stock out of an inactive location', async () => {
-    mockLookups({ existingMovement: false })
-    await expect(
-      run('wms.inventory.move', {
-        ...baseInput,
-        fromLocationId: INACTIVE_LOCATION_ID,
-        toLocationId: ACTIVE_LOCATION_ID,
-        quantity: 1,
-        reason: 'relocate',
-      }),
-    ).resolves.toMatchObject({ movementId: 'generated-id' })
-  })
-
-  it('rejects a positive adjustment on an inactive location', async () => {
-    mockLookups({ existingMovement: false })
-    await expect(
-      run('wms.inventory.adjust', { ...baseInput, locationId: INACTIVE_LOCATION_ID, delta: 2, reason: 'found' }),
-    ).rejects.toMatchObject(INACTIVE_LOCATION_ERROR)
-  })
-
-  it('still allows a negative adjustment on an inactive location', async () => {
-    mockLookups({ existingMovement: false })
-    await expect(
-      run('wms.inventory.adjust', { ...baseInput, locationId: INACTIVE_LOCATION_ID, delta: -2, reason: 'drain' }),
-    ).resolves.toMatchObject({ movementId: 'generated-id' })
-  })
-
-  it('rejects a cycle count that raises stock on an inactive location', async () => {
-    mockLookups({ existingMovement: false })
-    await expect(
-      run('wms.inventory.cycleCount', {
-        ...baseInput,
-        locationId: INACTIVE_LOCATION_ID,
-        countedQuantity: 8,
-        autoAdjust: true,
-        reason: 'cycle_count',
-      }),
-    ).rejects.toMatchObject(INACTIVE_LOCATION_ERROR)
-  })
-
-  it('still posts a cycle count that lowers stock on an inactive location', async () => {
-    mockLookups({ existingMovement: false })
-    await expect(
-      run('wms.inventory.cycleCount', {
-        ...baseInput,
-        locationId: INACTIVE_LOCATION_ID,
-        countedQuantity: 3,
-        autoAdjust: true,
-        reason: 'cycle_count',
-      }),
-    ).resolves.toMatchObject({ movementId: 'generated-id' })
+  it.each([
+    ['still moves stock out of an inactive location', 'wms.inventory.move', moveOut, false],
+    ['still allows a negative adjustment on an inactive location', 'wms.inventory.adjust', { ...intoInactive, delta: -2, reason: 'drain' }, false],
+    ['still posts a cycle count that lowers stock on an inactive location', 'wms.inventory.cycleCount', { ...count, countedQuantity: 3 }, false],
+    ['still replays a receipt posted before the location was deactivated', 'wms.inventory.receive', { ...intoInactive, quantity: 1 }, true],
+  ])('%s', async (_title, commandId, input, existingMovement) => {
+    mockLookups({ existingMovement })
+    await expect(run(commandId, input)).resolves.toMatchObject({ movementId: existingMovement ? MOVEMENT_ID : 'generated-id' })
   })
 })
