@@ -45,7 +45,7 @@ async function loginWithCredentials(page: Page, email: string, token: string): P
 
 /**
  * TC-WMS-11553: a WMS-only user (no catalog features) sees the warehouse name and staging
- * location code on the ASN detail page, and only variant ids are sent to the catalog.
+ * location code and variant SKU on the ASN detail page using WMS-scoped lookups.
  */
 test.describe('TC-WMS-11553: ASN detail labels without catalog access', () => {
   test('shows warehouse and staging labels for a user without catalog features', async ({ page, request }) => {
@@ -140,8 +140,10 @@ test.describe('TC-WMS-11553: ASN detail labels without catalog access', () => {
       })
 
       const catalogLookups: string[] = []
+      const labelLookups: string[] = []
       page.on('request', (req) => {
         if (req.url().includes('/api/catalog/variants')) catalogLookups.push(req.url())
+        if (req.url().includes('/api/wms/catalog-variant-labels')) labelLookups.push(req.url())
       })
 
       await loginWithCredentials(page, email, adminToken)
@@ -150,7 +152,10 @@ test.describe('TC-WMS-11553: ASN detail labels without catalog access', () => {
       await expect(page.getByText(warehouseName, { exact: true })).toBeVisible({ timeout: 20_000 })
       const lineRow = page.getByRole('row').filter({ hasText: stagingCode })
       await expect(lineRow).toHaveCount(1, { timeout: 20_000 })
-      expect(catalogLookups.some((url) => url.includes(warehouseId!) || url.includes(stagingId!))).toBe(false)
+      await expect(lineRow).toContainText(`AL-V-${suffix}`)
+      expect(catalogLookups).toEqual([])
+      expect(labelLookups.some((url) => url.includes(variantId))).toBe(true)
+      expect(labelLookups.some((url) => url.includes(stagingId!))).toBe(false)
     } finally {
       await deleteUserIfExists(request, superadminToken, userId)
       await deleteRoleIfExists(request, superadminToken, roleId)

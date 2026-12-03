@@ -105,7 +105,7 @@ function routeApi(balances: ReturnType<typeof buildBalances>, failBalancePage?: 
     if (parsed.pathname === '/api/wms/warehouses') {
       return paged([{ id: WAREHOUSE_ID, code: 'MAIN', name: 'Main warehouse' }])
     }
-    if (parsed.pathname === '/api/catalog/variants') {
+    if (parsed.pathname === '/api/wms/catalog-variant-labels') {
       return paged([{ id: VARIANT_ID, sku: 'SKU-1', name: 'Widget' }])
     }
     return paged([])
