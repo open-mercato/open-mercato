@@ -1,6 +1,6 @@
 # Bounded Work Inbox pagination
 
-Status: Draft — design review required; implementation blocked
+Status: Implemented (branch `sec/workflows-signals-inbox`, #8165) — Q1–Q4 defaults implemented as written; human confirmation of the ⚠ rows is still required before merge
 Issue: https://github.com/open-mercato/open-mercato/issues/8165
 Extends: .ai/specs/2026-07-26-workflows-ux-redesign.md
 
@@ -290,6 +290,22 @@ states (`Q1`–`Q4`, `A1`–`A10`, degraded/empty/role/error states) lives at
 (story map: [`.ai/prototypes/work-inbox-bounded-pagination/REQUIREMENTS.md`](../prototypes/work-inbox-bounded-pagination/REQUIREMENTS.md)).
 It is a review aid only and does not authorize new UI controls or waive Phase 0 gates.
 
+### Prototype screenshots
+
+| Screen | What it illustrates |
+|---|---|
+| ![Decision Matrix — Q1–Q4 & State Map](assets/work-inbox-bounded-pagination/mockup-01-decision-matrix.png) | **Screen 1 (`s1`):** Phase 0 Decision Matrix (`Q1`–`Q4`) and approval gates |
+| ![Work Inbox — Page 1 (Light)](assets/work-inbox-bounded-pagination/mockup-02-work-inbox-page1.png) | **Screen 2 (`s2`, light):** Canonical interleaved queue (`user_task` + `agent_disposition`, priority → due ASC `NULLS LAST` → created ASC) |
+| ![Work Inbox — Page 1 (Dark)](assets/work-inbox-bounded-pagination/mockup-03-work-inbox-page1-dark.png) | **Screen 2 (`s2`, dark):** Dark-theme DS semantic token verification |
+| ![Work Inbox — Deep Page (Offset 100,000)](assets/work-inbox-bounded-pagination/mockup-04-work-inbox-deep-page.png) | **Screen 3 (`s3`):** Deep page at `offset = 100,000`, bounded hydration, coincident-ID tie-breaks |
+| ![Row Actions & Claim Confirmation Dialog](assets/work-inbox-bounded-pagination/mockup-05-row-actions-claim-dialog.png) | **Screen 4 (`s4`):** Frozen `workflows.tasks.list` spot (`Review proposal`), row actions, and claim confirm dialog |
+| ![Partial Degradation — Unsupported Legacy / Failed Source](assets/work-inbox-bounded-pagination/mockup-06-partial-degraded-source.png) | **Screen 5 (`s5`):** `Q2` legacy/failed source excluded with error flash and exact surviving-source page |
+| ![All Sources Degraded — Empty State](assets/work-inbox-bounded-pagination/mockup-07-all-sources-degraded.png) | **Screen 6 (`s6`):** `Q2` / `A6` `degraded` empty state precedence (`AlertTriangle`, no kind leakage) |
+| ![Page-Scoped Entity-Hidden Banner (Admin View)](assets/work-inbox-bounded-pagination/mockup-08-page-scoped-entity-hidden.png) | **Screen 7 (`s7`):** `Q3` admin partial-hidden page alert (`scope: 'page'`, copy review point) |
+| ![All-Hidden Candidate Page with hasMore: true](assets/work-inbox-bounded-pagination/mockup-09-all-hidden-page-hasmore.png) | **Screen 8 (`s8`):** `Q3` / `A3` all-hidden page (`EyeOff`, no duplicate alert, Next enabled via consumed keys) |
+| ![Role & Filter Empty States (Standard Employee)](assets/work-inbox-bounded-pagination/mockup-10-employee-and-filtered-empty.png) | **Screen 9 (`s9`):** `A4` / `A5` non-admin fail-closed SQL scoping (`no-relationship` vs `FilteredEmptyResults`) |
+| ![System Read Failure & Offset Ceiling Refusal](assets/work-inbox-bounded-pagination/mockup-11-errors-and-ceiling.png) | **Screen 10 (`s10`):** `A6` / `A9` shared DB HTTP 500 error panel and HTTP 400 `offset > 100,000` refusal |
+
 ## 📝 Delta
 
 ### Capability: work-inbox
@@ -480,6 +496,29 @@ regressions and SQL spike evidence are future gates, not inferred passes.
 
 - 2026-11-22: Drafted the virtual-key pagination proposal for #8165 after confirming
   the prefix defect at c98419720f; documented approval blockers and test obligations.
+- 2026-12-02: Implemented the Q1–Q4 defaults for #8165. Added the optional
+  `bounded` provider capability (`prepare` → key relation + `hydrate(ids)`), the
+  `workInboxReadSession` DI seam (`lib/work-inbox/read-session.ts`: repeatable-read
+  read-only snapshot, a savepoint per source, aggregate-only counts, one
+  `UNION ALL` key page ordered by priority rank, due NULLS LAST, created NULLS LAST,
+  then id/module/kind `COLLATE "C"`), and the bounded coordinator in `service.ts`
+  (list-only providers are reported `bounded-pagination-unsupported` and never
+  called; a failing source is reported `source-failed` and the same window is
+  re-selected, ≤ sources + 1 rounds). The comparator now treats absent/invalid
+  dates as NULL (no `Infinity - Infinity`) and breaks ties by code-point order.
+  Response gains optional `meta.sourceIssues`, `diagnostics.scope: 'page'` and
+  `diagnostics.candidateCount`; `hasMore` counts consumed candidates. Coverage:
+  `work-inbox-bounded.test.ts`, `work-inbox-bounded.pg.test.ts` (PostgreSQL),
+  reworked provider/administrative-queue/route suites, and
+  `TC-WF-8165-bounded-work-inbox-pagination.spec.ts`. Capability archive into
+  `.ai/specs/capabilities/` is deferred until the ⚠ approvals are recorded.
+- 2026-12-02: Added the deprecation bridge required by `BACKWARD_COMPATIBILITY.md`:
+  a list-only provider is still reported `bounded-pagination-unsupported`, but for
+  one minor release it is read through `list({ offset: 0, limit: offset + limit })`
+  and merged in memory with the bounded sources' same prefix. A provider without
+  `bounded` therefore keeps its rows; the bounded fast path applies only when every
+  admitted source is bounded.
 - 2026-12-02: Added interactive `om-mockup-prototype` review mockups under
-  `.ai/prototypes/work-inbox-bounded-pagination/` covering Q1–Q4 and A1–A10 UI states
-  without lifting Phase 0 approval gates.
+  `.ai/prototypes/work-inbox-bounded-pagination/` and published rendered screenshots
+  under `.ai/specs/assets/work-inbox-bounded-pagination/` covering Q1–Q4 and A1–A10
+  UI states without lifting Phase 0 approval gates.

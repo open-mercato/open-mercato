@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { ExternalLink } from 'lucide-react'
+import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '../../primitives/button'
 import type { AiUiPartProps } from '../ui-part-registry'
@@ -98,24 +98,23 @@ function useResolvedCitations(citations: AiCitationRef[]): ResolvedCitation[] {
   return resolved && resolved.key === citationsKey ? resolved.items : fallbacks
 }
 
-export function CitationsPart({ payload }: AiUiPartProps) {
+export const AI_CITATIONS_VISIBLE_SOURCES = 5
+
+function SourceList({ citations, heading }: { citations: AiCitationRef[]; heading: string }) {
   const t = useT()
-  const { citations, title } = React.useMemo(() => readCitationsPayload(payload), [payload])
   const resolved = useResolvedCitations(citations)
+  const [expanded, setExpanded] = React.useState(false)
   const headingId = React.useId()
-  if (citations.length === 0) return null
-  const heading = title ?? t('ui.ai.citations.title', 'Sources')
+  const listId = React.useId()
+  const hiddenCount = Math.max(0, citations.length - AI_CITATIONS_VISIBLE_SOURCES)
+  const visible = expanded ? citations : citations.slice(0, AI_CITATIONS_VISIBLE_SOURCES)
   return (
-    <section
-      className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-3 text-sm"
-      aria-labelledby={headingId}
-      data-ai-citations=""
-    >
+    <div className="flex flex-col gap-2" data-ai-citations-sources="">
       <h4 id={headingId} className="text-xs font-medium text-muted-foreground">
         {heading}
       </h4>
-      <ol className="flex flex-col gap-2">
-        {citations.map((citation, index) => {
+      <ol id={listId} className="flex flex-col gap-2" aria-labelledby={headingId}>
+        {visible.map((citation, index) => {
           const entry = resolved[index] ?? fallbackCitation(citation)
           return (
             <li
@@ -139,6 +138,90 @@ export function CitationsPart({ payload }: AiUiPartProps) {
           )
         })}
       </ol>
+      {hiddenCount > 0 ? (
+        <Button
+          type="button"
+          variant="link"
+          size="2xs"
+          className="self-start px-0"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded
+            ? t('ui.ai.citations.showLessSources', 'Show less')
+            : t('ui.ai.citations.showMoreCount', 'Show more ({count})', { count: hiddenCount })}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function RecordsReadList({ records, total }: { records: AiCitationRef[]; total: number }) {
+  const t = useT()
+  const resolved = useResolvedCitations(records)
+  const [expanded, setExpanded] = React.useState(false)
+  const regionId = React.useId()
+  const remaining = Math.max(0, total - records.length)
+  const Icon = expanded ? ChevronDown : ChevronRight
+  return (
+    <div className="flex flex-col gap-1" data-ai-citations-read="">
+      <Button
+        type="button"
+        variant="muted"
+        size="2xs"
+        className="self-start px-0"
+        aria-expanded={expanded}
+        aria-controls={regionId}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <Icon className="size-3" aria-hidden />
+        {t('ui.ai.citations.recordsRead', 'Records read ({count})', { count: total })}
+      </Button>
+      <div id={regionId} hidden={!expanded} className="flex flex-col gap-1">
+        <ul className="flex list-disc flex-col gap-1 pl-5">
+          {records.map((citation, index) => {
+            const entry = resolved[index] ?? fallbackCitation(citation)
+            return (
+              <li
+                key={`${citation.kind}:${citation.ref}:${citation.locator ?? ''}`}
+                data-ai-citation-kind={citation.kind}
+              >
+                <span className="inline-flex flex-wrap items-baseline gap-x-2">
+                  <CitationTitle resolved={entry} />
+                  {citation.locator ? (
+                    <span className="text-xs text-muted-foreground">{citation.locator}</span>
+                  ) : null}
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+        {remaining > 0 ? (
+          <p className="pl-5 text-xs text-muted-foreground">
+            {t('ui.ai.citations.andMore', 'and {count} more', { count: remaining })}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+export function CitationsPart({ payload }: AiUiPartProps) {
+  const t = useT()
+  const { citations, read, readTotal, title } = React.useMemo(() => readCitationsPayload(payload), [payload])
+  const records = read ?? []
+  const recordsTotal = readTotal ?? records.length
+  if (citations.length === 0 && recordsTotal === 0) return null
+  const heading = title ?? t('ui.ai.citations.title', 'Sources')
+  return (
+    <section
+      className="flex flex-col gap-3 rounded-md border border-border bg-muted/40 p-3 text-sm"
+      aria-label={citations.length > 0 ? heading : undefined}
+      data-ai-citations=""
+    >
+      {citations.length > 0 ? <SourceList citations={citations} heading={heading} /> : null}
+      {recordsTotal > 0 ? <RecordsReadList records={records} total={recordsTotal} /> : null}
     </section>
   )
 }
