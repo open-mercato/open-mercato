@@ -47,7 +47,7 @@ async function readLotIds(request: APIRequestContext, token: string, query: stri
   const response = await apiRequest(request, 'GET', `/api/wms/lots?${query}&page=1&pageSize=25`, { token })
   expect(response.ok(), `Expected 200 from lots API, got ${response.status()}`).toBeTruthy()
   const body = await readJsonSafe<LotsListResponse>(response)
-  return (body?.items ?? []).map((item) => item.id ?? '').sort()
+  return (body?.items ?? []).map((item) => item.id ?? '').sort((left, right) => left.localeCompare(right))
 }
 
 test.describe('TC-WMS-DASHBOARD-003 expiring-soon sparkline and lots list use the KPI definition', () => {
@@ -167,6 +167,7 @@ test.describe('TC-WMS-DASHBOARD-003 expiring-soon sparkline and lots list use th
 
       const tenantAfter = await readExpiringSoonKpi(request, adminToken, null)
       expect(tenantAfter.today - tenantBefore.today).toBe(tenantAfter.count - tenantBefore.count)
+      expect(tenantAfter.today).toBe(tenantAfter.count)
 
       const search = encodeURIComponent(suffix)
       expect(await readLotIds(request, adminToken, `expiryWindow=expiringSoon&search=${search}`)).toEqual([
@@ -183,7 +184,7 @@ test.describe('TC-WMS-DASHBOARD-003 expiring-soon sparkline and lots list use th
         await readLotIds(
           request,
           adminToken,
-          `expiryWindow=expiringSoon&ids=${encodeURIComponent([stockedLotId, emptyLotId].join(','))}`,
+          `expiryWindow=expiringSoon&ids=${encodeURIComponent([stockedLotId.toUpperCase(), emptyLotId].join(','))}`,
         ),
       ).toEqual([stockedLotId])
       expect(
