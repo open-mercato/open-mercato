@@ -224,7 +224,7 @@ describe('WMS location and zone update — moving to another warehouse', () => {
     expect(harness.em.flush).not.toHaveBeenCalled()
     expect(harness.em.findOne).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ parent: LOCATION_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null }),
+      expect.objectContaining({ parent: LOCATION_ID, warehouse: { $ne: TARGET_WAREHOUSE_ID }, tenantId: TENANT, organizationId: ORG, deletedAt: null }),
     )
   })
 

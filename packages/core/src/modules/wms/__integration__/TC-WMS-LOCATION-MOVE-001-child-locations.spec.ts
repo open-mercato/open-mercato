@@ -40,7 +40,7 @@ async function setupFixtures(request: APIRequestContext) {
   }
   const cleanup = async () => {
     for (const entry of [...created].reverse()) {
-      await deleteGeneralEntityIfExists(request, adminToken, entry.path, entry.id).catch(() => undefined)
+      await deleteGeneralEntityIfExists(request, adminToken, entry.path, entry.id)
     }
   }
   return { adminToken, suffix, create, cleanup }
@@ -102,7 +102,7 @@ test.describe('TC-WMS-LOCATION-MOVE-001: A location with child locations cannot 
       const searchInput = page.getByPlaceholder('Search locations')
       await expect(searchInput).toBeVisible({ timeout: 15_000 })
       await searchInput.fill(rackCode)
-      const row = page.getByRole('row').filter({ hasText: sourceName }).filter({ hasText: /rack/i }).first()
+      const row = page.getByRole('row').filter({ has: page.getByRole('link', { name: rackCode, exact: true }) })
       await expect(row).toBeVisible({ timeout: 15_000 })
       await row.getByRole('button', { name: 'Open actions' }).click()
       await page.getByRole('menuitem', { name: /Edit/i }).first().click()
