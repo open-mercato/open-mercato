@@ -38,6 +38,7 @@ import { isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib
 import { CompanyDetailHeader } from '../../../../components/detail/CompanyDetailHeader'
 import { CompanyDetailTabs, COMPANY_DETAIL_TAB_IDS, resolveLegacyTab, type CompanyTabId } from '../../../../components/detail/CompanyDetailTabs'
 import { useDealsAccess } from '../../../../components/detail/useDealsAccess'
+import { usePeopleAccess } from '../../../../components/detail/usePeopleAccess'
 import { CompanyKpiBar } from '../../../../components/detail/CompanyKpiBar'
 import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../../components/detail/ScheduleActivityDialog'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
@@ -55,6 +56,10 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
 
+type CompanyDetailOverview = CompanyOverview & {
+  company: CompanyOverview['company'] & { createdByUserId?: string | null }
+}
+
 export default function CompanyDetailV2Page({ params }: { params?: { id?: string } }) {
   const id = params?.id
   const t = useT()
@@ -66,7 +71,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
   const detailTranslator = React.useMemo(() => createTranslatorWithFallback(t), [t])
 
-  const [data, setData] = React.useState<CompanyOverview | null>(null)
+  const [data, setData] = React.useState<CompanyDetailOverview | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
@@ -89,6 +94,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   )
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
   const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
+  const { canViewPeople } = usePeopleAccess()
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)
@@ -151,12 +157,12 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     setError(null)
     setIsNotFound(false)
     try {
-      const payload = await readApiResultOrThrow<CompanyOverview>(
+      const payload = await readApiResultOrThrow<CompanyDetailOverview>(
         `/api/customers/companies/${encodeURIComponent(id)}`,
         undefined,
         { errorMessage: t('customers.companies.detail.error.load', 'Failed to load company.') },
       )
-      setData(payload as CompanyOverview)
+      setData(payload)
     } catch (err) {
       if (isDetailNotFoundStatus((err as { status?: number }).status)) {
         setIsNotFound(true)
@@ -261,6 +267,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
       interactionType: typeof activity.interactionType === 'string' ? activity.interactionType : undefined,
       title: typeof activity.title === 'string' ? activity.title : null,
       body: typeof activity.body === 'string' ? activity.body : null,
+      bodyFormat: raw.bodyFormat === 'text' || raw.bodyFormat === 'markdown' ? raw.bodyFormat : null,
       scheduledAt: typeof activity.scheduledAt === 'string' ? activity.scheduledAt : null,
       occurredAt: typeof activity.occurredAt === 'string' ? activity.occurredAt : null,
       durationMinutes: durationValue,
@@ -475,6 +482,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           <CompanyDetailHeader
             actions={<InjectionSpot spotId={extensionPoints.hosts.companyHeaderActions.spotId} context={injectionContext} data={data} disabled={isSaving} />}
             data={data}
+            createdByUserId={data.company.createdByUserId}
             onTagsChange={handleTagsChange}
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}
@@ -530,7 +538,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 activitiesCount={data.counts?.activities ?? 0}
                 sectionAction={sectionAction}
               >
-                {activeTab === 'people' && (
+                {activeTab === 'people' && canViewPeople && (
                   <CompanyPeopleSection
                     companyId={companyId}
                     companyName={companyDisplayName}

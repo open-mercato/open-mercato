@@ -561,4 +561,3 @@ test('HIER-017 a view-only actor can read the hierarchy and cannot create or cha
   await status(await api.put(child.id, { parentCompanyId: parent.id }, accounts.viewer), 403)
   expect((await api.detail(child.id)).parentCompanyId).toBeNull()
 })
-

@@ -27,6 +27,12 @@ import {
   makeTaskVisibilityRouteStubs,
   type TaskVisibilityRouteStubs,
 } from './helpers/taskVisibilityRoute'
+import {
+  makeBoundedStubSource,
+  makeLegacyListSource,
+  makeMemoryWorkInboxReadSession,
+  type MemoryReadSession,
+} from '../../lib/__tests__/helpers/workInboxMemory'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
@@ -46,6 +52,7 @@ const USER_ID = '11111111-2222-4333-8444-cccccccccccc'
 
 type MockEm = {
   findAndCount: jest.Mock
+  find: jest.Mock
   findOne: jest.Mock
   nativeUpdate: jest.Mock
   flush: jest.Mock
@@ -55,9 +62,16 @@ type MockEm = {
 let mockEm: MockEm
 let taskHandler: { claimUserTask: jest.Mock; completeUserTask: jest.Mock }
 let visibilityStubs: TaskVisibilityRouteStubs
+let readSession: MemoryReadSession
 
 function stubSource(kind: string, moduleId: string, rows: WorkInboxRow[]): WorkInboxSourceProvider {
-  return { kind, moduleId, list: async () => ({ rows, total: rows.length }) }
+  return makeBoundedStubSource(kind, moduleId, rows)
+}
+
+function selectedIdsOf(where: unknown): string[] | null {
+  const clauses = (where as { $and?: Array<{ id?: { $in?: string[] } }> })?.$and
+  const idClause = clauses?.find((clause) => Array.isArray(clause?.id?.$in))
+  return idClause?.id?.$in ?? null
 }
 
 function makeRow(overrides: Partial<WorkInboxRow> = {}): WorkInboxRow {
@@ -149,11 +163,18 @@ beforeEach(() => {
 
   mockEm = {
     findAndCount: jest.fn(async () => [[], 0]),
+    find: jest.fn(async (entity: unknown, where: unknown) => {
+      const [candidates] = (await mockEm.findAndCount.getMockImplementation()!(entity, where, {})) as [UserTask[], number]
+      const ids = selectedIdsOf(where)
+      return ids ? candidates.filter((task) => ids.includes(task.id)) : candidates
+    }),
     findOne: jest.fn(async () => null),
     nativeUpdate: jest.fn(async () => 1),
     flush: jest.fn(async () => undefined),
     getConnection: visibilityStubs.getConnection,
   }
+
+  readSession = makeMemoryWorkInboxReadSession()
 
   taskHandler = {
     claimUserTask: jest.fn(async () => undefined),
@@ -164,6 +185,7 @@ beforeEach(() => {
   createRequestContainer.mockResolvedValue({
     resolve: (name: string) => {
       if (name === 'em') return mockEm
+      if (name === 'workInboxReadSession') return readSession
       if (name === 'workInboxService') return workInboxService
       if (name === 'taskHandler') return taskHandler
       if (name === 'rbacService') return visibilityStubs.rbacService
@@ -227,7 +249,6 @@ describe('GET /api/workflows/work-inbox — filters and paging', () => {
     const body = await response.json()
 
     expect(body.pagination.limit).toBe(100)
-    expect(mockEm.findAndCount.mock.calls[0][2]).toMatchObject({ limit: 100, offset: 0 })
   })
 
   test('falls back to the default page size for unusable limits and offsets', async () => {
@@ -254,18 +275,43 @@ describe('GET /api/workflows/work-inbox — filters and paging', () => {
     }
   })
 
-  test('accepts the maximum offset without changing the provider page', async () => {
+  test('accepts the maximum offset and never asks a provider for the skipped prefix', async () => {
     const providerList = jest.spyOn(userTaskWorkInboxSource, 'list')
     try {
+      mockEm.findAndCount.mockResolvedValue([[makeTask()], 1])
       const response = await runList('?limit=10&offset=100000')
       const body = await response.json()
 
       expect(response.status).toBe(200)
-      expect(body.pagination).toMatchObject({ limit: 10, offset: 100000, hasMore: false })
-      expect(providerList.mock.calls[0][0]).toMatchObject({ limit: 10, offset: 100000 })
+      expect(body.pagination).toMatchObject({ limit: 10, offset: 100000, total: 1, hasMore: false })
+      expect(body.data).toEqual([])
+      expect(providerList).not.toHaveBeenCalled()
+      expect(mockEm.find).not.toHaveBeenCalled()
     } finally {
       providerList.mockRestore()
     }
+  })
+
+  test('hasMore counts the candidates the page consumed, entity-hidden ones included (#8165)', async () => {
+    const tasks = Array.from({ length: 3 }, (_unused, index) =>
+      makeTask({
+        id: `11111111-2222-4333-8444-00000000000${index}`,
+        createdAt: new Date(Date.UTC(2026, 6, 28, 9, index)),
+      }),
+    )
+    mockEm.findAndCount.mockResolvedValue([tasks, tasks.length])
+
+    const first = await (await runList('?limit=2&offset=0')).json()
+    const last = await (await runList('?limit=2&offset=2')).json()
+
+    expect(first.data.map((row: { id: string }) => row.id)).toEqual([tasks[0].id, tasks[1].id])
+    expect(first.pagination).toMatchObject({ total: 3, hasMore: true })
+    expect(last.data.map((row: { id: string }) => row.id)).toEqual([tasks[2].id])
+    expect(last.pagination).toMatchObject({ total: 3, hasMore: false })
+    expect(readSession.selectedWindows.map(({ limit, offset }) => ({ limit, offset }))).toEqual([
+      { limit: 2, offset: 0 },
+      { limit: 2, offset: 2 },
+    ])
   })
 
   test('carries the entity-type, role, priority and status filters into the query', async () => {
@@ -344,13 +390,9 @@ describe('GET /api/workflows/work-inbox — merge and row shape', () => {
       {
         moduleId: 'agent_orchestrator',
         sources: [
-          {
-            kind: 'agent_disposition',
-            moduleId: 'agent_orchestrator',
-            list: async () => {
-              throw new Error('[internal] disposition service unavailable')
-            },
-          },
+          makeBoundedStubSource('agent_disposition', 'agent_orchestrator', [], {
+            prepareError: new Error('[internal] disposition service unavailable'),
+          }),
         ],
       },
     ])
@@ -359,6 +401,24 @@ describe('GET /api/workflows/work-inbox — merge and row shape', () => {
 
     expect(body.data).toHaveLength(1)
     expect(body.meta.degradedKinds).toEqual(['agent_disposition'])
+    expect(body.meta.sourceIssues).toEqual([
+      { moduleId: 'agent_orchestrator', kind: 'agent_disposition', code: 'source-failed' },
+    ])
+  })
+
+  test('reports a prefix-only provider as unsupported and still reads it through the list bridge (#8165)', async () => {
+    mockEm.findAndCount.mockResolvedValue([[makeTask()], 1])
+    const legacy = makeLegacyListSource('legacy_kind', 'legacy_module')
+    registerWorkInboxSources([{ moduleId: 'legacy_module', sources: [legacy] }])
+
+    const body = await (await runList()).json()
+
+    expect(legacy.list).toHaveBeenCalledTimes(1)
+    expect(body.data).toHaveLength(1)
+    expect(body.meta.degradedKinds).toEqual(['legacy_kind'])
+    expect(body.meta.sourceIssues).toEqual([
+      { moduleId: 'legacy_module', kind: 'legacy_kind', code: 'bounded-pagination-unsupported' },
+    ])
   })
 })
 

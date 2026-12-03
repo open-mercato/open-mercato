@@ -2,6 +2,9 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { evaluateExpression } from '@open-mercato/core/modules/business_rules/lib/expression-evaluator'
 import { invokeAgentConfigSchema } from '@open-mercato/core/modules/workflows/data/validators'
+import { normalizeProposalEnvelope } from '../data/proposalEnvelope'
+
+jest.mock('@open-mercato/queue', () => ({ createModuleQueue: jest.fn() }), { virtual: true })
 
 // Validates the demo workflow definition the runbook depends on:
 //  - the INVOKE_AGENT activity lives on the AUTOMATED `assess` STEP (not a
@@ -77,12 +80,45 @@ describe('deals-health-check demo workflow definition', () => {
     expect(passes('rejected', reject!.condition)).toBe(true)
   })
 
-  it('applies the approved stage via the audited customers command (no raw write)', () => {
+  it('resolves the approved stage from the proposal envelope for the audited customers command', async () => {
     const apply = stepById('apply')
     const effector = (apply?.activities ?? []).find(
       (activity: Record<string, any>) => activity.activityType === 'UPDATE_ENTITY',
     )
     expect(effector?.config?.commandId).toBe('customers.deals.update')
     expect(effector?.config?.input?.id).toBe('{{deal.id}}')
+
+    const { interpolateVariables } = await import(
+      '@open-mercato/core/modules/workflows/lib/activity-executor'
+    )
+    const proposalPayload = normalizeProposalEnvelope(
+      { actions: [{ type: 'set_stage', payload: { stage: 'Negotiation' } }], confidence: 0.92 },
+      'deals.health_check',
+    )
+    const context = { deal: { id: 'deal-1' }, proposalPayload }
+
+    const input = interpolateVariables(effector?.config?.input, context, undefined, { mode: 'strict' })
+
+    expect(input).toEqual({ id: 'deal-1', pipelineStage: 'Negotiation' })
+  })
+
+  it('documents enabling the effector command when it ships disabled for new tenants', async () => {
+    await import('@open-mercato/core/modules/customers/workflows')
+    const { getWorkflowSafeCommand } = await import(
+      '@open-mercato/core/modules/workflows/lib/workflow-safe-commands'
+    )
+    const effector = (stepById('apply')?.activities ?? []).find(
+      (activity: Record<string, any>) => activity.activityType === 'UPDATE_ENTITY',
+    )
+    const commandId = effector?.config?.commandId as string
+    const command = getWorkflowSafeCommand(commandId)
+    expect(command).toBeTruthy()
+    if (command?.defaultEnabled === true) return
+
+    const demoGuide = fs.readFileSync(path.join(__dirname, '..', 'DEMO.md'), 'utf8')
+    const enableSection = demoGuide.split('### Enable the effector command')[1]?.split('\n### ')[0] ?? ''
+    expect(enableSection).toContain('/backend/config/workflows')
+    expect(enableSection).toContain(commandId)
+    expect(demoGuide).toContain('UPDATE_ENTITY command is not enabled for this tenant')
   })
 })

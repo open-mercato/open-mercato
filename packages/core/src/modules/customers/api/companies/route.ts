@@ -15,7 +15,7 @@ import {
   applyEntityIdExclusion,
   applyEntityIdRestriction,
   findMatchingEntityIdsWithQueryEngine,
-  findMatchingEntityIdsBySearchTokensAcrossSources,
+  resolveListSearchEntityIds,
   withScopedPayload,
 } from '../utils'
 import {
@@ -131,6 +131,7 @@ const crud = makeCrudRoute({
       'display_name',
       'description',
       'owner_user_id',
+      'created_by_user_id',
       'primary_email',
       'primary_phone',
       'status',
@@ -168,9 +169,12 @@ const crud = makeCrudRoute({
       if (query.parentCompanyId) filters['company_hierarchy.parent_company_id'] = { $eq: query.parentCompanyId }
       if (query.search) {
         const matchingIds = ctx
-          ? await findMatchingEntityIdsBySearchTokensAcrossSources({
+          ? await resolveListSearchEntityIds({
               ctx,
               query: query.search,
+              listEntityType: E.customers.customer_entity,
+              listQuery: query,
+              advancedFilterTree,
               sources: [
                 {
                   entityType: E.customers.customer_entity,
@@ -211,7 +215,7 @@ const crud = makeCrudRoute({
               ],
             })
           : null
-        if (matchingIds !== null && matchingIds.length > 0) {
+        if (matchingIds !== null) {
           applyEntityIdRestriction(filters, matchingIds)
         } else {
           const searchPattern = buildIlikeTerm(query.search)
@@ -493,9 +497,16 @@ const crud = makeCrudRoute({
         if (!item || typeof item !== 'object') return item
         const record = item as Record<string, unknown>
         const profile = typeof record.id === 'string' ? profilesByEntityId.get(record.id) : undefined
-        if (!profile) return { ...record, parent_company_id: null }
+        if (!profile) {
+          return {
+            ...record,
+            created_by_user_id: record.created_by_user_id ?? null,
+            parent_company_id: null,
+          }
+        }
         return {
           ...record,
+          created_by_user_id: record.created_by_user_id ?? null,
           legal_name: profile.legalName ?? null,
           brand_name: profile.brandName ?? null,
           domain: profile.domain ?? null,
@@ -521,6 +532,12 @@ const companyListItemSchema = z.object({
   display_name: z.string().optional(),
   description: z.string().nullable().optional(),
   owner_user_id: z.string().uuid().nullable().optional(),
+  created_by_user_id: z
+    .string()
+    .uuid()
+    .nullable()
+    .optional()
+    .describe('Read-only server-assigned creator attribution.'),
   primary_email: z.string().nullable().optional(),
   primary_phone: z.string().nullable().optional(),
   status: z.string().nullable().optional(),
@@ -582,4 +599,3 @@ export const openApi = createCustomersCrudOpenApi({
     ],
   },
 })
-
