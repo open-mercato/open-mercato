@@ -5,8 +5,11 @@ import { COORDINATE_RANGES } from '@open-mercato/shared/lib/location/coordinates
 import { dictionaryEntrySortModeSchema } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import { calendarEventTypeBehaviorSchema } from '../calendar-event-types'
 import { calendarDayStartInstant, calendarWallTimeToInstant, isCalendarTimezone } from '../lib/calendar/timezone'
+import { PIPELINE_STAGE_COLOR_TONES } from '../lib/pipelineStageColors'
 
 const uuid = () => z.string().uuid()
+
+export const companyParentIdSchema = uuid().toLowerCase()
 
 export const CUSTOMER_PHONE_INVALID_MESSAGE_KEY = 'customers.people.form.primaryPhone.invalid'
 export const CUSTOMER_EMAIL_INVALID_MESSAGE_KEY = 'customers.people.form.primaryEmail.invalid'
@@ -132,6 +135,7 @@ export const COMPANY_TAX_ID_MAX_LENGTH = 64
 export const COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY = 'customers.companies.form.taxId.tooLong'
 
 const companyDetailsSchema = {
+  parentCompanyId: companyParentIdSchema.nullable().optional(),
   // Nullable so blanked values on edit clear the columns instead of being dropped. See #3050.
   legalName: clearableStringSchema(200),
   brandName: clearableStringSchema(200),
@@ -365,12 +369,11 @@ const dictionaryLabelSchema = z.string().trim().max(150)
 // Migration20260519120000_pipeline_stage_color_tones; AddStageDialog now writes those
 // directly. Other dictionary kinds still store hex. Accept either format so round-tripping
 // a migrated pipeline-stage entry through the dictionary edit UI doesn't fail validation.
-const DICTIONARY_COLOR_TONES = ['success', 'warning', 'info', 'error', 'neutral', 'brand', 'pink'] as const
 const dictionaryColorSchema = z
   .string()
   .trim()
   .regex(
-    new RegExp(`^(#[0-9a-fA-F]{6}|${DICTIONARY_COLOR_TONES.join('|')})$`),
+    new RegExp(`^(#[0-9a-fA-F]{6}|${PIPELINE_STAGE_COLOR_TONES.join('|')})$`),
     'Color must be a six-digit hex code (e.g. #3366ff) or a semantic tone identifier',
   )
 const dictionaryIconSchema = z.string().trim().max(48)

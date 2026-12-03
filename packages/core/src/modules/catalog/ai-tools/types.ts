@@ -11,6 +11,8 @@
  */
 import type { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
+import type { AiCitationCandidateCollector } from '@open-mercato/shared/lib/ai/citations'
+import type { AiToolUiPartCollector } from '@open-mercato/shared/lib/ai/tool-types'
 
 export interface CatalogToolContext {
   tenantId: string | null
@@ -26,6 +28,8 @@ export interface CatalogToolContext {
   apiKeyUserId?: string
   sessionId?: string
   expectedRecordVersions?: Readonly<Record<string, string>>
+  uiParts?: AiToolUiPartCollector
+  citationCandidates?: AiCitationCandidateCollector
 }
 
 /**
