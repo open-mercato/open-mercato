@@ -195,6 +195,17 @@ describe('ASN receiving-line staging location validation', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
+  it('wms.receiving-lines.update accepts switching to another staging location in the ASN warehouse', async () => {
+    const line = receivingLine(STAGING_ID)
+    const { em, execute, locationLookups } = setup({ line, locations: [location({ id: OTHER_STAGING_ID })] })
+    await expect(
+      execute('wms.receiving-lines.update', { id: LINE_ID, targetStagingLocationId: OTHER_STAGING_ID }),
+    ).resolves.toEqual({ lineId: LINE_ID })
+    expect(line.targetStagingLocationId).toBe(OTHER_STAGING_ID)
+    expect(locationLookups()).toBe(1)
+    expect(em.flush).toHaveBeenCalled()
+  })
+
   it.each([
     ['keeps an unchanged staging location', { targetStagingLocationId: STAGING_ID.toUpperCase() }, STAGING_ID.toUpperCase()],
     ['clears the staging location', { targetStagingLocationId: null }, null],
