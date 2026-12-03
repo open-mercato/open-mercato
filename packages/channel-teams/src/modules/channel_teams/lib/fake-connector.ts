@@ -2,7 +2,6 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { resolveQueueBaseDir } from '@open-mercato/core/modules/push_notifications/lib/fake-provider-recorder'
 
 const logger = createLogger('channel_teams')
 
@@ -31,6 +30,12 @@ export type FakeTeamsActivityEntry = {
 }
 
 let warnedActive = false
+
+function resolveQueueBaseDir(): string {
+  const explicit = process.env.QUEUE_BASE_DIR?.trim()
+  if (explicit) return explicit
+  return path.resolve(process.env.OM_TEST_APP_ROOT?.trim() || process.cwd(), '.mercato/queue')
+}
 
 export function isTeamsFakeConnectorEnabled(): boolean {
   if (parseBooleanToken(process.env[TEAMS_FAKE_CONNECTOR_ENV]) !== true) return false
