@@ -27,18 +27,24 @@ Phase 2 imports the `ReadScope` type and the `unsafeCreateReadScope` constructor
 - New cross-package public type in `@open-mercato/shared` (shared `AGENTS.md` Ask First): covered by the spec PR #10631 design; maintainer sign-off on the spec is still pending.
 - Resolver divergence from today's route logic: mitigated by the truth-table test against the spec tables, re-read against current `organizationScope.ts`.
 
+## Deviations from the spec
+
+- `isSuperAdminAuth` lives in a new dependency-free leaf `packages/shared/src/lib/auth/superAdmin.ts` (explicit `exports` entry), re-exported from `lib/auth/server.ts`. Importing it from `server.ts` broke 19 audit-log route tests that mock that whole module, and the leaf keeps `next/headers` out of `directory/utils`.
+- R4a also covers a tenant-less superadmin whose `allowedIds` is an array and who has no effective organization: `allTenants` + `some V`, not R5's `allTenants` + `all`. The spec's R4a row only names `tenant T`; read literally, R5 would hand a restricted caller `all`, which contradicts the spec's own invariant. Spec follow-up: R4a should read "tenant T or allTenants".
+- `isExplicitlyEmptyOrganizationScope` also treats `filterIds: []` with a non-empty `allowedIds` as empty, which is broader than the R3b row text. That shape fails closed (`none`).
+
 ## Progress
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: `ReadScope` primitives in shared
 
-- [ ] 1.1 Add readScope.ts, readScopeUnsafe.ts, exports entries and unit tests
-- [ ] 1.2 Add testScope in lib/testing/readScope.ts
-- [ ] 1.3 Add read-scope-constructors guard test and register it in REPO_WIDE_GUARDS
+- [x] 1.1 Add readScope.ts, readScopeUnsafe.ts, exports entries and unit tests — 96d17d6f01, 0cf6c7faf6
+- [x] 1.2 Add testScope in lib/testing/readScope.ts — 0cf6c7faf6
+- [x] 1.3 Add read-scope-constructors guard test and register it in REPO_WIDE_GUARDS — bcbfee1214
 
 ### Phase 2: resolver in core/directory
 
-- [ ] 2.1 Export isSuperAdminAuth from shared auth server and reuse it in audit_logs
-- [ ] 2.2 Add deriveReadScope and resolveReadScope
-- [ ] 2.3 Truth-table unit test of deriveReadScope
+- [x] 2.1 Export isSuperAdminAuth from shared auth server and reuse it in audit_logs — efc78b7d16
+- [x] 2.2 Add deriveReadScope and resolveReadScope — 2638eed3ae
+- [x] 2.3 Truth-table unit test of deriveReadScope — 2638eed3ae
