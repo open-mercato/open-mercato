@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { ArrowLeft, Check, CircleAlert, Info, Paperclip, RefreshCw, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react'
+import { ArrowLeft, Check, CircleAlert, Info, Minus, Paperclip, RefreshCw, ShieldCheck, Trash2, TriangleAlert, X } from 'lucide-react'
 import { replaceWithPageReload } from '@open-mercato/core/modules/portal/lib/navigation'
 import { useLocale, useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -102,17 +102,29 @@ type PortalOptionsResponse = { ok: boolean; result?: { reasons: PortalOption[] }
 
 type PortalClaimAction = 'submit' | 'withdraw'
 
-type TrackerStepState = 'complete' | 'current' | 'pending'
+type TrackerStepState = 'complete' | 'current' | 'pending' | 'ended' | 'closed'
 
 type TrackerStep = {
   id: string
   title: string
-  description: string
+  description: string | null
+  outcomeLabel: string | null
   state: TrackerStepState
   dateLabel: string | null
 }
 
+type ClaimEnding = {
+  outcome: 'rejected' | 'cancelled' | 'closed'
+  endedAt: string | null
+  stoppedAtStatus: string | null
+}
+
 type BannerTone = 'info' | 'success' | 'warning' | 'error'
+
+type BannerContent = {
+  message: string
+  details: string[]
+}
 
 type ActivityEntry = {
   id: string
@@ -172,41 +184,91 @@ const BANNER_TONE_CLASSES: Record<BannerTone, { wrapper: string; text: string; i
   },
 }
 
-function bannerTone(status: string): BannerTone {
-  if (status === 'rejected' || status === 'cancelled') return 'error'
+function findLastStatusChange(
+  events: PortalClaimEvent[],
+  toStatus: string,
+): { from: string | null; createdAt: string | null } | null {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event.kind !== 'status_changed' || event.payload?.to !== toStatus) continue
+    return {
+      from: typeof event.payload?.from === 'string' ? event.payload.from : null,
+      createdAt: event.createdAt,
+    }
+  }
+  return null
+}
+
+function resolveClaimEnding(claim: PortalClaim, events: PortalClaimEvent[]): ClaimEnding | null {
+  if (claim.status === 'cancelled') {
+    const cancellation = findLastStatusChange(events, 'cancelled')
+    return {
+      outcome: 'cancelled',
+      endedAt: cancellation?.createdAt ?? null,
+      stoppedAtStatus: cancellation?.from ?? null,
+    }
+  }
+  const closure = claim.status === 'closed' ? findLastStatusChange(events, 'closed') : null
+  if (claim.status === 'closed' && !closure?.from) {
+    return { outcome: 'closed', endedAt: claim.closedAt, stoppedAtStatus: null }
+  }
+  if (claim.status === 'rejected' || closure?.from === 'rejected') {
+    return {
+      outcome: 'rejected',
+      endedAt: findLastStatusChange(events, 'rejected')?.createdAt ?? null,
+      stoppedAtStatus: null,
+    }
+  }
+  return null
+}
+
+function bannerTone(status: string, ending: ClaimEnding | null): BannerTone {
+  if (ending?.outcome === 'closed') return 'info'
+  if (ending) return 'error'
   if (status === 'info_requested') return 'warning'
   if (status === 'approved' || status === 'resolved' || status === 'closed') return 'success'
   return 'info'
 }
 
-function bannerMessage(claim: PortalClaim, t: TranslateFn): string {
+function bannerContent(claim: PortalClaim, ending: ClaimEnding | null, t: TranslateFn): BannerContent {
+  if (ending?.outcome === 'rejected') {
+    const reason = claim.rejectionReasonCode
+      ? localizeDictionaryLabel(t, 'rejection', claim.rejectionReasonCode, claim.rejectionReasonLabel || claim.rejectionReasonCode)
+      : null
+    return {
+      message: t('warranty_claims.portal.detail.terminal.rejected'),
+      details: [
+        reason ? t('warranty_claims.portal.tracker.banner.rejectionReason', { reason }) : null,
+        claim.resolutionSummary,
+      ].filter((detail): detail is string => Boolean(detail)),
+    }
+  }
+  if (ending?.outcome === 'cancelled') {
+    return { message: t('warranty_claims.portal.detail.terminal.cancelled'), details: [] }
+  }
+  if (ending?.outcome === 'closed') {
+    return {
+      message: t('warranty_claims.portal.detail.terminal.closed'),
+      details: claim.resolutionSummary ? [claim.resolutionSummary] : [],
+    }
+  }
   switch (claim.status) {
     case 'draft':
-      return t('warranty_claims.portal.tracker.banner.draft')
+      return { message: t('warranty_claims.portal.tracker.banner.draft'), details: [] }
     case 'info_requested':
-      return t('warranty_claims.portal.tracker.banner.infoRequested')
+      return { message: t('warranty_claims.portal.tracker.banner.infoRequested'), details: [] }
     case 'approved':
-      return t('warranty_claims.portal.tracker.banner.approved')
+      return { message: t('warranty_claims.portal.tracker.banner.approved'), details: [] }
     case 'awaiting_return':
-      return t('warranty_claims.portal.tracker.banner.awaitingReturn')
+      return { message: t('warranty_claims.portal.tracker.banner.awaitingReturn'), details: [] }
     case 'received':
     case 'inspecting':
-      return t('warranty_claims.portal.tracker.banner.goodsFlow')
+      return { message: t('warranty_claims.portal.tracker.banner.goodsFlow'), details: [] }
     case 'resolved':
     case 'closed':
-      return claim.resolutionSummary ?? t('warranty_claims.portal.tracker.banner.resolved')
-    case 'rejected': {
-      const reason = claim.rejectionReasonCode
-        ? localizeDictionaryLabel(t, 'rejection', claim.rejectionReasonCode, claim.rejectionReasonLabel || claim.rejectionReasonCode)
-        : null
-      const base = t('warranty_claims.portal.detail.terminal.rejected')
-      const parts = [base, reason, claim.resolutionSummary].filter((part): part is string => Boolean(part))
-      return parts.join(' ')
-    }
-    case 'cancelled':
-      return t('warranty_claims.portal.detail.terminal.cancelled')
+      return { message: claim.resolutionSummary ?? t('warranty_claims.portal.tracker.banner.resolved'), details: [] }
     default:
-      return t('warranty_claims.portal.tracker.banner.review')
+      return { message: t('warranty_claims.portal.tracker.banner.review'), details: [] }
   }
 }
 
@@ -224,7 +286,43 @@ function formatLongDate(value: string | null, locale: string): string | null {
   return date.toLocaleDateString(locale || undefined, { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
-function buildTrackerSteps(claim: PortalClaim, t: TranslateFn, locale: string): TrackerStep[] {
+function buildEndedTrackerSteps(claim: PortalClaim, ending: ClaimEnding, t: TranslateFn, locale: string): TrackerStep[] {
+  const rejected = ending.outcome === 'rejected'
+  const completedCount = rejected
+    ? STATUS_STEP_INDEX.rejected
+    : ending.stoppedAtStatus !== null && ending.stoppedAtStatus in STATUS_STEP_INDEX
+      ? STATUS_STEP_INDEX[ending.stoppedAtStatus]
+      : claim.submittedAt ? 1 : 0
+  const completedSteps: TrackerStep[] = TRACKER_STEP_KEYS.slice(0, completedCount).map((key, index) => ({
+    id: key,
+    title: t(`warranty_claims.portal.tracker.step.${key}.title`),
+    description: t(`warranty_claims.portal.tracker.step.${key}.description`),
+    outcomeLabel: null,
+    state: 'complete',
+    dateLabel: index === 0 ? formatShortDate(claim.submittedAt, locale) : null,
+  }))
+  const endingStep: TrackerStep = rejected
+    ? {
+        id: 'decision',
+        title: t('warranty_claims.portal.tracker.step.decision.title'),
+        description: null,
+        outcomeLabel: t('warranty_claims.status.rejected'),
+        state: 'ended',
+        dateLabel: formatShortDate(ending.endedAt, locale),
+      }
+    : {
+        id: ending.outcome,
+        title: t(`warranty_claims.status.${ending.outcome}`),
+        description: null,
+        outcomeLabel: null,
+        state: ending.outcome === 'closed' ? 'closed' : 'ended',
+        dateLabel: formatShortDate(ending.endedAt, locale),
+      }
+  return [...completedSteps, endingStep]
+}
+
+function buildTrackerSteps(claim: PortalClaim, ending: ClaimEnding | null, t: TranslateFn, locale: string): TrackerStep[] {
+  if (ending) return buildEndedTrackerSteps(claim, ending, t, locale)
   const currentIndex = STATUS_STEP_INDEX[claim.status] ?? 1
   const terminalComplete = claim.status === 'resolved' || claim.status === 'closed'
   return TRACKER_STEP_KEYS.map((key, index) => {
@@ -248,10 +346,21 @@ function buildTrackerSteps(claim: PortalClaim, t: TranslateFn, locale: string): 
       id: key,
       title: t(`warranty_claims.portal.tracker.step.${key}.title`),
       description: t(`warranty_claims.portal.tracker.step.${key}.description`),
+      outcomeLabel: null,
       state,
       dateLabel,
     }
   })
+}
+
+function displayedLineStatus(lineStatus: string, ending: ClaimEnding | null): { status: string; labelKey: string } {
+  if (lineStatus === 'pending' && ending?.outcome === 'rejected') {
+    return { status: 'rejected', labelKey: 'warranty_claims.lineStatus.rejected' }
+  }
+  if (lineStatus === 'pending' && (ending?.outcome === 'cancelled' || ending?.outcome === 'closed')) {
+    return { status: ending.outcome, labelKey: `warranty_claims.status.${ending.outcome}` }
+  }
+  return { status: lineStatus, labelKey: `warranty_claims.lineStatus.${lineStatus}` }
 }
 
 function buildClaimTitle(claim: PortalClaim, reasonOptions: PortalOption[], t: TranslateFn): string {
@@ -327,6 +436,24 @@ function buildActivityEntries(
     const rightTime = right.createdAt ? new Date(right.createdAt).getTime() : 0
     return rightTime - leftTime
   })
+}
+
+function LineStatusBadge({ lineStatus, ending, t }: { lineStatus: string; ending: ClaimEnding | null; t: TranslateFn }) {
+  const displayed = displayedLineStatus(lineStatus, ending)
+  return (
+    <div
+      className="flex shrink-0 items-center gap-2 rounded-sm border border-border bg-background px-2 py-1"
+      data-claim-line-status={displayed.status}
+    >
+      <span
+        className={`size-2 shrink-0 rounded-full ${LINE_STATUS_DOT_CLASSES[displayed.status] ?? 'bg-status-neutral-icon'}`}
+        aria-hidden="true"
+      />
+      <span className="text-xs font-medium text-foreground">
+        {t(displayed.labelKey)}
+      </span>
+    </div>
+  )
 }
 
 const DETAIL_MUTATION_CONTEXT_ID = 'warranty_claims.portal.claim.detail'
@@ -738,10 +865,12 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
     return <ErrorMessage label={error ?? t('warranty_claims.portal.detail.loadError')} />
   }
 
-  const trackerSteps = buildTrackerSteps(claim, t, locale)
+  const ending = resolveClaimEnding(claim, events)
+  const trackerSteps = buildTrackerSteps(claim, ending, t, locale)
   const isDraft = claim.status === 'draft'
   const canWithdraw = claim.status === 'draft' || claim.status === 'submitted'
-  const tone = bannerTone(claim.status)
+  const tone = bannerTone(claim.status, ending)
+  const banner = bannerContent(claim, ending, t)
   const toneClasses = BANNER_TONE_CLASSES[tone]
   const BannerIcon = tone === 'error' ? CircleAlert : tone === 'warning' ? TriangleAlert : Info
   const activityEntries = buildActivityEntries(events, attachments, t)
@@ -802,21 +931,40 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
         </div>
 
         <div className="w-full px-6 pb-6">
-          <div className={`flex w-full items-start gap-3 rounded-lg px-4 py-3 ${toneClasses.wrapper}`}>
+          <div
+            className={`flex w-full items-start gap-3 rounded-lg px-4 py-3 ${toneClasses.wrapper}`}
+            data-claim-banner-tone={tone}
+          >
             <BannerIcon className={`mt-px size-4 shrink-0 ${toneClasses.icon}`} aria-hidden="true" />
-            <p className={`min-w-px flex-1 text-sm ${toneClasses.text}`}>
-              {bannerMessage(claim, t)}
-            </p>
+            <div className={`flex min-w-px flex-1 flex-col gap-1 text-sm ${toneClasses.text}`}>
+              <p>{banner.message}</p>
+              {banner.details.map((detail, index) => (
+                <p key={index} className="whitespace-pre-wrap break-words">{detail}</p>
+              ))}
+            </div>
           </div>
         </div>
 
         <div className="flex w-full flex-col px-6 pb-6">
           {trackerSteps.map((step, index) => (
-            <div key={step.id} className="flex w-full items-stretch gap-4">
+            <div
+              key={step.id}
+              className="flex w-full items-stretch gap-4"
+              data-tracker-step={step.id}
+              data-tracker-state={step.state}
+            >
               <div className="flex flex-col items-center">
                 {step.state === 'complete' ? (
                   <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-status-success-icon">
                     <Check className="size-3 text-status-success-bg" strokeWidth={2.5} aria-hidden="true" />
+                  </span>
+                ) : step.state === 'ended' ? (
+                  <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-status-error-icon">
+                    <X className="size-3 text-status-error-bg" strokeWidth={2.5} aria-hidden="true" />
+                  </span>
+                ) : step.state === 'closed' ? (
+                  <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-status-neutral-icon">
+                    <Minus className="size-3 text-status-neutral-bg" strokeWidth={2.5} aria-hidden="true" />
                   </span>
                 ) : step.state === 'current' ? (
                   <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
@@ -843,13 +991,16 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
                     }
                   >
                     {step.title}
+                    {step.outcomeLabel ? <span className="sr-only"> {step.outcomeLabel}</span> : null}
                   </p>
                   <div className="min-w-px flex-1" />
                   {step.dateLabel ? (
                     <p className="text-xs text-muted-foreground">{step.dateLabel}</p>
                   ) : null}
                 </div>
-                <p className="w-full text-xs text-muted-foreground">{step.description}</p>
+                {step.description ? (
+                  <p className="w-full text-xs text-muted-foreground">{step.description}</p>
+                ) : null}
               </div>
             </div>
           ))}
@@ -878,15 +1029,7 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
                         })}
                   </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-2 rounded-sm border border-border bg-background px-2 py-1">
-                  <span
-                    className={`size-2 shrink-0 rounded-full ${LINE_STATUS_DOT_CLASSES[line.lineStatus] ?? 'bg-status-neutral-icon'}`}
-                    aria-hidden="true"
-                  />
-                  <span className="text-xs font-medium text-foreground">
-                    {t(`warranty_claims.lineStatus.${line.lineStatus}`)}
-                  </span>
-                </div>
+                <LineStatusBadge lineStatus={line.lineStatus} ending={ending} t={t} />
               </div>
             ))
           ) : (
