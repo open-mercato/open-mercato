@@ -1,5 +1,7 @@
 # Fail-Closed Service Read Scope
 
+Status: Approved 2026-12-03 ([sign-off](https://github.com/open-mercato/open-mercato/pull/10631#issuecomment-7389051299)). Phases 1–2 implemented in #11603; Phase 3 ready for implementation.
+
 Extends: `.ai/specs/2026-07-28-audit-log-read-tenant-scope-fail-closed.md` (its "Follow-up" asks for a spec for the shared root cause. It suggests hardening `resolveOrganizationScope` for a null tenant; this spec addresses the same root cause at the service boundary instead and leaves that helper unchanged)
 Extends: `.ai/specs/implemented/2026-05-29-org-scope-fail-open-authorization-hardening.md` (keeps its route-level deny helpers; adds the service-level counterpart it deferred)
 
@@ -11,10 +13,10 @@ Extends: `.ai/specs/implemented/2026-05-29-org-scope-fail-open-authorization-har
 
 **Scope:**
 - A `ReadScope` type plus query helpers in `@open-mercato/shared`.
-- A `resolveReadScope` resolver in `core/directory` that also applies the `?organizationId=` narrowing, and a named `systemScope()` for workers/CLI.
-- Pilot in `audit_logs`: `ActionLogService` and `AccessLogService` gain `listScoped` / `countScoped`; their three routes migrate; `list` / `count` are deprecated (removal no earlier than 0.13.0). The pilot covers `list` / `count` only; the services' other read methods stay as they are (see Follow-ups).
+- A `resolveReadScope` resolver in `core/directory` that also applies the `?organizationId=` narrowing, a named `systemScope()` for workers/CLI, and `recordReadScope()` for reads that take their scope from an already-authorized record.
+- Pilot in `audit_logs`: `ActionLogService` and `AccessLogService` gain `listScoped` / `countScoped`; their three routes migrate; every in-repo caller of `list` / `count` migrates too; `list` / `count` are deprecated (removal no earlier than 0.13.0). The pilot covers `list` / `count` only; the services' other read methods stay as they are (see Follow-ups).
 - One deliberate HTTP behavior change: on the `access` route, an unrestricted caller whose organization scope is explicitly empty (dead home organization, or no home organization plus a malformed organization cookie) gets an empty page instead of rows (see 📝 Delta). Two further cases this spec first listed were closed on `main` by #10503 and #10629. Everything else is behavior-preserving.
-- Out of scope, tracked as follow-ups: the cross-repo inventory, migrating callers in other modules, removing the deprecated methods, and aligning `access` with the 403 of `actions`.
+- Out of scope, tracked as follow-ups: the cross-repo inventory, removing the deprecated methods, and aligning `access` with the 403 of `actions`.
 
 **Concerns:**
 - Public service signatures change, so the deprecation protocol in `BACKWARD_COMPATIBILITY.md` applies.
@@ -54,8 +56,9 @@ The #6932 hardening (2026-10-07) recorded the intended invariant: "`organization
 1. **`ReadScope` (shared).** A branded, discriminated union describing exactly what a caller may read, plus helpers that turn it into Kysely and MikroORM predicates. `none` compiles to a no-row predicate.
 2. **One resolver (core/directory).** `resolveReadScope({ container, auth, request, requestedOrganizationId })` derives the scope from the same inputs routes use today. It applies today's "`?organizationId=` narrows only within the caller's visibility set" itself, because the finished `ReadScope` no longer holds that set. It reproduces the routes' current decisions except for the cases listed in 📝 Delta.
 3. **Named system scope.** `systemScope({ tenantId })` and `systemScope.allTenants()` for workers, CLI and other code with no request principal: greppable and visible in review.
+3a. **Record scope.** `recordReadScope({ tenantId, organizationId })` for a read that follows an already-authorized record (a document's history, a deal's stage log, a command's own scope). It can only produce `tenant T` + one organization, or `tenant T` + `all` when `organizationId` is explicitly `null`; a blank tenant or a blank organization id gives `none`.
 4. **Scoped service methods.** New `listScoped(scope, filters)` / `countScoped(scope, filters)` where `filters` no longer accepts `tenantId` / `organizationId`. Old `list` / `count` stay, unchanged and `@deprecated`, for at least one minor version.
-5. **Pilot only.** Migrate `audit_logs` (both services, three routes). The inventory of other services, other-module callers, and removal of the deprecated methods are follow-ups.
+5. **Pilot only.** Migrate `audit_logs` (both services, three routes) and every in-repo caller of the deprecated `list` / `count`. The inventory of other services and removal of the deprecated methods are follow-ups.
 
 ### Design Decisions
 
@@ -63,7 +66,7 @@ The #6932 hardening (2026-10-07) recorded the intended invariant: "`organization
 |---|---|
 | Scope covers **tenant and organization** | Both fail-open paths exist in the same service (#3817 tenant, #10432 org). Covering one leaves the other class open. |
 | `orgs` **excludes** tenant-level rows (`organization_id IS NULL`) | Matches today: `organization_id = X` and `$in` never match null, so scoped users already do not see them. Zero visible change. An explicit "tenant-level rows only" mode (asked for by #6337) is deliberately not expressible; the history API from #10592 has it for its own narrow use. |
-| Branded type; constructors are `resolveReadScope`, `systemScope`, `testScope` | A hand-written `{ kind: 'allTenants', organizations: { kind: 'all' } }` does not compile. The brand is a type-only `declare const … unique symbol`; `transaction-lifetime.ts` brands with a runtime `Symbol` for a similar purpose, which this type does not need. |
+| Branded type; constructors are `resolveReadScope`, `systemScope`, `recordReadScope`, `testScope` | A hand-written `{ kind: 'allTenants', organizations: { kind: 'all' } }` does not compile. The brand is a type-only `declare const … unique symbol`; `transaction-lifetime.ts` brands with a runtime `Symbol` for a similar purpose, which this type does not need. |
 | Low-level constructor `unsafeCreateReadScope` exported from a separate file and allowlisted | `resolveReadScope` lives in `core`, the brand in `shared`, so one constructor must cross the package boundary. A repo-wide guard test restricts its importers. |
 | Inside the services, the query builder takes the **unbranded** `ReadScopeData` | The deprecated `list` / `count` must turn their optional ids into `allTenants + some [X]`, `tenant T + some [X]` or `tenant T + all`, which `systemScope` cannot make. The builder is private, so nothing outside the class can pass it an unchecked value; the brand guards the public `listScoped` / `countScoped`. The allowlist stays at three files. |
 | New `listScoped` method instead of changing `list` | Additive; existing callers, including third-party modules, keep working through the deprecation window. |
@@ -73,7 +76,9 @@ The #6932 hardening (2026-10-07) recorded the intended invariant: "`organization
 | `allTenants` carries an `organizations` part too | A tenant-less superadmin with a selected or requested org is read today as `organization_id = X` with no tenant predicate. Without this, the resolver would widen that caller to every organization of every tenant. |
 | The tenant predicate comes from `auth.tenantId`, as today | The routes pass `auth.tenantId`, not `scope.tenantId`. Keeping the same source avoids a second, untested way to pick the tenant. |
 | An explicitly empty org scope is `none` on **all three** routes, including `access` | Since #10503 the dispatcher answers 403 for `allowedIds: []` before any route runs. `access` still has no guard for the shapes with `filterIds: []` and `allowedIds: null`, and reads one organization or the whole tenant. Preserving that would need a way to hand an organization scope to a caller whose scope is empty, which is the pattern this spec removes. Accepted as behavior change D2 with a 200 empty page; aligning with the 403 of `actions` is Follow-up 8. |
-| Routes keep working when an app replaced the audit-log service | An app may register its own `actionLogService` / `accessLogService` (`apps/docs/docs/framework/ioc/container.mdx`) without `listScoped`. The routes call the service through a small bridge that falls back to the deprecated `list`, mapping the `ReadScope` onto its ids and answering `none` with an empty page itself; it logs one warning per process. The bridge is removed with `list`. |
+| Routes keep working when an app replaced or subclassed the audit-log service | An app may register its own `actionLogService` / `accessLogService` (`apps/docs/docs/framework/ioc/container.mdx`) without `listScoped`, or a subclass that overrides `list` (masking, extra filters) and inherits `listScoped`. Calling the inherited `listScoped` would skip that override with no error. The routes call the service through a small bridge that falls back to the deprecated `list` in both cases, mapping the `ReadScope` onto its ids and answering `none` with an empty page itself; it logs one warning per process. The bridge is removed with `list`. |
+| In-repo callers of `list` migrate in the pilot; no caller-list guard test | Migrating the four callers (sales, customers, warranty_claims, and `listByCorrelationKeys` for agent_orchestrator) leaves no in-repo caller except the DI bridge, so a guard that blocks new callers would only add CI time. New callers after that are handled by the `@deprecated` strike-through and the removal in 0.13.0 or later. |
+| `recordReadScope` for reads scoped by a loaded record | Those callers take tenant and organization from a record they already authorized, not from the request. `resolveReadScope` would compute the organization differently and change their behavior, and `systemScope` reads every organization and is banned under `api/`. `recordReadScope` keeps each caller's predicates 1:1 and cannot widen to `allTenants`. |
 | Type named `ReadScope` | `OrganizationScope` already has two meanings (`shared/lib/auth/principal-service.ts:78`, re-exported by `core/directory`, and `shared/lib/search/availability.ts:4`); a third would confuse. |
 
 ### Alternatives Considered
@@ -134,13 +139,14 @@ export type ReadScope = ReadScopeData & { readonly [readScopeBrand]: true }
 - An empty organization set is not representable as `some`; it normalizes to top-level `none`.
 - `systemScope` has no production caller in the pilot (the three migrated routes all use the resolver); it ships with unit tests so follow-up migrations of workers and CLI can use it.
 - `allTenants` + `some [X]` compiles to the organization predicate alone (no tenant predicate). Organization ids are UUIDs, so this reads one organization; it exists only to reproduce today's tenant-less superadmin read. `systemScope.allTenants()` always returns `allTenants` + `all`.
-- Exported helpers: `systemScope({ tenantId })`, `systemScope.allTenants()`, `isNoneScope(scope)`, `applyReadScopeToKysely(query, scope, { tenantColumn, organizationColumn })`, `readScopeToMikroFilter(scope, { tenantField, organizationField })`. Both predicate helpers accept `ReadScopeData`, so a branded `ReadScope` and the services' internal unbranded data use the same code.
+- Exported helpers: `systemScope({ tenantId })`, `systemScope.allTenants()`, `recordReadScope({ tenantId, organizationId })` (`organizationId: string | null`, a required key: `null` is an explicit tenant-wide read, a blank string gives `none`), `isNoneScope(scope)`, `applyReadScopeToKysely(query, scope, { tenantColumn, organizationColumn })`, `readScopeToMikroFilter(scope, { tenantField, organizationField })`. Both predicate helpers accept `ReadScopeData`, so a branded `ReadScope` and the services' internal unbranded data use the same code.
 - `none` → Kysely `where(sql\`false\`)`, MikroORM `{ id: { $in: [] } }`. Callers may also short-circuit with `isNoneScope` to skip the query.
 - The helpers always produce the WHERE predicate. The scope passed to `findWithDecryption` is not a filter and must not stand in for it (lesson `decryption-scope-argument-is-not-a-where-filter`).
 - `readScope.ts` owns the brand and casts locally inside `systemScope`; it does not import the unsafe file, so there is no import cycle.
 - `packages/shared/src/lib/auth/readScopeUnsafe.ts` exports `unsafeCreateReadScope(data)` (it imports the type from `readScope.ts`). It is a sibling file, not a `readScope/` directory: a `readScope/index.ts` would make the build rewriter turn `./readScope` into `./readScope/index.js`. Allowlisted importers: `core/directory/utils/readScope.ts` and `shared/lib/testing/readScope.ts` (`testScope`).
 - `testScope` may be imported from test code only and is not re-exported from the `lib/testing/index.ts` barrel; the guard test enforces both (see Phase 1.3).
-- Each new cross-package subpath gets an explicit entry in `packages/shared/package.json` `exports` (lesson `new-shared-deep-import-paths-should-get-explicit-export`): `./lib/auth/readScope`, `./lib/auth/readScopeUnsafe`, `./lib/testing/readScope`.
+- Each new cross-package subpath gets an explicit entry in `packages/shared/package.json` `exports` (lesson `new-shared-deep-import-paths-should-get-explicit-export`): `./lib/auth/readScope`, `./lib/auth/readScopeUnsafe`, `./lib/testing/readScope`, `./lib/auth/superAdmin`.
+- Malformed in-process data (missing `organizations`, `ids` that is not an array, an unknown `kind`) normalizes to `none` instead of throwing.
 
 ### Resolver (`packages/core/src/modules/directory/utils/readScope.ts`)
 
@@ -206,7 +212,7 @@ const O = Q && (V === null || V.includes(Q)) ? Q : E
 | R2 | `auth.tenantId` falsy, not superadmin | 403 (`requireResolvedTenantScope`) | 403 (same) | `none` |
 | R3a | `scope.allowedIds` is `[]` (restricted caller who can see no organization, or a feature narrowing that approved none) | 403 from the API dispatcher before the route runs (#10503). The routes' own `resolveSingleOrganizationIdOrDeny` guard (#10432) stays as a second line | 403 from the API dispatcher (#10503) | `none` (no change over HTTP; live guard for in-process callers) |
 | R3b | `scope.filterIds` is `[]` and `allowedIds` is `null` (D2a: unrestricted caller whose home org no longer exists; D2b: unrestricted caller with no home org and a malformed `om_selected_org` cookie) | 403 (same) | D2a: 200 with `tenant_id = T AND organization_id = O`, where `O` is the dead home org or an honored `Q`. D2b: 200 with `tenant_id = T` and **no organization predicate** | `none` (**changes `access`**, Delta D2) |
-| R4a | Tenant `T`, `V` is an array, `O` is `null` | Not reachable over HTTP since #10629; see note | Same | `tenant T` + `some V` (live guard for in-process callers) |
+| R4a | `V` is an array, `O` is `null` (with or without a tenant) | Not reachable over HTTP since #10629; see note | Same | `tenant T` + `some V`, or `allTenants` + `some V` without a tenant (live guard for in-process callers) |
 | R4b | `V` is an array and `O` is not in `V` | Not reachable over HTTP in the shapes tested (dispatcher answers 403) | Same | `none` (live guard for in-process callers) |
 | R5 | `auth.tenantId` falsy, superadmin, `O` is `null` | All rows of all tenants | Same | `allTenants` + `all` |
 | R6 | `auth.tenantId` falsy, superadmin, `O` = `X` | `organization_id = X`, no tenant predicate | Same | `allTenants` + `some [X]` |
@@ -216,10 +222,10 @@ const O = Q && (V === null || V.includes(Q)) ? Q : E
 Notes on the rows:
 
 - **R1 in the resolver is "no auth" only.** `actions` and `actions/export` also answer 401 when `resolveCanonicalAuthSubject(auth)` finds no canonical subject; `access` does not check that and proceeds. That 401 stays in the two routes, before the resolver runs; `deriveReadScope` does not apply it, so `access` keeps its behavior for such a principal.
-- **R3a and R3b are one check** (`isExplicitlyEmptyOrganizationScope`), split here because only R3a is stopped before the route. #10503 made the dispatcher deny `allowedIds: []`; it does not look at `filterIds`. D2a arises when `resolveOrganizationScope` drops a home org that no longer resolves and the fallback set comes back empty (`organizationScope.ts:364-398`). D2b arises when the selection is malformed and nothing else fills the filter set (`organizationScope.ts:411`); its `E` is `null`, so `access` reads the whole tenant today. Both have `allowedIds: null`, so they reach `access`.
+- **R3a and R3b are one check** (`isExplicitlyEmptyOrganizationScope` from `shared/lib/auth/organizationScope.ts`), split here because only R3a is stopped before the route. The helper also returns `true` for `filterIds: []` with a non-empty `allowedIds`; that shape is `none` too (fail closed). #10503 made the dispatcher deny `allowedIds: []`; it does not look at `filterIds`. D2a arises when `resolveOrganizationScope` drops a home org that no longer resolves and the fallback set comes back empty (`organizationScope.ts:364-398`). D2b arises when the selection is malformed and nothing else fills the filter set (`organizationScope.ts:411`); its `E` is `null`, so `access` reads the whole tenant today. Both have `allowedIds: null`, so they reach `access`.
 - **A superadmin with a stale organization cookie is not a third shape** (read, not run). A well-formed but dead id is dropped; the superadmin then falls back to the home organization (R8) or, with no home organization, gets `filterIds: null` (R7, which a superadmin already reads). A dead home organization is D2a; a malformed cookie is D2b.
 - **"Not reachable" means "not reachable over HTTP".** `shared/lib/ai/api-operation-runner.ts:347` calls route handlers in-process without the dispatcher's empty-scope deny (#10503) or its feature narrowing (#10629). No AI tool targets the audit-log routes today, but R3a, R4a and R4b are live guards for any in-process caller and are tested as behavior.
-- **R4 covers a restricted caller without a usable single organization.** `resolveOrganizationScope` only returns a `selectedId` inside the allowed set and `Q` is checked in Step 1, so a scope that comes straight from it has `O` inside `V`. The feature narrowing was the exception: it replaced `allowedIds` after `E` was computed, so an API key with no organization arrived with `V` = `[A]` and `O` = `null` and read the whole tenant. #10629 closed that by recomputing a null `E` from the narrowed scope, so that key now falls under R8. A non-null `E` is not recomputed and can still fall outside a narrowed `V`; the dispatcher stops the shapes tested. R4a returns `some V`, the organizations the caller's feature grant covers (what `access` already does for other-actor reads, `access/route.ts:121-123`), R4b returns `none`, and a restricted caller (`V` is an array) can never receive `all`.
+- **R4 covers a restricted caller without a usable single organization.** `resolveOrganizationScope` only returns a `selectedId` inside the allowed set and `Q` is checked in Step 1, so a scope that comes straight from it has `O` inside `V`. The feature narrowing was the exception: it replaced `allowedIds` after `E` was computed, so an API key with no organization arrived with `V` = `[A]` and `O` = `null` and read the whole tenant. #10629 closed that by recomputing a null `E` from the narrowed scope, so that key now falls under R8. A non-null `E` is not recomputed and can still fall outside a narrowed `V`; the dispatcher stops the shapes tested. R4a returns `some V`, the organizations the caller's feature grant covers (under `allTenants` for a tenant-less superadmin whose grant is organization-restricted; R5 would otherwise give that restricted caller `all`) (what `access` already does for other-actor reads, `access/route.ts:121-123`), R4b returns `none`, and a restricted caller (`V` is an array) can never receive `all`.
 - **R7 is narrower than "unrestricted caller with no selection".** `E` falls back to `auth.orgId`, so an unrestricted non-superadmin with a home org lands in R8 with their home org, even after choosing "All organizations". R7 is reached only when `scope.selectedId` and `auth.orgId` are both `null` and no `Q` is honored: a superadmin viewing all organizations (the org cookie override clears `auth.orgId`), or a principal with no home org.
 - **R5 / R6**: a superadmin reaches the routes without a tenant as an interactive user whose `users.tenant_id` is null, as an API key with a null tenant, or through a trusted auth envelope; a blank tenant cookie is not applied. The tests cover the interactive user. "All rows" is still subject to the actor filters the routes add (`access` defaults to the caller's own rows).
 - **R6**: `Q` is honored for an unrestricted caller without checking which tenant the org belongs to, as today. With a tenant (R8) a foreign org id matches no rows; without one (R6) it reads that org. Only a superadmin reaches R6.
@@ -237,7 +243,7 @@ Notes on the rows:
 
 `listActionLogsWithReadScope(service, scope, filters)` and `listAccessLogsWithReadScope(service, scope, filters)`:
 
-- When the resolved service has `listScoped`, call it.
+- When the resolved service has `listScoped` and does not override `list` without also overriding `listScoped`, call `listScoped`. The override check compares the instance's methods with `ActionLogService.prototype` / `AccessLogService.prototype`: `service.list !== Base.prototype.list && service.listScoped === Base.prototype.listScoped` means a subclass customized only the deprecated method, and the bridge uses the fallback below so that customization keeps running.
 - Otherwise: `none` returns an empty page without calling the service. `tenant T + some [X]` / `allTenants + some [X]` / `tenant T + all` / `allTenants + all` map onto `tenantId` / `organizationId` and call the deprecated `list`. `some` with several ids maps to `organizationIds` on the access log and to an empty page on the action log, whose `list` cannot express it (only R4a produces it, in-process only). The first fallback per process logs one `warn` through `createLogger` naming the service key.
 - Removed together with `list` / `count` (Follow-up 6).
 
@@ -259,10 +265,10 @@ Same routes, query parameters and status codes as on `main` @ `4a0659af46`. One 
 | `ActionLogService.countScoped(scope, filters)` | New | Additive |
 | `AccessLogService.listScoped(scope, filters: AccessLogScopedFilters)` | New | Additive |
 | `ActionLogService.list` / `count`, `AccessLogService.list` | `@deprecated` (removal no earlier than 0.13.0), behavior unchanged | Deprecation |
-| `ActionLogScopedFilters` = `Omit<z.input<typeof actionLogListQuerySchema>, 'tenantId' \| 'organizationId'>` (the schema `listScoped` parses; `page` / `pageSize` optional, as in `list` today). `AccessLogScopedFilters` = `Omit<z.input<typeof accessLogListSchema>, 'tenantId' \| 'organizationId' \| 'organizationIds'>` | New exported types | Additive |
-| `@open-mercato/shared/lib/auth/readScope`, `/lib/auth/readScopeUnsafe`, `/lib/testing/readScope` | New import paths, each with an explicit `exports` entry | Additive |
+| `ActionLogScopedFilters` = `Omit<z.input<typeof actionLogListQuerySchema>, 'tenantId' \| 'organizationId'>` (the schema `listScoped` parses; `page` / `pageSize` optional, as in `list` today). `actionLogListQuerySchema` moves from `services/actionLogService.ts` (module-private today) to `data/validators.ts`, which exports both types. `AccessLogScopedFilters` = `Omit<z.input<typeof accessLogListSchema>, 'tenantId' \| 'organizationId' \| 'organizationIds'>` | New exported types | Additive |
+| `@open-mercato/shared/lib/auth/readScope` (incl. `recordReadScope`), `/lib/auth/readScopeUnsafe`, `/lib/testing/readScope`, `/lib/auth/superAdmin` | New import paths, each with an explicit `exports` entry | Additive |
 | `@open-mercato/core/modules/directory/utils/readScope` (`resolveReadScope`, `deriveReadScope`, `ResolvedReadScope`) | New import path | Additive |
-| `isSuperAdminAuth` exported from `@open-mercato/shared/lib/auth/server` | Existing private function becomes an export (STABLE import path from then on) | Additive |
+| `isSuperAdminAuth` exported from `@open-mercato/shared/lib/auth/superAdmin` and re-exported from `@open-mercato/shared/lib/auth/server` | Existing private function becomes an export (STABLE import paths from then on). It lives in a dependency-free leaf because several route test suites mock `lib/auth/server` as a whole | Additive |
 
 DI keys `actionLogService` / `accessLogService` are unchanged. `actionLogHistoryService` (added by #10592, the same `ActionLogService` class, consumed by `record_locks` through the `ActionLogHistoryService` pick type) is unchanged too; the new methods appear on it but are not part of its pick type. Apps that replace either service keep working through the DI bridge.
 
@@ -300,17 +306,17 @@ None.
 
 ## Migration & Backward Compatibility
 
-- **Deprecation protocol** (`BACKWARD_COMPATIBILITY.md`): `list` / `count` keep working with identical behavior. Their `@deprecated` JSDoc names `listScoped` / `countScoped` and the target ("removal no earlier than 0.13.0", following the precedent in `UPGRADE_NOTES.md`). `UPGRADE_NOTES.md` lists them with a before/after snippet and the same target. Removal is Follow-up 6, gated on zero in-repo callers.
-- **Keeping the caller list from growing.** A repo-wide guard test (`packages/core/src/__tests__/audit-log-deprecated-list-callers.test.ts`, precedent `legacy-mutation-guard-imports.test.ts`) lists today's production callers of `ActionLogService.list` / `count` and `AccessLogService.list`; any new caller fails CI. The list only shrinks as Follow-up 5 lands; when it is empty, Follow-up 6 can remove the methods.
-- **In-repo callers outside `audit_logs`** keep calling the deprecated `list` during the pilot: `sales/api/document-history/route.ts:98`, `customers/api/deals/[id]/route.ts:186`, `warranty_claims/lib/replacementOrderUndo.ts:28`, and, through `ActionLogService.listByCorrelationKeys`, `enterprise/agent_orchestrator/api/runs/[id]/actions/route.ts:136`. `ActionLogService.count` has one caller, `list` itself.
+- **Deprecation protocol** (`BACKWARD_COMPATIBILITY.md`): `list` / `count` keep working with identical behavior. Their `@deprecated` JSDoc names `listScoped` / `countScoped` and the target ("removal no earlier than 0.13.0", following the precedent in `UPGRADE_NOTES.md`). `UPGRADE_NOTES.md` lists them with a before/after snippet and the same target. Removal is Follow-up 6, gated on zero in-repo callers apart from the DI bridge, which is removed in the same change.
+- **In-repo callers migrate in the pilot (Phase 3.6).** `sales/api/document-history/route.ts:98`, `customers/api/deals/[id]/route.ts:186` and `warranty_claims/lib/replacementOrderUndo.ts:28` call `listScoped(recordReadScope({ tenantId, organizationId }), filters)` with the same tenant and organization they pass today (`sales` passes `organizationId: null` under "All organizations"; that stays a tenant-wide read keyed by the document id, as today). `ActionLogService.listByCorrelationKeys` keeps its signature and its "both ids required" guard and calls the private scoped builder instead of `list`, so `enterprise/agent_orchestrator/api/runs/[id]/actions/route.ts:136` needs no change. `ActionLogService.count` has one caller, `list` itself. After the pilot the only in-repo caller of `list` is the DI bridge. No caller-list guard test is added; new callers see the `@deprecated` strike-through.
 - **Apps that replace the services in DI** keep working through the DI bridge and see one warning in the log; `UPGRADE_NOTES.md` tells them to add `listScoped` / `countScoped` before the removal.
+- **Apps that subclass the services and override `list` / `count`** keep their override on the three routes: the bridge detects a `list` override without a `listScoped` override and calls `list` (one warning per process). `UPGRADE_NOTES.md` tells them to move that logic to `listScoped` / `countScoped` before the removal. `listByCorrelationKeys` no longer goes through `list`; the same note says so.
 - **Third-party modules** see deprecation warnings only (TypeScript `@deprecated` strike-through), no runtime change.
 - **D2** is a tightening with the compatibility treatment described in 📝 Delta.
 - **Backports:** none. This is a forward-looking hardening; the route-level fixes (#10432 and earlier) are what release lines receive.
 
 ## Implementation Plan
 
-### Phase 1: `ReadScope` primitives in shared
+### Phase 1: `ReadScope` primitives in shared — implemented in #11603
 1. Add `packages/shared/src/lib/auth/readScope.ts` (types, `systemScope`, `isNoneScope`, `readScopeToMikroFilter`, `applyReadScopeToKysely`) and `readScopeUnsafe.ts`, plus the three explicit `exports` entries in `packages/shared/package.json`. Unit tests: every variant produces the expected predicate; `none` yields no rows; `// @ts-expect-error` on `const scope: ReadScope = { kind: 'allTenants', organizations: { kind: 'all' } }`.
 2. Add `packages/shared/src/lib/testing/readScope.ts` with `testScope(data)`. Do not re-export it from `lib/testing/index.ts`.
 3. Add the guard test `packages/core/src/__tests__/read-scope-constructors.test.ts` and register it in `REPO_WIDE_GUARDS` in `scripts/repo-wide-guards.mjs` (run unconditionally by CI through `yarn test:repo-wide-guards`; no `ci.yml` or root `package.json` change). It parses imports with the TypeScript AST like `legacy-mutation-guard-imports.test.ts`, scans `{apps,packages}/*/{src,server}/**` and the create-app template, excludes `node_modules`, `dist`, `.mercato`, and fails on any of:
@@ -320,21 +326,22 @@ None.
 
    The test includes positive and negative fixtures for each rule. Checking `external/official-modules` is local-only, because CI does not check that submodule out.
 
-### Phase 2: resolver in core/directory
-1. Export `isSuperAdminAuth` from `packages/shared/src/lib/auth/server.ts` (it is module-private today at line 177). `audit_logs/api/audit-logs/readScope.ts` drops its private copy and imports it. `core/directory` imports nothing from `audit_logs`. `core/attachments/lib/access.ts:40` keeps its own exported `isSuperAdminAuth` in this pilot; Follow-up 4 merges the two.
+### Phase 2: resolver in core/directory — implemented in #11603
+1. Export `isSuperAdminAuth` from a new leaf `packages/shared/src/lib/auth/superAdmin.ts` (explicit `exports` entry), re-exported from `packages/shared/src/lib/auth/server.ts` where it was module-private. `audit_logs/api/audit-logs/readScope.ts` drops its private copy and imports it. `core/directory` imports nothing from `audit_logs`. `core/attachments/lib/access.ts:40` keeps its own exported `isSuperAdminAuth` in this pilot; Follow-up 4 merges the two.
 2. Add `deriveReadScope` and `resolveReadScope` in `packages/core/src/modules/directory/utils/readScope.ts`, built on `resolveFeatureCheckContext`, `isExplicitlyEmptyOrganizationScope` and `isSuperAdminAuth`.
 3. Table-driven unit test of `deriveReadScope`: every row of the Step 1 table (requested org inside and outside visibility, with `allowedIds` both `null` and an array), every rule R1–R8, and both D2 shapes. R3a, R4a and R4b are tested as live guards with hand-built contexts, including an `E` outside a narrowed `V`: `allowedIds: []` → `none`, restricted caller with no effective org → `some allowedIds`, effective org outside `allowedIds` → `none`.
 
 ### Phase 3: `audit_logs` pilot
-1. Characterization tests first: for the `actions`, `actions/export` and `access` routes, assert status, the service query and the `canViewTenant` result for every reachable row of the resolver tables and the actor-visibility table (extending `api/__tests__/{actions,export,access}.route.test.ts` and `view-tenant-read-organization.test.ts`). They must pass on the unchanged code. The `access` tests cover D2a and D2b for a self-read and an other-actor read; the R5/R6 tests use an interactive tenant-less superadmin. The existing `null-org-feature-scope.test.ts` (from #10629) must stay green unchanged through the migration.
-2. `ActionLogService`: the private query builder takes `ReadScopeData` plus filters and applies `applyReadScopeToKysely`. `listScoped` / `countScoped` validate the scope ids, then call it. `list` / `count` map their optional ids onto `ReadScopeData` (missing tenant and organization → `allTenants + all`; tenant only → `tenant T + all`; organization only → `allTenants + some [X]`; both → `tenant T + some [X]`), unchanged in behavior. `list` today calls the public `count(parsed)` (`actionLogService.ts:679`); it switches to a private count that takes the same `ReadScopeData`, so the scope reaches both the count query and the entry query. Service unit tests for every scope kind, including `allTenants` + `some` and `none` returning no rows without decrypting anything.
-3. `AccessLogService.listScoped`; same approach (`readScopeToMikroFilter`), keeping the `organizationIds` handling of `list` intact.
-4. Add the DI bridge to `audit_logs/api/audit-logs/readScope.ts` with unit tests (service with `listScoped`; service without it, each scope kind; one warning per process).
-5. Migrate the three routes to `resolveReadScope({ ..., requestedOrganizationId })` + the bridge. Keep the canonical-subject 401, `requireResolvedTenantScope` and the #10432 403 responses on `actions` / `actions/export`. Characterization tests stay green; the D2 expectations flip in this commit. Non-UUID organization ids still produce 400 with the same body.
-6. Integration test `packages/core/src/modules/audit_logs/__integration__/TC-AUD-023-empty-org-scope.spec.ts`, self-contained and built like `TC-AUD-021.spec.ts` (creates a user, gives it a role with unrestricted organization visibility, soft-deletes its home organization, cleans up in `finally`): `access` returns 200 with an empty page for a self-read and an other-actor read, `actions` and `actions/export` return 403 (lesson `permission-sensitive-exports-need-live-api-coverage`). D2b is added when the fixtures can create a user with no home organization; otherwise it stays covered by the route characterization tests, and the spec of the test says so.
-7. Mark `list` / `count` `@deprecated` with the target version; add `audit-log-deprecated-list-callers.test.ts` to `REPO_WIDE_GUARDS`; add the `UPGRADE_NOTES.md` entry (deprecation, D2 with operator and integrator actions, DI replacement note) and the dated `BACKWARD_COMPATIBILITY.md` entry; add the docs page `apps/docs/docs/framework/api/read-scope.mdx` with the rule "read services take a `ReadScope`", the resolver and `systemScope`. `packages/core/AGENTS.md` is not changed: its instruction chain is over budget and the ratchet in `scripts/check-agents-md-budget.mjs` rejects any growth.
+1. Characterization tests first: for the `actions`, `actions/export` and `access` routes, assert status, the service query and the `canViewTenant` result for every reachable row of the resolver tables and the actor-visibility table (extending `api/__tests__/{actions,export,access}.route.test.ts` and `view-tenant-read-organization.test.ts`). They must pass on the unchanged code. The `access` tests cover D2a and D2b for a self-read and an other-actor read; the R5/R6 tests use an interactive tenant-less superadmin. The existing `null-org-feature-scope.test.ts` (from #10629) must stay green unchanged through the migration. Exit gate: re-run this characterization suite after every rebase over #10593 or #5715, which touch the same files.
+2. `ActionLogService`: move `actionLogListQuerySchema` to `data/validators.ts`. The private query builder takes `ReadScopeData` plus filters and applies `applyReadScopeToKysely`. `listScoped` / `countScoped` validate the scope ids, then call it. `list` / `count` map their optional ids onto `ReadScopeData` (missing tenant and organization → `allTenants + all`; tenant only → `tenant T + all`; organization only → `allTenants + some [X]`; both → `tenant T + some [X]`), unchanged in behavior. `list` today calls the public `count(parsed)` (`actionLogService.ts:679`); it switches to a private count that takes the same `ReadScopeData`, so the scope reaches both the count query and the entry query. Service unit tests for every scope kind, including `allTenants` + `some` and `none` returning no rows without decrypting anything.
+3. `AccessLogService.listScoped`; same approach (`readScopeToMikroFilter`), keeping the `organizationIds` handling of `list` intact. It returns an empty page for `none` (`isNoneScope`) before building any query, so the result never depends on how the ORM treats an empty `$in`.
+4. Add `recordReadScope` to `packages/shared/src/lib/auth/readScope.ts` with unit tests (both ids; explicit `null` organization; blank tenant or organization → `none`). Add the DI bridge to `audit_logs/api/audit-logs/readScope.ts` with unit tests: service with `listScoped`; service without it, each scope kind; a subclass that overrides `list` only (the bridge calls the override); a subclass that overrides both (the bridge calls `listScoped`); one warning per process.
+5. Migrate the three routes to `resolveReadScope({ ..., requestedOrganizationId })` + the bridge. Re-check the resolver tables against `main` first. Keep the canonical-subject 401, `requireResolvedTenantScope` and the #10432 403 responses on `actions` / `actions/export`. Characterization tests stay green; the D2 expectations flip in this commit. Non-UUID organization ids still produce 400 with the same body.
+6. Migrate the in-repo callers: `sales/api/document-history`, `customers/api/deals/[id]` and `warranty_claims/lib/replacementOrderUndo.ts` to `listScoped(recordReadScope(...), filters)`; `listByCorrelationKeys` to the private scoped builder. Their existing tests stay green, with the mocks switched from `list` to `listScoped` where they mock the service.
+7. Extend `packages/core/src/modules/audit_logs/__integration__/TC-AUD-021.spec.ts`, which already creates a temporary home organization and soft-deletes it, with a D2a case (lesson `permission-sensitive-exports-need-live-api-coverage`). Add a user whose role has unrestricted organization visibility and `audit_logs.view_tenant`, with the temporary organization as home. Produce access-log rows in the owner organization with a CRUD list read (the `TC-AUD-020` pattern). Then call `access?organizationId=<owner org>&actorScope=all`: a control principal sees the rows; the D2a principal gets 200 with an empty page; `actions` and `actions/export` return 403. On the old code the D2a principal sees the rows, so the case fails before the change and passes after it. The Phase 3.1 characterization pair uses the same fixture shape. D2b stays covered by the route characterization tests until the fixtures can create a user with no home organization; the test says so.
+8. Mark `list` / `count` `@deprecated` with the target version; add the `UPGRADE_NOTES.md` entry (deprecation, D2 with operator and integrator actions, DI replacement note, subclass-override note) and the dated `BACKWARD_COMPATIBILITY.md` entry; add the docs page `apps/docs/docs/framework/api/read-scope.mdx` with the rule "read services take a `ReadScope`", the resolver, `systemScope` and `recordReadScope`, and list it in `apps/docs/sidebars.ts` under `framework/api/*`. `packages/core/AGENTS.md` is not changed: its instruction chain is over budget and the ratchet in `scripts/check-agents-md-budget.mjs` rejects any growth.
 
-**Pilot boundary.** "The pilot services fail closed" applies to `list` / `count` only. These `ActionLogService` reads keep an optional or truthiness-gated scope, or none at all, and are not touched: `latestUndoableForActor`, `latestUndoneForActor`, `latestUndoableForResource`, `findById`, `findByUndoToken`, `listByCorrelationKeys` (calls `list` with both ids required), and the optional tenant / organization filter in `backfillProjections` (`actionLogService.ts:1062-1063`, a CLI read-then-update loop, system-only). They belong to Follow-ups 2 (single-record loads) and 4 (inventory). The resource-history reads added by #10592 (`findLatestResourceHistory`, `findLatestActorHistory`, `findResourceHistoryById`) already require a tenant and an explicit `AuditHistoryOrganizationScope` (`exact` org or null, or `tenant-level-fallback` over listed / all non-null orgs) and return `null` for anything else; they are fail-closed today and stay as they are.
+**Pilot boundary.** "The pilot services fail closed" applies to `list` / `count` only. These `ActionLogService` reads keep an optional or truthiness-gated scope, or none at all, and are not touched: `latestUndoableForActor`, `latestUndoneForActor`, `latestUndoableForResource`, `findById`, `findByUndoToken`, and the optional tenant / organization filter in `backfillProjections` (`actionLogService.ts:1062-1063`, a CLI read-then-update loop, system-only). They belong to Follow-ups 2 (single-record loads) and 4 (inventory). The resource-history reads added by #10592 (`findLatestResourceHistory`, `findLatestActorHistory`, `findResourceHistoryById`) already require a tenant and an explicit `AuditHistoryOrganizationScope` (`exact` org or null, or `tenant-level-fallback` over listed / all non-null orgs) and return `null` for anything else; they are fail-closed today and stay as they are.
 
 ### File Manifest
 
@@ -343,20 +350,22 @@ None.
 | `packages/shared/src/lib/auth/readScope.ts` | Create | Types, system scope, predicate helpers |
 | `packages/shared/src/lib/auth/readScopeUnsafe.ts` | Create | Allowlisted constructor |
 | `packages/shared/src/lib/testing/readScope.ts` | Create | `testScope` for tests |
-| `packages/shared/package.json` | Modify | Three explicit `exports` entries |
+| `packages/shared/package.json` | Modify | Four explicit `exports` entries |
+| `packages/shared/src/lib/auth/superAdmin.ts` | Create | `isSuperAdminAuth` leaf |
 | `packages/core/src/__tests__/read-scope-constructors.test.ts` | Create | Constructor guard |
-| `packages/core/src/__tests__/audit-log-deprecated-list-callers.test.ts` | Create | Caller list that can only shrink |
-| `scripts/repo-wide-guards.mjs` | Modify | Register both guard tests |
+| `scripts/repo-wide-guards.mjs` | Modify | Register the constructor guard |
 | `packages/core/src/modules/directory/utils/readScope.ts` | Create | `resolveReadScope`, `deriveReadScope` |
-| `packages/shared/src/lib/auth/server.ts` | Modify | Export `isSuperAdminAuth` |
+| `packages/shared/src/lib/auth/server.ts` | Modify | Re-export `isSuperAdminAuth` |
 | `packages/core/src/modules/audit_logs/api/audit-logs/readScope.ts` | Modify | Shared `isSuperAdminAuth`; DI bridge |
 | `packages/core/src/modules/audit_logs/services/actionLogService.ts` | Modify | `listScoped`, `countScoped`, scope-based builder, deprecate `list`/`count` |
 | `packages/core/src/modules/audit_logs/services/accessLogService.ts` | Modify | `listScoped`, deprecate `list` |
-| `packages/core/src/modules/audit_logs/data/validators.ts` | Modify | Scoped filter types |
+| `packages/core/src/modules/audit_logs/data/validators.ts` | Modify | `actionLogListQuerySchema` moved here; scoped filter types |
+| `packages/core/src/modules/sales/api/document-history/route.ts`, `packages/core/src/modules/customers/api/deals/[id]/route.ts`, `packages/core/src/modules/warranty_claims/lib/replacementOrderUndo.ts` | Modify | Migrate to `listScoped` + `recordReadScope` |
 | `packages/core/src/modules/audit_logs/api/audit-logs/{actions,actions/export,access}/route.ts` | Modify | Use resolver + bridge |
-| `packages/core/src/modules/audit_logs/__integration__/TC-AUD-023-empty-org-scope.spec.ts` | Create | D2 live API coverage |
+| `packages/core/src/modules/audit_logs/__integration__/TC-AUD-021.spec.ts` | Modify | D2a live API coverage |
 | `apps/docs/docs/framework/api/read-scope.mdx` | Create | Developer rule and usage |
-| `UPGRADE_NOTES.md` | Modify | Deprecation, D2, DI replacement note |
+| `apps/docs/sidebars.ts` | Modify | List the docs page |
+| `UPGRADE_NOTES.md` | Modify | Deprecation, D2, DI replacement and subclass-override notes |
 | `BACKWARD_COMPATIBILITY.md` | Modify | Dated entry for D2 |
 | `packages/shared/src/lib/auth/__tests__/readScope.test.ts` | Create | Predicate and brand tests |
 | `packages/core/src/modules/directory/utils/__tests__/readScope.test.ts` | Create | Resolver truth table |
@@ -366,9 +375,9 @@ None.
 
 ### Testing Strategy
 
-- Unit: shared helpers (predicates per variant, brand type test), resolver truth table including live guards, service methods per scope kind, the DI bridge, both guard tests with fixtures.
+- Unit: shared helpers (predicates per variant, brand type test, `recordReadScope`), resolver truth table including live guards, service methods per scope kind, the DI bridge including subclass overrides, the constructor guard test with fixtures, and the migrated callers' existing tests.
 - Characterization: route-level tests written before the switch and kept green after it, including the actor-visibility table.
-- Integration: `TC-AUD-023` for D2; existing audit-log integration specs (`TC-AUD-002`, `TC-AUD-020`, `TC-AUD-021` and the rest) stay green. Cross-route empty-scope coverage beyond this module belongs to the manifest-driven test spec (Follow-up 1).
+- Integration: the D2a case added to `TC-AUD-021`; existing audit-log integration specs (`TC-AUD-002`, `TC-AUD-020`, `TC-AUD-022` and the rest) and the integration specs of the migrated callers stay green. Cross-route empty-scope coverage beyond this module belongs to the manifest-driven test spec (Follow-up 1).
 - QA: the implementation PR keeps `needs-qa`; D2 changes API behavior, so it does not qualify for `skip-qa`.
 
 ## Risks & Impact Review
@@ -400,22 +409,36 @@ None.
 - **Scenario**: `@open-mercato/shared` resolves any subpath through its single-star `./*` export key (keys with more than one `*` are ignored by Node and TypeScript), so `lib/testing/readScope` and `lib/auth/readScopeUnsafe` resolve for any importer even with explicit entries. Production code calls `testScope`, a route calls `systemScope`, or a `lib/` helper called by a route calls `systemScope`, and gets an unrestricted scope that passes the type check.
 - **Severity**: Medium
 - **Affected area**: Any migrated service.
-- **Mitigation**: The guard test fails on `testScope` in production code, on `systemScope` under module `api/` directories, and on the unsafe constructor outside the allowlist.
-- **Residual risk**: The check is import-based and runs in this monorepo's CI only. A helper outside `api/` that uses `systemScope` on behalf of a route, a third-party module or a standalone app can still reach all three. Accepted; review and the follow-up inventory cover the first, and closing the export map is a contract change for a later spec.
+- **Mitigation**: The guard test fails on `testScope` in production code, on `systemScope` under module `api/` directories, and on the unsafe constructor outside the allowlist. `recordReadScope` is not restricted: it can only produce one tenant with one organization (or, with an explicit `null`, the whole tenant), never `allTenants`.
+- **Residual risk**: The check is import-based and runs in this monorepo's CI only. A helper outside `api/` that uses `systemScope` on behalf of a route, an `api/` file that gets `systemScope` through a barrel or a `lib/` re-export (the guard checks direct imports only), a third-party module or a standalone app can still reach all three. Accepted; review and the follow-up inventory cover the first, and closing the export map is a contract change for a later spec.
 
 #### `access` returns fewer rows for an empty organization scope (D2)
 - **Scenario**: An unrestricted user whose home org was deleted, or who has no home org and a malformed organization cookie, opens the access log and sees nothing, where they used to see rows of the dead org, of an org named in `?organizationId=`, or of the whole tenant.
 - **Severity**: Low
 - **Affected area**: `GET /api/audit_logs/audit-logs/access`, empty-scope principals only.
-- **Mitigation**: Intended; documented in 📝 Delta, `UPGRADE_NOTES.md` and a dated `BACKWARD_COMPATIBILITY.md` entry, covered by characterization pairs and `TC-AUD-023`.
+- **Mitigation**: Intended; documented in 📝 Delta, `UPGRADE_NOTES.md` and a dated `BACKWARD_COMPATIBILITY.md` entry, covered by characterization pairs and the D2a case in `TC-AUD-021`.
 - **Residual risk**: An integration relying on the old rows. Accepted; such a principal already gets 403 on the two action-log routes.
 
 #### Deprecated `list` keeps the fail-open behavior
 - **Scenario**: A new or third-party caller uses `list` during the deprecation window and forgets to deny an empty scope.
 - **Severity**: Medium
 - **Affected area**: Callers of the deprecated methods.
-- **Mitigation**: `@deprecated` strike-through with a target version, `UPGRADE_NOTES.md`, the caller-list guard test that blocks new in-repo callers, follow-up migrations and removal; the manifest-driven test catches leaks on any path.
-- **Residual risk**: Window lasts at least one minor release. Accepted as the cost of the deprecation protocol.
+- **Mitigation**: `@deprecated` strike-through with a target version, `UPGRADE_NOTES.md`, no in-repo caller left after the pilot, removal in 0.13.0 or later; the manifest-driven test catches leaks on any path.
+- **Residual risk**: Window lasts at least one minor release, and nothing in CI blocks a new in-repo caller before the removal. Accepted as the cost of the deprecation protocol.
+
+#### Subclass override bypass
+- **Scenario**: An app subclasses `ActionLogService` / `AccessLogService`, overrides `list` to mask fields or add a filter, and inherits `listScoped`. If the routes called the inherited `listScoped`, the override would stop applying with no error.
+- **Severity**: Medium
+- **Affected area**: Apps that subclass the audit-log services.
+- **Mitigation**: The DI bridge detects a `list` override without a `listScoped` override and keeps calling `list`, with one warning per process; a bridge unit test pins it; `UPGRADE_NOTES.md` tells subclass authors to move the logic before the removal. `listByCorrelationKeys` stops going through `list`, which the same note states.
+- **Residual risk**: A subclass that overrides an internal method other than `list` / `count` is not detected. Accepted; those are private.
+
+#### Migrated callers change predicates
+- **Scenario**: Moving `sales`, `customers`, `warranty_claims` and `listByCorrelationKeys` to `listScoped` changes the tenant or organization predicate they send.
+- **Severity**: Medium
+- **Affected area**: Document history, deal stage transitions, warranty replacement-order undo, agent run actions.
+- **Mitigation**: `recordReadScope` takes the exact ids each caller passes today, including `sales`' explicit `null` organization; their existing unit and integration tests stay green.
+- **Residual risk**: Low.
 
 ### Migration & Deployment Risks
 
@@ -452,12 +475,12 @@ Not applicable: read-only change, no writes, events or external calls.
 2. **Single-record load scoping** (deferred Q2-b of the 2026-05-29 spec) — separate spec: `findOne({ id })` / `findOneWithDecryption` take a `ReadScope`.
 3. **`record_locks`** — closed on `main`. #10448 denies lock routes on an empty organization scope, and #10592 removed `findLatestActionLogWithScopeFallback`: `record_locks` now reads history through `actionLogHistoryService` with a required `AuditHistoryOrganizationScope`, which never runs a query without a tenant and an organization predicate.
 4. **Inventory of optional-scope services** — tracking issue, not filed yet: ledger of every service method under `packages/**` (and `external/official-modules/**` when present) whose tenant/organization predicate is optional or truthiness-gated, classified migrate / safe-by-construction / system-only, with one issue per module to migrate. It starts with the `ActionLogService` reads named under "Pilot boundary". It also covers direct readers of `action_logs` that bypass the service (`agent_orchestrator/api/audit/by-instigator/[humanUserId]/route.ts:123`), the planned `PrivacyScope` of the GDPR snapshot-redaction spec, the two `isSuperAdminAuth` helpers (shared and `attachments/lib/access.ts`), and whether `AuditHistoryOrganizationScope` (#10592) and `AiToolScope` (#11231) converge with `ReadScope`.
-5. **Migrate the other `ActionLogService.list` callers** — one issue each, not filed yet: `sales/api/document-history/route.ts`, `customers/api/deals/[id]/route.ts`, `warranty_claims/lib/replacementOrderUndo.ts`, and `ActionLogService.listByCorrelationKeys` (public, calls `list`; caller `enterprise/agent_orchestrator/api/runs/[id]/actions/route.ts`, maps to `tenant T` + `some [org]`). Each migration removes its entry from the caller-list guard test.
-6. **Remove deprecated `list` / `count` and the DI bridge** — issue, not filed yet, milestone 0.13.0 or later, gated on an empty caller-list guard test; note it in `UPGRADE_NOTES.md`.
+5. **Migrate the other `ActionLogService.list` callers** — moved into the pilot (Phase 3.6) on 2026-12-03.
+6. **Remove deprecated `list` / `count` and the DI bridge** — issue, not filed yet, milestone 0.13.0 or later, gated on no in-repo caller apart from the DI bridge, which goes in the same change; note it in `UPGRADE_NOTES.md`.
 7. **Multi-org reads** (#6337) — once `some` scopes exist, restricted multi-org users could read all allowed orgs instead of `allowedIds[0]`; product decision, separate change. Its "tenant-level rows only" mode needs a decision on the `IS NULL` case first.
 8. **Align `access` with `actions` for an empty organization scope** — low priority, not filed yet: answer 403 instead of an empty page for R3b on `access`. A status-code change on a STABLE route, so it needs its own deprecation notice.
 
-Items 4–6 and 8 have no issue numbers because none exist yet. File them when the pilot PR opens and replace "not filed yet" with the numbers.
+Items 4, 6 and 8 have no issue numbers because none exist yet. File them when the pilot PR opens and replace "not filed yet" with the numbers.
 
 ## Final Compliance Report — 2026-12-03
 
@@ -476,10 +499,10 @@ Items 4–6 and 8 have no issue numbers because none exist yet. File them when t
 | root AGENTS.md | Never expose cross-tenant data / always filter by `organization_id` | Compliant | The purpose of the spec; `none` is no-row by construction |
 | root AGENTS.md | Follow `BACKWARD_COMPATIBILITY.md` before touching contract surfaces | Compliant | §2 new exported types only; §3 `list` / `count` signatures unchanged, `@deprecated` with target version + DI bridge ≥1 minor, `UPGRADE_NOTES.md`; §4 new import paths with explicit `exports` entries and one new export; §7 routes, parameters and status codes unchanged, one narrowed `access` response (D2) with a dated entry; §9 DI names unchanged |
 | root AGENTS.md | Preserve behavior unless a spec explicitly asks for a change | Compliant | D2a / D2b stated in 📝 Delta with their reason |
-| root AGENTS.md | Integration coverage for every affected API path ships in the same change | Compliant | `TC-AUD-023` for D2; existing audit-log specs stay green |
+| root AGENTS.md | Integration coverage for every affected API path ships in the same change | Compliant | D2a case in `TC-AUD-021`; existing audit-log specs and the migrated callers' specs stay green |
 | packages/core/AGENTS.md | No module depends on another module's internals | Compliant | `isSuperAdminAuth` moves to shared; `directory` does not import from `audit_logs` |
 | root AGENTS.md | No `any`; derive types from zod | Compliant | Scoped filter types from `z.input` of the schema each method parses; `ReadScope` is a precise union |
-| root AGENTS.md | Ask before changing public contracts / touching multiple modules | Compliant | Architect green light obtained; pilot limited to `audit_logs` + shared + directory helper; other modules in follow-up PRs, one per module |
+| root AGENTS.md | Ask before changing public contracts / touching multiple modules | Compliant | Approved by the spec owner on 2026-12-03 ([comment](https://github.com/open-mercato/open-mercato/pull/10631#issuecomment-7389051299)), including the caller migrations in `sales`, `customers`, `warranty_claims` and the `listByCorrelationKeys` change |
 | root AGENTS.md (instruction budget) | Over-budget `AGENTS.md` chains must not grow | Compliant | The new rule goes to `apps/docs/docs/framework/api/read-scope.mdx`; no `AGENTS.md` change |
 | packages/shared/AGENTS.md | Shared has zero domain dependencies | Compliant | `ReadScope` and helpers are infrastructure; the resolver that reads directory scope lives in `core/directory` |
 | packages/shared/AGENTS.md | Check for existing utilities before adding helpers | Compliant | Reuses `resolveFeatureCheckContext`, `isExplicitlyEmptyOrganizationScope` semantics; distinct name avoids the existing `OrganizationScope` collisions. Two narrower fail-closed scope types landed on `main` since the first draft and are left in place: `AuditHistoryOrganizationScope` (#10592, single-resource history) and `AiToolScope` with `denyAll` (#11231, `directory/utils/aiToolScope.ts`). Convergence is Follow-up 4 |
@@ -496,8 +519,8 @@ Items 4–6 and 8 have no issue numbers because none exist yet. File them when t
 | Risks cover all write operations | Pass | No writes |
 | Resolver truth table matches Problem Statement incidents | Pass | #3817/#3818 → R2 `none`; #10432 → R3a `none` |
 | Resolver tables match the routes on `main` @ `4a0659af46` | Pass | Re-read on 2026-12-03: the scope lines of the three routes and `resolveOrganizationScope` / `resolveFeatureCheckContext` behave as at `03fe07e365` (only line numbers moved; #10629's narrowing was extracted into `resolveFeatureScopedOrganizationIds` without a behavior change). #10788 changed only the actor-visibility check, now tabled separately. D2b and the superadmin stale-cookie case were derived by reading `organizationScope.ts`; the 2026-11-26 audit confirmed D2b with a probe |
-| Every phase leaves the app working | Pass | Phases 1–2 add code not yet called by routes; Phase 3 is behavior-preserving behind characterization tests, except D2. Phases 1–3 ship together as one capability |
-| Scope cohesion | Pass | Inventory, other-module migrations, removal and the 403 alignment are Follow-ups |
+| Every phase leaves the app working | Pass | Phases 1–2 (#11603) add code not yet called by routes; Phase 3 is behavior-preserving behind characterization tests, except D2 |
+| Scope cohesion | Pass | Inventory, removal and the 403 alignment are Follow-ups; the caller migrations are in the pilot so the deprecated methods have no in-repo caller |
 
 ### Non-Compliant Items
 
@@ -505,7 +528,7 @@ None.
 
 ### Verdict
 
-- **Revised against every finding of the 2026-11-26 readiness audit.** Re-run `om-pre-implement-spec` before implementation.
+- **Ready for Phase 3.** Revised against every finding of the 2026-12-03 readiness audit; approved by the spec owner on 2026-12-03.
 
 ## Changelog
 
@@ -548,7 +571,7 @@ None.
 - Added `listByCorrelationKeys` (agent_orchestrator caller) to the caller list and Follow-up 5, and replaced the wrong "related-entries query" reference with `backfillProjections`.
 - #9424 (enterprise RLS, tenant-only, opt-in) split the RLS row in Alternatives: it is defense in depth below this spec, not a replacement. Kysely file count refreshed.
 - Noted the two narrower fail-closed scope types now on `main` (`AuditHistoryOrganizationScope`, `AiToolScope`) in the compliance matrix; convergence goes to Follow-up 4.
-- Not addressed in this revision: the open readiness-audit findings on this PR (Phase 3.2 allowlist, `AGENTS.md` budget, D2 integration test and widened shapes, CI wiring, shared exports, DI overrides, filter input types, approvals evidence).
+- Not addressed in this revision: the open readiness-audit findings on this PR (Phase 3.2 allowlist, `AGENTS.md` budget, D2 integration test and widened shapes, CI wiring, shared exports, DI overrides, filter input types, approvals evidence). Superseded: addressed by the "audit revision" entry below and the 2026-12-03 decision entry.
 
 ### 2026-12-03 (audit revision)
 - Revised against every finding of the 2026-11-26 readiness audit on this PR. Decisions taken with the requester: the services' private query builder takes unbranded `ReadScopeData`; the developer rule goes to a docs page, not `packages/core/AGENTS.md`; D2 stays a 200 empty page (403 alignment is Follow-up 8); apps that replace the services in DI get a bridge plus an `UPGRADE_NOTES.md` note.
@@ -557,11 +580,10 @@ None.
 - Minor: tenant-less interactive superadmin; UUID 400 path and body; no `organizationId` in response bodies; type-only brand and the `@ts-expect-error` literal; `readScopeUnsafe.ts` sibling file instead of a `readScope/` directory; two `OrganizationScope` meanings; the `attachments` `isSuperAdminAuth` duplicate; `AccessLogService` organization precedence; request-memo condition for "no new queries"; relation to the 2026-07-28 follow-up; stale "#10432 → R3", "Delta rows" and §7 row.
 - Added a caller-list guard test so no new in-repo caller of the deprecated methods can appear before removal. Section renamed to "Migration & Backward Compatibility".
 
-### Review — 2026-11-26
-- **Reviewer**: Agent
-- **Security**: Passed. One intended tightening (D2); no widening.
-- **Performance**: Passed. No new queries; the resolver reuses the one `resolveFeatureCheckContext` call the routes already make.
-- **Cache**: N/A
-- **Commands**: N/A (read-only)
-- **Risks**: Passed. Covers wildcard-export constructors, D2, and custom read routes outside the pilot.
-- **Verdict**: Approved
+### 2026-12-03 (readiness audit decisions, Phases 1–2 implemented)
+- Approved by the spec owner ([comment](https://github.com/open-mercato/open-mercato/pull/10631#issuecomment-7389051299)). Removed the agent self-review block dated 2026-11-26, which predated two readiness audits.
+- Phases 1–2 implemented in #11603. Changes found during implementation: `isSuperAdminAuth` lives in a leaf `lib/auth/superAdmin.ts` (4th `exports` entry); R4a also covers a tenant-less superadmin with an organization-restricted grant (`allTenants` + `some V`), because R5 would otherwise give a restricted caller `all`; `isExplicitlyEmptyOrganizationScope` also covers `filterIds: []` with a non-empty `allowedIds`; malformed in-process scope data normalizes to `none`.
+- Subclass overrides: the DI bridge falls back to `list` when a service overrides `list` but not `listScoped`; `UPGRADE_NOTES.md` note, risk entry and bridge tests added.
+- Deprecated callers: the caller-list guard test is dropped. Phase 3 migrates every in-repo caller, using the new `recordReadScope`; `listByCorrelationKeys` uses the private scoped builder. Follow-up 5 is folded into the pilot; Follow-up 6's gate reworded.
+- D2 integration coverage: the planned `TC-AUD-023` is replaced by a D2a case in `TC-AUD-021` that reads the owner organization through `?organizationId=`, so it fails on the old code.
+- Smaller items: `actionLogListQuerySchema` moves to `data/validators.ts`; `AccessLogService.listScoped` short-circuits `none`; `sidebars.ts` entry for the docs page; characterization suite re-run after each rebase over #10593 / #5715; guard limitation for re-exported `systemScope` recorded. The `organizationScope.ts:661` reference was re-checked and is correct.
