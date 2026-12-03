@@ -17,6 +17,32 @@ Phase 1 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. N
 
 **Deprecated key getters (module authors).** `TenantDataEncryptionService.getDek()` and `createDek()` are `@deprecated`; the `KmsService.getTenantDek()`/`createTenantDek()` members are marked "do not call directly". All keep today's results until at least 0.14.0. Decrypt with `getReadDeks(keyId)` (or `resolveReadDeks(kms, keyId)`), trying each key in order; choose the key a write seals under with `getWriteDek(keyId)` (or `resolveWriteDek(kms, keyId, { createIfMissing })`). A custom `KmsService` may add the optional `getTenantReadDeks(tenantId)` to offer more read keys; without it only `getTenantDek` is used. A KMS that adds it should also implement `getCachedTenantDek(tenantId)`: integration credentials report a blob no key opens as `undecryptable` (re-enter in the form) only when that method returns the current key, and as `no-dek` (503) otherwise. `resolveTenantWriteDek` is consulted only by the `resolveWriteDek(kms, …)` helper in this release; `getWriteDek` keeps the legacy selection until the strict write resolver ships. New additive members: `TenantDataEncryptionService.getCurrentReadDek(keyId)` (the first read key, without listing the others), the `DecryptStatus` type and optional `status` arguments on `decryptEntityPayload`, `decryptIndexDocForSearch`, `decryptIndexDocCustomFields` and `DecryptCustomFieldOptions`. A replacement encryption service registered in DI must implement `getReadDeks` and `getWriteDek`: custom-field and audit-log reads call them instead of `getDek`. Custom-field reads use `getCurrentReadDek` when present and otherwise the first key of `getReadDeks`. A replacement that only implements the deprecated `getDek()` makes custom-entity queries holding encrypted values fail with an `[internal]` error (code `query_index.custom_entity_document_service_incompatible`) instead of returning them still encrypted. Saving web-search adapter settings fails when the enabled service has no `getWriteDek` (the secret was stored in plaintext before). A subclass that overrides `getDek()` is still used by entity-field encryption and decryption and by `getReadDeks()`; `getWriteDek()` and `getCurrentReadDek()` do not call it, so override those two as well.
 
+<a id="ai-grounded-answer-sources"></a>
+
+## AI chat sources are grounded in what the answer presents
+
+The in-app AI chat now shows under an answer only the records the model declared with the new `meta.cite_sources` tool that a tool returned in the same turn (**Sources**), plus a collapsed **Records read (N)** list of everything read, which is also the fallback when nothing is declared. Spec: `.ai/specs/2026-12-03-ai-answer-sources-from-record-reads.md`. No database migration.
+
+- **Opting in.** An agent gets grounded sources when its `allowedTools` lists `meta.cite_sources` and at least one tool tagged `citations`. The first-party customers and catalog agents (plus the warranty, inbox, staff and EUDR tools) are opted in. `AiAgentDefinition.citations?: { enabled?, stopAfterDeclaration? }` is a new optional field; `enabled: false` keeps the previous behaviour.
+- **`emitCitations` callers.** Signature and return value are unchanged. In an opted-in chat turn, a tool tagged `citations` now registers candidates instead of enqueueing a Sources part, so its records move from "always shown" to "Records read unless declared". Tools that are not tagged, and every non-chat surface (MCP, `/tools/execute`), keep enqueueing the per-call part. The new `{ candidatesOnly: true }` option skips that legacy part entirely.
+- **Payloads.** `AiCitationsPartPayload` gains optional `read` and `readTotal`; run citations may carry a boolean `cited`; `McpToolContext` gains optional `citationCandidates`. The SSE stream gains one `data-ai-citations` chunk per turn; older clients ignore it. The component id `ai_assistant:citations` is unchanged.
+- **UI.** `mergeConsecutiveCitationParts` is deprecated in favour of `collectMessageCitations`; the alias now merges every citations part of a message (not only consecutive ones) and moves the block after the other parts.
+- **Prompts.** Remove "sources are shown / cite with [1]" sentences from custom agent prompts that allow `meta.cite_sources`; the runtime injects that guidance.
+- **Rollback.** After reverting, stored turns with declared sources show only those; fallback-only turns show no Sources block (the data is still stored).
+
+## CRM company hierarchy (#7700)
+
+Run `yarn db:migrate`. The customers migration adds a nullable `customer_companies.parent_company_id` (foreign key to `customer_entities`, `ON DELETE RESTRICT`) and an index on `(parent_company_id, tenant_id, organization_id)`. Existing companies start as roots.
+
+- The companies API accepts an optional `parentCompanyId` on create and update (`null` clears it). The parent must be a company in the same organization. Self-parenting and more than 32 ancestors return 400, an unknown parent returns 404, and a cycle returns 409 with code `company_hierarchy_conflict`, all with `fieldErrors.parentCompanyId`.
+- Hierarchy writes and company deletes in one organization are serialized. A request that waits more than 5 seconds for that lock returns 409 `company_hierarchy_conflict` and can be retried.
+- List items gain `parent_company_id` and `is_active`, and the list accepts `?parentCompanyId=` to return direct children. Company detail responses gain `profile.parentCompanyId`, `parentCompanyId` and `parentCompany`.
+- New endpoint `GET /api/customers/companies/{id}/hierarchy` returns the ancestors and a page of direct children.
+- Deleting a company that still has child companies returns the existing 422 `COMPANY_HAS_DEPENDENTS`, now listing the child companies.
+- The exported `COMPANY_DETAIL_TAB_IDS` and `CompanyTabId` gain `'hierarchy'`; code that switches exhaustively over company tab ids needs the new case.
+
+To roll back, redeploy the previous version and keep the migration; older versions ignore the new column.
+
 <a id="security-scope-precedence-10604"></a>
 
 ## MFA enforcement and sudo precedence: narrower scopes can only tighten (#10604)
