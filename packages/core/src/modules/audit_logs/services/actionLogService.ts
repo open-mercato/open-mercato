@@ -741,11 +741,19 @@ export class ActionLogService {
     return this.countWithScope(scope, this.parseScopedQuery(scope, filters))
   }
 
+  /**
+   * @deprecated Use `countScoped(scope, filters)`. Optional `tenantId` / `organizationId`
+   * read as "no restriction". Removed no earlier than 0.13.0.
+   */
   async count(query: Partial<ActionLogListQuery>) {
     const parsed = this.parseListQuery(query)
     return this.countWithScope(this.scopeFromListQuery(parsed), parsed)
   }
 
+  /**
+   * @deprecated Use `listScoped(scope, filters)`. Optional `tenantId` / `organizationId`
+   * read as "no restriction". Removed no earlier than 0.13.0.
+   */
   async list(query: Partial<ActionLogListQuery>) {
     const parsed = this.parseListQuery(query)
     return this.listWithScope(this.scopeFromListQuery(parsed), parsed, () => this.count(parsed))

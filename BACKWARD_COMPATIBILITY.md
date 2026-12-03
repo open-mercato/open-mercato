@@ -849,3 +849,7 @@ Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull
 ## 2026-12-02 — #11545
 
 STABLE: message attachments require participant access. A bridge leaks private files. [Migration][up]. Named waiver pending.
+
+## 2026-12-03 — Audit-log access read with an explicitly empty organization scope (#11603)
+
+STABLE §7 API Route URLs: `GET /api/audit_logs/audit-logs/access` keeps its URL, parameters, status codes and response fields, and returns fewer rows for a scope that should see none. An unrestricted caller whose organization scope is explicitly empty (`filterIds: []` with `allowedIds: null`: a dead home organization, or no home organization plus a malformed organization cookie) now gets `200` with an empty page instead of rows of that organization, of an organization named in `?organizationId=`, or of the whole tenant. `actions` and `actions/export` already answer `403` for that scope. This narrows an over-broad read and removes no contract surface: the route keeps its URL, parameters, status codes and response shape, so no Emergency Security Exception is involved. A bridge is not kept because preserving the rows would hand an organization scope to a caller whose scope is empty. `ActionLogService.list` / `count` and `AccessLogService.list` are deprecated with a bridge (removal no earlier than 0.13.0). [Migration](UPGRADE_NOTES.md#fail-closed-read-scope-audit-logs) · [Spec](.ai/specs/2026-11-23-fail-closed-service-read-scope.md#migration--backward-compatibility).

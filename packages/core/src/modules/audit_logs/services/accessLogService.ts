@@ -457,6 +457,10 @@ export class AccessLogService {
     return this.findPage(scopeFilter, parsed, page, pageSize)
   }
 
+  /**
+   * @deprecated Use `listScoped(scope, filters)`. Optional `tenantId` / `organizationId` /
+   * `organizationIds` read as "no restriction". Removed no earlier than 0.13.0.
+   */
   async list(query: Partial<AccessLogListQuery>) {
     const parsed = accessLogListSchema.parse({
       ...query,
