@@ -169,6 +169,7 @@ function toCitation(attachmentId: string, section: DocumentSection) {
     ...(locator ? { locator: locator.slice(0, CITATION_LOCATOR_MAX_LENGTH) } : {}),
     ...(quote ? { quote } : {}),
     href: buildDocumentSectionHref(attachmentId, section.anchorKey),
+    aliases: [section.id],
   }
 }
 
@@ -186,7 +187,7 @@ const getDocumentSectionsTool: AiToolDefinition<GetDocumentSectionsInput, GetDoc
   inputSchema: getDocumentSectionsInputSchema,
   requiredFeatures: ['attachments.view'],
   isMutation: false,
-  tags: ['read', 'attachments'],
+  tags: ['read', 'attachments', 'citations'],
   handler: async (rawInput, ctx) => {
     const input = getDocumentSectionsInputSchema.parse(rawInput)
     const tenantId = ctx.tenantId
