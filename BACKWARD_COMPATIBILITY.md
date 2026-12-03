@@ -845,3 +845,7 @@ STABLE `PUT /api/auth/profile`: a sensitive change (real email change or new pas
 STABLE HTTP private bytes require `attachments.view`; a bridge preserves the bypass.
 [Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
+
+## KMS dual-key read (2026-12-03)
+
+STABLE credentials throw, not `{}`. [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).

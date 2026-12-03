@@ -1,5 +1,22 @@
 # Upgrade Notes
 
+<a id="kms-unavailable-phase1-dual-key-read"></a>
+
+## Tenant data encryption: every read key opens stored data; unreadable credentials raise instead of `{}`
+
+Phase 1 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No migration. With Vault and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` both configured, values sealed with the fallback-derived key during a Vault outage are readable again after recovery and are re-sealed under the current key on their next write. Write-key selection is unchanged in this release.
+
+**Integration credentials (behaviour change).** `IntegrationCredentialsService.getRaw`, `resolve` and `saveField` throw `CredentialsEncryptionUnavailableError` where they returned `{}` for a sealed blob no key opens. Reason `undecryptable`: the current key was available but does not open the blob (changed or wrong key). Reason `no-dek`: the current key is unavailable, for example during a Vault outage (503).
+
+- Admins: when the credentials form loads empty, re-enter every secret and save the full set. A save that keeps masked secrets answers `409 CREDENTIALS_UNDECRYPTABLE` and leaves the stored blob unchanged.
+- Adapter and module authors: catch `CredentialsEncryptionUnavailableError` (or `isCredentialsUndecryptableError`) where you treated `{}` as "not configured". Code that loops over several tenants must catch per tenant; the shipping-carrier and inbound webhook endpoints now skip and report such a tenant.
+- Presets and setup code: use `inspectStoredCredentials(service, integrationId, scope, { via: 'getRaw' })` and write only when `state === 'absent'`. Presets that read before saving (`tillio`, `sync-shopify`) no longer overwrite unreadable credentials, also under `--force`; presets that save directly under `--force` still replace them.
+- Consumers that now receive the error instead of `{}`: integration health checks, payment gateway and shipping services, system e-mail, data sync, the `storage-s3`, `gus-regon`, `sync-akeneo` and `gateway-autopay` routes, webhook integration settings, the agent-orchestrator OTel export, the CRUD-form outbox, the Discord interactions worker and the `tillio` readers.
+
+**Other readers.** API-key session secrets, `mercato entities decrypt-database` (and `--check`) and the encryption preflight script try every read key. `findSessionApiKeyWithSecret` returns `null` instead of throwing when the key lookup throws. In Vault+fallback mode the query-index search guard now skips tokenizing a row whose encrypted fields stay sealed; run `yarn mercato query_index reindex` after an outage to restore search tokens for records written meanwhile.
+
+**Deprecated key getters (module authors).** `TenantDataEncryptionService.getDek()` and `createDek()` are `@deprecated`; the `KmsService.getTenantDek()`/`createTenantDek()` members are marked "do not call directly". All keep today's results until at least 0.14.0. Decrypt with `getReadDeks(keyId)` (or `resolveReadDeks(kms, keyId)`), trying each key in order; choose the key a write seals under with `getWriteDek(keyId)` (or `resolveWriteDek(kms, keyId, { createIfMissing })`). A custom `KmsService` may add the optional `getTenantReadDeks(tenantId)` to offer more read keys; without it only `getTenantDek` is used.
+
 <a id="security-scope-precedence-10604"></a>
 
 ## MFA enforcement and sudo precedence: narrower scopes can only tighten (#10604)
