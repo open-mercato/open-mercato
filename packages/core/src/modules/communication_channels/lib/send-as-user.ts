@@ -223,7 +223,6 @@ export async function sendAsUser(
     sourceEntityId: channel.id,
     externalEmail: input.to[0],
     externalEmailRecipients: [...input.to, ...(input.cc ?? []), ...(input.bcc ?? [])],
-    externalName: input.subject,
     recipients: [],
     subject: input.subject,
     body: messageBody,

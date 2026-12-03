@@ -27,6 +27,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { sendAsUser } from '../send-as-user'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { composeMessageSchema } from '@open-mercato/core/modules/messages/data/validators'
 import {
   ChannelThreadMapping,
   CommunicationChannel,
@@ -285,6 +286,26 @@ describe('sendAsUser external email admission', () => {
     expect(commandBus.execute).not.toHaveBeenCalled()
     expect(created).toHaveLength(0)
     expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it.each([256, 500])('preserves a %i-character subject through compose validation without inventing a recipient name', async (length) => {
+    const { container, commandBus, created } = makeContainer()
+    primeStore({ channels: [channel], conversations: [], mappings: [], links: [] })
+    const subject = 'S'.repeat(length)
+    commandBus.execute.mockImplementationOnce(async (...args: unknown[]) => {
+      const execution = args[1] as { input: unknown }
+      const parsed = composeMessageSchema.parse(execution.input)
+      expect(parsed.subject).toBe(subject)
+      expect(parsed.externalName).toBeUndefined()
+      return { result: { id: 'msg-reply', threadId: THREAD } }
+    })
+
+    const result = await sendAsUser(container, actor, { ...input, subject })
+
+    expect(result).toMatchObject({ ok: true, messageId: 'msg-reply' })
+    expect(created.find((row) => row.entity === ExternalConversation)?.data.subject).toBe(subject)
+    expect(createdLink(created)?.channelMetadata).toMatchObject({ subject })
+    expect(enqueue).toHaveBeenCalledTimes(1)
   })
 
   it('carries all to/cc/bcc recipients into the existing compose boundary', async () => {

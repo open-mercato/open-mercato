@@ -151,6 +151,7 @@ Affected API paths and UI paths, with the tests shipping in this change:
 |---|---|
 | `POST /api/messages` with `senderChannelId` (happy path) | `packages/core/src/modules/communication_channels/__integration__/TC-CHANNEL-EMAIL-HUB-004.spec.ts` — seeds a connected channel, composes through the composer's own endpoint, asserts 201 and that an outbound `MessageChannelLink` plus a `ChannelThreadMapping` exist for the thread |
 | `POST /api/messages` with an unknown/foreign `senderChannelId` | same spec — asserts 404/403 rather than a platform-sender fallback |
+| `POST /api/messages` and `POST /api/communication_channels/send-as-user` with 256- and 500-character subjects | same spec — asserts success through the real compose command and reads back the complete subject/body/recipient without synthetic recipient-name metadata |
 | `POST /api/messages` and `POST /api/communication_channels/send-as-user` with an owned chat channel | same spec — asserts `422` on `senderChannelId` and `userChannelId`, respectively |
 | `POST /api/messages` without `senderChannelId` | same spec — asserts the platform path still answers 201 and writes no channel link |
 | `GET /api/communication_channels/me/channels` shape the selector consumes | existing `TC-CHANNEL-EMAIL-HUB-001.spec.ts` |
@@ -174,3 +175,4 @@ Integration tests are self-contained: the channel is seeded per test through the
 - 2026-09-19 — Review follow-up: delegation failure messages moved onto `messages.errors.sender*` locale keys resolved server-side; markdown bodies rendered to HTML through the shared `renderMarkdownEmailBody` instead of being sent as raw source.
 - 2026-11-21 — #6451 adds server-side channel type validation for email sends through both endpoints.
 - 2026-11-22 — Issue #6261 adds mailbox composer uploads and linked records.
+- 2026-12-03 — #10279 inherited QA fix: omit the subject-derived external recipient name; keep the 500-character subject and 255-character recipient-name contracts unchanged, with unit and both-entry-point integration coverage.
