@@ -115,6 +115,7 @@
     "test:integration:report": "npx playwright show-report .ai/qa/test-results/html",
     "test:integration:coverage": "yarn mercato test:integration:coverage",
     "test:integration:spec-coverage": "yarn mercato test:integration:spec-coverage",
+    "test:integration:vault-people": "node scripts/test-vault-people.mjs",
     "test:integration:ephemeral": "cross-env ENABLE_CRUD_API_CACHE=true yarn mercato test:integration",
     "test:integration:ephemeral:interactive": "cross-env ENABLE_CRUD_API_CACHE=true yarn mercato test:integration:interactive",
     "test:integration:ephemeral:start": "cross-env ENABLE_CRUD_API_CACHE=true yarn mercato test:ephemeral",

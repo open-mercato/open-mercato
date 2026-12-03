@@ -7,5 +7,5 @@ Exercise People creation and export with the explicit Vault driver using the man
 ## Progress
 
 - [x] Compare the existing CRM browser, PostgreSQL recovery and readiness tests with the requested scenario.
-- [ ] Add the opt-in fixture and functional tests.
+- [x] Add the opt-in fixture and functional tests.
 - [ ] Run the dedicated entry point and record the result.
