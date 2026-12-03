@@ -90,4 +90,5 @@ export type ActionLogCreateInput = z.infer<typeof actionLogCreateSchema>
 export type ActionLogListQuery = z.infer<typeof actionLogListSchema>
 export type AccessLogCreateInput = z.infer<typeof accessLogCreateSchema>
 export type AccessLogListQuery = z.infer<typeof accessLogListSchema>
+export type AccessLogScopedFilters = Omit<z.input<typeof accessLogListSchema>, 'tenantId' | 'organizationId' | 'organizationIds'>
 export type ActionLogScopedFilters = Omit<z.input<typeof actionLogListQuerySchema>, 'tenantId' | 'organizationId'>
