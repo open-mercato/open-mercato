@@ -147,31 +147,31 @@ No command id, event id or event payload changes. `sales.invoice.*` events keep 
 
 ### Update transaction (Phase 1)
 
-Every update runs in one `withAtomicFlush(em, phases, { transaction: true })`, following `lockOrderForTotalsWrite` (`commands/documents.ts:5652`).
+Every update runs in one `withAtomicFlush(em, phases, { transaction: true })`, following `lockOrderForTotalsWrite` (`commands/documents.ts`).
 
 | Phase | Work |
 |---|---|
-| 1 | Find the invoice with today's filter (`id`, `parsed.organizationId`, `parsed.tenantId`, `deletedAt: null`), and take the lock scope from the row. Add `sales_invoices` to `lockSalesDocumentRow` (`commands/shared.ts:74`, table type at `:52`), take the lock, reload the invoice with `{ refresh: true }`, read the lines, capture `before`, apply the header |
+| 1 | Find the invoice with today's filter (`id`, `parsed.organizationId`, `parsed.tenantId`, `deletedAt: null`), and take the lock scope from the row. Add `sales_invoices` to `lockSalesDocumentRow` (`commands/shared.ts`, and to its table type), take the lock, reload the invoice with `{ refresh: true }`, read the lines, capture `before`, apply the header |
 | 2 | Delete and insert lines, only with `replaceLines` (Phase 3) |
 | 3 | Write custom fields |
 | Last | `em.clear()`, capture `after` |
 
 - `sales_invoice_lines` has no unique key, so without the lock two overlapping updates could keep both line sets.
-- The scope checks at `:10047-10048` stay, and the filter keeps `parsed.organizationId`, so organization scoping does not change.
+- The update's organization and tenant scope checks stay, and the filter keeps `parsed.organizationId`, so organization scoping does not change.
 - A missing invoice, or the lock returning false, answers 404 with `sales.documents.errors.invoiceNotFound`. Today `findOneOrFail` turns a missing row into a 500.
-- `writeLockedDocumentGraph` (`:5769`) is the model, not a dependency: it is typed to orders and quotes and builds a totals event. Invoices reuse its pattern. `prepare` keeps its check of the row's organization and tenant (`:10034-10043`), which is what answers 403, and returns `{}`. `execute` always captures `before` and `after` under the lock and stores them in an `invoiceUpdateSnapshots` WeakMap keyed by its result object, because `zod` gives `execute` a new input object. `captureAfter` and `buildLog` read that map. `buildLog` always writes `before`, because undo returns silently without it (`:10127`).
+- `writeLockedDocumentGraph` is the model, not a dependency: it is typed to orders and quotes and builds a totals event. Invoices reuse its pattern. `prepare` keeps its check of the row's organization and tenant, which is what answers 403, and returns `{}`. `execute` always captures `before` and `after` under the lock and stores them in an `invoiceUpdateSnapshots` WeakMap keyed by its result object, because `zod` gives `execute` a new input object. `captureAfter` and `buildLog` read that map. `buildLog` always writes `before`, because undo returns silently without it.
 - **Version check under the lock.** The `makeCrudRoute` row-level guard compares the `x-om-ext-optimistic-lock-expected-updated-at` header with the invoice before the transaction, so two updates sent with the same version can both pass it. Update compares the header again with the `updatedAt` of the row read under the lock, through `enforceSalesDocumentOptimisticLock` with resource kind `sales.invoice`, as `lockOrderForTotalsWrite` does for orders, and answers the same 409 on a mismatch. Both checks read the invoice row's own version, so this is not the aggregate-over-row double guard `concurrency-locking.mdx` warns against, and a request without the header is not checked.
 
 ### Undo (Phase 1)
 
-Both undo handlers call `ensureOrganizationScope` and `ensureTenantScope` on the snapshot's scope before they lock, as `undoOrderGraph` does (`:4702`), so a caller who reaches the handler from outside the organization gets 403 and never a 409.
+Both undo handlers call `ensureOrganizationScope` and `ensureTenantScope` on the snapshot's scope before they lock, as `undoOrderGraph` does, so a caller who reaches the handler from outside the organization gets 403 and never a 409.
 
-**Update undo** runs in one transaction, under the same row lock and the same phase split, and clears the identity map after the stale check, as `withVerifiedOrderGraph` does (`commands/documents.ts:4677`). Today it sets the header and calls a plain `em.flush()` (`:10124-10151`).
+**Update undo** runs in one transaction, under the same row lock and the same phase split, and clears the identity map after the stale check, as `withVerifiedOrderGraph` does (`commands/documents.ts`). Before this change it set the header and called a plain `em.flush()`.
 
 - It restores custom fields with `setRecordCustomFields(…, values: toSnapshotCustomFieldWriteValues(buildCustomFieldResetMap(before.invoice.customFields ?? undefined, after.invoice.customFields ?? undefined)))`, so fields the update added are cleared and `cf_` keys are stripped.
 - After commit it calls `emitCrudUndoSideEffects` with `indexer: { entityType: E.sales.sales_invoice }`. The command bus already invalidates the CRUD cache.
 
-**Create undo** runs in one transaction under a `FOR UPDATE` lock on the invoice row, taken with `LockMode.PESSIMISTIC_WRITE` as `lockOrderForUndo` does (`:4660-4667`). A foreign-key insert in flight blocks it until that insert commits, so the dependant count sees it.
+**Create undo** runs in one transaction under a `FOR UPDATE` lock on the invoice row, taken with `LockMode.PESSIMISTIC_WRITE` as `lockOrderForUndo` does. A foreign-key insert in flight blocks it until that insert commits, so the dependant count sees it.
 
 - It deletes the invoice's `custom_field_values` rows, scoped by organization and tenant, as quote restore does, so the removed invoice leaves no custom-field rows behind.
 - It reads the lines under the lock and calls `queueDeletionSideEffects` on them after commit, because a reindex can have added them.
@@ -183,7 +183,7 @@ Both undo handlers call `ensureOrganizationScope` and `ensureTenantScope` on the
 - Before comparing, drop custom-field values that are `null`, `undefined`, `''` or `[]` from both snapshots and treat `{}` as `null`, because clearing a scalar field leaves a row that reads back `cf_x: null`. `0` and `false` count as values.
 - A soft-deleted invoice counts as changed.
 - A lock that finds no live row, soft-deleted or removed, is this same 409, not the not-found the update path answers.
-- Create undo also counts `SalesPaymentAllocation`, `SalesCreditMemo` and invoice-context `SalesNote` rows that reference the invoice, under the lock, and answers 409 when any exist, as `assertOrderGraphUndoCurrent` counts dependants (`:4625`). The counts filter by `organizationId` and `tenantId`. The count includes soft-deleted credit memos, because the delete would unlink them too. A payment can allocate to an invoice without changing it (`commands/payments.ts:607-626`). Allocation and credit-memo inserts wait for the `FOR UPDATE` lock through their foreign keys; a note has none, so a note written between the count and the delete is not blocked and stays behind.
+- Create undo also counts `SalesPaymentAllocation`, `SalesCreditMemo` and invoice-context `SalesNote` rows that reference the invoice, under the lock, and answers 409 when any exist, as `assertOrderGraphUndoCurrent` counts dependants. The counts filter by `organizationId` and `tenantId`. The count includes soft-deleted credit memos, because the delete would unlink them too. A payment can allocate to an invoice without changing it (the allocation loop in `commands/payments.ts`). Allocation and credit-memo inserts wait for the `FOR UPDATE` lock through their foreign keys; a note has none, so a note written between the count and the delete is not blocked and stays behind.
 - `throwDocumentUndoStale` gains an `invoice` kind with its own i18n key.
 
 `sales.invoice.*` events already emitted are not compensated, and undo still publishes none. The command bus invalidates the cache on undo today, so only the index side effects are new.
@@ -204,7 +204,7 @@ Undo entries written before deployment already carry `customFields`, because `lo
 - It requires `subtotalNetAmount`, `subtotalGrossAmount`, `taxTotalAmount`, `grandTotalNetAmount` and `grandTotalGrossAmount`, and answers 400 otherwise. `discountTotalAmount`, `paidTotalAmount` and `outstandingAmount` stay optional and keep their values when omitted.
 - Without the flag, or with `replaceLines: false`, `lines` stays accepted and ignored, as today.
 - A replacement on an invoice that a `SalesPaymentAllocation` row references answers 409 with `code: 'invoice_lines_held_by_payment'` and the translated `sales.invoices.errors.replaceLinesHeldByPayment`. The update reads the invoice with `FOR UPDATE` and counts the allocations, scoped by organization and tenant, before it changes anything.
-- The `replaceLines` rule goes on a separate `invoiceUpdateInputSchema`, a refined `invoiceUpdateSchema` used by the route and the command, so the exported schemas stay unrefined and their `.partial()` keeps working. It and `invoiceCreateInputSchema` first drop a required total sent as `null`, a blank string, a boolean or an array that reads as blank, so the request answers 400 instead of storing an amount nobody sent. Every other value stays for zod to coerce or reject, and other amounts keep reading those values as before. This is the pattern at `commands/documents.ts:629-732`: an unrefined base with refined schemas built from it.
+- The `replaceLines` rule goes on a separate `invoiceUpdateInputSchema`, a refined `invoiceUpdateSchema` used by the route and the command, so the exported schemas stay unrefined and their `.partial()` keeps working. It and `invoiceCreateInputSchema` first drop a required total sent as `null`, a blank string, a boolean or an array that reads as blank, so the request answers 400 instead of storing an amount nobody sent. Every other value stays for zod to coerce or reject, and other amounts keep reading those values as before. This is the pattern of `documentUpdateFieldsSchema` and the schemas built from it in `commands/documents.ts`: an unrefined base with refined schemas built from it.
 - Create and replacement share one line mapper, so a line stores the same net and order line on both paths. A line's `orderLineId` is stored as the `orderLine` relation and must be a live order line in the invoice's organization and tenant (400 otherwise). Undo re-inserts stored snapshot values as they are, without the mapper, and links each order line while its row exists. A replacement line's `serviceId` gets the same checks as on create (#11375): only a service line may carry one, and it must name a service of the invoice's organization, an archived one included.
 - The audit keeps lines in `snapshotBefore` and `snapshotAfter`, as for orders.
 
@@ -554,6 +554,13 @@ The blast radius is limited to invoices and to writers that reference one. A rep
 - **Mitigation**: The count refuses every note already committed.
 - **Residual risk**: A note written in that window points at a removed invoice. The window is short, and a note holds no money.
 
+#### Create undo leaves an invoice's attachments behind
+- **Scenario**: A file is attached to the invoice (`sales:sales_invoice`, linked by `entity_id` and `record_id`, no foreign key), and the invoice create is undone. The dependant count does not include attachments, so the undo deletes the invoice and the attachment rows stay.
+- **Severity**: Low
+- **Affected area**: Create undo
+- **Mitigation**: None in this change. `main` deleted without any dependant check, so this is not a regression, and counting attachments would make the sales commands depend on the attachments module's entity.
+- **Residual risk**: The attachment row and its stored file point at a removed invoice until someone deletes them. They hold no money.
+
 #### Overlap with the recurring orders spec
 - **Scenario**: `.ai/specs/2026-10-21-sales-recurring-orders.md` also changes `sales.invoices.create`, so the two can conflict.
 - **Severity**: Low
@@ -654,6 +661,7 @@ Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests_
 ### 2026-12-03
 - Replacement lines check and store `serviceId` as create does (#11375)
 - GL posting readers: name the #11034 module skeleton and its tables
+- Risk register: attachments left behind by create undo; design sections cite functions instead of line numbers
 
 ### 2026-11-30
 - The sales maintainers answered yes to Q1 and Q2
