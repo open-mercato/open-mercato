@@ -151,9 +151,7 @@ Test coverage shipped:
 - Postgres (opt-in, `OM_CUSTOMERS_HIERARCHY_PG_URL`): `lib/__tests__/companyHierarchy.pg.test.ts` runs the real migration and recursive CTEs in a temporary schema (ancestors, subtree height, cycle detection, FK restrict); `lib/__tests__/companyHierarchy.race.pg.test.ts` runs the real `withCompanyHierarchyLock` and validation on two connections: reciprocal moves commit exactly one (an unlocked control shows the same pair forming a cycle), and an attach racing a parent delete never strands the child.
 - Integration: `TC-CRM-8389-company-hierarchy-api.spec.ts` (create/list filter/detail/hierarchy paging, omitted/same/null parent, self-link 400, cycle 409, person and missing target 404, custom fields in the same request as a parent change, delete 422 until the child is gone, undo of a reparent, refused redo of a reparent replaced by a newer one, redo of a parent-preserving edit leaving a newer reparent in place, parent-first undo of a parent and child delete, refused child restore while the parent is deleted, repeated undo/redo of a create keeping the parent, refused create-undo once children exist, the 32-ancestor depth limit, 404/400 on the hierarchy GET) and `TC-CRM-8389-company-hierarchy-ui.spec.ts` (picker on the v2 detail form, breadcrumb navigation, children list) and `TC-CRM-8389-company-hierarchy-isolation.spec.ts` (fresh tenant with two organizations and an actor limited to one: a parent in the other organization is a 404 field error, the other organization's hierarchy GET is a 404, `?parentCompanyId=` lists none of its children, same-organization parenting works).
 
-Product decisions confirmed on 2026-12-02 (kept as implemented):
-
-- The native company detail tab id `hierarchy` takes precedence over an injected tab with the same id (see `UPGRADE_NOTES.md`).
+Product decisions confirmed on 2026-12-02 and 2026-12-03 (kept as implemented):
 
 - The parent picker searches companies by name across every organization the user can see; a parent from another organization is rejected on save (404 field error).
 - The delete blocker counts every persisted child profile, including soft-deleted ones the Hierarchy tab hides (H3, matches the `ON DELETE RESTRICT` foreign key).
@@ -161,6 +159,7 @@ Product decisions confirmed on 2026-12-02 (kept as implemented):
 - A `commit_unknown` lock outcome returns `503 company_hierarchy_commit_unknown` without side effects; the client re-reads before retrying.
 - No "add child company" shortcut in the Hierarchy tab and no roll-up views (H8); both are follow-ups.
 - The new create/update hierarchy errors are documented in the OpenAPI description text, because the CRUD OpenAPI factory has no structured `errors` field for create/update.
+- The native company detail tab id `hierarchy` takes precedence over an injected tab with the same id (see `UPGRADE_NOTES.md`).
 
 Deferred, with reason:
 
@@ -171,6 +170,7 @@ Deferred, with reason:
 
 - 2026-10-22 — Initial autonomous specification; split hierarchy, fixed concurrent cycle/delete behavior, and addressed independent review of audit snapshot races and actual physical-delete recovery.
 - 2026-12-02 — Pre-implementation audit (findings 1–9, H5–H8) and implementation of all five phases: nullable `parent_company_id` with FK/index, topology lock and validation in company commands, hierarchy GET, list filter, parent picker and Hierarchy tab, i18n in five locales, unit/Postgres/integration tests. `CompanyRef` gained `isActive`; children are ordered by creation; the companies list exposes `is_active`. Redo of a reparent refuses with the replay 409 when another writer moved the company after the undo; product decisions confirmed.
+- 2026-12-03 — Rebased onto main after #10591 (create-undo of companies with dependent rows; child companies join `COMPANY_HAS_DEPENDENTS` inside the hierarchy lock). Redo of an edit whose log carries no parent, or the same parent before and after, replays without `parentCompanyId`; the replay 409 message covers undo and redo. Company snapshots load interaction custom fields in one batched query. Hierarchy links keep the Hierarchy tab. OpenAPI documents the delete 409 codes, the hierarchy GET 403/500 and the `parentCompanyId` list filter. `UPGRADE_NOTES.md` entry added; browser coverage gaps listed under Deferred.
 
 ## 📋 Phasing and Implementation Plan
 

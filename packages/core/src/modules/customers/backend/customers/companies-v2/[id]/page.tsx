@@ -627,6 +627,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
                 {activeTab === 'hierarchy' && companyId && (
                   <CompanyHierarchySection
+                    key={companyId}
                     companyId={companyId}
                     companyName={companyDisplayName}
                     refreshKey={data.profile?.parentCompanyId ?? null}
