@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   apiRequestWithSelectedOrg,
   createOrganizationFixture,
@@ -9,6 +9,7 @@ import {
   deleteUserIfExists,
   setUserAclVisibility,
 } from '@open-mercato/core/helpers/integration/authFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
@@ -170,5 +171,163 @@ test('TC-CRM-9450: deal-only and company-only roles can read customer dictionari
       await deleteUserIfExists(request, adminToken, userId)
     }
     await deleteOrganizationIfExists(request, adminToken, organizationId)
+  }
+})
+
+test('TC-CRM-9450: narrow dictionary readers cannot select another organization or tenant', async ({ request }) => {
+  const adminToken = await getAuthToken(request, 'superadmin')
+  const fixtureId = randomUUID()
+  const password = `Test-${fixtureId}!`
+  const tenantIds: string[] = []
+  const organizations: Array<{ tenantId: string; organizationId: string }> = []
+  const userIds: string[] = []
+  const cleanupRecords: Array<() => Promise<unknown>> = []
+
+  const scopeOptions = (token: string, scope: { tenantId: string; organizationId: string }) => ({
+    token,
+    headers: { Cookie: `om_selected_tenant=${scope.tenantId}; om_selected_org=${scope.organizationId}` },
+  })
+  const createTenant = async (label: string) => {
+    const response = await apiRequest(request, 'POST', '/api/directory/tenants', {
+      token: adminToken,
+      data: { name: `TC-CRM-9450 ${label} ${fixtureId}` },
+    })
+    expect(response.status()).toBe(201)
+    const tenantId = expectId((await readJsonSafe<{ id: string }>(response))?.id, 'Tenant fixture requires an id')
+    tenantIds.push(tenantId)
+    return tenantId
+  }
+  const createScope = async (tenantId: string, label: string) => {
+    const organizationId = await createOrganizationFixture(request, adminToken, {
+      tenantId,
+      name: `TC-CRM-9450 ${label} ${fixtureId}`,
+    })
+    const scope = { tenantId, organizationId }
+    organizations.push(scope)
+    const options = scopeOptions(adminToken, scope)
+    const expectedKinds: Record<string, { id: string; value: string; label: string }> = {}
+    for (const kind of ['deal-statuses', 'statuses']) {
+      const value = `qa_${label}_${kind}_${fixtureId}`
+      const entryLabel = `QA ${label} ${kind} ${fixtureId}`
+      const response = await apiRequest(request, 'POST', `/api/customers/dictionaries/${kind}`, {
+        ...options,
+        data: { value, label: entryLabel },
+      })
+      expect(response.ok()).toBeTruthy()
+      const id = expectId((await readJsonSafe<{ id: string }>(response))?.id, 'Dictionary fixture requires an id')
+      cleanupRecords.push(() => apiRequest(request, 'DELETE', `/api/customers/dictionaries/${kind}/${id}`, options))
+      expectedKinds[kind] = { id, value, label: entryLabel }
+    }
+    const dictionary = await apiRequest(request, 'POST', '/api/dictionaries', {
+      ...options,
+      data: { key: 'currency', name: `QA ${label} currencies` },
+    })
+    expect(dictionary.ok()).toBeTruthy()
+    const currencyId = expectId((await readJsonSafe<{ id: string }>(dictionary))?.id, 'Currency fixture requires an id')
+    cleanupRecords.push(() => apiRequest(request, 'DELETE', `/api/dictionaries/${currencyId}`, options))
+    const currencyValue = `qa_${label}_${fixtureId}`
+    const currencyLabel = `QA ${label} currency ${fixtureId}`
+    const currency = await apiRequest(request, 'POST', `/api/dictionaries/${currencyId}/entries`, {
+      ...options,
+      data: { value: currencyValue, label: currencyLabel },
+    })
+    expect(currency.ok()).toBeTruthy()
+    const currencyEntryId = expectId((await readJsonSafe<{ id: string }>(currency))?.id, 'Currency entry requires an id')
+    cleanupRecords.push(() => apiRequest(request, 'DELETE', `/api/dictionaries/${currencyId}/entries/${currencyEntryId}`, options))
+    const setting = await apiRequest(request, 'PATCH', '/api/customers/dictionaries/kind-settings', {
+      ...options,
+      data: { kind: 'status', selectionMode: label === 'own' ? 'single' : 'multi', visibleInTags: label === 'own' },
+    })
+    expect(setting.ok()).toBeTruthy()
+    const expectedSetting = await readJsonSafe<{ id: string; kind: string; selectionMode: string; visibleInTags: boolean; sortOrder: number }>(setting)
+    const settingId = expectId(expectedSetting?.id, 'Kind setting fixture requires an id')
+    cleanupRecords.push(() => withClient((client) => client.query(
+      'delete from customer_dictionary_kind_settings where id = $1 and tenant_id = $2 and organization_id = $3',
+      [settingId, tenantId, organizationId],
+    )))
+    return {
+      ...scope,
+      expectedKinds,
+      currency: { id: currencyId, entries: [{ id: currencyEntryId, value: currencyValue, label: currencyLabel }] },
+      setting: expectedSetting,
+    }
+  }
+  const createReader = async (scope: { tenantId: string; organizationId: string }, label: string, feature: string) => {
+    const email = `qa-crm-9450-${label}-${fixtureId}@example.com`
+    const userId = await createUserFixture(request, adminToken, {
+      email, password, organizationId: scope.organizationId, roles: [],
+    })
+    userIds.push(userId)
+    const acl = await apiRequest(request, 'PUT', '/api/auth/users/acl', {
+      ...scopeOptions(adminToken, scope),
+      data: { userId, tenantId: scope.tenantId, organizations: [scope.organizationId], features: [feature], isSuperAdmin: false },
+    })
+    expect(acl.ok()).toBeTruthy()
+    const token = await getAuthToken(request, email, password)
+    expect(getTokenContext(token)).toEqual({ tenantId: scope.tenantId, organizationId: scope.organizationId })
+    return token
+  }
+
+  try {
+    const ownTenantId = await createTenant('own')
+    const foreignTenantId = await createTenant('foreign')
+    const own = await createScope(ownTenantId, 'own')
+    const other = await createScope(ownTenantId, 'other')
+    const foreign = await createScope(foreignTenantId, 'foreign')
+    const dealReader = await createReader(own, 'deals-isolation', 'customers.deals.view')
+    const companyReader = await createReader(own, 'companies-isolation', 'customers.companies.view')
+    const foreignReader = await createReader(foreign, 'foreign-isolation', 'customers.companies.view')
+
+    for (const { token, scope, kind, forbiddenScopes } of [
+      { token: dealReader, scope: own, kind: 'deal-statuses', forbiddenScopes: [other, foreign] },
+      { token: companyReader, scope: own, kind: 'statuses', forbiddenScopes: [other, foreign] },
+      { token: foreignReader, scope: foreign, kind: 'statuses', forbiddenScopes: [own, other] },
+    ]) {
+      const expected = new Map<string, Record<string, unknown>>([
+        [`/api/customers/dictionaries/${kind}`, { items: [expect.objectContaining(scope.expectedKinds[kind])] }],
+        ['/api/customers/dictionaries/currency', scope.currency],
+        ['/api/customers/dictionaries/kind-settings', { items: [scope.setting] }],
+      ])
+      const assertOwnRead = async (path: string, options: ReturnType<typeof scopeOptions>, allowDenied = false) => {
+        const response = await apiRequest(request, 'GET', path, options)
+        if (allowDenied && response.status() === 403) return
+        expect(response.status(), `GET ${path}`).toBe(200)
+        const body = await readJsonSafe(response)
+        expect(body, `GET ${path} must return only the actor's owned records`).toEqual(expect.objectContaining(expected.get(path.split('?')[0])!))
+      }
+      for (const path of expected.keys()) {
+        await assertOwnRead(path, scopeOptions(token, scope))
+        await assertOwnRead(`${path}?organizationId=${scope.organizationId}`, scopeOptions(token, scope))
+        const attempts = forbiddenScopes.flatMap((forbidden) => [
+          { path, options: scopeOptions(token, { ...scope, organizationId: forbidden.organizationId }) },
+          { path: `${path}?organizationId=${forbidden.organizationId}`, options: scopeOptions(token, scope) },
+          { path, options: scopeOptions(token, forbidden) },
+        ])
+        await Promise.all(attempts.map((attempt) => assertOwnRead(attempt.path, attempt.options, true)))
+        await assertOwnRead(path, scopeOptions(token, scope))
+      }
+    }
+  } finally {
+    try {
+      const cleanupFailures: unknown[] = []
+      for (const cleanup of cleanupRecords.reverse()) {
+        try {
+          const result = await cleanup()
+          if (result && typeof result === 'object' && 'ok' in result) {
+            const response = result as Awaited<ReturnType<typeof apiRequest>>
+            expect(response.ok() || response.status() === 404, `Cleanup ${response.url()}`).toBeTruthy()
+          }
+        } catch (error) {
+          cleanupFailures.push(error)
+        }
+      }
+      expect(cleanupFailures, 'Every dictionary fixture must be cleaned up').toEqual([])
+    } finally {
+      for (const userId of userIds) await deleteUserIfExists(request, adminToken, userId)
+      for (const scope of organizations.reverse()) await deleteOrganizationIfExists(request, adminToken, scope.organizationId)
+      for (const tenantId of tenantIds.reverse()) {
+        await apiRequest(request, 'DELETE', `/api/directory/tenants?id=${tenantId}`, { token: adminToken })
+      }
+    }
   }
 })
