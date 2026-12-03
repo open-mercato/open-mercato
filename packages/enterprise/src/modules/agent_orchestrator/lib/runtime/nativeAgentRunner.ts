@@ -45,7 +45,11 @@ import {
   buildToolConsultedPrepareStep,
   collectEnforcedToolSets,
 } from '../guardrails/integrity/rules/toolConsulted'
-import { emitRunReviewRequested, resolveInteractiveInvokerUserId } from '../guardrails/integrity/reviewRequestedEvent'
+import {
+  emitRunFailureDetected,
+  emitRunReviewRequested,
+  resolveInteractiveInvokerUserId,
+} from '../guardrails/integrity/reviewRequestedEvent'
 import { readCheckRuleId } from '../guardrails/integrity/summary'
 import { ContextResolverImpl, ContextModuleNotFoundError } from '../context/contextResolver'
 import { resolveContextModule } from '../context/registry'
@@ -207,6 +211,7 @@ export class NativeAgentRunner {
       : null
     let untrustedSpans: UntrustedSpan[] = []
     let citableSources: CitableSource[] = []
+    let retrievalFailed = false
     if (resolveContextModule(agentId)) {
       try {
         const contextEm = (this.container.resolve('em') as EntityManager).fork()
@@ -225,6 +230,7 @@ export class NativeAgentRunner {
         citableSources = assembled.citableSources
       } catch (contextErr) {
         if (!(contextErr instanceof ContextModuleNotFoundError)) {
+          retrievalFailed = true
           logger.warn('context assembly failed', {
             error: contextErr instanceof Error ? contextErr.message : String(contextErr),
           })
@@ -689,6 +695,7 @@ export class NativeAgentRunner {
             toolCalls: integrityToolCalls,
             ...(collectSubRunToolCalls ? { subRunToolCalls } : {}),
             citableSources,
+            ...(retrievalFailed ? { retrievalFailed: true } : {}),
             grounding,
             guardrailService,
             capability: agentId,
@@ -807,15 +814,16 @@ export class NativeAgentRunner {
       })
     }
 
-    await emitRunReviewRequested({
+    const runEventBase = {
       agentRunId: runId,
       agentId,
       workflowInstanceId: ctx.workflowInstanceId ?? null,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
       invokedByUserId: resolveInteractiveInvokerUserId(ctx),
-      reviewRequest: integrityOutcome?.reviewRequest,
-    })
+    }
+    await emitRunReviewRequested({ ...runEventBase, reviewRequest: integrityOutcome?.reviewRequest })
+    await emitRunFailureDetected({ ...runEventBase, failureReport: integrityOutcome?.failureReport })
 
     // Span persistence, after the audited persistence tail so a capture failure
     // changes nothing about the run. Awaited: the caller disposes the proposal

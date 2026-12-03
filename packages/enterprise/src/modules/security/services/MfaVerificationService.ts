@@ -123,18 +123,7 @@ export class MfaVerificationService {
       throw new MfaVerificationServiceError('No MFA methods configured', 400, MFA_NO_METHODS_CONFIGURED_CODE)
     }
 
-    const availableMethods = methods
-      .map((method) => {
-        const provider = this.mfaProviderRegistry.get(method.type)
-        if (!provider || !mfaProviderSupportsAudience(provider, audienceForPrincipal(principal))) return null
-        return {
-          type: provider.type,
-          label: provider.label,
-          icon: provider.icon,
-          ...(provider.components ? { components: provider.components } : {}),
-        }
-      })
-      .filter((item): item is AvailableMethod => item !== null)
+    const availableMethods = this.toAvailableMethods(methods, principal)
     if (availableMethods.length === 0) {
       throw new MfaVerificationServiceError('No registered MFA providers are available for the configured methods', 400)
     }
@@ -175,6 +164,30 @@ export class MfaVerificationService {
       'UPDATE mfa_challenges SET verified_at = NULL, method_type = NULL WHERE id = ? AND user_id = ? AND principal_type = ? AND verified_at IS NOT NULL',
       [challengeId, filter.userId, filter.principalType],
     )
+  }
+
+  async describeChallenge(challengeId: string, scope: MfaVerificationAuthScope): Promise<ChallengeCreationResult> {
+    const challenge = await this.getValidChallenge(challengeId, scope)
+    const availableMethods = this.toAvailableMethods(await this.getActiveMethods(scope.userId), toMfaPrincipal(scope.userId))
+    if (availableMethods.length === 0) {
+      throw new MfaVerificationServiceError('No MFA methods configured', 400, MFA_NO_METHODS_CONFIGURED_CODE)
+    }
+    return { challengeId: challenge.id, availableMethods }
+  }
+
+  private toAvailableMethods(methods: UserMfaMethod[], principal: MfaPrincipal): AvailableMethod[] {
+    return methods
+      .map((method) => {
+        const provider = this.mfaProviderRegistry.get(method.type)
+        if (!provider || !mfaProviderSupportsAudience(provider, audienceForPrincipal(principal))) return null
+        return {
+          type: provider.type,
+          label: provider.label,
+          icon: provider.icon,
+          ...(provider.components ? { components: provider.components } : {}),
+        }
+      })
+      .filter((item): item is AvailableMethod => item !== null)
   }
 
   /**

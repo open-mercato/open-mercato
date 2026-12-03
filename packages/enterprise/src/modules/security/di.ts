@@ -1,5 +1,5 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
-import { asClass } from 'awilix'
+import { asClass, asFunction } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { PasswordService } from './services/PasswordService'
 import { MfaProviderRegistry } from './lib/mfa-provider-registry'
@@ -17,6 +17,7 @@ import { CustomerMfaPrincipalResolver } from './services/CustomerMfaPrincipalRes
 import { PortalMfaGate } from './services/PortalMfaGate'
 import { CUSTOMER_AUTH_SECOND_FACTOR_GATE_DI_KEY } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGate'
 import { mfaProviders as defaultMfaProviders } from './security.mfa-providers'
+import { createLoginMfaAdmissionService } from './lib/login-mfa-admission'
 
 export function register(container: AppContainer) {
 
@@ -42,6 +43,9 @@ export function register(container: AppContainer) {
     mfaAdminService: asClass(MfaAdminService).scoped(),
     sudoChallengeService: asClass(SudoChallengeService).scoped(),
     [CUSTOMER_AUTH_SECOND_FACTOR_GATE_DI_KEY]: asClass(PortalMfaGate).scoped(),
+    loginMfaAdmissionService: asFunction((cradle: Record<string, unknown>) =>
+      createLoginMfaAdmissionService({ resolve: (name: string) => cradle[name] }),
+    ).proxy().scoped(),
   })
 }
 

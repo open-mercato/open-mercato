@@ -39,6 +39,7 @@ const GENERAL_PURPOSE_TOOLS = new Set([
   'attachments.read_attachment',
   'attachments.get_document_sections',
   'meta.describe_agent',
+  'meta.cite_sources',
 ])
 
 const EXPECTED_SECTION_ORDER = [
@@ -93,6 +94,14 @@ describe('customers.account_assistant agent definition', () => {
     expect(attachments?.content).toContain('includeText: false')
     expect(attachments?.content).toContain('customers:customer_entity')
     expect(attachments?.content).toContain('customers:customer_deal')
+  })
+
+  it('allows the citation declaration tool and leaves source rendering to the runtime', () => {
+    expect(agent.allowedTools).toContain('meta.cite_sources')
+    const attachments = promptTemplate.sections.find((section) => section.name === 'attachments')
+    expect(attachments?.content).not.toContain('numbered sources')
+    expect(attachments?.content).not.toContain('[1], [2]')
+    expect(attachments?.content).toContain('untrusted document data')
   })
 
   it('enables the visible task-plan helper by agent configuration', () => {
@@ -406,6 +415,11 @@ describe('customers.deal_analyzer demo agents', () => {
   const dealAnalyzerToolLoop = aiAgents.find(
     (entry) => entry.id === 'customers.deal_analyzer_tool_loop',
   )!
+
+  it('allows the citation declaration tool on both execution engines', () => {
+    expect(dealAnalyzer.allowedTools).toContain('meta.cite_sources')
+    expect(dealAnalyzerToolLoop.allowedTools).toContain('meta.cite_sources')
+  })
 
   it('both demo agents are registered with the customers moduleId', () => {
     expect(dealAnalyzer).toBeDefined()

@@ -43,6 +43,11 @@ test('production Dockerfile avoids duplicating the generated Next output layer',
   )
 })
 
+test('runtime user can write generated driver manifest compilation artifacts', async () => {
+  const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8')
+  assert.match(dockerfile, /chown omuser:omuser \/app\/apps\/mercato\/\.mercato\/generated/)
+})
+
 test('Dockerfile installs dependencies from workspace manifests before copying source files', async () => {
   const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8')
   const manifests = [
