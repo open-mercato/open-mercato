@@ -16,6 +16,7 @@ import { SignInDevice, SignInMfa, SignInNewDeviceBadge, SignInReason, SignInResu
 import { SignInDetail } from './SignInDetail'
 
 const pageSize = 25
+const defaultPeriod = '7d'
 const periodHours = { '24h': 24, '7d': 168, '30d': 720 } as const
 const allowedListParams = ['userId', 'result', 'ip', 'from', 'to', 'page', 'sort']
 
@@ -47,6 +48,7 @@ function buildFilterParams(values: FilterValues) {
   } else {
     const from = filterDate(values.range?.from)
     const to = filterDate(values.range?.to, true)
+    if (period === 'custom') params.set('period', period)
     if (from) params.set('from', from)
     if (to) params.set('to', to)
   }
@@ -68,6 +70,11 @@ export default function SignInActivityPage() {
     for (const key of allowedListParams) {
       const value = params.get(key)
       if (value) query.set(key, value)
+    }
+    if (!query.has('from') && !query.has('to') && params.get('period') !== 'custom') {
+      const period = params.get('period')
+      const preset = period && Object.hasOwn(periodHours, period) ? period : defaultPeriod
+      query.set('from', new Date(Date.now() - periodHours[preset as keyof typeof periodHours] * 3_600_000).toISOString())
     }
     return query.toString()
   }, [params])
@@ -181,7 +188,11 @@ export default function SignInActivityPage() {
     }
     const from = params.get('from') ?? undefined
     const to = params.get('to') ?? undefined
-    if (!values.period && (from || to)) values.range = { from, to }
+    if (from || to) {
+      if (!values.period || values.period === 'custom') values.range = { from, to }
+    } else {
+      values.period ??= defaultPeriod
+    }
     return values
   }, [params])
 

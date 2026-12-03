@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
+import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
   cancelWorkflowInstanceIfExists,
@@ -129,4 +131,80 @@ test.describe('TC-AGENT-ACC-008: workflow INVOKE_AGENT honours the agent invoke 
       await deleteWorkflowDefinitionIfExists(request, adminToken, definitionId)
     }
   })
+})
+
+test('TC-AGENT-ACC-008: an event grant failure is localized for the viewer without changing its stored error', async ({
+  baseURL,
+  context,
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000)
+  const token = await getAuthToken(request, 'admin')
+  const { tenantId, organizationId } = getTokenContext(token)
+  const stamp = uniqueStamp()
+  const definition = buildDeniedInvokeDefinition(stamp)
+  let definitionId: string | null = null
+  let personId: string | null = null
+  let instanceId: string | null = null
+
+  try {
+    const created = await apiRequest(request, 'POST', '/api/workflows/definitions', {
+      token,
+      data: {
+        ...definition,
+        grantedFeatures: [],
+        definition: {
+          ...definition.definition,
+          triggers: [
+            { triggerId: 'contact-created', name: 'Contact created', eventPattern: 'customers.person.created', enabled: true },
+          ],
+        },
+      },
+    })
+    const createdBody = await readJsonSafe<DefinitionCreateBody>(created)
+    expect(created.status()).toBe(201)
+    definitionId = createdBody?.data?.id ?? null
+    expect(definitionId).toBeTruthy()
+
+    personId = await createPersonFixture(request, token, {
+      firstName: 'Workflow',
+      lastName: `Grant ${stamp}`,
+      displayName: `Workflow Grant ${stamp}`,
+    })
+    await expect.poll(async () => {
+      const response = await apiRequest(request, 'GET', `/api/workflows/instances?workflowId=${encodeURIComponent(definition.workflowId)}`, { token })
+      const body = await readJsonSafe<{
+        data?: Array<{ id: string; status: string; context?: { id?: string; entityId?: string } }>
+      }>(response)
+      const row = body?.data?.find((item) => item.context?.id === personId || item.context?.entityId === personId)
+      instanceId = row?.id ?? null
+      return row?.status
+    }).toBe('FAILED')
+    expect(instanceId).toBeTruthy()
+    const detail = await apiRequest(request, 'GET', `/api/workflows/instances/${instanceId}`, { token })
+    const body = await readJsonSafe<{ data?: { errorMessage?: string; errorDetails?: { code?: string } } }>(detail)
+    expect(body?.data?.errorDetails?.code).toBe('invoke_agent_trigger_grant_required')
+    const rawMessage = body?.data?.errorMessage
+    expect(rawMessage).toContain('Grant this workflow the features the agent needs')
+
+    expect(baseURL).toBeTruthy()
+    await context.addCookies([
+      { name: 'auth_token', value: token, url: baseURL! },
+      { name: 'om_selected_tenant', value: tenantId, url: baseURL! },
+      { name: 'om_selected_org', value: organizationId, url: baseURL! },
+      { name: 'locale', value: 'pl', url: baseURL! },
+    ])
+    await acknowledgeGlobalNotices(page)
+    await page.goto(`/backend/instances/${instanceId}`)
+    const guidance = page.getByText('Nadaj temu przepływowi pracy uprawnienia wymagane przez agenta, zanim uruchomisz go za pomocą zdarzenia.', { exact: true })
+    await expect(guidance).toBeVisible()
+    await expect(page.getByText(rawMessage!, { exact: true })).toHaveCount(0)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(guidance).toBeVisible()
+  } finally {
+    await cancelWorkflowInstanceIfExists(request, token, instanceId)
+    await deleteWorkflowDefinitionIfExists(request, token, definitionId)
+    if (personId) await deleteEntityIfExists(request, token, '/api/customers/people', personId)
+  }
 })

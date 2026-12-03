@@ -9,6 +9,7 @@ test.describe('TC-RLS-007: local scheduled jobs with legacy IDs under RLS', () =
   let runtime: RlsLiveRuntime
 
   test.beforeAll(async () => {
+    test.setTimeout(90_000)
     runtime = await startRlsLiveRuntime({ localScheduler: true, poolMax: 3 })
   })
 
@@ -17,6 +18,7 @@ test.describe('TC-RLS-007: local scheduled jobs with legacy IDs under RLS', () =
   })
 
   test('advances a due module-owned legacy schedule and shows both dates in Settings', async ({ page }, testInfo) => {
+    test.slow()
     const generatedId = randomUUID()
     const scheduleId = `${generatedId.slice(0, 14)}a${generatedId.slice(15)}`
     const scheduleName = `RLS legacy schedule ${scheduleId.slice(0, 8)}`

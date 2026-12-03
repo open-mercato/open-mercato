@@ -410,3 +410,28 @@ export class SignInNotificationIntent {
   @Property({ name: 'delivered_at', type: Date, nullable: true })
   deliveredAt?: Date | null
 }
+
+@Entity({ tableName: 'mfa_verification_states' })
+@Unique({ properties: ['tenantId', 'userId'] })
+export class MfaVerificationState {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'user_id', type: 'uuid' })
+  userId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ type: 'integer', default: 0 })
+  attempts: number = 0
+
+  @Property({ name: 'reset_at', type: Date })
+  resetAt!: Date
+
+  @Property({ name: 'locked_until', type: Date, nullable: true })
+  lockedUntil?: Date | null
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}

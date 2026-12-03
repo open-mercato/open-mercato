@@ -139,6 +139,10 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
         onOpenChange(false)
         return
       }
+      if (outcome.kind === 'conflict') {
+        setErrorMessage(t('agent_orchestrator.evalSets.import.conflict', { caseKeys: outcome.caseKeys.join(', ') }))
+        return
+      }
       if (outcome.kind === 'invalid') {
         setIssues(outcome.issues)
         setErrorMessage(t('agent_orchestrator.evalSets.import.invalid'))

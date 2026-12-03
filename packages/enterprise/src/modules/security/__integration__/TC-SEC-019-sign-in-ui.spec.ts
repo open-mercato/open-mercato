@@ -3,7 +3,8 @@ import { expect, request as playwrightRequest, test, type APIRequestContext } fr
 import {
   createActivityFixture, expectActivityCount, expectLoginToken, firefoxLinux, signIn,
 } from './helpers/signInActivityFixtures'
-import { setAuthCookie } from './helpers/securityFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { decodeJwtPayload, setAuthCookie } from './helpers/securityFixtures'
 
 type Fixture = Awaited<ReturnType<typeof createActivityFixture>>
 type Actor = Awaited<ReturnType<Fixture['createActor']>>
@@ -84,4 +85,28 @@ test('TC-SEC-019: a delegated sign-in auditor cannot navigate to user security',
   const drawer = page.getByRole('dialog', { name: 'Sign-in details' })
   await expect(drawer.getByRole('link', { name: 'All sign-ins for this user' })).toBeVisible()
   await expect(drawer.getByRole('link', { name: 'Open user security' })).toHaveCount(0)
+})
+
+test('TC-SEC-019: defaults to seven days and includes older rows when expanded', async ({ page, baseURL }) => {
+  if (!baseURL) throw new Error('[internal] Browser integration tests require a base URL')
+  const historyActor = await fixture.createActor()
+  const historyToken = expectLoginToken(await signIn(historyActor))
+  const { tenantId } = decodeJwtPayload(historyToken)
+  if (!fixtureRequest) throw new Error('[internal] Missing activity fixture request')
+  const [older] = await expectActivityCount(fixtureRequest, fixture.adminToken, { userId: historyActor.userId }, 1)
+  await withClient((client) => client.query(
+    "update security_sign_in_attempts set occurred_at = now() - interval '10 days' where id = $1 and tenant_id = $2 and user_id = $3",
+    [older.id, tenantId, historyActor.userId],
+  ))
+  await expectActivityCount(fixtureRequest, fixture.adminToken, { userId: historyActor.userId }, 1)
+  await page.context().addCookies([{ name: 'om_selected_org', value: historyActor.organizationId, url: baseURL }])
+  await setAuthCookie(page, fixture.adminToken)
+  await page.goto(`/backend/security/sign-ins?userId=${historyActor.userId}`)
+  await expect(page.getByText('No sign-ins recorded', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Filters' }).click()
+  const period = page.getByRole('combobox').filter({ hasText: 'Last 7 days' })
+  await period.click()
+  await page.getByRole('option', { name: 'Last 30 days' }).click()
+  await page.getByRole('button', { name: 'Apply', exact: true }).first().click()
+  await expect(page.getByRole('row').filter({ hasText: historyActor.email })).toHaveCount(1)
 })
