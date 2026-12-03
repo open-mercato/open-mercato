@@ -16,11 +16,7 @@ import {
   dismissNotificationIfExists,
 } from '@open-mercato/core/helpers/integration/notificationsFixtures'
 
-<<<<<<< HEAD
 const PASSWORD = 'QaValid1!Pass'
-=======
-const PASSWORD = 'Valid1!Pass'
->>>>>>> a4e729a757 (fix(notifications): align mark-all-read scope and keep translated bell controls visible (#9357))
 
 type UserSession = { token: string; selectedOrgId?: string }
 
