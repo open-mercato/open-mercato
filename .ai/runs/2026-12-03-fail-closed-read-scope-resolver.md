@@ -35,6 +35,8 @@ Phase 2 imports the `ReadScope` type and the `unsafeCreateReadScope` constructor
 
 ## Progress
 
+PR: #11603
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: `ReadScope` primitives in shared
