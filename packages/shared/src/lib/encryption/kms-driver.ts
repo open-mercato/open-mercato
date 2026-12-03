@@ -292,63 +292,73 @@ export function readKmsDriverManifest(manifest: KmsDriverManifest): unknown[] {
 
 class SelectedKmsDriverService implements KmsService {
   private closed = false
+  readonly getTenantReadDeks?: KmsService['getTenantReadDeks']
 
   constructor(
     private readonly driverId: string,
     private readonly inner: KmsService,
-  ) {}
+  ) {
+    if (typeof inner.getTenantReadDeks === 'function') {
+      const readDeks = inner.getTenantReadDeks.bind(inner)
+      this.getTenantReadDeks = async (tenantId) => {
+        const deks = await this.call(() => readDeks(tenantId))
+        if (!Array.isArray(deks)) throw unavailableError(this.driverId, 'invalid_key')
+        return deks.map((dek) => this.validate(dek, tenantId))
+      }
+    }
+  }
 
   markClosed(): void {
     this.closed = true
   }
 
   /**
-   * A selected driver never reports itself unhealthy while it is open: several legacy guards read
+   * A selected driver must never report itself unhealthy: several legacy guards read
    * `isHealthy() === false` as "encryption paused" and would write plaintext. Dependency failures
    * surface as thrown `KMS_UNAVAILABLE` errors instead, and readiness is reported by
    * `probeKmsDriverReadiness()`.
    */
   isHealthy(): boolean {
-    return !this.closed
+    this.ensureOpen()
+    return true
   }
 
   private ensureOpen(): void {
     if (this.closed) throw unavailableError(this.driverId, 'closed')
   }
 
-  private validate(dek: TenantDek | null, tenantId: string): TenantDek | null {
-    if (dek === null) return null
+  private validate(dek: TenantDek, tenantId: string): TenantDek {
     if (!isRecord(dek) || dek.tenantId !== tenantId || !isDekKey(dek.key)) {
       throw unavailableError(this.driverId, 'invalid_key')
     }
     return { tenantId, key: dek.key, fetchedAt: typeof dek.fetchedAt === 'number' ? dek.fetchedAt : Date.now() }
   }
 
-  private async call(tenantId: string, op: () => Promise<TenantDek | null>): Promise<TenantDek | null> {
+  private async call<T>(op: () => Promise<T>): Promise<T> {
     this.ensureOpen()
-    let dek: TenantDek | null
     try {
-      dek = await op()
+      return await op()
     } catch (error) {
       if (error instanceof TenantDataEncryptionError) throw error
       throw unavailableError(this.driverId, 'dependency', error)
     }
-    return this.validate(dek, tenantId)
   }
 
-  getTenantDek(tenantId: string): Promise<TenantDek | null> {
-    return this.call(tenantId, () => this.inner.getTenantDek(tenantId))
+  async getTenantDek(tenantId: string): Promise<TenantDek | null> {
+    const dek = await this.call(() => this.inner.getTenantDek(tenantId))
+    return dek === null ? null : this.validate(dek, tenantId)
   }
 
   async createTenantDek(tenantId: string): Promise<TenantDek | null> {
-    const dek = await this.call(tenantId, () => this.inner.createTenantDek(tenantId))
-    if (!dek) throw unavailableError(this.driverId, 'not_provisioned')
-    return dek
+    const dek = await this.call(() => this.inner.createTenantDek(tenantId))
+    if (dek === null) throw unavailableError(this.driverId, 'not_provisioned')
+    return this.validate(dek, tenantId)
   }
 
   getCachedTenantDek(tenantId: string): TenantDek | null {
     if (this.closed || typeof this.inner.getCachedTenantDek !== 'function') return null
-    return this.validate(this.inner.getCachedTenantDek(tenantId), tenantId)
+    const dek = this.inner.getCachedTenantDek(tenantId)
+    return dek === null ? null : this.validate(dek, tenantId)
   }
 
   invalidateDek(tenantId: string): void {
@@ -469,11 +479,15 @@ async function withDeadline<T>(
   }
 }
 
-async function closeQuietly(driverId: string, instance: KmsDriverInstance): Promise<void> {
+async function closeQuietly(
+  driverId: string,
+  instance: KmsDriverInstance,
+  timeoutMs = readPositiveInt(process.env, KMS_DRIVER_STARTUP_TIMEOUT_ENV, DEFAULT_STARTUP_TIMEOUT_MS),
+): Promise<void> {
   try {
-    await instance.close()
-  } catch (error) {
-    logger.warn('KMS driver close failed', { driver: driverId, err: error })
+    await withDeadline(timeoutMs, () => Promise.resolve(instance.close()))
+  } catch {
+    logger.warn('KMS driver close failed', { driver: driverId })
   }
 }
 
@@ -492,11 +506,10 @@ function isEncryptionDebugEnabledInEnv(env: KmsDriverEnv): boolean {
   return parseBooleanToken(env.TENANT_DATA_ENCRYPTION_DEBUG ?? '') === true
 }
 
-async function loadManifestIfNeeded(current: KmsDriverState): Promise<void> {
+async function loadManifestIfNeeded(current: KmsDriverState, expiresAt: number): Promise<void> {
   while (current.manifest && !current.manifest.loaded) {
     const manifest = current.manifest
-    manifest.pending ??= Promise.resolve()
-      .then(manifest.load)
+    manifest.pending ??= withDeadline(remainingStartupMs(expiresAt), () => manifest.load())
       .then((loaded) => {
         if (current.manifest !== manifest) return
         current.registrations = readKmsDriverManifest(loaded)
@@ -519,10 +532,18 @@ function sanitizeIssues(issues: ReadonlyArray<SettingsParseIssue>): KmsDriverSet
   }))
 }
 
+function remainingStartupMs(expiresAt: number): number {
+  const remaining = expiresAt - Date.now()
+  if (remaining <= 0) throw new KmsDriverError('unavailable', '[internal] The KMS driver did not answer before its deadline.')
+  return remaining
+}
+
 async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDriverEnv): Promise<PreparedKmsDriver> {
   const current = state()
   const epoch = current.epoch
-  await loadManifestIfNeeded(current)
+  const startupMs = options.startupTimeoutMs ?? readPositiveInt(env, KMS_DRIVER_STARTUP_TIMEOUT_ENV, DEFAULT_STARTUP_TIMEOUT_MS)
+  const expiresAt = Date.now() + startupMs
+  await loadManifestIfNeeded(current, expiresAt)
   const registrations = validateKmsDriverRegistrations(current.registrations)
   const registration = registrations.find((entry) => entry.id === id)
   if (!registration) {
@@ -540,10 +561,9 @@ async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDr
     )
   }
 
-  const deadlineMs = options.startupTimeoutMs ?? readPositiveInt(env, KMS_DRIVER_STARTUP_TIMEOUT_ENV, DEFAULT_STARTUP_TIMEOUT_MS)
   let definition: KmsDriverDefinition
   try {
-    definition = await withDeadline(deadlineMs, () => Promise.resolve().then(() => registration.load()))
+    definition = await withDeadline(remainingStartupMs(expiresAt), () => Promise.resolve().then(() => registration.load()))
   } catch (error) {
     throw new KmsDriverError('load_failed', `[internal] The ${id} KMS driver package could not be loaded.`, { cause: error })
   }
@@ -580,6 +600,7 @@ async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDr
   const driverLogger = logger.child({ driver: id })
   let instance: KmsDriverInstance
   try {
+    const deadlineMs = remainingStartupMs(expiresAt)
     instance = await withDeadline(
       deadlineMs,
       (signal) => Promise.resolve(definition.create(parsed.data, {
@@ -593,19 +614,24 @@ async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDr
   } catch (error) {
     throw new KmsDriverError('unavailable', `[internal] The ${id} KMS driver could not start.`, { cause: error })
   }
-  if (!isRecord(instance) || !isRecord(instance.service) || typeof instance.probe !== 'function' || typeof instance.close !== 'function') {
-    await (isRecord(instance) && typeof instance.close === 'function' ? closeQuietly(id, instance) : Promise.resolve())
+  if (!isRecord(instance) || !isRecord(instance.service)
+    || typeof instance.service.getTenantDek !== 'function' || typeof instance.service.createTenantDek !== 'function'
+    || typeof instance.service.isHealthy !== 'function' || typeof instance.probe !== 'function' || typeof instance.close !== 'function') {
+    if (isRecord(instance) && typeof instance.close === 'function') {
+      await closeQuietly(id, instance, Math.max(1, expiresAt - Date.now()))
+    }
     throw new KmsDriverError('descriptor_mismatch', `[internal] The ${id} KMS driver returned an incomplete instance.`)
   }
   try {
+    const deadlineMs = remainingStartupMs(expiresAt)
     await withDeadline(deadlineMs, (signal) => instance.probe({ signal, deadlineMs }))
   } catch (error) {
-    await closeQuietly(id, instance)
+    await closeQuietly(id, instance, Math.max(1, expiresAt - Date.now()))
     throw new KmsDriverError('unavailable', `[internal] The ${id} KMS driver failed its startup readiness check.`, { cause: error })
   }
 
   if (state() !== current || current.epoch !== epoch) {
-    await closeQuietly(id, instance)
+    await closeQuietly(id, instance, Math.max(1, expiresAt - Date.now()))
     throw new KmsDriverError('closed', `[internal] The ${id} KMS driver was closed while it was starting.`)
   }
   const active: ActiveKmsDriver = {

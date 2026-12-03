@@ -353,9 +353,17 @@ async function prepareSelectedKmsDriver(): Promise<void> {
   const state = globalThis as typeof globalThis & { [KMS_DRIVER_SHUTDOWN_KEY]?: boolean }
   if (state[KMS_DRIVER_SHUTDOWN_KEY]) return
   state[KMS_DRIVER_SHUTDOWN_KEY] = true
-  const shutdown = () => { void closeKmsDriver() }
-  process.once('SIGTERM', shutdown)
-  process.once('SIGINT', shutdown)
+  process.once('beforeExit', () => { void closeKmsDriver() })
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.prependOnceListener(signal, () => {
+      // A signal listener suppresses Node's default termination. Preserve it when this is
+      // the sole listener, and leave graceful shutdown to the process owner otherwise.
+      const useDefaultTermination = process.listenerCount(signal) === 0
+      void closeKmsDriver().finally(() => {
+        if (useDefaultTermination) process.kill(process.pid, signal)
+      })
+    })
+  }
 }
 
 function getProcessKmsService(): KmsService {

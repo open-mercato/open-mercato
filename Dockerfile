@@ -556,6 +556,7 @@ RUN mkdir -p /app/apps/mercato/storage
 COPY docker/scripts/init-storage.sh /usr/local/sbin/om-init-storage
 
 RUN adduser -D -u 1001 omuser \
+ && chown omuser:omuser /app/apps/mercato/.mercato/generated \
  && chown -R omuser:omuser /app/apps/mercato/storage \
  && chown root:root /usr/local/sbin/om-init-storage \
  && chmod 0755 /usr/local/sbin/om-init-storage \

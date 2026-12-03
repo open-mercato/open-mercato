@@ -19,7 +19,9 @@ import {
   type KmsDriverInstance,
 } from '../kms-driver'
 import { createKmsService, type KmsService, type TenantDek } from '../kms'
-import { TenantDataEncryptionError } from '../aes'
+import { encryptWithAesGcm, TenantDataEncryptionError } from '../aes'
+import { decryptCustomFieldValue } from '../customFieldValues'
+import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 
 const DEK_A = Buffer.alloc(32, 1).toString('base64')
 const DEK_B = Buffer.alloc(32, 2).toString('base64')
@@ -249,6 +251,19 @@ describe('prepareKmsDriver', () => {
     await expectCode(prepareKmsDriver(), 'descriptor_mismatch')
   })
 
+  it.each(['getTenantDek', 'createTenantDek', 'isHealthy'] as const)('rejects a driver without %s before its readiness probe', async (method) => {
+    const close = jest.fn()
+    const probe = jest.fn(async () => undefined)
+    const service = { ...createFakeService(new Map()), [method]: undefined }
+    const create = jest.fn(async () => ({ service, probe, close }))
+    setKmsDriverRegistrations([register('example/a', fakeDriver('example/a', { create }))])
+    process.env.OM_KMS_DRIVER = 'example/a'
+    await expectCode(prepareKmsDriver(), 'descriptor_mismatch')
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(probe).not.toHaveBeenCalled()
+    await expectCode(probeKmsDriverReadiness(), 'not_initialized')
+  })
+
   it('wraps a load failure without leaking the cause message', async () => {
     setKmsDriverRegistrations([defineKmsDriverRegistration({
       packageMetadata: packageMetadata('example/a'),
@@ -278,6 +293,48 @@ describe('prepareKmsDriver', () => {
     await expectCode(prepareKmsDriver(), 'unavailable')
     expect(close).toHaveBeenCalledTimes(1)
     expect(() => createKmsService()).toThrow(expect.objectContaining({ code: 'not_initialized' }))
+  })
+
+  it('bounds manifest loading and retries its loader after a timeout', async () => {
+    const manifest = { kmsDrivers: [register('example/a', fakeDriver('example/a'))] }
+    const load = jest.fn(async () => manifest).mockImplementationOnce(() => new Promise(() => undefined))
+    setKmsDriverManifestLoader(load)
+    process.env.OM_KMS_DRIVER = 'example/a'
+    await expectCode(prepareKmsDriver({ startupTimeoutMs: 20 }), 'unavailable')
+    await expectCode(probeKmsDriverReadiness(), 'not_initialized')
+    await expect(prepareKmsDriver()).resolves.toMatchObject({ id: 'example/a' })
+    expect(load).toHaveBeenCalledTimes(2)
+  })
+
+  it('shares one startup budget across manifest loading and probing', async () => {
+    jest.useFakeTimers()
+    try {
+      const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+      const close = jest.fn()
+      const registration = register('example/a', fakeDriver('example/a', { close, probe: () => wait(60) }))
+      setKmsDriverManifestLoader(async () => {
+        await wait(60)
+        return { kmsDrivers: [registration] }
+      })
+      process.env.OM_KMS_DRIVER = 'example/a'
+      const failure = expectCode(prepareKmsDriver({ startupTimeoutMs: 100 }), 'unavailable')
+      await jest.advanceTimersByTimeAsync(120)
+      await failure
+      expect(close).toHaveBeenCalledTimes(1)
+      await expectCode(probeKmsDriverReadiness(), 'not_initialized')
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('returns startup failure when the failed instance cannot finish closing', async () => {
+    const close = jest.fn(() => new Promise<void>(() => undefined))
+    const probe = async () => { throw new Error('dependency unavailable') }
+    setKmsDriverRegistrations([register('example/a', fakeDriver('example/a', { close, probe }))])
+    process.env.OM_KMS_DRIVER = 'example/a'
+    await expectCode(prepareKmsDriver({ startupTimeoutMs: 20 }), 'unavailable')
+    expect(close).toHaveBeenCalledTimes(1)
+    await expectCode(probeKmsDriverReadiness(), 'not_initialized')
   })
 
   it('times out a hanging factory', async () => {
@@ -372,6 +429,22 @@ describe('selected driver service safety', () => {
     await expect(shortKey.getTenantDek('tenant-1')).rejects.toMatchObject({ code: 'KMS_UNAVAILABLE' })
   })
 
+  it('reads previously encrypted data with the selected driver’s own historical keys', async () => {
+    const tenantId = 'tenant-with-previous-key'
+    const previous = { tenantId, key: DEK_B, fetchedAt: Date.now() }
+    const getTenantReadDeks = jest.fn(async () => [previous])
+    const kms = await activate(createFakeService(new Map([[tenantId, DEK_A]]), { getTenantReadDeks }))
+    const encryption = new TenantDataEncryptionService({} as never, { kms, isolatedKeyCache: true })
+    const stored = encryptWithAesGcm('Synthetic note', DEK_B).value
+    await expect(decryptCustomFieldValue(stored, tenantId, encryption)).resolves.toBe('Synthetic note')
+    expect(getTenantReadDeks).toHaveBeenCalledWith(tenantId)
+    getTenantReadDeks.mockResolvedValueOnce([{ ...previous, tenantId: 'other-tenant' }])
+    await expect(kms.getTenantReadDeks?.(tenantId)).rejects.toMatchObject({ code: 'KMS_UNAVAILABLE' })
+    await closeKmsDriver()
+    await expect(kms.getTenantReadDeks?.(tenantId)).rejects.toMatchObject({ code: 'KMS_UNAVAILABLE' })
+    expect(getTenantReadDeks).toHaveBeenCalledTimes(2)
+  })
+
   it('never reports a null create as success', async () => {
     const service = await activate(createFakeService(new Map(), { createTenantDek: async () => null }))
     await expect(service.createTenantDek('tenant-1')).rejects.toMatchObject({ code: 'KMS_UNAVAILABLE' })
@@ -386,7 +459,10 @@ describe('selected driver service safety', () => {
     await closeKmsDriver()
     await closeKmsDriver()
     expect(close).toHaveBeenCalledTimes(1)
-    expect(service.isHealthy()).toBe(false)
+    expect(() => service.isHealthy()).toThrow(expect.objectContaining({ code: 'KMS_UNAVAILABLE' }))
+    const encryption = new TenantDataEncryptionService({} as never, { kms: service, isolatedKeyCache: true })
+    await expect(encryption.encryptEntityPayload('test:person', { name: 'Sample' }, 'tenant-1'))
+      .rejects.toMatchObject({ code: 'KMS_UNAVAILABLE' })
     await expect(service.getTenantDek('tenant-1')).rejects.toMatchObject({ code: 'KMS_UNAVAILABLE' })
   })
 })
