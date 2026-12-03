@@ -64,4 +64,4 @@ PR: #11603
 - [x] 3.5 Migrate the three audit-log routes to resolveReadScope and the bridge (D2 flips) — 1bfcd05a9c
 - [x] 3.6 Migrate sales, customers and warranty_claims callers and listByCorrelationKeys — 34701e92e4, 0136f0503c, c355917f10
 - [x] 3.7 D2a case in TC-AUD-021 — a885373346
-- [ ] 3.8 Deprecations, UPGRADE_NOTES, BACKWARD_COMPATIBILITY entry, docs page and sidebar
+- [x] 3.8 Deprecations, UPGRADE_NOTES, BACKWARD_COMPATIBILITY entry, docs page and sidebar — 606f1e3107
