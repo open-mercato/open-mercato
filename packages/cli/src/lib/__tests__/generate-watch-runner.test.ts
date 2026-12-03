@@ -15,10 +15,11 @@ jest.mock('../generators', () => ({
   generateModulePackageSources: jest.fn(),
   generateWebResearchAdapters: jest.fn(),
   generateCacheProviders: jest.fn(),
+  generateQueueProviders: jest.fn(),
   generateOpenApi: jest.fn(),
 }))
 
-const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'openapi']
+const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'queue-providers', 'openapi']
 const calls: GenerateWatchGroup[] = []
 const unchanged = { filesWritten: [], filesUnchanged: ['unchanged'], errors: [] }
 
@@ -38,6 +39,7 @@ describe('runGenerateWatchSuite', () => {
     jest.mocked(generators.generateModulePackageSources).mockImplementation(async () => { calls.push('package-sources'); return unchanged })
     jest.mocked(generators.generateWebResearchAdapters).mockImplementation(async () => { calls.push('web-research-adapters'); return unchanged })
     jest.mocked(generators.generateCacheProviders).mockImplementation(async () => { calls.push('cache-providers'); return unchanged })
+    jest.mocked(generators.generateQueueProviders).mockImplementation(async () => { calls.push('queue-providers'); return unchanged })
     jest.mocked(generators.generateOpenApi).mockImplementation(async () => { calls.push('openapi'); return unchanged })
   })
 
@@ -49,12 +51,17 @@ describe('runGenerateWatchSuite', () => {
     expect(generators.generateModuleRegistries).toHaveBeenCalledWith({ resolver, quiet: true, outputGroups: ['api-routes'] })
   })
 
-  it('regenerates only the cache provider registry when the manifest appears or disappears', async () => {
-    jest.mocked(generators.generateCacheProviders).mockResolvedValueOnce({
+  it.each([
+    ['cache-providers', generators.generateCacheProviders],
+    ['queue-providers', generators.generateQueueProviders],
+  ] as const)('regenerates only the %s registry when the manifest appears or disappears', async (group, generate) => {
+    jest.mocked(generate).mockResolvedValueOnce({
       ...unchanged,
-      filesWritten: ['/virtual/cache-providers.generated.ts'],
+      filesWritten: [`/virtual/${group}.generated.ts`],
     })
-    expect(await runGenerateWatchSuite(true, selectedPlan(['cache-providers']))).toBe(true)
+    expect(await runGenerateWatchSuite(true, selectedPlan([group]))).toBe(true)
+    expect(calls).toEqual([])
+    expect(generate).toHaveBeenCalledTimes(1)
     expect(generators.generateModuleRegistries).not.toHaveBeenCalled()
     expect(generators.generateOpenApi).not.toHaveBeenCalled()
   })

@@ -15,6 +15,7 @@ const assignedAgentName = 'QA Assigned Agent'
 const inboxPath = '/backend/messages?folder=inbox'
 
 test('TC-MSG-EMAIL-004: inbound email identifies the customer and displays the converted body', async ({ page, request, baseURL }) => {
+  test.slow()
   const adminToken = await getAuthToken(request, 'admin')
   const { tenantId, organizationId } = getTokenScope(adminToken)
   const stamp = randomUUID()

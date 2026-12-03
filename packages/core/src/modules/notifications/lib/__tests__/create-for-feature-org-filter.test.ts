@@ -206,4 +206,40 @@ describe('notification service createForFeature organization filtering', () => {
       'user-2',
     ])
   })
+
+  it('requires the additional features too and keeps them out of the stored notification', async () => {
+    const entityManager = buildEntityManager()
+    const userHasAllFeatures = jest.fn(async (userId: string) => userId === 'user-both')
+    const container = { resolve: jest.fn(() => ({ userHasAllFeatures })) }
+    getRecipientsMock.mockResolvedValue(['user-both', 'user-one'])
+    const service = createNotificationService({
+      em: entityManager as never,
+      eventBus: { emit: jest.fn().mockResolvedValue(undefined) },
+      container,
+    })
+
+    const result = await service.createForFeature(
+      { ...buildInput(), additionalRequiredFeatures: ['trace.view'] },
+      { tenantId, organizationId },
+    )
+
+    expect(result).toHaveLength(1)
+    expect(userHasAllFeatures).toHaveBeenCalledWith('user-one', [requiredFeature, 'trace.view'], { tenantId, organizationId })
+    expect(entityManager.create.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ recipientUserId: 'user-both' }))
+    expect(entityManager.create.mock.calls[0]?.[1]).not.toHaveProperty('additionalRequiredFeatures')
+  })
+
+  it('fails closed when additional features are asked for without organization filtering', async () => {
+    const entityManager = buildEntityManager()
+    getRecipientsMock.mockResolvedValue(['user-1'])
+    const service = createNotificationService({
+      em: entityManager as never,
+      eventBus: { emit: jest.fn().mockResolvedValue(undefined) },
+    })
+
+    await expect(
+      service.createForFeature({ ...buildInput(false), additionalRequiredFeatures: ['trace.view'] }, { tenantId, organizationId }),
+    ).resolves.toEqual([])
+    expect(entityManager.create).not.toHaveBeenCalled()
+  })
 })

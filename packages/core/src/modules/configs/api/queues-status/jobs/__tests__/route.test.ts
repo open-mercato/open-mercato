@@ -43,6 +43,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 }))
 
 import { GET } from '../route'
+import { QueueIntrospectionUnavailableError } from '@open-mercato/queue'
 import { QUEUE_STATUS_ERROR_CODES } from '../../../../lib/queue-status-telemetry'
 
 beforeEach(() => {
@@ -57,6 +58,13 @@ function request(query: string) {
 }
 
 describe('GET /api/configs/queues-status/jobs (Tier 2)', () => {
+  it('returns 503 when the external queue has no job inspector', async () => {
+    inspectRecentJobs.mockRejectedValueOnce(new QueueIntrospectionUnavailableError())
+    const res = await GET(request('queue=my-queue'))
+    expect(res.status).toBe(503)
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
   it('returns 401 when unauthenticated', async () => {
     authState.auth = null
     const res = await GET(request('queue=my-queue'))

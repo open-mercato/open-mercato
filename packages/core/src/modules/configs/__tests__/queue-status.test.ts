@@ -55,6 +55,23 @@ describe('buildQueueStatusSnapshot', () => {
     expect(snapshot.queues[0].fidelity).toBe('partial')
   })
 
+  it('reports an external queue as unavailable without retrying against the baseline', async () => {
+    mockListRegisteredQueues.mockReturnValue([{ queue: 'queue-a', workerIds: [], concurrency: null }])
+    mockResolveStatusQueue.mockImplementationOnce(() => { throw new QueueIntrospectionUnavailableError() })
+    jest.mocked(registry.currentQueueStrategy).mockReturnValueOnce('async')
+
+    const snapshot = await buildQueueStatusSnapshot()
+
+    expect(snapshot.queues[0]).toMatchObject({
+      error: 'queue_unavailable',
+      fidelity: 'partial',
+      failedJobsUnavailable: true,
+      inFlightUnavailable: true,
+    })
+    expect(mockResolveStatusQueue).toHaveBeenCalledTimes(1)
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
   it('narrows to a single queue via ?queue= and returns an empty, non-erroring snapshot for an unknown name', async () => {
     mockListRegisteredQueues.mockReturnValue([
       { queue: 'queue-a', workerIds: [], concurrency: null },

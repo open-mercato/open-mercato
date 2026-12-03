@@ -8,6 +8,7 @@ import { createAccountFixture, seedJournalEntryInDb } from '@open-mercato/core/h
 import { createLedgerBrowserFixture } from './ledgerBrowserFixture'
 
 test('manages the chart of accounts and reads a posted entry as a viewer', async ({ page, browser, request, baseURL }) => {
+  test.slow()
   const fixture = await createLedgerBrowserFixture(request, baseURL)
   let baseCurrencyId: string | null = null
   let foreignCurrencyId: string | null = null

@@ -58,6 +58,8 @@
     "@open-mercato/gus-regon": "workspace:*",
     "@open-mercato/onboarding": "workspace:*",
     "@open-mercato/queue": "workspace:*",
+    "@open-mercato/queue-provider-bullmq": "workspace:*",
+    "@open-mercato/queue-provider-local": "workspace:*",
     "@open-mercato/scheduler": "workspace:*",
     "@open-mercato/search": "workspace:*",
     "@open-mercato/shared": "workspace:*",

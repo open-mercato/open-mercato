@@ -133,6 +133,9 @@ export default function LoginPage() {
   const requireRole = (searchParams.get('requireRole') || searchParams.get('role') || '').trim()
   const requireFeature = (searchParams.get('requireFeature') || '').trim()
   const redirectParam = searchParams.get('redirect') || ''
+  const hasPendingMfaChallenge = Boolean(
+    (searchParams.get('mfa') || '').trim() && (searchParams.get('challengeId') || '').trim(),
+  )
   const requiredRoles = requireRole ? requireRole.split(',').map((value) => value.trim()).filter(Boolean) : []
   const requiredFeatures = requireFeature ? requireFeature.split(',').map((value) => value.trim()).filter(Boolean) : []
   const translatedRoles = requiredRoles.map((role) => translate(`auth.roles.${role}`, role))
@@ -160,6 +163,7 @@ export default function LoginPage() {
   }, [])
 
   useEffect(() => {
+    if (hasPendingMfaChallenge) return
     let cancelled = false
     const hasAclChallenge = requiredFeatures.length > 0 || requiredRoles.length > 0
     void (async () => {
@@ -208,7 +212,7 @@ export default function LoginPage() {
       }
     })()
     return () => { cancelled = true }
-  }, [router, redirectParam, requiredFeatures.length, requiredRoles.length])
+  }, [router, redirectParam, requiredFeatures.length, requiredRoles.length, hasPendingMfaChallenge])
 
   // The `tenant` query parameter is a hint scoped to the CURRENT visit: it is the URL,
   // and nothing else, that decides whether the tenant BANNER shows. It used to be

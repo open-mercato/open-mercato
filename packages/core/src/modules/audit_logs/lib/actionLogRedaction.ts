@@ -31,61 +31,38 @@ function tryResolve<T>(resolver: SoftResolver, name: string): T | undefined {
 
 export type ActionLogRedactionContext = unknown
 
-/**
- * Generic action-log redaction extension point (#8887, #8978). A module that
- * owns privacy-sensitive resource kinds (e.g. `customers`) registers an
- * `ActionLogRedactionProvider` under the `actionLogRedactionProvider` DI key
- * from its OWN `di.ts` — this generic audit infrastructure never defines,
- * imports, or names that module's types or services (see
- * `packages/core/AGENTS.md` § Cross-Module Coupling: "the upstream module
- * MUST NOT import, resolve, or hard-require the consumer").
- */
-export type ActionLogRedactionProvider = {
+export type ActionLogRedactionProvider<Context = ActionLogRedactionContext> = {
   loadContext: (
     em: EntityManager,
     scope: { tenantId: string; organizationId: string | null },
     viewerUserId: string | null,
-    // The entries about to be redacted, reduced to the generic fields a
-    // provider may need to batch-load live state (e.g. the CURRENT authority
-    // of a resource — or of a resource embedded in a snapshot/diff — that a
-    // stored snapshot only describes historically) — kept generic (no
-    // `ActionLog` import) so a provider never has to depend on this module's
-    // entity shape.
     entries: ReadonlyArray<{
       resourceKind?: string | null
       resourceId?: string | null
+      tenantId?: string | null
+      organizationId?: string | null
       snapshotBefore?: unknown
       snapshotAfter?: unknown
       changesJson?: unknown
     }>,
-  ) => Promise<ActionLogRedactionContext>
-  redactEntry: (entry: ActionLog, ctx: ActionLogRedactionContext) => ActionLog
+  ) => Promise<Context>
+  redactEntry: (entry: ActionLog, ctx: Context) => ActionLog
 }
 
-const REDACTION_PROVIDER_DI_KEY = 'actionLogRedactionProvider'
+// Keep the protected prefixes here so historical rows remain protected when
+// the owning module is disabled. Preserve the existing CRM registration key.
+const VIEWER_RESTRICTED_PREFIX = 'messages.'
 
-/**
- * `resourceKind` prefixes that stay privacy-protected even when no provider
- * can be resolved for them. Disabling the owning module does not delete its
- * `action_logs` rows (#8978) — module absence is not evidence that the
- * underlying private data is gone, so these MUST fail CLOSED (suppressed),
- * never pass through unredacted. This is the only knowledge this generic
- * module keeps about an optional peer; the actual redaction logic always
- * lives in the registered provider.
- */
-const PROTECTED_RESOURCE_KIND_PREFIXES: readonly string[] = ['customers.']
+const protectedResourceProviders = [
+  ['customers.', 'actionLogRedactionProvider'],
+  [VIEWER_RESTRICTED_PREFIX, 'actionLogRedactionProvider.messages'],
+] as const
 
-function isProtectedResourceKind(resourceKind: string | null | undefined): boolean {
-  if (!resourceKind) return false
-  return PROTECTED_RESOURCE_KIND_PREFIXES.some((prefix) => resourceKind.startsWith(prefix))
+export function requiresAuditPayloadViewer(resourceKind: string): boolean {
+  return resourceKind.startsWith(VIEWER_RESTRICTED_PREFIX)
 }
 
-/**
- * Replaces a protected entry's payload with redacted placeholders. Used when
- * no provider is available to apply the real, fine-grained visibility rule —
- * suppressing is the safe default; it never leaks private content.
- */
-function suppressProtectedEntry(entry: ActionLog): ActionLog {
+export function suppressActionLogPayload(entry: ActionLog): ActionLog {
   return {
     ...entry,
     snapshotBefore: null,
@@ -94,13 +71,6 @@ function suppressProtectedEntry(entry: ActionLog): ActionLog {
   }
 }
 
-/**
- * Applies the registered redaction provider to every entry. Entries whose
- * `resourceKind` is privacy-protected (see `PROTECTED_RESOURCE_KIND_PREFIXES`)
- * are suppressed — not passed through — when no provider is available to
- * apply the real visibility rule. Entries outside that allowlist are never
- * touched by this module.
- */
 export async function redactActionLogEntries(
   container: SoftResolver,
   em: EntityManager,
@@ -108,10 +78,17 @@ export async function redactActionLogEntries(
   viewerUserId: string | null,
   entries: ActionLog[],
 ): Promise<ActionLog[]> {
-  const provider = tryResolve<ActionLogRedactionProvider>(container, REDACTION_PROVIDER_DI_KEY)
-  if (!provider) {
-    return entries.map((entry) => (isProtectedResourceKind(entry.resourceKind) ? suppressProtectedEntry(entry) : entry))
+  const result = entries.slice()
+  for (const [prefix, providerKey] of protectedResourceProviders) {
+    const matching = entries.flatMap((entry, index) => entry.resourceKind?.startsWith(prefix) ? [index] : [])
+    if (matching.length === 0) continue
+    const provider = tryResolve<ActionLogRedactionProvider>(container, providerKey)
+    if (!provider) {
+      for (const index of matching) result[index] = suppressActionLogPayload(entries[index])
+      continue
+    }
+    const context = await provider.loadContext(em, scope, viewerUserId, matching.map((index) => entries[index]))
+    for (const index of matching) result[index] = provider.redactEntry(entries[index], context)
   }
-  const ctx = await provider.loadContext(em, scope, viewerUserId, entries)
-  return entries.map((entry) => (isProtectedResourceKind(entry.resourceKind) ? provider.redactEntry(entry, ctx) : entry))
+  return result
 }

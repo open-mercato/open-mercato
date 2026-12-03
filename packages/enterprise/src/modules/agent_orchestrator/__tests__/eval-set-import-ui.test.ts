@@ -70,6 +70,8 @@ describe('eval-set import/export UI helpers', () => {
     it('maps 413, 403 and other failures', () => {
       expect(readEvalSetImportResponse(413, { error: 'eval_set_too_large' })).toEqual({ kind: 'tooLarge' })
       expect(readEvalSetImportResponse(403, { error: 'Forbidden' })).toEqual({ kind: 'forbidden' })
+      expect(readEvalSetImportResponse(409, { code: 'eval_set_cases_conflict', caseKeys: ['case-1'] }))
+        .toEqual({ kind: 'conflict', caseKeys: ['case-1'] })
       expect(readEvalSetImportResponse(500, null)).toEqual({ kind: 'error' })
       expect(readEvalSetImportResponse(200, null)).toEqual({ kind: 'error' })
     })

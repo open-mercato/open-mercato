@@ -12,7 +12,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
+import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildHistoryEntries } from '../../lib/historyHelpers'
@@ -119,7 +119,13 @@ export async function GET(req: Request) {
         { tenantId: auth.tenantId, organizationId: organizationId ?? undefined },
       ),
     ])
-    const logs = actionLogList.items as ActionLog[]
+    const logs = await redactActionLogEntries(
+      container,
+      em,
+      { tenantId: auth.tenantId, organizationId },
+      auth.sub,
+      actionLogList.items,
+    )
 
     const allUserIds = [
       ...logs.map((l) => l.actorUserId).filter((v): v is string => !!v),

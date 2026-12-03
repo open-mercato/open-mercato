@@ -40,6 +40,7 @@ import { findProposalOption, normalizeProposalEnvelope, rankProposalOptions } fr
 import { buildSpanTimeline, truncateSpanName } from '../../../lib/trace/spanTimeline'
 import { runStatusVariant, runStatusLabelKey, confidenceFace, confidencePctOf, ConfidenceFaceValue } from '../../../components/cockpitStatus'
 import { EmptyArt } from '../../../components/EmptyArt'
+import { loadAuditUserLabels } from '../../../components/auditLabels'
 import { RunManifestCard } from '../../../components/RunManifestCard'
 import { InspectorCard } from '../../../components/trace/InspectorCard'
 import { GuardrailsCard } from '../../../components/trace/GuardrailsCard'
@@ -457,10 +458,12 @@ function ReasoningCard({
  * A trace that records only "approved" hides the decision: with N ranked
  * alternatives the interesting fact is which one ran and who chose it.
  * `disposition_by` is `rule:threshold` for an auto-approval and the acting
- * user's id otherwise — rendered as-is, because inventing a display name for an
- * id we cannot resolve would be worse than showing the id.
+ * user's id otherwise, with display labels from the scoped staff directory when available.
  */
-function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
+function DispositionCard({ proposals, userLabels }: {
+  proposals: ProposalView[]
+  userLabels: ReadonlyMap<string, string>
+}) {
   const t = useT()
   const locale = useLocale()
   if (proposals.length === 0) return null
@@ -479,7 +482,9 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
             <li key={proposal.id} className="space-y-1.5 border-b border-border pb-3 last:border-0 last:pb-0">
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge variant={proposalCaseStatusVariant(proposal.disposition)} dot>
-                  {t(`agent_orchestrator.caseload.status.${proposalCaseStatus(proposal.disposition)}`)}
+                  {t(proposal.disposition === 'edited'
+                    ? 'agent_orchestrator.disposition.edited'
+                    : `agent_orchestrator.caseload.status.${proposalCaseStatus(proposal.disposition)}`)}
                 </StatusBadge>
                 <span className="font-mono text-xs text-muted-foreground">{proposal.id.slice(0, 8)}</span>
                 <span className="ml-auto text-xs text-muted-foreground">
@@ -508,9 +513,15 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
                   ) : auto ? (
                     t('agent_orchestrator.traces.detail.disposedByRule')
                   ) : (
-                    <span className="font-mono text-xs">{proposal.dispositionBy}</span>
+                    <span title={proposal.dispositionBy}>{userLabels.get(proposal.dispositionBy) ?? proposal.dispositionBy}</span>
                   )}
                 </dd>
+                {proposal.dispositionReason ? (
+                  <>
+                    <dt className="text-muted-foreground">{t('agent_orchestrator.audit.col.reason')}</dt>
+                    <dd className="min-w-0 break-words text-foreground">{proposal.dispositionReason}</dd>
+                  </>
+                ) : null}
                 {options.length > 1 ? (
                   <>
                     <dt className="text-muted-foreground">{t('agent_orchestrator.traces.detail.optionsOffered')}</dt>
@@ -683,6 +694,16 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
     },
     [runId],
   )
+
+  const [dispositionUsers, setDispositionUsers] = React.useState<Map<string, string>>(() => new Map())
+  const dispositionUserIds = detail?.proposals.map((proposal) => proposal.dispositionBy ?? '').join(',') ?? ''
+  React.useEffect(() => {
+    let active = true
+    if (dispositionUserIds) void loadAuditUserLabels(dispositionUserIds.split(',')).then((labels) => {
+      if (active) setDispositionUsers(labels)
+    })
+    return () => { active = false }
+  }, [dispositionUserIds])
 
   const timeline = React.useMemo(
     () => (detail ? buildSpanTimeline(detail.spans, detail.run.latencyMs) : null),
@@ -1168,7 +1189,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                 {/* Run analysis: Reasoning + Guardrails + Context assembled (TDCR) — three columns */}
                 <div className="grid gap-6 lg:grid-cols-3">
                   <ReasoningCard proposals={detail.proposals} input={run.input} output={run.output} />
-                  <DispositionCard proposals={detail.proposals} />
+                  <DispositionCard proposals={detail.proposals} userLabels={dispositionUsers} />
                   {detail.guardrailChecks.length > 0 ? (
                     <GuardrailsCard
                       checks={detail.guardrailChecks}

@@ -1,12 +1,12 @@
 import { resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createQueue } from '@open-mercato/queue'
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { Queue } from '@open-mercato/queue'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isSingleDeliveryRequested } from './single-delivery'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import {
   isBroadcastEvent,
   isCoalescedBroadcastEvent,
@@ -415,7 +415,7 @@ function createEventBusWithState(
 
   // Determine queue strategy from options or environment
   const queueStrategy = opts.queueStrategy ??
-    (process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local')
+    (resolveQueueStrategySetting() === 'async' ? 'async' : 'local')
 
   /**
    * Gets or creates the queue instance for persistent events.
@@ -429,21 +429,19 @@ function createEventBusWithState(
     if (queueStrategy !== 'async' || !isSharedProducerEnabled()) {
       if (!queueState.queue) {
         queueState.queue = queueStrategy === 'async'
-          ? createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async', {
-              connection: { url: getRedisUrlOrThrow('QUEUE') },
-            })
+          ? createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async')
           : createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'local')
       }
       return queueState.queue
     }
 
-    const redisUrl = getRedisUrlOrThrow('QUEUE')
+    const connection = getQueueRedisConnectionOptions()
     const registry = getProducerQueueRegistry()
-    const cacheKey = `async:${redisUrl}`
+    const cacheKey = `async:${JSON.stringify(connection)}`
     let shared = registry.get(cacheKey)
     if (!shared) {
       shared = createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async', {
-        connection: { url: redisUrl },
+        connection,
       })
       registry.set(cacheKey, shared)
       registerProducerShutdownHook()

@@ -547,6 +547,34 @@ describe('POST /api/ai/chat', () => {
       expect(json.code).toBe('runtime_override_disabled')
     })
 
+    it('honors the deprecated allowRuntimeModelOverride: false alias when the canonical flag is absent', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({ id: 'customers.assistant', moduleId: 'customers', allowRuntimeModelOverride: false }),
+      ])
+
+      const response = await POST(buildRequestWithOverrides({ provider: 'openai' }) as any)
+
+      expect(response.status).toBe(400)
+      expect((await response.json()).code).toBe('runtime_override_disabled')
+    })
+
+    it('lets the canonical allowRuntimeOverride: true win over allowRuntimeModelOverride: false', async () => {
+      getMock.mockReturnValue(null)
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'customers.assistant',
+          moduleId: 'customers',
+          allowRuntimeOverride: true,
+          allowRuntimeModelOverride: false,
+        }),
+      ])
+
+      const response = await POST(buildRequestWithOverrides({ provider: 'unknown-provider' }) as any)
+
+      expect(response.status).toBe(400)
+      expect((await response.json()).code).toBe('provider_unknown')
+    })
+
     it('returns 400 with code provider_unknown when provider is not registered', async () => {
       getMock.mockReturnValue(null)
       seedAgentRegistryForTests([

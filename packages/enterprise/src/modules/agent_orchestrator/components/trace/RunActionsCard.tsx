@@ -7,6 +7,7 @@ import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { InspectorCard } from './InspectorCard'
 import { OPTIONAL_REQUEST_INIT } from '../optionalRequest'
 import { formatDateTime } from '../types'
+import { loadAuditDealLabels, loadAuditUserLabels } from '../auditLabels'
 import { buildAuditEntryHref, buildProposalHref } from '../../lib/identity/auditEntryLinks'
 
 export type RunActionRow = {
@@ -27,7 +28,13 @@ type RunActionsResponse = { items: RunActionRow[]; total: number }
 type LoadState =
   | { status: 'loading' }
   | { status: 'hidden' }
-  | { status: 'ready'; items: RunActionRow[]; total: number }
+  | {
+      status: 'ready'
+      items: RunActionRow[]
+      total: number
+      users: ReadonlyMap<string, string>
+      deals: ReadonlyMap<string, string>
+    }
 
 const RUN_ACTIONS_PAGE_SIZE = 50
 
@@ -54,7 +61,12 @@ export function RunActionsCard({ runId }: { runId: string }) {
           setState({ status: 'hidden' })
           return
         }
-        setState({ status: 'ready', items: call.result.items ?? [], total: call.result.total ?? 0 })
+        const items = call.result.items ?? []
+        const [users, deals] = await Promise.all([
+          loadAuditUserLabels(items.flatMap((row) => [row.actorUserId, row.onBehalfOfUserId])),
+          loadAuditDealLabels(items.filter((row) => row.resourceKind === 'customers.deal').map((row) => row.resourceId)),
+        ])
+        if (active) setState({ status: 'ready', items, total: call.result.total ?? 0, users, deals })
       } catch {
         if (active) setState({ status: 'hidden' })
       }
@@ -92,20 +104,22 @@ export function RunActionsCard({ runId }: { runId: string }) {
                   <div className="flex min-w-0 gap-1">
                     <dt className="text-muted-foreground">{t('agent_orchestrator.traces.actions.columns.resource')}</dt>
                     <dd className="truncate font-mono text-foreground">
-                      {row.resourceKind}{row.resourceId ? ` · ${shortId(row.resourceId)}` : ''}
+                      {row.resourceKind}{row.resourceId
+                        ? ` · ${(row.resourceKind === 'customers.deal' && state.deals.get(row.resourceId)) || shortId(row.resourceId)}`
+                        : ''}
                     </dd>
                   </div>
                 ) : null}
                 {row.actorUserId ? (
                   <div className="flex min-w-0 gap-1">
                     <dt className="text-muted-foreground">{t('agent_orchestrator.traces.actions.columns.actor')}</dt>
-                    <dd className="truncate font-mono text-foreground" title={row.actorUserId}>{shortId(row.actorUserId)}</dd>
+                    <dd className="truncate font-mono text-foreground" title={row.actorUserId}>{state.users.get(row.actorUserId) ?? shortId(row.actorUserId)}</dd>
                   </div>
                 ) : null}
                 {row.onBehalfOfUserId ? (
                   <div className="flex min-w-0 gap-1">
                     <dt className="text-muted-foreground">{t('agent_orchestrator.traces.actions.columns.onBehalfOf')}</dt>
-                    <dd className="truncate font-mono text-foreground" title={row.onBehalfOfUserId}>{shortId(row.onBehalfOfUserId)}</dd>
+                    <dd className="truncate font-mono text-foreground" title={row.onBehalfOfUserId}>{state.users.get(row.onBehalfOfUserId) ?? shortId(row.onBehalfOfUserId)}</dd>
                   </div>
                 ) : null}
                 {row.correlation.proposalId ? (

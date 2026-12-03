@@ -14,7 +14,9 @@ import {
 } from '../ci/plan-integration-shards.mts'
 import {
   filterIntegrationSpecsForModules,
+  filterIntegrationSpecsForPaths,
   parseIntegrationModuleList,
+  parseIntegrationSpecList,
 } from '../../packages/cli/src/lib/testing/integration-discovery.ts'
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
@@ -59,6 +61,42 @@ test('filterIntegrationSpecsForModules keeps owned, dependent and module-less sp
   ]
   assert.deepEqual(filterIntegrationSpecsForModules(specs, parseIntegrationModuleList('catalog,customers')).map((spec) => spec.path), ['a', 'b', 'c', 'e'])
   assert.deepEqual(filterIntegrationSpecsForModules(specs, new Set()).map((spec) => spec.path), ['a', 'b', 'c', 'd', 'e'])
+})
+
+test('parseIntegrationSpecList trims, normalizes slashes and leading ./, and drops empty entries', () => {
+  assert.deepEqual(
+    [...parseIntegrationSpecList(' ./packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts , .\\packages\\core\\src\\modules\\auth\\__integration__\\TC-AUTH-001.spec.ts ,, ./ , ')],
+    [
+      'packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts',
+      'packages/core/src/modules/auth/__integration__/TC-AUTH-001.spec.ts',
+    ],
+  )
+  assert.equal(parseIntegrationSpecList(undefined).size, 0)
+  assert.equal(parseIntegrationSpecList('').size, 0)
+  assert.equal(parseIntegrationSpecList(' , , ').size, 0)
+})
+
+test('filterIntegrationSpecsForPaths filters by exact normalized spec path and preserves input when empty', () => {
+  const specs = [
+    { path: 'packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts', moduleName: 'configs', requiredModules: [] },
+    { path: 'packages/core/src/modules/configs/__integration__/TC-CONF-012.spec.ts', moduleName: 'configs', requiredModules: [] },
+    { path: 'packages/core/src/modules/auth/__integration__/TC-AUTH-001.spec.ts', moduleName: 'auth', requiredModules: [] },
+  ]
+  assert.equal(filterIntegrationSpecsForPaths(specs, new Set()), specs)
+  assert.deepEqual(
+    filterIntegrationSpecsForPaths(
+      specs,
+      parseIntegrationSpecList('./packages\\core\\src\\modules\\configs\\__integration__\\TC-CONF-011.spec.ts'),
+    ).map((spec) => spec.path),
+    ['packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts'],
+  )
+  assert.deepEqual(
+    filterIntegrationSpecsForPaths(
+      specs,
+      parseIntegrationSpecList('packages/core/src/modules/configs/__integration__/TC-CONF-999.spec.ts'),
+    ),
+    [],
+  )
 })
 
 function writeSpecs(root: string, moduleName: string, count: number): void {

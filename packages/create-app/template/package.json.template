@@ -75,6 +75,8 @@
     "@open-mercato/events": "{{PACKAGE_VERSION}}",
     "@open-mercato/onboarding": "{{PACKAGE_VERSION}}",
     "@open-mercato/queue": "{{PACKAGE_VERSION}}",
+    "@open-mercato/queue-provider-bullmq": "{{PACKAGE_VERSION}}",
+    "@open-mercato/queue-provider-local": "{{PACKAGE_VERSION}}",
     "@open-mercato/scheduler": "{{PACKAGE_VERSION}}",
     "@open-mercato/search": "{{PACKAGE_VERSION}}",
     "@open-mercato/shared": "{{PACKAGE_VERSION}}",

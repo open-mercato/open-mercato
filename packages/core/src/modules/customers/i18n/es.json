@@ -2175,6 +2175,7 @@
   "customers.notifications.deal.lost.title": "Negocio perdido",
   "customers.notifications.deal.won.body": "{dealTitle} se ha marcado como ganado{dealValue, select, other { ({dealValue})}}",
   "customers.notifications.deal.won.title": "Negocio ganado",
+  "customers.optionalRequires.attachments": "Archivos en los detalles de oportunidades",
   "customers.optionalRequires.communication_channels": "Conexiones de buzones y respuestas por correo en CRM",
   "customers.optionalRequires.example": "Enlaces a tareas de ejemplo heredadas",
   "customers.optionalRequires.perspectives": "Vistas guardadas en la cronología de oportunidades",

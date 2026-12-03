@@ -1,3 +1,4 @@
+import { resolveQueueSelection } from '@open-mercato/queue/driver-runtime'
 import path from 'node:path'
 import fs from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -556,7 +557,9 @@ async function migrateModules(resolver: PackageResolver, _options: DbOptions): P
     reconciled = true
   } finally {
     console.log(results.join('\n'))
-    if (!recoverHistory || reconciled) await dischargeQueryIndexReindexRequests(appliedMigrations)
+    if (!recoverHistory || reconciled) {
+      await dischargeQueryIndexReindexRequests(appliedMigrations, () => resolver.getAppDir())
+    }
   }
 }
 
@@ -571,6 +574,7 @@ async function migrateModules(resolver: PackageResolver, _options: DbOptions): P
  */
 export async function dischargeQueryIndexReindexRequests(
   applied: readonly AppliedMigration[],
+  resolveAppRoot?: () => string,
 ): Promise<void> {
   if (!applied.length || !isMigrationReindexEnabled()) return
 
@@ -583,8 +587,10 @@ export async function dischargeQueryIndexReindexRequests(
 
     await requestQueryIndexReindex(entityTypes, {
       createContainer: async () => {
+        const { bootstrapFromAppRoot } = await import('@open-mercato/shared/lib/bootstrap/dynamicLoader')
+        await bootstrapFromAppRoot(resolveAppRoot?.())
         const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-        return (await createRequestContainer()) as any
+        return await createRequestContainer()
       },
       onInfo: (message) => {
         if (!QUIET_MODE) console.log(message)
@@ -604,6 +610,10 @@ export async function dbGreenfield(resolver: PackageResolver, options: Greenfiel
   if (!options.yes) {
     console.error('This command will DELETE all data. Use --yes to confirm.')
     process.exit(1)
+  }
+
+  if (resolveQueueSelection().mode === 'npm') {
+    throw new Error('[internal] Greenfield setup is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
   }
 
   console.log('Cleaning up migrations and snapshots for greenfield setup...')

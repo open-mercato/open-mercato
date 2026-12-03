@@ -311,7 +311,18 @@ type BuildAdminNavModule = Pick<Module, 'id'> & { backendRoutes?: (ModuleRoute |
 
 export async function buildAdminNav(
   modules: BuildAdminNavModule[],
-  ctx: { auth?: { roles?: string[]; sub?: string; orgId?: string | null; tenantId?: string | null }; path?: string },
+  ctx: {
+    auth?: {
+      roles?: string[]
+      sub?: string
+      orgId?: string | null
+      tenantId?: string | null
+      isSuperAdmin?: boolean
+      isApiKey?: boolean
+      canAccessInstallationAdmin?: () => Promise<boolean>
+    }
+    path?: string
+  },
   userEntities?: Array<{ entityId: string; label: string; href: string }>,
   translate?: (key: string | undefined, fallback: string) => string,
   options?: BuildAdminNavOptions

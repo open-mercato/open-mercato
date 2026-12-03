@@ -2175,6 +2175,7 @@
   "customers.notifications.deal.lost.title": "Transakcja przegrana",
   "customers.notifications.deal.won.body": "{dealTitle} została oznaczona jako wygrana{dealValue, select, other { ({dealValue})}}",
   "customers.notifications.deal.won.title": "Transakcja wygrana",
+  "customers.optionalRequires.attachments": "Pliki w szczegółach szansy sprzedaży",
   "customers.optionalRequires.communication_channels": "Podłączanie skrzynek i odpowiedzi e-mail w CRM",
   "customers.optionalRequires.example": "Linki do starszych zadań przykładowych",
   "customers.optionalRequires.perspectives": "Zapisane widoki na osi czasu szans sprzedaży",

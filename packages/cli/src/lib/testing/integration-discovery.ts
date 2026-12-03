@@ -45,8 +45,26 @@ function normalizeModuleId(moduleId: string): string {
   return moduleId.trim().toLowerCase()
 }
 
+function normalizeSpecPath(specPath: string): string {
+  return specPath.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+}
+
 export function parseIntegrationModuleList(value: string | undefined): Set<string> {
   return new Set((value ?? '').split(',').map(normalizeModuleId).filter(Boolean))
+}
+
+export function parseIntegrationSpecList(value: string | undefined): Set<string> {
+  return new Set((value ?? '').split(',').map(normalizeSpecPath).filter(Boolean))
+}
+
+export function filterIntegrationSpecsForPaths<T extends Pick<IntegrationSpecDiscoveryItem, 'path'>>(
+  specs: T[],
+  specPaths: Set<string>,
+): T[] {
+  if (specPaths.size === 0) return specs
+  const normalizedSpecPaths = new Set(Array.from(specPaths, normalizeSpecPath).filter(Boolean))
+  if (normalizedSpecPaths.size === 0) return specs
+  return specs.filter((spec) => normalizedSpecPaths.has(normalizeSpecPath(spec.path)))
 }
 
 export function filterIntegrationSpecsForModules<T extends Pick<IntegrationSpecDiscoveryItem, 'moduleName' | 'requiredModules'>>(
@@ -498,7 +516,11 @@ function isEnvironmentVariableConfigured(name: string): boolean {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrationRoot: string): IntegrationSpecDiscoveryItem[] {
+export function discoverIntegrationSpecFiles(
+  projectRoot: string,
+  legacyIntegrationRoot: string,
+  options: { onExcluded?: (entry: { path: string; reason: string; details: string[] }) => void } = {},
+): IntegrationSpecDiscoveryItem[] {
   const discoveredByPath = new Map<string, IntegrationSpecDiscoveryItem>()
   const overlayRoot = resolveOverlayRootPath()
   const enterpriseEnabled = isEnterpriseModulesEnabled()
@@ -555,31 +577,38 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
     }
   }
 
+  const exclude = (file: IntegrationSpecDiscoveryItem, reason: string, details: string[] = []): false => {
+    options.onExcluded?.({ path: file.path, reason, details })
+    return false
+  }
+
   const selected = discovered
     .filter((file) => {
-      if (file.requiredModules.some((moduleId) => !enabledModules.has(normalizeModuleId(moduleId)))) {
-        return false
+      const missingModules = file.requiredModules.filter((moduleId) => !enabledModules.has(normalizeModuleId(moduleId)))
+      if (missingModules.length > 0) {
+        return exclude(file, 'required-modules-disabled', missingModules)
       }
       if (testAppModules && !file.isOverlay) {
         const owningModuleId = resolveOwningModuleId(projectRoot, file.path)
         if (owningModuleId && !testAppModules.has(owningModuleId)) {
-          return false
+          return exclude(file, 'owning-module-disabled', [owningModuleId])
         }
       }
-      if (file.requiredEnvVars.some((envVar) => !isEnvironmentVariableConfigured(envVar))) {
-        return false
+      const missingEnvVars = file.requiredEnvVars.filter((envVar) => !isEnvironmentVariableConfigured(envVar))
+      if (missingEnvVars.length > 0) {
+        return exclude(file, 'required-environment-missing', missingEnvVars)
       }
       if (
         file.requiredAnyEnvVars.length > 0 &&
         !file.requiredAnyEnvVars.some((envVar) => isEnvironmentVariableConfigured(envVar))
       ) {
-        return false
+        return exclude(file, 'required-any-environment-missing', file.requiredAnyEnvVars)
       }
       if (!file.isOverlay) {
         return true
       }
       if (!enterpriseEnabled) {
-        return false
+        return exclude(file, 'enterprise-disabled')
       }
       if (!file.moduleName) {
         return true
@@ -588,6 +617,7 @@ export function discoverIntegrationSpecFiles(projectRoot: string, legacyIntegrat
         return true
       }
       return enabledModules.has(normalizeModuleId(file.moduleName))
+        || exclude(file, 'overlay-module-disabled', [file.moduleName])
     })
     .sort((left, right) => left.path.localeCompare(right.path))
   writeDiscoverySelectionReport(projectRoot, selected)

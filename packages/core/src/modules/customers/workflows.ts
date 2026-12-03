@@ -35,16 +35,19 @@ registerWorkflowSafeCommands([
   {
     commandId: 'customers.deals.update',
     requiredFeatures: ['customers.deals.manage'],
+    risk: 'medium',
     labelKey: 'customers.workflows.commands.deals.update',
   },
   {
     commandId: 'customers.people.update',
     requiredFeatures: ['customers.people.manage'],
+    risk: 'medium',
     labelKey: 'customers.workflows.commands.people.update',
   },
   {
     commandId: 'customers.companies.update',
     requiredFeatures: ['customers.companies.manage'],
+    risk: 'medium',
     labelKey: 'customers.workflows.commands.companies.update',
   },
 ])

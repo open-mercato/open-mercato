@@ -37,6 +37,7 @@ import {
 import { logWorkflowEvent } from './event-logger'
 import { DRY_RUN_EVENT_TYPES, isDryRunInstance } from './dry-run'
 import { findDefinitionForInstance } from './find-definition'
+import type { WorkflowFailureCode } from './workflow-failure-message'
 import { resolveDefinitionInterpolationMode, type WorkflowInterpolationMode } from './interpolation-pipeline'
 import {
   collectResolvedEntityTypes,
@@ -80,6 +81,7 @@ export interface StepExecutionResult {
   nextSteps?: string[] // For parallel forks (Phase 7)
   waitReason?: 'USER_TASK' | 'SIGNAL' | 'TIMER' | 'FORK' | 'CONDITION'
   error?: string
+  errorCode?: WorkflowFailureCode
 }
 
 export class StepExecutionError extends Error {
@@ -297,6 +299,7 @@ export async function markStepInstanceFailed(
   stepInstance: StepInstance,
   failure: {
     error: string
+    code?: WorkflowFailureCode
     details?: unknown
     branchInstanceId?: string | null
     userId?: string
@@ -308,6 +311,7 @@ export async function markStepInstanceFailed(
   stepInstance.status = 'FAILED'
   stepInstance.errorData = {
     error: failure.error,
+    ...(failure.code ? { code: failure.code } : {}),
     details: failure.details ?? undefined,
   }
   stepInstance.exitedAt = now
@@ -401,6 +405,7 @@ export async function executeStep(
       // caller was free to tolerate. The row is now terminal on both paths.
       await markStepInstanceFailed(em, stepInstance, {
         error: result.error ?? 'Step execution failed',
+        code: result.errorCode,
         details: result.outputData,
         branchInstanceId: branch?.id ?? null,
         userId: context.userId,
@@ -659,6 +664,7 @@ async function handleAutomatedStep(
       workflowContext: context.workflowContext,
       stepContext: { stepId: stepDef.stepId, stepName: stepDef.stepName },
       stepInstanceId: stepInstance.id,
+      branchInstanceId: branch?.id,
       userId: context.userId,
       interpolationMode: context.interpolationMode,
     })
@@ -695,9 +701,11 @@ async function handleAutomatedStep(
     const failures = results.filter(r => !r.success && !r.async)
     if (failures.length > 0) {
       const errorMessages = failures.map(f => `${f.activityName || f.activityId}: ${f.error}`).join('; ')
+      const errorCode = failures.length === 1 ? failures[0].errorCode : undefined
       return {
         status: 'FAILED',
         error: `${failures.length} activity(ies) failed: ${errorMessages}`,
+        ...(errorCode ? { errorCode } : {}),
         outputData: {
           failures: failures.map(f => ({
             activityId: f.activityId,

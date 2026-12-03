@@ -1,3 +1,4 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { AwilixContainer } from 'awilix'
 import { asValue } from 'awilix'
 import { getDefaultEncryptionMaps, type ModuleSubscriber } from '@open-mercato/shared/modules/registry'
@@ -162,7 +163,7 @@ export async function bootstrap(container: AwilixContainer) {
   }
   let definitions: EventBus
   try {
-    const strategyEnv = process.env.QUEUE_STRATEGY || process.env.EVENTS_STRATEGY
+    const strategyEnv = process.env.QUEUE_STRATEGY ? resolveQueueStrategySetting() : process.env.EVENTS_STRATEGY
     definitions = registerEventBus(strategyEnv === 'async' || strategyEnv === 'redis' ? 'async' : 'local')
   } catch (error) {
     logger.warn('Event bus initialization failed; falling back to local strategy', { err: error })
@@ -354,7 +355,7 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
   const modules = getModules()
   const defaultEncryptionMaps = isTenantDataEncryptionEnabled() ? getDefaultEncryptionMaps(modules) : []
   warnUnresolvedEncryptionMapEntityIds(defaultEncryptionMaps)
-  const strategy = process.env.QUEUE_STRATEGY || process.env.EVENTS_STRATEGY
+  const strategy = process.env.QUEUE_STRATEGY ? resolveQueueStrategySetting() : process.env.EVENTS_STRATEGY
   const createScopedBus = createScopedEventBusFactory({
     queueStrategy: strategy === 'async' || strategy === 'redis' ? 'async' : 'local',
   })

@@ -5,7 +5,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { sudoConfigUpdateSchema } from '../data/validators'
 import type { SudoChallengeService } from '../services/SudoChallengeService'
 import {
-  buildSudoAuthScopeFromAuth,
+  resolveSudoWriteScope,
   buildSudoConfigAuditLog,
   captureSudoConfigBeforeWrite,
   captureSudoConfigSnapshot,
@@ -39,7 +39,7 @@ registerCommand({
     if (!actor) throw new CrudHttpError(401, { error: 'Unauthorized' })
 
     const { id, data } = parseSudoConfigCommandInput(commandSchema, rawInput)
-    const scope = buildSudoAuthScopeFromAuth(ctx.auth)
+    const scope = await resolveSudoWriteScope(ctx)
     await ctx.container.resolve<SudoChallengeService>('sudoChallengeService').updateConfig(id, data, actor, scope)
     return { ok: true as const }
   },

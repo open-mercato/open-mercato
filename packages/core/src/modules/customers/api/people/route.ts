@@ -15,7 +15,7 @@ import {
   applyEntityIdExclusion,
   applyEntityIdRestriction,
   findMatchingEntityIdsWithQueryEngine,
-  findMatchingEntityIdsBySearchTokensAcrossSources,
+  resolveListSearchEntityIds,
   withScopedPayload,
 } from '../utils'
 import { buildCustomFieldFiltersFromQuery, extractAllCustomFieldEntries, splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
@@ -137,9 +137,12 @@ const crud = makeCrudRoute({
       if (query.id) filters.id = { $eq: query.id }
       if (query.search) {
         const matchingIds = ctx
-          ? await findMatchingEntityIdsBySearchTokensAcrossSources({
+          ? await resolveListSearchEntityIds({
               ctx,
               query: query.search,
+              listEntityType: E.customers.customer_entity,
+              listQuery: query,
+              advancedFilterTree,
               sources: [
                 {
                   entityType: E.customers.customer_entity,
@@ -181,7 +184,7 @@ const crud = makeCrudRoute({
               ],
             })
           : null
-        if (matchingIds !== null && matchingIds.length > 0) {
+        if (matchingIds !== null) {
           applyEntityIdRestriction(filters, matchingIds)
         } else {
           const searchPattern = buildIlikeTerm(query.search)

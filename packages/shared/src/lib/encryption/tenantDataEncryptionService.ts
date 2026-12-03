@@ -8,7 +8,7 @@ import {
   hashForLookup,
   isEncryptedPayloadShape,
 } from './aes'
-import { createKmsService, type KmsService, type TenantDek } from './kms'
+import { createKmsService, resolveVaultRecoveryCooldownMs, type KmsService, type TenantDek } from './kms'
 import { isTenantDataEncryptionEnabled, isEncryptionDebugEnabled } from './toggles'
 import { createLogger } from '../logger'
 import { reportTelemetryError } from '../telemetry/runtime'
@@ -397,7 +397,10 @@ export class TenantDataEncryptionService {
    * Lists the other read keys once per tenant and current key, like `getDek`: a process-wide entry
    * that expires with the current key, shared by concurrent callers. A service built per
    * EntityManager gets its own KMS client, so listing per call made a live Vault read each time —
-   * a full request timeout per read while Vault hangs.
+   * a full request timeout per read while Vault hangs. When the current key is derived,
+   * the list can be empty because Vault is unavailable or has no key for the tenant.
+   * The shorter expiry uses the configured Vault recovery interval so the next lookup
+   * can pick up a Vault key once it becomes available.
    */
   private async getOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[]> {
     if (typeof this.kms.getTenantReadDeks !== 'function') return []
@@ -411,10 +414,13 @@ export class TenantDataEncryptionService {
     try {
       const resolved = await deks
       if (resolved && this.inflightReadDekLists.get(keyId)?.deks === deks) {
+        const currentKeyExpiresAt = (current?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS
         this.readDekLists.set(keyId, {
           currentKey,
           deks: resolved,
-          expiresAt: (current?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS,
+          expiresAt: resolved.length > 0
+            ? currentKeyExpiresAt
+            : Math.min(currentKeyExpiresAt, Date.now() + resolveVaultRecoveryCooldownMs()),
         })
       }
       return resolved ?? []

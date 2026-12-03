@@ -886,12 +886,19 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
       crudFormSectionServerModules: [],
     }),
   ])
-  const entities = crudFormSectionModule.crudFormSectionOrmEntities
-    ?? (await compileAndImport(path.join(generatedDir, 'entities.generated.ts'))).entities
+  const entitiesModule = crudFormSectionModule.crudFormSectionOrmEntities
+    ? null
+    : await compileAndImport(path.join(generatedDir, 'entities.generated.ts'))
+  const entities = crudFormSectionModule.crudFormSectionOrmEntities ?? entitiesModule?.entities
+  const entityOwnershipEntries = (
+    crudFormSectionModule.crudFormSectionOrmEntityOwnership
+    ?? entitiesModule?.entityOwnershipEntries
+  ) as BootstrapData['entityOwnershipEntries'] | undefined
 
   return {
     modules: modulesModule.modules as BootstrapData['modules'],
     entities: entities as BootstrapData['entities'],
+    ...(Array.isArray(entityOwnershipEntries) ? { entityOwnershipEntries } : {}),
     diRegistrars: [
       ...(diModule.diRegistrars as BootstrapData['diRegistrars']),
       appValueRegistrar('webResearchAdapterEntries', webResearchModule.webResearchAdapterEntries ?? []),

@@ -4,9 +4,14 @@ import { listRegisteredQueues, resolveStatusQueue, resetStatusQueueCacheForTests
 const REGISTRY_KEY = '__openMercatoModulesRegistry__'
 
 const mockCreateModuleQueue = jest.fn((name: string) => ({ name, strategy: 'local' }))
+const mockIsExternalQueueSelected = jest.fn((_name: string) => false)
 jest.mock('@open-mercato/queue', () => ({
+  QueueIntrospectionUnavailableError: jest.requireActual('@open-mercato/queue/introspection').QueueIntrospectionUnavailableError,
   createModuleQueue: (name: string) => mockCreateModuleQueue(name),
   resolveQueueStrategy: () => 'local',
+}))
+jest.mock('@open-mercato/queue/driver-runtime', () => ({
+  isExternalQueueSelected: (name: string) => mockIsExternalQueueSelected(name),
 }))
 
 beforeAll(() => {
@@ -72,5 +77,13 @@ describe('resolveStatusQueue', () => {
     expect(mockCreateModuleQueue).toHaveBeenCalledTimes(2)
     expect(mockCreateModuleQueue).toHaveBeenCalledWith('alpha-queue')
     expect(mockCreateModuleQueue).toHaveBeenCalledWith('shared-queue')
+  })
+
+  it('refuses to inspect a cached baseline queue after its name is routed externally', () => {
+    resolveStatusQueue('alpha-queue')
+    mockIsExternalQueueSelected.mockReturnValueOnce(true)
+
+    expect(() => resolveStatusQueue('alpha-queue')).toThrow('Queue introspection is unavailable')
+    expect(mockCreateModuleQueue).toHaveBeenCalledTimes(1)
   })
 })
