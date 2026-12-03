@@ -244,6 +244,15 @@ describe('company parent removal and replay', () => {
     expect(store.locks).toBe(1)
   })
 
+  it('rolls back the parent and company version if update undo fails after restoring the parent', async () => {
+    const { store, ctx } = fixture(new CompanyStore().seed(parentB))
+    store.nativeDelete.mockRejectedValueOnce(new Error('Deal link cleanup failed'))
+    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentA)) }))
+      .rejects.toThrow('Deal link cleanup failed')
+    expect(store.profile?.parentCompanyId).toBe(parentB)
+    expect(store.entity?.updatedAt).toEqual(new Date('2026-01-01'))
+  })
+
   it('takes the hierarchy lock before locking the company row for delete', async () => {
     const { store, ctx } = fixture(new CompanyStore().seed(null))
     await remove.execute({ body: { id: companyId } }, ctx)
