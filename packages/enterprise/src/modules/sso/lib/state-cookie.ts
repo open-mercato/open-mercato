@@ -60,6 +60,8 @@ export function decryptStateCookie(cookie: string): SsoFlowState | null {
 export function createFlowState(params: {
   configId: string
   returnUrl: string
+  domain?: string
+  tenantId?: string | null
 }): { state: SsoFlowState; codeVerifier: string } {
   const state = crypto.randomBytes(32).toString('base64url')
   const nonce = crypto.randomBytes(16).toString('base64url')
@@ -73,6 +75,7 @@ export function createFlowState(params: {
       configId: params.configId,
       returnUrl: params.returnUrl,
       expiresAt: Date.now() + TTL_MS,
+      ...(params.domain ? { domain: params.domain, tenantId: params.tenantId ?? null } : {}),
     },
     codeVerifier,
   }

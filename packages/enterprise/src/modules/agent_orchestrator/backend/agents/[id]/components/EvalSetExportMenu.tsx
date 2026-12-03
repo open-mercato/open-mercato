@@ -39,7 +39,7 @@ export function EvalSetExportMenu({ agentId }: { agentId: string }) {
       setOpen(false)
       setIsDownloading(true)
       try {
-        const params = new URLSearchParams({ agentDefinitionId: agentId, format })
+        const params = new URLSearchParams({ agentDefinitionId: agentId, format, includeCaseVersions: 'true' })
         const call = await apiCall<Blob>(
           `/api/agent_orchestrator/eval-sets/current/export?${params.toString()}`,
           undefined,
