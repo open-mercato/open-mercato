@@ -1,7 +1,6 @@
-import { createReadStream, existsSync } from 'node:fs'
-import { createGunzip } from 'node:zlib'
-import { createInterface } from 'node:readline'
-import { summarize } from './stats.mjs'
+import { existsSync } from 'node:fs'
+import { summarize, countAbove, SAMPLE_RULES } from './stats.mjs'
+import { forEachLine } from './lines.mjs'
 
 const UNMEASURED_STEPS = new Set(['warmup', 'none', 'setup', 'teardown'])
 
@@ -45,25 +44,45 @@ export function parseExtraTags(value) {
 }
 
 export function rowFromFields(header, fields) {
+  if (fields.length !== header.length) return null
   const record = {}
   header.forEach((column, index) => {
     record[column] = fields[index] ?? ''
   })
+  if (record.metric_value === '' || record.timestamp === '') return null
+  const value = Number(record.metric_value)
+  const timestamp = Number(record.timestamp)
+  if (!Number.isFinite(value) || !Number.isFinite(timestamp) || !record.metric_name) return null
   const tags = {}
-  for (const [column, value] of Object.entries(record)) {
+  for (const [column, cell] of Object.entries(record)) {
     if (['metric_name', 'timestamp', 'metric_value', 'extra_tags', 'metadata'].includes(column)) continue
-    if (value !== '') tags[column] = value
+    if (cell !== '') tags[column] = cell
   }
   if (tags.group && tags.group.startsWith('::')) delete tags.group
-  Object.assign(tags, parseExtraTags(record.extra_tags))
-  return { metric: record.metric_name, timestamp: Number(record.timestamp), value: Number(record.metric_value), tags }
+  try {
+    Object.assign(tags, parseExtraTags(record.extra_tags))
+  } catch {
+    return null
+  }
+  return { metric: record.metric_name, timestamp, value, tags }
 }
 
 export function isMeasured(tags) {
-  if (tags.measured === 'false') return false
+  if (tags.measured === '0' || tags.measured === 'false') return false
   if (tags.step && UNMEASURED_STEPS.has(tags.step)) return false
   if (tags.phase === 'warmup' || tags.stage === 'warmup') return false
   return true
+}
+
+export function classifyResponse(tags) {
+  const status = tags.status
+  if (status === '409') return 'conflict'
+  if (tags.expected_response !== undefined) return tags.expected_response === 'true' ? 'ok' : 'failed'
+  if (status !== undefined) {
+    const code = Number(status)
+    return code >= 200 && code < 400 ? 'ok' : 'failed'
+  }
+  return 'unknown'
 }
 
 function bucket(map, key, create) {
@@ -71,34 +90,84 @@ function bucket(map, key, create) {
   return map.get(key)
 }
 
-export function createAggregator() {
+function increment(map, key, amount = 1) {
+  map.set(key, (map.get(key) ?? 0) + amount)
+}
+
+function sortedCounts(map) {
+  return Object.fromEntries([...map.entries()].sort(([left], [right]) => left.localeCompare(right)))
+}
+
+export function createAggregator({ timeoutMs = SAMPLE_RULES.defaultTimeoutMs, tailWindowSeconds = 120 } = {}) {
   const durations = new Map()
   const failures = new Map()
   const conflicts = new Map()
   const journeys = new Map()
   const vitals = new Map()
   const steps = new Map()
+  const seconds = new Map()
   const vusSamples = []
-  const counters = { dropped: 0, checksPassed: 0, checksTotal: 0, excludedRows: 0 }
+  const counters = { dropped: 0, checksPassed: 0, checksTotal: 0, excludedRows: 0, malformedRows: 0, rampRows: 0 }
+  const censorAboveMs = timeoutMs * (1 - SAMPLE_RULES.censorFraction)
 
   function stepState(step) {
-    return bucket(steps, step, () => ({ step, firstTs: Infinity, lastTs: -Infinity, holdFirstTs: Infinity, holdLastTs: -Infinity, requests: 0, holdRequests: 0, failed: 0, readDurations: [] }))
+    return bucket(steps, step, () => ({
+      step, firstTs: Infinity, lastTs: -Infinity, holdFirstTs: Infinity, holdLastTs: -Infinity,
+      requests: 0, holdRequests: 0, failed: 0, classifiedFailed: 0, classified: 0, conflicts: 0, statuses: new Map(),
+      readHold: [], readRamp: [], hasStage: false,
+    }))
+  }
+
+  function recordTail(row) {
+    const outcome = classifyResponse(row.tags)
+    const second = bucket(seconds, Math.floor(row.timestamp), () => ({ requests: 0, failed: 0, statuses: new Map() }))
+    second.requests += 1
+    if (outcome === 'failed') {
+      second.failed += 1
+      increment(second.statuses, row.tags.status ?? 'unknown')
+    }
   }
 
   function addRequest(row, step) {
     const tags = row.tags
     const name = tags.name ?? tags.url ?? 'unnamed'
+    const outcome = classifyResponse(tags)
+    const ramp = tags.stage === 'ramp'
     const state = stepState(step)
     state.firstTs = Math.min(state.firstTs, row.timestamp)
     state.lastTs = Math.max(state.lastTs, row.timestamp)
     state.requests += 1
-    if (tags.stage !== 'ramp') {
+    if (tags.stage !== undefined) state.hasStage = true
+    if (!ramp) {
       state.holdRequests += 1
       state.holdFirstTs = Math.min(state.holdFirstTs, row.timestamp)
       state.holdLastTs = Math.max(state.holdLastTs, row.timestamp)
+    } else {
+      counters.rampRows += 1
     }
-    if (tags.group === 'read') state.readDurations.push(row.value)
-    bucket(durations, `${name}\u0000${step}`, () => ({ name, group: tags.group ?? '', step, values: [] })).values.push(row.value)
+    if (outcome !== 'unknown') state.classified += 1
+    if (outcome === 'failed') state.classifiedFailed += 1
+    if (outcome === 'conflict') state.conflicts += 1
+    if (outcome === 'failed' || outcome === 'conflict') increment(state.statuses, tags.status ?? 'unknown')
+    if (outcome === 'ok' || outcome === 'unknown') {
+      if (tags.group === 'read') (ramp ? state.readRamp : state.readHold).push(row.value)
+    }
+    const entry = bucket(durations, `${name}\u0000${step}\u0000${ramp ? 'ramp' : 'hold'}`, () => ({
+      name, group: tags.group ?? '', step, ramp, values: [], failedValues: [], requests: 0, failed: 0, conflicts: 0, classified: 0, censored: 0, statuses: new Map(),
+    }))
+    entry.requests += 1
+    if (outcome !== 'unknown') entry.classified += 1
+    if (row.value >= censorAboveMs) entry.censored += 1
+    if (outcome === 'failed') {
+      entry.failed += 1
+      entry.failedValues.push(row.value)
+      increment(entry.statuses, tags.status ?? 'unknown')
+    } else if (outcome === 'conflict') {
+      entry.conflicts += 1
+      increment(entry.statuses, '409')
+    } else {
+      entry.values.push(row.value)
+    }
   }
 
   function addFailure(row, step) {
@@ -110,6 +179,10 @@ export function createAggregator() {
   }
 
   function add(row) {
+    if (!row) {
+      counters.malformedRows += 1
+      return
+    }
     if (row.metric === 'vus') {
       vusSamples.push([row.timestamp, row.value])
       return
@@ -118,6 +191,7 @@ export function createAggregator() {
       counters.dropped += row.value
       return
     }
+    if (row.metric === 'http_req_duration') recordTail(row)
     if (!isMeasured(row.tags)) {
       counters.excludedRows += 1
       return
@@ -139,10 +213,10 @@ export function createAggregator() {
   }
 
   function result() {
-    return finalizeAggregation({ durations, failures, conflicts, journeys, vitals, steps, vusSamples, counters })
+    return finalizeAggregation({ durations, failures, conflicts, journeys, vitals, steps, vusSamples, counters, seconds, tailWindowSeconds, timeoutMs })
   }
 
-  return { add, result }
+  return { add, result, counters }
 }
 
 function maxVusInWindow(vusSamples, firstTs, lastTs) {
@@ -159,25 +233,88 @@ function maxVusInWindow(vusSamples, firstTs, lastTs) {
   return maximum || lastBefore
 }
 
-function finalizeAggregation({ durations, failures, conflicts, journeys, vitals, steps, vusSamples, counters }) {
-  const tagRows = [...durations.values()].map((entry) => {
-    const key = `${entry.name}\u0000${entry.step}`
-    const failure = failures.get(key) ?? { failed: 0, total: entry.values.length }
-    const conflict = conflicts.get(key)?.count ?? 0
-    return {
-      name: entry.name,
-      group: entry.group,
-      step: entry.step,
-      ...summarize(entry.values),
-      errorRate: failure.total ? failure.failed / failure.total : 0,
-      conflictRate: entry.values.length ? conflict / entry.values.length : 0,
+function tailWindow(seconds, windowSeconds) {
+  if (!seconds.size) return null
+  let lastSecond = -Infinity
+  for (const second of seconds.keys()) if (second > lastSecond) lastSecond = second
+  const statuses = new Map()
+  let requests = 0
+  let failed = 0
+  for (const [second, entry] of seconds) {
+    if (second <= lastSecond - windowSeconds) continue
+    requests += entry.requests
+    failed += entry.failed
+    for (const [status, count] of entry.statuses) increment(statuses, status, count)
+  }
+  return { windowSeconds, endedAt: new Date(lastSecond * 1000).toISOString(), requests, failed, errorRate: requests ? failed / requests : 0, statusCounts: sortedCounts(statuses) }
+}
+
+function tagRow(entry, step, failure, conflictMetric) {
+  const fromMetric = entry.classified === 0 && failure
+  const failed = fromMetric ? failure.failed : entry.failed
+  const conflictCount = Math.max(entry.conflicts, conflictMetric ?? 0)
+  return {
+    name: entry.name,
+    group: entry.group,
+    step,
+    ...summarize(entry.values),
+    requests: entry.requests,
+    failed,
+    failedP50: summarize(entry.failedValues).p50,
+    conflicts: conflictCount,
+    slow: countAbove(entry.values, SAMPLE_RULES.slowCallMs),
+    censored: entry.censored > 0,
+    censoredCount: entry.censored,
+    statusCounts: sortedCounts(entry.statuses),
+    errorRate: entry.requests ? failed / entry.requests : 0,
+    conflictRate: entry.requests ? conflictCount / entry.requests : 0,
+  }
+}
+
+function mergeEntries(target, entry) {
+  for (const value of entry.values) target.values.push(value)
+  for (const value of entry.failedValues) target.failedValues.push(value)
+  target.requests += entry.requests
+  target.failed += entry.failed
+  target.conflicts += entry.conflicts
+  target.classified += entry.classified
+  target.censored += entry.censored
+  for (const [status, count] of entry.statuses) increment(target.statuses, status, count)
+}
+
+function finalizeAggregation({ durations, failures, conflicts, journeys, vitals, steps, vusSamples, counters, seconds, tailWindowSeconds, timeoutMs }) {
+  const holdOnly = (state) => state.hasStage && state.holdRequests > 0
+  const selected = [...durations.values()].filter((entry) => !entry.ramp || !holdOnly(steps.get(entry.step)))
+  const perStep = new Map()
+  for (const entry of selected) {
+    const target = bucket(perStep, `${entry.name}\u0000${entry.step}`, () => ({ name: entry.name, group: entry.group, step: entry.step, values: [], failedValues: [], requests: 0, failed: 0, conflicts: 0, classified: 0, censored: 0, statuses: new Map() }))
+    mergeEntries(target, entry)
+  }
+  const tagRows = [...perStep.entries()].map(([key, entry]) => tagRow(entry, entry.step, failures.get(key), conflicts.get(key)?.count))
+  const overall = new Map()
+  const overallFailures = new Map()
+  const overallConflicts = new Map()
+  for (const [key, entry] of perStep) {
+    mergeEntries(bucket(overall, entry.name, () => ({ name: entry.name, group: entry.group, values: [], failedValues: [], requests: 0, failed: 0, conflicts: 0, classified: 0, censored: 0, statuses: new Map() })), entry)
+    const failure = failures.get(key)
+    if (failure) {
+      const target = bucket(overallFailures, entry.name, () => ({ failed: 0, total: 0 }))
+      target.failed += failure.failed
+      target.total += failure.total
     }
-  })
+    increment(overallConflicts, entry.name, conflicts.get(key)?.count ?? 0)
+  }
+  const overallTags = [...overall.values()]
+    .map((entry) => tagRow(entry, 'all', overallFailures.get(entry.name), overallConflicts.get(entry.name)))
+    .sort((left, right) => left.name.localeCompare(right.name))
   const stepRows = [...steps.values()].map((state) => {
     const holdSpan = state.holdLastTs > state.holdFirstTs ? state.holdLastTs - state.holdFirstTs : 0
     const span = state.lastTs > state.firstTs ? state.lastTs - state.firstTs : 0
     const usableSpan = holdSpan || span
     const usableRequests = holdSpan ? state.holdRequests : state.requests
+    const failed = state.classified > 0 ? state.classifiedFailed : state.failed
+    const readValues = holdOnly(state) ? state.readHold : [...state.readHold, ...state.readRamp]
+    const readStats = summarize(readValues)
     return {
       step: state.step,
       vus: maxVusInWindow(vusSamples, state.firstTs, state.lastTs),
@@ -185,42 +322,34 @@ function finalizeAggregation({ durations, failures, conflicts, journeys, vitals,
       finishedAt: Number.isFinite(state.lastTs) ? new Date(state.lastTs * 1000).toISOString() : null,
       startTs: state.firstTs,
       endTs: state.lastTs,
+      holdStartTs: holdSpan ? state.holdFirstTs : null,
+      holdEndTs: holdSpan ? state.holdLastTs : null,
+      latencyFrom: holdOnly(state) ? 'hold' : 'all',
       requests: state.requests,
+      holdRequests: state.holdRequests,
       throughput: usableSpan > 0 ? usableRequests / usableSpan : null,
-      errorRate: state.requests ? state.failed / state.requests : 0,
-      readP95: summarize(state.readDurations).p95,
+      failed,
+      conflicts: state.conflicts,
+      statusCounts: sortedCounts(state.statuses),
+      errorRate: state.requests ? failed / state.requests : 0,
+      readCount: readStats.count,
+      readP50: readStats.p50,
+      readP95: readStats.p95,
+      readMax: readStats.max,
     }
   }).sort(compareSteps)
   const journeyRows = [...journeys.entries()].map(([journey, values]) => ({ journey, ...summarize(values) }))
   const vitalRows = [...vitals.entries()].map(([vital, values]) => ({ vital, ...summarize(values) }))
   return {
     tags: tagRows,
-    overallTags: mergeTagRowsAcrossSteps(tagRows, durations, failures, conflicts),
+    overallTags,
     steps: stepRows,
     journeys: journeyRows,
     webVitals: vitalRows,
     counters,
+    tail: tailWindow(seconds, tailWindowSeconds),
+    timeoutMs,
   }
-}
-
-function mergeTagRowsAcrossSteps(tagRows, durations, failures, conflicts) {
-  const merged = new Map()
-  for (const [key, entry] of durations) {
-    const target = bucket(merged, entry.name, () => ({ name: entry.name, group: entry.group, values: [], failed: 0, total: 0, conflicts: 0 }))
-    for (const value of entry.values) target.values.push(value)
-    const failure = failures.get(key)
-    target.failed += failure?.failed ?? 0
-    target.total += failure?.total ?? entry.values.length
-    target.conflicts += conflicts.get(key)?.count ?? 0
-  }
-  return [...merged.values()].map((entry) => ({
-    name: entry.name,
-    group: entry.group,
-    step: 'all',
-    ...summarize(entry.values),
-    errorRate: entry.total ? entry.failed / entry.total : 0,
-    conflictRate: entry.values.length ? entry.conflicts / entry.values.length : 0,
-  })).sort((left, right) => left.name.localeCompare(right.name))
 }
 
 export function compareSteps(left, right) {
@@ -231,26 +360,24 @@ export function compareSteps(left, right) {
   return String(left.step).localeCompare(String(right.step))
 }
 
-export async function aggregateCsvFile(path) {
+export async function aggregateCsvFile(path, options = {}) {
   if (!existsSync(path)) return null
-  const source = createReadStream(path)
-  const stream = path.endsWith('.gz') ? source.pipe(createGunzip()) : source
-  const lines = createInterface({ input: stream, crlfDelay: Infinity })
-  const aggregator = createAggregator()
+  const aggregator = createAggregator(options)
   let header = null
-  for await (const line of lines) {
-    if (!line) continue
+  const { truncated } = await forEachLine(path, (line) => {
     if (!header) {
       header = parseCsvLine(line)
-      continue
+      return
     }
     aggregator.add(rowFromFields(header, parseCsvLine(line)))
-  }
-  return aggregator.result()
+  })
+  const result = aggregator.result()
+  if (truncated) result.counters.truncated = truncated
+  return result
 }
 
 export function tagRowsFromSummary(summary) {
-  const metrics = summary?.metrics ?? {}
+  const metrics = summary?.k6?.metrics ?? summary?.metrics ?? {}
   const rows = []
   for (const [metricName, metric] of Object.entries(metrics)) {
     const match = /^http_req_duration\{(.+)\}$/.exec(metricName)

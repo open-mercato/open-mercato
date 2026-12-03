@@ -25,5 +25,5 @@ test('network assessment flags remote and noisy generators', () => {
   assert.equal(remote.noisy, false)
   const noisy = networkAssessment({ rtt: { p50: 25, p95: 40, failures: 0 }, rttAfter: { p50: 60, p95: 120, failures: 2 } })
   assert.equal(noisy.noisy, true)
-  assert.equal(noisy.reasons.length, 3)
+  assert.equal(noisy.reasons.length, 4)
 })

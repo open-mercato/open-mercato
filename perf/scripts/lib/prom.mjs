@@ -6,6 +6,8 @@ function groupMonitoring(selector) {
   return `label_replace(label_replace(${selector}, "svc", "$1", "${SERVICE}", "(.+)"), "svc", "monitoring (sum)", "${SERVICE}", "${MONITORING_SERVICES}")`
 }
 
+export const PROXY_HISTOGRAM_LABEL = 'Proxy latency histogram p95 (all traffic, 10 s cap)'
+
 export const RESOURCE_QUERIES = [
   { id: 'cpu', label: 'CPU cores', unit: 'cores', by: 'svc', expr: `sum by (svc) (${groupMonitoring(`rate(container_cpu_usage_seconds_total{${PROJECT}}[1m])`)})` },
   { id: 'memory', label: 'Working set', unit: 'bytes', by: 'svc', expr: `sum by (svc) (${groupMonitoring(`container_memory_working_set_bytes{${PROJECT}}`)})` },
@@ -22,7 +24,7 @@ export const RESOURCE_QUERIES = [
   { id: 'pgCacheHit', label: 'Postgres cache hit', unit: 'ratio', by: null, expr: 'sum(rate(pg_stat_database_blks_hit[1m])) / (sum(rate(pg_stat_database_blks_hit[1m])) + sum(rate(pg_stat_database_blks_read[1m])))' },
   { id: 'diskBusy', label: 'Disk busy', unit: 'ratio', by: null, expr: 'max(rate(node_disk_io_time_seconds_total[1m]))' },
   { id: 'steal', label: 'CPU steal', unit: 'ratio', by: null, expr: 'avg(rate(node_cpu_seconds_total{mode="steal"}[1m]))' },
-  { id: 'serverP95', label: 'Server-side p95 (Caddy)', unit: 'seconds', by: null, expr: 'histogram_quantile(0.95, sum by (le) (rate(caddy_http_request_duration_seconds_bucket[1m])))' },
+  { id: 'serverP95', label: PROXY_HISTOGRAM_LABEL, unit: 'seconds', by: null, expr: 'histogram_quantile(0.95, sum by (le) (rate(caddy_http_request_duration_seconds_bucket[1m])))' },
 ]
 
 export async function queryRange(baseUrl, expr, startSec, endSec, stepSec = 15) {
@@ -81,4 +83,21 @@ export async function collectResources(baseUrl, windows, queries = RESOURCE_QUER
     }
   }
   return { available: metrics.length > 0, errors, metrics }
+}
+
+export function resourceSampleCount(resources, windowName = null) {
+  let total = 0
+  for (const metric of resources?.metrics ?? []) {
+    for (const row of metric.rows ?? []) {
+      if (windowName && row.window !== windowName) continue
+      total += row.samples ?? 0
+    }
+  }
+  return total
+}
+
+export function relabelResources(resources, queries = RESOURCE_QUERIES) {
+  if (!resources?.metrics) return resources
+  const labels = new Map(queries.map((query) => [query.id, query.label]))
+  return { ...resources, metrics: resources.metrics.map((metric) => ({ ...metric, label: labels.get(metric.id) ?? metric.label })) }
 }
