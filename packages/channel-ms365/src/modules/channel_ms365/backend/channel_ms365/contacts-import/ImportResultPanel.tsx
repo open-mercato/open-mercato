@@ -20,7 +20,7 @@ import {
   outcomeLabel,
   outcomeVariant,
 } from './labels'
-import { buildImportedPeopleLinks, possibleDuplicateItems } from './selection'
+import { buildImportedPeopleLinks, possibleDuplicateItems, submittedItemFor } from './selection'
 import type { ImportRecord, ImportResultEntry, SubmittedImportItem } from './types'
 
 const PEOPLE_LIST_PATH = '/backend/customers/people'
@@ -52,7 +52,7 @@ export function ImportResultPanel({ record, submitted, importAnywayPending, onIm
       .sort((left, right) => left.index - right.index)
       .map((entry) => ({
         id: `${entry.index}`,
-        label: submitted?.[entry.index]?.label
+        label: submittedItemFor(entry, submitted)?.label
           ?? t('channel_ms365.contactsImport.result.contactFallback', 'Contact {number}', { number: entry.index + 1 }),
         entry,
       })),

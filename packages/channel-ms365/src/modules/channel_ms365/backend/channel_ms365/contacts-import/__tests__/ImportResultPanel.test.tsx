@@ -6,7 +6,7 @@ import '@testing-library/jest-dom'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { ImportResultPanel } from '../ImportResultPanel'
-import type { ImportRecord } from '../types'
+import type { ImportRecord, SubmittedImportItem } from '../types'
 
 type CellContext = { row: { original: unknown } }
 type MockColumn = { id: string; header?: string | (() => React.ReactNode); cell: (ctx: CellContext) => React.ReactNode }
@@ -61,6 +61,29 @@ describe('ImportResultPanel', () => {
     expect(screen.getByRole('link', { name: /open imported people/i })).toHaveAttribute('href', '/backend/customers/people?ids=person-1')
     expect(screen.getByRole('link', { name: 'Person' })).toHaveAttribute('href', '/backend/customers/people-v2/person-1')
     expect(screen.getByRole('link', { name: 'Company' })).toHaveAttribute('href', '/backend/customers/companies-v2/company-1')
+  })
+
+  it('labels results by the submitted contact only when the contact ids match', () => {
+    mockCustomersEnabled = true
+    const record: ImportRecord = {
+      ...completedRecord(),
+      itemCount: 2,
+      results: [
+        { index: 0, contactId: 'contact-1', outcome: 'created', personEntityId: 'person-1' },
+        { index: 1, contactId: 'contact-other', outcome: 'failed', code: 'possible_duplicate' },
+      ],
+    }
+    const submitted: SubmittedImportItem[] = [
+      { contactId: 'contact-1', company: { action: 'none' }, label: 'Ada Lovelace', decisionLabel: null },
+      { contactId: 'contact-2', company: { action: 'none' }, label: 'Grace Hopper', decisionLabel: null },
+    ]
+    renderWithProviders(
+      <ImportResultPanel record={record} submitted={submitted} importAnywayPending={false} onImportAnyway={jest.fn()} />,
+    )
+    expect(screen.getByText('Ada Lovelace')).toBeInTheDocument()
+    expect(screen.queryByText('Grace Hopper')).not.toBeInTheDocument()
+    expect(screen.getByText('Contact 2')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Import anyway/ })).not.toBeInTheDocument()
   })
 
   it('renders no CRM links when the customers module is disabled', () => {

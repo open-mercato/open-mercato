@@ -5,6 +5,7 @@ import {
   defaultDecision,
   possibleDuplicateItems,
   selectionBlockReason,
+  submittedItemFor,
   summarizeSelection,
   toRequestItems,
 } from '../selection'
@@ -108,6 +109,22 @@ describe('contacts import selection helpers', () => {
     expect(toRequestItems(retry)).toEqual([
       { contactId: 'contact-2', company: { action: 'create', name: 'Acme' }, confirmNoDuplicate: true },
     ])
+  })
+
+  it('does not re-submit possible duplicates whose contact differs from the submitted item at that index', () => {
+    const submitted = buildSubmittedItems([
+      { ...createDraft(contact(), true), selected: true },
+      { ...createDraft(contact({ contactId: 'contact-2' }), true), selected: true },
+    ])
+    const results: ImportResultEntry[] = [
+      { index: 0, contactId: 'contact-other', outcome: 'failed', code: 'possible_duplicate' },
+      { index: 1, outcome: 'failed', code: 'possible_duplicate' },
+      { index: 2, contactId: 'contact-3', outcome: 'failed', code: 'possible_duplicate' },
+    ]
+    expect(possibleDuplicateItems({ results }, submitted)).toEqual([])
+    expect(submittedItemFor(results[0], submitted)).toBeNull()
+    expect(submittedItemFor({ index: 1, contactId: 'contact-2' }, submitted)?.contactId).toBe('contact-2')
+    expect(submittedItemFor({ index: 1, contactId: 'contact-2' }, null)).toBeNull()
   })
 
   it('chunks imported people links by 100 ids', () => {

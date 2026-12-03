@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   IMPORTER_FEATURES,
+  LEASE_TAKEOVER_SECONDS,
   MANAGER_FEATURES,
   MAX_ITEMS_PER_IMPORT,
   RUNNING_ABANDON_SECONDS,
@@ -93,9 +94,17 @@ async function expectErrorCode(response: Awaited<ReturnType<typeof startImport>>
  *
  * A "dead worker" is simulated with the test seam's `backdate-import` and
  * `status: 'running'`: the row moves to a synthetic attempt with an old
- * `updated_at`, so a live worker loses its lease and nothing finishes the row.
- * Tests that depend on whether the integration queue is worked by auto-spawned
- * workers say so in their skip reason.
+ * `updated_at` (`STUCK_SECONDS`, past the `LEASE_TAKEOVER_SECONDS` bound but
+ * short of `RUNNING_ABANDON_SECONDS`). What happens next depends on the mode:
+ * - auto-spawned workers (the default): the live worker already took the job
+ *   and loses its lease, so no job is left to finish the row and it stays
+ *   `running` until it is cancelled or abandoned;
+ * - `AUTO_SPAWN_WORKERS=false`: the frozen import's job is still queued, so the
+ *   next drain delivers it and the worker takes the expired lease over and
+ *   finishes (or cancels) the row.
+ * Assertions that differ between the modes branch on
+ * `integrationWorkersAreManaged()`; tests that only work in one mode say so in
+ * their skip reason.
  */
 test.describe('TC-CHANNEL-MS365-010: contacts import validation, ACL and concurrency', () => {
   test('rejects too many items, duplicate ids, company creation without permission and a link to another organization\'s company', async ({ request }) => {
@@ -175,6 +184,8 @@ test.describe('TC-CHANNEL-MS365-010: contacts import validation, ACL and concurr
       expect(recordA).toMatchObject({ status: 'completed', createdCount: 1 })
       expect(recordB).toMatchObject({ status: 'completed', createdCount: 1 })
 
+      expect(STUCK_SECONDS).toBeGreaterThan(LEASE_TAKEOVER_SECONDS)
+      expect(STUCK_SECONDS).toBeLessThan(RUNNING_ABANDON_SECONDS)
       const frozenA = await freezeImportAsDeadWorker(sandbox, userA, { prefix: 'a-dead', ageSeconds: STUCK_SECONDS })
       const stillBlocked = await startImport(sandbox, userA, [{ contactId: 'a-1', company: { action: 'none' } }])
       await expectErrorCode(stillBlocked, 409, 'import_in_progress')
@@ -184,6 +195,9 @@ test.describe('TC-CHANNEL-MS365-010: contacts import validation, ACL and concurr
       expect(recordB2).toMatchObject({ status: 'completed', createdCount: 1 })
       if (integrationWorkersAreManaged()) {
         expect((await readImportRow(frozenA))?.status).toBe('running')
+      } else {
+        const takenOver = await waitForImportTerminal(sandbox, userA, frozenA)
+        expect(takenOver.status, 'the drain delivers the frozen job and the worker takes the expired lease over').toBe('completed')
       }
     } finally {
       await disposeContactsImportSandbox(sandbox)

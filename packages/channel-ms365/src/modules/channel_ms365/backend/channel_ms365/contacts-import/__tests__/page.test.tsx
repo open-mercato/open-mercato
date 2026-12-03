@@ -370,6 +370,39 @@ describe('ContactsImportPage', () => {
       expect(reportTelemetryError).not.toHaveBeenCalled()
     })
 
+    it('forgets the items of its own earlier import when import_in_progress attaches another import', async () => {
+      const duplicateResult = { index: 0, contactId: 'contact-new', outcome: 'failed', code: 'possible_duplicate' }
+      const records: Record<string, unknown> = {
+        'import-1': runningImport({ status: 'completed', effectiveStatus: 'completed', progressJobId: null, createdCount: 1, results: [{ index: 0, contactId: 'contact-new', outcome: 'created', personEntityId: 'person-1' }] }),
+        'import-2': runningImport({ id: 'import-2', status: 'completed', effectiveStatus: 'completed', progressJobId: null, failedCount: 1, results: [duplicateResult] }),
+      }
+      let currentStatus = status({ canViewProgress: false })
+      mockApiCall.mockImplementation(async (path: string) => {
+        if (path === '/api/channel_ms365/contacts/status') return ok(currentStatus)
+        if (path.startsWith('/api/channel_ms365/contacts?')) return ok({ ...newContactPage.first, pageSize: 50 })
+        const importId = path.split('/').at(-1) ?? ''
+        return ok(records[importId])
+      })
+      mockRunMutation.mockResolvedValueOnce({ importId: 'import-1', progressJobId: null })
+      mockRunMutation.mockImplementationOnce(async () => {
+        currentStatus = status({ canViewProgress: false, activeImport: { id: 'import-2', progressJobId: null, effectiveStatus: 'running' } })
+        throw new ContactsImportApiError(409, { error: 'conflict', code: 'import_in_progress' })
+      })
+
+      renderWithProviders(<ContactsImportPage />)
+      await selectAndImport()
+      await act(async () => { fireEvent.click(await screen.findByRole('button', { name: /Refresh status/ })) })
+      expect(await screen.findByTestId('contacts-import-result')).toHaveTextContent('Ada Lovelace')
+
+      await selectAndImport()
+
+      await waitFor(() => expect(importCalls()).toContain('/api/channel_ms365/contacts/imports/import-2'))
+      const result = await screen.findByTestId('contacts-import-result')
+      await waitFor(() => expect(result).toHaveTextContent('Contact 1'))
+      expect(result).not.toHaveTextContent('Ada Lovelace')
+      expect(screen.queryByRole('button', { name: /Import anyway/ })).not.toBeInTheDocument()
+    })
+
     it('does not attach an import whose request finished after the organization changed', async () => {
       installRoutes({ status: status(), pages: newContactPage, importRecord: runningImport() })
       let resolveCreated: (value: { importId: string; progressJobId: string }) => void = () => {}
@@ -387,6 +420,35 @@ describe('ContactsImportPage', () => {
       expect(screen.queryByTestId('contacts-import-active')).not.toBeInTheDocument()
       expect(flash).not.toHaveBeenCalledWith('Import started for 1 contacts.', 'info')
     })
+  })
+
+  it('keeps a completed import when an older running response arrives late', async () => {
+    const pending: Array<(response: ApiResponse) => void> = []
+    mockApiCall.mockImplementation((path: string) => {
+      if (path === '/api/channel_ms365/contacts/status') {
+        return Promise.resolve(ok(status({
+          canViewProgress: false,
+          activeImport: { id: 'import-1', progressJobId: null, effectiveStatus: 'running' },
+        })))
+      }
+      if (path.startsWith('/api/channel_ms365/contacts?')) return Promise.resolve(ok({ items: [], hasMore: false, nextCursor: null, pageSize: 50 }))
+      return new Promise<ApiResponse>((resolve) => { pending.push(resolve) })
+    })
+
+    renderWithProviders(<ContactsImportPage />)
+    await waitFor(() => expect(pending).toHaveLength(1))
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(pending).toHaveLength(2))
+
+    await act(async () => { pending[1](ok(runningImport({ status: 'completed', effectiveStatus: 'completed', createdCount: 1 }))) })
+    expect(await screen.findByTestId('contacts-import-result')).toBeInTheDocument()
+
+    await act(async () => { pending[0](ok(runningImport())) })
+
+    expect(screen.getByTestId('contacts-import-result')).toBeInTheDocument()
+    expect(screen.queryByTestId('contacts-import-active')).not.toBeInTheDocument()
   })
 
   it('offers a manual status refresh when the active import has no progress job', async () => {

@@ -19,6 +19,7 @@ import {
   readImportRow,
   readPerson,
   sandboxDomain,
+  seedContactImportEncryptionMap,
   setContactsImportEnabled,
   startImportOk,
   waitForImportTerminal,
@@ -45,9 +46,12 @@ function resultFor(record: ImportRecord, contactId: string): ImportResultEntry {
  * people (source, owner, company link), the single company created for two
  * contacts sharing a new domain, the `imported` state on re-fetch, a re-import
  * answered `skipped_imported`, and that the stored results carry no names or
- * emails. Meant to run with tenant data encryption on (the default); the spec
- * records whether the `request_items` encryption map is active and, when the
- * row still holds its request, that the stored request is not plaintext.
+ * emails. Meant to run with tenant data encryption on (the default). Sandbox
+ * organizations are created by raw SQL and get no setup encryption maps, so the
+ * spec seeds an organization-scoped `request_items` map (removed in teardown),
+ * resolves the map the way `TenantDataEncryptionService` does for this
+ * organization, and, when it applies and the row still holds its request,
+ * checks that the stored request is not plaintext.
  */
 test.describe('TC-CHANNEL-MS365-009: contacts import worker', () => {
   test('imports link/create/none decisions, reuses one new company, skips existing and already imported contacts', async ({ request }) => {
@@ -59,6 +63,7 @@ test.describe('TC-CHANNEL-MS365-009: contacts import worker', () => {
       const manager = await createSandboxUser(sandbox, { label: 'manager', organizationId, features: MANAGER_FEATURES })
       const importer = await createSandboxUser(sandbox, { label: 'importer', organizationId, features: IMPORTER_FEATURES })
       test.skip(!(await isContactsTestSeamAvailable(sandbox, importer)), TEST_SEAM_DISABLED_REASON)
+      await seedContactImportEncryptionMap(sandbox, organizationId)
 
       const linkDomain = sandboxDomain(sandbox, 'linked')
       const newDomain = sandboxDomain(sandbox, 'newco')
@@ -104,12 +109,12 @@ test.describe('TC-CHANNEL-MS365-009: contacts import worker', () => {
         { contactId: 'i-mononym', company: { action: 'none' }, nameOverride: { firstName: 'Mono', lastName: 'Nym' } },
       ])
 
-      const encryptionActive = await isContactImportEncryptionMapActive(importer.tenantId)
+      const encryptionActive = await isContactImportEncryptionMapActive(importer.tenantId, organizationId)
       test.info().annotations.push({
         type: 'encryption',
         description: encryptionActive
-          ? 'channel_ms365:ms365_contact_import request_items encryption map is active for the tenant'
-          : 'no active request_items encryption map: run the app with TENANT_DATA_ENCRYPTION on to cover the encrypted path',
+          ? 'channel_ms365:ms365_contact_import request_items encryption map applies to the sandbox organization'
+          : 'no request_items encryption map applies to the sandbox organization: run with TENANT_DATA_ENCRYPTION on to cover the encrypted path',
       })
       const storedRow = await readImportRow(importId)
       expect(storedRow?.user_id).toBe(importer.id)

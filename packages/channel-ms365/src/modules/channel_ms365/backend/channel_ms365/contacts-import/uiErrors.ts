@@ -1,4 +1,5 @@
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { hasErrorLabel } from './labels'
 
 export const CONTACTS_IMPORT_UI_ERROR_CODE = 'channel_ms365.contacts_import_ui_failed'
 
@@ -26,8 +27,14 @@ function errorStatus(error: unknown): number | null {
   return typeof error.status === 'number' ? error.status : null
 }
 
+function errorCode(error: unknown): string | null {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return null
+  return typeof error.code === 'string' ? error.code : null
+}
+
 export function isUnexpectedUiError(error: unknown): boolean {
   if (isAbortError(error) || guardBlockMessage(error) !== null) return false
+  if (hasErrorLabel(errorCode(error))) return false
   const status = errorStatus(error)
   return status === null || status >= 500
 }

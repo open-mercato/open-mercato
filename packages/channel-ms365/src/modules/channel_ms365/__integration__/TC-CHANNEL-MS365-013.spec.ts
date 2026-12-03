@@ -26,6 +26,8 @@ import {
 
 export const integrationMeta = { dependsOnModules: ['customers'] }
 
+const EVENTS_DRAIN_JOB_LIMIT = 1_000
+
 function resultEntries(value: unknown): ImportResultEntry[] {
   return Array.isArray(value) ? (value as ImportResultEntry[]) : []
 }
@@ -62,9 +64,11 @@ test.describe('TC-CHANNEL-MS365-013: person deletion purges contact import trace
       expect(contactById(await listAllContacts(sandbox, importer), 'd-1').state).toBe('imported')
 
       await deletePerson(sandbox, importer, personEntityId)
-      await drainIntegrationQueue('events')
       await expect
-        .poll(() => countImportLinks({ organizationId, personEntityId }), { timeout: 30_000 })
+        .poll(async () => {
+          await drainIntegrationQueue('events', { jobLimit: EVENTS_DRAIN_JOB_LIMIT })
+          return countImportLinks({ organizationId, personEntityId })
+        }, { timeout: 60_000 })
         .toBe(0)
       await expect
         .poll(async () => {

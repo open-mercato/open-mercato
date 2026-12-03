@@ -16,6 +16,7 @@ import {
   disposeContactsImportSandbox,
   graphContact,
   isContactsTestSeamAvailable,
+  listImportIdsForUser,
   loginAsSandboxUser,
   namedContact,
   setContactsImportEnabled,
@@ -160,26 +161,22 @@ test.describe('TC-CHANNEL-MS365-011: contacts import review page', () => {
 
       await importButton.click()
       await expect(dialog).toBeVisible()
-      await dialog.getByRole('button', { name: 'Import', exact: true }).focus()
+      const cancelButton = dialog.getByRole('button', { name: 'Cancel', exact: true })
+      await cancelButton.focus()
+      await expect(cancelButton).toBeFocused()
       await page.keyboard.press('ControlOrMeta+Enter')
       await expect(dialog).toBeHidden()
       await expect(page.getByText('Import started for 3 contacts.')).toBeVisible({ timeout: 20_000 })
 
-      const activeSandbox = sandbox
-      const started: { importId: string | null } = { importId: null }
+      let startedImportId: string | undefined
       await expect
         .poll(async () => {
-          const response = await callAs(activeSandbox, importer, 'GET', CONTACTS_STATUS_PATH)
-          const body = await readJsonSafe<{ activeImport: { id: string } | null }>(response)
-          if (body?.activeImport?.id) started.importId = body.activeImport.id
-          if (started.importId) return true
-          return page.getByTestId('contacts-import-result').isVisible()
+          startedImportId = (await listImportIdsForUser(importer.id))[0]
+          return Boolean(startedImportId) && startedImportId !== earlierImport
         }, { timeout: 30_000 })
         .toBe(true)
-      if (started.importId) {
-        const record = await waitForImportTerminal(activeSandbox, importer, started.importId)
-        expect(record.itemCount).toBe(3)
-      }
+      const record = await waitForImportTerminal(sandbox, importer, startedImportId as string)
+      expect(record.itemCount).toBe(3)
     } finally {
       await disposeContactsImportSandbox(sandbox)
     }

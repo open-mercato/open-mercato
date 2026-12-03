@@ -141,9 +141,11 @@ export default function ContactsImportPage() {
 
   const handleImportRecord = React.useCallback((record: ImportRecord) => {
     if (trackedIdRef.current !== record.id) return
+    const terminal = isTerminalImportStatus(record.effectiveStatus)
+    const alreadyCompleted = completedImportsRef.current.has(record.id)
+    if (!terminal && alreadyCompleted) return
     setImportRecord(record)
-    if (!isTerminalImportStatus(record.effectiveStatus)) return
-    if (completedImportsRef.current.has(record.id)) return
+    if (!terminal || alreadyCompleted) return
     completedImportsRef.current.add(record.id)
     setLiveJob(null)
     setReloadToken((token) => token + 1)
@@ -185,6 +187,11 @@ export default function ContactsImportPage() {
     setLiveJob(null)
   }, [])
 
+  const attachExistingImport = React.useCallback((next: TrackedImport) => {
+    if (trackedIdRef.current !== next.importId) setSubmitted(null)
+    attachImport(next)
+  }, [attachImport])
+
   React.useEffect(() => {
     attachImport(null)
     setImportRecord(null)
@@ -203,7 +210,7 @@ export default function ContactsImportPage() {
         if (cancelled) return
         setStatusState({ phase: 'ready', status: loaded })
         if (loaded.activeImport) {
-          attachImport({ importId: loaded.activeImport.id, progressJobId: loaded.activeImport.progressJobId })
+          attachExistingImport({ importId: loaded.activeImport.id, progressJobId: loaded.activeImport.progressJobId })
           void refreshImport(loaded.activeImport.id)
         }
       })
@@ -222,7 +229,7 @@ export default function ContactsImportPage() {
         setStatusState({ phase: 'error', message })
       })
     return () => { cancelled = true }
-  }, [attachImport, refreshImport, resetPager, scopeVersion, statusToken, t])
+  }, [attachExistingImport, refreshImport, resetPager, scopeVersion, statusToken, t])
 
   const contactsEnabled = statusState.phase === 'ready' && !statusGate && !contactsGate
 
@@ -416,12 +423,12 @@ export default function ContactsImportPage() {
     try {
       const loaded = await fetchContactsStatus()
       if (scopeVersionRef.current !== submittedScopeVersion || !loaded.activeImport) return
-      attachImport({ importId: loaded.activeImport.id, progressJobId: loaded.activeImport.progressJobId })
+      attachExistingImport({ importId: loaded.activeImport.id, progressJobId: loaded.activeImport.progressJobId })
       await refreshImport(loaded.activeImport.id)
     } catch (error) {
       reportContactsImportUiError(error, 'status_load')
     }
-  }, [attachImport, refreshImport])
+  }, [attachExistingImport, refreshImport])
 
   const submitImport = React.useCallback(async (items: SubmittedImportItem[]) => {
     if (!items.length) return

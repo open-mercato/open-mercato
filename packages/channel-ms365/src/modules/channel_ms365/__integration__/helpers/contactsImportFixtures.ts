@@ -14,6 +14,7 @@ import {
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 
 export const MS365_INTEGRATION_ID = 'channel_ms365'
 export const CONTACTS_IMPORT_QUEUE = 'channel-ms365-contacts-import'
@@ -26,6 +27,8 @@ export const MAX_ITEMS_PER_IMPORT = 500
 export const RUNNING_ABANDON_SECONDS = 300
 export const LEASE_TAKEOVER_SECONDS = 45
 export const STALE_SWEEP_ERROR_PREFIX = 'Job stale:'
+export const CONTACT_IMPORT_ENCRYPTION_ENTITY_ID = 'channel_ms365:ms365_contact_import'
+export const CONTACT_IMPORT_ENCRYPTED_FIELD = 'request_items'
 export const SEED_SCOPES_WITHOUT_CONTACTS = [
   'offline_access',
   'openid',
@@ -536,14 +539,55 @@ export async function markProgressJobStaleSwept(progressJobId: string): Promise<
   })
 }
 
-export async function isContactImportEncryptionMapActive(tenantId: string): Promise<boolean> {
+type EncryptionMapRow = { tenant_id: string | null; organization_id: string | null; fields_json: unknown }
+
+function mapEncryptsField(row: EncryptionMapRow, field: string): boolean {
+  if (!Array.isArray(row.fields_json)) return false
+  return row.fields_json.some((rule: unknown) => (
+    typeof rule === 'object' && rule !== null && 'field' in rule && rule.field === field
+  ))
+}
+
+/**
+ * Mirrors `TenantDataEncryptionService`: the most specific live map wins, in the order
+ * (tenant, organization) → (tenant, null) → (null, null). Sandbox organizations are inserted by
+ * raw SQL, so they only get an organization-scoped map from `seedContactImportEncryptionMap`.
+ */
+export async function isContactImportEncryptionMapActive(tenantId: string, organizationId: string): Promise<boolean> {
+  if (!isTenantDataEncryptionEnabled()) return false
   return withClient(async (client) => {
-    const result = await client.query<{ count: string }>(
-      `select count(*)::text as count from encryption_maps
-       where entity_id = 'channel_ms365:ms365_contact_import' and tenant_id = $1 and is_active = true`,
-      [tenantId],
+    const result = await client.query<EncryptionMapRow>(
+      `select tenant_id::text as tenant_id, organization_id::text as organization_id, fields_json
+       from encryption_maps
+       where entity_id = $1
+         and is_active = true
+         and deleted_at is null
+         and ((tenant_id = $2 and (organization_id = $3 or organization_id is null))
+              or (tenant_id is null and organization_id is null))`,
+      [CONTACT_IMPORT_ENCRYPTION_ENTITY_ID, tenantId, organizationId],
     )
-    return Number(result.rows[0]?.count ?? 0) > 0
+    const scopes: Array<[string | null, string | null]> = [[tenantId, organizationId], [tenantId, null], [null, null]]
+    for (const [scopeTenantId, scopeOrganizationId] of scopes) {
+      const matches = result.rows.filter((row) => row.tenant_id === scopeTenantId && row.organization_id === scopeOrganizationId)
+      if (matches.length > 0) return matches.some((row) => mapEncryptsField(row, CONTACT_IMPORT_ENCRYPTED_FIELD))
+    }
+    return false
+  })
+}
+
+export async function seedContactImportEncryptionMap(sandbox: ContactsImportSandbox, organizationId: string): Promise<void> {
+  await withClient(async (client) => {
+    await client.query(
+      `insert into encryption_maps (id, entity_id, tenant_id, organization_id, fields_json, is_active, created_at, updated_at)
+       values (gen_random_uuid(), $1, $2, $3, $4::jsonb, true, now(), now())
+       on conflict do nothing`,
+      [
+        CONTACT_IMPORT_ENCRYPTION_ENTITY_ID,
+        sandbox.tenantId,
+        organizationId,
+        JSON.stringify([{ field: CONTACT_IMPORT_ENCRYPTED_FIELD, hashField: null }]),
+      ],
+    )
   })
 }
 
@@ -701,6 +745,7 @@ export async function disposeContactsImportSandbox(sandbox: ContactsImportSandbo
         'customer_dictionary_entries',
         'customer_settings',
         'progress_jobs',
+        'encryption_maps',
       ]) {
         await client.query(`delete from ${table} where organization_id = any($1::uuid[])`, [organizationIds]).catch(() => undefined)
       }

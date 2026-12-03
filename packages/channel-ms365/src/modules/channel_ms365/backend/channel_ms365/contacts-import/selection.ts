@@ -6,6 +6,7 @@ import {
   type ContactCandidate,
   type ContactRowDraft,
   type ImportRecord,
+  type ImportResultEntry,
   type ImportRequestItem,
   type SubmittedImportItem,
 } from './types'
@@ -157,6 +158,15 @@ export function buildImportedPeopleLinks(record: Pick<ImportRecord, 'results'>, 
   })
 }
 
+export function submittedItemFor(
+  entry: Pick<ImportResultEntry, 'index' | 'contactId'>,
+  submitted: SubmittedImportItem[] | null,
+): SubmittedImportItem | null {
+  const source = submitted?.[entry.index]
+  if (!source || !entry.contactId || source.contactId !== entry.contactId) return null
+  return source
+}
+
 export function possibleDuplicateItems(
   record: Pick<ImportRecord, 'results'>,
   submitted: SubmittedImportItem[],
@@ -164,9 +174,8 @@ export function possibleDuplicateItems(
   const items: SubmittedImportItem[] = []
   for (const entry of record.results) {
     if (entry.code !== 'possible_duplicate') continue
-    const source = submitted[entry.index]
-    const contactId = source?.contactId ?? entry.contactId
-    if (!contactId || !source || source.contactId !== contactId) continue
+    const source = submittedItemFor(entry, submitted)
+    if (!source) continue
     items.push({ ...source, confirmNoDuplicate: true })
   }
   return items

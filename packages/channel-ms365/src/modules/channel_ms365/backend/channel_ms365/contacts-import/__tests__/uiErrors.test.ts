@@ -19,11 +19,21 @@ describe('contacts import UI error helpers', () => {
   it('treats network failures and server errors as unexpected, and API 4xx, guard blocks and aborts as expected', () => {
     expect(isUnexpectedUiError(new TypeError('Failed to fetch'))).toBe(true)
     expect(isUnexpectedUiError(new ContactsImportApiError(500, null))).toBe(true)
-    expect(isUnexpectedUiError(new ContactsImportApiError(503, { code: 'provider_unavailable' }))).toBe(true)
+    expect(isUnexpectedUiError(new ContactsImportApiError(500, { error: 'Internal server error' }))).toBe(true)
+    expect(isUnexpectedUiError(new ContactsImportApiError(502, { code: 'something_new' }))).toBe(true)
     expect(isUnexpectedUiError(new ContactsImportApiError(409, { code: 'import_in_progress' }))).toBe(false)
     expect(isUnexpectedUiError(new ContactsImportApiError(429, { code: 'rate_limited' }))).toBe(false)
     expect(isUnexpectedUiError(new Error('Blocked by the record lock'))).toBe(false)
     expect(isUnexpectedUiError(new DOMException('aborted', 'AbortError'))).toBe(false)
+  })
+
+  it('treats server errors with a known contacts import code as expected', () => {
+    expect(isUnexpectedUiError(new ContactsImportApiError(503, { code: 'provider_unavailable' }))).toBe(false)
+    expect(isUnexpectedUiError(new ContactsImportApiError(503, { code: 'progress_unavailable' }))).toBe(false)
+    expect(isUnexpectedUiError(new ContactsImportApiError(503, { code: 'enqueue_failed' }))).toBe(false)
+
+    reportContactsImportUiError(new ContactsImportApiError(503, { code: 'enqueue_failed' }), 'import_start')
+    expect(reportTelemetryError).not.toHaveBeenCalled()
   })
 
   it('reports only unexpected errors under the contacts import UI code', () => {
