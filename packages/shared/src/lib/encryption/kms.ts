@@ -1,13 +1,18 @@
 import crypto from 'node:crypto'
 import { writeKmsWarning } from './kms-warning-presentation'
 import { hashForLookup } from './aes'
-import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from './toggles'
+import {
+  isEncryptionDebugEnabled,
+  isTenantDataEncryptionEnabled,
+  resolveEncryptionUnavailablePolicy,
+  type EncryptionUnavailablePolicy,
+} from './toggles'
 import { parseBooleanToken } from '../boolean'
 import { createLogger } from '../logger'
 import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { resolveTimeoutMs } from '../http/fetchWithTimeout'
 import { VaultKmsClient } from '@open-mercato/kms-driver-vault/client'
-import { getSelectedKmsDriverService } from './kms-driver'
+import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
 
 const logger = createLogger('shared').child({ component: 'kms' })
 
@@ -66,7 +71,25 @@ export interface KmsService {
    * write resolver.
    */
   resolveTenantWriteDek?(tenantId: string, options?: { createIfMissing?: boolean }): Promise<TenantDek | null>
+  /**
+   * Which key source this KMS uses, for the boot banner. Optional: {@link describeKmsMode} reports
+   * `driver:<id>` for an explicitly selected driver and `custom` for a KMS without it.
+   */
+  describeMode?(): KmsMode
 }
+
+/**
+ * The key source of the process KMS. `none` means encryption is on and no key source is
+ * configured; `disabled` means `TENANT_DATA_ENCRYPTION` is off.
+ */
+export type KmsMode =
+  | 'disabled'
+  | 'none'
+  | 'env-key'
+  | 'vault'
+  | 'vault+env-fallback'
+  | 'custom'
+  | `driver:${string}`
 
 function dedupeDeks(deks: ReadonlyArray<TenantDek | null | undefined>): TenantDek[] {
   const result: TenantDek[] = []
@@ -123,6 +146,10 @@ class FallbackKmsService implements KmsService {
 
   isHealthy(): boolean {
     return this.primary.isHealthy() || Boolean(this.fallback?.isHealthy?.())
+  }
+
+  describeMode(): KmsMode {
+    return this.fallback ? 'vault+env-fallback' : 'vault'
   }
 
   private notifyFallback() {
@@ -223,6 +250,7 @@ function resolveDerivedKeySecret(): DerivedSecret | null {
 
 export class NoopKmsService implements KmsService {
   isHealthy(): boolean { return !isTenantDataEncryptionEnabled() }
+  describeMode(): KmsMode { return isTenantDataEncryptionEnabled() ? 'none' : 'disabled' }
   async getTenantDek(): Promise<TenantDek | null> { return null }
   async createTenantDek(): Promise<TenantDek | null> { return null }
 }
@@ -278,6 +306,10 @@ class DerivedKmsService implements KmsService {
     return true
   }
 
+  describeMode(): KmsMode {
+    return 'env-key'
+  }
+
   async getTenantDek(tenantId: string): Promise<TenantDek | null> {
     if (!tenantId) return null
     return { tenantId, key: await deriveTenantKey(this.root, this.rootFingerprint, tenantId), fetchedAt: Date.now() }
@@ -307,6 +339,10 @@ export class HashicorpVaultKmsService extends VaultKmsClient implements KmsServi
       logger,
       debug: isEncryptionDebugEnabled(),
     })
+  }
+
+  describeMode(): KmsMode {
+    return 'vault'
   }
 }
 
@@ -351,6 +387,67 @@ export type TenantDataEncryptionMode = 'disabled' | 'active' | 'unavailable'
 export function resolveEncryptionMode(kms: Pick<KmsService, 'isHealthy'>): TenantDataEncryptionMode {
   if (!isTenantDataEncryptionEnabled()) return 'disabled'
   return kms.isHealthy() ? 'active' : 'unavailable'
+}
+
+/**
+ * The key source of `kms` for operators. A selected driver (`OM_KMS_DRIVER`) reports
+ * `driver:<id>` whatever its handle implements.
+ */
+export function describeKmsMode(kms: KmsService): KmsMode {
+  const selection = describeKmsDriverSelection()
+  if (selection.kind === 'driver') return `driver:${selection.id}`
+  if (typeof kms.describeMode === 'function') return kms.describeMode()
+  return isTenantDataEncryptionEnabled() ? 'custom' : 'disabled'
+}
+
+function describePolicyOutcome(policy: EncryptionUnavailablePolicy): string {
+  return policy === 'reject'
+    ? 'When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.'
+    : 'When no tenant key is available, encrypted fields are stored in plaintext (secrets are still refused).'
+}
+
+export function buildKmsBootBannerLines(mode: KmsMode, policy: EncryptionUnavailablePolicy): string[] {
+  const header = `Tenant data encryption: KMS mode ${mode}`
+  if (mode.startsWith('driver:')) {
+    return [
+      header,
+      'A KMS driver outage answers 503; OM_ENCRYPTION_UNAVAILABLE_POLICY does not apply to a selected driver.',
+    ]
+  }
+  const policyLine = `OM_ENCRYPTION_UNAVAILABLE_POLICY=${policy}. ${describePolicyOutcome(policy)}`
+  if (mode === 'none') {
+    return [
+      header,
+      'No key source is configured: set TENANT_DATA_ENCRYPTION_FALLBACK_KEY or VAULT_ADDR/VAULT_TOKEN, then restart.',
+      'Nothing is encrypted until a key source is configured; this does not recover on its own.',
+      policyLine,
+    ]
+  }
+  return [header, policyLine]
+}
+
+const KMS_BOOT_BANNER_KEY = Symbol.for('@open-mercato/shared/kms-boot-banner')
+
+/**
+ * Prints the KMS mode and the unavailable policy once per process, whichever bootstrap entry
+ * point runs first. Silent while encryption is disabled and under `NODE_ENV=test`.
+ */
+export function writeKmsBootBanner(kms: KmsService): void {
+  const state = globalThis as typeof globalThis & { [KMS_BOOT_BANNER_KEY]?: boolean }
+  if (state[KMS_BOOT_BANNER_KEY] || process.env.NODE_ENV === 'test') return
+  const mode = describeKmsMode(kms)
+  if (mode === 'disabled') return
+  state[KMS_BOOT_BANNER_KEY] = true
+  const policy = resolveEncryptionUnavailablePolicy()
+  writeKmsWarning(buildKmsBootBannerLines(mode, policy))
+  const fields = mode.startsWith('driver:') ? { mode } : { mode, policy }
+  if (mode === 'none') logger.warn('Tenant data encryption has no key source', fields)
+  else logger.info('Tenant data encryption KMS mode', fields)
+}
+
+export function resetKmsBootBannerForTests(): void {
+  const state = globalThis as typeof globalThis & { [KMS_BOOT_BANNER_KEY]?: boolean }
+  delete state[KMS_BOOT_BANNER_KEY]
 }
 
 export function createDerivedKeyKmsService(secret: string): KmsService {
