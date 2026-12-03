@@ -108,8 +108,9 @@ export type IndexBatchOptions = {
   /**
    * Whether the token writer must skip ciphertext-shaped fields, evaluated per row straight after
    * that row's `decryptDoc`, so a Vault that recovers mid-batch cannot clear the guard for rows
-   * decrypted while it was down. Pass `() => resolveCiphertextGuard(encryption)` with the service
-   * `decryptDoc` uses. A row whose `decryptDoc` throws is always guarded.
+   * decrypted while it was down. Pass `() => resolveCiphertextGuard(encryption, status)` with the
+   * service `decryptDoc` uses and the decrypt status of the row `decryptDoc` just handled. A row
+   * whose `decryptDoc` throws is always guarded.
    */
   ciphertextGuard?: () => boolean
 }

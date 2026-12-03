@@ -1,6 +1,6 @@
 import { decryptCustomFieldValue } from './customFieldValues'
 import { resolveCustomFieldKind, type CustomFieldKindMap } from '../custom-fields/kinds'
-import type { TenantDataEncryptionService } from './tenantDataEncryptionService'
+import type { DecryptStatus, TenantDataEncryptionService } from './tenantDataEncryptionService'
 
 export type IndexDocScope = {
   tenantId: string | null
@@ -13,13 +13,14 @@ async function decryptValue(
   service: TenantDataEncryptionService | null,
   cache: Map<string | null, string | null> | undefined,
   kind: string | null,
+  status?: DecryptStatus,
 ): Promise<unknown> {
   if (Array.isArray(value)) {
     return Promise.all(
-      value.map((entry) => decryptCustomFieldValue(entry, scope.tenantId, service, cache, { kind })),
+      value.map((entry) => decryptCustomFieldValue(entry, scope.tenantId, service, cache, { kind, status })),
     )
   }
-  return decryptCustomFieldValue(value, scope.tenantId, service, cache, { kind })
+  return decryptCustomFieldValue(value, scope.tenantId, service, cache, { kind, status })
 }
 
 export async function decryptIndexDocCustomFields(
@@ -28,6 +29,7 @@ export async function decryptIndexDocCustomFields(
   service: TenantDataEncryptionService | null,
   cache?: Map<string | null, string | null>,
   kinds?: CustomFieldKindMap | null,
+  status?: DecryptStatus,
 ): Promise<Record<string, unknown>> {
   // HybridQueryEngine aliases cf keys as `cf_<key>` (sanitized), while index docs use `cf:<key>`.
   // Support both shapes to keep decryption consistent across query paths.
@@ -41,9 +43,9 @@ export async function decryptIndexDocCustomFields(
         // Without the field's kind, `decryptCustomFieldValue` falls back to `JSON.parse` and
         // retypes string-typed values whose plaintext looks like JSON — `"123"` becomes 123
         // and `"true"` becomes true (issue #5968). An unresolved kind keeps the legacy path.
-        working[key] = await decryptValue(working[key], scope, service, cache, resolveCustomFieldKind(kinds, key))
+        working[key] = await decryptValue(working[key], scope, service, cache, resolveCustomFieldKind(kinds, key), status)
       } catch {
-        // ignore; keep original value
+        if (status) status.readKeyAvailable = false
       }
     }),
   )
@@ -57,22 +59,21 @@ export async function decryptIndexDocForSearch(
   service: TenantDataEncryptionService | null,
   cache?: Map<string | null, string | null>,
   kinds?: CustomFieldKindMap | null,
+  status?: DecryptStatus,
 ): Promise<Record<string, unknown>> {
   if (!service || typeof service.decryptEntityPayload !== 'function') {
-    return decryptIndexDocCustomFields(doc, scope, service, cache, kinds)
+    return decryptIndexDocCustomFields(doc, scope, service, cache, kinds, status)
   }
   if (service.isEnabled?.() === false) {
-    return decryptIndexDocCustomFields(doc, scope, service, cache, kinds)
+    return decryptIndexDocCustomFields(doc, scope, service, cache, kinds, status)
   }
 
   let working: Record<string, unknown> = doc
   const decryptEntity = async (targetEntityId: string) => {
-    const decrypted = await service.decryptEntityPayload(
-      targetEntityId,
-      working,
-      scope.tenantId ?? null,
-      scope.organizationId ?? null,
-    )
+    const args = [targetEntityId, working, scope.tenantId ?? null, scope.organizationId ?? null] as const
+    const decrypted = status
+      ? await service.decryptEntityPayload(...args, { status })
+      : await service.decryptEntityPayload(...args)
     working = { ...working, ...decrypted }
   }
 
@@ -81,7 +82,7 @@ export async function decryptIndexDocForSearch(
     await decryptEntity('customers:customer_entity')
   }
 
-  return decryptIndexDocCustomFields(working, scope, service, cache, kinds)
+  return decryptIndexDocCustomFields(working, scope, service, cache, kinds, status)
 }
 
 export async function encryptIndexDocForStorage(
