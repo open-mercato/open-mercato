@@ -8,6 +8,7 @@ import { encryptCustomFieldValue } from '@open-mercato/shared/lib/encryption/cus
 import { registerSyncSubscribers, type SyncSubscriberEntry } from '@open-mercato/shared/lib/crud/sync-subscriber-store'
 import type { QueryResult } from '@open-mercato/shared/lib/query/types'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createMemoryStrategy, type CacheStrategy } from '@open-mercato/cache'
 import { invalidateDefinitionsCache } from '@open-mercato/core/modules/entities/api/definitions.cache'
 
@@ -2969,6 +2970,96 @@ describe('HybridQueryEngine custom-document encryption (#7810)', () => {
     expect(fallback.query).not.toHaveBeenCalled()
     const selections = (db._chains as ChainLog[]).filter((chain) => chain.table === 'custom_entities_storage').flatMap((chain) => chain.selects.flat())
     expect(selections).toEqual(expect.arrayContaining(['ce.tenant_id as __om_ce_tenant_id', 'ce.organization_id as __om_ce_organization_id']))
+  })
+
+  describe('an encryption service that cannot list read keys', () => {
+    const dek = { tenantId: tenant, key: fixedKey, fetchedAt: 0 }
+    const reportError = jest.fn()
+    let unregisterTelemetry: () => void = () => undefined
+
+    function engineWith(service: Record<string, unknown>, rows: Array<Record<string, unknown>>, definitions = [definition('code')]) {
+      const { db } = fixture(rows, definitions)
+      return new HybridQueryEngine(buildEm(db), { query: jest.fn() } as never, undefined, undefined, () => service as never)
+    }
+
+    beforeEach(() => {
+      mockLogger.error.mockClear()
+      reportError.mockReset()
+      unregisterTelemetry = registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
+    })
+
+    afterEach(() => {
+      unregisterTelemetry()
+    })
+
+    test.each([
+      ['a bare field', { code: 'sealed' }, ['id', 'code']],
+      ['a cf_ projection', { cf_code: 'sealed' }, ['id', 'cf:code']],
+      ['a multi-value field', { code: ['sealed'] }, ['id', 'code']],
+    ] as const)('fails the query instead of returning %s still sealed', async (_label, values, fields) => {
+      const { seal } = fixture([])
+      const ciphertext = await seal('123')
+      const sealedValues = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, Array.isArray(value) ? [ciphertext] : ciphertext]))
+      const engine = engineWith({ isEnabled: () => true, getDek: async () => dek }, [row('doc-1', sealedValues)])
+
+      await expect(engine.query(entity, { fields: [...fields], tenantId: tenant, forceCustomEntityStorage: true }))
+        .rejects.toThrow('[internal] QueryEngine: tenantEncryptionService cannot open custom entity documents because it does not implement getReadDeks()')
+
+      expect(mockLogger.error).toHaveBeenCalledWith(expect.stringContaining('does not implement getReadDeks()'), { entity })
+      expect(reportError).toHaveBeenCalledWith(expect.any(Error), {
+        module: 'query_index',
+        code: 'query_index.custom_entity_document_service_incompatible',
+        attributes: { entity },
+      })
+    })
+
+    test('logs and reports once for a page of sealed documents', async () => {
+      const { seal } = fixture([])
+      const rows = [row('doc-1', { code: await seal('1') }), row('doc-2', { code: await seal('2') }), row('doc-3', { code: await seal('3') })]
+      const engine = engineWith({ isEnabled: () => true, getDek: async () => dek }, rows)
+
+      await expect(engine.query(entity, { fields: ['id', 'code'], tenantId: tenant, forceCustomEntityStorage: true })).rejects.toThrow('does not implement getReadDeks()')
+
+      expect(reportError).toHaveBeenCalledTimes(1)
+    })
+
+    test('still fails the query when the telemetry sink throws', async () => {
+      const { seal } = fixture([])
+      reportError.mockImplementation(() => { throw new Error('sink down') })
+      const engine = engineWith({ isEnabled: () => true, getDek: async () => dek }, [row('doc-1', { code: await seal('123') })])
+
+      await expect(engine.query(entity, { fields: ['id', 'code'], tenantId: tenant, forceCustomEntityStorage: true })).rejects.toThrow('does not implement getReadDeks()')
+    })
+
+    test('returns documents that hold no sealed value', async () => {
+      const engine = engineWith({ isEnabled: () => true, getDek: async () => dek }, [row('doc-1', { code: 'plain', title: 'visible' })])
+
+      const result = await engine.query(entity, { fields: ['id', 'code', 'title'], tenantId: tenant, forceCustomEntityStorage: true })
+
+      expect(result.items).toEqual([{ id: 'doc-1', code: 'plain', title: 'visible' }])
+      expect(reportError).not.toHaveBeenCalled()
+    })
+
+    test('returns sealed values as they are when the service reports encryption as off', async () => {
+      const { seal } = fixture([])
+      const ciphertext = await seal('123')
+      const engine = engineWith({ isEnabled: () => false, getDek: async () => dek }, [row('doc-1', { code: ciphertext })])
+
+      const result = await engine.query(entity, { fields: ['id', 'code'], tenantId: tenant, forceCustomEntityStorage: true })
+
+      expect(result.items).toEqual([{ id: 'doc-1', code: ciphertext }])
+      expect(reportError).not.toHaveBeenCalled()
+    })
+
+    test('leaves an envelope-shaped value of an unprotected field alone', async () => {
+      const { seal } = fixture([])
+      const ciphertext = await seal('123')
+      const engine = engineWith({ isEnabled: () => true, getDek: async () => dek }, [row('doc-1', { code: 'plain', title: ciphertext })])
+
+      const result = await engine.query(entity, { fields: ['id', 'code', 'title'], tenantId: tenant, forceCustomEntityStorage: true })
+
+      expect(result.items).toEqual([{ id: 'doc-1', code: 'plain', title: ciphertext }])
+    })
   })
 
   test('selects bare protected arrays as JSONB instead of converting their ciphertext entries to JSON text', async () => {
