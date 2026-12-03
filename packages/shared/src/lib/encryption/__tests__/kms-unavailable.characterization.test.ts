@@ -77,7 +77,7 @@ afterAll(() => {
   process.env = { ...originalEnv }
 })
 
-describe('characterization: writes with no usable key with no usable key', () => {
+describe('characterization: writes with no usable key', () => {
   it('encryptEntityPayload rejects under reject and stores plaintext only under plaintext while the KMS is unhealthy', async () => {
     const kms = vaultOnlyKms({})
     kms.healthy = false
@@ -89,12 +89,15 @@ describe('characterization: writes with no usable key with no usable key', () =>
     expect(result.secret).toBe('plain')
   })
 
-  it('the subscriber stores a new row as plaintext while the KMS is unhealthy', async () => {
+  it('the subscriber refuses a new row under reject and stores it as plaintext only under plaintext', async () => {
     const kms = vaultOnlyKms({})
     kms.healthy = false
     const { em, service } = buildService(kms)
     const subscriber = new TenantEncryptionSubscriber(service)
     const entity: Record<string, unknown> = { id: 'row-1', tenantId: tenantA, secret: 'plain' }
+    await expect(subscriber.beforeCreate({ entity, meta: META, em, changeSet: { payload: { ...entity } } } as never))
+      .rejects.toMatchObject({ status: 503 })
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
     await subscriber.beforeCreate({ entity, meta: META, em, changeSet: { payload: { ...entity } } } as never)
     expect(entity.secret).toBe('plain')
   })
@@ -113,15 +116,19 @@ describe('characterization: writes with no usable key with no usable key', () =>
     expect(decryptWithAesGcm(String(afterMiss.secret), keyA)).toBe('second')
   })
 
-  it('update: loaded with no key, flushed with a read key and no write key, an unrelated edit writes the encrypted field as plaintext', async () => {
+  it('update: loaded with no key, flushed with a read key and no write key, an unrelated edit leaves the encrypted field sealed', async () => {
     const stored = encryptWithAesGcm('original', keyA).value
+    const decryptEntityPayload = jest.fn(async (_entityId: string, payload: Record<string, unknown>) => {
+      const opened = typeof payload.secret === 'string' ? decryptWithAesGcm(payload.secret, keyA) : null
+      return opened === null ? payload : { ...payload, secret: opened }
+    })
     const service = {
       isEnabled: () => true,
-      async decryptEntityPayload(_entityId: string, payload: Record<string, unknown>) {
-        const opened = typeof payload.secret === 'string' ? decryptWithAesGcm(payload.secret, keyA) : null
-        return opened === null ? payload : { ...payload, secret: opened }
+      decryptEntityPayload,
+      async resolveWriteDecision() {
+        return { fields: ['secret'], keyId: tenantA, writeDek: null }
       },
-      async encryptEntityPayload(_entityId: string, payload: Record<string, unknown>) {
+      async sealWithWriteDecision(_entityId: string, payload: Record<string, unknown>) {
         return payload
       },
     } as unknown as TenantDataEncryptionService
@@ -130,6 +137,8 @@ describe('characterization: writes with no usable key with no usable key', () =>
     entity.label = 'edited'
     const changeSet = { payload: { label: 'edited' } }
     await subscriber.beforeUpdate({ entity, meta: META, em: mapEm(), changeSet } as never)
-    expect(entity.secret).toBe('original')
+    expect(entity.secret).toBe(stored)
+    expect(decryptEntityPayload).not.toHaveBeenCalled()
+    expect(changeSet.payload).toEqual({ label: 'edited' })
   })
 })

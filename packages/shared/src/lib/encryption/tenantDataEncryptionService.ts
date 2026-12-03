@@ -1025,6 +1025,60 @@ export class TenantDataEncryptionService {
     return this.sealFields(entityId, payload, fields, dek, keyId)
   }
 
+  /**
+   * The write decision for one row (D15): the map's encrypted fields (regardless of runtime KMS
+   * health), the row's key id (a `system:` key for a system-scoped map) and the key the write may
+   * seal under. It probes with `requireWriteDek(keyId, { createIfMissing: false })`, which never
+   * provisions and makes no KMS call while unhealthy, and calls `requireWriteDek(keyId)` only when
+   * the change set holds a non-null encrypted field (the whole payload when no change set is given),
+   * so under `reject` such a write throws and under `plaintext` it gets `writeDek: null`.
+   * Encrypted fields are matched under their property and column names.
+   */
+  async resolveWriteDecision(
+    entityId: string,
+    payload: Record<string, unknown>,
+    scope: { tenantId?: string | null; organizationId?: string | null },
+    options?: { changeSet?: { payload?: Record<string, unknown> | null } | null; em?: EntityManager },
+  ): Promise<WriteDecision> {
+    if (!isTenantDataEncryptionEnabled()) return { fields: [], keyId: null, writeDek: null }
+    const { map, fields } = await this.resolvePolicy(
+      { entityId, tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
+      options?.em,
+    )
+    const names = fields.map((rule) => rule.field)
+    if (!fields.length) return { fields: names, keyId: null, writeDek: null }
+    const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, scope.tenantId)
+    const probe = await this.requireWriteDek(keyId, { createIfMissing: false })
+    if (probe) return { fields: names, keyId, writeDek: probe }
+    const changes = options?.changeSet?.payload ?? payload
+    const demandsKey = fields.some((rule) => {
+      const key = findKey(changes, rule.field)
+      return key !== null && changes[key] !== null && changes[key] !== undefined
+    })
+    if (!demandsKey) return { fields: names, keyId, writeDek: null }
+    return { fields: names, keyId, writeDek: await this.requireWriteDek(keyId) }
+  }
+
+  /**
+   * @internal Seals `payload` with the key of a decision `resolveWriteDecision` returned for the same
+   * row; returns the payload unchanged when the decision carries no key.
+   */
+  async sealWithWriteDecision(
+    entityId: string,
+    payload: Record<string, unknown>,
+    scope: { tenantId?: string | null; organizationId?: string | null },
+    decision: WriteDecision,
+    options?: { em?: EntityManager },
+  ): Promise<Record<string, unknown>> {
+    if (!decision.writeDek || !isTenantDataEncryptionEnabled()) return payload
+    const { fields } = await this.resolvePolicy(
+      { entityId, tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
+      options?.em,
+    )
+    if (!fields.length) return payload
+    return this.sealFields(entityId, payload, fields, decision.writeDek, decision.keyId)
+  }
+
   private async sealFields(
     entityId: string,
     payload: Record<string, unknown>,

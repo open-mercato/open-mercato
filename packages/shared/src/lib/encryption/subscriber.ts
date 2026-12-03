@@ -3,7 +3,13 @@ import type { EntityMetadata, EventArgs, EventSubscriber, FlushEventArgs } from 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { DriverException, ReferenceKind } from '@mikro-orm/core'
 import { resolveEntityIdFromMetadata } from './entityIds'
-import { TenantDataEncryptionService, parseDecryptedFieldValue } from './tenantDataEncryptionService'
+import {
+  TenantDataEncryptionService,
+  assertEncryptionServiceMethod,
+  parseDecryptedFieldValue,
+  resetPlaintextWriteWarningsForTests,
+  type WriteDecision,
+} from './tenantDataEncryptionService'
 import { forgetEncryptionPolicyMemo } from './policyMemo'
 import { isTenantDataEncryptionEnabled } from './toggles'
 import { isEncryptionDebugEnabled } from './toggles'
@@ -85,29 +91,13 @@ function isJsonColumnProperty(prop: unknown): boolean {
   return typeof customTypeName === 'string' && customTypeName.toLowerCase().includes('json')
 }
 
-// Encryption is configured on but the service reports disabled — the KMS is
-// unreachable, so this write lands as plaintext. Throttle the warning so a long
-// outage does not flood the log while still leaving an ongoing signal that the
-// fail-open window is open (#5948).
-const ENCRYPTION_PAUSED_WARN_INTERVAL_MS = 60_000
-let lastEncryptionPausedWarnAt = 0
-
-function warnEncryptionPaused(entity: string | undefined): void {
-  const now = Date.now()
-  if (lastEncryptionPausedWarnAt && now - lastEncryptionPausedWarnAt < ENCRYPTION_PAUSED_WARN_INTERVAL_MS) return
-  lastEncryptionPausedWarnAt = now
-  try {
-    logger.warn(
-      'Tenant data encryption is enabled but the KMS is unavailable - entity writes persist as plaintext until it recovers',
-      { entity },
-    )
-  } catch {
-    // ignore
-  }
-}
-
+/**
+ * @deprecated The subscriber no longer writes plaintext on its own; a write without a key follows
+ * `OM_ENCRYPTION_UNAVAILABLE_POLICY` inside `TenantDataEncryptionService.requireWriteDek`, which owns
+ * the throttled warning. Kept for import compatibility; resets that throttle.
+ */
 export function resetEncryptionPausedWarnThrottle(): void {
-  lastEncryptionPausedWarnAt = 0
+  resetPlaintextWriteWarningsForTests()
 }
 
 const registeredEventManagers = new WeakSet<object>()
@@ -280,33 +270,58 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     return helper.__touched === true
   }
 
-  private async encrypt(
+  /**
+   * Takes the write decision for a row before anything is decrypted or sealed (D15). Encrypted
+   * fields are resolved first, so entities with no encrypted fields are never blocked. Without a
+   * write key an update that sets an encrypted field, or a create with a non-null encrypted field,
+   * throws under `reject`; otherwise the decision carries no key and the row is left as is.
+   */
+  private async decideWrite(
     target: Record<string, unknown>,
     meta: EntityMetadata<any> | undefined,
     em?: { getMetadata?: () => any; getComparator?: () => any },
     changeSet?: { payload?: Record<string, unknown> },
-  ) {
-    const encryptionConfigured = isTenantDataEncryptionEnabled()
-    if (!encryptionConfigured || !this.service.isEnabled()) {
+  ): Promise<{ entityId: string; scope: Scope; decision: WriteDecision; meta: EntityMetadata<any> | undefined } | null> {
+    if (!isTenantDataEncryptionEnabled()) {
       debug('⚪️ subscriber.skip', { reason: 'disabled', entity: meta?.className || meta?.name })
-      if (encryptionConfigured) warnEncryptionPaused(meta?.className || meta?.name)
-      return
+      return null
     }
     const resolvedMeta = this.resolveMeta(meta, target, em)
     const entityId = this.resolveEntityId(resolvedMeta)
     if (!entityId) {
-      debug('⚠️ subscriber.decrypt.skip.entity_id_missing', {
+      debug('⚠️ subscriber.encrypt.skip.entity_id_missing', {
         metaName: resolvedMeta?.className || resolvedMeta?.name,
         table: (resolvedMeta as any)?.tableName,
       })
-      return
+      return null
     }
-    const { tenantId, organizationId } = resolveScope(target)
+    assertEncryptionServiceMethod(this.service, 'resolveWriteDecision')
+    assertEncryptionServiceMethod(this.service, 'sealWithWriteDecision')
+    const scope = resolveScope(target)
     // Hand the flushing EntityManager to the policy read so it runs on this
     // transaction's own connection instead of acquiring a second pooled one
     // (an uncached lookup from inside an open write transaction deadlocks the
     // pool once every slot is held by such a transaction).
-    const encrypted = await this.service.encryptEntityPayload(entityId, target, tenantId, organizationId, {
+    const decision = await this.service.resolveWriteDecision(entityId, target, scope, {
+      changeSet: changeSet ?? null,
+      em: em as EntityManager | undefined,
+    })
+    return { entityId, scope, decision, meta: resolvedMeta }
+  }
+
+  private async encrypt(
+    target: Record<string, unknown>,
+    decided: { entityId: string; scope: Scope; decision: WriteDecision; meta: EntityMetadata<any> | undefined },
+    em?: { getMetadata?: () => any; getComparator?: () => any },
+    changeSet?: { payload?: Record<string, unknown> },
+  ) {
+    const { entityId, scope, decision } = decided
+    const resolvedMeta = decided.meta
+    if (!decision.writeDek) {
+      debug('⚪️ subscriber.encrypt.skip.no-write-key', { entityId, keyId: decision.keyId })
+      return
+    }
+    const encrypted = await this.service.sealWithWriteDecision(entityId, target, scope, decision, {
       em: em as EntityManager | undefined,
     })
     const metaProps: Record<string, unknown> = resolvedMeta?.properties && typeof resolvedMeta.properties === 'object'
@@ -548,12 +563,22 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
   }
 
   async beforeCreate(args: EventArgs<any>) {
-    await this.encrypt(args.entity as Record<string, unknown>, args.meta, args.em, args.changeSet as any)
+    const entity = args.entity as Record<string, unknown>
+    const decided = await this.decideWrite(entity, args.meta, args.em, args.changeSet as any)
+    if (!decided) return
+    await this.encrypt(entity, decided, args.em, args.changeSet as any)
   }
 
+  /**
+   * Without a write key the row is left untouched: no decrypt (so an untouched encrypted field is
+   * never written back decrypted) and no seal. With one, the row is decrypted and re-sealed.
+   */
   async beforeUpdate(args: EventArgs<any>) {
-    await this.decrypt(args.entity as Record<string, unknown>, args.meta, args.em)
-    await this.encrypt(args.entity as Record<string, unknown>, args.meta, args.em, args.changeSet as any)
+    const entity = args.entity as Record<string, unknown>
+    const decided = await this.decideWrite(entity, args.meta, args.em, args.changeSet as any)
+    if (!decided?.decision.writeDek) return
+    await this.decrypt(entity, args.meta, args.em)
+    await this.encrypt(entity, decided, args.em, args.changeSet as any)
   }
 
   async afterCreate(args: EventArgs<any>) {
