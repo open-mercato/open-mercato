@@ -10,6 +10,8 @@ import {
   undoByToken,
 } from '@open-mercato/core/helpers/integration/undoHarness'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-SALES-7336 — negative invoice amounts and line replacement (Phases 2 and 3 of
  * `.ai/specs/2026-11-06-sales-invoice-import-write-path.md`).
