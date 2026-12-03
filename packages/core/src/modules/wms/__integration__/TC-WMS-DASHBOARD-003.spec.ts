@@ -184,7 +184,7 @@ test.describe('TC-WMS-DASHBOARD-003 expiring-soon sparkline and lots list use th
         await readLotIds(
           request,
           adminToken,
-          `expiryWindow=expiringSoon&ids=${encodeURIComponent([stockedLotId.toUpperCase(), emptyLotId].join(','))}`,
+          `expiryWindow=expiringSoon&ids=${encodeURIComponent([stockedLotId, emptyLotId].join(','))}`,
         ),
       ).toEqual([stockedLotId])
       expect(

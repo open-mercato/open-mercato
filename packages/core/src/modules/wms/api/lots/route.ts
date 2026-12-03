@@ -79,10 +79,11 @@ const crud = makeCrudRoute({
       if (query.expiryWindow) {
         Object.assign(filters, buildExpiryWindowDateFilter(query.expiryWindow as ExpiryWindow))
       }
-      const requestedIds = typeof query.ids === 'string' && query.ids.trim().length > 0
-        ? query.ids.split(',').map((value) => value.trim()).filter((value) => value.length > 0)
-        : null
-      if (requestedIds) filters.id = { $in: requestedIds }
+      if (typeof query.ids === 'string' && query.ids.trim().length > 0) {
+        filters.id = {
+          $in: query.ids.split(',').map((value) => value.trim()).filter((value) => value.length > 0),
+        }
+      }
       const requiresAvailableStock = Boolean(query.warehouseId) || Boolean(query.expiryWindow)
       if (requiresAvailableStock) {
         const organizationId = ctx.selectedOrganizationId
@@ -110,13 +111,7 @@ const crud = makeCrudRoute({
             balanceSql,
             balanceParams,
           )
-          const requestedIdSet = requestedIds
-            ? new Set(requestedIds.map((value) => value.toLowerCase()))
-            : null
-          const lotIds = rows
-            .map((row) => row.lot_id)
-            .filter((value) => value.length > 0)
-            .filter((value) => !requestedIdSet || requestedIdSet.has(value.toLowerCase()))
+          const lotIds = rows.map((row) => row.lot_id).filter((value) => value.length > 0)
           filters.id = {
             $in: lotIds.length > 0 ? lotIds : ['00000000-0000-4000-8000-000000000000'],
           }
