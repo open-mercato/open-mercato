@@ -17,7 +17,7 @@
 - Use the closest package/module `AGENTS.md` for local architecture, imports, and validation commands.
 - Follow `BACKWARD_COMPATIBILITY.md` before touching any contract surface.
 - Run `yarn generate` after adding or modifying module files that rely on auto-discovery.
-- Support optimistic locking (**default ON**) on every NEW user-editable entity and edit/delete form: `updated_at` column, `updatedAt` in list/detail responses, edit-mode `CrudForm` `initialValues.updatedAt`; when `onSubmit` also mutates OTHER entities, send each child's own `updatedAt` (no false 409s). Details: `core` → Database Entities, `ui` → CrudForm, the Task Router row.
+- Support optimistic locking (**default ON**) on every NEW user-editable entity and edit/delete form: `updated_at` column, `updatedAt` in list/detail responses, edit-mode `CrudForm` `initialValues.updatedAt`; non-`CrudForm` writes wrap with `withScopedApiRequestHeaders(buildOptimisticLockHeader(record.updatedAt), …)` and surface conflicts via `surfaceRecordConflict(err, t)`; when `onSubmit` also mutates OTHER entities, send each child's own `updatedAt` (no false 409s). Details: `core` → Database Entities, `ui` → CrudForm Guidelines, the Task Router row.
 
 ## Ask First
 
@@ -153,6 +153,7 @@ Read [`.ai/docs/pr-workflow.md`](.ai/docs/pr-workflow.md) before setting any lab
 - Pipeline labels (`review`, `changes-requested`, `qa`, `qa-failed`, `merge-queue`, `blocked`, `do-not-merge`) are mutually exclusive; `qa-failed`, `do-not-merge`, `blocked` are hard merge blocks.
 - `qa` means a human is testing right now — `om-auto-*` skills never set, move to, or remove it; they request QA with `needs-qa`/`needs-human-qa`.
 - Review starts only after `triaged` on the current head and, for external authors, human `human-triage-accepted`; bots never count.
+- Every non-draft PR carries exactly one priority (`priority-low|medium|high|extreme`) and one risk (`risk-low|medium|high`) label; on conflict pick the higher one and say why.
 - Auto-skills claim with assignee + `in-progress` + claim comment and release `in-progress` even on failure.
 
 ### Documentation and Specifications
@@ -187,7 +188,7 @@ An optional, uncommitted git submodule. When present it is **real working code**
 
 ### When You Need an Import
 
-Each package's AGENTS.md is the cheat sheet for its own imports (`ui`/`ui:backend`, `ai-assistant`, `shared`, `core`). Common: `apiCall` from `@open-mercato/ui/backend/utils/apiCall`, `useT` from `@open-mercato/shared/lib/i18n/context`, `resolveTranslations` from `@open-mercato/shared/lib/i18n/server`. Use `@open-mercato/<package>/...` across module boundaries; keep `./x` relative imports for siblings.
+Each package's AGENTS.md is the cheat sheet for its own imports (`ui`/`ui:backend`, `ai-assistant`, `shared`, `core`). Common: `apiCall` from `@open-mercato/ui/backend/utils/apiCall`, `useT` from `@open-mercato/shared/lib/i18n/context`, `resolveTranslations` from `@open-mercato/shared/lib/i18n/server`, `Spinner` from `@open-mercato/ui/primitives/spinner`. Use `@open-mercato/<package>/...` across module boundaries and from deeply nested files; keep `./x` relative imports for siblings.
 
 ## Conventions
 
@@ -218,7 +219,8 @@ Use `Always`, `Ask First`, `Never`, and `Validation Commands` headings when addi
 
 ### Architecture
 
--   Cross-module data: foreign key IDs fetched separately; filter tenant-scoped entities by `organization_id`
+-   Cross-module data: foreign key IDs, fetched separately
+-   Always filter tenant-scoped entities by `organization_id`
 -   Use DI (Awilix) to inject services; avoid `new`-ing directly
 -   Modules must remain isomorphic and independent
 -   When extending another module's data, add a separate extension entity and declare a link in `data/extensions.ts`
