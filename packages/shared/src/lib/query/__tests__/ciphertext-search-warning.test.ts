@@ -114,18 +114,30 @@ describe('warnOnCiphertextLikeFallback', () => {
     expect(loggerModule.__warn).toHaveBeenCalledTimes(2)
   })
 
-  it('does nothing when encryption is unavailable or disabled', async () => {
+  it('does nothing without a service or with tenant encryption disabled', async () => {
     await warnOnCiphertextLikeFallback({
       entity: 'auth:user', fields: ['email'], tenantId: null, reason: 'no-search-tokens', service: null,
     })
-    await warnOnCiphertextLikeFallback({
-      entity: 'auth:user',
-      fields: ['email'],
-      tenantId: null,
-      reason: 'no-search-tokens',
-      service: createService(['email'], { isEnabled: () => false }),
-    })
+    const previous = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'no'
+    try {
+      await warnOnCiphertextLikeFallback({
+        entity: 'auth:user', fields: ['email'], tenantId: null, reason: 'no-search-tokens', service: createService(['email']),
+      })
+    } finally {
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previous
+    }
     expect(loggerModule.__warn).not.toHaveBeenCalled()
+  })
+
+  it('still warns while the KMS is unhealthy, because the column holds ciphertext on disk', async () => {
+    const service = createService(['email'], { isEnabled: () => false })
+    await warnOnCiphertextLikeFallback({
+      entity: 'auth:user', fields: ['email'], tenantId: 'tenant-unhealthy', reason: 'no-search-tokens', service,
+    })
+    expect(loggerModule.__warn).toHaveBeenCalledTimes(1)
+    expect(service.getEncryptedFieldNames).toHaveBeenCalledWith('auth:user', 'tenant-unhealthy', null, { ignoreRuntimeHealth: true })
   })
 
   it('ignores custom-field filters', async () => {

@@ -24,6 +24,7 @@
  *
  * SERVER ONLY.
  */
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import type { AwilixContainer } from 'awilix'
 import {
   describeOptionsSchema,
@@ -35,7 +36,7 @@ import {
   encryptWithAesGcm,
   isEncryptedPayloadShape,
 } from '@open-mercato/shared/lib/encryption/aes'
-import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { EncryptionUnavailableError, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   isTenantDataEncryptionEnabled,
   resolveEncryptionUnavailablePolicy,
@@ -123,10 +124,11 @@ async function resolveDek(
  */
 async function resolveReadDeks(container: AwilixContainer, tenantId: string | null): Promise<string[]> {
   const service = resolveEncryptionService(container)
-  if (!service || !service.isEnabled() || !tenantId) return []
+  if (!service || !isEncryptedReadEnabled(service) || !tenantId) return []
   try {
     return (await service.getReadDeks(tenantId)).map((dek) => dek.key).filter((key) => !!key)
-  } catch {
+  } catch (err) {
+    if (isEncryptionUnavailableError(err)) throw err
     return []
   }
 }

@@ -134,15 +134,13 @@ describe('decrypt status signal (D18)', () => {
     expect(status.readKeyAvailable).toBe(false)
   })
 
-  it('reports false when a custom-field decrypt throws and the stored value is kept', async () => {
+  it('rethrows a key lookup that throws as EncryptionUnavailableError instead of keeping the stored value (D37)', async () => {
     const tenantId = nextTenant()
-    const throwingKms: KmsService = { ...noKeyKms, getTenantDek: async () => { throw new Error('[internal] kms down') } }
-    const status: DecryptStatus = {}
+    const failure = new Error('[internal] kms down')
+    const throwingKms: KmsService = { ...noKeyKms, getTenantDek: async () => { throw failure } }
     const doc = { 'cf:secret': 'stored' }
 
-    const result = await decryptIndexDocCustomFields(doc, { tenantId }, serviceFor(tenantId, throwingKms), undefined, null, status)
-
-    expect(result).toEqual(doc)
-    expect(status.readKeyAvailable).toBe(false)
+    await expect(decryptIndexDocCustomFields(doc, { tenantId }, serviceFor(tenantId, throwingKms), undefined, null, {}))
+      .rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' }, cause: failure })
   })
 })

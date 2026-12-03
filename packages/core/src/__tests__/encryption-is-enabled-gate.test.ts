@@ -4,28 +4,17 @@ import * as ts from 'typescript'
 
 const repoRoot = resolve(__dirname, '../../../..')
 
-const READ_SIDE = 'read side: no key means the value stays sealed, nothing is written (Step 13 moves it to the cache-only lookup)'
 const OPS_CLI = 'ops CLI aborts when the key provider is unhealthy instead of writing'
+const LEGACY_SERVICE = 'fallback for an encryption service without getReadDeks(); services that resolve read keys follow the key cache'
 
 const isEnabledAllowlist = new Map<string, string>([
   ['packages/core/src/modules/auth/cli.ts', OPS_CLI],
   ['packages/core/src/modules/entities/cli.ts', OPS_CLI],
   ['packages/core/src/modules/entities/lib/rotate-custom-entity-documents.ts', OPS_CLI],
-  ['packages/shared/src/lib/query/encrypted-sort.ts', READ_SIDE],
-  ['packages/shared/src/lib/query/ciphertext-search-warning.ts', READ_SIDE],
-  ['packages/core/src/modules/query_index/lib/search-tokens.ts', READ_SIDE],
-  ['packages/core/src/modules/query_index/lib/engine.ts', READ_SIDE],
-  ['packages/shared/src/lib/encryption/customFieldValues.ts', READ_SIDE],
-  ['packages/shared/src/lib/encryption/indexDoc.ts', READ_SIDE],
-  ['packages/shared/src/lib/encryption/subscriber.ts', READ_SIDE],
+  ['packages/shared/src/lib/encryption/readGate.ts', LEGACY_SERVICE],
+  ['packages/core/src/modules/query_index/lib/engine.ts', LEGACY_SERVICE],
+  ['packages/core/src/modules/query_index/lib/search-tokens.ts', 'ciphertext-guard fallback when no decrypt status was recorded; it only guards envelope-shaped values'],
   ['packages/shared/src/lib/encryption/tenantDataEncryptionService.ts', 'encrypted-field listing for readers; writes decide through requireWriteDek/resolveWriteDecision'],
-  ['packages/core/src/modules/audit_logs/services/actionLogService.ts', READ_SIDE],
-  ['packages/core/src/modules/auth/lib/userEmail.ts', READ_SIDE],
-  ['packages/core/src/modules/dashboards/services/widgetDataService.ts', READ_SIDE],
-  ['packages/enterprise/src/modules/agent_orchestrator/lib/webSearch/secretStorage.ts', READ_SIDE],
-  ['packages/search/src/strategies/vector.strategy.ts', READ_SIDE],
-  ['packages/search/src/lib/presenter-enricher.ts', READ_SIDE],
-  ['packages/search/src/vector/lib/result-decryption.ts', READ_SIDE],
 ])
 
 const encryptionReceiver = /(?:^|\.)(?:\w*encrypt\w*|service|this)$/i

@@ -780,7 +780,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
           return byOrganization
         }
         await Promise.all(pageOrganizationIds.map(async (organizationId) => {
-          const fields = await encryptionService.getEncryptedFieldNames(CUSTOMER_INTERACTION_ENTITY_ID, auth.tenantId, organizationId)
+          const fields = await encryptionService.getEncryptedFieldNames(CUSTOMER_INTERACTION_ENTITY_ID, auth.tenantId, organizationId, { ignoreRuntimeHealth: true })
           byOrganization.set(organizationId, fields)
         }))
         return byOrganization

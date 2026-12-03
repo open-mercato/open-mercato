@@ -13,6 +13,8 @@ import {
 import { forgetEncryptionPolicyMemo } from './policyMemo'
 import { isTenantDataEncryptionEnabled } from './toggles'
 import { isEncryptionDebugEnabled } from './toggles'
+import { isEncryptedReadEnabled } from './readGate'
+import { isEncryptionUnavailableError } from './encryptionUnavailableError'
 import { resolveTenantEncryptionService } from './customFieldValues'
 import { createLogger } from '../logger'
 import { DECRYPT_REFUSAL_LOG_MESSAGE, DecryptRefusalTally, resolveDecryptScope } from './decryptScope'
@@ -441,7 +443,7 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     const visited = seen ?? new WeakSet<object>()
     if (visited.has(target as object)) return
     visited.add(target as object)
-    if (!isTenantDataEncryptionEnabled() || !this.service.isEnabled()) {
+    if (!isEncryptedReadEnabled(this.service)) {
       debug('⚪️ subscriber.skip', { reason: 'disabled', entity: meta?.className || meta?.name })
       return
     }
@@ -555,6 +557,7 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
       // A failed statement aborts the surrounding Postgres transaction; swallowing it here would
       // only move the failure to the caller's next statement ("current transaction is aborted").
       if (isDatabaseError(err) && isInTransaction(em)) throw err
+      if (isEncryptionUnavailableError(err)) throw err
       debug('⚠️ subscriber.deep_decrypt.error', {
         entityId,
         message: (err as Error)?.message ?? String(err),
@@ -640,7 +643,7 @@ export async function decryptEntitiesWithFallbackScope(
   const list = Array.isArray(targets) ? targets : [targets]
   if (!list.length) return
   const service = encryptionService ?? resolveTenantEncryptionService(em as any)
-  if (!service || !service.isEnabled()) return
+  if (!service || !isEncryptedReadEnabled(service)) return
   const subscriber = getSubscriberForService(service)
   const fallback = toCallerScope(tenantId, organizationId)
   for (const entity of list) {

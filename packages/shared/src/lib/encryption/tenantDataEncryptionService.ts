@@ -563,10 +563,12 @@ export class TenantDataEncryptionService {
    * The current key (the one `getReadDeks(keyId)` lists first whenever the KMS has a current key),
    * without listing the other read keys; `null` when the KMS has no current key. Use it to
    * try the current key first and reach for `getReadDeks` only when a value does not open under it,
-   * so a read that the current key serves never asks the KMS for the other keys.
+   * so a read that the current key serves never asks the KMS for the other keys. Cache-only while
+   * the KMS is unhealthy; a throwing lookup surfaces as `EncryptionUnavailableError`.
    */
   async getCurrentReadDek(keyId: string | null | undefined): Promise<TenantDek | null> {
-    return this.getLegacyDek(keyId)
+    if (!keyId) return null
+    return this.lookupCurrentDek(keyId)
   }
 
   private async getLegacyDek(tenantId: string | null | undefined): Promise<TenantDek | null> {
@@ -622,10 +624,12 @@ export class TenantDataEncryptionService {
    * Every key a decrypt may try for `keyId`, the current key first. The others come from
    * `KmsService.getTenantReadDeks` — with Vault and an env fallback key, the derived key that
    * sealed values written during a Vault outage. Values are always written with the current key.
+   * While the KMS is unhealthy it answers from the key caches only and lists no other keys; a
+   * throwing lookup or listing surfaces as `EncryptionUnavailableError`.
    */
   async getReadDeks(keyId: string | null | undefined): Promise<TenantDek[]> {
     if (!keyId) return []
-    const current = await this.getDek(keyId)
+    const current = await this.lookupCurrentDek(keyId)
     const others = await this.getOtherReadDeks(keyId, current)
     return current ? [current, ...others] : others
   }
@@ -640,7 +644,7 @@ export class TenantDataEncryptionService {
    * can pick up a Vault key once it becomes available.
    */
   private async getOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[]> {
-    if (typeof this.kms.getTenantReadDeks !== 'function') return []
+    if (typeof this.kms.getTenantReadDeks !== 'function' || !this.kms.isHealthy()) return []
     const currentKey = current?.key ?? null
     const listed = this.readDekLists.get(keyId)
     if (listed && listed.currentKey === currentKey && Date.now() < listed.expiresAt) return listed.deks
@@ -670,7 +674,8 @@ export class TenantDataEncryptionService {
     try {
       return (await this.kms.getTenantReadDeks?.(keyId) ?? []).filter((dek) => dek.key !== current?.key)
     } catch (err) {
-      logger.warn('Could not list the other read keys for a tenant; decrypting with the current key only', {
+      if (this.pinnedProvider || isEncryptionUnavailableError(err)) throw err
+      logger.warn('Could not list the other read keys for a tenant', {
         tenantId: keyId,
         message: (err as Error)?.message ?? String(err),
       })
@@ -679,7 +684,7 @@ export class TenantDataEncryptionService {
         code: 'encryption.read_keys_lookup_failed',
         attributes: { tenantId: keyId },
       })
-      return null
+      throw new EncryptionUnavailableError({ cause: err, retryAfterSeconds: encryptionRetryAfterSeconds() })
     }
   }
 
@@ -1162,7 +1167,7 @@ export class TenantDataEncryptionService {
       return result
     }
     const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
-    const dek = await this.getDek(keyId)
+    const dek = keyId ? await this.lookupCurrentDek(keyId) : null
     if (!dek) {
       debug('⚠️ decrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
       if (status) status.readKeyAvailable = false

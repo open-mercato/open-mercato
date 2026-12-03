@@ -1,3 +1,4 @@
+import { isEncryptedReadEnabled } from './readGate'
 import type { EntityManager } from '@mikro-orm/core'
 import { createLogger } from '../logger'
 import { encryptWithAesGcm, decryptWithAesGcm, isEncryptedPayloadShape } from './aes'
@@ -77,7 +78,7 @@ async function resolveReadDekKey(
   cache?: Map<string | null, string | null>,
 ): Promise<string | null> {
   const scopedTenantId = tenantId ?? null
-  if (!service || !service.isEnabled() || !scopedTenantId) return null
+  if (!service || !isEncryptedReadEnabled(service) || !scopedTenantId) return null
   if (cache?.has(scopedTenantId)) return cache.get(scopedTenantId) ?? null
   const current = typeof service.getCurrentReadDek === 'function'
     ? await service.getCurrentReadDek(scopedTenantId)
@@ -252,7 +253,7 @@ export async function decryptCustomFieldValue(
   options?: DecryptCustomFieldOptions,
 ): Promise<unknown> {
   if (value === undefined || value === null || typeof value !== 'string') return value
-  const keyLookupAttempted = Boolean(tenantId && service?.isEnabled())
+  const keyLookupAttempted = Boolean(tenantId && isEncryptedReadEnabled(service))
   let key: string | null
   try {
     key = await resolveReadDekKey(service, tenantId, cache)

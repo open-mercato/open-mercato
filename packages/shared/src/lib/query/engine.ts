@@ -26,6 +26,7 @@ import { buildContainmentPatterns } from '../search/containment'
 import { buildTokenContainmentPatterns, buildTokenContainmentPredicate } from '../search/tokenContainment'
 import { fieldNameCandidates } from './encrypted-sort'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
+import { isEncryptionUnavailableError } from '../encryption/encryptionUnavailableError'
 import { runBeforeQueryPipeline, runAfterQueryPipeline, type QueryExtensionContext } from './query-extension-runner'
 import {
   buildCustomFieldDefinitionIndexFromRows,
@@ -1594,6 +1595,7 @@ export class BasicQueryEngine implements QueryEngine {
         const decrypted = await decryptPayload(entity, item, decision.tenantId, decision.organizationId)
         return { ...item, ...decrypted }
       } catch (err) {
+        if (isEncryptionUnavailableError(err)) throw err
         logger.error('Error decrypting entity payload', { err })
         return item
       }

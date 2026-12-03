@@ -218,7 +218,7 @@ describe('the search-token guard follows the decrypt outcome (D18)', () => {
     expect(result.fields).toEqual(new Set(['title', 'status_label', 'search_text']))
   })
 
-  it('leaves the status undefined on an unhealthy Vault-only instance, so the guard stays on as today', async () => {
+  it('marks a cold tenant unreadable on an unhealthy Vault-only instance, so the guard stays on', async () => {
     configureVault({ fallback: false })
     const tenantId = nextTenant('vault-only-outage')
     installVault({}, { down: true })
@@ -232,7 +232,7 @@ describe('the search-token guard follows the decrypt outcome (D18)', () => {
     const result = await indexRow(service, tenantId, { title: sealed, 'cf:secret': sealed }, status)
 
     expect(service.isEnabled()).toBe(false)
-    expect(status.readKeyAvailable).toBeUndefined()
+    expect(status.readKeyAvailable).toBe(false)
     expect(result.guardCiphertext).toBe(true)
     expect(result.fields).toEqual(new Set())
   })
