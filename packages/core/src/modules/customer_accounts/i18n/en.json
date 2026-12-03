@@ -137,6 +137,8 @@
   "customer_accounts.admin.portalFeatures.profile.edit.description": "Allows editing display name and other profile settings",
   "customer_accounts.admin.portalFeatures.profile.view": "View profile",
   "customer_accounts.admin.portalFeatures.profile.view.description": "Allows viewing own profile information and account details",
+  "customer_accounts.admin.portalFeatures.quotes.accept": "Accept quotes",
+  "customer_accounts.admin.portalFeatures.quotes.accept.description": "Allows accepting received quotes, which turns them into orders",
   "customer_accounts.admin.portalFeatures.quotes.request": "Request quotes",
   "customer_accounts.admin.portalFeatures.quotes.request.description": "Allows requesting new quotes from the company",
   "customer_accounts.admin.portalFeatures.quotes.view": "View quotes",

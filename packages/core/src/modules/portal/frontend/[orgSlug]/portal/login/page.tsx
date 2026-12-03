@@ -2,6 +2,7 @@
 import { useCallback, useMemo, useState } from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/portal/extension-points'
 import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { EmailInput } from '@open-mercato/ui/primitives/email-input'
 import { PasswordInput } from '@open-mercato/ui/primitives/password-input'
@@ -13,6 +14,7 @@ import { SearchX } from 'lucide-react'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { navigateWithPageReload } from '@open-mercato/core/modules/portal/lib/navigation'
+import { PORTAL_RETURN_TO_PARAM, resolvePortalPostLoginHref } from '@open-mercato/core/modules/portal/lib/returnTo'
 import { usePortalContext } from '@open-mercato/ui/portal/PortalContext'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 
@@ -22,6 +24,8 @@ export default function PortalLoginPage({ params }: Props) {
   const t = useT()
   const orgSlug = params.orgSlug
   const { tenant } = usePortalContext()
+  const searchParams = useSearchParams()
+  const returnTo = searchParams?.get(PORTAL_RETURN_TO_PARAM) ?? null
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -48,7 +52,7 @@ export default function PortalLoginPage({ params }: Props) {
         })
 
         if (result.ok && result.result?.ok) {
-          navigateWithPageReload(`/${orgSlug}/portal/dashboard`)
+          navigateWithPageReload(resolvePortalPostLoginHref(orgSlug, returnTo))
           return
         }
 
@@ -66,7 +70,7 @@ export default function PortalLoginPage({ params }: Props) {
         setSubmitting(false)
       }
     },
-    [email, password, tenant.organizationId, orgSlug, t],
+    [email, password, tenant.organizationId, orgSlug, returnTo, t],
   )
 
   const injectionContext = useMemo(

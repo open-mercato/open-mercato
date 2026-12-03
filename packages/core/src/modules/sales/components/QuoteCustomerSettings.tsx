@@ -8,6 +8,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { Alert } from '@open-mercato/ui/primitives/alert'
+import { Switch } from '@open-mercato/ui/primitives/switch'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useGrantedFeatures } from './quote-view-tracking/useGrantedFeatures'
@@ -46,6 +47,7 @@ const formSchema = z.object({
       }
     }, 'sales.settings.quoteCustomer.errors.privacyPolicyUrl')
     .optional(),
+  portalLinksEnabled: z.boolean().optional(),
 })
 
 type QuoteCustomerFormValues = z.infer<typeof formSchema>
@@ -125,6 +127,28 @@ export function QuoteCustomerSettings() {
       disabled: readOnly,
       description: t('sales.settings.quoteCustomer.retentionDays.help', 'Between 30 and 1095 days. Older visits are deleted automatically.'),
     },
+    {
+      id: 'portalLinksEnabled',
+      label: t('sales.settings.quoteCustomer.portalLinks.label', 'Send portal links to customers with a portal account'),
+      type: 'custom',
+      component: ({ value, setValue, disabled }) => (
+        <Switch
+          aria-label={t('sales.settings.quoteCustomer.portalLinks.label', 'Send portal links to customers with a portal account')}
+          checked={value === true}
+          disabled={disabled}
+          onCheckedChange={(next) => setValue(next === true)}
+        />
+      ),
+      description: (
+        <span className="block space-y-1">
+          <span className="block">{t('sales.settings.quoteCustomer.portalLinks.help', 'When on, the quote email links to the customer portal instead of the public quote link, but only when all of these hold:')}</span>
+          <span className="block">{t('sales.settings.quoteCustomer.portalLinks.conditionPortal', 'The customer portal is enabled and your organization has a portal address.')}</span>
+          <span className="block">{t('sales.settings.quoteCustomer.portalLinks.conditionAccount', 'The recipient email belongs to an active portal user of this organization who can sign in with a password (verified email, not locked).')}</span>
+          <span className="block">{t('sales.settings.quoteCustomer.portalLinks.conditionAddressed', 'The quote is addressed to that portal user, and the user may view and accept quotes in the portal.')}</span>
+          <span className="block">{t('sales.settings.quoteCustomer.portalLinks.fallback', 'Otherwise the email carries the public quote link, as before.')}</span>
+        </span>
+      ),
+    },
   ], [readOnly, t])
 
   const handleSubmit = React.useCallback(async (values: QuoteCustomerFormValues) => {
@@ -137,6 +161,7 @@ export function QuoteCustomerSettings() {
         trackingMode: values.trackingMode,
         retentionDays: Number(values.retentionDays),
         privacyPolicyUrl,
+        portalLinksEnabled: values.portalLinksEnabled === true,
       },
       { errorMessage: t('sales.settings.quoteCustomer.errors.save', 'Failed to save the quote customer settings.') },
     )
@@ -148,6 +173,7 @@ export function QuoteCustomerSettings() {
     trackingMode: settings?.trackingMode ?? 'off',
     retentionDays: settings?.retentionDays ?? 180,
     privacyPolicyUrl: settings?.privacyPolicyUrl ?? '',
+    portalLinksEnabled: settings?.portalLinksEnabled === true,
   }), [settings])
 
   const logoQualifies = settings?.documentLogo?.qualifies === true
@@ -192,7 +218,6 @@ export function QuoteCustomerSettings() {
             fields={fields}
             initialValues={initialValues}
             optimisticLockUpdatedAt={settings.updatedAt}
-            hideFooterActions={readOnly}
             submitLabel={t('sales.settings.quoteCustomer.save', 'Save settings')}
             onSubmit={handleSubmit}
           />
