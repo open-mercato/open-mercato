@@ -1,6 +1,6 @@
 # Bounded Work Inbox pagination
 
-Status: Draft — design review required; implementation blocked
+Status: Implemented (branch `sec/workflows-signals-inbox`, #8165) — Q1–Q4 defaults implemented as written; human confirmation of the ⚠ rows is still required before merge
 Issue: https://github.com/open-mercato/open-mercato/issues/8165
 Extends: .ai/specs/2026-07-26-workflows-ux-redesign.md
 
@@ -480,6 +480,28 @@ regressions and SQL spike evidence are future gates, not inferred passes.
 
 - 2026-11-22: Drafted the virtual-key pagination proposal for #8165 after confirming
   the prefix defect at c98419720f; documented approval blockers and test obligations.
+- 2026-12-02: Implemented the Q1–Q4 defaults for #8165. Added the optional
+  `bounded` provider capability (`prepare` → key relation + `hydrate(ids)`), the
+  `workInboxReadSession` DI seam (`lib/work-inbox/read-session.ts`: repeatable-read
+  read-only snapshot, a savepoint per source, aggregate-only counts, one
+  `UNION ALL` key page ordered by priority rank, due NULLS LAST, created NULLS LAST,
+  then id/module/kind `COLLATE "C"`), and the bounded coordinator in `service.ts`
+  (list-only providers are reported `bounded-pagination-unsupported` and never
+  called; a failing source is reported `source-failed` and the same window is
+  re-selected, ≤ sources + 1 rounds). The comparator now treats absent/invalid
+  dates as NULL (no `Infinity - Infinity`) and breaks ties by code-point order.
+  Response gains optional `meta.sourceIssues`, `diagnostics.scope: 'page'` and
+  `diagnostics.candidateCount`; `hasMore` counts consumed candidates. Coverage:
+  `work-inbox-bounded.test.ts`, `work-inbox-bounded.pg.test.ts` (PostgreSQL),
+  reworked provider/administrative-queue/route suites, and
+  `TC-WF-8165-bounded-work-inbox-pagination.spec.ts`. Capability archive into
+  `.ai/specs/capabilities/` is deferred until the ⚠ approvals are recorded.
+- 2026-12-02: Added the deprecation bridge required by `BACKWARD_COMPATIBILITY.md`:
+  a list-only provider is still reported `bounded-pagination-unsupported`, but for
+  one minor release it is read through `list({ offset: 0, limit: offset + limit })`
+  and merged in memory with the bounded sources' same prefix. A provider without
+  `bounded` therefore keeps its rows; the bounded fast path applies only when every
+  admitted source is bounded.
 - 2026-12-02: Added interactive `om-mockup-prototype` review mockups under
   `.ai/prototypes/work-inbox-bounded-pagination/` covering Q1–Q4 and A1–A10 UI states
   without lifting Phase 0 approval gates.
