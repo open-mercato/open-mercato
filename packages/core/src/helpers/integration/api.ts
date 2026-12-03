@@ -1,4 +1,5 @@
 import { request as playwrightRequest, type APIRequestContext, type APIResponse } from '@playwright/test';
+import { API_KEY_VERIFICATION_THROTTLE_HEADER } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit';
 import { DEFAULT_CREDENTIALS, type Role } from './auth';
 
 const BASE_URL = process.env.BASE_URL?.trim() || null;
@@ -177,7 +178,10 @@ export async function withCredentialIsolatedRequest<T>(
 /** Retry only explicit capacity overload; authorization failures and races stay observable. */
 export async function retryApiKeyVerification(send: () => Promise<APIResponse>): Promise<APIResponse> {
   let response = await send();
-  for (let attempt = 0; response.status() === 429 && attempt < 4; attempt += 1) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    if (response.status() !== 429 || response.headers()[API_KEY_VERIFICATION_THROTTLE_HEADER] !== '1') {
+      return response;
+    }
     const retryAfter = Number(response.headers()['retry-after']);
     if (!Number.isFinite(retryAfter) || retryAfter <= 0) {
       throw new Error('API-key capacity overload must include positive Retry-After');

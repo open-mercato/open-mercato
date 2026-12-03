@@ -214,8 +214,9 @@ export async function GET(req: NextRequest) {
         }
       } catch (error) {
         if (error instanceof ApiKeyVerificationRateLimitError) {
+          const { t } = await resolveTranslations()
           return NextResponse.json(
-            { error: 'MCP key verification is temporarily rate limited' },
+            { error: t('ai_assistant.errors.apiKeyVerificationThrottled') },
             { status: 429, headers: { 'Retry-After': String(Math.ceil(error.retryAfterMs / 1000)), [API_KEY_VERIFICATION_THROTTLE_HEADER]: '1' } },
           )
         }
