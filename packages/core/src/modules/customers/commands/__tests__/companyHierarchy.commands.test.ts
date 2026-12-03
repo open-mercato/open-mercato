@@ -370,6 +370,23 @@ describe('customers.companies.update — parent company', () => {
     expect(profile.parentCompanyId).toBe(THIRD_PARENT_ID)
   })
 
+  it('redoes a form edit that kept the parent without moving the company back', async () => {
+    const THIRD_PARENT_ID = '66666666-6666-4666-8666-666666666666'
+    const company = makeCompany()
+    const profile = makeProfile(THIRD_PARENT_ID)
+    const before = { entity: { ...company }, profile: { id: 'profile-1', legalName: 'Old' }, tagIds: [], custom: {} }
+    const after = { entity: { ...company }, profile: { id: 'profile-1', legalName: 'New' }, tagIds: [], custom: {} }
+    await handler('customers.companies.update').redo!({
+      input: { id: COMPANY_ID, legalName: 'New', parentCompanyId: PARENT_ID },
+      logEntry: { commandPayload: { undo: { before, after } } },
+      ctx: makeCtx(makeEm(company, profile)),
+    } as never)
+    expect(mockWithCompanyHierarchyLock).not.toHaveBeenCalled()
+    expect(mockAssertCompanyParentAssignable).not.toHaveBeenCalled()
+    expect(profile.parentCompanyId).toBe(THIRD_PARENT_ID)
+    expect((profile as unknown as { legalName?: string }).legalName).toBe('New')
+  })
+
   it('leaves the parent alone when an older undo payload predates the hierarchy', async () => {
     const company = makeCompany()
     const profile = makeProfile(PARENT_ID)

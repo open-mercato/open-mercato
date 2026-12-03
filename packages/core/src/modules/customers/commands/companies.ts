@@ -1349,9 +1349,12 @@ const updateCompanyCommand = {
   },
   redo({ input, ctx, logEntry }): Promise<{ entityId: string }> {
     const loggedBefore = extractUndoPayload<CompanyUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)?.before
-    const replayExpectedParentId = loggedBefore && snapshotCarriesParent(loggedBefore.profile)
-      ? loggedBefore.profile.parentCompanyId ?? null
-      : undefined
+    if (loggedBefore && !snapshotCarriesParent(loggedBefore.profile)) {
+      const withoutParentInput = { ...input }
+      delete withoutParentInput.parentCompanyId
+      return updateCompanyCommand.execute(withoutParentInput, ctx, true)
+    }
+    const replayExpectedParentId = loggedBefore ? loggedBefore.profile.parentCompanyId ?? null : undefined
     return updateCompanyCommand.execute(input, ctx, true, replayExpectedParentId)
   },
 } satisfies CommandHandler<CompanyUpdateInput, { entityId: string }>

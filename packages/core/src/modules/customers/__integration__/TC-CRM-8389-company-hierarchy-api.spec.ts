@@ -282,6 +282,37 @@ test.describe('TC-CRM-8389: company hierarchy API', () => {
     }
   })
 
+  test('redo of an edit that kept the parent leaves a newer reparent in place', async ({ request }) => {
+    test.skip(undoTestsDisabled(), 'undo/redo integration tests disabled')
+    const token = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    let firstParentId: string | null = null
+    let secondParentId: string | null = null
+    let childId: string | null = null
+    try {
+      firstParentId = await createCompany(request, token, `QA Hier Keep A ${stamp}`)
+      secondParentId = await createCompany(request, token, `QA Hier Keep B ${stamp}`)
+      childId = await createCompany(request, token, `QA Hier Keep Child ${stamp}`, { parentCompanyId: firstParentId })
+
+      const rename = await updateCompany(request, token, {
+        id: childId,
+        legalName: `QA Hier Keep Legal ${stamp}`,
+        parentCompanyId: firstParentId,
+      })
+      expect(rename.status).toBe(200)
+      const renameOperation = expectOperation(rename.response, 'rename')
+      await undoOk(request, token, renameOperation.undoToken, 'rename')
+
+      const move = await updateCompany(request, token, { id: childId, parentCompanyId: secondParentId })
+      expect(move.status).toBe(200)
+
+      await redoOk(request, token, renameOperation.logId, 'rename')
+      expect(await readParent(request, token, childId)).toBe(secondParentId)
+    } finally {
+      await cleanup(request, token, [childId, secondParentId, firstParentId])
+    }
+  })
+
   test('undoing a parent and child delete restores the child under its parent, parent first', async ({ request }) => {
     test.skip(undoTestsDisabled(), 'undo/redo integration tests disabled')
     const token = await getAuthToken(request, 'admin')
@@ -380,7 +411,7 @@ test.describe('TC-CRM-8389: company hierarchy API', () => {
     }
   })
 
-  test('rejects a parent that would put a company more than 32 levels deep', async ({ request }) => {
+  test('rejects a parent that would put more than 32 levels of parent companies above a company', async ({ request }) => {
     test.slow()
     const token = await getAuthToken(request, 'admin')
     const stamp = Date.now()
