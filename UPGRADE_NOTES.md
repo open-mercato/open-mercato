@@ -1,5 +1,23 @@
 # Upgrade Notes
 
+## Agent results: failures go to review, not-applicable can be routed (#9648)
+
+`abstain_or_review` integrity rules no longer treat a failure as "not applicable". If a rule's `notApplicable` lists `tool_returned_empty` or `retrieval_empty`, a run where that tool call failed, or where the agent's context could not be assembled, is now recorded as needs review: the check is `warn`, auto-approval is held for proposal agents, and the run appears under **Needs review** in Traces. Runs whose tools genuinely returned nothing stay not applicable. Review the agents that declare these signals; no configuration change is required.
+
+New, all additive: an optional `route: 'review'` on `notApplicable` notifies reviewers about abstentions without relabelling them; a Traces **Not applicable** tab (`filter=not-applicable`); the event `agent_orchestrator.run.failure_detected`; and two in-app notification types, `agent_orchestrator.run.not_applicable` and `agent_orchestrator.run.failure_detected`, on by default. Users who muted `agent_orchestrator.run.review_requested` receive the new types until they mute them too. Consumers of `agent_orchestrator.run.review_requested` should check `payload.kind` for `not_applicable`. An omitted `kind` still means needs review.
+
+Review notifications for unattended runs now go only to users who hold both `agent_orchestrator.guardrail.manage` and `agent_orchestrator.trace.view`, so nobody is notified about a trace they cannot open. The default roles hold both. The notifications service's `createForFeature` accepts an optional `additionalRequiredFeatures` for this (organization-restricted fan-out only). No database migration.
+
+## Message audit history visibility
+
+Message action history and CSV exports now apply Messages visibility to saved snapshots and change values. Select the message's organization when reading its history. Audit rows remain visible according to audit permissions, with null snapshots and changes whenever access to the content cannot be established. The change applies to existing rows without a database migration.
+
+## Reference resolvers receive the run principal (#11420)
+
+`ReferenceResolverScope` (`@open-mercato/shared/lib/ai/referenceResolver`) gains an optional `principal: { userId: string | null; apiKeyId?: string | null }`: the identity the agent run's tools read as. The agent orchestrator passes it to every `agentReferenceResolver:*` it calls for the `reference_exists` integrity rule. Existing resolvers keep compiling and working unchanged.
+
+If your resolver checks records that have per-user access rules, evaluate them for `scope.principal` and return `not_found`, with no version, for a record the principal cannot read. Otherwise the rule can tell an agent that a restricted record exists, and its version. When `principal` is absent, treat the lookup as a service call with no user. The shipped `attachments.document_section` resolver now does this: it applies the same attachment read check as the document-structure read path. No database migration or configuration change is required.
+
 ## Opt-in enterprise tenant RLS (#9424)
 
 Enterprise `tenant_boundaries` adds an optional database boundary. Existing installations
@@ -393,6 +411,7 @@ These changes close row-level leaks and wrong results in the shared CRUD factory
 
 - **Full exports keep row scope (#9015).** `?format=…&exportScope=full` now always runs the route's `buildFilters` (with an empty query, or with the before-interceptor's rewritten query when one rewrote it). Rows a caller cannot see in the list (own records only, project membership, deny-all) are no longer exported. **Action:** none; a route whose `buildFilters` needs query params to be correct should handle an empty query.
 - **Advanced filters cannot override route scope (#9016, #9896).** Client `filter[conditions]` are AND-combined with `buildFilters` output (`$and`) instead of spread over it.
+- **Non-indexed multi-value custom-field negation (#10168).** On lists served by `BasicQueryEngine` (no query-index coverage), `cf:` `$ne` and non-empty `$nin` now exclude a record when any of its stored values equals an excluded value, in both the page and the total count. Records with the field unset still never match, `$ne: null` still means "is set", and an empty `$nin` still matches every record. A `null` inside a non-empty `cf:` `$nin` list is ignored on both engines: `$nin: [null, 'a']` means "is set and holds no `a`", and `$nin: [null]` means "is set" (like `$ne: null`). Previously the query-index SQL paths matched no record at all when the list held a `null`. Custom-entity lists served from the query index apply the same membership rule to `cf:` `$ne` and `$nin`: a multi-value field holding an excluded value is excluded, where it used to pass because its serialized array was compared to the scalar. **Action:** none, unless a caller relied on the previous results.
 - **CRUD lists apply v2 advanced filters (#10701).** When a list route passes advanced filter parameters through its query schema, the factory now applies `filter[v]=2&filter[root][...]` alongside the route's own predicates. Legacy v1 filters still work, and a valid v2 tree takes precedence when both formats are present. If a custom route already merges v2 filters, delegate that merge to the factory or use `consumeAdvancedFilterState` with `mergeAdvancedFilterTree` at the route boundary. Keep the original filter state available to hooks that use it for aggregates. Cached advanced-filter responses are recomputed on the first request after upgrading.
 - **List cache partitions (#7579, #7529).** With `ENABLE_CRUD_API_CACHE=true`, the list cache key now includes the resolved translation-overlay locale (or a `none` sentinel), a before-interceptor query rewrite, and an optional route-owned scope. Translation writes and undos drop cached localized lists of the entity. New additive `list.cacheScope(query, ctx)` option on `makeCrudRoute`: return a string to partition the cache, `null` to bypass it for the request, `undefined` for the default key. Staff time-projects uses it to partition by the caller's resolved project access. Existing cache entries simply miss once after the upgrade.
 - **Customers write commands load targets in scope (#7598).** Update/delete commands for people, companies, deals, addresses, comments, tags, pipelines, interactions and todo links look up the target inside the caller's tenant and allowed organizations. An out-of-scope id now answers 404 instead of 403.
@@ -853,6 +872,40 @@ relied on `sync_akeneo` to force `sales` (and its `customers` chain) on. No API,
 or configuration change. See
 [module dependencies](apps/docs/docs/architecture/module-dependencies.mdx).
 
+## MFA removal audit history (#9144)
+
+**Users and clients:** removing an MFA method can no longer be undone through
+audit history, including entries created before this upgrade. Enroll a new factor
+to replace a removed one. Audit snapshots no longer expose `secret` or
+`providerMetadata`; consumers must not depend on these fields or undo payloads.
+The removal endpoint and its success response are unchanged.
+
+**Operators:** stop old application and worker writers and deploy the fixed code
+to every replica. Apply `Migration20261115120000_mfa_removal_audit_redaction`
+through the normal upgrade process before restoring audit access. It scrubs
+credential snapshots, nested undo payloads and recorded credential changes from
+`security.mfa.method.remove` history, drops stored replay input, and clears undo
+tokens across all tenants, including deleted logs and undo traces. No schema
+change is required. Encrypted command IDs are located using the dedicated
+unencrypted MFA resource kind. Encrypted snapshot, payload and change columns
+are erased completely, including their non-sensitive contents; audit resource
+identifiers remain available. Redaction is irreversible; rollback cannot recover secrets.
+Secure or expire historical exports, replicas and backups separately, and rerun
+redaction before exposing a restored backup. Treat any previously exposed MFA
+credentials as compromised and have affected users remove/re-enroll factors;
+log cleanup does not revoke factors already restored through the old undo path.
+
+The security exception to the compatibility bridge requires named human
+maintainer approval acknowledging the waiver before merge.
+
+The encrypted-history selector assumes the default audit map leaves
+`resource_kind` plaintext and that only MFA removal uses
+`security.mfa_method`. Before upgrading a customized installation, review its
+maps and audit producers: encrypting that resource kind prevents selection,
+while another encrypted command sharing it has its JSONB/undo data scrubbed.
+Such deployments need an adapted, key-aware cleanup before audit access resumes.
+See the [migration specification](.ai/specs/enterprise/implemented/SPEC-ENT-001-2026-02-17-security-module-enterprise-mfa.md#mfa-removal-audit-hardening-9144).
+
 ## Deal detail header inputs and `CollapsibleGroup.fieldCount` deprecated (#8552)
 
 The deal detail page moved stage changes from a header dropdown to the clickable stage strip in
@@ -1215,6 +1268,28 @@ columns and row actions.
 Move any custom text out of the section, for example into `header`.
 
 Both stay for at least one minor release. No database migration is required.
+
+## Private attachment reads require the read capability (#8760)
+
+Private original files, forced downloads, inline content and derived images now
+require current `attachments.view` permission. Successful private byte responses
+use `Cache-Control: private, no-store`, including cached thumbnails.
+Same-scope authentication or knowing an attachment ID no longer suffices;
+`attachments.manage` alone does not grant read access. Existing covering wildcards
+and live superadmin grants follow the consolidated feature policy. Owner-policy
+denials still apply, and public partition behavior and tenant/org isolation remain.
+
+**Clients:** use an authenticated principal with the intended read grant and handle
+403 responses. **Operators:** audit role, user and API-key ACLs before rollout,
+grant read only to intended readers, deploy all byte-serving instances together,
+and purge affected previously cached private responses where possible. No database
+migration or stored-file rewrite is required. Previously downloaded content cannot
+be recalled. A binary rollback reopens the bypass; block private byte routes at the
+deployment boundary before an unavoidable rollback.
+
+This intentional security tightening requires named human maintainer approval of
+the Emergency Security Exception before merge; automated review cannot grant it.
+[Policy and migration specification](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 
 ## Search writes honor entity strategy pins (#5930)
 

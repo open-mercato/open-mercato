@@ -210,7 +210,7 @@ export function normalizeAgentPrincipalDeclaration(
  * Trace-list filter facets (trace-eval overlay). `needs-review` is the union
  * facet the traces list tabs use: failed eval OR low confidence.
  */
-export const runFilterFacet = z.enum(['overridden', 'low-confidence', 'eval-fail', 'needs-review'])
+export const runFilterFacet = z.enum(['overridden', 'low-confidence', 'eval-fail', 'needs-review', 'not-applicable'])
 export type RunFilterFacet = z.infer<typeof runFilterFacet>
 
 /** Relative time windows for trace/metrics queries. */
@@ -1362,6 +1362,8 @@ export const abstainOrReviewNotApplicableSchema = z
   .object({
     when: z.array(abstainOrReviewSignalSchema).min(1).max(20),
     set: abstainOrReviewSetSchema,
+    /** Opt-in: `review` emits `agent_orchestrator.run.review_requested` for the abstention; the run stays `not_applicable`. */
+    route: z.enum(['review']).optional(),
   })
   .strict()
 
@@ -1488,7 +1490,7 @@ export const integrityEvidenceSchema = guardrailEvidenceSchema.extend({
   outcome: z.enum(['none', 'not_applicable', 'needs_review']).optional(),
   /** `abstain_or_review`: stable reason codes (signal names and rule ids), never input text. */
   reasons: z.array(z.string().min(1).max(200)).max(100).optional(),
-  /** `abstain_or_review` needs review: how the run is routed. */
+  /** `abstain_or_review`: how the run is routed (needs review, or an opted-in not applicable). */
   route: z.enum(['flag', 'review']).optional(),
 })
 export type IntegrityEvidence = z.infer<typeof integrityEvidenceSchema>
@@ -2302,6 +2304,7 @@ export const evalSetExportVersionSchema = z.union([
 export const evalSetExportQuerySchema = z.object({
   agentDefinitionId: z.string().min(1).max(100),
   format: z.enum(EVAL_SET_TEXT_FORMATS).default('json'),
+  includeCaseVersions: queryBooleanSchema,
 })
 export type EvalSetExportQuery = z.infer<typeof evalSetExportQuerySchema>
 

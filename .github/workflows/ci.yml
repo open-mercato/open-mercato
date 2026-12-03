@@ -129,6 +129,20 @@ jobs:
     outputs:
       skip_integration: ${{ steps.integration-scope.outputs.skip }}
       affected_modules: ${{ steps.integration-scope.outputs.modules }}
+      area_modules: ${{ steps.integration-scope.outputs.area_modules }}
+      integration_specs: ${{ steps.integration-scope.outputs.specs }}
+      # Step-level scope flags from resolveStepScope (fail-open: anything other than 'false' runs).
+      run_full_unit_tests: ${{ steps.integration-scope.outputs.run_full_unit_tests }}
+      run_typecheck: ${{ steps.integration-scope.outputs.run_typecheck }}
+      run_redis_tests: ${{ steps.integration-scope.outputs.run_redis_tests }}
+      run_markitdown: ${{ steps.integration-scope.outputs.run_markitdown }}
+      run_packed_kernel: ${{ steps.integration-scope.outputs.run_packed_kernel }}
+      run_ds_scaffold: ${{ steps.integration-scope.outputs.run_ds_scaffold }}
+      run_create_app_parity: ${{ steps.integration-scope.outputs.run_create_app_parity }}
+      run_documents_bundles: ${{ steps.integration-scope.outputs.run_documents_bundles }}
+      run_docker_build: ${{ steps.integration-scope.outputs.run_docker_build }}
+      run_auth_rate_limit: ${{ steps.integration-scope.outputs.run_auth_rate_limit }}
+      run_configs_omitted: ${{ steps.integration-scope.outputs.run_configs_omitted }}
       # shard-plan sizes the matrix; it is skipped (and the integration-scope value, never
       # consumed, takes over) only when integration is skipped altogether.
       shard_matrix: ${{ steps.shard-plan.outputs.shard_matrix || steps.integration-scope.outputs.shard_matrix }}
@@ -138,6 +152,8 @@ jobs:
       core_timezone_reason: ${{ steps.job-scope.outputs.core_timezone_reason }}
       run_documents_multi_instance: ${{ steps.job-scope.outputs.run_documents_multi_instance }}
       documents_multi_instance_reason: ${{ steps.job-scope.outputs.documents_multi_instance_reason }}
+      core_timezone_packages: ${{ steps.job-scope.outputs.core_timezone_packages }}
+      documents_multi_instance_packages: ${{ steps.job-scope.outputs.documents_multi_instance_packages }}
     env:
       # The integration runner builds with these two values: OM_INTEGRATION_TEST adds its test-only
       # modules (e.g. ratelimit_probe) and the Example overrides, and TC-UMES-010..012 need the
@@ -198,7 +214,20 @@ jobs:
             echo "level=full" >> "$GITHUB_OUTPUT"
             echo "skip=false" >> "$GITHUB_OUTPUT"
             echo "modules=" >> "$GITHUB_OUTPUT"
+            echo "area_modules=" >> "$GITHUB_OUTPUT"
+            echo "specs=" >> "$GITHUB_OUTPUT"
             echo "shard_matrix=${FULL_SHARDS}" >> "$GITHUB_OUTPUT"
+            echo "run_full_unit_tests=true" >> "$GITHUB_OUTPUT"
+            echo "run_typecheck=true" >> "$GITHUB_OUTPUT"
+            echo "run_redis_tests=true" >> "$GITHUB_OUTPUT"
+            echo "run_markitdown=true" >> "$GITHUB_OUTPUT"
+            echo "run_packed_kernel=true" >> "$GITHUB_OUTPUT"
+            echo "run_ds_scaffold=true" >> "$GITHUB_OUTPUT"
+            echo "run_create_app_parity=true" >> "$GITHUB_OUTPUT"
+            echo "run_documents_bundles=true" >> "$GITHUB_OUTPUT"
+            echo "run_docker_build=true" >> "$GITHUB_OUTPUT"
+            echo "run_auth_rate_limit=true" >> "$GITHUB_OUTPUT"
+            echo "run_configs_omitted=true" >> "$GITHUB_OUTPUT"
             echo "CI scope: full · ${EVENT_NAME} event" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -228,7 +257,7 @@ jobs:
           cat > "$SCOPE_DIR/run.mjs" <<'DRIVER'
           import fs from 'node:fs'
           import path from 'node:path'
-          import { CiScopeError, parseCiScopeConfig, resolveCiScope } from './resolve-ci-scope.mts'
+          import * as resolver from './resolve-ci-scope.mts'
 
           const env = process.env
           const read = (name) => fs.readFileSync(path.join(import.meta.dirname, name), 'utf8')
@@ -240,25 +269,70 @@ jobs:
           }
 
           try {
-            const config = parseCiScopeConfig(JSON.parse(read('ci-scope.json')))
-            const result = resolveCiScope({
+            const config = resolver.parseCiScopeConfig(JSON.parse(read('ci-scope.json')))
+            const changedFiles = lines('changed-files.txt')
+            const result = resolver.resolveCiScope({
               event: 'pull_request',
-              changedFiles: lines('changed-files.txt'),
+              changedFiles,
               labels: lines('labels.txt'),
               headRef: env.HEAD_REF ?? '',
               baseRef: env.BASE_REF ?? '',
               isFork: env.HEAD_REPO !== env.REPOSITORY,
             }, config)
-            const full = !result.skipIntegration && result.modules.length === 0
+            const areaModules = Array.isArray(result.areaModules) ? result.areaModules : []
+            const resolvedSpecs = Array.isArray(result.integrationSpecs) ? result.integrationSpecs : []
+            const existingSpecs = resolvedSpecs.filter((specPath) => fs.existsSync(specPath))
+            let skip = result.skipIntegration
+            let summary = result.summary
+            if (resolvedSpecs.length > 0 && existingSpecs.length === 0) {
+              skip = true
+              summary = `${result.level} · no integration tests (all changed specs were deleted)`
+            }
+            const stepScope = typeof resolver.resolveStepScope === 'function'
+              ? resolver.resolveStepScope({
+                  level: result.level,
+                  changedFiles,
+                  changedModules: Array.isArray(result.changedModules) ? result.changedModules : [],
+                  areaModules,
+                  integrationSpecs: existingSpecs,
+                  reasons: Array.isArray(result.reasons) ? result.reasons : undefined,
+                }, config)
+              : {
+                  runFullUnitTests: true,
+                  runTypecheck: true,
+                  runRedisTests: true,
+                  runMarkitdown: true,
+                  runPackedKernel: true,
+                  runDsScaffold: true,
+                  runCreateAppParity: true,
+                  runDocumentsBundles: true,
+                  runDockerBuild: true,
+                  runAuthRateLimit: true,
+                  runConfigsOmitted: true,
+                }
+            const full = !skip && result.modules.length === 0 && existingSpecs.length === 0
             fs.appendFileSync(env.GITHUB_OUTPUT, [
               `level=${result.level}`,
-              `skip=${result.skipIntegration}`,
+              `skip=${skip}`,
               `modules=${result.modules.join(',')}`,
+              `area_modules=${areaModules.join(',')}`,
+              `specs=${existingSpecs.join(',')}`,
               `shard_matrix=${full ? env.FULL_SHARDS : env.SINGLE_SHARD}`,
+              `run_full_unit_tests=${stepScope.runFullUnitTests}`,
+              `run_typecheck=${stepScope.runTypecheck}`,
+              `run_redis_tests=${stepScope.runRedisTests}`,
+              `run_markitdown=${stepScope.runMarkitdown}`,
+              `run_packed_kernel=${stepScope.runPackedKernel}`,
+              `run_ds_scaffold=${stepScope.runDsScaffold}`,
+              `run_create_app_parity=${stepScope.runCreateAppParity}`,
+              `run_documents_bundles=${stepScope.runDocumentsBundles}`,
+              `run_docker_build=${stepScope.runDockerBuild}`,
+              `run_auth_rate_limit=${stepScope.runAuthRateLimit}`,
+              `run_configs_omitted=${stepScope.runConfigsOmitted}`,
             ].join('\n') + '\n')
-            writeSummary(result.summary)
+            writeSummary(summary)
           } catch (error) {
-            if (!(error instanceof CiScopeError)) throw error
+            if (!(error instanceof resolver.CiScopeError)) throw error
             console.log(`::error title=CI scope::${error.message}`)
             writeSummary(`error · ${error.message}`)
             process.exit(1)
@@ -318,8 +392,14 @@ jobs:
         if: steps.integration-scope.outputs.skip != 'true'
         env:
           SCOPE_MODULES: ${{ steps.integration-scope.outputs.modules }}
+          SCOPE_SPECS: ${{ steps.integration-scope.outputs.specs }}
           SCOPE_SHARD_MATRIX: ${{ steps.integration-scope.outputs.shard_matrix }}
         run: |
+          if [ -n "$SCOPE_SPECS" ]; then
+            echo 'shard_matrix=["1/1"]' >> "$GITHUB_OUTPUT"
+            echo "Integration shards: 1 shard (scoped specs) · specs ${SCOPE_SPECS}" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [ -z "$SCOPE_MODULES" ]; then
             echo "shard_matrix=${SCOPE_SHARD_MATRIX}" >> "$GITHUB_OUTPUT"
             exit 0
@@ -365,6 +445,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           SCOPE_LEVEL: ${{ steps.integration-scope.outputs.level }}
+          SCOPE_AREA_MODULES: ${{ steps.integration-scope.outputs.area_modules }}
           NM_CACHE_HIT: ${{ steps.nm-cache.outputs.cache-hit }}
         run: |
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -387,6 +468,7 @@ jobs:
           fi
 
           cat > "$SCOPE_DIR/job-scope.mjs" <<'DRIVER'
+          import { execFileSync } from 'node:child_process'
           import fs from 'node:fs'
           import path from 'node:path'
 
@@ -408,6 +490,35 @@ jobs:
             }
           }
 
+          const workspaces = () => {
+            const patterns = ['apps/*', 'packages/*']
+            const found = []
+            for (const pattern of Array.isArray(patterns) ? patterns : []) {
+              if (!pattern.endsWith('/*')) continue
+              const parent = pattern.slice(0, -2)
+              if (!fs.existsSync(parent)) continue
+              for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+                const manifest = path.join(parent, entry.name, 'package.json')
+                if (!entry.isDirectory() || !fs.existsSync(manifest)) continue
+                let text = ''
+                try {
+                  text = execFileSync('git', ['show', `HEAD^1:${manifest}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+                } catch {
+                  text = fs.readFileSync(manifest, 'utf8')
+                }
+                const name = JSON.parse(text).name
+                if (typeof name === 'string') found.push({ name, path: `${parent}/${entry.name}` })
+              }
+            }
+            return found
+          }
+          const affected = affectedPackages()
+          const workspaceList = affected === null ? [] : workspaces()
+          const areaModuleIds = (env.SCOPE_AREA_MODULES ?? '').split(',').filter((name) => name.length > 0)
+          const areaPackages = workspaceList
+            .filter((workspace) => areaModuleIds.some((moduleId) => fs.existsSync(path.join(workspace.path, 'src', 'modules', moduleId))))
+            .map((workspace) => workspace.name)
+
           const resolver = await import('./resolve-ci-scope.mts')
           if (typeof resolver.resolveJobScope !== 'function') {
             report('Package-scoped jobs: all run · the base resolver predates job scoping')
@@ -417,12 +528,16 @@ jobs:
           const decisions = resolver.resolveJobScope({
             level: env.SCOPE_LEVEL ?? '',
             changedFiles: read('changed-files.txt').split('\n').filter((line) => line.length > 0),
-            affectedPackages: affectedPackages(),
+            affectedPackages: affected,
+            areaModules: areaModuleIds,
+            workspaces: workspaceList.length > 0 ? workspaceList : null,
+            areaPackages,
           }, config)
           const outputs = []
           for (const [jobId, decision] of Object.entries(decisions)) {
             const key = jobId.replaceAll('-', '_')
-            outputs.push(`run_${key}=${decision.run}`, `${key}_reason=${decision.reason.replace(/\s+/g, ' ')}`)
+            const packages = Array.isArray(decision.packages) ? decision.packages.join(',') : 'all'
+            outputs.push(`run_${key}=${decision.run}`, `${key}_reason=${decision.reason.replace(/\s+/g, ' ')}`, `${key}_packages=${packages}`)
             report(`Package-scoped job ${jobId}: ${decision.run ? 'runs' : 'no-op'} · ${decision.reason}`)
           }
           fs.appendFileSync(env.GITHUB_OUTPUT, `${outputs.join('\n')}\n`)
@@ -471,7 +586,7 @@ jobs:
         # OM_INTEGRATION_TEST modules included), not a production build. Those
         # extras can only add to the measured size, so the budget is stricter
         # here than in production, never looser.
-        if: steps.integration-scope.outputs.skip != 'true'
+        if: steps.integration-scope.outputs.skip != 'true' && steps.integration-scope.outputs.run_documents_bundles != 'false'
         run: yarn documents:check-bundles
 
       - name: Upload build artifacts
@@ -920,7 +1035,7 @@ jobs:
       # Shared by the queue coalescing suite and the explicit Redis cache test step.
       # Their fixtures use separate Redis databases.
       redis:
-        image: redis:7-alpine
+        image: ${{ needs.prepare.outputs.run_redis_tests != 'false' && 'redis:7-alpine' || '' }}
         ports:
           - 6379:6379
         # Without a health gate the first enqueue can beat the server's startup and fail
@@ -983,6 +1098,7 @@ jobs:
           key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
 
       - name: Cache pip packages
+        if: needs.prepare.outputs.run_markitdown != 'false'
         uses: actions/cache@v6
         with:
           path: ~/.cache/pip
@@ -996,11 +1112,13 @@ jobs:
         # does NOT help because the newer resolver only takes effect on the next
         # invocation. Splitting the upgrade out lets the install below run on the
         # modern resolver.
+        if: needs.prepare.outputs.run_markitdown != 'false'
         run: python3 -m pip install --upgrade pip
 
       - name: Install markitdown CLI
         # Pin the version so resolution is deterministic and a future
         # markitdown/markdownify release cannot break CI without an explicit bump.
+        if: needs.prepare.outputs.run_markitdown != 'false'
         run: python3 -m pip install 'markitdown==0.1.6'
 
       - name: Install dependencies
@@ -1040,6 +1158,7 @@ jobs:
         run: yarn check:module-coupling --fail
 
       - name: Boot packed standalone kernel
+        if: needs.prepare.outputs.run_packed_kernel != 'false'
         timeout-minutes: 30
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ] \
@@ -1068,6 +1187,7 @@ jobs:
       - name: Checking types
         # Stabilization PRs, workflow edits and protected branch pushes run the full gate.
         # Other PRs scope to packages/app that changed against the base commit they merge onto.
+        if: needs.prepare.outputs.run_typecheck != 'false'
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ] || [ "$FORCE_FULL_SUITE" = "true" ]; then
             yarn typecheck
@@ -1085,6 +1205,7 @@ jobs:
           TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
 
       - name: Test Redis cache against real Redis
+        if: needs.prepare.outputs.run_redis_tests != 'false'
         timeout-minutes: 5
         env:
           CACHE_REDIS_URL: redis://127.0.0.1:6379/1
@@ -1097,9 +1218,13 @@ jobs:
             src/lib/crud/__tests__/crud-factory.redis.live.test.ts
 
       - name: Test
-        # Same scoping as typecheck, including full gates for workflow edits.
+        # Full-suite runs execute `yarn test`; scoped PRs run only the closest unit tests
+        # (plus any modules expanded via ci-area:* labels).
+        env:
+          RUN_FULL_UNIT_TESTS: ${{ needs.prepare.outputs.run_full_unit_tests }}
+          AREA_MODULES: ${{ needs.prepare.outputs.area_modules }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ] || [ "$FORCE_FULL_SUITE" = "true" ]; then
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "$FORCE_FULL_SUITE" = "true" ] || [ "$RUN_FULL_UNIT_TESTS" != "false" ]; then
             yarn test
           elif ! git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null; then
             echo "::warning::PR base commit HEAD^1 is not in the checkout; running the full unit suite"
@@ -1107,11 +1232,12 @@ jobs:
           elif ! git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml; then
             yarn test
           else
-            yarn turbo run test --filter='[HEAD^1]...'
+            node scripts/ci/run-related-unit-tests.mts --area-modules "$AREA_MODULES"
           fi
 
       - name: Test scripts
-        # Turbo never picks up root-level scripts — run explicitly.
+        # Turbo never picks up root-level scripts — run unconditionally on every PR
+        # as a cheap repo-wide guard.
         run: yarn test:scripts
 
       - name: Check DS token snapshot drift (always, unfiltered)
@@ -1141,7 +1267,8 @@ jobs:
         # and never pulls in create-mercato-app when only apps/mercato changes — so on
         # PRs the parity tests can silently skip while the post-merge push build (full,
         # unfiltered `yarn test`) turns main red (see #3779). Run the create-app unit
-        # suite unconditionally here so template drift fails the PR, not main.
+        # suite whenever apps/mercato or packages/create-app change (or on full runs).
+        if: needs.prepare.outputs.run_create_app_parity != 'false'
         run: yarn workspace create-mercato-app test
 
       - name: Scaffold-and-lint DS module UI (always, unfiltered)
@@ -1154,6 +1281,7 @@ jobs:
         # uses --target packages/core because the backend-page rules in
         # eslint.ds.config.mjs scope their `files` globs to packages/**, so an
         # apps-target probe would skip them.
+        if: needs.prepare.outputs.run_ds_scaffold != 'false'
         run: |
           trap 'rm -rf packages/core/src/modules/scaffold_ci' EXIT
           yarn mercato module scaffold scaffold_ci --entity ci_probe --fields "name:text:required,status:select(open|closed),notes:textarea" --with-ui --target packages/core
@@ -1227,6 +1355,9 @@ jobs:
       - name: Checkout repository
         if: env.IN_SCOPE == 'true'
         uses: actions/checkout@v7
+        with:
+          # Depth 2 brings in the merge commit's first parent for the related-test diff.
+          fetch-depth: 2
 
       - name: Setup Node.js
         if: env.IN_SCOPE == 'true'
@@ -1268,8 +1399,19 @@ jobs:
           name: build-artifacts
 
       - name: Run core suite at TZ=Pacific/Auckland
+        # Full core suite on push and whenever the job scope matched every suite (root test
+        # infrastructure, full level, or an old base resolver). Otherwise only the core tests
+        # closest to the change (plus ci-area:* modules) run at TZ=Pacific/Auckland.
         if: env.IN_SCOPE == 'true'
-        run: yarn workspace @open-mercato/core test:tz
+        env:
+          SCOPE_PACKAGES: ${{ needs.prepare.outputs.core_timezone_packages }}
+          AREA_MODULES: ${{ needs.prepare.outputs.area_modules }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ -z "$SCOPE_PACKAGES" ] || [ "$SCOPE_PACKAGES" = "all" ] || ! git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null; then
+            yarn workspace @open-mercato/core test:tz
+          else
+            TZ=Pacific/Auckland node scripts/ci/run-related-unit-tests.mts --workspace packages/core --area-modules "$AREA_MODULES"
+          fi
 
   # ── Documents multi-instance durability ────────────────────────────────────
   # The standard Documents Jest suite intentionally skips this infrastructure
@@ -1321,6 +1463,8 @@ jobs:
       # The audit gate below still runs first, so a failed or cancelled audit fails the job either way.
       IN_SCOPE: ${{ needs.prepare.outputs.run_documents_multi_instance != 'false' }}
       SCOPE_REASON: ${{ needs.prepare.outputs.documents_multi_instance_reason }}
+      # Matched packages from the job scope, comma-wrapped for contains(); ',,' (missing) or ',all,' runs every suite.
+      SCOPE_PACKAGES: ",${{ needs.prepare.outputs.documents_multi_instance_packages }},"
     steps:
       - name: Fail on failed audit
         id: audit-gate
@@ -1378,35 +1522,36 @@ jobs:
           name: build-artifacts
 
       - name: Run real two-sidecar durability regression
-        if: env.IN_SCOPE == 'true'
+        if: env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/documents,'))
         run: yarn workspace @open-mercato/documents test:multi-instance
 
       - name: Run advisory lock suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
         run: yarn workspace @open-mercato/shared test:pg-integration
 
       - name: Run integrations module suites against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,')) }}
         run: yarn workspace @open-mercato/core test:pg-integration
 
       - name: Run Discord auto-reply repeat-delivery suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/channel-discord,')) }}
         run: yarn workspace @open-mercato/channel-discord test:pg-integration
 
       - name: Run checkout migration suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/checkout,')) }}
         run: yarn workspace @open-mercato/checkout test:pg-integration
 
       - name: Run webhook delivery claim suite against real Postgres
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,')) }}
         run: yarn workspace @open-mercato/webhooks test:pg-integration
 
       - name: Install Redis durability test client
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y redis-tools
 
       - name: Run webhook receipt and queue durability against real services
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        id: webhook-durability
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
         env:
           OM_WEBHOOKS_TEST_DATABASE_URL: postgresql://webhook_durability:webhook_durability@127.0.0.1:${{ job.services.webhook_postgres.ports[5432] }}/webhook_durability
           OM_QUEUE_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.webhook_redis.ports[6379] }}
@@ -1418,7 +1563,7 @@ jobs:
           node scripts/ci/check-webhook-durability-results.mjs .ai/qa/test-results/webhook-durability/receipts.json .ai/qa/test-results/webhook-durability/queues.json
 
       - name: Upload webhook durability results
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) && steps.webhook-durability.outcome != 'skipped' }}
         uses: actions/upload-artifact@v7
         with:
           name: webhook-durability-results
@@ -1427,8 +1572,148 @@ jobs:
           if-no-files-found: error
 
       - name: Check OAuth grant import paths resolve against the built dist
-        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
         run: node scripts/check-oauth-publish-shape.mjs
+
+  # ── Autopay scheduled reconciliation (in-process worker lane) ───────────────
+  # TC-AUTOPAY-002..004 drive the production `gateway_autopay:status-poller`
+  # worker through the real local scheduler with Autopay HTTP stubbed inside
+  # the Playwright process. The Autopay client accepts only the two documented
+  # hosts, so that stub can only reach a worker drained in the same process:
+  # under the managed worker processes the `ephemeral-integration` shards use
+  # (AUTO_SPAWN_WORKERS=true) those specs skip. This lane runs them with
+  # in-process queue drains, turns the skip into a failure
+  # (OM_INTEGRATION_IN_PROCESS_WORKERS_REQUIRED) and re-checks the Playwright
+  # report afterwards, so a silent skip can never pass.
+  gateway-autopay-poller-integration:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    needs: [prepare, audit-scope, audit, lint]
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.audit-scope.result == 'success' &&
+      (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
+      needs.lint.result == 'success' &&
+      needs.prepare.outputs.skip_integration != 'true'
+    env:
+      JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min'
+      OM_SECURITY_MFA_SETUP_SECRET: 'ci-ephemeral-test-mfa-setup-secret'
+      # Queue jobs are drained inside the Playwright process (see
+      # packages/core/src/helpers/integration/queue.ts), where the specs own
+      # the Autopay HTTP stub. Both values reach the spawned app and the runner.
+      AUTO_SPAWN_WORKERS: 'false'
+      OM_INTEGRATION_IN_PROCESS_WORKERS_REQUIRED: '1'
+      OM_INTEGRATION_MODULES: gateway_autopay
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Cache Yarn packages
+        uses: actions/cache@v6
+        with:
+          path: .yarn/cache
+          key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+          restore-keys: yarn-${{ runner.os }}-
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: build-artifacts
+
+      - name: Download app build
+        uses: actions/download-artifact@v8
+        with:
+          name: app-build
+
+      - name: Extract app build
+        run: tar -xzf app-build.tar.gz -C apps/mercato/
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-v1.50.0
+
+      - name: Install Playwright browser
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" npx playwright install --with-deps chromium
+
+      - name: Run the Autopay reconciliation specs with in-process queue workers
+        env:
+          OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180'
+        run: |
+          OM_INIT_SUPERADMIN_PASSWORD="$(node -e "process.stdout.write('aA1!' + require('node:crypto').randomBytes(32).toString('base64url'))")"
+          echo "::add-mask::$OM_INIT_SUPERADMIN_PASSWORD"
+          export OM_INIT_SUPERADMIN_PASSWORD
+          yarn test:integration:ephemeral gateway_autopay
+
+      - name: Assert TC-AUTOPAY-001..004 ran and passed
+        # The in-spec gate already fails instead of skipping under
+        # OM_INTEGRATION_IN_PROCESS_WORKERS_REQUIRED; this re-reads the
+        # Playwright report so a discovery or filter change that drops a spec
+        # entirely is caught as well.
+        run: |
+          node -e "
+          const fs = require('fs');
+          const report = JSON.parse(fs.readFileSync('.ai/qa/test-results/results.json', 'utf8'));
+          const required = ['TC-AUTOPAY-001', 'TC-AUTOPAY-002', 'TC-AUTOPAY-003', 'TC-AUTOPAY-004'];
+          const statuses = new Map(required.map((id) => [id, []]));
+          const walk = (suite) => {
+            for (const spec of suite.specs ?? []) {
+              const id = required.find((name) => String(spec.file ?? suite.file ?? '').includes(name));
+              if (!id) continue;
+              for (const run of spec.tests ?? []) statuses.get(id).push(run.status);
+            }
+            for (const child of suite.suites ?? []) walk(child);
+          };
+          for (const suite of report.suites ?? []) walk(suite);
+          const problems = [];
+          for (const [id, runs] of statuses) {
+            if (runs.length === 0) problems.push(id + ': not found in the Playwright report');
+            else if (!runs.every((status) => status === 'expected' || status === 'flaky')) problems.push(id + ': ' + runs.join(','));
+          }
+          if (problems.length > 0) {
+            console.error('Autopay reconciliation specs did not run green:\n' + problems.join('\n'));
+            process.exit(1);
+          }
+          console.log('All Autopay reconciliation specs ran and passed: ' + required.join(', '));
+          "
+
+      - name: Upload Autopay integration artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gateway-autopay-poller-integration
+          path: |
+            .ai/qa/test-results/html/
+            .ai/qa/test-results/artifacts/
+            .ai/qa/test-results/results.json
+          if-no-files-found: ignore
 
   # ── Integration tests ───────────────────────────────────────────────────────
   # Boots an ephemeral app server and runs the Playwright suite.
@@ -1585,13 +1870,14 @@ jobs:
 
       - name: Install Playwright browser
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" npx playwright install --with-deps chromium
 
       - name: Run ephemeral integration tests with code coverage
         env:
           OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180'
           OM_INTEGRATION_PREBUILT_ARTIFACTS: '1'
           OM_INTEGRATION_MODULES: ${{ needs.prepare.outputs.affected_modules }}
+          OM_INTEGRATION_SPECS: ${{ needs.prepare.outputs.integration_specs }}
           SHARD: ${{ steps.shard-meta.outputs.shard }}
         run: |
           OM_INIT_SUPERADMIN_PASSWORD="$(node -e "process.stdout.write('aA1!' + require('node:crypto').randomBytes(32).toString('base64url'))")"
@@ -1625,7 +1911,9 @@ jobs:
           if-no-files-found: ignore
 
       - name: Verify staff and portal auth rate limits
-        if: steps.shard-meta.outputs.shard_index == '1'
+        if: >-
+          steps.shard-meta.outputs.shard_index == '1' &&
+          needs.prepare.outputs.run_auth_rate_limit != 'false'
         env:
           OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE: '1'
           OM_TEST_RATE_LIMIT_MODE: enabled
@@ -1640,9 +1928,7 @@ jobs:
         # Rebuild the registry and app after all steps using the default profile.
         if: >-
           steps.shard-meta.outputs.shard_index == '1' &&
-          (needs.prepare.outputs.affected_modules == '' ||
-          contains(format(',{0},', needs.prepare.outputs.affected_modules), ',entities,') ||
-          contains(format(',{0},', needs.prepare.outputs.affected_modules), ',configs,'))
+          needs.prepare.outputs.run_configs_omitted != 'false'
         run: bash scripts/ci/test-configs-omitted.sh
 
   # ── Merge shard coverage ─────────────────────────────────────────────────────
@@ -1732,18 +2018,17 @@ jobs:
   # integration — no longer sequenced after test — so it does not add to wall
   # time on PRs where Docker rebuilds are fast (GHA cache hit).
   #
-  # Skipped for CI/docs/scripts-only PRs (skip_integration == 'true'): those
-  # changes do not affect app source or Dockerfiles, so the Docker image is
-  # identical to the last build and there is nothing to validate. This avoids
-  # a 10+ min rebuild caused by Docker layer cache busting when files like
-  # turbo.json or scripts/ are the only things that changed.
+  # On PRs it runs only when apps/docs, a Dockerfile, docker/, .dockerignore or the
+  # root dependency and build configs change, or at the full level (push,
+  # stabilize/*, ci-full, ci.yml edits). Other app code is covered
+  # by the build and integration jobs; the post-merge push build still runs it.
   docker-build:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     needs: prepare
     # Only run on non-fork PRs and direct pushes (forks don't have access to GHA cache).
-    # Also skip for CI/docs-only PRs — no app code changed, image is unchanged.
+    # Gated by resolveStepScope's run_docker_build (fail-open != 'false').
     if: |
-      needs.prepare.outputs.skip_integration != 'true' &&
+      needs.prepare.outputs.run_docker_build != 'false' &&
       (github.event_name == 'push' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     steps:
