@@ -273,6 +273,12 @@ export interface NotificationServiceContext {
 
 export type CreateFeatureNotificationServiceInput = CreateFeatureNotificationInput & {
   restrictRecipientsToOrganization?: boolean
+  /**
+   * Features a recipient must hold besides `requiredFeature` (wildcard-aware RBAC).
+   * Checked by the organization-restricted fan-out, so it requires
+   * `restrictRecipientsToOrganization: true`; without it the fan-out is skipped.
+   */
+  additionalRequiredFeatures?: string[]
 }
 
 export type CreateBatchNotificationOptions = {
@@ -528,6 +534,15 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         return []
       }
 
+      const additionalRequiredFeatures = input.additionalRequiredFeatures ?? []
+      if (additionalRequiredFeatures.length > 0 && !input.restrictRecipientsToOrganization) {
+        logger.warn('Feature fan-out with additional required features skipped because it is not organization-restricted', {
+          tenantId: ctx.tenantId,
+          requiredFeature: input.requiredFeature,
+        })
+        return []
+      }
+
       let authorizedRecipientUserIds = recipientUserIds
       if (input.restrictRecipientsToOrganization) {
         const uniqueCandidateUserIds = Array.from(new Set(recipientUserIds))
@@ -574,7 +589,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
               recipientUserId,
               allowed: await rbacService.userHasAllFeatures(
                 recipientUserId,
-                [input.requiredFeature],
+                [input.requiredFeature, ...additionalRequiredFeatures],
                 { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null },
               ),
             })))
@@ -604,6 +619,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const {
         requiredFeature: _requiredFeature,
         restrictRecipientsToOrganization: _restrictRecipientsToOrganization,
+        additionalRequiredFeatures: _additionalRequiredFeatures,
         ...content
       } = input
       const notifications: Notification[] = []
@@ -792,6 +808,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('tenant_id' as any, '=', ctx.tenantId)
         .where('status' as any, '!=', 'actioned')
         .where('actioned_at' as any, 'is', null)
+        .where(sql<boolean>`action_data is not distinct from ${JSON.stringify(actionData ?? null)}::jsonb`)
         .executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
 
       if (Number(claimResult?.numUpdatedRows ?? 0) === 0) {

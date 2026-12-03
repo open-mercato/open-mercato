@@ -126,6 +126,7 @@ describe('agent disposition SLA breach', () => {
       }),
       nativeUpdate: jest.fn<() => Promise<number>>().mockResolvedValue(1),
       flush: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      transactional: jest.fn(async (callback: (em: EntityManager) => Promise<unknown>) => callback(mockEm)),
     } as unknown as jest.Mocked<EntityManager>
     mockEmit.mockResolvedValue(undefined as never)
   })

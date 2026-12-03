@@ -7,10 +7,10 @@ An app owns its infrastructure provider registrations under `src/providers/`. Us
 | Family | App file | Export | Runtime selection |
 |---|---|---|---|
 | Cache | `src/providers/cache.ts` | `cacheProviders` | Set `CACHE_PROVIDER` to a registered ID and set `CACHE_PROVIDER_NAMESPACE`. `CACHE_STRATEGY` selects stock cache providers. |
-| Queue | `src/providers/queue.ts` (planned) | `queueProviders` | See [Queue and workers](../framework/events/queue-workers) for available strategies. |
+| Queue | `src/providers/queue.ts` | `queueProviders` | Use `QUEUE_STRATEGY` to select Local, BullMQ, or a registered npm driver. `QUEUE_ROUTES.baseline` selects Local or BullMQ for unrouted queues. |
 | KMS | `src/providers/kms.ts` (planned) | `kmsDrivers` | See [Data encryption](./data-encryption) for available KMS configurations. |
 
-The monorepo app and standalone starter include a cache registry and example files for the planned families. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
+The monorepo app and standalone starter include cache and queue registries, plus a KMS preview. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
 
 ## Register an npm provider
 
@@ -21,4 +21,4 @@ The monorepo app and standalone starter include a cache registry and example fil
 
 Provider registries run on the server. Imports originate from the app's explicit registrations. An environment selector identifies a registration and cannot install a package or import an arbitrary path.
 
-For a concrete registration, see [Cache providers](./cache-providers).
+For concrete registrations, see [Cache providers](./cache-providers) and [Queue and workers](../framework/events/queue-workers#register-an-npm-driver). The [queue driver authoring guide](../framework/events/queue-workers#add-a-queue-driver) covers the npm contract and conformance testing.
