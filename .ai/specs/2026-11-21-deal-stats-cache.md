@@ -1,20 +1,21 @@
 # Cache Deal Closure Stats
 
 Issue: #3666
+Status: Implemented in [#10225](https://github.com/open-mercato/open-mercato/pull/10225) on 2026-11-21.
 
 ## TLDR
 
-Reuse the CRUD cache to avoid rerunning organization-wide counts when an authorized caller reads a closed deal's stats. Cap each cache entry at 60 seconds and evict affected entries through existing collection tags.
+The delivered stats route reuses the CRUD cache to avoid rerunning organization-wide counts when an authorized caller reads a closed deal's stats. Each cache entry is capped at 60 seconds and evicted through existing collection tags. This document records the design shipped in #10225; it does not request another implementation.
 
 ## Problem
 
-The deal closure view reads `GET /api/customers/deals/{id}/stats`. The route runs a weekly outcome count on each successful read and a second count for quarter ranking on eligible won deals. The work grows with the organization's deal volume.
+Before #10225, the deal closure view read `GET /api/customers/deals/{id}/stats` and the route ran a weekly outcome count on each successful read and a second count for quarter ranking on eligible won deals. The work grew with the organization's deal volume. The delivered route skips those counts on a valid cache hit after authorizing and loading the deal.
 
 ## Approach
 
 Resolve the target and authorize the request before consulting a tenant- and organization-scoped cache entry. Continue to compute the same response from the database on a miss.
 
-The role list in #3143 and deal aggregates in #5785 already use this pattern. This design extends the opt-in CRUD caching in [CRUD API performance quick wins](./2026-05-24-crud-api-performance-quick-wins.md) to the single-deal stats route, which still performs the counts on every successful request. [Redis cache-aside documentation](https://redis.io/docs/latest/develop/use-cases/cache-aside/) describes the same combination of expiration and invalidation on writes.
+The role list in #3143 and deal aggregates in #5785 already used this pattern. The implementation extended the opt-in CRUD caching in [CRUD API performance quick wins](./2026-05-24-crud-api-performance-quick-wins.md) to the single-deal stats route. [Redis cache-aside documentation](https://redis.io/docs/latest/develop/use-cases/cache-aside/) describes the same combination of expiration and invalidation on writes.
 
 ## Architecture
 
@@ -37,6 +38,8 @@ The existing GET URL, authentication requirements, status codes, response fields
 
 ## Implementation Plan
 
+The following plan was delivered by #10225, merged as `bf055576f9c709981268a32cb8540496e19b83e9` on 2026-11-21. Its route and self-contained cache integration coverage remain the implementation evidence.
+
 ### Phase 1: Cache closed-deal stats
 
 1.1 Add route unit tests for flag gating, key isolation and period boundaries, collection tags, hit behavior, and failure fallback. Implement the cache lookup and store through the existing helpers.
@@ -52,3 +55,4 @@ The route uses the existing scoped cache, tenant and organization checks, and en
 ## Changelog
 
 - 2026-11-21 — Specified the opt-in deal-closure stats cache and its invalidation coverage.
+- 2026-12-03 — Recorded the delivered implementation and reconciled the historical problem statement with #10225.
