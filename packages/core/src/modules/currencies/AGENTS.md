@@ -57,4 +57,3 @@ When processing multi-currency transactions (e.g., sales invoice in EUR with USD
 3. Calculate the base currency equivalent: `foreign amount × rate`
 4. Store both amounts on the document
 5. Report in both transaction and base currencies
-
