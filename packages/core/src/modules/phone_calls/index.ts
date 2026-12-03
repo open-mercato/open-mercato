@@ -7,6 +7,7 @@ export const metadata: ModuleInfo = {
   description: 'Provider-neutral core hub for ingesting and browsing phone calls.',
   author: 'Open Mercato Team',
   license: 'MIT',
+  optionalRequires: ['entities'],
   ejectable: true,
 }
 

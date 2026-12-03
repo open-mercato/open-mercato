@@ -24,11 +24,18 @@ import {
   type HostLookup,
 } from '@open-mercato/shared/lib/url-safety'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
-import { isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
+import { getDeclaredEvents, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { hasAllFeatures } from '@open-mercato/shared/security/features'
+import {
+  INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
+  INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+  INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+  type WorkflowFailureCode,
+} from './workflow-failure-message'
 import {
   definitionDeclaresGrant,
   resolveWorkflowDefinitionExecutionUserId,
+  WorkflowExecutionPrincipalMissingError,
 } from './definition-grant'
 import {
   callWebhookConfigSchema,
@@ -258,6 +265,7 @@ export interface ActivityExecutionResult {
   success: boolean
   output?: any
   error?: string
+  errorCode?: WorkflowFailureCode
   retryCount: number
   executionTimeMs: number
   async?: boolean // Marks activity as async (queued)
@@ -627,7 +635,12 @@ export async function executeActivity(
       // it would only re-log the same refusal N times before reaching the same
       // answer.
       if (isDryRunRefusal(error)) break
-      if (error instanceof CallApiRefusalError) break
+      if (
+        error instanceof CallApiRefusalError ||
+        error instanceof InvokeAgentTriggerGrantError ||
+        error instanceof InvokeAgentPrincipalMissingError ||
+        error instanceof WorkflowExecutionPrincipalMissingError
+      ) break
 
       // Log activity retry attempt with context
       if (attempt < retryPolicy.maxAttempts - 1) {
@@ -684,6 +697,7 @@ export async function executeActivity(
     activityType: activity.activityType,
     success: false,
     error: `Activity failed after ${retryCount} attempts: ${errorMessage}`,
+    ...(lastError instanceof InvokeAgentTriggerGrantError ? { errorCode: lastError.code } : {}),
     retryCount,
     executionTimeMs: 0,
     async: activity.async || false,
@@ -963,9 +977,9 @@ export async function executeEmitEvent(
   container: AwilixContainer,
   signal?: AbortSignal
 ): Promise<any> {
-  const { eventName, payload } = config
+  const { eventName, payload }: { eventName?: unknown; payload?: Record<string, unknown> } = config
 
-  if (!eventName) {
+  if (typeof eventName !== 'string' || !eventName) {
     throw new Error('EMIT_EVENT requires "eventName" field')
   }
 
@@ -975,6 +989,11 @@ export async function executeEmitEvent(
   // regular event activity into a cross-process invalidation primitive.
   if (isPrivateCrossProcessBroadcastEvent(eventName)) {
     throw new Error(`EMIT_EVENT cannot emit private cross-process event "${eventName}"`)
+  }
+
+  const declaration = getDeclaredEvents().find((event) => event.id === eventName)
+  if (declaration?.workflowEmittable !== true || declaration.portalBroadcast || declaration.crossProcessBroadcast) {
+    throw new Error(`EMIT_EVENT cannot emit event "${eventName}" from a workflow`)
   }
 
   // Emissions are fire-and-forget and no subscriber validates the payload shape,
@@ -998,22 +1017,23 @@ export async function executeEmitEvent(
   }
 
   // Publish event with workflow metadata
-  const enrichedPayload = {
+  const { tenantId, organizationId } = context.workflowInstance
+  const enrichedPayload: Record<string, unknown> = {
     ...payload,
+    tenantId,
+    organizationId,
     _workflow: {
       workflowInstanceId: context.workflowInstance.id,
       workflowId: context.workflowInstance.workflowId,
-      tenantId: context.workflowInstance.tenantId,
-      organizationId: context.workflowInstance.organizationId,
+      tenantId,
+      organizationId,
     },
   }
+  delete enrichedPayload.organizationIds
 
   await raceAbortable(
     Promise.resolve(
-      eventBus.emitEvent(eventName, enrichedPayload, {
-        tenantId: context.workflowInstance.tenantId,
-        organizationId: context.workflowInstance.organizationId,
-      })
+      eventBus.emitEvent(eventName, enrichedPayload, { tenantId, organizationId })
     ),
     signal
   )
@@ -1613,6 +1633,18 @@ function tryResolveAgentWorkflowBridge(
   }
 }
 
+class InvokeAgentTriggerGrantError extends Error {
+  readonly code = INVOKE_AGENT_TRIGGER_GRANT_REQUIRED
+}
+
+export async function createInvokeAgentTriggerGrantError(): Promise<Error> {
+  const { t } = await resolveTranslations()
+  return new InvokeAgentTriggerGrantError(t(
+    INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+    INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+  ))
+}
+
 export async function executeInvokeAgent(
   config: unknown,
   context: ActivityContext,
@@ -1625,7 +1657,10 @@ export async function executeInvokeAgent(
       .join('; ')
     throw new Error(`INVOKE_AGENT config invalid: ${issues}`)
   }
-  const { agentId, input, onResult, outputMapping, subject, review, callSettings } = parsed.data
+  const { agentId, input, inputFromWorkflowContext, onResult, outputMapping, subject, review, callSettings } = parsed.data
+  const agentInput = inputFromWorkflowContext && Object.keys(input).length === 0
+    ? Object.fromEntries(Object.entries(context.workflowContext).filter(([key]) => !key.startsWith('__')))
+    : input
 
   // The Review section is resolved HERE, against the context the step ran with,
   // for the same reason a USER_TASK's assignment is resolved at creation rather
@@ -1657,7 +1692,10 @@ export async function executeInvokeAgent(
   const principalEm = container.resolve<PostgreSqlEntityManager>('em')
   const effectiveUserId = await resolveWorkflowPrincipalUserId(principalEm, context.workflowInstance)
   if (!effectiveUserId) {
-    throw new Error(
+    if (context.workflowInstance.metadata?.initiatedBy?.startsWith('trigger:')) {
+      throw await createInvokeAgentTriggerGrantError()
+    }
+    throw new InvokeAgentPrincipalMissingError(
       `[INVOKE_AGENT] Refusing to execute for workflow instance ${context.workflowInstance.id}: ` +
       `no traceable user (instance initiatedBy or definition author) could be resolved. ` +
       `Agent runs must execute under the identity of the user who triggered them.`
@@ -1673,7 +1711,7 @@ export async function executeInvokeAgent(
   if (context.branchInstanceId) {
     const outcome = await bridge.invokeAgentForWorkflow({
       agentId,
-      input,
+      input: agentInput,
       onResult,
       ctx: {
         tenantId: context.workflowInstance.tenantId,
@@ -1730,7 +1768,7 @@ export async function executeInvokeAgent(
     stepId,
     signalName: INVOKE_AGENT_SIGNAL_NAME,
     agentId,
-    input: (input ?? {}) as Record<string, any>,
+    input: agentInput,
     onResult,
     ...(outputMapping ? { outputMapping } : {}),
     ...(subject ? { subject } : {}),
@@ -2052,8 +2090,8 @@ export async function resolveCallApiRoleIds(
  * runs carry the same audited identity as CALL_API:
  *   1. The instance's `metadata.initiatedBy` (whoever started it; inherited by
  *      sub-workflows from the parent instance).
- *   2. The definition's `createdBy` (author) for event-triggered instances with
- *      no human initiator. Soft-deleted definitions resolve to no principal.
+ *   2. The definition's `createdBy` (author) for instances with no initiator.
+ *      Event-trigger markers and soft-deleted definitions resolve to no principal.
  *
  * Both are outranked by the definition's own `grantedFeatures` execution
  * principal when it declares one (see `lib/definition-grant.ts`).
@@ -2077,6 +2115,7 @@ export async function resolveWorkflowPrincipalUserId(
   }
 
   const initiatorUserId = instance.metadata?.initiatedBy ?? null
+  if (initiatorUserId?.startsWith('trigger:')) return null
   if (initiatorUserId) return initiatorUserId
 
   if (definition?.deletedAt) return null
@@ -2086,7 +2125,9 @@ export async function resolveWorkflowPrincipalUserId(
 const CALL_API_MAX_REDIRECTS = 3
 const CALL_API_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
-class CallApiRefusalError extends Error {}
+class InvokeAgentPrincipalMissingError extends Error {}
+
+export class CallApiRefusalError extends Error {}
 
 async function createCallApiError(key: string, fallback: string, params?: TranslateParams): Promise<Error> {
   const { translate } = await resolveTranslations()

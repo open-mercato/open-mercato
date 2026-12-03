@@ -35,7 +35,7 @@ import {
   resolveRequestedDevBundler,
 } from './dev-inotify-limits.mjs'
 import { DOCKER_PROBE_TIMEOUT_MS, classifyDockerProbe } from './dev-docker-availability.mjs'
-import { killProcessTree } from './dev-shutdown-utils.mjs'
+import { killProcessTree, shutdownProcessTrees } from './dev-shutdown-utils.mjs'
 import {
   MCP_DEFAULT_PORT,
   MCP_HEALTH_POLL_INTERVAL_MS,
@@ -567,6 +567,8 @@ function spawnCommand(command, commandArgs, options = {}) {
     cwd: options.cwd ?? process.cwd(),
     env: {
       ...process.env,
+      ...devSession?.childEnv,
+      OM_DEV_PROCESS_OWNER_PID: String(process.pid),
       TURBO_NO_UPDATE_NOTIFIER: '1',
       ...(teeActive && process.stdout.isTTY && !process.env.FORCE_COLOR ? { FORCE_COLOR: '1' } : {}),
       ...options.env,
@@ -1727,22 +1729,12 @@ function shutdown(exitCode = 0) {
   shuttingDown = true
   announceShutdown()
 
-  const alive = Array.from(children).filter((child) => child.exitCode == null && child.signalCode == null)
-  if (alive.length === 0) {
-    void finalizeDevProcess(exitCode)
-    return
-  }
-
-  for (const child of alive) {
-    killProcessTree(child, 'SIGTERM')
-  }
-
-  setTimeout(() => {
-    for (const child of alive) {
-      killProcessTree(child, 'SIGKILL')
-    }
-    void finalizeDevProcess(exitCode)
-  }, 3000)
+  void shutdownProcessTrees(children, devSession)
+    .then((stopped) => {
+      if (!stopped) console.warn('Could not confirm all dev processes exited. Check the recorded session before restarting.')
+    })
+    .catch((error) => console.warn('Dev process cleanup failed:', error))
+    .finally(() => finalizeDevProcess(exitCode))
 }
 
 function waitForClose(child) {
@@ -2393,7 +2385,10 @@ function spawnMcpCommand(subcommandArgs, label, onLine) {
   const invocation = resolveMercatoInvocation({ cwd: mcpCliCwd })
   return spawnCommand(invocation.command, [...invocation.args, ...buildMcpCliArgs(subcommandArgs)], {
     cwd: mcpCliCwd,
-    env: isMonorepo ? { PATH: buildWorkspaceBinPath() } : undefined,
+    env: {
+      ...(isMonorepo ? { PATH: buildWorkspaceBinPath() } : {}),
+      MCP_SERVER_API_KEY_FILE: mcpKeyFilePath,
+    },
     label,
     logFile: getDevRunnerLog(),
     mirrorOutput: verbose,
@@ -2488,9 +2483,11 @@ async function waitForMcpHealthy(child, port, isListening) {
 }
 
 async function fetchOpencodeMcpStatus() {
-  const baseUrl = (process.env.OPENCODE_URL?.trim() || 'http://localhost:4096').replace(/\/+$/, '')
+  const baseUrl = (process.env.OPENCODE_URL?.trim() || appDotEnv.OPENCODE_URL?.trim() || 'http://localhost:4096').replace(/\/+$/, '')
+  const password = process.env.OPENCODE_PASSWORD || appDotEnv.OPENCODE_PASSWORD
+  const headers = password ? { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` } : undefined
   try {
-    const response = await fetch(`${baseUrl}/mcp`, { signal: AbortSignal.timeout(3000) })
+    const response = await fetch(`${baseUrl}/mcp`, { headers, redirect: 'error', signal: AbortSignal.timeout(3000) })
     if (!response.ok) return null
     const body = await response.json().catch(() => null)
     const status = body?.['open-mercato']?.status

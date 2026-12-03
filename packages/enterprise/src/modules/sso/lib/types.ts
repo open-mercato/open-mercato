@@ -38,6 +38,8 @@ export interface SsoIdentityPayload {
   emailVerified?: boolean
   name?: string
   groups?: string[]
+  acr?: string
+  amr?: string[]
 }
 
 export interface SsoFlowState {
@@ -47,4 +49,6 @@ export interface SsoFlowState {
   configId: string
   returnUrl: string
   expiresAt: number
+  domain?: string
+  tenantId?: string | null
 }

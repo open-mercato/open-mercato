@@ -831,7 +831,7 @@ The following endpoints MUST execute through command handlers (not direct servic
 | Endpoint | Required command id (proposed) | Undo policy |
 |---|---|---|
 | `PUT /api/security/profile/password` | `security.password.change` | Non-undoable (credential mutation) |
-| `DELETE /api/security/mfa/methods/:id` | `security.mfa.method.remove` | Undoable (restore soft-deleted method) where possible |
+| `DELETE /api/security/mfa/methods/:id` | `security.mfa.method.remove` | Non-undoable; re-enroll the factor to replace it |
 | `POST /api/security/mfa/recovery-codes/regenerate` | `security.mfa.recovery_codes.regenerate` | Non-undoable (old codes invalidated) |
 | `POST /api/security/enforcement` | `security.enforcement.create` | Undoable (delete created policy) |
 | `PUT /api/security/enforcement/:id` | `security.enforcement.update` | Undoable (revert previous policy snapshot) |
@@ -1406,7 +1406,7 @@ Two optional claims are added to the JWT payload. Existing JWT validation ignore
 
 ### 14.3 Enforcement redirect
 
-When MFA enforcement is active, the auth middleware (extended via shared library) adds an `mfa_enrollment_required` flag to the auth context. The frontend layout checks this flag and redirects unenrolled users to `/profile/mfa`. After `enforcement_deadline`, the auth middleware blocks JWT issuance entirely.
+Page middleware checks enrollment compliance and redirects noncompliant users whose enrollment is due to `/backend/profile/security/mfa?reason=mfa_enrollment_required`. The request-scoped security API interceptor applies the same deadline/compliance decision before business handlers and returns 403. Login, profile, logout and MFA recovery remain reachable under their existing authorization rules; interactive JWT issuance is not disabled by enrollment policy. API-key principals retain the separate noninteractive posture documented in the 2026-11-17 amendment below.
 
 ### 14.4 Login page UI extensibility — UMES mechanism analysis
 
@@ -1909,6 +1909,58 @@ Integration tests for this module must be implemented under the existing QA harn
 
 ## Migration & Backward Compatibility
 
+### MFA removal audit hardening (#9144)
+
+MFA removal no longer records `secret` or `providerMetadata` in audit snapshots,
+and `security.mfa.method.remove` cannot be undone. New logs omit replay input.
+The stable command ID, DELETE route, removal authorization, and success response
+remain unchanged. Audit consumers must tolerate absent credential/undo data;
+users replace a removed factor by enrolling a new one.
+
+The data-only `Migration20261115120000_mfa_removal_audit_redaction` removes
+credential keys from existing before/after snapshots and recorded changes, drops
+nested undo and redo input payloads, and clears undo tokens for this command
+across tenants, including deleted rows and undo traces. It preserves unrelated
+commands and non-sensitive audit identifiers, tolerates absent audit tables,
+and is idempotent. Its down migration cannot recover erased credentials.
+No entity schema or schema snapshot changes.
+
+Default audit encryption also encrypts `command_id`. Encrypted command IDs are
+therefore selected through the dedicated, unencrypted `security.mfa_method`
+resource kind and the server's AES-GCM v1 envelope format. MFA removal is the
+only first-party command emitting this resource kind. Encrypted JSONB snapshots,
+payloads and changes are cleared completely because SQL cannot redact their
+contents without tenant keys; resource identifiers and unrelated encrypted
+history remain intact. Mixed plaintext/encrypted column states are covered too.
+
+This repair assumes the default map leaves the dedicated resource kind plaintext
+and no custom command reuses it. Custom maps encrypting both selectors are not
+covered; a custom encrypted command sharing that resource kind is also scrubbed.
+Operators must inspect such customizations and adapt the cleanup using tenant
+keys before treating it as complete. The ciphertext envelope check is structural,
+not authenticated command identification.
+
+Operators must stop old application/worker writers, deploy the fix everywhere,
+and apply the migration through their normal upgrade process before resuming
+audit access. Copies in backups, exports and replicas need separate retention
+handling; previously exposed factors must be treated as compromised and replaced.
+Purging logs does not revoke an already restored active factor.
+
+This narrows STABLE audit response/command replay behavior. A bridge would keep
+credential disclosure and factor resurrection available, so the emergency
+security exception is required for steps 1–3 of the deprecation protocol.
+Named human maintainer approval acknowledging that waiver is pending; automated
+review cannot provide it. Client/operator migration is recorded in
+[UPGRADE_NOTES.md](../../../../UPGRADE_NOTES.md#mfa-removal-audit-history-9144).
+
+Regression coverage: command-bus execution persists a sanitized audit record,
+legacy undo tokens fail before any claim or mutation for both owner and another
+tenant actor, and disposable PostgreSQL tests exercise historical cleanup,
+tenant/deleted-row/undo-trace coverage, unrelated rows, malformed/null JSON,
+idempotency, irreversible rollback and absent audit tables.
+Encrypted-command and JSONB fixtures use real AES-GCM payloads and verify that
+unrelated encrypted history and unrelated plaintext commands remain unchanged.
+
 TOTP setup error maintenance (#10013, #10014) keeps the provider confirmation route,
 payloads and `{ error: string }` response shape. Expected setup failures use the existing
 localized error messages: invalid codes and expired setups return 400; missing setups
@@ -1967,7 +2019,7 @@ security/
 │
 ├── commands/
 │   ├── changePassword.ts                       # security.password.change (non-undoable)
-│   ├── removeMfaMethod.ts                      # security.mfa.method.remove (undoable where possible)
+│   ├── removeMfaMethod.ts                      # security.mfa.method.remove (non-undoable)
 │   ├── regenerateRecoveryCodes.ts              # security.mfa.recovery_codes.regenerate (non-undoable)
 │   ├── createEnforcementPolicy.ts              # security.enforcement.create (undoable)
 │   ├── updateEnforcementPolicy.ts              # security.enforcement.update (undoable)
@@ -2157,6 +2209,47 @@ Existing login, enrollment-redirect and sudo bypass branches also request a pers
 ### 2026-10-25 — Address emergency-bypass notification review
 
 Page middleware requests persistent notification delivery without awaiting the enqueue, including unavailable-service and failed-compliance paths. Login and sudo retain their two-second fail-open enqueue bound; the helper still reports enqueue failures and the durable subscriber still owns daily deduplication. The nested-wildcard effective-permission correction and operator ACL audit are documented in Migration & Backward Compatibility and UPGRADE_NOTES. Unrelated CI workflow and workflow UI test corrections are excluded from this feature PR.
+
+### 2026-11-17 — Enforce enrollment at the API request boundary (#9152)
+
+**Problem and scope.** Page redirects alone do not restrict an overdue user's direct business API access. Route-local CRUD interceptors also cannot protect custom reads and command endpoints. The API catch-all must run the security enrollment admission check before invoking every authenticated business handler, including custom routes. Existing page behavior, route metadata, tenant scoping and feature authorization remain authoritative.
+
+**Architecture amendment.** Extend the existing `ApiInterceptor` contract with optional `scope: 'request' | 'route'` (default `route`) and optional canonical `auth` in `InterceptorContext`. Registry/runner selection accepts the same optional scope, defaulting to `route`. The API dispatcher runs matching request-scoped `before` hooks after canonical authentication, normal authorization and rate limiting, before invoking the selected handler. Request-scoped hooks are admission-only: body/query/header rewrites are rejected. Existing CRUD/custom-route interception stays route-scoped and does not repeat request admission. Request hooks share the existing timeout, fail-closed exception handling, feature policy and registry/override lifecycle. Authorization and admission share one lazily memoized request container; the exported authorization helper retains its three-argument callers via an optional trailing provider. With no matching request hooks, no extra request container or database work is introduced, and admission never reads the request body. Mirror the catch-all into the create-app template. No enterprise import, new startup command, dependency or operator setting belongs in the shared boundary.
+
+**Enterprise policy.** Security registers an ungated wildcard request-scoped `before` hook for all dispatcher HTTP methods. It checks canonical interactive staff principals, including cookie sessions and bearer session JWTs, regardless of ordinary, module-wildcard or global-wildcard ACL grants. Reuse the existing enrollment decision helper: compliant/unenforced users and future deadlines proceed; noncompliant users with elapsed, absent or invalid deadlines receive HTTP 403. API service-resolution/compliance failures fail closed for every canonical interactive principal, including platform users without a selected tenant; the decision helper accepts an optional strengthening-only `failClosed: true` argument for this boundary, leaving existing page behavior unchanged. Existing emergency bypass behavior and audited notification remain unchanged. Authorization does not depend on a role name, an MFA-admin permission or a client-supplied identity/scope.
+
+**Recovery exemptions.** Preserve the exact auth login/profile/logout and staff session refresh routes, security profile/password routes, and the `security/mfa` subtree with a segment boundary (including provider enrollment, verification, method management and recovery). These endpoints retain their existing authentication, enrollment authorization, feature and tenant checks. Both refresh methods retain their credential and pending-MFA checks. A refreshed staff session is still checked for enrollment on business requests. Security admin/enforcement/user APIs are not exempt. A similarly named path such as `security/mfa-export` is not exempt. Pending-token access remains governed by the canonical pending-token allowlist and each recovery handler's own checks.
+
+The dispatcher uses the canonical matched path to select request hooks and passes the authored route pattern as optional interceptor context for recovery exemptions. A timed-out hook keeps its request resources until its work settles.
+
+The compliance check reads the current account scope, winning policy, and eligible method in one PostgreSQL statement. Organization policy takes precedence over tenant and platform policy, including when the winning policy explicitly disables enforcement. These enrollment policies apply to accounts with a stored tenant, because enrollment methods require a tenant. A valid tenantless staff account has no applicable enrollment policy and keeps its existing authorization and MFA method checks. Missing accounts and failed compliance reads still fail closed. Each request reads current policy and enrollment state so changes take effect without a cache expiry.
+
+**API-key posture.** API-key principals (`isApiKey: true`) remain noninteractive credentials governed by their existing key lifecycle, validity, tenant/organization, role/feature and session-bound-key checks. This enrollment policy does not newly disable a key because its owner has not enrolled. This applies to regular and session-bound API-key principals; it does not bypass their existing authentication/revocation restrictions. Operators requiring interactive MFA must use interactive sessions and apply their API-key issuance/revocation controls separately. No stronger MFA protection is claimed for API keys.
+
+#### Migration & Backward Compatibility
+
+All shared additions are optional; existing interceptors retain route-local ordering, selection, feature policy, request rewrite and response rewrite behavior. Existing import paths, handlers, event/DI/ACL identifiers, schemas, configuration and startup commands remain intact. Requests previously admitted solely because API enrollment enforcement was missing now receive 403 when interactive enrollment is due; clients must enroll through the existing recovery routes, then retry. APIs keep their successful response contracts and cookie sessions are not cleared on enrollment denial or infrastructure errors. Existing deployments without enterprise security have no enrollment guard. Custom downstream API catch-alls must adopt the request-scope invocation from the updated create-app template to obtain this protection. This is an architectural extension; automated merge eligibility is withheld.
+
+#### Required regression coverage
+
+- Shared registry/runner: default route selection unchanged, explicit request selection isolated, wildcard matching, admission-only mutation rejection, and fail-closed timeout/exception behavior.
+- PostgreSQL service coverage verifies policy precedence, tenant and organization isolation, tenantless accounts, immediate changes, eligible methods, deadline conversion, and one database statement for a compliance decision.
+- Real catch-all path with real registry/runner/security interceptor: custom GET plus POST/PUT/PATCH/DELETE handlers remain uncalled on overdue and missing/invalid deadline denial, including global/module wildcard ACLs; compliant, unenforced and grace cases preserve handler results; service failures deny without clearing cookies; recovery paths remain reachable with their existing route checks; absent enterprise request hooks preserve existing dispatch behavior and avoid extra DI work.
+- Self-contained integration fixtures: create a user and scoped enforcement policy; prove direct custom business read and write denial using cookies, retain profile/logout/enrollment, verify future-deadline access, enroll and regain business API access, and preserve documented API-key posture. Clean up all fixture records in `finally`/teardown; no seeded business records are required.
+- Live staff authentication covers a stored tenantless account. GET and POST staff refresh retain their normal results while the refreshed session remains subject to business API enrollment enforcement.
+- Template parity, generator, relevant targeted tests and the configured validation gate. Record unavailable live infrastructure and failed/skipped gates explicitly; do not equate mocked dispatcher coverage with end-to-end HTTP evidence.
+
+The existing `TC-SEC-005` cascade/UI integration fixture also owns a separate organization and explicitly reads its two users back to verify organization placement. Its bootstrap administrator stays outside the overdue organization so setup and cleanup remain authorized without a production superadmin exemption. Login claims confirm the same organization; the overdue navigation response checks the enrollment reason and overdue query parameters before the page intentionally consumes them, followed by the clean URL and overdue notice. Teardown attempts every policy, user and fixture organization deletion and reports unsuccessful cleanup. `TC-SEC-016` likewise asserts the created session's organization before testing API enforcement.
+
+`TC-SEC-009` also isolates its immediate-enforcement policy in an owned organization and checks the created user's session scope. Its cleanup verifies policy, user, role and organization deletion so enforcement cannot lock the shared bootstrap administrator out of subsequent sudo or business API tests.
+
+`TC-SEC-016` retains each main cookie principal's global or module wildcard ACL. A separate user in the same fixture organization, with explicit sales/dashboard and key-creation grants, issues the API key with its own organization-scoped sales/dashboard role. Ordinary users cannot delegate global wildcard access, and their runtime `*` grant confers no delegable features. The test verifies the issuer's login organization and, after the deadline, denies that issuer's cookie while admitting its key, proving the documented noninteractive exemption for a noncompliant key owner. Checked cleanup attempts removal of both users, all three roles, the key and the other fixture records.
+
+### 2026-11-15 — Remove MFA credential audit copies and undo (#9144)
+
+Removed credential fields and replay support from MFA removal auditing; added
+irreversible historical redaction and regression coverage through the command bus
+and PostgreSQL. Security compatibility waiver awaits named human approval.
 
 ### 2026-11-18 — Make recovery-code use and enrollment confirmation atomic (#9673)
 

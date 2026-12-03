@@ -1,9 +1,16 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { decimalToNumber, parseDecimal, type DecimalInput } from '@open-mercato/shared/lib/decimal'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
 import { CatalogProductPrice } from '@open-mercato/core/modules/catalog/data/entities'
+import {
+  deriveBuyerPriceSide,
+  hasPositiveBuyerTaxFactor,
+  selectBuyerTaxRate,
+  type BuyerTaxRateCandidate,
+} from '@open-mercato/core/modules/catalog/lib/buyerPriceDerivation'
 import {
   buildPriceRowFilter,
   resolvePriceKindId,
@@ -127,11 +134,6 @@ function tryResolve<T>(container: StorefrontPricingContainer, name: string): T |
   }
 }
 
-function roundAmount(value: number): number {
-  const factor = 10 ** AMOUNT_PRECISION
-  return Math.round(value * factor) / factor
-}
-
 function parseAmount(value: string | number | null | undefined): number | null {
   if (value === null || value === undefined || value === '') return null
   const numeric = typeof value === 'number' ? value : Number(value)
@@ -149,49 +151,32 @@ function resolveRowProductId(row: PriceRow, variantToProduct: Map<string, string
   return typeof row.product === 'string' ? row.product : row.product.id ?? null
 }
 
-type TaxRateCandidate = Pick<
-  SalesTaxRate,
-  'rate' | 'customerGroupId' | 'channelId' | 'priority' | 'isDefault' | 'code' | 'startsAt' | 'endsAt'
->
-
-function compareTaxRates(left: TaxRateCandidate, right: TaxRateCandidate): number {
-  const channelDiff = (right.channelId ? 1 : 0) - (left.channelId ? 1 : 0)
-  if (channelDiff !== 0) return channelDiff
-  const defaultDiff = (right.isDefault ? 1 : 0) - (left.isDefault ? 1 : 0)
-  if (defaultDiff !== 0) return defaultDiff
-  const priorityDiff = (right.priority ?? 0) - (left.priority ?? 0)
-  if (priorityDiff !== 0) return priorityDiff
-  return left.code < right.code ? -1 : left.code > right.code ? 1 : 0
-}
-
 /**
  * Storefront Public API §6.2 multi-group rule: `sales_tax_rates.customer_group_id` is single-valued,
  * so the rate of the highest-priority group (in `customerGroupIds` order) that has one wins; otherwise
- * the ungrouped rate applies.
+ * the ungrouped rate applies. Delegates to the Catalog-owned `selectBuyerTaxRate`.
  */
 export function selectStorefrontTaxRate(
-  rates: TaxRateCandidate[],
+  rates: BuyerTaxRateCandidate[],
   customerGroupIds: string[],
   date: Date,
 ): number | null {
-  const active = rates.filter(
-    (rate) => (!rate.startsAt || rate.startsAt <= date) && (!rate.endsAt || rate.endsAt >= date),
-  )
-  const pick = (candidates: TaxRateCandidate[]): number | null => {
-    if (!candidates.length) return null
-    const [best] = [...candidates].sort(compareTaxRates)
-    return parseAmount(best.rate)
-  }
-  for (const groupId of customerGroupIds) {
-    const groupRate = pick(active.filter((rate) => rate.customerGroupId === groupId))
-    if (groupRate !== null) return groupRate
-  }
-  return pick(active.filter((rate) => !rate.customerGroupId))
+  return selectBuyerTaxRate(rates, customerGroupIds, date)
 }
 
-function deriveSide(other: number, ratePercent: number, target: EcommercePriceDisplayMode): number {
-  const factor = 1 + ratePercent / 100
-  return roundAmount(target === 'gross' ? other * factor : other / factor)
+function deriveSide(other: DecimalInput, ratePercent: DecimalInput, target: EcommercePriceDisplayMode): number | null {
+  try {
+    if (!hasPositiveBuyerTaxFactor(ratePercent)) return null
+    return decimalToNumber(deriveBuyerPriceSide({ amount: other, ratePercent, target, decimalPlaces: AMOUNT_PRECISION }))
+  } catch (err) {
+    logger.warn('[internal] ecommerce storefront price derivation failed', { target, err })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'ecommerce',
+      code: 'ecommerce.storefront_price_derivation_failed',
+      attributes: { target },
+    })
+    return null
+  }
 }
 
 type AmountSource = {
@@ -211,9 +196,9 @@ type PageRuntime = {
 async function selectAmount(runtime: PageRuntime, source: AmountSource): Promise<number | null> {
   const wanted = parseAmount(runtime.taxMode === 'gross' ? source.gross : source.net)
   if (wanted !== null) return wanted
-  const other = parseAmount(runtime.taxMode === 'gross' ? source.net : source.gross)
+  const other = parseDecimal(runtime.taxMode === 'gross' ? source.net : source.gross)
   if (other === null) return null
-  const rowRate = parseAmount(source.rowTaxRate)
+  const rowRate = parseDecimal(source.rowTaxRate)
   const rate = rowRate ?? (await runtime.fallbackRate())
   if (rate === null) return null
   return deriveSide(other, rate, runtime.taxMode)
@@ -249,7 +234,7 @@ function createFallbackRateLoader(
           ],
         }
         const rates = await findWithDecryption(em, SalesTaxRate, where, undefined, scope)
-        return selectStorefrontTaxRate(rates, groupIds, pricingContext.date)
+        return selectBuyerTaxRate(rates, groupIds, pricingContext.date)
       })()
     }
     return pending
