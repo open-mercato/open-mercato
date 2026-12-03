@@ -63,6 +63,6 @@ describe('CompanyLinksHierarchySummary', () => {
   it('degrades to a compact inline error when the hierarchy fails to load', async () => {
     mockReadApiResultOrThrow.mockRejectedValue(new Error('boom'))
     render(<CompanyLinksHierarchySummary companyId={COMPANY_ID} onOpenHierarchy={() => {}} />)
-    expect(await screen.findByText('Failed to load the company hierarchy.')).toBeTruthy()
+    expect(await screen.findByText('Could not load the company hierarchy.')).toBeTruthy()
   })
 })

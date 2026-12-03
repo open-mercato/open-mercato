@@ -1,6 +1,6 @@
 # CRM Company Relationships
 
-**Date:** 2026-10-26 · **Status:** Implemented (pending upstream review) · **Depends on:** `2026-10-22-crm-company-hierarchy.md` (#8389)
+**Date:** 2026-10-26 · **Status:** Implemented (pending upstream review) · **Depends on:** `2026-10-22-crm-company-hierarchy.md` (#7700, shipped in #11578)
 
 ## 📝 TLDR
 

@@ -33,8 +33,8 @@ async function openRelationships(page: Page, companyId: string) {
 
 async function readParent(page: Page, token: string, id: string): Promise<string | null> {
   const response = await apiRequest(page.request, 'GET', `${COMPANIES_PATH}/${id}`, { token })
-  const body = await readJsonSafe<{ profile?: { parentCompanyId?: string | null } | null }>(response)
-  return body?.profile?.parentCompanyId ?? null
+  const body = await readJsonSafe<{ parentCompanyId?: string | null }>(response)
+  return body?.parentCompanyId ?? null
 }
 
 test.describe('TC-CRM-REL: company relationships UI', () => {
