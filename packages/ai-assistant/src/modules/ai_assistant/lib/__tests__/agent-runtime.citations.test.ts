@@ -268,6 +268,18 @@ describe('runAiAgentText grounded citations', () => {
     expect(noCitingTool.toolNames).not.toContain('meta__cite_sources')
   })
 
+  it('preserves legacy citations when the active-tool list excludes declarations', async () => {
+    const result = await runTurn(
+      [readStep, { text: 'Done.' }],
+      makeAgent({ loop: { activeTools: ['customers.read_deals'] } }),
+    )
+    expect(result.toolNames).not.toContain('meta__cite_sources')
+    expect(result.systemPrompt).not.toContain(CITATION_RUNTIME_PROMPT_SECTION)
+    expect(result.citationChunks).toHaveLength(0)
+    const readOutput = result.chunks.find((chunk) => chunk.type === 'tool-output-available')
+    expect(JSON.stringify(readOutput?.output)).toContain('ai_assistant:citations')
+  })
+
   it('does not expose the declaration tool when the caller lacks its feature', async () => {
     const denied = await runTurn([{ text: 'Hi.' }], makeAgent(), citingTool('customers.read_deals'), {
       ...baseAuth,

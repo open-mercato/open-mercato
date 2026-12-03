@@ -1971,6 +1971,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     container: input.container,
     conversationId: effectiveSessionId,
     citations: true,
+    resolveCitationActiveTools: (agent) => resolveEffectiveLoopConfig(agent, input.loop).activeTools,
   })
   assertCallSettingsOverrideAllowed(agent, input.callSettings)
 

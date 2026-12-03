@@ -108,6 +108,7 @@ export interface ResolveAiAgentToolsInput {
    * mode leave it unset.
    */
   citations?: boolean
+  resolveCitationActiveTools?: (agent: AiAgentDefinition) => readonly string[] | undefined
 }
 
 type CitationToolState = { ledger: CitationLedger | null }
@@ -523,6 +524,9 @@ export async function resolveAiAgentTools(
   const pendingActionIds: string[] = []
   const toolCallTimings = new Map<string, ToolCallTiming>()
   const citationState: CitationToolState = { ledger: null }
+  const citationActiveTools = input.resolveCitationActiveTools?.(agent)?.map(sanitizeToolNameForModel)
+  const isCitationToolActive = (toolName: string) =>
+    citationActiveTools === undefined || citationActiveTools.includes(sanitizeToolNameForModel(toolName))
   let hasCitingTool = false
   let deferredCiteTool: AiToolDefinition | null = null
   const effectiveMutationPolicy = resolveEffectiveMutationPolicy(
@@ -556,7 +560,6 @@ export async function resolveAiAgentTools(
       deferredCiteTool = record
       continue
     }
-    if (isCitingTool(record)) hasCitingTool = true
 
     try {
       // For any mutation tool whose policy isn't read-only, prepare the
@@ -604,6 +607,7 @@ export async function resolveAiAgentTools(
         },
         citationState,
       )
+      if (isCitingTool(record) && isCitationToolActive(toolName)) hasCitingTool = true
     } catch (error) {
       logger.error('Failed to adapt tool for agent', { toolName, agentId: agent.id, err: error })
     }
@@ -614,7 +618,8 @@ export async function resolveAiAgentTools(
     channel === 'agent' &&
     agent.citations?.enabled !== false &&
     hasCitingTool &&
-    deferredCiteTool !== null
+    deferredCiteTool !== null &&
+    isCitationToolActive(CITE_SOURCES_TOOL_NAME)
   if (citationsEnabled && deferredCiteTool) {
     citationState.ledger = createCitationLedger()
     tools[sanitizeToolNameForModel(CITE_SOURCES_TOOL_NAME)] = adaptToolToAiSdk(
