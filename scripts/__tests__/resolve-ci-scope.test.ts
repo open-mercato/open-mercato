@@ -1279,7 +1279,7 @@ test('resolveStepScope triggers each specialized gate on its matching paths, mod
   assert.equal(
     check({ changedFiles: ['packages/core/package.json', 'packages/core/src/modules/currencies/lib/rates.ts'] }).runRedisTests,
     false,
-    'a whole-core unit run without a Redis-owning path stays without Redis (#11572)',
+    'a whole-core unit run without a Redis-owning path provisions no Redis, so the opt-in URL must be empty too',
   )
 
   assert.equal(check({ changedFiles: ['packages/core/src/modules/attachments/lib/parse.ts'] }).runMarkitdown, true)

@@ -1032,7 +1032,8 @@ jobs:
       # semantic change behind an unchanged option name would pass both the mock and the
       # installed-BullMQ name guard. One server makes that suite run for real.
       #
-      # Shared by the queue coalescing suite and the explicit Redis cache test step.
+      # Shared by the queue coalescing suite, the customer_accounts auth-link delivery
+      # boundary suite and the explicit Redis cache test step.
       # Their fixtures use separate Redis databases.
       redis:
         image: ${{ needs.prepare.outputs.run_redis_tests != 'false' && 'redis:7-alpine' || '' }}
