@@ -31,11 +31,13 @@ Run ID: f2d470cc-e574-477a-a3a6-31b7dd3e4f21
 
 ## Progress
 
+PR: #11570
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Overlay and spec
 
-- [ ] 1.1 Update the optional Traefik overlay and document the transport contract
+- [x] 1.1 Update the optional Traefik overlay and document the transport contract — 9b5daac46059879b80106b9f23f6ff21e4a8e3a8
 
 ### Phase 2: Evidence
 
