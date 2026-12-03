@@ -706,7 +706,10 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
   if (err instanceof Response) return err
   if (isCrudHttpError(err)) {
     const { translate } = await resolveTranslations()
-    return json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    return json(translateCrudErrorBody(err.body, translate), {
+      status: err.status,
+      ...(err.headers ? { headers: err.headers } : {}),
+    })
   }
   // A command interceptor that blocked with an explicit status is a deliberate business
   // rejection, not a server fault — surface its status and message instead of a generic 500.
