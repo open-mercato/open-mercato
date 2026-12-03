@@ -350,4 +350,27 @@ describe('adapter secret storage key selection', () => {
     await expect(canEncryptSecrets(withWriteKey, 'tenant-1')).resolves.toBe(true)
     expect(createDek).not.toHaveBeenCalled()
   })
+
+  it('fails the save instead of storing plaintext when the service has no getWriteDek', async () => {
+    const getDek = jest.fn(async () => ({ key: writeKey }))
+    const createDek = jest.fn(async () => ({ key: writeKey }))
+    const container = containerWithService({
+      getDek,
+      getReadDeks: async () => [{ key: writeKey }],
+      createDek,
+    })
+
+    await expect(
+      encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-plain' } }, FIELDS),
+    ).rejects.toThrow(/getWriteDek/)
+    expect(createDek).not.toHaveBeenCalled()
+    expect(getDek).not.toHaveBeenCalled()
+    await expect(canEncryptSecrets(container, 'tenant-1')).resolves.toBe(false)
+  })
+
+  it('still reports the degradation when the service is disabled and has no getWriteDek', async () => {
+    const container = containerWithService({ isEnabled: () => false, getReadDeks: async () => [] })
+    const result = await encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-plain' } }, FIELDS)
+    expect(result.encrypted).toBe(false)
+  })
 })

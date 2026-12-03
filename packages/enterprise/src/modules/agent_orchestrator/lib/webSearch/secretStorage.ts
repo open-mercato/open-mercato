@@ -77,6 +77,10 @@ function resolveEncryptionService(container: AwilixContainer): EncryptionService
  * write path does (`customEntityDoc`, the entity subscriber). Reads and the
  * pre-save preview never provision: creating key material is a KMS state
  * change, not a lookup (#5950).
+ *
+ * An enabled service that lacks `getWriteDek()` (a DI replacement written before
+ * that method existed) is a wiring error, not "no key": the save throws instead
+ * of degrading to plaintext, and the preview answers "not encrypted".
  */
 async function resolveDek(
   container: AwilixContainer,
@@ -85,6 +89,12 @@ async function resolveDek(
 ): Promise<string | null> {
   const service = resolveEncryptionService(container)
   if (!service || !service.isEnabled() || !tenantId) return null
+  if (typeof service.getWriteDek !== 'function') {
+    if (!options.createIfMissing) return null
+    throw new Error(
+      '[internal] tenantEncryptionService has no getWriteDek(); refusing to store web-search adapter secrets in plaintext',
+    )
+  }
   try {
     const existing = await service.getWriteDek(tenantId)
     if (existing?.key) return existing.key
