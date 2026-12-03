@@ -23,7 +23,7 @@ import { AccessLogService } from '@open-mercato/core/modules/audit_logs/services
 import {
   listAccessLogsWithReadScope,
   listActionLogsWithReadScope,
-} from '@open-mercato/core/modules/audit_logs/api/audit-logs/readScope'
+} from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const orgA = '22222222-2222-4222-8222-222222222222'
@@ -144,6 +144,34 @@ describe('audit-log read-scope DI bridge', () => {
       scoped.mockRestore()
     })
 
+    it('keeps calling the deprecated list of an action-log subclass that overrides count only, so its total applies', async () => {
+      class CountingActionLogService extends ActionLogService {
+        override async count() {
+          return 42
+        }
+      }
+      const queries: unknown[] = []
+      const selectFrom = jest.fn(() => {
+        const builder: Record<string, unknown> = {}
+        for (const method of ['selectAll', 'select', 'orderBy', 'limit', 'offset', 'where']) builder[method] = () => builder
+        builder.execute = async () => {
+          queries.push('entries')
+          return []
+        }
+        return builder
+      })
+      const service = new CountingActionLogService({ getKysely: () => ({ selectFrom }) } as never)
+      const scoped = jest.spyOn(ActionLogService.prototype, 'listScoped')
+
+      const result = await listActionLogsWithReadScope(service, scope, { pageSize: 10 })
+
+      expect(result.total).toBe(42)
+      expect(result.totalPages).toBe(5)
+      expect(scoped).not.toHaveBeenCalled()
+      expect(queries).toEqual(['entries'])
+      scoped.mockRestore()
+    })
+
     it('calls listScoped on an action-log subclass that overrides both methods', async () => {
       const listOverride = jest.fn(async () => page)
       const scopedOverride = jest.fn(async () => page)
@@ -210,7 +238,7 @@ describe('audit-log read-scope DI bridge', () => {
 
   it('logs one warning per process and service key', async () => {
     await jest.isolateModulesAsync(async () => {
-      const bridge = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/readScope')
+      const bridge = await import('@open-mercato/core/modules/audit_logs/lib/readScopeBridge')
       const scope = testScope({ kind: 'tenant', tenantId, organizations: { kind: 'all' } })
       const actionService = { list: jest.fn(async () => page) }
       const accessService = { list: jest.fn(async () => page) }
