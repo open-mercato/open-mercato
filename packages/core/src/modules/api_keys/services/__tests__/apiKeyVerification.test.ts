@@ -1,5 +1,9 @@
 let mockNow = 0
 jest.mock('node:perf_hooks', () => ({ performance: { now: () => mockNow } }))
+jest.mock('node:crypto', () => ({
+  ...jest.requireActual<typeof import('node:crypto')>('node:crypto'),
+  randomBytes: (size: number) => Buffer.alloc(size, 1),
+}))
 
 const mockCompare = jest.fn<Promise<boolean>, [string, string]>()
 jest.mock('bcryptjs', () => ({ compare: (...args: [string, string]) => mockCompare(...args) }))

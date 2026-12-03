@@ -1,4 +1,5 @@
 import type { ServerResponse } from 'node:http'
+import { createRequire } from 'node:module'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findApiKeyBySecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
@@ -7,10 +8,10 @@ import { API_KEY_VERIFICATION_THROTTLE_HEADER, ApiKeyVerificationRateLimitError 
 import { defaultLocale } from '@open-mercato/shared/lib/i18n/config'
 import { resolveForcedLocale, resolveLocaleFromAcceptLanguage } from '@open-mercato/shared/lib/i18n/locale'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
-import englishMessages from '../i18n/en.json'
 import { reportAiAssistantError } from './report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant').child({ component: 'http-api-key-auth' })
+const englishMessages = createRequire(import.meta.url)('../i18n/en.json') as typeof import('../i18n/en.json')
 
 export async function authenticateHttpApiKey(resolveEntityManager: () => EntityManager, secret: string, response: ServerResponse, acceptLanguage?: string) {
   try {
