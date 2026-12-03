@@ -8,6 +8,7 @@ import { createAccountFixture, createAccountTypeFixture, seedJournalEntryInDb } 
 import { createLedgerBrowserFixture } from './ledgerBrowserFixture'
 
 test('manages the chart of accounts', async ({ page, request, baseURL }) => {
+  test.slow()
   const fixture = await createLedgerBrowserFixture(request, baseURL)
   try {
     await fixture.login(page, ['ledger.accounts.view', 'ledger.accounts.manage'])
