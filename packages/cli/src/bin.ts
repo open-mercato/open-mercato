@@ -6,8 +6,9 @@
  */
 import { isTelemetryBackendEnabled } from '@open-mercato/shared/lib/telemetry/runtime'
 import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
-import { resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
+import { requiresDatabaseRuntimeForMigration, resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
 import { flushBeforeExit } from './lib/flush-before-exit.js'
+import { runWithRotationKmsWarningPresentation } from './lib/rotation-kms-warning-presentation.js'
 // `run` is imported dynamically inside `main()` so telemetry can initialize
 // before the mercato entry (and its Postgres driver) loads — see main().
 
@@ -26,12 +27,14 @@ function assertNode24Runtime(): void {
   )
 }
 
-async function tryBootstrap(mode: Exclude<CliBootstrapMode, 'none'>): Promise<boolean> {
+async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | 'full'>): Promise<boolean> {
   try {
     // Use the CLI resolver to find the app directory (handles monorepo detection)
     const { createResolver } = await import('./lib/resolver.js')
     const resolver = createResolver()
     const appDir = resolver.getAppDir()
+    const { bootstrapQueueProviders } = await import('./lib/queue-provider-manifest.js')
+    await bootstrapQueueProviders(appDir)
 
     if (mode === 'dev-supervisor') {
       const {
@@ -71,15 +74,15 @@ async function tryBootstrap(mode: Exclude<CliBootstrapMode, 'none'>): Promise<bo
   }
 }
 
-async function main(): Promise<void> {
+async function main(): Promise<number> {
   assertNode24Runtime()
   // Commands and workers run in plain Node, where a bare `next/<subpath>` such
   // as `next/dynamic` or `next/link` does not resolve (#7102). Install the
   // retry-with-`.js` hook before any package dist can be imported.
   installNextSubpathResolveHook()
-  const bootstrapMode = resolveCliBootstrapMode(process.argv)
+  const requestedBootstrapMode = resolveCliBootstrapMode(process.argv)
 
-  if (bootstrapMode !== 'none') {
+  if (requestedBootstrapMode !== 'none') {
     // Load the app's `.env` BEFORE initTelemetry(): `run()` only dotenv-loads it
     // later (ensureEnvLoaded), which is too late — TELEMETRY_BACKEND set only in
     // `.env` would silently resolve to `noop` for worker/scheduler processes.
@@ -87,7 +90,13 @@ async function main(): Promise<void> {
     // instrumentation load-order guarantee below.
     const { loadAppEnv } = await import('./lib/load-env.js')
     await loadAppEnv()
+  }
 
+  const bootstrapMode = requestedBootstrapMode === 'database-migrate'
+    ? (requiresDatabaseRuntimeForMigration() ? 'full' : 'none')
+    : requestedBootstrapMode
+
+  if (bootstrapMode !== 'none') {
     // Initialize telemetry BEFORE bootstrapping the app graph. Bootstrap and the
     // per-command handlers load MikroORM's Postgres driver → `pg`, and the
     // OpenTelemetry pg/undici auto-instrumentation only records spans for a
@@ -111,7 +120,7 @@ async function main(): Promise<void> {
       console.error('║    yarn mercato generate                                         ║')
       console.error('║                                                                   ║')
       console.error('╚═══════════════════════════════════════════════════════════════════╝')
-      process.exit(1)
+      return 1
     }
   }
 
@@ -119,17 +128,28 @@ async function main(): Promise<void> {
   // Postgres driver it pulls in — loads only after initTelemetry() above.
   const { run } = await import('./mercato.js')
   const code = await run(process.argv)
+  if (bootstrapMode !== 'none') {
+    const { closeQueueProviders } = await import('@open-mercato/queue/driver-runtime')
+    await closeQueueProviders()
+  }
   // Flush the coalesced browser broadcasts, then spans/logs, for commands that
   // return (workers block forever and flush via their own shutdown handler instead).
   await flushBeforeExit()
-  process.exit(code ?? 0)
+  return code ?? 0
 }
 
-main().catch((error: unknown) => {
-  if (error instanceof Error) {
-    console.error(error.message)
-  } else {
-    console.error(error)
-  }
-  process.exit(1)
-})
+runWithRotationKmsWarningPresentation(process.argv, main)
+  .finally(async () => {
+    // init and maintenance commands can prepare a driver during dispatch, too.
+    if (process.env.OM_KMS_DRIVER !== undefined) {
+      const { closeKmsDriver } = await import('@open-mercato/shared/lib/encryption/kms-driver')
+      await closeKmsDriver()
+    }
+  })
+  .then(
+    (code) => process.exit(code),
+    (error: unknown) => {
+      console.error(error instanceof Error ? error.message : error)
+      process.exit(1)
+    },
+  )

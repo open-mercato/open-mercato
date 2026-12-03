@@ -246,8 +246,8 @@ function manifestCaseFrom(evalCase: AgentEvalCase): EvalSetManifestCase {
 export async function freezeManifest(
   em: EntityManager,
   scope: ManifestScope,
-  options: { agentId: string; label?: string | null; maxBytes?: number },
-): Promise<{ manifest: EvalSetManifest; version: string }> {
+  options: { agentId: string; label?: string | null; maxBytes?: number; includeCaseVersions?: boolean },
+): Promise<{ manifest: EvalSetManifest; version: string; caseVersions?: ReadonlyMap<string, string> }> {
   const { agentId } = options
   const cases = await findWithDecryption(
     em,
@@ -276,7 +276,15 @@ export async function freezeManifest(
     cases: cases.map(manifestCaseFrom),
   })
   assertManifestWithinCap(manifest, options.maxBytes ?? resolveEvalSetMaxBytes())
-  return { manifest, version: hashManifest(manifest) }
+  return {
+    manifest,
+    version: hashManifest(manifest),
+    ...(options.includeCaseVersions ? {
+      caseVersions: new Map(cases.flatMap((entry) => entry.updatedAt instanceof Date
+        ? [[entry.id, entry.updatedAt.toISOString()] as const]
+        : [])),
+    } : {}),
+  }
 }
 
 export async function resolveSnapshotPin(
@@ -284,9 +292,9 @@ export async function resolveSnapshotPin(
   scope: ManifestScope,
   agentId: string,
   snapshot: EvalSetSnapshot,
-  options: { maxBytes?: number } = {},
-): Promise<{ manifest: EvalSetManifest; version: string }> {
-  if (snapshot === EVAL_SET_SNAPSHOT_LATEST) return freezeManifest(em, scope, { agentId, maxBytes: options.maxBytes })
+  options: { maxBytes?: number; includeCaseVersions?: boolean } = {},
+): Promise<{ manifest: EvalSetManifest; version: string; caseVersions?: ReadonlyMap<string, string> }> {
+  if (snapshot === EVAL_SET_SNAPSHOT_LATEST) return freezeManifest(em, scope, { agentId, ...options })
   const manifest = await resolveManifest(em, scope, agentId, snapshot)
   if (!manifest) throw new EvalSetUnresolvedError(snapshot)
   return { manifest, version: snapshot }

@@ -301,6 +301,20 @@ export interface AiAgentSuggestion {
   prompt: string
 }
 
+export interface AiAgentCitationsConfig {
+  /**
+   * When false, the agent never exposes `meta.cite_sources` and its citing
+   * tools keep the legacy per-call citation emission. Defaults to true.
+   */
+  enabled?: boolean
+  /**
+   * When true (default), a step whose text is non-empty and whose only tool
+   * calls are `meta.cite_sources` ends the turn, so declaring sources costs
+   * no extra model round trip.
+   */
+  stopAfterDeclaration?: boolean
+}
+
 export interface AiAgentTaskPlanConfig {
   /**
    * Enables the optional visible planning helper for this agent. When true,
@@ -394,7 +408,10 @@ export interface AiAgentDefinition {
    * `baseUrl`, `loopBudget`) and the per-tenant settings override stored in
    * `ai_agent_runtime_overrides` are both suppressed. Steps 1 and 3 of the
    * model-factory resolution chain are skipped for this agent, and the
-   * `loopBudget` query parameter is ignored by the chat dispatcher.
+   * `loopBudget` query parameter is ignored by the chat dispatcher. Per-call
+   * `callSettings` passed to `runAiAgentText` / `runAiAgentObject` are
+   * rejected with `AgentPolicyError` code `runtime_override_disabled`; the
+   * agent's own `modelSettings` still apply.
    *
    * Default is `true` (permissive). Agents that pin a specific model for
    * correctness reasons (e.g. a structured-output agent whose JSON-mode schema
@@ -416,6 +433,8 @@ export interface AiAgentDefinition {
   acceptedMediaTypes?: AiAgentAcceptedMediaType[]
   requiredFeatures?: string[]
   taskPlan?: AiAgentTaskPlanConfig
+  /** Grounded answer sources (spec `2026-12-03-ai-answer-sources-from-record-reads`). */
+  citations?: AiAgentCitationsConfig
   uiParts?: string[]
   readOnly?: boolean
   mutationPolicy?: AiAgentMutationPolicy

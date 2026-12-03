@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { MetadataStorage } from '@mikro-orm/core'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import { DefaultCatalogPricingService } from '../catalogPricingService'
 import { DefaultCatalogBuyerPricingService, type BuyerPricingContext } from '../catalogBuyerPricingService'
 import type { PriceRow } from '../../lib/pricing'
@@ -163,6 +164,23 @@ describe('DefaultCatalogBuyerPricingService.resolveLinePrice', () => {
     expect(result.amountGross).toBe(12)
     expect(result.taxRatePercent).toBeNull()
     expect(findMock).not.toHaveBeenCalled()
+  })
+
+  it('skips the tax-rate fallback when the module registry reports sales as disabled', async () => {
+    jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+    jest.spyOn(enabledModulesRegistry, 'isModuleEnabled').mockReturnValue(false)
+    try {
+      addTaxRate({ rate: '20.0000' })
+      const rows = [baseRow({ id: 'gross-only', unitPriceNet: null, unitPriceGross: '12.00' })]
+
+      const result = await buildService().resolveLinePrice(em, rows, baseContext(), scope)
+
+      expect(result.amountNet).toBeNull()
+      expect(result.taxRatePercent).toBeNull()
+      expect(findMock).not.toHaveBeenCalled()
+    } finally {
+      jest.restoreAllMocks()
+    }
   })
 
   it('uses the row-carried tax rate instead of querying for a fallback when present', async () => {

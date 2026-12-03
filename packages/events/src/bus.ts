@@ -1,10 +1,12 @@
+import { resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createQueue } from '@open-mercato/queue'
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { Queue } from '@open-mercato/queue'
+import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isSingleDeliveryRequested } from './single-delivery'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import {
   isBroadcastEvent,
   isCoalescedBroadcastEvent,
@@ -29,6 +31,7 @@ import type {
   EventBus,
   CreateBusOptions,
   SubscriberHandler,
+  SubscriberContext,
   SubscriberDescriptor,
   EventPayload,
   EmitOptions,
@@ -72,6 +75,15 @@ const GLOBAL_EVENT_TAPS_KEY = '__openMercatoEventBusGlobalTaps__'
 
 function hasTrustedTenantScope(options?: EmitOptions): boolean {
   return typeof options?.tenantId === 'string' && options.tenantId.trim().length > 0
+}
+
+function readSubscriberEventScope(options?: EmitOptions): SubscriberContext['eventScope'] {
+  if (options?.tenantId === undefined) return undefined
+  return {
+    tenantId: options.tenantId,
+    organizationId: options.organizationId,
+    ...(options.tenantId === null && options.allowAllTenants === true ? { allowAllTenants: true } : {}),
+  }
 }
 
 function normalizePayloadScope(value: unknown): string | null {
@@ -323,6 +335,16 @@ function registerBroadcastCoalescerShutdownHook(): void {
   ;(globalThis as Record<string, unknown>)[BROADCAST_COALESCER_SHUTDOWN_KEY] = true
 }
 
+type EventBusGenerationState = {
+  listeners: Map<string, Set<RegisteredSubscriber>>
+  persistentSubscribers: Set<RegisteredSubscriber>
+  queue: Queue<EventJobData> | null
+}
+
+function createEventBusGenerationState(): EventBusGenerationState {
+  return { listeners: new Map(), persistentSubscribers: new Set(), queue: null }
+}
+
 /**
  * Creates an event bus instance.
  *
@@ -354,20 +376,46 @@ function registerBroadcastCoalescerShutdownHook(): void {
  * ```
  */
 export function createEventBus(opts: CreateBusOptions): EventBus {
+  return createEventBusWithState(opts, createEventBusGenerationState())
+}
+
+export function createScopedEventBusFactory(options: Omit<CreateBusOptions, 'resolve' | 'container'> = {}) {
+  const state = createEventBusGenerationState()
+  return Object.assign(
+    (resolve: CreateBusOptions['resolve'], container?: ScopedResolveContainer): EventBus =>
+      createEventBusWithState({ ...options, resolve, container }, createEventBusGenerationState(), state),
+    {
+      definitions: createEventBusWithState({
+        ...options,
+        resolve: () => { throw new Error('[internal] Event definitions cannot resolve caller services') },
+      }, state),
+    },
+  )
+}
+
+function createEventBusWithState(
+  opts: CreateBusOptions,
+  state: EventBusGenerationState,
+  definitions?: EventBusGenerationState,
+): EventBus {
   registerBroadcastCoalescerShutdownHook()
 
   // In-memory listeners for immediate event delivery
-  const listeners = new Map<string, Set<RegisteredSubscriber>>()
+  const listeners = state.listeners
   // Subscribers registered as persistent (worker-dispatched). Used by the
   // single-delivery path to skip them inline on a persistent emit.
-  const persistentSubscribers = new Set<RegisteredSubscriber>()
+  const persistentSubscribers = state.persistentSubscribers
+  const queueState = definitions ?? state
+  function* listenerEntries() {
+    if (definitions) yield* definitions.listeners
+    yield* listeners
+  }
+  const isPersistentSubscriber = (subscriber: RegisteredSubscriber) =>
+    persistentSubscribers.has(subscriber) || definitions?.persistentSubscribers.has(subscriber) === true
 
   // Determine queue strategy from options or environment
   const queueStrategy = opts.queueStrategy ??
-    (process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local')
-
-  // Lazy-initialized queue for persistent events
-  let queue: Queue<EventJobData> | null = null
+    (resolveQueueStrategySetting() === 'async' ? 'async' : 'local')
 
   /**
    * Gets or creates the queue instance for persistent events.
@@ -379,23 +427,21 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
    */
   function getQueue(): Queue<EventJobData> {
     if (queueStrategy !== 'async' || !isSharedProducerEnabled()) {
-      if (!queue) {
-        queue = queueStrategy === 'async'
-          ? createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async', {
-              connection: { url: getRedisUrlOrThrow('QUEUE') },
-            })
+      if (!queueState.queue) {
+        queueState.queue = queueStrategy === 'async'
+          ? createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async')
           : createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'local')
       }
-      return queue
+      return queueState.queue
     }
 
-    const redisUrl = getRedisUrlOrThrow('QUEUE')
+    const connection = getQueueRedisConnectionOptions()
     const registry = getProducerQueueRegistry()
-    const cacheKey = `async:${redisUrl}`
+    const cacheKey = `async:${JSON.stringify(connection)}`
     let shared = registry.get(cacheKey)
     if (!shared) {
       shared = createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async', {
-        connection: { url: redisUrl },
+        connection,
       })
       registry.set(cacheKey, shared)
       registerProducerShutdownHook()
@@ -418,17 +464,19 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
     payload: EventPayload,
     options?: EmitOptions,
     skipPersistent = false,
+    validateInvocation?: () => Promise<void>,
   ): Promise<{ persistentFailures: number }> {
     let persistentFailures = 0
     // Check all registered patterns (including wildcards)
-    for (const [pattern, handlers] of listeners) {
+    for (const [pattern, handlers] of listenerEntries()) {
       if (!matchEventPattern(event, pattern)) continue
       if (!handlers || handlers.size === 0) continue
 
       for (const subscriber of handlers) {
         // Single-delivery: persistent subscribers are dispatched by the worker,
         // so skip them inline to avoid double execution.
-        if (skipPersistent && persistentSubscribers.has(subscriber)) continue
+        if (skipPersistent && isPersistentSubscriber(subscriber)) continue
+        await validateInvocation?.()
         try {
           // Pass eventName in context for wildcard handlers
           const moduleId = subscriber.moduleId ?? inferModuleIdFromResourceId(subscriber.id)
@@ -441,13 +489,15 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
             },
             () => subscriber.handler(payload, {
               resolve: opts.resolve,
+              container: opts.container,
               eventName: event,
               tenantId: options?.tenantId ?? null,
               organizationId: options?.organizationId ?? null,
+              eventScope: readSubscriberEventScope(options),
             }),
           )
         } catch (error) {
-          if (persistentSubscribers.has(subscriber)) {
+          if (isPersistentSubscriber(subscriber)) {
             persistentFailures += 1
           }
           logger.error('Handler error', { event, pattern, err: error })
@@ -481,7 +531,7 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
    */
   function selectQueuedSubscribers(event: string): RegisteredSubscriber[] {
     const matched: RegisteredSubscriber[] = []
-    for (const [pattern, handlers] of listeners) {
+    for (const [pattern, handlers] of listenerEntries()) {
       if (!matchEventPattern(event, pattern)) {
         continue
       }
@@ -515,13 +565,19 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
     payload: EventPayload,
     options?: EmitOptions,
     resolve?: <T = unknown>(name: string) => T,
+    container?: ScopedResolveContainer,
   ): Promise<QueuedDispatchResult[]> {
     const subscribers = selectQueuedSubscribers(event)
     if (subscribers.length === 0) {
       return []
     }
 
-    const resolver = resolve ?? opts.resolve
+    // `resolve` and `container` MUST describe the same scope. A caller's
+    // container without a resolver resolves through that container; a caller's
+    // resolver without a container gets no container rather than the bus's,
+    // which under `OM_BOOTSTRAP_CACHE` belongs to a different request scope.
+    const resolver = resolve ?? (container ? container.resolve.bind(container) : opts.resolve)
+    const containerOverride = container ?? (resolve && resolve !== opts.resolve ? undefined : opts.container)
 
     const settled = await Promise.allSettled(
       subscribers.map((subscriber) =>
@@ -534,9 +590,11 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
           },
           () => subscriber.handler(payload, {
             resolve: resolver,
+            container: containerOverride,
             eventName: event,
             tenantId: options?.tenantId ?? null,
             organizationId: options?.organizationId ?? null,
+            eventScope: readSubscriberEventScope(options),
           }),
         ),
       ),
@@ -596,9 +654,24 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
     payload: EventPayload,
     options?: EmitOptions
   ): Promise<void> {
+    const execution = await resolveCurrentDatabaseExecutionContext()
+    if (execution?.kind === 'tenant') {
+      if (options?.tenantId != null && options.tenantId.toLowerCase() !== execution.tenantId) {
+        throw new Error('[internal] Event tenant conflicts with its database invocation')
+      }
+      options = { ...options, tenantId: execution.tenantId }
+    }
+    const validateInvocation = async (): Promise<void> => {
+      if (!execution) return
+      const current = await resolveCurrentDatabaseExecutionContext()
+      if (!current || current.kind !== execution.kind || current.tenantId !== execution.tenantId) {
+        throw new Error('[internal] Event database invocation changed during delivery')
+      }
+    }
     const runGlobalTaps = async (): Promise<void> => {
       const taps = getGlobalEventTaps()
       for (const tap of taps) {
+        await validateInvocation()
         try {
           await Promise.resolve(tap(event, payload, options))
         } catch (error) {
@@ -615,6 +688,7 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
     // scope at exactly the point it always did — after inline delivery — so an
     // event that did not opt in cannot observe this change at all.
     const publishToOtherProcesses = async (): Promise<void> => {
+      await validateInvocation()
       const crossProcessOptions = resolveCrossProcessEmitOptions(event, payload, options)
       if (
         !shouldPublishCrossProcess(event)
@@ -643,8 +717,12 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
       await submitBroadcast(
         buildBroadcastCoalesceKey(event, payload, options),
         async () => {
-          await runGlobalTaps()
-          await publishToOtherProcesses()
+          const broadcast = async () => {
+            await runGlobalTaps()
+            await publishToOtherProcesses()
+          }
+          if (execution) await runWithFreshDatabaseExecutionContext(execution, broadcast)
+          else await broadcast()
         },
       )
     } else {
@@ -667,7 +745,7 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
       || (Boolean(options?.persistent) && singleDelivery)
     let inlinePersistentFailed = false
     if (!enqueueOnly) {
-      const delivered = await deliver(event, payload, options, skipPersistentInline)
+      const delivered = await deliver(event, payload, options, skipPersistentInline, validateInvocation)
       inlinePersistentFailed = delivered.persistentFailures > 0
     }
 
@@ -679,6 +757,7 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
 
     // If persistent, also enqueue for async processing
     if (options?.persistent) {
+      await validateInvocation()
       const q = getQueue()
       await q.enqueue({
         event,
@@ -692,7 +771,7 @@ export function createEventBus(opts: CreateBusOptions): EventBus {
         // `mercato server` guard can do automatically) silently downgrades
         // persistent delivery to at-most-once.
         persistentDeliveredInline: !enqueueOnly && !skipPersistentInline && !inlinePersistentFailed,
-      })
+      }, ...(options.enqueue ? [options.enqueue] : []))
     }
   }
 
