@@ -78,6 +78,7 @@ async function reindexQueryIndex(sut, scope, flags) {
   const args = ['yarn', 'mercato', 'search', 'reindex', '--tenant', scope.tenantId, '--org', scope.organizationId, '--force']
   if (flags.partitions) args.push('--partitions', String(flags.partitions))
   await sut.exec('app', args, { capture: false })
+  await sut.exec('app', ['yarn', 'mercato', 'query_index', 'reindex', '--entity', 'customers:customer_entity', '--tenant', scope.tenantId, '--org', scope.organizationId, '--force'], { capture: false })
 }
 
 async function meiliStats(sut) {

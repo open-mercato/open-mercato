@@ -341,5 +341,6 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
   }
   deps.writeLine(`[seed-perf] verification passed (${result.checked.counts} table counts, ${result.checked.rows} sampled rows)`)
   deps.writeLine(`[seed-perf] next: yarn mercato search reindex --tenant ${scope.tenantId} --org ${scope.organizationId} --force`)
+  deps.writeLine(`[seed-perf] then: yarn mercato query_index reindex --entity customers:customer_entity --tenant ${scope.tenantId} --org ${scope.organizationId} --force`)
   return SEED_PERF_EXIT.ok
 }
