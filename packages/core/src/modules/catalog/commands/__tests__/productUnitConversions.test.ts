@@ -363,10 +363,19 @@ describe('catalog.product-unit-conversions', () => {
       expect(em.flush).not.toHaveBeenCalled()
     })
 
-    it('accepts re-sending the unit code of an inactive default sales unit conversion in another letter case', async () => {
+    it.each([
+      {
+        title: 'accepts re-sending the unit code of an inactive default sales unit conversion in another letter case',
+        existing: { unitCode: 'KG', isActive: false },
+      },
+      {
+        title: 'accepts moving an active conversion onto the default sales unit',
+        existing: { unitCode: 'g', isActive: true },
+      },
+    ])('$title', async ({ existing }) => {
       const { updateCmd } = loadCommands()
       const em = createMockEm()
-      const existingRecord = buildDefaultSalesUnitConversion({ unitCode: 'KG', isActive: false })
+      const existingRecord = buildDefaultSalesUnitConversion(existing)
       em.findOne.mockResolvedValueOnce(existingRecord)
 
       const execute = (updateCmd as Record<string, Function>).execute
@@ -377,6 +386,7 @@ describe('catalog.product-unit-conversions', () => {
       )
 
       expect(result).toEqual({ conversionId: CONVERSION_ID })
+      expect(existingRecord.unitCode).toBe('kg')
       expect(existingRecord.sortOrder).toBe(3)
     })
   })
