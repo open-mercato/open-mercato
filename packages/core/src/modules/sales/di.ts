@@ -6,6 +6,8 @@ import type { EventBus } from '@open-mercato/events'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { createGenericOptimisticLockReader, type OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
+import { databaseUsageRetentionProviderKey } from '@open-mercato/shared/lib/db/retentionProvider'
+import { createSalesQuoteViewRetentionProvider } from './lib/quoteViewRetentionPolicy'
 import { DefaultSalesCalculationService } from './services/salesCalculationService'
 import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
 import { DefaultTaxCalculationService } from './services/taxCalculationService'
@@ -193,6 +195,7 @@ export function register(container: AppContainer) {
     SalesDeliveryWindow: asValue(SalesDeliveryWindow),
     SalesPaymentMethod: asValue(SalesPaymentMethod),
     SalesTaxRate: asValue(SalesTaxRate),
+    [databaseUsageRetentionProviderKey('sales')]: asValue(createSalesQuoteViewRetentionProvider()),
   })
 
   // `crudMutationGuardService` is registered platform-wide in the shared

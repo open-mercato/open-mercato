@@ -137,6 +137,8 @@
   "customer_accounts.admin.portalFeatures.profile.edit.description": "표시 이름 및 기타 프로필 설정을 편집할 수 있습니다.",
   "customer_accounts.admin.portalFeatures.profile.view": "프로필 보기",
   "customer_accounts.admin.portalFeatures.profile.view.description": "자신의 프로필 정보 및 계정 세부정보를 볼 수 있습니다.",
+  "customer_accounts.admin.portalFeatures.quotes.accept": "견적 수락",
+  "customer_accounts.admin.portalFeatures.quotes.accept.description": "받은 견적을 수락하여 주문으로 전환할 수 있습니다",
   "customer_accounts.admin.portalFeatures.quotes.request": "견적 요청",
   "customer_accounts.admin.portalFeatures.quotes.request.description": "회사에 새로운 견적을 요청할 수 있습니다.",
   "customer_accounts.admin.portalFeatures.quotes.view": "견적 보기",

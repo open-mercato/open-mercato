@@ -137,6 +137,8 @@
   "customer_accounts.admin.portalFeatures.profile.edit.description": "Ermöglicht das Bearbeiten des Anzeigenamens und anderer Profileinstellungen",
   "customer_accounts.admin.portalFeatures.profile.view": "Profil anzeigen",
   "customer_accounts.admin.portalFeatures.profile.view.description": "Ermöglicht das Anzeigen der eigenen Profilinformationen und Kontodetails",
+  "customer_accounts.admin.portalFeatures.quotes.accept": "Angebote annehmen",
+  "customer_accounts.admin.portalFeatures.quotes.accept.description": "Erlaubt das Annehmen erhaltener Angebote, wodurch daraus Bestellungen werden",
   "customer_accounts.admin.portalFeatures.quotes.request": "Angebote anfordern",
   "customer_accounts.admin.portalFeatures.quotes.request.description": "Ermöglicht das Anfordern neuer Angebote vom Unternehmen",
   "customer_accounts.admin.portalFeatures.quotes.view": "Angebote anzeigen",

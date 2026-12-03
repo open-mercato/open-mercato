@@ -38,6 +38,7 @@ import {
   SalesQuote,
   SalesQuoteLine,
   SalesQuoteAdjustment,
+  SalesQuoteView,
   SalesOrder,
   SalesOrderLine,
   SalesOrderAdjustment,
@@ -92,6 +93,7 @@ import {
   creditMemoCreateSchema,
   creditMemoUpdateSchema,
   customerSnapshotSchema,
+  quoteAcceptanceSourceSchema,
   type QuoteCreateInput,
   type QuoteLineCreateInput,
   type QuoteAdjustmentCreateInput,
@@ -7387,6 +7389,7 @@ const quoteConvertToOrderSchema = z.object({
   quoteId: z.string().uuid(),
   orderId: z.string().uuid().optional(),
   orderNumber: z.string().trim().max(191).optional(),
+  acceptance: quoteAcceptanceSourceSchema.optional(),
 });
 
 const convertQuoteToOrderCommand: CommandHandler<
@@ -7758,6 +7761,15 @@ const convertQuoteToOrderCommand: CommandHandler<
       await em.nativeDelete(SalesQuoteLine, { quote: snapshot.quote.id });
       em.remove(quote);
       await em.flush();
+      await em.nativeUpdate(
+        SalesQuoteView,
+        {
+          quoteId: snapshot.quote.id,
+          tenantId: snapshot.quote.tenantId,
+          organizationId: snapshot.quote.organizationId,
+        },
+        { orderId: order.id },
+      );
 
       return { orderId: order.id };
     };
@@ -7778,11 +7790,13 @@ const convertQuoteToOrderCommand: CommandHandler<
       (ctx.container.resolve("em") as EntityManager).fork();
     return loadOrderSnapshot(em, result.orderId);
   },
-  buildLog: async ({ snapshots, result }) => {
+  buildLog: async ({ input, snapshots, result }) => {
     const before = snapshots.before as QuoteGraphSnapshot | undefined;
     const after = snapshots.after as OrderGraphSnapshot | undefined;
     if (!before) return null;
     const { translate } = await resolveTranslations();
+    const parsedInput = quoteConvertToOrderSchema.safeParse(input ?? {});
+    const acceptance = parsedInput.success ? parsedInput.data.acceptance : undefined;
     return {
       actionLabel: translate(
         "sales.audit.quotes.convert",
@@ -7799,6 +7813,7 @@ const convertQuoteToOrderCommand: CommandHandler<
           quote: before,
           order: after ?? null,
         } satisfies QuoteConvertUndoPayload,
+        ...(acceptance ? { acceptance } : {}),
       },
     };
   },
@@ -7859,6 +7874,15 @@ const convertQuoteToOrderCommand: CommandHandler<
       }
       await restoreQuoteGraph(em, quoteSnapshot);
       await em.flush();
+      await em.nativeUpdate(
+        SalesQuoteView,
+        {
+          quoteId: quoteSnapshot.quote.id,
+          tenantId: quoteSnapshot.quote.tenantId,
+          organizationId: quoteSnapshot.quote.organizationId,
+        },
+        { orderId: null },
+      );
     };
     if (orderSnapshot) {
       await withVerifiedOrderGraph(
