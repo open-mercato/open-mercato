@@ -94,20 +94,22 @@ export async function GET(req: Request) {
     const actionLogService = container.resolve('actionLogService') as ActionLogService
     const em = (container.resolve('em') as EntityManager).fork()
 
+    const visibleOrganizationIds = Array.isArray(scope?.filterIds) ? scope.filterIds : orgFilter.organizationIds
     const documentWhere = {
       id: query.id,
       tenantId: auth.tenantId,
-      ...orgFilter.where,
+      ...(visibleOrganizationIds ? { organizationId: { $in: visibleOrganizationIds } } : {}),
       deletedAt: null,
     }
+    const documentOptions = { fields: ['id', 'organizationId'] as const }
     const decryptionScope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
     const document = query.kind === 'order'
-      ? await findOneWithDecryption(em, SalesOrder, documentWhere, undefined, decryptionScope)
-      : await findOneWithDecryption(em, SalesQuote, documentWhere, undefined, decryptionScope)
+      ? await findOneWithDecryption(em, SalesOrder, documentWhere, documentOptions, decryptionScope)
+      : await findOneWithDecryption(em, SalesQuote, documentWhere, documentOptions, decryptionScope)
     if (!document) {
       throw notFound(translate('sales.documents.detail.notFound', 'Document not found.'))
     }
-    const actionLogOrganizationId = orgFilter.organizationIds ? document.organizationId : organizationId
+    const actionLogOrganizationId = visibleOrganizationIds ? document.organizationId : organizationId
 
     const [actionLogList, notes] = await Promise.all([
       actionLogService.list({

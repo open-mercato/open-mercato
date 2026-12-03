@@ -219,6 +219,22 @@ describe('sales document-history route authorization', () => {
       expect(mockActionLogService.list).not.toHaveBeenCalled()
     })
 
+    it('finds a document in a descendant of the selected organization and reads its history there', async () => {
+      ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
+        selectedId: 'org-parent',
+        allowedIds: ['org-parent', 'org-child'],
+        filterIds: ['org-parent', 'org-child'],
+      })
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ id: DOCUMENT_ID, organizationId: 'org-child' })
+
+      const response = await GET(requestFor('order'))
+
+      expect(response.status).toBe(200)
+      const [, , documentWhere] = (findOneWithDecryption as jest.Mock).mock.calls[0]
+      expect(documentWhere.organizationId).toEqual({ $in: ['org-parent', 'org-child'] })
+      expect(mockActionLogService.list).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-child' }))
+    })
+
     it('looks the document up tenant-wide for an unrestricted "all organizations" caller', async () => {
       ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
         sub: 'user-1',

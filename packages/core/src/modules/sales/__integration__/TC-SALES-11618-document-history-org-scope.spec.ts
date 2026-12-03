@@ -33,7 +33,7 @@ async function createOrderInOrganization(
   const updated = await apiRequestWithSelectedOrg(request, 'PUT', '/api/sales/orders', {
     token,
     selectedOrgId: organizationId,
-    data: { id: orderId, comment: `QA history scope update ${stamp}` },
+    data: { id: orderId, comments: `QA history scope update ${stamp}` },
   })
   expect(updated.ok(), `Order update should succeed: ${updated.status()}`).toBeTruthy()
   return orderId
@@ -50,7 +50,8 @@ function countActionLogRows(body: HistoryBody | null): number {
  * caller can see. An API key without an organization whose role is visible to
  * organizations A and B must not read the history of an order in organization C,
  * while still reading history for an order in A. A super-admin with C selected
- * keeps full access.
+ * keeps full access, and selecting a parent organization keeps access to a
+ * document in its child organization.
  */
 test.describe('TC-SALES-11618: Document history follows organization visibility', () => {
   test('restricted API key cannot read history of an order outside its visible organizations', async ({ request }) => {
@@ -70,6 +71,12 @@ test.describe('TC-SALES-11618: Document history follows organization visibility'
         }))
       }
       const [orgA, orgB, orgC] = organizationIds
+      const childOfA = await createOrganizationFixture(request, operatorToken, {
+        name: `QA SALES-11618 A child ${stamp}`,
+        tenantId,
+        parentId: orgA,
+      })
+      organizationIds.push(childOfA)
 
       const hiddenOrderId = await createOrderInOrganization(request, operatorToken, orgC, stamp)
       orders.push({ id: hiddenOrderId, organizationId: orgC })
@@ -84,6 +91,17 @@ test.describe('TC-SALES-11618: Document history follows organization visibility'
       )
       expect(operatorHistory.status(), 'Super-admin with organization C selected reads its history').toBe(200)
       expect(countActionLogRows(await readJsonSafe<HistoryBody>(operatorHistory))).toBeGreaterThan(0)
+
+      const childOrderId = await createOrderInOrganization(request, operatorToken, childOfA, stamp)
+      orders.push({ id: childOrderId, organizationId: childOfA })
+      const parentSelectedHistory = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/sales/document-history?kind=order&id=${encodeURIComponent(childOrderId)}`,
+        { token: operatorToken, selectedOrgId: orgA },
+      )
+      expect(parentSelectedHistory.status(), 'Selecting a parent organization keeps access to its child organization documents').toBe(200)
+      expect(countActionLogRows(await readJsonSafe<HistoryBody>(parentSelectedHistory))).toBeGreaterThan(0)
 
       roleId = await createRoleFixture(request, operatorToken, { name: `qa-sales-11618-${stamp}`, tenantId })
       await setRoleAclFeatures(request, operatorToken, {
