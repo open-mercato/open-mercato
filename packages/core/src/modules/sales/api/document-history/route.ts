@@ -19,6 +19,7 @@ import { buildHistoryEntries } from '../../lib/historyHelpers'
 import { SalesNote, SalesOrder, SalesQuote } from '../../data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { recordReadScope } from '@open-mercato/shared/lib/auth/readScope'
 
 const logger = createLogger('sales')
 
@@ -112,9 +113,7 @@ export async function GET(req: Request) {
     const actionLogOrganizationId = visibleOrganizationIds ? document.organizationId : organizationId
 
     const [actionLogList, notes] = await Promise.all([
-      actionLogService.list({
-        tenantId: auth.tenantId,
-        organizationId: actionLogOrganizationId ?? undefined,
+      actionLogService.listScoped(recordReadScope({ tenantId: auth.tenantId, organizationId: actionLogOrganizationId ?? null }), {
         resourceKind,
         resourceId: query.id,
         includeRelated: true,

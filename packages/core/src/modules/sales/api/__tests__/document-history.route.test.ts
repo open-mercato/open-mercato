@@ -4,7 +4,7 @@ const mockRbac = {
   userHasAllFeatures: jest.fn(),
 }
 const mockActionLogService = {
-  list: jest.fn(),
+  listScoped: jest.fn(),
 }
 const mockEm = {
   fork: jest.fn(() => mockEm),
@@ -69,7 +69,7 @@ describe('sales document-history route authorization', () => {
       filterIds: ['org-1'],
     })
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
-    mockActionLogService.list.mockResolvedValue({ items: [] })
+    mockActionLogService.listScoped.mockResolvedValue({ items: [] })
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ id: DOCUMENT_ID, organizationId: 'org-1' })
   })
 
@@ -87,7 +87,7 @@ describe('sales document-history route authorization', () => {
       tenantId: 'tenant-1',
       organizationId: 'org-1',
     })
-    expect(mockActionLogService.list).not.toHaveBeenCalled()
+    expect(mockActionLogService.listScoped).not.toHaveBeenCalled()
     expect(findWithDecryption).not.toHaveBeenCalled()
     expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
@@ -101,10 +101,13 @@ describe('sales document-history route authorization', () => {
       tenantId: 'tenant-1',
       organizationId: 'org-1',
     })
-    expect(mockActionLogService.list).toHaveBeenCalledWith(expect.objectContaining({
-      resourceKind: 'sales.quote',
-      resourceId: DOCUMENT_ID,
-    }))
+    expect(mockActionLogService.listScoped).toHaveBeenCalledWith(
+      { kind: 'tenant', tenantId: 'tenant-1', organizations: { kind: 'some', ids: ['org-1'] } },
+      expect.objectContaining({
+        resourceKind: 'sales.quote',
+        resourceId: DOCUMENT_ID,
+      }),
+    )
   })
 
   it('loads history under the "all organizations" scope by dropping the org filter', async () => {
@@ -129,11 +132,13 @@ describe('sales document-history route authorization', () => {
       tenantId: 'tenant-1',
       organizationId: null,
     })
-    expect(mockActionLogService.list).toHaveBeenCalledWith(expect.objectContaining({
-      organizationId: undefined,
-      resourceKind: 'sales.order',
-      resourceId: DOCUMENT_ID,
-    }))
+    expect(mockActionLogService.listScoped).toHaveBeenCalledWith(
+      { kind: 'tenant', tenantId: 'tenant-1', organizations: { kind: 'all' } },
+      expect.objectContaining({
+        resourceKind: 'sales.order',
+        resourceId: DOCUMENT_ID,
+      }),
+    )
     const noteFilter = (findWithDecryption as jest.Mock).mock.calls[0][2]
     expect(noteFilter).not.toHaveProperty('organizationId')
   })
@@ -151,7 +156,7 @@ describe('sales document-history route authorization', () => {
     expect(response.status).toBe(403)
     await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
     expect(mockRbac.userHasAllFeatures).not.toHaveBeenCalled()
-    expect(mockActionLogService.list).not.toHaveBeenCalled()
+    expect(mockActionLogService.listScoped).not.toHaveBeenCalled()
     expect(mockEm.fork).not.toHaveBeenCalled()
     expect(findWithDecryption).not.toHaveBeenCalled()
     expect(findOneWithDecryption).not.toHaveBeenCalled()
@@ -187,7 +192,7 @@ describe('sales document-history route authorization', () => {
         organizationId: { $in: ['org-a', 'org-b'] },
         deletedAt: null,
       })
-      expect(mockActionLogService.list).not.toHaveBeenCalled()
+      expect(mockActionLogService.listScoped).not.toHaveBeenCalled()
       expect(findWithDecryption).not.toHaveBeenCalled()
     })
 
@@ -198,7 +203,7 @@ describe('sales document-history route authorization', () => {
       const response = await GET(requestFor('quote'))
 
       expect(response.status).toBe(200)
-      expect(mockActionLogService.list).toHaveBeenCalledWith(expect.objectContaining({
+      expect(mockActionLogService.listScoped).toHaveBeenCalledWith(expect.objectContaining({
         tenantId: 'tenant-1',
         organizationId: 'org-b',
         resourceKind: 'sales.quote',
@@ -216,7 +221,7 @@ describe('sales document-history route authorization', () => {
       expect(response.status).toBe(404)
       const [, , documentWhere] = (findOneWithDecryption as jest.Mock).mock.calls[0]
       expect(documentWhere.organizationId).toEqual({ $in: ['org-1'] })
-      expect(mockActionLogService.list).not.toHaveBeenCalled()
+      expect(mockActionLogService.listScoped).not.toHaveBeenCalled()
     })
 
     it('finds a document in a descendant of the selected organization and reads its history there', async () => {
@@ -232,7 +237,7 @@ describe('sales document-history route authorization', () => {
       expect(response.status).toBe(200)
       const [, , documentWhere] = (findOneWithDecryption as jest.Mock).mock.calls[0]
       expect(documentWhere.organizationId).toEqual({ $in: ['org-parent', 'org-child'] })
-      expect(mockActionLogService.list).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-child' }))
+      expect(mockActionLogService.listScoped).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-child' }))
       expect((findWithDecryption as jest.Mock).mock.calls[0][2].organizationId).toBe('org-child')
     })
 
@@ -255,7 +260,7 @@ describe('sales document-history route authorization', () => {
       expect(response.status).toBe(200)
       const [, , documentWhere] = (findOneWithDecryption as jest.Mock).mock.calls[0]
       expect(documentWhere).toEqual({ id: DOCUMENT_ID, tenantId: 'tenant-1', deletedAt: null })
-      expect(mockActionLogService.list).toHaveBeenCalledWith(expect.objectContaining({ organizationId: undefined }))
+      expect(mockActionLogService.listScoped).toHaveBeenCalledWith(expect.objectContaining({ organizationId: undefined }))
     })
   })
 })

@@ -1231,16 +1231,23 @@ describe('ActionLogService correlation key filter', () => {
 
   function buildServiceWithListSpy() {
     const service = new ActionLogService({} as unknown as ConstructorParameters<typeof ActionLogService>[0])
-    const list = jest.spyOn(service, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 1 })
-    return { service, list }
+    const emptyPage = { items: [], total: 0, page: 1, pageSize: 50, totalPages: 1 }
+    const list = jest.spyOn(service as unknown as { listWithScope: () => Promise<typeof emptyPage> }, 'listWithScope')
+      .mockResolvedValue(emptyPage)
+    const deprecatedList = jest.spyOn(service, 'list')
+    return { service, list, deprecatedList }
   }
 
-  it('lists by correlation keys within the tenant and organization scope', async () => {
-    const { service, list } = buildServiceWithListSpy()
+  it('lists by correlation keys within the tenant and organization scope, without going through list', async () => {
+    const { service, list, deprecatedList } = buildServiceWithListSpy()
 
     await service.listByCorrelationKeys({ tenantId, organizationId, keys: [runKey, ' ', proposalKey], page: 2, pageSize: 25 })
 
-    expect(list).toHaveBeenCalledWith({ tenantId, organizationId, correlationKeys: [runKey, proposalKey], page: 2, pageSize: 25 })
+    expect(list).toHaveBeenCalledWith(
+      { kind: 'tenant', tenantId, organizations: { kind: 'some', ids: [organizationId] } },
+      expect.objectContaining({ correlationKeys: [runKey, proposalKey], page: 2, pageSize: 25 }),
+    )
+    expect(deprecatedList).not.toHaveBeenCalled()
   })
 
   it('caps the page size at 100', async () => {
@@ -1248,7 +1255,7 @@ describe('ActionLogService correlation key filter', () => {
 
     await service.listByCorrelationKeys({ tenantId, organizationId, keys: [runKey], pageSize: 500 })
 
-    expect(list).toHaveBeenCalledWith(expect.objectContaining({ pageSize: 100, page: 1 }))
+    expect(list).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ pageSize: 100, page: 1 }))
   })
 
   it('returns an empty page without querying when the scope or keys are missing', async () => {

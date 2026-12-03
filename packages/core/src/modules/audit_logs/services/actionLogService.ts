@@ -754,13 +754,12 @@ export class ActionLogService {
     if (!params.tenantId || !params.organizationId || keys.length === 0) {
       return { items: [] as ActionLog[], total: 0, page, pageSize, totalPages: 1 }
     }
-    return this.list({
+    const scope: ReadScopeData = {
+      kind: 'tenant',
       tenantId: params.tenantId,
-      organizationId: params.organizationId,
-      correlationKeys: keys,
-      page,
-      pageSize,
-    })
+      organizations: { kind: 'some', ids: [params.organizationId] },
+    }
+    return this.listWithScope(scope, this.parseScopedQuery(scope, { correlationKeys: keys, page, pageSize }))
   }
 
   private classifyApiKeyReplayEntry(entry: ActionLog, actorSubject: string): ApiKeyReplayEntryKind {
