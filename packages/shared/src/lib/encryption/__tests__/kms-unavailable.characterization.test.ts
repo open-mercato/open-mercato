@@ -77,11 +77,14 @@ afterAll(() => {
   process.env = { ...originalEnv }
 })
 
-describe('characterization: writes with no usable key (before the unavailable policy)', () => {
-  it('encryptEntityPayload stores the payload as plaintext while the KMS is unhealthy', async () => {
+describe('characterization: writes with no usable key with no usable key', () => {
+  it('encryptEntityPayload rejects under reject and stores plaintext only under plaintext while the KMS is unhealthy', async () => {
     const kms = vaultOnlyKms({})
     kms.healthy = false
     const { service } = buildService(kms)
+    await expect(service.encryptEntityPayload(ENTITY_ID, { secret: 'plain' }, tenantA))
+      .rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' } })
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
     const result = await service.encryptEntityPayload(ENTITY_ID, { secret: 'plain' }, tenantA)
     expect(result.secret).toBe('plain')
   })
@@ -96,18 +99,18 @@ describe('characterization: writes with no usable key (before the unavailable po
     expect(entity.secret).toBe('plain')
   })
 
-  it('two tenants on one instance: a cold miss for tenant B makes tenant A (DEK cached) write plaintext', async () => {
+  it('two tenants on one instance: tenant A (DEK cached) keeps encrypting after a cold miss for tenant B', async () => {
     const kms = vaultOnlyKms({ [tenantA]: keyA })
     const { service } = buildService(kms)
     const sealed = await service.encryptEntityPayload(ENTITY_ID, { secret: 'first' }, tenantA)
     expect(decryptWithAesGcm(String(sealed.secret), keyA)).toBe('first')
 
-    const forB = await service.encryptEntityPayload(ENTITY_ID, { secret: 'b-value' }, tenantB)
-    expect(forB.secret).toBe('b-value')
+    await expect(service.encryptEntityPayload(ENTITY_ID, { secret: 'b-value' }, tenantB))
+      .rejects.toMatchObject({ status: 503 })
     expect(kms.isHealthy()).toBe(false)
 
     const afterMiss = await service.encryptEntityPayload(ENTITY_ID, { secret: 'second' }, tenantA)
-    expect(afterMiss.secret).toBe('second')
+    expect(decryptWithAesGcm(String(afterMiss.secret), keyA)).toBe('second')
   })
 
   it('update: loaded with no key, flushed with a read key and no write key, an unrelated edit writes the encrypted field as plaintext', async () => {
