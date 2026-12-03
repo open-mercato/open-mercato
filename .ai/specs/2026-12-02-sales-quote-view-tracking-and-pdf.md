@@ -891,6 +891,7 @@ Dates use `formatDateTime` / `formatRelativeTime` from `@open-mercato/shared/lib
   - `RATE_LIMIT_SALES_QUOTES_PORTAL_ACCEPT_{…}`
   - `RATE_LIMIT_DIRECTORY_ORG_LOGO_READ_{…}`, `RATE_LIMIT_DIRECTORY_ORG_LOGO_READ_ASSET_{…}` (Q3 follow-up)
   - `RATE_LIMIT_SALES_QUOTE_VIEW_START_IP_{…}`, `RATE_LIMIT_SALES_QUOTE_VIEW_OBJECTION_{…}`, `RATE_LIMIT_SALES_QUOTE_VIEW_UNKNOWN_TOKEN_IP_{…}`
+  - `RATE_LIMIT_SALES_QUOTE_VIEW_PORTAL_USER_{POINTS,DURATION,BLOCK_DURATION}`: per-portal-user cap (60/min, fail-open) on the portal `views` and `objections` POSTs, checked before any database lookup.
   - `RATE_LIMIT_TRUST_PROXY_DEPTH` (existing): set it behind a proxy so per-IP limits apply; without it the per-IP limits are skipped and only the per-quote and per-visit keys apply.
   (`readEndpointRateLimitConfig` reads `RATE_LIMIT_${prefix}_POINTS|DURATION|BLOCK_DURATION`.)
 - No new required env vars. Phase 4 relies on the existing `PLATFORM_PORTAL_BASE_URL`.
@@ -1411,3 +1412,4 @@ None.
   - **`QuoteLocator`:** the portal variant also accepts an optional pre-resolved `viewer`, so the accept route does not resolve it twice.
   - **Portal-user deletion subscriber:** `customer_accounts.user.deleted` is ephemeral, so the handler logs and reports failures without rethrowing; retention remains the backstop (§ Module coupling).
   - **Integration tests:** TC-SALES-QV-014 belongs to Phase 5 and is not part of PR 2.
+- PR 2 security review (0 Critical / 0 High / 0 Medium / 3 Low / 4 Info). Fixes: (1) `buildPortalLoginHref` and `resolvePortalPostLoginHref` validate the org slug with the new `sanitizePortalOrgSlug` (`[A-Za-z0-9_-]{1,200}`, a superset of the directory slug rule) and fall back to `/` otherwise, closing an open redirect from the `(frontend)` catch-all for a path such as `/%5Cevil.com/portal/quotes`; (2) a route test proves a staff `POST /api/sales/quotes/convert` cannot pass `acceptance` to `sales.quotes.convert_to_order`; (3) the portal `views` and `objections` POSTs apply a per-customer-user limit `SALES_QUOTE_VIEW_PORTAL_USER` (60/min, keyed by `auth.sub`, fail-open) right after customer auth and before the viewer, person-profile and quote lookups; the per-quote limits are unchanged. Info items accepted as-is: accept needs only `portal.quotes.accept` (per spec); `linkTarget` reveals portal routing to sales staff; the portal routes do not check `portal_enabled`, like the other portal APIs; the portal accept limiter fails open.

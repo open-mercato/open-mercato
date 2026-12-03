@@ -10,5 +10,6 @@ export {
   buildPortalLoginHref,
   extractPortalReturnTo,
   resolvePortalPostLoginHref,
+  sanitizePortalOrgSlug,
   sanitizePortalReturnTo,
 } from '@open-mercato/shared/lib/navigation/portalReturnTo'

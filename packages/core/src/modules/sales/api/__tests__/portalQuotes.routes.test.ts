@@ -440,6 +440,31 @@ describe('POST /api/sales/portal/quotes/[id]/views', () => {
   })
 })
 
+describe('portal quote tracking writes: per-user limit', () => {
+  const startBody = { activeSeconds: 2, tabSeconds: 3, maxScrollPercent: 10 }
+  const trackingCalls: Array<[string, RouteCall]> = [
+    ['views', () => startPortalVisit(postRequest(`${base}/views`, startBody), params)],
+    ['objections', () => objectPortalTracking(postRequest(`${base}/objections`, {}), params)],
+  ]
+
+  test.each(trackingCalls)('%s applies the per-user limit keyed by auth.sub first', async (_name, call) => {
+    await call()
+    const [, firstRules] = mockEnforceRateLimits.mock.calls[0] as [unknown, Array<{ key: string; failClosed: boolean; config: { keyPrefix: string } }>]
+    expect(firstRules.map((rule) => [rule.config.keyPrefix, rule.key, rule.failClosed])).toEqual([
+      ['sales_quote_view_portal_user', USER, false],
+    ])
+  })
+
+  test.each(trackingCalls)('%s stops before any database lookup when the user is limited', async (_name, call) => {
+    mockEnforceRateLimits.mockResolvedValueOnce(NextResponse.json({ error: 'Too many requests.' }, { status: 429 }))
+    expect((await call()).status).toBe(429)
+    expect(mockResolveViewer).not.toHaveBeenCalled()
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(mockRecordVisitStart).not.toHaveBeenCalled()
+    expect(mockStoreObjection).not.toHaveBeenCalled()
+  })
+})
+
 describe('POST /api/sales/portal/quotes/[id]/objections', () => {
   test('stores a portal objection for the signed-in user and answers 204', async () => {
     const response = await objectPortalTracking(postRequest(`${base}/objections`, {}), params)

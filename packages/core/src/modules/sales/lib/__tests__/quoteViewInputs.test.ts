@@ -3,6 +3,7 @@ import {
   discardRateLimitRules,
   enforceQuoteViewRateLimits,
   objectionRateLimitRules,
+  portalUserRateLimitRules,
   pulseRateLimitRules,
   startRateLimitRules,
 } from '../quoteViewRateLimits'
@@ -113,6 +114,48 @@ describe('rate limit rule selection', () => {
       ['sales_quote_view_pulse_ip', '203.0.113.5', false],
     ])
     expect(pulseRateLimitRules({ viewId: VIEW_ID, clientIp: null })).toHaveLength(1)
+  })
+
+  test('portal writes are capped per customer user with a generous fail-open limit', () => {
+    const rules = portalUserRateLimitRules({ customerUserId: TOKEN })
+    expect(rules.map((rule) => [rule.config.keyPrefix, rule.key, rule.failClosed])).toEqual([
+      ['sales_quote_view_portal_user', TOKEN, false],
+    ])
+    expect(rules[0].config).toMatchObject({ points: 60, duration: 60 })
+  })
+
+  test('the portal user limit reads its env overrides', () => {
+    const previous = {
+      points: process.env.RATE_LIMIT_SALES_QUOTE_VIEW_PORTAL_USER_POINTS,
+      duration: process.env.RATE_LIMIT_SALES_QUOTE_VIEW_PORTAL_USER_DURATION,
+      blockDuration: process.env.RATE_LIMIT_SALES_QUOTE_VIEW_PORTAL_USER_BLOCK_DURATION,
+    }
+    process.env.RATE_LIMIT_SALES_QUOTE_VIEW_PORTAL_USER_POINTS = '5'
+    process.env.RATE_LIMIT_SALES_QUOTE_VIEW_PORTAL_USER_DURATION = '30'
+    process.env.RATE_LIMIT_SALES_QUOTE_VIEW_PORTAL_USER_BLOCK_DURATION = '120'
+    try {
+      expect(portalUserRateLimitRules({ customerUserId: TOKEN })[0].config).toMatchObject({
+        points: 5,
+        duration: 30,
+        blockDuration: 120,
+      })
+    } finally {
+      for (const [suffix, value] of [
+        ['POINTS', previous.points],
+        ['DURATION', previous.duration],
+        ['BLOCK_DURATION', previous.blockDuration],
+      ] as const) {
+        const name = `RATE_LIMIT_SALES_QUOTE_VIEW_PORTAL_USER_${suffix}`
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+    }
+  })
+
+  test('the portal user limit passes when no limiter service exists', async () => {
+    const translate = (_key: string, fallback?: string) => fallback ?? _key
+    const response = await enforceQuoteViewRateLimits(null, portalUserRateLimitRules({ customerUserId: TOKEN }), translate)
+    expect(response).toBeNull()
   })
 })
 

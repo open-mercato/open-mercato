@@ -2,6 +2,7 @@ import {
   buildPortalLoginHref,
   extractPortalReturnTo,
   resolvePortalPostLoginHref,
+  sanitizePortalOrgSlug,
   sanitizePortalReturnTo,
 } from '../returnTo'
 
@@ -73,11 +74,43 @@ describe('extractPortalReturnTo', () => {
   })
 })
 
+const UNSAFE_ORG_SLUGS: Array<[string, string]> = [
+  ['backslash host', '\\evil.com'],
+  ['slash host', '/evil.com'],
+  ['embedded slash', 'acme/evil'],
+  ['percent-encoded backslash', '%5Cevil.com'],
+  ['parent segment', '..'],
+  ['dotted host', 'evil.com'],
+  ['scheme', 'https:'],
+  ['whitespace', 'acme corp'],
+  ['empty', ''],
+  ['too long', 'a'.repeat(201)],
+]
+
+describe('sanitizePortalOrgSlug', () => {
+  it.each(['acme', 'acme-corp', 'acme_corp-1', 'Acme2', '-acme', 'a'.repeat(200)])('accepts the slug %s', (slug) => {
+    expect(sanitizePortalOrgSlug(slug)).toBe(slug)
+  })
+
+  it.each(UNSAFE_ORG_SLUGS)('rejects %s', (_label, slug) => {
+    expect(sanitizePortalOrgSlug(slug)).toBeNull()
+  })
+
+  it.each([null, undefined, 42, {}])('rejects the non-string value %p', (value) => {
+    expect(sanitizePortalOrgSlug(value)).toBeNull()
+  })
+})
+
 describe('buildPortalLoginHref', () => {
   it('adds an encoded returnTo only for a safe path', () => {
     expect(buildPortalLoginHref('acme', '/quotes/q-1')).toBe('/acme/portal/login?returnTo=%2Fquotes%2Fq-1')
     expect(buildPortalLoginHref('acme', '//evil.example')).toBe('/acme/portal/login')
     expect(buildPortalLoginHref('acme', null)).toBe('/acme/portal/login')
+  })
+
+  it.each(UNSAFE_ORG_SLUGS)('falls back to the site root for an unsafe org slug (%s)', (_label, slug) => {
+    expect(buildPortalLoginHref(slug, '/quotes')).toBe('/')
+    expect(buildPortalLoginHref(slug, null)).toBe('/')
   })
 })
 
@@ -90,5 +123,10 @@ describe('resolvePortalPostLoginHref', () => {
     expect(resolvePortalPostLoginHref('acme', '//evil.example')).toBe('/acme/portal/dashboard')
     expect(resolvePortalPostLoginHref('acme', 'https://evil.example')).toBe('/acme/portal/dashboard')
     expect(resolvePortalPostLoginHref('acme', null)).toBe('/acme/portal/dashboard')
+  })
+
+  it.each(UNSAFE_ORG_SLUGS)('falls back to the site root for an unsafe org slug (%s)', (_label, slug) => {
+    expect(resolvePortalPostLoginHref(slug, '/quotes/q-1')).toBe('/')
+    expect(resolvePortalPostLoginHref(slug, null)).toBe('/')
   })
 })

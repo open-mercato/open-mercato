@@ -7,6 +7,7 @@ import { portalQuoteIdParamsSchema, portalQuoteViewStartSchema } from '../../../
 import { classifyQuoteViewer } from '../../../../../lib/quoteViewClassifier'
 import {
   enforceQuoteViewRateLimits,
+  portalUserRateLimitRules,
   resolveQuoteViewClientIp,
   startRateLimitRules,
 } from '../../../../../lib/quoteViewRateLimits'
@@ -38,6 +39,13 @@ export async function POST(req: Request, routeContext?: PortalQuoteRouteContext)
     const resolution = await resolvePortalQuoteRequest(req, [PORTAL_QUOTES_VIEW_FEATURE], translate)
     if (!resolution.ok) return resolution.response
     const context = resolution.context
+    const rateLimiter = getCachedRateLimiterService()
+    const userLimited = await enforceQuoteViewRateLimits(
+      rateLimiter,
+      portalUserRateLimitRules({ customerUserId: context.auth.sub }),
+      translate,
+    )
+    if (userLimited) return userLimited
     const body = await readQuoteViewBody(req, portalQuoteViewStartSchema, translate)
     if (!body.ok) return body.response
     const input = body.value
@@ -47,7 +55,6 @@ export async function POST(req: Request, routeContext?: PortalQuoteRouteContext)
       const viewer = await loadPortalViewer(context)
       const quote = quoteId ? await findPortalQuote(context, viewer, quoteId) : null
 
-      const rateLimiter = getCachedRateLimiterService()
       const clientIp = resolveQuoteViewClientIp(req, rateLimiter)
       const limited = await enforceQuoteViewRateLimits(
         rateLimiter,

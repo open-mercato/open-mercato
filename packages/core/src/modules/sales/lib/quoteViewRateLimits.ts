@@ -50,7 +50,17 @@ export function quoteViewRateLimitConfigs() {
       duration: 60,
       keyPrefix: 'sales_quote_view_pulse_ip',
     }),
+    portalUser: readEndpointRateLimitConfig('SALES_QUOTE_VIEW_PORTAL_USER', {
+      points: 60,
+      duration: 60,
+      keyPrefix: 'sales_quote_view_portal_user',
+    }),
   }
+}
+
+export function portalUserRateLimitRules(input: { customerUserId: string }): QuoteViewRateLimitRule[] {
+  const configs = quoteViewRateLimitConfigs()
+  return [{ config: configs.portalUser, key: input.customerUserId, failClosed: false }]
 }
 
 export function startRateLimitRules(input: { quoteId: string | null; clientIp: string | null }): QuoteViewRateLimitRule[] {
