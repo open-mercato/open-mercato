@@ -185,6 +185,17 @@ describe('FreeMailDomainsSettings', () => {
     )
   })
 
+  it('shows the translated save error for a transport failure', async () => {
+    apiCallMock.mockResolvedValue({ ok: true, status: 200, result: loaded })
+    runMutationMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    renderWithProviders(<FreeMailDomainsSettings />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Save free-mail domains' }))
+
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Failed to save free-mail domains.', 'error'))
+  })
+
   it('does not report a forbidden save', async () => {
     apiCallMock.mockResolvedValue({ ok: true, status: 200, result: loaded })
     const forbidden = new Error('Forbidden')

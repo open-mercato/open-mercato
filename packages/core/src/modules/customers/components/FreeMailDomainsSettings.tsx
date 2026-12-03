@@ -191,7 +191,9 @@ export function FreeMailDomainsSettings() {
         flash(error.message, 'error')
         return
       }
-      flash(error instanceof Error && error.message ? error.message : fallbackError, 'error')
+      const showMessage = (error instanceof FreeMailDomainsRequestError || (error instanceof Error && error.constructor === Error))
+        && error.message.trim().length > 0
+      flash(showMessage ? error.message : fallbackError, 'error')
     } finally {
       setSaving(false)
     }
