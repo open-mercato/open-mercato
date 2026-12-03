@@ -275,6 +275,8 @@ describe('superadmin configuration validation', () => {
     { aclFeaturesMode: 'any', aclFeatures: ['sales.orders.view'], filterResults: true },
     { aclFeaturesMode: 'any', aclFeatures: [], filterResults: ({ results }: { results: unknown[] }) => results },
     { aclFeaturesMode: 'unknown', aclFeatures: ['sales.orders.view'] },
+    { aclFeaturesMode: null, aclFeatures: ['sales.orders.view'] },
+    { aclFeaturesMode: 'any', aclFeatures: 'sales.orders.view', filterResults: ({ results }: { results: unknown[] }) => results },
   ])('denies malformed explicit mode configuration through every wrapper: %j', (invalidConfig) => {
     const config = { entityId: 'sales:sales_note', ...invalidConfig } as unknown as SearchEntityConfig
     const invalidLookup = { getEntityConfig: () => config, getAllEntityConfigs: () => [config] }

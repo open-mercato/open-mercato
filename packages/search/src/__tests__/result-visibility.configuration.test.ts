@@ -11,6 +11,8 @@ it.each([
   { aclFeaturesMode: 'any', aclFeatures: [], filterResults: ({ results }: { results: SearchResult[] }) => results },
   { aclFeaturesMode: 'any', aclFeatures: ['sales.orders.view'], filterResults: true },
   { aclFeaturesMode: 'unknown', aclFeatures: ['sales.orders.view'] },
+    { aclFeaturesMode: null, aclFeatures: ['sales.orders.view'] },
+    { aclFeaturesMode: 'any', aclFeatures: 'sales.orders.view', filterResults: ({ results }: { results: unknown[] }) => results },
 ])('denies invalid configuration even when coarse narrowing is skipped: %j', async (invalidConfig) => {
   const config = { entityId, ...invalidConfig } as unknown as SearchEntityConfig
   const service = new SearchService({
