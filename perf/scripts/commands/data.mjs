@@ -6,6 +6,7 @@ import { log, loadContext, quoteIdentifier, requireTier } from '../lib/context.m
 import { assertTargetAcknowledged } from '../lib/target.mjs'
 import { queryMigrationHead } from '../lib/sutinfo.mjs'
 import { checkSearchCounts, formatSearchCount } from '../lib/search-counts.mjs'
+import { checkIndexCoverage, formatIndexCoverage } from '../lib/index-coverage.mjs'
 import { ensureStateDir, readJsonFile, writeJsonFile, writeTextFile } from '../lib/state.mjs'
 import { APP_SERVICES, CONFIG_DIR, meiliDataVolume, meiliTemplateVolume, statePath, templateDatabaseName, tierDataDir } from '../lib/paths.mjs'
 import { provisionUsers } from '../provision-users.mjs'
@@ -75,10 +76,15 @@ async function runSeeder(sut, args) {
 }
 
 async function reindexQueryIndex(sut, scope, flags) {
-  const args = ['yarn', 'mercato', 'search', 'reindex', '--tenant', scope.tenantId, '--org', scope.organizationId, '--force']
-  if (flags.partitions) args.push('--partitions', String(flags.partitions))
-  await sut.exec('app', args, { capture: false })
-  await sut.exec('app', ['yarn', 'mercato', 'query_index', 'reindex', '--entity', 'customers:customer_entity', '--tenant', scope.tenantId, '--org', scope.organizationId, '--force'], { capture: false })
+  const partitions = flags.partitions ? ['--partitions', String(flags.partitions)] : []
+  await sut.exec('app', ['yarn', 'mercato', 'search', 'reindex', '--tenant', scope.tenantId, '--org', scope.organizationId, '--force', ...partitions], { capture: false })
+  await sut.exec('app', ['yarn', 'mercato', 'query_index', 'reindex', '--tenant', scope.tenantId, '--force', ...partitions], { capture: false })
+}
+
+async function verifyIndexCoverage(sut, scope, database) {
+  const coverage = await checkIndexCoverage(sut, scope, database)
+  for (const row of coverage.rows) log(`index coverage ${formatIndexCoverage(row)}`)
+  return coverage
 }
 
 async function meiliStats(sut) {
@@ -166,7 +172,8 @@ async function seedMeasured(context, tier, flags) {
   const searchCheck = await verifySearch(target, scope, catalog)
   const searchCounts = meili === null ? null : await checkSearchCounts(sut, scope, database)
   for (const row of searchCounts?.rows ?? []) log(`search count ${formatSearchCount(row)}`)
-  const verified = searchCheck.ok && searchCounts?.ok === true
+  const indexCoverage = await verifyIndexCoverage(sut, scope, database)
+  const verified = searchCheck.ok && searchCounts?.ok === true && indexCoverage.ok
   writeJsonFile(statePath(`seed-${tier}.json`), {
     tier,
     verified,
@@ -176,6 +183,7 @@ async function seedMeasured(context, tier, flags) {
     meiliDocuments: meili?.documents ?? null,
     searchCheck,
     searchCounts,
+    indexCoverage,
     durationsMs: { seed: seededAt - startedAt, queryIndex: indexedAt - seededAt, fulltext: fulltextAt - indexedAt, total: Date.now() - startedAt },
     finishedAt: new Date().toISOString(),
   })
@@ -184,7 +192,7 @@ async function seedMeasured(context, tier, flags) {
 }
 
 async function seedBackground(context, tier, flags) {
-  const { sut } = context
+  const { sut, database } = context
   const tiers = readJsonFile(join(CONFIG_DIR, 'tiers.json'))
   const profile = tiers.profiles[flags.profile ?? 'perf-v1']
   const settings = profile.tiers[tier]
@@ -201,6 +209,8 @@ async function seedBackground(context, tier, flags) {
     log(`seeding background tenant ${index}/${settings.backgroundTenants} at scale ${settings.backgroundScale}`)
     await runSeeder(sut, seedArgs({ scope, tier, flags, ownersPath, outDir: `/tmp/perf-seed/bg-${index}`, scale: settings.backgroundScale }))
     await reindexQueryIndex(sut, scope, flags)
+    const coverage = await verifyIndexCoverage(sut, { tenantId: scope.tenantId, organizationId: scope.organizationId }, database)
+    if (!coverage.ok) throw new Error(`[perf] background tenant ${index} is not fully indexed`)
   }
   log(`background tenants ready: ${settings.backgroundTenants} (Meilisearch is not indexed for them)`)
 }

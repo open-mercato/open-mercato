@@ -309,7 +309,7 @@ The seeder itself covers steps 1–3 and 6. `perf/bin/perf seed` wraps it and ru
 2. **Encrypt.** Each row's payload goes through `TenantDataEncryptionService.encryptEntityPayload` for the target tenant/org, the same rules the ORM subscriber applies. Custom field values go through the encryption helper for custom field values (`packages/shared/src/lib/encryption/customFieldValues.ts`). Lookup-hash columns such as `email_hash` are computed with the same helper the write path uses.
 3. **Insert.** Kysely bulk inserts with a transaction per batch, all parents before children. Progress is checkpointed to a state file, so `--resume` continues after a crash.
 4. **Index.**
-   - `mercato search reindex --tenant --org --force --partitions N`, which builds `entity_indexes` and `search_tokens` (not equivalent on its own: `customers:customer_entity` is not a search-configured entity, so `query_index reindex --entity customers:customer_entity` must run after it).
+   - `mercato search reindex --tenant --org --force --partitions N`, which builds `entity_indexes` and `search_tokens` (not equivalent on its own: `customers:customer_entity` is not a search-configured entity, so `query_index reindex --tenant --force` for all entities must run after it, as `mercato init` does).
    - The Meilisearch fulltext index **is not built by any CLI command** (`packages/search/src/modules/search/cli.ts:741-746`). It needs `POST /api/search/reindex` (feature `search.reindex`, called as the perf admin user) with the `worker` service running the fulltext-indexing queue. The wrapper waits until the Meilisearch document count matches the manifest.
    - Finally `VACUUM (ANALYZE)` the touched tables.
 5. **Verify.** All of these must pass:

@@ -58,7 +58,7 @@ yarn mercato customers seed-perf --tenant <id> --org <id> --tier S|M|L|XS
 - `XS` is a 2,000-entity tier for unit, integration and smoke checks. `--scale` multiplies a tier's entity count (it is how background tenants get 5%).
 - Output goes to `<out-dir>` (default `./.mercato/perf-seed/<tier>`): `manifest.json` and `catalog.json`. The orchestration copies them to `perf/data/<tier>/`.
 - Exit codes: `0` success, `2` usage error, `3` verification failed, `4` resumable failure.
-- It does **not** run reindexing. `perf/bin/perf seed` does that afterwards.
+- It does **not** run reindexing. `perf/bin/perf seed` does that afterwards: `search reindex`, then `query_index reindex` for all entities (as `mercato init` does), then an `entity_indexes` and search token coverage check.
 
 ### `manifest.json`
 
