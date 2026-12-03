@@ -146,26 +146,16 @@ export async function POST(request: NextRequest, context: RouteContext) {
         )
       }
 
-<<<<<<< HEAD
-    // Build evaluation context
-    const evalContext: transitionHandler.TransitionEvaluationContext = {
-      workflowContext: instance.context,
-      userId: auth.sub,
-      triggerData: input.triggerData,
-    }
-=======
       if (instance.status === 'FAILED') {
         return NextResponse.json(
           { error: 'Workflow has failed. Use retry endpoint to retry.' },
           { status: 400 }
         )
       }
->>>>>>> 9934e0940a (fix(security): harden platform authorization and deployment defaults (#10543))
 
       const workflowContext = { ...instance.context, ...input.contextUpdates }
       // Build evaluation context
       const evalContext: TransitionHandler.TransitionEvaluationContext = {
-        container,
         workflowContext,
         userId: auth.sub,
         triggerData: input.triggerData,

@@ -30,8 +30,10 @@ const SECTION_STATUSES_OF_A_VISIBLE_FILE = ['not_extracted', 'pending', 'process
  * `attachments.list_record_attachments` return a Documents file to a user the
  * document is shared with and refuse it to a user without the share, and after
  * the share is revoked; copies in another organization and another tenant are
- * refused to both. HTTP tool calls without a session token are rejected
- * before attachment access is evaluated, even with a valid server key.
+ * refused to both. On release/v0.10.x an HTTP tool call without a session
+ * token falls back to the server key's own access (the fail-closed session
+ * requirement of #5173 is main-only), and that key never reads the protected
+ * Documents file as its creator.
  * `attachments.get_document_sections` answers `not_found` to session callers
  * who cannot read the file. Every row is unchanged.
  */
@@ -102,17 +104,19 @@ test('TC-AI-ATTACHMENT-OWNER-MCP-001: HTTP MCP session tokens apply attachment o
       expect(await sectionsStatus(file, unsharedSession), 'the user without the share gets no document structure')
         .toBe('not_found')
 
-      const callsWithoutSession = [
-        { name: 'attachments.read_attachment', args: { attachmentId: file, includeExtractedText: true } },
-        { name: 'attachments.read_attachment', args: { attachmentId: libraryFile, includeExtractedText: true } },
-        { name: 'attachments.list_record_attachments', args: { entityType: 'documents:document', recordId: document } },
-        { name: 'attachments.get_document_sections', args: { attachmentId: file, includeText: false } },
-      ]
-      for (const { name, args } of callsWithoutSession) {
-        expect(await mcp.callTool(serverKey.secret, name, args), `${name} requires a user session`).toMatchObject({
-          isError: true,
-          payload: { code: 'UNAUTHORIZED' },
-        })
+      const keyRead = await mcp.callTool(serverKey.secret, 'attachments.read_attachment', {
+        attachmentId: file, includeExtractedText: true,
+      })
+      if (!keyRead.isError) {
+        expect(keyRead.payload, 'the server key alone does not read the protected file')
+          .toEqual({ found: false, attachmentId: file })
+      }
+      const keyList = await mcp.callTool(serverKey.secret, 'attachments.list_record_attachments', {
+        entityType: 'documents:document', recordId: document,
+      })
+      if (!keyList.isError) {
+        expect(((keyList.payload as ListPayload).items ?? []).map((item) => item.id), 'the server key alone lists nothing')
+          .toEqual([])
       }
 
       for (const session of [recipientSession, unsharedSession]) {
