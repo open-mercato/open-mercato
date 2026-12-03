@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { mfaVerifySchema } from '../../../data/validators'
+import { mfaChallengeIdSchema, mfaVerifySchema } from '../../../data/validators'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { securityApiError } from '../../i18n'
 import { issueVerifiedMfaToken, mapMfaError, readJsonRecord, readString, resolveMfaRequestContext, setAuthCookie } from '../_shared'
+
+const requestSchema = mfaVerifySchema.extend({ challengeId: mfaChallengeIdSchema })
 
 const responseSchema = z.object({
   ok: z.literal(true),
@@ -30,7 +32,7 @@ export async function POST(req: Request) {
   if (!challengeId || !methodType) {
     return securityApiError(400, 'challengeId and methodType are required.')
   }
-  if (!mfaVerifySchema.shape.challengeId.safeParse(challengeId).success) {
+  if (!mfaChallengeIdSchema.safeParse(challengeId).success) {
     return securityApiError(400, 'Invalid payload')
   }
 
@@ -63,7 +65,7 @@ export const openApi = buildSecurityOpenApi({
       summary: 'Verify MFA challenge during login flow',
       requestBody: {
         contentType: 'application/json',
-        schema: mfaVerifySchema,
+        schema: requestSchema,
       },
       responses: [{ status: 200, description: 'MFA challenge verified', schema: responseSchema }],
       errors: [

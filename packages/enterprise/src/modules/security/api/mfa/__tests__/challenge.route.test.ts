@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { zodToJsonSchema } from '@open-mercato/shared/lib/openapi/generator'
 import { bootstrapTest } from '@open-mercato/shared/lib/testing/bootstrap'
+import { mfaVerifySchema } from '../../../data/validators'
 import { GET as lookupChallenge, openApi as challengeOpenApi } from '../challenge/route'
 import { POST as prepareChallenge } from '../prepare/route'
 import { POST as verifyChallenge, openApi as verifyOpenApi } from '../verify/route'
@@ -67,6 +68,14 @@ describe('security MFA challenge routes', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
     await bootstrapTest({ modules: [] })
+  })
+
+  test('preserves the published shared MFA verification schema', () => {
+    expect(mfaVerifySchema.parse({ challengeId: 'legacy-challenge-id', methodType: 'totp' })).toEqual({
+      challengeId: 'legacy-challenge-id',
+      methodType: 'totp',
+      payload: {},
+    })
   })
 
   test.each([
