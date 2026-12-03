@@ -45,7 +45,7 @@ export type CompanyHierarchySectionProps = {
 }
 
 export function companyDetailHref(companyId: string): string {
-  return `/backend/customers/companies-v2/${encodeURIComponent(companyId)}`
+  return `/backend/customers/companies-v2/${encodeURIComponent(companyId)}?tab=hierarchy`
 }
 
 export function CompanyHierarchySection({ companyId, companyName, refreshKey }: CompanyHierarchySectionProps) {

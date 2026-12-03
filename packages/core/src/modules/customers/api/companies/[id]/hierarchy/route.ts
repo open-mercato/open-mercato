@@ -128,7 +128,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid company id or pagination', schema: z.object({ error: z.string() }).passthrough() },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'The caller has no organization in scope', schema: z.object({ error: z.string() }).passthrough() },
         { status: 404, description: 'Company not found or not visible to the caller', schema: z.object({ error: z.string() }) },
+        { status: 500, description: 'The hierarchy could not be loaded', schema: z.object({ error: z.string() }) },
       ],
     },
   },

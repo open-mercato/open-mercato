@@ -42,6 +42,7 @@ import {
 } from '../../lib/personCompanyLinkTable'
 import { normalizeCompanyProfilePayload } from './payload'
 import { listDirectChildCompanyIds } from '../../lib/companyHierarchy'
+import { OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
 
@@ -85,7 +86,7 @@ const listSchema = z
     excludeLinkedPersonId: z.string().uuid().optional(),
     excludeLinkedCompanyId: z.string().uuid().optional(),
     excludeLinkedDealId: z.string().uuid().optional(),
-    parentCompanyId: z.string().uuid().optional(),
+    parentCompanyId: z.string().uuid().optional().describe('Lists only the direct child companies of this company.'),
   })
   .passthrough()
 
@@ -574,8 +575,10 @@ const companyListItemSchema = z.object({
 const companyHierarchyLockErrors = [
   {
     status: 409,
-    description: 'Another company hierarchy change is in progress; retry the request.',
-    schema: z.object({ error: z.string(), code: z.literal('company_hierarchy_conflict') }),
+    description: 'Another company hierarchy change is in progress (code company_hierarchy_conflict; retry the request), or the company changed since it was loaded (code optimistic_lock_conflict; reload it first).',
+    schema: z
+      .object({ error: z.string(), code: z.enum(['company_hierarchy_conflict', OPTIMISTIC_LOCK_CONFLICT_CODE]) })
+      .passthrough(),
   },
   {
     status: 503,

@@ -63,8 +63,8 @@ describe('CompanyHierarchySection', () => {
     const path = await screen.findByRole('navigation', { name: 'Company hierarchy path' })
     const links = Array.from(path.querySelectorAll('a')).map((link) => [link.textContent, link.getAttribute('href')])
     expect(links).toEqual([
-      ['Company root', '/backend/customers/companies-v2/root'],
-      ['Company parent (Inactive)', '/backend/customers/companies-v2/parent'],
+      ['Company root', '/backend/customers/companies-v2/root?tab=hierarchy'],
+      ['Company parent (Inactive)', '/backend/customers/companies-v2/parent?tab=hierarchy'],
     ])
     expect(path.textContent).toContain('Self Co')
     expect(screen.getByText('No child companies')).toBeTruthy()
@@ -82,7 +82,7 @@ describe('CompanyHierarchySection', () => {
     expect(await screen.findByText('Company b')).toBeTruthy()
     expect(mockReadApiResultOrThrow.mock.calls[1][0]).toBe('/api/customers/companies/self/hierarchy?page=2&pageSize=20')
     fireEvent.click(screen.getByRole('button', { name: 'Company b' }))
-    expect(mockPush).toHaveBeenCalledWith('/backend/customers/companies-v2/b')
+    expect(mockPush).toHaveBeenCalledWith('/backend/customers/companies-v2/b?tab=hierarchy')
   })
 
   it('shows a retryable error when the hierarchy cannot be loaded', async () => {

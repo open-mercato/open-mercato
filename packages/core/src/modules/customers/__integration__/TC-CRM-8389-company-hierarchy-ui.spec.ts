@@ -69,8 +69,7 @@ test('TC-CRM-8389: set a parent company from the detail form and browse the hier
     await expect(path.getByRole('link', { name: parentName })).toBeVisible({ timeout: 20_000 })
 
     await path.getByRole('link', { name: parentName }).click()
-    await expect(page).toHaveURL(new RegExp(`/backend/customers/companies-v2/${parentId}`))
-    await page.goto(`/backend/customers/companies-v2/${parentId}?tab=hierarchy`)
+    await expect(page).toHaveURL(new RegExp(`/backend/customers/companies-v2/${parentId}\\?tab=hierarchy`))
     const section = page.getByTestId('company-hierarchy-section')
     await expect(section.getByText('This company has no parent company.')).toBeVisible({ timeout: 20_000 })
     await expect(section.getByRole('link', { name: childName })).toBeVisible()

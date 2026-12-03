@@ -73,8 +73,8 @@ test('TC-CRM-8389: parent links, hierarchy reads and child filters stay inside t
     const foreignChildren = await asActor(request, actorToken, 'GET', `${COMPANIES_PATH}?parentCompanyId=${foreignParent}&pageSize=50`)
     expect(foreignChildren.status()).toBe(200)
     const listed = await readJsonSafe<{ items?: unknown[]; total?: number }>(foreignChildren)
-    expect(listed?.items ?? []).toHaveLength(0)
-    expect(listed?.total ?? 0).toBe(0)
+    expect(listed?.items ?? [], 'filtering by a foreign parent lists nothing for an actor outside its organization').toHaveLength(0)
+    expect(listed?.total ?? 0, 'the total stays at zero as well').toBe(0)
 
     const homeParentResponse = await asActor(request, actorToken, 'POST', COMPANIES_PATH, { displayName: `${marker} Home Holding` })
     expect(homeParentResponse.status()).toBe(201)
