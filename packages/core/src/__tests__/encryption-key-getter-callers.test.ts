@@ -5,6 +5,7 @@ const repoRoot = resolve(__dirname, '../../../..')
 
 const rawKmsGetterAllowlist = new Map<string, string>([
   ['packages/shared/src/lib/encryption/kms.ts', 'KMS implementations and the resolveReadDeks/resolveWriteDek helpers'],
+  ['packages/shared/src/lib/encryption/kms-driver.ts', 'KMS driver host wraps drivers as KmsService implementations'],
   ['packages/shared/src/lib/encryption/tenantDataEncryptionService.ts', 'owns the legacy key cache behind getDek/getWriteDek'],
   ['packages/core/src/modules/auth/cli.ts', 'key rotation reads with an explicitly chosen old key'],
   ['packages/core/src/modules/entities/cli.ts', 'key rotation reads with an explicitly chosen old key'],
