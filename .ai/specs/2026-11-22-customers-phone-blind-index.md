@@ -21,7 +21,7 @@ The phone check searches at most 500 candidates when encryption is enabled. A co
 
 ## Proposed Solution
 
-Add a private derived column and index, populate it on person writes and backfill, and verify indexed candidates against the decrypted phone. Keep the existing compatibility paths for unindexed rows until rollout completes. Indexed lookups perform work proportional to the number of matching candidates, with no dependency on the age of the contact.
+Add a private derived column and index, populate it on person writes and backfill, and verify indexed candidates against the decrypted phone. Keep the existing compatibility paths for unindexed rows and rows whose digest may be stale during rollout. Indexed lookups perform work proportional to the number of matching candidates, with no dependency on the age of the contact.
 
 The [Blind Index project](https://github.com/ankane/blind_index) also separates lookup keys by field and backfills in the application. Use the existing Open Mercato hash and decryption helpers. A [PostgreSQL multicolumn B-tree](https://www.postgresql.org/docs/16/indexes-multicolumn.html) can narrow the lookup using the hash and organization predicates even when the session has no tenant filter.
 
@@ -50,7 +50,7 @@ Frozen by: `packages/core/src/modules/customers/api/people/check-phone/__tests__
 - A customer-owned helper normalizes phone digits and applies `hashForLookup` with a context containing the field and organization ID. Use only keyed `v2:` digests on writes and in `lookupHashCandidates` results. A missing active secret leaves new rows unindexed. The previous keyed pepper remains readable during rotation.
 - Customer entity lifecycle hooks derive the hash on person create and on a change set that includes the phone or changes its organization, before the framework encryption subscriber seals fields. This covers command writes, undo and redo, and ORM fixtures. Avoid rehashing unmodified or unloaded phone values. The stress-seed bulk writer bypasses ORM hooks and derives the hash explicitly for people, keeping it out of the search-index payload.
 - The route pages active and inactive nondeleted people under its existing scope by organization and digest. If the compatibility lookup misses, recheck the index to account for a backfill that indexed a row between reads. It decrypts candidates with the framework helper, confirms exact digits, and returns the existing match shape. Skip undecrypted phone envelopes and return a null name if a verified person's display name remains encrypted. A digest is only a candidate selector.
-- Keep the plaintext SQL path when encryption is off and the bounded compatibility scan for rows that can be read using the configured decryption policy. With an active lookup secret, restrict the compatibility paths to unindexed rows. Without an active lookup secret, retain the previous fallback scope across both indexed and unindexed rows. When the application explicitly disables decryption, previously encrypted values require re-enabling decryption with their keys.
+- When encryption is off, the plaintext SQL fallback matches current digits regardless of whether a digest is present. When encryption is on, retain the newest-created 500-row compatibility window across all digest states. On a miss with an active lookup secret, also check up to 500 recently updated indexed rows to find contacts whose phone was changed by an older writer that left a stale digest. Verify every decrypted match against the requested digits. Previously encrypted values require re-enabling decryption with their keys when decryption is disabled.
 - The data migration runs with application secrets through a tenant- and organization-scoped backfill command. Page by ID, derive a digest from readable phone data, and use a conditional update against the observed stored phone and hash. This protects concurrent edits and avoids rewriting phone ciphertext, display names, or optimistic-lock timestamps. Report aggregate counts and unreadable rows without recording identifiers or phone data.
 
 ## Data Model
@@ -109,7 +109,7 @@ Apply the additive schema migrations before deploying writers. The column is add
 
 1. Characterize the current checked behavior, including the 500-row bound, using the route unit test and a scoped fixture.
 2. Add the schema migration and snapshot, digest helper, and person write coverage. Test formatted values, clearing, missing secrets, and rotation candidates.
-3. Use scoped digest equality and verification in the route. Update the characterization test to require an old indexed match. Cover isolation, stale hits, pepper rotation, indexed-row fallback with no active secret, and a clear phone paired with an unreadable name.
+3. Use scoped digest equality and verification in the route. Update the characterization test to require an old indexed match. Cover isolation, stale hits, older writers leaving a stale digest, pepper rotation, indexed-row fallback with no active secret, and a clear phone paired with an unreadable name.
 4. Add the scoped backfill, including guarded writes, stats, dry run and operator documentation. Cover plaintext, encrypted, retry, and concurrent edit scenarios.
 5. Exercise person creation, update and clearing through the API fixture, and exercise the check-phone route with an indexed historical row and more than 500 newer candidates. Delete all fixtures after each test. Run generated artifacts checks and the configured validation gate.
 6. Archive the Delta to `.ai/specs/capabilities/crm-person-phone-lookup.md`.
@@ -122,3 +122,4 @@ The design preserves the phone encryption map, uses existing decryption and keye
 
 - 2026-11-22. Proposed the CRM person phone blind index and historical backfill for #5515.
 - 2026-11-22. Clarified the API-only scope and the indexed rollout after implementation review.
+- 2026-12-03. Aligned compatibility fallback documentation with the rollout shipped in [#10299](https://github.com/open-mercato/open-mercato/pull/10299).
