@@ -19,13 +19,14 @@ test.describe('TC-SEC-006: Sudo challenge and admin override', () => {
   let adminToken: string
   let targetUserId: string | null = null
   let targetUserEmail = ''
-  const targetUserPassword = 'Valid1!Pass'
+  let targetUserPassword = ''
 
   test.beforeAll(async ({ request }) => {
     adminToken = await createAdminApiToken(request)
-    const targetUser = await createUserFixture(request, adminToken, { password: targetUserPassword })
+    const targetUser = await createUserFixture(request, adminToken)
     targetUserId = targetUser.id
     targetUserEmail = targetUser.email
+    targetUserPassword = targetUser.password
   })
 
   test.afterAll(async ({ request }) => {
