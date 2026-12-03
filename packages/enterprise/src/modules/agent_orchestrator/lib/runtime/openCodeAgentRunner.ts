@@ -339,7 +339,7 @@ export class OpenCodeAgentRunner {
       if (filesEnabled) {
         try {
           const workspaceManager = this.container.resolve<AgentWorkspaceManager>('agentWorkspaceManager')
-          workspace = await workspaceManager.acquire(sessionToken)
+          workspace = await workspaceManager.acquire({ tenantId: ctx.tenantId })
         } catch (err) {
           logger.warn('failed to acquire agent workspace; continuing without file plane', {
             agentId,
