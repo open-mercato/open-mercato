@@ -17,8 +17,9 @@ const tenantId = '11111111-1111-4111-8111-111111111111'
 
 type CompilableQuery = { compile: () => { sql: string; parameters: readonly unknown[] } }
 type ServiceInternals = {
-  buildListQuery: (parsed: Record<string, unknown>) => CompilableQuery
+  buildListQuery: (scope: Record<string, unknown>, parsed: Record<string, unknown>) => CompilableQuery
   parseListQuery: (query: Record<string, unknown>) => Record<string, unknown>
+    scopeFromListQuery: (parsed: Record<string, unknown>) => Record<string, unknown>
 }
 
 function createKysely(): Kysely<Record<string, never>> {
@@ -41,7 +42,7 @@ function compileListQuery(query: Record<string, unknown>) {
   const kysely = createKysely()
   const service = new ActionLogService({ getKysely: () => kysely } as never)
   const internals = service as unknown as ServiceInternals
-  return internals.buildListQuery(internals.parseListQuery(query)).compile()
+  return internals.buildListQuery(internals.scopeFromListQuery(internals.parseListQuery(query)), internals.parseListQuery(query)).compile()
 }
 
 describe('ActionLogService API-key self-view list query', () => {
@@ -92,7 +93,7 @@ describe('ActionLogService API-key self-view list query', () => {
     const execute = jest.fn(async () => storedRows.map((entry) => ({ id: entry.id })))
     const pagedQuery = { offset: () => ({ execute }) }
     stubListQuery(service, { select: () => ({ limit: () => pagedQuery }) })
-    jest.spyOn(service, 'count').mockResolvedValue(storedRows.length)
+    jest.spyOn(service as unknown as { countWithScope: () => Promise<number> }, 'countWithScope').mockResolvedValue(storedRows.length)
 
     const result = await service.list({ tenantId, actorSubject: keySubject })
 
@@ -107,7 +108,7 @@ describe('ActionLogService API-key self-view list query', () => {
     const service = new ActionLogService(em as never)
     const execute = jest.fn(async () => storedRows.map((entry) => ({ id: entry.id })))
     stubListQuery(service, { select: () => ({ limit: () => ({ offset: () => ({ execute }) }) }) })
-    jest.spyOn(service, 'count').mockResolvedValue(1)
+    jest.spyOn(service as unknown as { countWithScope: () => Promise<number> }, 'countWithScope').mockResolvedValue(1)
 
     const result = await service.list({ tenantId, actorSubject: keyId })
 

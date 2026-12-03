@@ -6,10 +6,11 @@ import { z } from 'zod'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import {
   actionLogCreateSchema,
-  actionLogListSchema,
+  actionLogListQuerySchema,
   uuid,
   type ActionLogCreateInput,
   type ActionLogListQuery,
+  type ActionLogScopedFilters,
 } from '@open-mercato/core/modules/audit_logs/data/validators'
 import { isRecord } from '@open-mercato/core/modules/audit_logs/lib/changeRows'
 import {
@@ -25,6 +26,12 @@ import {
 } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { toOptionalString } from '@open-mercato/shared/lib/string/coerce'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  applyReadScopeToKysely,
+  normalizeReadScopeData,
+  type ReadScope,
+  type ReadScopeData,
+} from '@open-mercato/shared/lib/auth/readScope'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY,
@@ -35,11 +42,6 @@ import {
 const logger = createLogger('audit_logs').child({ component: 'action-log-service' })
 
 const DEFAULT_LIST_PAGE_SIZE = 50
-
-const actionLogListQuerySchema = actionLogListSchema.extend({
-  page: z.number().int().positive().optional(),
-  pageSize: z.number().int().positive().max(200).optional(),
-})
 
 type ParsedActionLogListQuery = z.infer<typeof actionLogListQuerySchema>
 
@@ -525,8 +527,8 @@ export class ActionLogService {
     return { page, pageSize, offset, limit: pageSize }
   }
 
-  private async loadEntries(parsed: ParsedActionLogListQuery, options?: { paginate?: boolean }) {
-    let query = (this.buildListQuery(parsed) as any).select('action_logs.id as id')
+  private async loadEntries(scope: ReadScopeData, parsed: ParsedActionLogListQuery, options?: { paginate?: boolean }) {
+    let query = (this.buildListQuery(scope, parsed) as any).select('action_logs.id as id')
 
     if (options?.paginate !== false) {
       const { limit, offset } = this.resolvePagination(parsed)
@@ -554,14 +556,16 @@ export class ActionLogService {
     ))
   }
 
-  private buildListQuery(parsed: ParsedActionLogListQuery): any {
+  private buildListQuery(scope: ReadScopeData, parsed: ParsedActionLogListQuery): any {
     let query = (this.em.getKysely<any>() as any)
       .selectFrom('action_logs')
       .selectAll()
       .where('action_logs.deleted_at', 'is', null) as any
 
-    if (parsed.tenantId) query = query.where('action_logs.tenant_id', '=', parsed.tenantId)
-    if (parsed.organizationId) query = query.where('action_logs.organization_id', '=', parsed.organizationId)
+    query = applyReadScopeToKysely(query, scope, {
+      tenantColumn: 'action_logs.tenant_id',
+      organizationColumn: 'action_logs.organization_id',
+    })
 
     const ids = Array.from(new Set(parsed.ids ?? []))
     if (ids.length > 0) query = query.where('action_logs.id', 'in', ids)
@@ -658,9 +662,36 @@ export class ActionLogService {
     return query
   }
 
-  async count(query: Partial<ActionLogListQuery>) {
-    const parsed = this.parseListQuery(query)
-    const row = await (this.buildListQuery(parsed) as any)
+  /**
+   * Parses scoped filters together with the scope's ids, so a non-UUID tenant or
+   * organization id fails with the same `ZodError` paths (`tenantId` / `organizationId`)
+   * as the deprecated `list`.
+   */
+  private parseScopedQuery(scope: ReadScopeData, filters: ActionLogScopedFilters): ParsedActionLogListQuery {
+    const data = normalizeReadScopeData(scope)
+    if (data.kind === 'none') return this.parseListQuery({ ...filters, tenantId: undefined, organizationId: undefined })
+    const tenantId = data.kind === 'tenant' ? data.tenantId : undefined
+    const organizationIds = data.organizations.kind === 'some' ? data.organizations.ids : [undefined]
+    const [firstOrganizationId, ...otherOrganizationIds] = organizationIds
+    const parsed = this.parseListQuery({ ...filters, tenantId, organizationId: firstOrganizationId })
+    for (const organizationId of otherOrganizationIds) {
+      actionLogListQuerySchema.pick({ organizationId: true }).parse({ organizationId })
+    }
+    return parsed
+  }
+
+  private scopeFromListQuery(parsed: ParsedActionLogListQuery): ReadScopeData {
+    const organizations = parsed.organizationId
+      ? { kind: 'some' as const, ids: [parsed.organizationId] as [string] }
+      : { kind: 'all' as const }
+    return parsed.tenantId
+      ? { kind: 'tenant', tenantId: parsed.tenantId, organizations }
+      : { kind: 'allTenants', organizations }
+  }
+
+  private async countWithScope(scope: ReadScopeData, parsed: ParsedActionLogListQuery): Promise<number> {
+    if (normalizeReadScopeData(scope).kind === 'none') return 0
+    const row = await (this.buildListQuery(scope, parsed) as any)
       .clearSelect()
       .clearOrderBy()
       .select(sql<string>`count(*)`.as('count'))
@@ -671,15 +702,41 @@ export class ActionLogService {
     return typeof rawCount === 'number' ? rawCount : Number.parseInt(rawCount, 10) || 0
   }
 
-  async list(query: Partial<ActionLogListQuery>) {
-    const parsed = this.parseListQuery(query)
+  private async listWithScope(scope: ReadScopeData, parsed: ParsedActionLogListQuery) {
     const { page, pageSize } = this.resolvePagination(parsed)
+    if (normalizeReadScopeData(scope).kind === 'none') {
+      return { items: [] as ActionLog[], total: 0, page, pageSize, totalPages: 1 }
+    }
     const [items, total] = await Promise.all([
-      this.loadEntries(parsed),
-      this.count(parsed),
+      this.loadEntries(scope, parsed),
+      this.countWithScope(scope, parsed),
     ])
     const totalPages = Math.max(1, Math.ceil((total || 0) / (pageSize || 1)))
     return { items, total, page, pageSize, totalPages }
+  }
+
+  /**
+   * Lists action-log entries inside `scope`. `none` returns an empty page without querying.
+   */
+  async listScoped(scope: ReadScope, filters: ActionLogScopedFilters = {}) {
+    return this.listWithScope(scope, this.parseScopedQuery(scope, filters))
+  }
+
+  /**
+   * Counts action-log entries inside `scope`. `none` returns `0` without querying.
+   */
+  async countScoped(scope: ReadScope, filters: ActionLogScopedFilters = {}) {
+    return this.countWithScope(scope, this.parseScopedQuery(scope, filters))
+  }
+
+  async count(query: Partial<ActionLogListQuery>) {
+    const parsed = this.parseListQuery(query)
+    return this.countWithScope(this.scopeFromListQuery(parsed), parsed)
+  }
+
+  async list(query: Partial<ActionLogListQuery>) {
+    const parsed = this.parseListQuery(query)
+    return this.listWithScope(this.scopeFromListQuery(parsed), parsed)
   }
 
   async listByCorrelationKeys(params: {

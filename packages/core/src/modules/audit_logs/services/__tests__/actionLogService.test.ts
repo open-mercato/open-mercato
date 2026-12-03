@@ -63,14 +63,15 @@ function buildServiceForQueryInspection(): {
   const fakeEm = { getKysely: () => fakeKysely }
   const service = new ActionLogService(fakeEm as unknown as ConstructorParameters<typeof ActionLogService>[0])
   const serviceWithPrivate = service as unknown as {
-    buildListQuery: (parsed: Record<string, unknown>) => FakeQueryBuilder
+    buildListQuery: (scope: Record<string, unknown>, parsed: Record<string, unknown>) => FakeQueryBuilder
     parseListQuery: (query: Record<string, unknown>) => Record<string, unknown>
+    scopeFromListQuery: (parsed: Record<string, unknown>) => Record<string, unknown>
   }
   return {
     service,
     build: (query) => {
       const parsed = serviceWithPrivate.parseListQuery(query)
-      const builder = serviceWithPrivate.buildListQuery(parsed)
+      const builder = serviceWithPrivate.buildListQuery(serviceWithPrivate.scopeFromListQuery(parsed), parsed)
       let orGroup: OrGroup | null = null
       const ebMock = ((..._args: unknown[]) => ({ __leaf: true })) as ExpressionBuilderMock
       ebMock.and = (children: unknown[]) => ({ __group: 'and', children })
@@ -794,7 +795,7 @@ describe('ActionLogService.list pagination', () => {
   function buildServiceWithSpies(items: unknown[], total: number) {
     const service = new ActionLogService({} as unknown as ConstructorParameters<typeof ActionLogService>[0])
     const loadEntries = jest.spyOn(service as any, 'loadEntries').mockResolvedValue(items as any)
-    const count = jest.spyOn(service as any, 'count').mockResolvedValue(total)
+    const count = jest.spyOn(service as any, 'countWithScope').mockResolvedValue(total)
     return { service, loadEntries, count }
   }
 
@@ -869,6 +870,7 @@ describe('ActionLogService.list pagination', () => {
     const service = new ActionLogService({} as unknown as ConstructorParameters<typeof ActionLogService>[0])
     const serviceWithPrivate = service as unknown as {
       parseListQuery: (query: Record<string, unknown>) => Record<string, unknown>
+    scopeFromListQuery: (parsed: Record<string, unknown>) => Record<string, unknown>
       resolvePagination: (parsed: Record<string, unknown>) => { limit: number; offset: number }
     }
     const window = serviceWithPrivate.resolvePagination(serviceWithPrivate.parseListQuery(query))
@@ -1198,10 +1200,11 @@ describe('ActionLogService correlation key filter', () => {
     const fakeEm = { getKysely: () => ({ selectFrom: () => builder }) }
     const service = new ActionLogService(fakeEm as unknown as ConstructorParameters<typeof ActionLogService>[0])
     const internals = service as unknown as {
-      buildListQuery: (parsed: Record<string, unknown>) => unknown
+      buildListQuery: (scope: Record<string, unknown>, parsed: Record<string, unknown>) => unknown
       parseListQuery: (input: Record<string, unknown>) => Record<string, unknown>
+      scopeFromListQuery: (parsed: Record<string, unknown>) => Record<string, unknown>
     }
-    internals.buildListQuery(internals.parseListQuery(query))
+    internals.buildListQuery(internals.scopeFromListQuery(internals.parseListQuery(query)), internals.parseListQuery(query))
     return wheres
   }
 
@@ -1276,10 +1279,11 @@ describe('ActionLogService id filter', () => {
     const fakeEm = { getKysely: () => ({ selectFrom: () => builder }) }
     const service = new ActionLogService(fakeEm as unknown as ConstructorParameters<typeof ActionLogService>[0])
     const internals = service as unknown as {
-      buildListQuery: (parsed: Record<string, unknown>) => unknown
+      buildListQuery: (scope: Record<string, unknown>, parsed: Record<string, unknown>) => unknown
       parseListQuery: (input: Record<string, unknown>) => Record<string, unknown>
+      scopeFromListQuery: (parsed: Record<string, unknown>) => Record<string, unknown>
     }
-    internals.buildListQuery(internals.parseListQuery(query))
+    internals.buildListQuery(internals.scopeFromListQuery(internals.parseListQuery(query)), internals.parseListQuery(query))
     return wheres
   }
 
