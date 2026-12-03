@@ -7,6 +7,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveDocumentLogoUrl } from '@open-mercato/core/modules/directory/lib/documentLogo'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { badRequest, CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -22,6 +23,7 @@ import {
 } from '../../../data/validators'
 import {
   QUOTE_CUSTOMER_SETTINGS_COMMAND_ID,
+  QUOTE_CUSTOMER_SETTINGS_RESOURCE_KIND,
   type QuoteCustomerSettingsSaveResult,
 } from '../../../commands/settings'
 import { loadQuoteCustomerSettings, type EffectiveQuoteCustomerSettings } from '../../../lib/quoteViewTracking'
@@ -153,8 +155,10 @@ export async function PUT(req: Request, routeContext?: QuoteCustomerSettingsRout
 
     const commandInput = quoteCustomerSettingsSaveSchema.parse({ ...parsed, tenantId, organizationId })
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
-    const response = await commandBus.execute(QUOTE_CUSTOMER_SETTINGS_COMMAND_ID, { input: commandInput, ctx })
-    const result = (response as { result?: QuoteCustomerSettingsSaveResult }).result
+    const { result, logEntry } = await commandBus.execute<typeof commandInput, QuoteCustomerSettingsSaveResult>(
+      QUOTE_CUSTOMER_SETTINGS_COMMAND_ID,
+      { input: commandInput, ctx },
+    )
 
     await registerQuoteViewRetentionSchedule(ctx.container)
     try {
@@ -179,7 +183,26 @@ export async function PUT(req: Request, routeContext?: QuoteCustomerSettingsRout
       updatedAt: saved.updatedAt,
       documentLogo: { qualifies: await documentLogoQualifies(em, tenantId, organizationId) },
     }
-    return NextResponse.json(body)
+    const jsonResponse = NextResponse.json(body)
+    if (logEntry?.undoToken && logEntry?.id && logEntry?.commandId) {
+      jsonResponse.headers.set(
+        'x-om-operation',
+        serializeOperationMetadata({
+          id: logEntry.id,
+          undoToken: logEntry.undoToken,
+          commandId: logEntry.commandId,
+          actionLabel: logEntry.actionLabel ?? null,
+          resourceKind: logEntry.resourceKind ?? QUOTE_CUSTOMER_SETTINGS_RESOURCE_KIND,
+          resourceId: logEntry.resourceId ?? organizationId,
+          executedAt: logEntry.createdAt instanceof Date
+            ? logEntry.createdAt.toISOString()
+            : typeof logEntry.createdAt === 'string'
+              ? logEntry.createdAt
+              : new Date().toISOString(),
+        }),
+      )
+    }
+    return jsonResponse
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
