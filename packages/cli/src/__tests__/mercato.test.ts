@@ -1030,11 +1030,13 @@ function initDatabaseQuery(rows: Array<Record<string, string>>) {
 
 describe('init command failure output', () => {
   const originalDatabaseUrl = process.env.DATABASE_URL
+  const originalFallbackKey = process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
 
   beforeEach(() => {
     jest.restoreAllMocks()
     jest.resetModules()
     process.env.DATABASE_URL = 'postgres://postgres:secret@127.0.0.1:5432/open_mercato'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'init-test-fallback-key'
   })
 
   afterEach(() => {
@@ -1049,6 +1051,8 @@ describe('init command failure output', () => {
 
   afterAll(() => {
     process.env.DATABASE_URL = originalDatabaseUrl
+    if (originalFallbackKey === undefined) delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    else process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = originalFallbackKey
   })
 
   it('shows a targeted message when init cannot reach postgres', async () => {

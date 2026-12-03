@@ -12,6 +12,7 @@ describe('guarded init uses the effective child database before mutation', () =>
   const originalInitFlow = process.env.OM_INIT_FLOW
   const originalReinstall = process.env.OM_INIT_REINSTALL
   const originalSuperadminPassword = process.env.OM_INIT_SUPERADMIN_PASSWORD
+  const originalFallbackKey = process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
   let directory: string
   let proofPath: string
   const query = jest.fn()
@@ -30,6 +31,7 @@ describe('guarded init uses the effective child database before mutation', () =>
     process.env.DATABASE_URL = ownedUrl
     process.env.REDIS_URL = ''
     process.env.OM_INIT_SUPERADMIN_PASSWORD = 'Guard-Test-Password-2026!'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'init-test-fallback-key'
     connect.mockReset().mockResolvedValue(undefined)
     end.mockReset().mockResolvedValue(undefined)
     query.mockReset().mockResolvedValue({ rows: [{ database_name: 'owned_fixture', ownership_marker: 'not-owned' }] })
@@ -53,7 +55,7 @@ describe('guarded init uses the effective child database before mutation', () =>
     rmSync(directory, { recursive: true, force: true })
     if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL
     else process.env.DATABASE_URL = originalDatabaseUrl
-    for (const [key, value] of Object.entries({ NODE_ENV: originalNodeEnv, REDIS_URL: originalRedisUrl, OM_INIT_FLOW: originalInitFlow, OM_INIT_REINSTALL: originalReinstall, OM_INIT_SUPERADMIN_PASSWORD: originalSuperadminPassword })) {
+    for (const [key, value] of Object.entries({ NODE_ENV: originalNodeEnv, REDIS_URL: originalRedisUrl, OM_INIT_FLOW: originalInitFlow, OM_INIT_REINSTALL: originalReinstall, OM_INIT_SUPERADMIN_PASSWORD: originalSuperadminPassword, TENANT_DATA_ENCRYPTION_FALLBACK_KEY: originalFallbackKey })) {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
     }
