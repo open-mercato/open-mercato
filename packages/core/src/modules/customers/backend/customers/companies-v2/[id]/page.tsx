@@ -577,6 +577,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
                 {activeTab === 'relationships' && companyId && (
                   <CompanyLinksSection
+                    key={companyId}
                     companyId={companyId}
                     companyName={companyDisplayName}
                     companyOrganizationId={data.company.organizationId ?? null}
