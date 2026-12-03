@@ -39,7 +39,7 @@ function getTokenScope(token: string): { tenantId: string; organizationId: strin
  *
  * Verifies that an attachment on an internal message:
  * - is downloadable (200, private/no-store) by the sender and active recipient;
- * - is denied to any same-organization non-participant (both narrow CRM-only roles and
+ * - is denied to any same-organization non-participant (both narrow attachment-view roles and
  *   roles holding attachments.view/attachments.manage/messages.view/messages.compose);
  * - cannot be discovered via record/library endpoints, deleted, or hijacked via compose;
  * - allows a forwarded message's recipient to download the forwarded copy while still
@@ -67,12 +67,12 @@ test.describe('TC-MSG-ATTACH-ACCESS-001: Internal message attachment access cont
       const employeeUserId = decodeJwtSubject(employeeToken)
       const scope = getTokenScope(adminToken)
 
-      // 1. Create a narrow same-org non-participant (CRM view only, matching reported repro)
+      // 1. Create a narrow same-org non-participant with attachment-view access
       const narrowRoleName = `qa_msg_att_narrow_${stamp}`
       narrowRoleId = await createRoleFixture(request, adminToken, { name: narrowRoleName, tenantId: scope.tenantId })
       await setRoleAclFeatures(request, adminToken, {
         roleId: narrowRoleId,
-        features: ['customers.companies.view', 'customers.activities.view', 'customers.people.view'],
+        features: ['attachments.view'],
       })
       const narrowEmail = `qa-msg-att-narrow-${stamp}@example.com`
       const userPassword = 'QaValid1!Pass'
@@ -141,7 +141,7 @@ test.describe('TC-MSG-ATTACH-ACCESS-001: Internal message attachment access cont
         expect((await res.body()).toString('utf8')).toBe(secretContent)
       }
 
-      // 5. Same-org non-participant with narrow CRM role cannot download the attachment
+      // 5. Same-org non-participant with attachment-view access cannot download the attachment
       const narrowRes = await apiRequest(request, 'GET', `/api/attachments/file/${attachmentId}`, { token: narrowToken })
       expect([403, 404]).toContain(narrowRes.status())
       expect((await narrowRes.body()).toString('utf8')).not.toContain(secretContent)
