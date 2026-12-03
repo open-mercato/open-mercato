@@ -60,27 +60,51 @@ function isUsableDekKey(key: string | null): boolean {
   return typeof key === 'string' && Buffer.from(key, 'base64').byteLength === 32
 }
 
-async function resolveDekKey(
+function writeKeyCacheEntry(tenantId: string): string {
+  return `write:${tenantId}`
+}
+
+async function resolveReadDekKey(
   service: TenantDataEncryptionService | null,
   tenantId: string | null | undefined,
   cache?: Map<string | null, string | null>,
-  opts?: { createIfMissing?: boolean },
 ): Promise<string | null> {
   const scopedTenantId = tenantId ?? null
   if (!service || !service.isEnabled() || !scopedTenantId) return null
-  if (cache?.has(scopedTenantId)) {
-    const cached = cache.get(scopedTenantId) ?? null
-    if (!opts?.createIfMissing || isUsableDekKey(cached)) return cached
+  if (cache?.has(scopedTenantId)) return cache.get(scopedTenantId) ?? null
+  const [current] = await service.getReadDeks(scopedTenantId)
+  const key = current?.key ?? null
+  cache?.set(scopedTenantId, key)
+  return key
+}
+
+async function resolveWriteDekKey(
+  service: TenantDataEncryptionService | null,
+  tenantId: string | null | undefined,
+  cache?: Map<string | null, string | null>,
+): Promise<string | null> {
+  const scopedTenantId = tenantId ?? null
+  if (!service || !service.isEnabled() || !scopedTenantId) return null
+  const cacheEntry = writeKeyCacheEntry(scopedTenantId)
+  if (cache?.has(cacheEntry)) {
+    const cached = cache.get(cacheEntry) ?? null
+    if (isUsableDekKey(cached)) return cached
   }
-  const dek = await service.getDek(scopedTenantId)
+  const dek = await service.getWriteDek(scopedTenantId)
   let key = dek?.key ?? null
-  if (!key && opts?.createIfMissing && typeof service.createDek === 'function') {
+  if (!key && typeof service.createDek === 'function') {
     const created = await service.createDek(scopedTenantId)
     key = created?.key ?? null
   }
-  if (opts?.createIfMissing && !isUsableDekKey(key)) key = null
-  cache?.set(scopedTenantId, key)
+  if (!isUsableDekKey(key)) key = null
+  cache?.set(cacheEntry, key)
+  if (key && cache && !cache.get(scopedTenantId)) cache.set(scopedTenantId, key)
   return key
+}
+
+/** @internal Seeds a per-call key cache with the write key a caller already resolved. */
+export function seedWriteKeyCache(cache: Map<string | null, string | null>, tenantId: string, key: string): void {
+  cache.set(writeKeyCacheEntry(tenantId), key)
 }
 
 // Throttle rejection warnings by tenant, entity and field until the tenant's key recovers.
@@ -153,7 +177,7 @@ export async function encryptCustomFieldValue(
   let key: string | null = null
   let cause: unknown
   try {
-    key = await resolveDekKey(service, tenantId, cache, { createIfMissing: true })
+    key = await resolveWriteDekKey(service, tenantId, cache)
   } catch (error) {
     cause = error
   }
@@ -197,7 +221,7 @@ export async function decryptCustomFieldValue(
   if (value === undefined || value === null || typeof value !== 'string') return value
   let key: string | null
   try {
-    key = await resolveDekKey(service, tenantId, cache)
+    key = await resolveReadDekKey(service, tenantId, cache)
   } catch (error) {
     if (tenantId && options?.writeContext && isTenantDataEncryptionEnabled()) {
       rejectEncryptedWrite(tenantId, options.writeContext, error)

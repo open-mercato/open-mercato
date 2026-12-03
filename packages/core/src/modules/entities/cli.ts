@@ -757,7 +757,7 @@ const rotateEncryptionKey: ModuleCli = {
     const hasExistingDek = async (tenantId: string): Promise<boolean> => {
       const cached = dekAvailability.get(tenantId)
       if (cached !== undefined) return cached
-      const available = Boolean(await encryptionService.getDek(tenantId))
+      const available = Boolean(await encryptionService.getWriteDek(tenantId))
       dekAvailability.set(tenantId, available)
       if (!available) {
         rotationNotice(
@@ -789,7 +789,7 @@ const rotateEncryptionKey: ModuleCli = {
       const committedWrites: Array<{ row: Record<string, unknown>; updates: Record<string, unknown> }> = []
       const dekAvailable = dryRun ? await hasExistingDek(scope.tenantId) : true
       // The scope pins one tenant, so the current DEK is the same for every row here.
-      const currentDek = rotate && oldKms ? await encryptionService.getDek(scope.tenantId) : null
+      const currentDek = rotate && oldKms ? await encryptionService.getWriteDek(scope.tenantId) : null
       for (const originalRow of batch) {
         providers?.signal?.throwIfAborted()
         const row = decodeEncryptionRow(originalRow, columns)
@@ -1513,7 +1513,7 @@ const backfillSystemEncryption: ModuleCli = {
       // Same dry-run guarantee as rotate-encryption-key: previewing must not make
       // the KMS provision this entity's system DEK as a side effect (#5950).
       const systemDekAvailable = dryRun
-        ? Boolean(await encryptionService.getDek(resolveEncryptionKeyId(entityId, 'system', null)))
+        ? Boolean(await encryptionService.getWriteDek(resolveEncryptionKeyId(entityId, 'system', null)))
         : true
       if (!systemDekAvailable) {
         console.warn(

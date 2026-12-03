@@ -11,7 +11,7 @@ const BATCH_SIZE = 500
 
 type LookupColumns = { source: string; hash: string }
 type LookupSources = { hash: string; sources: Set<string> }
-type EncryptionReader = Pick<TenantDataEncryptionService, 'getDek' | 'getLookupHashRules'>
+type EncryptionReader = Pick<TenantDataEncryptionService, 'getReadDeks' | 'getLookupHashRules'>
 type Row = Record<string, unknown>
 
 function findColumn(meta: EntityMetadata, field: string): string | undefined {
@@ -53,13 +53,13 @@ async function readLookupSource(
 ): Promise<string | undefined> {
   if (typeof stored !== 'string') return JSON.stringify(stored)
   if (!stored.endsWith(':v1') || stored.split(':').length !== 4) return stored
-  const dek = await encryption.getDek(keyId)
-  if (!dek) throw new Error(`[internal] No data-encryption key is available for ${location}. Restore key access and retry.`)
-  const plaintext = decryptWithAesGcm(stored, dek.key)
-  if (plaintext === null) {
-    throw new Error(`[internal] Cannot decrypt ${location} during lookup rehashing. Restore the correct data-encryption key and retry.`)
+  const deks = await encryption.getReadDeks(keyId)
+  if (!deks.length) throw new Error(`[internal] No data-encryption key is available for ${location}. Restore key access and retry.`)
+  for (const dek of deks) {
+    const plaintext = decryptWithAesGcm(stored, dek.key)
+    if (plaintext !== null) return decryptWithAesGcm(plaintext, dek.key) ?? plaintext
   }
-  return decryptWithAesGcm(plaintext, dek.key) ?? plaintext
+  throw new Error(`[internal] Cannot decrypt ${location} during lookup rehashing. Restore the correct data-encryption key and retry.`)
 }
 
 function toComparisonValue(value: unknown): unknown {

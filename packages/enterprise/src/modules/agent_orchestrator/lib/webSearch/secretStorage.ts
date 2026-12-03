@@ -40,10 +40,10 @@ import {
 /** The subset of `TenantDataEncryptionService` this needs. */
 type EncryptionServiceLike = {
   isEnabled(): boolean
-  getDek(tenantId: string | null | undefined): Promise<{ key: string } | null>
+  getWriteDek(keyId: string | null | undefined): Promise<{ key: string } | null>
   createDek(tenantId: string): Promise<{ key: string } | null>
-  /** Current key first, then any key still accepted for reads (mid-rotation). Optional on older services. */
-  getReadDeks?(keyId: string | null | undefined): Promise<Array<{ key: string }>>
+  /** Current key first, then any key still accepted for reads (mid-rotation or fallback-sealed). */
+  getReadDeks(keyId: string | null | undefined): Promise<Array<{ key: string }>>
 }
 
 export type AdapterSecretField = { name: string; secret?: boolean }
@@ -86,7 +86,7 @@ async function resolveDek(
   const service = resolveEncryptionService(container)
   if (!service || !service.isEnabled() || !tenantId) return null
   try {
-    const existing = await service.getDek(tenantId)
+    const existing = await service.getWriteDek(tenantId)
     if (existing?.key) return existing.key
     if (!options.createIfMissing) return null
     const created = await service.createDek(tenantId)
@@ -105,11 +105,7 @@ async function resolveReadDeks(container: AwilixContainer, tenantId: string | nu
   const service = resolveEncryptionService(container)
   if (!service || !service.isEnabled() || !tenantId) return []
   try {
-    if (typeof service.getReadDeks === 'function') {
-      return (await service.getReadDeks(tenantId)).map((dek) => dek.key).filter((key) => !!key)
-    }
-    const current = await service.getDek(tenantId)
-    return current?.key ? [current.key] : []
+    return (await service.getReadDeks(tenantId)).map((dek) => dek.key).filter((key) => !!key)
   } catch {
     return []
   }

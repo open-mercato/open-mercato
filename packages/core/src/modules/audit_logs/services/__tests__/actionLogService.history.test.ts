@@ -85,13 +85,13 @@ test('normalizes an authorized fallback row and decrypts once under its actual o
   const snapshotAfter = JSON.stringify({ entity: { label: encryptedLabel } })
   const encryption = {
     isEnabled: jest.fn().mockReturnValue(true),
-    getDek: jest.fn().mockResolvedValue({ key }),
+    getReadDeks: jest.fn().mockResolvedValue([{ key }]),
     decryptEntityPayload: jest.fn().mockResolvedValue({ changesJson, snapshotAfter }),
   }
   const { service, executeQuery } = fixture(encryption as unknown as TenantDataEncryptionService)
 
   await expect(service.findResourceHistoryById(tenantLevel, rowId)).resolves.toBeNull()
-  expect(encryption.getDek).not.toHaveBeenCalled()
+  expect(encryption.getReadDeks).not.toHaveBeenCalled()
 
   executeQuery.mockResolvedValue({
     rows: [{
@@ -113,8 +113,8 @@ test('normalizes an authorized fallback row and decrypts once under its actual o
     snapshotBefore: { entity: { label: 'Before label' } },
     snapshotAfter: { entity: { label: 'Incoming label' } },
   })
-  expect(encryption.getDek).toHaveBeenCalledTimes(1)
-  expect(encryption.getDek).toHaveBeenCalledWith(tenantId)
+  expect(encryption.getReadDeks).toHaveBeenCalledTimes(1)
+  expect(encryption.getReadDeks).toHaveBeenCalledWith(tenantId)
   expect(encryption.decryptEntityPayload).toHaveBeenCalledTimes(1)
   expect(encryption.decryptEntityPayload).toHaveBeenCalledWith(
     'audit_logs:action_log', expect.any(Object), tenantId, organizationId, expect.any(Object),
@@ -124,7 +124,7 @@ test('normalizes an authorized fallback row and decrypts once under its actual o
 test('propagates a lookup failure and retains safe metadata after a payload decryption failure', async () => {
   const encryption = {
     isEnabled: jest.fn().mockReturnValue(true),
-    getDek: jest.fn().mockRejectedValue(new Error('decryption error containing raw provider details')),
+    getReadDeks: jest.fn().mockRejectedValue(new Error('decryption error containing raw provider details')),
   } as unknown as TenantDataEncryptionService
   const { service, executeQuery } = fixture(encryption)
   const queryError = new Error('database unavailable')
@@ -165,7 +165,7 @@ test('propagates a lookup failure and retains safe metadata after a payload decr
 })
 
 test('returns only metadata for message conflict history when no viewer is available', async () => {
-  const encryption = { isEnabled: jest.fn().mockReturnValue(true), getDek: jest.fn() }
+  const encryption = { isEnabled: jest.fn().mockReturnValue(true), getReadDeks: jest.fn() }
   const { executeQuery, service } = fixture(encryption as unknown as TenantDataEncryptionService)
   const createdAt = new Date('2026-11-24T10:00:00.000Z')
   executeQuery.mockResolvedValue({ rows: [{
@@ -184,5 +184,5 @@ test('returns only metadata for message conflict history when no viewer is avail
   await expect(service.findLatestResourceHistory(resourceQuery)).resolves.toEqual(expected)
   await expect(service.findLatestActorHistory(resourceQuery, actorUserId)).resolves.toEqual(expected)
   await expect(service.findResourceHistoryById(resourceQuery, rowId)).resolves.toEqual(expected)
-  expect(encryption.getDek).not.toHaveBeenCalled()
+  expect(encryption.getReadDeks).not.toHaveBeenCalled()
 })

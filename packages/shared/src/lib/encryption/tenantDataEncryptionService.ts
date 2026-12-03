@@ -325,7 +325,25 @@ export class TenantDataEncryptionService {
     return Date.now() - dek.fetchedAt > DEK_CACHE_TTL_MS
   }
 
+  /**
+   * @deprecated Use `getReadDeks(keyId)` to decrypt and `getWriteDek(keyId)` to choose the key a
+   * write seals under. Kept with today's results (the legacy key selection and cache).
+   */
   async getDek(tenantId: string | null | undefined): Promise<TenantDek | null> {
+    return this.getLegacyDek(tenantId)
+  }
+
+  /**
+   * The one key a write for `keyId` may seal under. Never provisions a key: a tenant without a DEK
+   * gets `null`. A throwing lookup propagates. Until the strict write resolver ships this is the
+   * legacy selection (Vault key, else the derived key) on the shared legacy cache, so a derived key
+   * may still be returned during a Vault outage.
+   */
+  async getWriteDek(keyId: string | null | undefined): Promise<TenantDek | null> {
+    return this.getLegacyDek(keyId)
+  }
+
+  private async getLegacyDek(tenantId: string | null | undefined): Promise<TenantDek | null> {
     if (!tenantId) return null
     const cached = this.dekCache.get(tenantId)
     if (cached && !this.isDekExpired(cached)) return cached
@@ -354,7 +372,7 @@ export class TenantDataEncryptionService {
     tenantId: string | null,
     options?: { createIfMissing?: boolean }
   ): Promise<TenantDek | null> {
-    const existing = await this.getDek(tenantId)
+    const existing = await this.getLegacyDek(tenantId)
     if (existing || !tenantId) return existing ?? null
     if (options?.createIfMissing === false) return null
     if (typeof this.kms.createTenantDek !== 'function') return existing ?? null
@@ -375,6 +393,10 @@ export class TenantDataEncryptionService {
     }
   }
 
+  /**
+   * @deprecated Provisioning moves to the write-key resolver; until then keep using it only after
+   * `getWriteDek()` returned `null` on a write path. Kept with today's results.
+   */
   async createDek(tenantId: string): Promise<TenantDek | null> {
     const dek = await this.kms.createTenantDek(tenantId)
     if (dek) this.dekCache.set(tenantId, dek)
@@ -388,7 +410,7 @@ export class TenantDataEncryptionService {
    */
   async getReadDeks(keyId: string | null | undefined): Promise<TenantDek[]> {
     if (!keyId) return []
-    const current = await this.getDek(keyId)
+    const current = await this.getLegacyDek(keyId)
     const others = await this.getOtherReadDeks(keyId, current)
     return current ? [current, ...others] : others
   }
@@ -853,7 +875,7 @@ export class TenantDataEncryptionService {
       return payload
     }
     const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
-    const dek = await this.getDek(keyId)
+    const dek = await this.getLegacyDek(keyId)
     if (!dek) {
       debug('⚠️ decrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
       return payload

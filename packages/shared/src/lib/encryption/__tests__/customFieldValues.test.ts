@@ -16,7 +16,8 @@ describe('customFieldValues encryption helpers', () => {
   it('encrypts and decrypts primitives when enabled', async () => {
     const service = {
       isEnabled: () => true,
-      getDek: async () => ({ key: fixedKey }),
+      getWriteDek: async () => ({ key: fixedKey }),
+      getReadDeks: async () => [{ key: fixedKey }],
     } as any
     const cache = new Map<string | null, string | null>()
 
@@ -34,7 +35,8 @@ describe('customFieldValues encryption helpers', () => {
     let created = false
     const service = {
       isEnabled: () => true,
-      getDek: jest.fn(async () => (created ? { key: fixedKey } : null)),
+      getWriteDek: jest.fn(async () => (created ? { key: fixedKey } : null)),
+      getReadDeks: jest.fn(async () => (created ? [{ key: fixedKey }] : [])),
       createDek: jest.fn(async () => {
         created = true
         return { key: fixedKey }
@@ -54,7 +56,8 @@ describe('customFieldValues encryption helpers', () => {
   it('preserves reads without an available key and writes without a tenant', async () => {
     const disabledService = {
       isEnabled: () => false,
-      getDek: async () => ({ key: fixedKey }),
+      getWriteDek: async () => ({ key: fixedKey }),
+      getReadDeks: async () => [{ key: fixedKey }],
     } as any
     expect(await decryptCustomFieldValue('plain', 'tenant-1', disabledService)).toBe('plain')
     expect(await encryptCustomFieldValue('plain', null, disabledService)).toBe('plain')
@@ -63,7 +66,8 @@ describe('customFieldValues encryption helpers', () => {
   it('preserves text-typed values verbatim when kind is provided (regression: issue #1734)', async () => {
     const service = {
       isEnabled: () => true,
-      getDek: async () => ({ key: fixedKey }),
+      getWriteDek: async () => ({ key: fixedKey }),
+      getReadDeks: async () => [{ key: fixedKey }],
     } as any
     const cache = new Map<string | null, string | null>()
 
@@ -84,7 +88,8 @@ describe('customFieldValues encryption helpers', () => {
   it('keeps an all-digit phone value a string instead of coercing it to a number (#62)', async () => {
     const service = {
       isEnabled: () => true,
-      getDek: async () => ({ key: fixedKey }),
+      getWriteDek: async () => ({ key: fixedKey }),
+      getReadDeks: async () => [{ key: fixedKey }],
     } as any
     const cache = new Map<string | null, string | null>()
 
@@ -100,7 +105,8 @@ describe('customFieldValues encryption helpers', () => {
   it('still parses typed kinds (integer/float/boolean) so legacy round-trip stays correct', async () => {
     const service = {
       isEnabled: () => true,
-      getDek: async () => ({ key: fixedKey }),
+      getWriteDek: async () => ({ key: fixedKey }),
+      getReadDeks: async () => [{ key: fixedKey }],
     } as any
     const cache = new Map<string | null, string | null>()
 

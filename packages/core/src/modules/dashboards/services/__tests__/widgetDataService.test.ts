@@ -441,7 +441,7 @@ describe('WidgetDataService encrypted group sources', () => {
       getEncryptedFieldNames: jest.fn(async () =>
         typeof encryptedFields === 'function' ? encryptedFields() : encryptedFields,
       ),
-      getDek: jest.fn(async () => (tenantDek ? { key: tenantDek } : null)),
+      getReadDeks: jest.fn(async () => (tenantDek ? [{ key: tenantDek }] : [])),
     })
 
     const em = {

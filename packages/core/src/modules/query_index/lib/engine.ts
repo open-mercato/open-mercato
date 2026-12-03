@@ -2437,8 +2437,8 @@ export class HybridQueryEngine implements QueryEngine {
 
     const normalizedFilters = normalizeFilters(opts.filters)
     const encryptionService = resolveDecryptEnabled(opts) ? this.getEncryptionService() : null
-    const documentEncryptionService = encryptionService && 'getDek' in encryptionService
-      && typeof encryptionService.getDek === 'function' && typeof encryptionService.isEnabled === 'function'
+    const documentEncryptionService = encryptionService && 'getReadDeks' in encryptionService
+      && typeof encryptionService.getReadDeks === 'function' && typeof encryptionService.isEnabled === 'function'
       ? encryptionService as TenantDataEncryptionService
       : null
     const definitions = encryptionService ? await this.resolveCustomFieldDefs([entity], opts.tenantId, true) : []

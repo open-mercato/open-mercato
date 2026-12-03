@@ -18,7 +18,7 @@ jest.mock('@open-mercato/shared/lib/encryption/aes', () => ({
 jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
   TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
     isEnabled: () => true,
-    getDek,
+    getWriteDek: getDek,
     encryptEntityPayload,
   })),
 }))
