@@ -268,23 +268,25 @@ describe('GET /api/audit_logs/audit-logs/access actor scope and organization sco
     expect(listQuery()).toEqual(expect.objectContaining({ organizationId: undefined, organizationIds: [orgA, orgB], actorUserId: undefined }))
   })
 
-  it('passes an empty organization set (fail closed) when a restricted auditor sees no organizations', async () => {
+  it('returns an empty page without reading (fail closed) when a restricted auditor sees no organizations', async () => {
     await arrange({ canViewTenant: true, organizationId: null, allowedIds: [] })
-    await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/access?actorScope=all'))
-    expect(listQuery().organizationIds).toEqual([])
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/access?actorScope=all'))
+    expect(res.status).toBe(200)
+    expect(mockAccess.list).not.toHaveBeenCalled()
+    expect((await res.json()).items).toEqual([])
   })
 
   it('applies the same organization restriction to an explicit foreign actorUserId', async () => {
     await arrange({ canViewTenant: true, organizationId: null, allowedIds: [] })
-    await GET(makeRequest(`http://localhost/api/audit_logs/audit-logs/access?actorUserId=${otherActorId}`))
-    expect(listQuery()).toEqual(expect.objectContaining({ actorUserId: otherActorId, organizationIds: [] }))
+    const res = await GET(makeRequest(`http://localhost/api/audit_logs/audit-logs/access?actorUserId=${otherActorId}`))
+    expect(res.status).toBe(200)
+    expect(mockAccess.list).not.toHaveBeenCalled()
   })
 
-  it('leaves an own-entries read unrestricted by organization set, as before', async () => {
+  it('restricts an own-entries read without an effective organization to the visible organizations (R4a)', async () => {
     await arrange({ canViewTenant: true, organizationId: null, allowedIds: [orgA] })
     await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/access'))
-    expect(listQuery().organizationIds).toBeUndefined()
-    expect(listQuery().actorUserId).toBe(viewerId)
+    expect(listQuery()).toEqual(expect.objectContaining({ organizationId: orgA, actorUserId: viewerId }))
   })
 
   it('checks audit_logs.view_tenant against the organization actually queried', async () => {

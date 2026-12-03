@@ -10,7 +10,7 @@ import type { ReadScopeData } from '@open-mercato/shared/lib/auth/readScope'
  * outcome changes with the migration carries a before/after pair; `ROUTES_USE_READ_SCOPE`
  * selects which side the route tests assert.
  */
-export const ROUTES_USE_READ_SCOPE = false
+export const ROUTES_USE_READ_SCOPE = true
 
 export const TENANT = '11111111-1111-4111-8111-111111111111'
 export const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -366,21 +366,48 @@ function variantsFor(kind: CharacterizationHarness['kind']): Variant[] {
  * predicate handed to the log service, and the organization `audit_logs.view_tenant` is
  * checked against (spec actor-visibility table).
  */
+type ServiceShape = 'service with listScoped' | 'service replaced without listScoped'
+
+const SERVICE_SHAPES: ServiceShape[] = ['service with listScoped', 'service replaced without listScoped']
+
+function scopeIdsForSchema(scope: ReadScopeData): Record<string, unknown> {
+  if (scope.kind === 'none') return {}
+  const ids = scope.organizations.kind === 'some' ? scope.organizations.ids : []
+  return {
+    tenantId: scope.kind === 'tenant' ? scope.tenantId : undefined,
+    organizationId: ids.length === 1 ? ids[0] : undefined,
+  }
+}
+
+function installServiceShape(harness: CharacterizationHarness, shape: ServiceShape): void {
+  const service = harness.service as { list: jest.Mock; listScoped?: jest.Mock }
+  harness.service.list.mockReset()
+  harness.service.list.mockImplementation(async (query: unknown) => {
+    harness.listSchema.parse(query)
+    return EMPTY_PAGE
+  })
+  if (shape === 'service replaced without listScoped') {
+    delete service.listScoped
+    return
+  }
+  service.listScoped = jest.fn(async (scope: ReadScopeData, filters: Record<string, unknown>) => {
+    harness.listSchema.parse({ ...filters, ...scopeIdsForSchema(scope) })
+    return EMPTY_PAGE
+  })
+}
+
 export function describeReadScopeCharacterization(harness: CharacterizationHarness): void {
-  describe(`${harness.label} read scope characterization`, () => {
+  describe.each(SERVICE_SHAPES)(`${harness.label} read scope characterization (%s)`, (shape) => {
+    afterAll(() => {
+      delete (harness.service as { listScoped?: jest.Mock }).listScoped
+    })
     const rows = READ_SCOPE_CASES.flatMap((testCase) => variantsFor(harness.kind)
       .map((variant) => ({ testCase, variant, outcome: variant.outcome(testCase) }))
       .filter((row): row is { testCase: ReadScopeCase; variant: Variant; outcome: RouteOutcome } => row.outcome !== undefined)
       .map((row) => [`${row.testCase.rule} (${row.variant.name})`, row] as const))
 
     it.each(rows)('%s', async (_name, { testCase, variant, outcome }) => {
-      harness.service.list.mockReset()
-      harness.service.list.mockImplementation(async (query: unknown) => {
-        harness.listSchema.parse(query)
-        return EMPTY_PAGE
-      })
-      harness.service.listScoped?.mockReset()
-      harness.service.listScoped?.mockResolvedValue(EMPTY_PAGE)
+      installServiceShape(harness, shape)
       harness.rbac.userHasAllFeatures.mockReset()
       harness.rbac.userHasAllFeatures.mockResolvedValue(variant.viewTenant)
       harness.rbac.resolveFeatureOrganizationAccess.mockReset()
@@ -417,11 +444,7 @@ export function describeReadScopeCharacterization(harness: CharacterizationHarne
     })
 
     it('answers 400 with the uuid issue for an honored organization id that is not a UUID', async () => {
-      harness.service.list.mockReset()
-      harness.service.list.mockImplementation(async (query: unknown) => {
-        harness.listSchema.parse(query)
-        return EMPTY_PAGE
-      })
+      installServiceShape(harness, shape)
       harness.rbac.userHasAllFeatures.mockReset()
       harness.rbac.userHasAllFeatures.mockResolvedValue(true)
       harness.setAuth(tenantAuth(ORG_A))
