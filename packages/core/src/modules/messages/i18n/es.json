@@ -111,6 +111,7 @@
   "messages.email.preview": "Recibiste un mensaje en Open Mercato",
   "messages.email.sentAt": "Enviado",
   "messages.email.viewCta": "Ver mensaje",
+  "messages.errors.accessDenied": "Acceso denegado",
   "messages.errors.actionFailed": "No se pudo ejecutar la acción.",
   "messages.errors.archiveSenderMessageUnsupported": "No puedes archivar mensajes que enviaste.",
   "messages.errors.attachmentAccessDenied": "No puedes adjuntar uno o más de estos archivos.",

@@ -30,7 +30,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key,
+    t: (key: string, fallback?: string) => key === 'messages.errors.accessDenied' ? 'Translated channel denial' : fallback ?? key,
     translate: (_key: string, fallback?: string) => fallback ?? _key,
   })),
 }))
@@ -676,6 +676,9 @@ describe('messages /api/messages/[id] PATCH', () => {
       )
     } else {
       expect(commandBus.execute).not.toHaveBeenCalled()
+      if (emailGranted && !threadAccess) {
+        expect(await response.json()).toEqual({ error: 'Translated channel denial' })
+      }
     }
   })
 })

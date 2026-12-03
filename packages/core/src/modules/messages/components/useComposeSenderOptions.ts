@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { toComposeSenderOptions } from '../lib/composeSenderOptions'
 
@@ -15,7 +16,8 @@ export function useComposeSenderOptions(enabled = true) {
           headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' },
         })
         return response.ok ? toComposeSenderOptions(response.result?.items) : []
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, { module: 'messages', code: 'messages.compose_sender_options_failed' })
         return []
       }
     },

@@ -414,7 +414,8 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     input.senderChannelId &&
     !(await canPostToChannelThread(ctx, scope, message.threadId ?? message.id))
   ) {
-    return Response.json({ error: 'Access denied' }, { status: 403 })
+    const { t } = await resolveTranslations()
+    return Response.json({ error: t('messages.errors.accessDenied', 'Access denied') }, { status: 403 })
   }
 
   const guardResult = await runMessageMutationGuards(
