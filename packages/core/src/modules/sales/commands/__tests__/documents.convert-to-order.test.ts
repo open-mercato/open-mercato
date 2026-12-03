@@ -639,3 +639,43 @@ describe('sales.quotes.convert_to_order — shipping and surcharge totals', () =
     expect(em.flush).not.toHaveBeenCalled()
   })
 })
+
+describe('sales.quotes.convert_to_order — acceptance source in the audit log', () => {
+  const TENANT = '00000000-0000-4000-8000-0000000000a1'
+  const ORG = '00000000-0000-4000-8000-0000000000a2'
+  const QUOTE = '00000000-0000-4000-8000-0000000000a3'
+  const PORTAL_USER = '00000000-0000-4000-8000-0000000000a4'
+  const ORDER = '00000000-0000-4000-8000-0000000000a5'
+
+  beforeAll(async () => {
+    if (!commandRegistry.get('sales.quotes.convert_to_order')) await import('../documents')
+  })
+
+  async function buildLogFor(input: Record<string, unknown>) {
+    const handler = commandRegistry.get<Record<string, unknown>, ConvertToOrderResult>('sales.quotes.convert_to_order')
+    if (!handler?.buildLog) throw new Error('[internal] convert_to_order has no buildLog')
+    return handler.buildLog({
+      input,
+      result: { orderId: ORDER },
+      ctx: {} as CommandRuntimeContext,
+      snapshots: { before: { quote: { id: QUOTE, tenantId: TENANT, organizationId: ORG } }, after: null },
+    })
+  }
+
+  test('records how the customer accepted the quote next to the undo payload', async () => {
+    const log = await buildLogFor({ quoteId: QUOTE, acceptance: { via: 'portal', customerUserId: PORTAL_USER } })
+    expect(log?.payload).toEqual(
+      expect.objectContaining({
+        acceptance: { via: 'portal', customerUserId: PORTAL_USER },
+        undo: expect.objectContaining({ quote: expect.objectContaining({ quote: expect.objectContaining({ id: QUOTE }) }) }),
+      }),
+    )
+    const publicLog = await buildLogFor({ quoteId: QUOTE, acceptance: { via: 'public_link' } })
+    expect(publicLog?.payload).toEqual(expect.objectContaining({ acceptance: { via: 'public_link' } }))
+  })
+
+  test('a staff conversion carries no acceptance source', async () => {
+    const log = await buildLogFor({ quoteId: QUOTE })
+    expect(log?.payload).not.toHaveProperty('acceptance')
+  })
+})

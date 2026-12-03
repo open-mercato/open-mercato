@@ -1280,7 +1280,6 @@ export const QUOTE_VIEW_PULSE_COUNTER_MAX_SECONDS = 86400
 export const QUOTE_VIEW_SECRET_LENGTH = 43
 export const QUOTE_CUSTOMER_PRIVACY_URL_MAX_LENGTH = 2048
 export const QUOTE_CUSTOMER_PRIVACY_URL_INVALID_KEY = 'sales.settings.quoteCustomer.errors.privacyPolicyUrl'
-export const QUOTE_CUSTOMER_PORTAL_LINKS_UNAVAILABLE_KEY = 'sales.settings.quoteCustomer.errors.portalLinksUnavailable'
 
 const quoteViewStartCounter = z
   .number()
@@ -1318,6 +1317,26 @@ export const quoteViewDiscardSchema = z.object({
 
 export const quoteViewObjectionSchema = z.object({
   token: z.string().uuid(),
+})
+
+export const portalQuoteViewStartSchema = quoteViewStartSchema.omit({ token: true })
+
+export const portalQuoteViewObjectionSchema = z.object({})
+
+export const PORTAL_QUOTE_LIST_MAX_PAGE_SIZE = 50
+
+export const portalQuoteListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(PORTAL_QUOTE_LIST_MAX_PAGE_SIZE).default(20),
+})
+
+export const portalQuoteIdParamsSchema = z.object({
+  id: z.string().uuid(),
+})
+
+export const quoteAcceptanceSourceSchema = z.object({
+  via: z.enum(['public_link', 'portal']),
+  customerUserId: z.string().uuid().optional(),
 })
 
 export const quoteViewIdParamSchema = z.string().uuid()
@@ -1378,10 +1397,7 @@ const quoteCustomerSettingsFields = {
 
 export const quoteCustomerSettingsUpdateSchema = z.object({
   ...quoteCustomerSettingsFields,
-  portalLinksEnabled: z
-    .boolean()
-    .optional()
-    .refine((value) => value !== true, QUOTE_CUSTOMER_PORTAL_LINKS_UNAVAILABLE_KEY),
+  portalLinksEnabled: z.boolean().optional(),
 })
 
 export const quoteCustomerSettingsSaveSchema = scoped.extend({
@@ -1390,6 +1406,9 @@ export const quoteCustomerSettingsSaveSchema = scoped.extend({
 })
 
 export type QuoteViewStartInput = z.infer<typeof quoteViewStartSchema>
+export type PortalQuoteViewStartInput = z.infer<typeof portalQuoteViewStartSchema>
+export type PortalQuoteListQuery = z.infer<typeof portalQuoteListQuerySchema>
+export type QuoteAcceptanceSource = z.infer<typeof quoteAcceptanceSourceSchema>
 export type QuoteViewPulseInput = z.infer<typeof quoteViewPulseSchema>
 export type QuoteViewDocumentQuery = z.infer<typeof quoteViewDocumentQuerySchema>
 export type QuoteViewAccessQuery = z.infer<typeof quoteViewAccessQuerySchema>

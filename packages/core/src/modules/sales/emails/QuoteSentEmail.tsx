@@ -9,6 +9,7 @@ export type QuoteSentEmailCopy = {
   cta: string
   footer: string
   notice?: string
+  signInHint?: string
 }
 
 export type QuoteSentEmailProps = {
@@ -57,6 +58,9 @@ export function QuoteSentEmail({ url, copy }: QuoteSentEmailProps) {
                 {copy.cta}
               </Button>
             </Section>
+          ) : null}
+          {url && copy.signInHint ? (
+            <Text style={{ fontSize: '14px', color: '#334155', margin: '0 0 16px', textAlign: 'center' }}>{copy.signInHint}</Text>
           ) : null}
           <Hr style={{ borderColor: '#e2e8f0', margin: '24px 0' }} />
           <Text style={{ fontSize: '12px', color: '#94a3b8' }}>{copy.footer}</Text>

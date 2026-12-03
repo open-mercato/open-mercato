@@ -856,6 +856,10 @@ export class SalesDocumentSequence {
 @Index({ name: 'sales_quotes_external_reference_hash_idx', properties: ['externalReference'], type: 'hash' })
 @Unique({ name: 'sales_quotes_number_unique', properties: ['organizationId', 'tenantId', 'quoteNumber'] })
 @Unique({ name: 'sales_quotes_acceptance_token_unique', properties: ['acceptanceToken'] })
+@Index({
+  name: 'sales_quotes_sent_to_email_hash_idx',
+  properties: ['tenantId', 'organizationId', 'customerEntityId', 'sentToEmailHash'],
+})
 export class SalesQuote {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -1009,6 +1013,9 @@ export class SalesQuote {
 
   @Property({ name: 'sent_at', type: Date, nullable: true })
   sentAt?: Date | null
+
+  @Property({ name: 'sent_to_email_hash', type: 'text', nullable: true, lazy: true })
+  sentToEmailHash?: string | null
 
   @OneToMany(() => SalesQuoteLine, (line) => line.quote)
   lines = new Collection<SalesQuoteLine>(this)

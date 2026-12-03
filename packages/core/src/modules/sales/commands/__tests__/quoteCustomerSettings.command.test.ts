@@ -183,6 +183,18 @@ describe('sales.settings.quote_customer.save', () => {
     expect(userHasAllFeatures).not.toHaveBeenCalled()
   })
 
+  test('turning portal links on alone needs no extra feature and is stored', async () => {
+    const row = storedRow({ trackingMode: 'notice' })
+    const { ctx, userHasAllFeatures } = setup({ canManage: false, row })
+    const result = await handler().execute(
+      { ...scope, trackingMode: 'notice', retentionDays: 180, portalLinksEnabled: true },
+      ctx,
+    )
+    expect(result.portalLinksEnabled).toBe(true)
+    expect(row.portalLinksEnabled).toBe(true)
+    expect(userHasAllFeatures).not.toHaveBeenCalled()
+  })
+
   const undoPayload: QuoteCustomerSettingsUndoPayload = {
     settingsId: SETTINGS_ID,
     before: { trackingMode: 'off', retentionDays: 180, privacyPolicyUrl: null, portalLinksEnabled: false },

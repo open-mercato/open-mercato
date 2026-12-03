@@ -46,6 +46,9 @@ async function seedSalesTaxRates(em: EntityManager, scope: SeedScope): Promise<v
 }
 
 export const setup: ModuleSetupConfig = {
+  defaultCustomerRoleFeatures: {
+    buyer: ['portal.quotes.accept'],
+  },
   defaultRoleFeatures: {
     admin: ['sales.*', 'sales.documents.number.edit'],
     employee: [

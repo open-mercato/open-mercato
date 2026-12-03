@@ -93,6 +93,7 @@ import {
   creditMemoCreateSchema,
   creditMemoUpdateSchema,
   customerSnapshotSchema,
+  quoteAcceptanceSourceSchema,
   type QuoteCreateInput,
   type QuoteLineCreateInput,
   type QuoteAdjustmentCreateInput,
@@ -7388,6 +7389,7 @@ const quoteConvertToOrderSchema = z.object({
   quoteId: z.string().uuid(),
   orderId: z.string().uuid().optional(),
   orderNumber: z.string().trim().max(191).optional(),
+  acceptance: quoteAcceptanceSourceSchema.optional(),
 });
 
 const convertQuoteToOrderCommand: CommandHandler<
@@ -7788,11 +7790,13 @@ const convertQuoteToOrderCommand: CommandHandler<
       (ctx.container.resolve("em") as EntityManager).fork();
     return loadOrderSnapshot(em, result.orderId);
   },
-  buildLog: async ({ snapshots, result }) => {
+  buildLog: async ({ input, snapshots, result }) => {
     const before = snapshots.before as QuoteGraphSnapshot | undefined;
     const after = snapshots.after as OrderGraphSnapshot | undefined;
     if (!before) return null;
     const { translate } = await resolveTranslations();
+    const parsedInput = quoteConvertToOrderSchema.safeParse(input ?? {});
+    const acceptance = parsedInput.success ? parsedInput.data.acceptance : undefined;
     return {
       actionLabel: translate(
         "sales.audit.quotes.convert",
@@ -7809,6 +7813,7 @@ const convertQuoteToOrderCommand: CommandHandler<
           quote: before,
           order: after ?? null,
         } satisfies QuoteConvertUndoPayload,
+        ...(acceptance ? { acceptance } : {}),
       },
     };
   },

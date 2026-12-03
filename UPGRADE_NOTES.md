@@ -9,6 +9,17 @@ Sales adds optional view tracking for the public quote link and a printable quot
 - **Organization logo on customer documents.** Quotes show the organization logo only when it is set in Branding as an absolute public `https:` URL outside `/api/attachments/...`. A logo uploaded as a file stays private and is not shown to customers.
 - **Rate limits.** The public tracking routes use the optional `RATE_LIMIT_SALES_QUOTE_VIEW_*` variables documented in `apps/mercato/.env.example`. Per-IP limits apply only when `RATE_LIMIT_TRUST_PROXY_DEPTH` is at least 1.
 
+### Portal quote pages and portal links in quote emails
+
+The same release adds customer portal quote pages and, as an opt-in, portal links in quote emails. It ships a second `sales` migration that adds the nullable `sales_quotes.sent_to_email_hash` column and its index.
+
+- **Portal "Quotes" entry.** Portal users whose role holds `portal.quotes.view` (the default `buyer` role) see a new "Quotes" entry in the customer portal. Revoke `portal.quotes.view` from a customer role to hide it.
+- **Which quotes a portal user sees.** A quote is listed only when it is addressed to the user: the user is the person customer, the contact of a company quote, or the company quote was sent to the user's email address. Colleagues at the same company do not see each other's quotes. Company quotes without a contact become visible to their recipient from the first send after the upgrade, because the send now stores a keyed hash of the recipient address; re-send older open quotes to make them visible.
+- **Accepting in the portal.** Accepting needs the new portal feature `portal.quotes.accept`, granted to the default `buyer` role (`portal_admin` already holds `portal.*`). Existing tenants run `yarn mercato customer_accounts sync-customer-role-acls` to receive it.
+- **Portal links in quote emails (opt-in).** "Send portal links to customers with a portal account" in the quote customer settings is off by default, so every quote email keeps its public token link. With it on, a recipient who can sign in to the portal with a password, holds `portal.quotes.view` and `portal.quotes.accept`, and to whom the quote is addressed receives a portal link instead of the token link. Every other recipient keeps the public link. Production installs need `PLATFORM_PORTAL_BASE_URL` for portal links. `POST /api/sales/quotes/send` now also returns `linkTarget: 'portal' | 'public'`.
+- **Deleting a portal user** deletes that user's portal quote visits and objections.
+- **Rate limit.** Portal acceptance uses the optional `RATE_LIMIT_SALES_QUOTES_PORTAL_ACCEPT_*` variables documented in `apps/mercato/.env.example`.
+
 ## Message audit history visibility
 
 Message action history and CSV exports now apply Messages visibility to saved snapshots and change values. Select the message's organization when reading its history. Audit rows remain visible according to audit permissions, with null snapshots and changes whenever access to the content cannot be established. The change applies to existing rows without a database migration.

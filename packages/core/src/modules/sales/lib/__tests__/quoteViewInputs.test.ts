@@ -146,12 +146,12 @@ describe('quote view validators', () => {
     }
   })
 
-  test('settings keep retention within 30..1095 days and reject portal links before Phase 4', () => {
+  test('settings keep retention within 30..1095 days and accept portal links', () => {
     expect(quoteCustomerSettingsUpdateSchema.safeParse({ trackingMode: 'off', retentionDays: 29 }).success).toBe(false)
     expect(quoteCustomerSettingsUpdateSchema.safeParse({ trackingMode: 'off', retentionDays: 1096 }).success).toBe(false)
     expect(quoteCustomerSettingsUpdateSchema.safeParse({ trackingMode: 'off', retentionDays: 30 }).success).toBe(true)
     const portal = quoteCustomerSettingsUpdateSchema.safeParse({ trackingMode: 'off', retentionDays: 30, portalLinksEnabled: true })
-    expect(portal.success).toBe(false)
+    expect(portal.success).toBe(true)
     expect(quoteCustomerSettingsUpdateSchema.safeParse({ trackingMode: 'off', retentionDays: 30, portalLinksEnabled: false }).success).toBe(true)
   })
 })

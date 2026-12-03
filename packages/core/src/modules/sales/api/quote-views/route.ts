@@ -6,7 +6,6 @@ import { badRequest } from '@open-mercato/shared/lib/crud/errors'
 import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { withAdvisoryXactLock, AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
@@ -20,7 +19,6 @@ import {
   quoteViewListQuerySchema,
   quoteViewStartSchema,
 } from '../../data/validators'
-import { emitSalesEvent } from '../../events'
 import { isForeignTenantActor } from '../../lib/publicQuoteTenantScope'
 import { classifyQuoteViewer, isOwnStaffViewer } from '../../lib/quoteViewClassifier'
 import {
@@ -32,7 +30,6 @@ import { maybeEnqueueQuoteViewPurge } from '../../lib/quoteViewRetention'
 import {
   findQuoteByPublicToken,
   quoteViewJson,
-  quoteViewNoContent,
   quoteViewNotFound,
   quoteViewRouteAuth,
   type QuoteViewRouteContext,
@@ -54,12 +51,9 @@ import {
 import {
   loadQuoteCustomerSettings,
   loadQuoteViewSummary,
-  quoteViewLockKey,
-  QUOTE_VIEW_LOCK_WAIT_MS,
-  QUOTE_VIEW_PULSE_SECONDS,
   serializeQuoteViewItem,
-  startQuoteVisit,
 } from '../../lib/quoteViewTracking'
+import { recordQuoteVisitStart } from '../../lib/quoteViewStart'
 
 const logger = createLogger('sales').child({ component: 'quote-views' })
 
@@ -104,75 +98,13 @@ export async function POST(req: Request, routeContext?: QuoteViewRouteContext) {
       webdriver: input.webdriver ?? null,
       isOwn,
     })
-    const settings = await loadQuoteCustomerSettings(em, scope)
-
-    const skip =
-      viewerClass !== 'human' ||
-      settings.trackingMode === 'off' ||
-      (settings.trackingMode === 'consent' && input.consent !== true) ||
-      !quote.sentAt
-    if (skip) {
-      await maybeEnqueueQuoteViewPurge(em, scope)
-      return quoteViewNoContent()
-    }
-
-    let outcome: Awaited<ReturnType<typeof startQuoteVisit>>
-    try {
-      outcome = await withAdvisoryXactLock(
-        em,
-        quoteViewLockKey(quote.id),
-        (txEm) =>
-          startQuoteVisit(txEm, {
-            quote: { id: quote.id, ...scope },
-            channel: 'public_link',
-            recordingMode: settings.trackingMode === 'consent' ? 'consent' : 'notice',
-            counters: {
-              activeSeconds: input.activeSeconds,
-              tabSeconds: input.tabSeconds,
-              maxScrollPercent: input.maxScrollPercent,
-            },
-            printed: input.printed === true,
-          }),
-        { waitDeadlineMs: QUOTE_VIEW_LOCK_WAIT_MS },
-      )
-    } catch (lockError) {
-      if (lockError instanceof AdvisoryLockUnavailableError) {
-        logger.info('sales.quote_view.start_lock_unavailable', { reason: lockError.reason, quoteId: quote.id })
-        return quoteViewNoContent()
-      }
-      throw lockError
-    }
-
-    if (outcome.outcome !== 'created') {
-      if (outcome.outcome === 'cap_reached') {
-        logger.info('sales.quote_view.cap_reached', { quoteId: quote.id, organizationId: quote.organizationId })
-      }
-      await maybeEnqueueQuoteViewPurge(em, scope)
-      return quoteViewNoContent()
-    }
-
-    try {
-      await emitSalesEvent(
-        'sales.quote.viewed',
-        {
-          quoteId: quote.id,
-          viewId: outcome.viewId,
-          channel: 'public_link',
-          isFirstView: outcome.isFirstView,
-          organizationId: quote.organizationId,
-          tenantId: quote.tenantId,
-        },
-        { tenantId: quote.tenantId, organizationId: quote.organizationId },
-      )
-    } catch (emitError) {
-      logger.warn('sales.quote_view.viewed_emit_failed', { err: emitError, quoteId: quote.id })
-      reportQuoteViewFailure(emitError, 'sales.quote_view_viewed_emit_failed')
-    }
-    await maybeEnqueueQuoteViewPurge(em, scope)
-    return quoteViewJson(
-      { viewId: outcome.viewId, secret: outcome.secret, pulseSeconds: QUOTE_VIEW_PULSE_SECONDS },
-      201,
-    )
+    return await recordQuoteVisitStart({
+      em,
+      quote,
+      viewerClass,
+      body: input,
+      channel: 'public_link',
+    })
   } catch (err) {
     logger.error('sales.quote_view.start_failed', { err })
     reportQuoteViewFailure(err, 'sales.quote_view_start_failed')

@@ -261,7 +261,7 @@ describe('quote send + accept flow', () => {
       const res = await sendQuote(makeRequest(requestBody))
 
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ ok: true })
+      expect(await res.json()).toEqual({ ok: true, linkTarget: 'public' })
       expect(quote.metadata).toEqual({
         customerEmail: 'buyer@example.com',
         note: 'keep me',
@@ -303,7 +303,7 @@ describe('quote send + accept flow', () => {
         const res = await sendQuote(makeRequest(requestBody))
 
         expect(res.status).toBe(200)
-        expect(await res.json()).toEqual({ ok: true })
+        expect(await res.json()).toEqual({ ok: true, linkTarget: 'public' })
         expect(quote.status).toBe('sent')
         expect((await sentMails()).map((mail) => mail.to)).toContain('accounting@example.com')
         expect(mockReportError).toHaveBeenCalledTimes(1)
@@ -341,7 +341,7 @@ describe('quote send + accept flow', () => {
         const res = await sendQuote(makeRequest(requestBody))
 
         expect(res.status).toBe(200)
-        expect(await res.json()).toEqual({ ok: true })
+        expect(await res.json()).toEqual({ ok: true, linkTarget: 'public' })
         expect(quote.status).toBe('sent')
         expect(mockReportError).toHaveBeenCalledTimes(1)
         expect((await sentMails()).map((mail) => mail.to)).toContain('accounting@example.com')
@@ -583,7 +583,7 @@ describe('quote send + accept flow', () => {
     expect(quote.status).toBe('confirmed')
     expect(mockCommandBus.execute).toHaveBeenCalledWith(
       'sales.quotes.convert_to_order',
-      expect.objectContaining({ input: { quoteId: quote.id } })
+      expect.objectContaining({ input: { quoteId: quote.id, acceptance: { via: 'public_link' } } })
     )
   })
 
