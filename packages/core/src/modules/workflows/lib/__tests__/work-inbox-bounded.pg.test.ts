@@ -23,7 +23,7 @@ import {
 import { clearWorkInboxSources, compareWorkInboxRows, registerWorkInboxSources } from '../work-inbox/provider'
 import type { WorkInboxQuery, WorkInboxRow, WorkInboxScope, WorkInboxSourceContext } from '../work-inbox/provider'
 import { sqlWorkInboxReadSession } from '../work-inbox/read-session'
-import type { WorkInboxKeySource } from '../work-inbox/read-session'
+import type { WorkInboxKeySource, WorkInboxReadSession } from '../work-inbox/read-session'
 import { listWorkInbox } from '../work-inbox/service'
 import { userTaskWorkInboxSource } from '../work-inbox/user-task-source'
 import { makeTaskVisibilityContext } from './helpers/taskVisibilityContext'
@@ -324,47 +324,36 @@ maybe('bounded Work Inbox pagination against PostgreSQL', () => {
   test('repeatable-read snapshot isolates totals and keys from a concurrent writer', async () => {
     clearWorkInboxSources()
     const insertedId = randomUUID()
-    let injectedConcurrentWrite = false
-    const concurrentSource = {
-      ...userTaskWorkInboxSource,
-      bounded: {
-        prepare: async (query: WorkInboxQuery, context: WorkInboxSourceContext) => {
-          const base = await userTaskWorkInboxSource.bounded!.prepare(query, context)
-          return {
-            keys: base!.keys,
-            hydrate: async (ids: readonly string[], hydrationContext: WorkInboxSourceContext) => {
-              if (!injectedConcurrentWrite) {
-                injectedConcurrentWrite = true
-                // Insert a new extreme-priority task on a separate connection AFTER snapshot began.
-                const writerEm = orm.em.fork()
-                const extra = new UserTask()
-                extra.id = insertedId
-                extra.workflowInstanceId = seeded[0].workflowInstanceId
-                extra.stepInstanceId = seeded[0].stepInstanceId
-                extra.taskName = 'Concurrent extreme task'
-                extra.status = 'PENDING'
-                extra.priority = 'extreme'
-                extra.dueDate = new Date(Date.UTC(2025, 0, 1))
-                extra.createdAt = new Date(Date.UTC(2025, 0, 1))
-                extra.updatedAt = new Date(Date.UTC(2025, 0, 1))
-                extra.tenantId = tenantId
-                extra.organizationId = organizationId
-                extra.assignedTo = userId
-                writerEm.persist(extra)
-                await writerEm.flush()
-              }
-              return base!.hydrate(ids, hydrationContext)
-            },
-          }
-        },
+    registerWorkInboxSources([{ moduleId: 'workflows', sources: [userTaskWorkInboxSource] }])
+    const session: WorkInboxReadSession = {
+      ...sqlWorkInboxReadSession,
+      async selectKeyPage(snapshot, sources, window) {
+        // The count already established the snapshot. Under READ COMMITTED the
+        // next SELECT would now see this new highest-priority row on page one.
+        const writerEm = orm.em.fork()
+        const extra = new UserTask()
+        extra.id = insertedId
+        extra.workflowInstanceId = seeded[0].workflowInstanceId
+        extra.stepInstanceId = seeded[0].stepInstanceId
+        extra.taskName = 'Concurrent extreme task'
+        extra.status = 'PENDING'
+        extra.priority = 'extreme'
+        extra.dueDate = new Date(Date.UTC(2025, 0, 1))
+        extra.createdAt = new Date(Date.UTC(2025, 0, 1))
+        extra.updatedAt = new Date(Date.UTC(2025, 0, 1))
+        extra.tenantId = tenantId
+        extra.organizationId = organizationId
+        extra.assignedTo = userId
+        writerEm.persist(extra)
+        await writerEm.flush()
+        return sqlWorkInboxReadSession.selectKeyPage(snapshot, sources, window)
       },
     }
-    registerWorkInboxSources([{ moduleId: 'workflows', sources: [concurrentSource] }])
-
     const em = orm.em.fork()
     const context: WorkInboxSourceContext = {
       scope,
       resolve: <T,>(name: string): T => {
+        if (name === 'workInboxReadSession') return session as T
         if (name === 'em') return em as T
         throw new Error(`[internal] unexpected resolve(${name})`)
       },
@@ -372,7 +361,7 @@ maybe('bounded Work Inbox pagination against PostgreSQL', () => {
 
     try {
       const result = await listWorkInbox(makeQuery({ limit: 5, offset: 0 }), context)
-      expect(injectedConcurrentWrite).toBe(true)
+      expect(result.rows).toHaveLength(5)
       // Snapshot still sees the pre-writer count of 60 and does not include the mid-flight row.
       expect(result.total).toBe(60)
       expect(result.rows.map((r) => r.id)).not.toContain(insertedId)
