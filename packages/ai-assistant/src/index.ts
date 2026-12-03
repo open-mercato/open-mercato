@@ -84,9 +84,14 @@ export {
   isSafeHref,
   AI_CITATIONS_COMPONENT_ID,
   AI_CITATIONS_MAX_PER_CALL,
+  toRecordCitation,
   type AiCitation,
+  type AiCitationCandidate,
+  type AiCitationCandidateCollector,
   type AiCitationsPartPayload,
+  type AiRunCitation,
   type EmitCitationsOptions,
+  type ToRecordCitationInput,
 } from './modules/ai_assistant/lib/citations'
 
 // Agent exposed as one tool (chat, MCP, /tools/execute)
