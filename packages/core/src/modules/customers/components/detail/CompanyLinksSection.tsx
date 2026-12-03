@@ -20,7 +20,6 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { LinkEntityDialog, type LinkEntityConfirmInput } from '../linking/LinkEntityDialog'
 import { createCompanyLinkAdapter } from '../linking/adapters/companyAdapter'
-import { companyDetailHref } from './CompanyHierarchySection'
 import {
   CompanyLinkDialog,
   CompanyLinkSettingsFields,
@@ -38,6 +37,10 @@ import { CompanyLinksHierarchySummary } from './CompanyLinksHierarchySummary'
 const PAGE_SIZE = 20
 const SEARCH_DEBOUNCE_MS = 300
 const LINKS_ENDPOINT = '/api/customers/company-links'
+
+function relatedCompanyHref(companyId: string): string {
+  return `/backend/customers/companies-v2/${encodeURIComponent(companyId)}?tab=relationships`
+}
 
 type GuardedMutationRunner = <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) => Promise<T>
 
@@ -366,7 +369,7 @@ export function CompanyLinksSection({
           const row = info.row.original
           return (
             <Link
-              href={companyDetailHref(row.relatedCompany.id)}
+              href={relatedCompanyHref(row.relatedCompany.id)}
               className="font-medium text-foreground hover:underline"
               onClick={(event) => event.stopPropagation()}
             >

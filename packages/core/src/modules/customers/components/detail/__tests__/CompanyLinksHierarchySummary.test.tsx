@@ -52,7 +52,7 @@ describe('CompanyLinksHierarchySummary', () => {
     const onOpenHierarchy = jest.fn()
     render(<CompanyLinksHierarchySummary companyId={COMPANY_ID} onOpenHierarchy={onOpenHierarchy} />)
     const parentLink = await screen.findByRole('link', { name: 'Holding AG' })
-    expect(parentLink.getAttribute('href')).toBe('/backend/customers/companies-v2/company-parent')
+    expect(parentLink.getAttribute('href')).toBe('/backend/customers/companies-v2/company-parent?tab=hierarchy')
     expect(screen.getByRole('link', { name: 'Outlet One' })).toBeTruthy()
     expect(screen.getByText('Child companies (3)')).toBeTruthy()
     expect(screen.getByText('+2 more')).toBeTruthy()

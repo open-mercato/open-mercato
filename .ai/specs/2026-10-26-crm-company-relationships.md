@@ -242,7 +242,7 @@ These run inside `withAtomicFlush(em, …, { transaction: true })` in the create
 - **Corporate hierarchy group (read-only):** above the typed list, the tab renders the canonical parent and the first page of direct children from `GET /api/customers/companies/{id}/hierarchy` (hierarchy spec), labelled "Parent company" / "Subsidiary" from the hierarchy's own fields. It has **no** Add/Edit/Remove action; one "Open hierarchy" action switches to the company's Hierarchy tab, and a hint points to the company form's parent company field, which owns parent changes (audit A5). The group is hidden when the company has neither a parent nor children, and a failure there degrades to a compact inline error while the typed list still renders.
 - **`CompanyLinksSection`:** a flat list of typed links (never the corporate hierarchy) sorted by type name and then related company name. Each row shows:
   - the **label** chip (the link type's own label, e.g. "Partner", or the per-side label of a tenant-defined `parent_child` type);
-  - the related company name, linking to that company's v2 page;
+  - the related company name, linking to that company's v2 page on its Relationships tab (`?tab=relationships`);
   - the type name, as muted secondary text;
   - row actions: Edit, Remove (with a confirm dialog).
 

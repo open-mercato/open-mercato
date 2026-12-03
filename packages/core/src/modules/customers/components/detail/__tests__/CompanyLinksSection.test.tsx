@@ -206,7 +206,7 @@ describe('CompanyLinksSection', () => {
     const onTotalChange = jest.fn()
     renderSection({ onTotalChange })
     const link = await screen.findByRole('link', { name: 'Related Retail' })
-    expect(link.getAttribute('href')).toBe('/backend/customers/companies-v2/company-related')
+    expect(link.getAttribute('href')).toBe('/backend/customers/companies-v2/company-related?tab=relationships')
     const row = screen.getByTestId('row-link-1')
     expect(row.textContent).toContain('Franchisee')
     expect(row.textContent).toContain('Franchise')
