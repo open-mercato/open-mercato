@@ -424,3 +424,61 @@ describe('custom field decrypt with an explicitly pinned key', () => {
       .resolves.toBe(vaultSealed)
   })
 })
+
+describe('read keys of pinned providers and reads during a Vault-only outage (Phase 1)', () => {
+  afterEach(() => {
+    process.env = { ...originalEnv }
+    jest.restoreAllMocks()
+  })
+
+  it('gives a rotation run with pinned providers only its own key, never the derived key listed for the app', async () => {
+    configureVaultWithFallback()
+    const tenantId = 'fallback-read-pinned-rotation'
+    installVault({ [tenantId]: vaultKey })
+    const app = new TenantDataEncryptionService({} as never, { kms: createKmsService() })
+    const derived = await derivedKeyFor(tenantId)
+    expect((await app.getReadDeks(tenantId)).map((dek) => dek.key)).toEqual([vaultKey, derived])
+
+    const pinnedKms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: async (id: string): Promise<TenantDek> => ({ tenantId: id, key: unrelatedKey, fetchedAt: Date.now() }),
+      createTenantDek: async () => null,
+    }
+    const rotation = new TenantDataEncryptionService({} as never, { kms: pinnedKms, isolatedKeyCache: true })
+
+    expect((await rotation.getReadDeks(tenantId)).map((dek) => dek.key)).toEqual([unrelatedKey])
+  })
+
+  it('leaves an ORM load as stored on an unhealthy Vault-only instance, also for a tenant with a cached key', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.VAULT_ADDR = 'http://vault.test'
+    process.env.VAULT_TOKEN = 'token'
+    process.env.VAULT_REQUEST_TIMEOUT_MS = '10'
+    delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    delete process.env.TENANT_DATA_ENCRYPTION_KEY
+    const tenantId = 'vault-only-cached-tenant'
+    let down = false
+    installVault({ [tenantId]: vaultKey }, { down: () => down })
+    registerEntityIds({ test: { fallback_read_entity: entityId } })
+    const em = { ...makePolicyEm(tenantId), getComparator: () => undefined, getMetadata: () => undefined }
+    const service = new TenantDataEncryptionService(em as never, { kms: createKmsService(), isolatedKeyCache: true })
+    expect((await service.getReadDeks(tenantId))[0]?.key).toBe(vaultKey)
+
+    down = true
+    await service.getReadDeks('vault-only-cold-tenant')
+    expect(service.isEnabled()).toBe(false)
+
+    const subscriber = new TenantEncryptionSubscriber(service)
+    const meta = {
+      className: 'FallbackReadEntity',
+      tableName: 'fallback_read_entities',
+      properties: { secret: { name: 'secret', fieldName: 'secret' }, note: { name: 'note', fieldName: 'note' } },
+    }
+    const sealed = encryptWithAesGcm('stored while healthy', vaultKey).value
+    const entity: Record<string, unknown> = { tenantId, secret: sealed, note: null }
+
+    await subscriber.onLoad({ entity, meta, em } as never)
+
+    expect(entity.secret).toBe(sealed)
+  })
+})
