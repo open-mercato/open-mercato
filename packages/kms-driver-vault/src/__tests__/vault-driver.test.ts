@@ -105,6 +105,31 @@ describe('slash normalization (linear-time, ReDoS-safe)', () => {
 })
 
 describe('strict client (explicit selection)', () => {
+  it('keeps the read deadline active while consuming a successful response body', async () => {
+    jest.useFakeTimers()
+    try {
+      installFetch(({ init }) => {
+        const stream = new ReadableStream({
+          start(controller) {
+            init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), { once: true })
+          },
+        })
+        return new Response(stream)
+      })
+      const client = strictClient()
+      const result = expect(client.getTenantDek('tenant-1')).rejects.toMatchObject({
+        code: 'unavailable',
+        cause: { name: 'FetchTimeoutError' },
+      })
+      await jest.advanceTimersByTimeAsync(1_000)
+      await result
+      expect(client.isHealthy()).toBe(false)
+      expect(client.getCachedTenantDek('tenant-1')).toBeNull()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('returns null only for a proven absent slot', async () => {
     installFetch(() => json(404))
     await expect(strictClient().getTenantDek('tenant-1')).resolves.toBeNull()

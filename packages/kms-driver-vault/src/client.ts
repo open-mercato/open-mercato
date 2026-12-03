@@ -108,7 +108,11 @@ class VaultRequestTimeoutError extends Error {
   }
 }
 
-async function fetchWithDeadline(url: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
+async function withRequestDeadline<T>(
+  timeoutMs: number,
+  request: (requestSignal: AbortSignal) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new VaultRequestTimeoutError(timeoutMs)), timeoutMs)
   const onExternalAbort = () => controller.abort(signal?.reason)
@@ -120,7 +124,7 @@ async function fetchWithDeadline(url: string, init: RequestInit, timeoutMs: numb
     signal.addEventListener('abort', onExternalAbort, { once: true })
   }
   try {
-    return await fetch(url, { ...init, signal: controller.signal })
+    return await request(controller.signal)
   } catch (err) {
     const reason = controller.signal.reason
     if ((err as { name?: string } | null)?.name === 'AbortError' && reason instanceof Error) throw reason
@@ -231,25 +235,27 @@ export class VaultKmsClient {
     const unusable = this.ensureUsable()
     if (unusable) return { status: 'failed', error: unusable }
     try {
-      const res = await fetchWithDeadline(
-        `${this.vaultAddr}/v1/${path}`,
-        { method: 'GET', headers: { 'X-Vault-Token': this.vaultToken } },
-        this.requestTimeoutMs,
-        signal,
-      )
-      if (!res.ok) {
-        if (res.status >= 500) this.markTransientFailure()
-        else this.markHealthy()
-        this.logger.warn('Vault read failed', this.logContext({ path, status: res.status }, 'VAULT_REQUEST_FAILED'))
-        if (res.status === 404) return { status: 'not_found' }
-        const code: VaultKmsErrorCode = res.status === 401 || res.status === 403 ? 'denied' : 'unavailable'
-        return { status: 'failed', error: new VaultKmsError(code, `Vault rejected the key read (HTTP ${res.status}).`) }
-      }
-      this.markHealthy()
-      if (this.debugEnabled) {
-        this.logger.info('Vault read ok', this.logContext({ path }, 'VAULT_READ_SUCCEEDED'))
-      }
-      return { status: 'ok', body: (await res.json()) as VaultReadResponse }
+      return await withRequestDeadline<VaultReadOutcome>(this.requestTimeoutMs, async (requestSignal) => {
+        const res = await fetch(`${this.vaultAddr}/v1/${path}`, {
+          method: 'GET',
+          headers: { 'X-Vault-Token': this.vaultToken },
+          signal: requestSignal,
+        })
+        if (!res.ok) {
+          if (res.status >= 500) this.markTransientFailure()
+          else this.markHealthy()
+          this.logger.warn('Vault read failed', this.logContext({ path, status: res.status }, 'VAULT_REQUEST_FAILED'))
+          if (res.status === 404) return { status: 'not_found' }
+          const code: VaultKmsErrorCode = res.status === 401 || res.status === 403 ? 'denied' : 'unavailable'
+          return { status: 'failed', error: new VaultKmsError(code, `Vault rejected the key read (HTTP ${res.status}).`) }
+        }
+        const body = await res.json() as VaultReadResponse
+        this.markHealthy()
+        if (this.debugEnabled) {
+          this.logger.info('Vault read ok', this.logContext({ path }, 'VAULT_READ_SUCCEEDED'))
+        }
+        return { status: 'ok', body }
+      }, signal)
     } catch (err) {
       this.markTransientFailure()
       this.logger.warn('Vault read error', this.logContext({ path, err, timeoutMs: this.requestTimeoutMs }, 'VAULT_REQUEST_ERROR'))
@@ -262,15 +268,12 @@ export class VaultKmsClient {
     const body: { data: { key: string }; options?: { cas: number } } = { data: { key } }
     if (typeof opts?.cas === 'number') body.options = { cas: opts.cas }
     try {
-      const res = await fetchWithDeadline(
-        `${this.vaultAddr}/v1/${path}`,
-        {
-          method: 'POST',
-          headers: { 'X-Vault-Token': this.vaultToken, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        },
-        this.requestTimeoutMs,
-      )
+      const res = await withRequestDeadline(this.requestTimeoutMs, (signal) => fetch(`${this.vaultAddr}/v1/${path}`, {
+        method: 'POST',
+        headers: { 'X-Vault-Token': this.vaultToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal,
+      }))
       if (res.ok) {
         this.markHealthy()
         return 'ok'
@@ -368,12 +371,11 @@ export class VaultKmsClient {
     if (unusable) throw unusable
     let res: Response
     try {
-      res = await fetchWithDeadline(
-        `${this.vaultAddr}/v1/auth/token/lookup-self`,
-        { method: 'GET', headers: { 'X-Vault-Token': this.vaultToken } },
-        this.requestTimeoutMs,
-        signal,
-      )
+      res = await withRequestDeadline(this.requestTimeoutMs, (requestSignal) => fetch(`${this.vaultAddr}/v1/auth/token/lookup-self`, {
+        method: 'GET',
+        headers: { 'X-Vault-Token': this.vaultToken },
+        signal: requestSignal,
+      }), signal)
     } catch (err) {
       this.markTransientFailure()
       throw new VaultKmsError('unavailable', 'Vault could not be reached for the readiness check.', err)
