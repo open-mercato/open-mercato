@@ -25,26 +25,28 @@ Shared contract (1.1–1.2) lands first; then module coverage (Phase 2 per modul
 
 ## Progress
 
+PR: #11584
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Grounded two-level sources
 
-- [ ] 1.1 Characterize current citation behaviour
-- [ ] 1.2 Shared candidate types, toRecordCitation, emitCitations registration
-- [ ] 1.3 Citation ledger and per-call staging in resolveAiAgentTools
-- [ ] 1.4 meta.cite_sources tool, exposure, prompt section, stop condition
-- [ ] 1.5 End-of-turn stream part, persistence, run capture cited flag
-- [ ] 1.6 Grounding runtime test with mock model
-- [ ] 1.7 UI two-level CitationsPart, useAiChat chunk, run detail split, i18n
-- [ ] 1.8 Integration tests for sources and run detail
-- [ ] 1.9 Docs and upgrade notes
+- [x] 1.1 Characterize current citation behaviour — already pinned by existing citations.test.ts / registry.test.ts on base
+- [x] 1.2 Shared candidate types, toRecordCitation, emitCitations registration — dd77e8848c
+- [x] 1.3 Citation ledger and per-call staging in resolveAiAgentTools — d3cdc39a4e
+- [x] 1.4 meta.cite_sources tool, exposure, prompt section, stop condition — ca32ad03f2
+- [x] 1.5 End-of-turn stream part, persistence, run capture cited flag — 04ead89ac5
+- [x] 1.6 Grounding runtime test with mock model — 04ead89ac5
+- [x] 1.7 UI two-level CitationsPart, useAiChat chunk, run detail split, i18n — d455631649
+- [x] 1.8 Integration tests for sources and run detail — 8dca83a935
+- [x] 1.9 Docs and upgrade notes — 29797a431c
 
 ### Phase 2: Module coverage
 
-- [ ] 2.1 Extract recordLinks.ts per module
-- [ ] 2.2 customers read tools register candidates
-- [ ] 2.3 catalog read tools register candidates
-- [ ] 2.4 warranty_claims, inbox_ops, staff, eudr read tools register candidates
-- [ ] 2.5 Remove per-agent source sentences
-- [ ] 2.6 Live-LLM integration test for record citations
-- [ ] 2.7 Archive the Delta into capabilities/ai-chat-sources.md
+- [x] 2.1 Extract recordLinks.ts per module — f2468757ae, c2cf442b83, 3122364a30..da8723f9e6
+- [x] 2.2 customers read tools register candidates — c62efa96c9
+- [x] 2.3 catalog read tools register candidates — 536ada2b5c, 81b452fac0
+- [x] 2.4 warranty_claims, inbox_ops, staff, eudr read tools register candidates — 3122364a30, 195e3fc708, 1dcff3dfe9, da8723f9e6, bbde22fcb1
+- [x] 2.5 Remove per-agent source sentences — c62efa96c9, 536ada2b5c
+- [x] 2.6 Live-LLM integration test for record citations — 0c0a56ffe7
+- [x] 2.7 Archive the Delta into capabilities/ai-chat-sources.md — 0c0a56ffe7
