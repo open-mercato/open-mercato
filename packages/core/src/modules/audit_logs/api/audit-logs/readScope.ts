@@ -1,16 +1,10 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
 type ResolvedAuth = NonNullable<AuthContext>
-
-// `isSuperAdmin` is not part of the declared `AuthContext` shape — it reaches callers
-// through the type's index signature — so read it exactly the way
-// `shared/lib/auth/server.ts` does instead of widening the shared contract here.
-function isSuperAdmin(auth: ResolvedAuth): boolean {
-  return (auth as Record<string, unknown>).isSuperAdmin === true
-}
 
 /**
  * Fail closed on tenant scope for audit-log reads.
@@ -25,7 +19,7 @@ function isSuperAdmin(auth: ResolvedAuth): boolean {
  * ActionLogService/AccessLogService, so every value that would skip it is rejected here.
  */
 export function requireResolvedTenantScope(auth: ResolvedAuth): NextResponse | null {
-  if (auth.tenantId || isSuperAdmin(auth)) return null
+  if (auth.tenantId || isSuperAdminAuth(auth)) return null
   return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 }
 

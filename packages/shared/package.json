@@ -57,6 +57,10 @@
       "types": "./src/lib/auth/readScope.ts",
       "default": "./dist/lib/auth/readScope.js"
     },
+    "./lib/auth/superAdmin": {
+      "types": "./src/lib/auth/superAdmin.ts",
+      "default": "./dist/lib/auth/superAdmin.js"
+    },
     "./lib/auth/readScopeUnsafe": {
       "types": "./src/lib/auth/readScopeUnsafe.ts",
       "default": "./dist/lib/auth/readScopeUnsafe.js"
