@@ -118,6 +118,83 @@ describe('record-lock presence session freshness', () => {
     expect(dialog.getByText('My Name')).toBeTruthy()
   })
 
+  test('retains the unresolved dialog when the same screen remounts its widget', async () => {
+    const mounted = await mountOwnedRecord()
+    const conflict = {
+      id: 'a0000000-0000-4000-8000-000000000001',
+      resourceKind: context.resourceKind,
+      resourceId: context.resourceId,
+      changes: [],
+    }
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: { contextId: context.formId, error: { code: 'record_lock_conflict', conflict } },
+      }))
+    })
+    expect(await screen.findByRole('dialog', { name: 'Conflict detected' })).toBeTruthy()
+
+    mockedApiCall.mockClear()
+    mounted.unmount()
+    expect(getRecordLockFormState(context.formId)?.conflict?.id).toBe(conflict.id)
+    expect(mockedApiCall.mock.calls.some(([url]) => url === '/api/record_locks/release')).toBe(false)
+
+    render(<RecordLockingWidget context={context} data={{}} />)
+    const dialog = within(await screen.findByRole('dialog', { name: 'Conflict detected' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.queryByRole('dialog', { name: 'Conflict detected' })).toBeNull()
+  })
+
+  test('uses the active locale for blocked saves and summarizes localized sales snapshots', async () => {
+    mockedApiCall.mockResolvedValue(buildApiResult({ ok: true, acquired: true, lock, latestActionLogId: 'log-1' }))
+    const dict = {
+      'record_locks.conflict.title': 'Wykryto konflikt',
+      'sales.documents.items.title': 'Pozycje',
+      'sales.documents.history.fields.quantity': 'Ilość',
+      'sales.documents.history.fields.grandTotalGross': 'Łączna kwota brutto',
+    }
+    render(
+      <I18nProvider locale="pl" dict={dict}>
+        <RecordLockingWidget context={context} data={{}} />
+      </I18nProvider>,
+    )
+    const conflict = {
+      id: 'a0000000-0000-4000-8000-000000000001',
+      resourceKind: context.resourceKind,
+      resourceId: context.resourceId,
+      changes: [
+        {
+          field: 'lines',
+          displayValue: [],
+          incomingValue: [{ id: 'private-storage-id', name: 'Karta A', quantity: 2 }],
+          mineValue: [{ name: 'Karta B', quantity: 1 }],
+        },
+        {
+          field: 'order.totalsSnapshot.grandTotalGrossAmountExact',
+          displayValue: '0',
+          incomingValue: '50',
+          mineValue: '70',
+        },
+      ],
+    }
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(BACKEND_MUTATION_ERROR_EVENT, {
+        detail: { contextId: context.formId, error: { code: 'record_lock_conflict', conflict } },
+      }))
+    })
+
+    const dialog = within(await screen.findByRole('dialog', { name: 'Wykryto konflikt' }))
+    expect(dialog.getByText('Pozycje')).toBeTruthy()
+    expect(dialog.getByText('Łączna kwota brutto')).toBeTruthy()
+    expect(dialog.getByText('Karta A (Ilość: 2)')).toBeTruthy()
+    expect(dialog.getByText('Karta B (Ilość: 1)')).toBeTruthy()
+    expect(dialog.queryByText(/private-storage-id/)).toBeNull()
+    await expect(recordLockWidget.eventHandlers?.onBeforeSave?.({}, context)).resolves.toMatchObject({
+      ok: false,
+      message: 'Wykryto konflikt',
+      details: { code: 'record_lock_conflict' },
+    })
+  })
+
   test.each([200, 423])('ignores a delayed presence response with status %s after the session rotates', async (status) => {
     await mountOwnedRecord()
     let completePresence: (result: ReturnType<typeof buildApiResult>) => void = () => undefined
