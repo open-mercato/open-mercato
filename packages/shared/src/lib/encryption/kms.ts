@@ -59,7 +59,9 @@ export interface KmsService {
   getTenantReadDeks?(tenantId: string): Promise<TenantDek[]>
   /**
    * The one key a write may use for this tenant, provisioning one when `createIfMissing` is set.
-   * Optional: without it {@link resolveWriteDek} keeps the legacy selection.
+   * Optional: without it {@link resolveWriteDek} keeps the legacy selection. Only `resolveWriteDek`
+   * consults it today; `TenantDataEncryptionService.getWriteDek` starts using it with the strict
+   * write resolver.
    */
   resolveTenantWriteDek?(tenantId: string, options?: { createIfMissing?: boolean }): Promise<TenantDek | null>
 }

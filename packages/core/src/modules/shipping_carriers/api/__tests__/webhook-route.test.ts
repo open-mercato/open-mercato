@@ -318,4 +318,34 @@ describe('shipping carrier webhook route security', () => {
       )
     },
   )
+
+  it('answers 503 with Retry-After when nothing verifies and a candidate was skipped for a key outage', async () => {
+    const verifyWebhook = jest.fn()
+    ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook })
+    mockCredentialsService.resolve.mockRejectedValue(new CredentialsEncryptionUnavailableError('tenant_1', 'no-dek'))
+    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+      { id: 'shipment_1', organizationId: 'org_1', tenantId: 'tenant_1' },
+    ])
+
+    const response = await POST(createMockRequest('{"shipmentId":"ship_1"}'), { params: { provider: 'shippo' } })
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    expect(verifyWebhook).not.toHaveBeenCalled()
+    expect(mockQueue.enqueue).not.toHaveBeenCalled()
+  })
+
+  it('keeps answering 401 when the only candidate has credentials no key opens', async () => {
+    const verifyWebhook = jest.fn()
+    ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook })
+    mockCredentialsService.resolve.mockRejectedValue(new CredentialsEncryptionUnavailableError('tenant_1', 'undecryptable'))
+    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+      { id: 'shipment_1', organizationId: 'org_1', tenantId: 'tenant_1' },
+    ])
+
+    const response = await POST(createMockRequest('{"shipmentId":"ship_1"}'), { params: { provider: 'shippo' } })
+
+    expect(response.status).toBe(401)
+    expect(mockQueue.enqueue).not.toHaveBeenCalled()
+  })
 })

@@ -352,7 +352,8 @@ export class TenantDataEncryptionService {
   }
 
   /**
-   * The first key `getReadDeks(keyId)` would return, without listing the other read keys. Use it to
+   * The current key (the one `getReadDeks(keyId)` lists first whenever the KMS has a current key),
+   * without listing the other read keys; `null` when the KMS has no current key. Use it to
    * try the current key first and reach for `getReadDeks` only when a value does not open under it,
    * so a read that the current key serves never asks the KMS for the other keys.
    */

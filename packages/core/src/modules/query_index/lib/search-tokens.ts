@@ -119,6 +119,10 @@ export type CiphertextGuardSource = { isEnabled?: () => boolean } | null | undef
  * row had no read key or an encrypted field stayed sealed after every read key (D18). A key in
  * hand does not mean the field opened: in Vault+fallback mode a cold tenant gets the derived key
  * during an outage while its Vault-sealed fields stay sealed.
+ *
+ * Accepted trade-off of D18: the status cannot tell a sealed field from an envelope-shaped string a
+ * user typed into a plain custom field, so such a value also turns the guard on for its row. Only
+ * that one field of the user's own record keeps its previous tokens; every other field is indexed.
  */
 export function resolveCiphertextGuard(encryption: CiphertextGuardSource, status?: DecryptStatus): boolean {
   if (typeof status?.readKeyAvailable === 'boolean') return !status.readKeyAvailable

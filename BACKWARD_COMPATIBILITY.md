@@ -848,4 +848,4 @@ Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull
 
 ## KMS dual-key read (2026-12-03)
 
-STABLE credentials throw, not `{}`. [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).
+STABLE credentials throw, not `{}`; a replacement `tenantEncryptionService` needs `getReadDeks`, `getCurrentReadDek`, `getWriteDek`. [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).

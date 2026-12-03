@@ -25,6 +25,8 @@ export const metadata = {
 }
 
 const WEBHOOK_VERIFICATION_FAILED = 'Webhook verification failed'
+const WEBHOOK_CREDENTIALS_UNAVAILABLE = 'Webhook credentials temporarily unavailable'
+const WEBHOOK_KEY_OUTAGE_RETRY_AFTER_SECONDS = '30'
 const MAX_WEBHOOK_CANDIDATES = 10
 
 const shippingCarrierWebhookRateLimitConfig = {
@@ -107,6 +109,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
       event: Awaited<ReturnType<typeof adapter.verifyWebhook>>
     }> = []
     let lastVerificationError: unknown = null
+    let skippedForMissingKey = false
 
     for (const candidate of candidates) {
       const candidateScope = { organizationId: candidate.organizationId, tenantId: candidate.tenantId }
@@ -127,6 +130,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
           attributes: { providerKey, tenantId: candidate.tenantId, reason: error.reason },
         })
         lastVerificationError = error
+        if (error.reason === 'no-dek') skippedForMissingKey = true
         continue
       }
       try {
@@ -142,6 +146,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     }
 
     const [match] = verifiedMatches
+    if (!match && skippedForMissingKey) {
+      return NextResponse.json(
+        { error: WEBHOOK_CREDENTIALS_UNAVAILABLE },
+        { status: 503, headers: { 'Retry-After': WEBHOOK_KEY_OUTAGE_RETRY_AFTER_SECONDS } },
+      )
+    }
     if (!match) {
       throw lastVerificationError ?? new Error('Webhook verification failed: no matching shipment')
     }
@@ -196,6 +206,7 @@ export const openApi = {
         { status: 401, description: 'Signature verification failed' },
         { status: 413, description: 'Webhook payload too large' },
         { status: 404, description: 'Unknown provider' },
+        { status: 503, description: 'Carrier credentials temporarily unavailable; retry after the Retry-After delay' },
       ],
     },
   },

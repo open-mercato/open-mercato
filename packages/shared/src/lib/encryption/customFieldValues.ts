@@ -221,6 +221,7 @@ export async function decryptCustomFieldValue(
   options?: DecryptCustomFieldOptions,
 ): Promise<unknown> {
   if (value === undefined || value === null || typeof value !== 'string') return value
+  const keyLookupAttempted = Boolean(tenantId && service?.isEnabled())
   let key: string | null
   try {
     key = await resolveReadDekKey(service, tenantId, cache)
@@ -232,7 +233,7 @@ export async function decryptCustomFieldValue(
   }
   const status = options?.status
   if (!key) {
-    if (status && tenantId && service?.isEnabled() && isEncryptedPayloadShape(value)) status.readKeyAvailable = false
+    if (status && keyLookupAttempted && isEncryptedPayloadShape(value)) status.readKeyAvailable = false
     return value
   }
   const decrypted = decryptWithAesGcm(value, key) ?? await decryptWithOtherReadKeys(value, tenantId, service, key)

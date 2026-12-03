@@ -21,7 +21,7 @@ const rawKmsGetterAllowlist = new Map<string, string>([
   ['packages/create-app/template/scripts/dev-encryption-preflight.mjs', 'standalone preflight script probes key existence without the shared helpers'],
 ])
 
-const serviceGetDekCall = /(?<!\bthis)(?:\?\.|\.)getDek\(/
+const serviceGetDekCall = /(?<!\bthis)(?:\?\.|\.)getDek(?:\?\.)?\(/
 const rawKmsGetterCall = /(?<!\bthis)(?:\?\.|\.)(?:getTenantDek|createTenantDek)(?:\?\.)?\(/
 
 function findKeyGetterCalls(source: string): { serviceGetDek: boolean; rawKmsGetter: boolean } {
@@ -52,6 +52,7 @@ describe('encryption key getter callers', () => {
   it.each([
     ['service.getDek(tenantId)', 'serviceGetDek'],
     ['await encryptionService?.getDek(keyId)', 'serviceGetDek'],
+    ['service.getDek?.(tenantId)', 'serviceGetDek'],
     ['kms.getTenantDek(tenantId)', 'rawKmsGetter'],
     ['kms?.createTenantDek?.(tenantId)', 'rawKmsGetter'],
     ['await kms.createTenantDek(tenantId)', 'rawKmsGetter'],

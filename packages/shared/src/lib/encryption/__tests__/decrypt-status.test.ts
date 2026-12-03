@@ -101,6 +101,39 @@ describe('decrypt status signal (D18)', () => {
     expect(status.readKeyAvailable).toBe(false)
   })
 
+  it('reports false for a sealed custom-field value when the key lookup itself marks the KMS unhealthy', async () => {
+    const tenantId = nextTenant()
+    let healthy = true
+    const breakerKms: KmsService = {
+      isHealthy: () => healthy,
+      getTenantDek: async () => {
+        healthy = false
+        return null
+      },
+      createTenantDek: async () => null,
+    }
+    const service = serviceFor(tenantId, breakerKms)
+    const sealed = encryptWithAesGcm('secret', generateDek()).value as string
+    const status: DecryptStatus = { readKeyAvailable: true }
+
+    await expect(decryptCustomFieldValue(sealed, tenantId, service, undefined, { status })).resolves.toBe(sealed)
+
+    expect(service.isEnabled()).toBe(false)
+    expect(status.readKeyAvailable).toBe(false)
+  })
+
+  it('reports false for an envelope-shaped value typed into a plain custom field (accepted D18 trade-off)', async () => {
+    const tenantId = nextTenant()
+    const kms = createDerivedKeyKmsService('decrypt-status-forged')
+    const forged = encryptWithAesGcm('typed by a user', generateDek()).value as string
+    const status: DecryptStatus = {}
+
+    await expect(decryptCustomFieldValue(forged, tenantId, serviceFor(tenantId, kms), undefined, { status }))
+      .resolves.toBe(forged)
+
+    expect(status.readKeyAvailable).toBe(false)
+  })
+
   it('reports false when a custom-field decrypt throws and the stored value is kept', async () => {
     const tenantId = nextTenant()
     const throwingKms: KmsService = { ...noKeyKms, getTenantDek: async () => { throw new Error('[internal] kms down') } }
