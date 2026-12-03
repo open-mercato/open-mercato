@@ -13,6 +13,7 @@ import {
   createCompany,
   createLink,
   createLinkType,
+  deleteCompanies,
   readLinks,
 } from './helpers/companyLinksFixtures'
 
@@ -33,6 +34,7 @@ async function openRelationships(page: Page, companyId: string) {
 
 async function readParent(page: Page, token: string, id: string): Promise<string | null> {
   const response = await apiRequest(page.request, 'GET', `${COMPANIES_PATH}/${id}`, { token })
+  expect(response.status(), `read company ${id}`).toBe(200)
   const body = await readJsonSafe<{ parentCompanyId?: string | null }>(response)
   return body?.parentCompanyId ?? null
 }
@@ -140,6 +142,44 @@ test.describe('TC-CRM-REL: company relationships UI', () => {
       expect((await readLinks(page.request, token, holding)).total).toBe(0)
     } finally {
       await cleanupRelationshipFixtures(page.request, token, { companyIds, typeIds })
+    }
+  })
+
+  test('TC-CRM-REL-012: the Relationships tab shows the corporate parent and children read-only', async ({ page }) => {
+    test.slow()
+    const token = await getAuthToken(page.request, 'admin')
+    const stamp = Date.now()
+    const parentName = `QA Rel UI Group ${stamp}`
+    const childName = `QA Rel UI Subsidiary ${stamp}`
+    const companyIds: Array<string | null> = []
+    try {
+      const parent = await createCompany(page.request, token, parentName)
+      const created = await apiRequest(page.request, 'POST', COMPANIES_PATH, {
+        token,
+        data: { displayName: childName, parentCompanyId: parent },
+      })
+      expect(created.status(), `create ${childName}`).toBe(201)
+      const child = (await readJsonSafe<{ id?: string }>(created))?.id ?? null
+      companyIds.push(child, parent)
+      expect(child).toBeTruthy()
+      expect(await readParent(page, token, child as string)).toBe(parent)
+
+      await login(page, 'admin')
+      const parentSection = await openRelationships(page, parent)
+      const parentSummary = parentSection.getByTestId('company-links-hierarchy-summary')
+      await expect(parentSummary).toBeVisible({ timeout: 20_000 })
+      await expect(parentSummary.getByRole('link', { name: childName })).toHaveAttribute(
+        'href',
+        `/backend/customers/companies-v2/${child}?tab=hierarchy`,
+      )
+      await expect(parentSummary.getByRole('button', { name: /add|edit|remove/i })).toHaveCount(0)
+
+      const childSection = await openRelationships(page, child as string)
+      const childSummary = childSection.getByTestId('company-links-hierarchy-summary')
+      await expect(childSummary.getByRole('link', { name: parentName })).toBeVisible({ timeout: 20_000 })
+      await expect(childSection.getByText('No relationships yet')).toBeVisible()
+    } finally {
+      await deleteCompanies(page.request, token, companyIds)
     }
   })
 

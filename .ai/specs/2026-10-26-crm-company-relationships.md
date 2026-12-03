@@ -379,7 +379,7 @@ Both surfaces live inside **existing client roots**: the settings page at `/back
 |---|---|---|
 | Phase 1 — Relationship types | Done | Entity, migration `Migration20261202190419_customers`, validators, undoable commands, CRUD route with `usageCount`, events, "Partner" seed, settings section, i18n (en/pl/de/es/ko) |
 | Phase 2 — Relationships backend | Done | Entity with partial unique indexes and checks, lock-ordered commands with replay checks on undo/redo, CRUD route with `companyId` narrowing, oriented read route, company delete / create-undo blockers |
-| Phase 3 — Relationships tab | Done | Tab after People, read-only hierarchy summary that opens the Hierarchy tab, list with search / type filter / pagination, add through `LinkEntityDialog`, edit and remove dialogs |
+| Phase 3 — Relationships tab | Done | Tab right after Hierarchy, read-only hierarchy summary that opens the Hierarchy tab, list with search / type filter / pagination, add through `LinkEntityDialog`, edit and remove dialogs |
 
 Integration specs: `TC-CRM-REL-company-relationships-{api,isolation,batch,ui}.spec.ts` cover TC-CRM-REL-001 to 012 (TC-CRM-REL-010's UI half is covered by component tests; TC-CRM-REL-011 uses 260 relationships per audit A6).
 
