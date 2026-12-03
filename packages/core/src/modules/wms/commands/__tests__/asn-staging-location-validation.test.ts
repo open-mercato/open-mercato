@@ -210,6 +210,15 @@ describe('ASN receiving-line staging location validation', () => {
     expect(locationLookups()).toBe(0)
   })
 
+  it('wms.receiving-lines.update undo restores a previous staging location that is still valid', async () => {
+    const line = receivingLine(OTHER_STAGING_ID)
+    const { em, undoUpdate, locationLookups } = setup({ line, locations: [location()] })
+    await undoUpdate(receivingLine(STAGING_ID))
+    expect(line.targetStagingLocationId).toBe(STAGING_ID)
+    expect(locationLookups()).toBe(1)
+    expect(em.flush).toHaveBeenCalled()
+  })
+
   it('wms.receiving-lines.update undo refuses to restore a staging location that is no longer valid', async () => {
     const line = receivingLine(OTHER_STAGING_ID)
     const { em, undoUpdate } = setup({ line, locations: [location({ type: 'bin' })] })

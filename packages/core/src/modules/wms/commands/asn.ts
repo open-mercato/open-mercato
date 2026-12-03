@@ -1144,9 +1144,9 @@ const createReceivingLineCommand: CommandHandler<ReceivingLineCreateInput, { lin
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
+    const scope = resolveScope(ctx, input)
     // Hold ASN row lock through mutable assert + insert so concurrent ASN delete
     // cannot soft-delete the header after an unlocked snapshot and leave an orphan line.
-    const scope = resolveScope(ctx, input)
     const line = await withLockedAsn(em, ctx, input.asnId, scope, async (asn, trx) => {
       assertAsnMutable(asn)
       await requirePlannedStagingLocation(trx, ctx, input.targetStagingLocationId, asn.warehouse, scope)
