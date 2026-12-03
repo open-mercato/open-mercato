@@ -112,7 +112,7 @@ export function CompanyHierarchySection({ companyId, refreshKey }: { companyId: 
           )}
           pagination={{
             page, pageSize: PAGE_SIZE, total: data.total,
-            totalPages: Math.ceil(data.total / PAGE_SIZE), onPageChange: setPage,
+            totalPages: Math.ceil(data.total / PAGE_SIZE), totalIsCapped: false, onPageChange: setPage,
           }}
         />
       )}
