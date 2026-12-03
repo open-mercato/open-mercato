@@ -56,7 +56,7 @@ PR: #11603
 - [x] 3.2 ActionLogService listScoped/countScoped on a ReadScopeData builder; schema moved to validators — 32bc62fcfd
 - [x] 3.3 AccessLogService listScoped with none short-circuit — a623d381f5
 - [x] 3.4 recordReadScope in shared and the DI bridge with subclass-override detection — 9a38478356
-- [ ] 3.5 Migrate the three audit-log routes to resolveReadScope and the bridge (D2 flips)
+- [x] 3.5 Migrate the three audit-log routes to resolveReadScope and the bridge (D2 flips) — 1bfcd05a9c
 - [ ] 3.6 Migrate sales, customers and warranty_claims callers and listByCorrelationKeys
 - [ ] 3.7 D2a case in TC-AUD-021
 - [ ] 3.8 Deprecations, UPGRADE_NOTES, BACKWARD_COMPATIBILITY entry, docs page and sidebar
