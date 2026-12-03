@@ -8,7 +8,6 @@
 // covered by the tool definition, and applies feature scope to reads. The synthetic
 // Request carries a Symbol-keyed trusted-auth envelope so the shared auth resolver
 // short-circuits cookie/JWT/API-key parsing.
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   attachTrustedAuthContext,
   type AuthContext,
@@ -77,6 +76,13 @@ type LoadedRouteModule = Record<string, unknown>
 type MethodMetadata = {
   requireAuth?: boolean
   requireFeatures?: string[]
+}
+type FeatureReadAuthorization = {
+  authorizeFeatureRead(input: {
+    auth: NonNullable<AuthContext>
+    request: Request
+    requiredFeatures: string[]
+  }): Promise<boolean>
 }
 
 function normalizeMethod(method: string): AiApiHttpMethod {
@@ -348,20 +354,12 @@ export function createAiApiOperationRunner(
         const { auth } = envelope
         if (!auth) return failure(401, 'Unauthorized') as AiApiOperationResponse<T>
         try {
-          const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
-          const { scope, organizationId, allowedOrganizationIds } = await resolveFeatureCheckContext({
-            container: ctx.container,
+          const scopeService = ctx.container.resolve<FeatureReadAuthorization>('organizationScopeService')
+          const allowed = await scopeService.authorizeFeatureRead({
             auth,
             request: syntheticRequest,
             requiredFeatures: routeFeatures,
           })
-          const rbac = ctx.container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
-          const featureOrganizationId = scope.selectedId ?? allowedOrganizationIds?.[0] ?? organizationId
-          const allowed = allowedOrganizationIds?.length !== 0 && scope.filterIds?.length !== 0
-            && await rbac.userHasAllFeatures(auth.sub, routeFeatures, {
-              tenantId: scope.tenantId ?? auth.tenantId,
-              organizationId: featureOrganizationId,
-            })
           if (!allowed) return failure(403, 'Forbidden') as AiApiOperationResponse<T>
         } catch (error) {
           reportTelemetryError(error, { module: 'shared', code: 'shared.ai_operation_scope_resolution_failed' })

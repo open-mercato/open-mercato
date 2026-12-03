@@ -1,5 +1,6 @@
 import { asValue, createContainer } from 'awilix'
 import { z } from 'zod'
+import { register as registerDirectory } from '@open-mercato/core/modules/directory/di'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { createAiApiOperationRunner, normalizePath, type AiToolExecutionContext } from '../ai-api-operation-runner'
@@ -42,6 +43,7 @@ function makeCtx(tool: AiToolDefinition): AiToolExecutionContext {
       userHasAllFeatures: async () => true,
     }),
   })
+  registerDirectory(container)
   const baseTool: McpToolContext = {
     tenantId: 'tenant-1',
     organizationId: 'org-1',
@@ -567,12 +569,14 @@ describe('feature scope for in-process reads', () => {
       userHasAllFeatures: jest.fn(async (_subject: string, required: string[], scope: { organizationId: string }) =>
         authorizeFeatures(required, { grantedFeatures: grantsByOrganization[scope.organizationId] ?? [] })),
     }
+    const container = createContainer().register({ em: asValue(em), rbacService: asValue(rbac) })
+    registerDirectory(container)
     const ctx = {
       ...makeCtx(makeTool({ name: 'example.list_records', requiredFeatures: ['example.*'] })),
       organizationId: null,
       isSuperAdmin: false,
       ...overrides,
-      container: createContainer().register({ em: asValue(em), rbacService: asValue(rbac) }),
+      container,
     }
     const handler = jest.fn(async (request: Request) => {
       const { auth } = await resolveAuthFromRequestDetailed(request)
