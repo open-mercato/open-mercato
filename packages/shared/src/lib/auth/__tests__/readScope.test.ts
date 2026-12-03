@@ -10,6 +10,7 @@ import {
   isNoneScope,
   normalizeReadScopeData,
   readScopeToMikroFilter,
+  recordReadScope,
   systemScope,
   type ReadScope,
   type ReadScopeData,
@@ -241,5 +242,61 @@ describe('branded constructors', () => {
     const scope: ReadScope = { kind: 'allTenants', organizations: { kind: 'all' } }
     const branded: ReadScope = systemScope.allTenants()
     expect(scope).toEqual(branded)
+  })
+})
+
+describe('recordReadScope', () => {
+  const tenantId = '11111111-1111-4111-8111-111111111111'
+  const organizationId = '22222222-2222-4222-8222-222222222222'
+
+  it('reads one organization of the tenant when both ids are given', () => {
+    expect(recordReadScope({ tenantId, organizationId })).toEqual({
+      kind: 'tenant',
+      tenantId,
+      organizations: { kind: 'some', ids: [organizationId] },
+    })
+  })
+
+  it('reads the whole tenant for an explicit null organization', () => {
+    expect(recordReadScope({ tenantId, organizationId: null })).toEqual({
+      kind: 'tenant',
+      tenantId,
+      organizations: { kind: 'all' },
+    })
+  })
+
+  it.each([
+    ['empty tenant', { tenantId: '', organizationId }],
+    ['blank tenant', { tenantId: '   ', organizationId }],
+    ['null tenant', { tenantId: null, organizationId }],
+    ['null tenant with a null organization', { tenantId: null, organizationId: null }],
+    ['empty organization', { tenantId, organizationId: '' }],
+    ['blank organization', { tenantId, organizationId: '  ' }],
+  ])('fails closed to none for a %s', (_label, input) => {
+    const scope = recordReadScope(input)
+    expect(scope.kind).toBe('none')
+    expect(isNoneScope(scope)).toBe(true)
+  })
+
+  it('fails closed to none when the organization key is missing at runtime', () => {
+    const input = { tenantId } as unknown as { tenantId: string; organizationId: string | null }
+    expect(recordReadScope(input).kind).toBe('none')
+  })
+
+  it('never produces allTenants', () => {
+    const inputs = [
+      { tenantId, organizationId },
+      { tenantId, organizationId: null },
+      { tenantId: '', organizationId: null },
+      { tenantId: null, organizationId: null },
+    ]
+    for (const input of inputs) expect(recordReadScope(input).kind).not.toBe('allTenants')
+  })
+
+  it('compiles the record scope to the same predicate a caller passed before', () => {
+    expect(readScopeToMikroFilter(recordReadScope({ tenantId, organizationId }), { tenantField: 'tenantId', organizationField: 'organizationId' }))
+      .toEqual({ tenantId, organizationId })
+    expect(readScopeToMikroFilter(recordReadScope({ tenantId, organizationId: null }), { tenantField: 'tenantId', organizationField: 'organizationId' }))
+      .toEqual({ tenantId })
   })
 })

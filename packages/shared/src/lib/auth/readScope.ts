@@ -86,6 +86,21 @@ systemScope.allTenants = function allTenants(): ReadScope {
   return brand({ kind: 'allTenants', organizations: { kind: 'all' } })
 }
 
+/**
+ * Scope for a read that follows a record the caller already authorized (a document's
+ * history, a deal's stage log, a command's own scope). Takes the record's tenant and
+ * organization: an explicit `null` organization reads the whole tenant, a blank tenant or a
+ * blank organization id gives `none`. It never produces `allTenants`.
+ */
+export function recordReadScope(input: { tenantId: string | null; organizationId: string | null }): ReadScope {
+  const tenantId = normalizeId(input?.tenantId)
+  if (!tenantId) return brand(NONE_SCOPE_DATA)
+  if (input.organizationId === null) return brand({ kind: 'tenant', tenantId, organizations: { kind: 'all' } })
+  const organizationId = normalizeId(input.organizationId)
+  if (!organizationId) return brand(NONE_SCOPE_DATA)
+  return brand({ kind: 'tenant', tenantId, organizations: { kind: 'some', ids: [organizationId] } })
+}
+
 export function isNoneScope(scope: ReadScopeData): boolean {
   return normalizeReadScopeData(scope).kind === 'none'
 }
