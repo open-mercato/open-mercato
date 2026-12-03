@@ -82,7 +82,7 @@ jest.mock('../../../../lib/queue', () => ({
   ensureLocalInboundQueueWorkerStarted: () => ensureLocalInboundQueueWorkerStarted(),
 }))
 
-import { POST } from '../route'
+import { POST, openApi } from '../route'
 import { clearWebhookSources, registerWebhookSource } from '../../../../lib/inbound-registry'
 
 function makeSource(overrides: Partial<WebhookSourceConfig> = {}): WebhookSourceConfig {
@@ -453,4 +453,12 @@ it('answers a retryable 503 when no config verifies and one was skipped because 
   expect(response.status).toBe(503)
   expect(response.headers.get('Retry-After')).toBe('30')
   expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+})
+
+it('documents the key-outage meaning of the 503 next to the disabled integration', () => {
+  const unavailable = openApi.methods.POST?.errors?.find((entry) => entry.status === 503)
+
+  expect(unavailable?.description).toContain('Webhook integration disabled')
+  expect(unavailable?.description).toContain('temporarily unavailable')
+  expect(unavailable?.description).toContain('Retry-After')
 })

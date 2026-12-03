@@ -52,7 +52,7 @@ describe('applyShopifyEnvPreset over credentials no key opens (D19)', () => {
     const { save, credentialsService, integrationStateService } = services()
 
     await expect(applyShopifyEnvPreset({ credentialsService, integrationStateService, scope, env, force: true }))
-      .rejects.toThrow('sync_shopify')
+      .rejects.toThrow(/^\[internal\] The stored sync_shopify credentials cannot be opened/)
     expect(save).not.toHaveBeenCalled()
   })
 })
