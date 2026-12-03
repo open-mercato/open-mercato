@@ -53,10 +53,13 @@ docker compose --project-directory . \
 ```
 
 `starters/docker/compose.fullapp.traefik.yml` defaults `TRAEFIK_CA_SERVER` to LE
-production. `starters/docker/compose.fullapp.traefik.dev.yml` is a tiny dev-only overlay
-that flips that default to LE staging so iteration doesn't burn the production
-rate limits. Drop the dev overlay from the `-f` chain (or export
-`TRAEFIK_CA_SERVER` explicitly) to opt back into the production directory.
+production. `starters/docker/compose.fullapp.traefik.dev.yml` selects the LE
+staging directory and a separate state file, `acme-staging.json`. Drop the dev
+overlay from the `-f` chain to select the production directory and state
+file. If a custom `TRAEFIK_CA_SERVER` changes the issuer, use a distinct
+deployment volume or set a different Traefik ACME storage path in a final
+Compose override. This prevents a previously issued certificate from a
+different issuer being loaded for the same hostname.
 
 Routers/services/middlewares are declared as **labels on the `app` service**
 inside the overlay so compose-level `${ENV}` substitution can inject
@@ -229,6 +232,7 @@ configuration and recreate `traefik` with the same ACME volume.
 ## Operating notes
 
 - **Storage volume.** ACME state lives in the named volume `mercato-traefik-acme-${DEPLOY_ENV}`.
+  The production overlay uses `acme.json` and the dev overlay uses `acme-staging.json`.
   Do not delete it during normal restarts — re-issuing certs after losing the
   volume can rapidly hit Let's Encrypt rate limits. Back it up with the rest
   of your platform state.
