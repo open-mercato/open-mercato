@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { GET } from '../mfa/compliance/route'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
-import { assertActorOwnsTenantScope, resolveSecurityUsersContext } from '../_shared'
+import { assertActorOwnsTenantScope, resolveActorAllowedOrganizationIds, resolveSecurityUsersContext } from '../_shared'
 
 jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
   resolveIsSuperAdmin: jest.fn(),
@@ -15,6 +15,7 @@ jest.mock('../../i18n', () => ({
 jest.mock('../_shared', () => ({
   resolveSecurityUsersContext: jest.fn(),
   assertActorOwnsTenantScope: jest.fn(),
+  resolveActorAllowedOrganizationIds: jest.fn(),
   mapSecurityUsersError: jest.fn((error: unknown) => {
     if (error instanceof Error && 'status' in error && 'body' in error) {
       const status = (error as Error & { status: number }).status
@@ -33,6 +34,7 @@ jest.mock('../_shared', () => ({
 const mockedResolveSecurityUsersContext = resolveSecurityUsersContext as jest.MockedFunction<typeof resolveSecurityUsersContext>
 const mockedAssertActorOwnsTenantScope = assertActorOwnsTenantScope as jest.MockedFunction<typeof assertActorOwnsTenantScope>
 const mockedResolveIsSuperAdmin = resolveIsSuperAdmin as jest.MockedFunction<typeof resolveIsSuperAdmin>
+const mockedResolveActorAllowedOrganizationIds = resolveActorAllowedOrganizationIds as jest.MockedFunction<typeof resolveActorAllowedOrganizationIds>
 
 const tenantA = '33333333-3333-4333-8333-333333333333'
 const tenantB = '44444444-4444-4444-8444-444444444444'
@@ -50,6 +52,7 @@ describe('security users mfa compliance route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockedResolveIsSuperAdmin.mockResolvedValue(false)
+    mockedResolveActorAllowedOrganizationIds.mockResolvedValue(null)
   })
 
   test('returns 200 for own-tenant compliance and forwards full scope (tenantId + organizationId + isSuperAdmin)', async () => {
@@ -65,6 +68,7 @@ describe('security users mfa compliance route', () => {
       tenantId: tenantA,
       organizationId: 'org-1',
       isSuperAdmin: false,
+      allowedOrganizationIds: null,
     })
   })
 
@@ -94,7 +98,22 @@ describe('security users mfa compliance route', () => {
       tenantId: tenantA,
       organizationId: 'org-1',
       isSuperAdmin: true,
+      allowedOrganizationIds: null,
     })
+  })
+
+  test('forwards the organization restriction of an org-restricted admin', async () => {
+    const bulkComplianceCheck = jest.fn(async () => [])
+    mockedResolveSecurityUsersContext.mockResolvedValue(buildContext(bulkComplianceCheck))
+    mockedAssertActorOwnsTenantScope.mockResolvedValue(tenantA)
+    mockedResolveActorAllowedOrganizationIds.mockResolvedValue(['org-1'])
+
+    const req = new Request('https://example.test/api/security/users/mfa/compliance', { method: 'GET' })
+    const response = await GET(req)
+
+    expect(response.status).toBe(200)
+    expect(mockedResolveActorAllowedOrganizationIds).toHaveBeenCalledWith(expect.anything(), false)
+    expect(bulkComplianceCheck).toHaveBeenCalledWith(tenantA, expect.objectContaining({ allowedOrganizationIds: ['org-1'] }))
   })
 
   test('returns 400 when no tenant context resolves', async () => {
