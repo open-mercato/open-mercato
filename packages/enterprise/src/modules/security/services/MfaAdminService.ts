@@ -9,6 +9,11 @@ export type MfaAdminAuthScope = {
   tenantId: string | null
   organizationId?: string | null
   isSuperAdmin?: boolean
+  /**
+   * Organizations the caller may see. `null`/omitted means unrestricted; an array
+   * limits tenant-wide listings to users of those organizations.
+   */
+  allowedOrganizationIds?: string[] | null
 }
 
 type MfaMethodStatus = {
@@ -196,12 +201,16 @@ export class MfaAdminService {
       throw new MfaAdminServiceError('Tenant not found', 404)
     }
 
+    const allowedOrganizationIds = effectiveScope.isSuperAdmin ? null : effectiveScope.allowedOrganizationIds ?? null
+    if (allowedOrganizationIds && allowedOrganizationIds.length === 0) return []
+
     const users = await findWithDecryption(
       this.em,
       User,
       {
         tenantId: effectiveTenantId,
         deletedAt: null,
+        ...(allowedOrganizationIds ? { organizationId: { $in: allowedOrganizationIds } } : {}),
       },
       {
         orderBy: { createdAt: 'asc' },

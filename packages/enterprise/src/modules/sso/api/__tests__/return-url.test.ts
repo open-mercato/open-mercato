@@ -1,9 +1,13 @@
 const mockInitiateLogin = jest.fn()
 const mockHandleOidcCallback = jest.fn()
+const mockMfaAdmission = { admit: jest.fn() }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
-    resolve: () => ({ initiateLogin: mockInitiateLogin, handleOidcCallback: mockHandleOidcCallback }),
+    resolve: (name: string) => {
+      if (name === 'loginMfaAdmissionService') return mockMfaAdmission
+      return { initiateLogin: mockInitiateLogin, handleOidcCallback: mockHandleOidcCallback }
+    },
   }),
 }))
 jest.mock('../../services/ssoService', () => ({ SsoService: class {} }))
@@ -14,6 +18,15 @@ import { GET as callbackGet, POST as callbackPost } from '../callback/oidc/route
 
 const configId = '33333333-3333-4333-8333-333333333333'
 const unsafeReturnUrls = ['/.//outside.example', '/..//outside.example', '/x/..//outside.example']
+
+const previousOwnershipCompat = process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+beforeAll(() => {
+  process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = 'true'
+})
+afterAll(() => {
+  if (previousOwnershipCompat === undefined) delete process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+  else process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = previousOwnershipCompat
+})
 
 describe('SSO redirect boundaries', () => {
   beforeEach(() => {
@@ -51,7 +64,7 @@ describe('SSO redirect boundaries', () => {
         method, headers: { cookie: 'sso_state=encrypted-state' },
       }))
 
-      expect(mockHandleOidcCallback).toHaveBeenCalledWith({ code: 'code', state: 'state' }, 'encrypted-state', 'https://app.example/api/sso/callback/oidc')
+      expect(mockHandleOidcCallback).toHaveBeenCalledWith({ code: 'code', state: 'state' }, 'encrypted-state', 'https://app.example/api/sso/callback/oidc', { mfaAdmission: mockMfaAdmission })
       expect(response.headers.get('location')).toBe('https://app.example/backend')
       expect(response.cookies.get('auth_token')?.value).toBe('auth-token')
       expect(response.cookies.get('session_token')?.value).toBe('session-token')
@@ -100,5 +113,22 @@ describe('SSO redirect boundaries', () => {
       }))
       expect(response.headers.get('location')).toBe('https://app.example/backend//orders?next=//reference#details')
     })
+  })
+
+  it('issues only a short-lived pending cookie and clears the refresh cookie when local MFA is required (#7530)', async () => {
+    mockHandleOidcCallback.mockResolvedValueOnce({
+      redirectUrl: '/backend', token: 'pending-token', sessionToken: '',
+      sessionExpiresAt: new Date('2030-01-01T00:00:00Z'), mfaChallenge: { challengeId: 'challenge-1' },
+    })
+    const response = await callbackGet(new Request('https://app.example/api/sso/callback/oidc?code=code&state=state', {
+      headers: { cookie: 'sso_state=encrypted-state; session_token=stale' },
+    }))
+
+    expect(response.headers.get('location')).toBe('https://app.example/login?mfa=sso&challengeId=challenge-1')
+    expect(response.cookies.get('auth_token')?.value).toBe('pending-token')
+    expect(response.cookies.get('auth_token')?.maxAge).toBe(600)
+    expect(response.cookies.get('session_token')?.value).toBe('')
+    expect(response.cookies.get('session_token')?.maxAge).toBe(0)
+    expect(response.cookies.get('sso_state')?.value).toBe('')
   })
 })
