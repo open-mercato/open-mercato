@@ -60,8 +60,8 @@ Phase 2 of the spec, Steps 1–13 including 10a. The spec's Phase 2 section is a
 ### Phase 1: Foundations
 
 - [ ] 1.1 Characterization tests for today's plaintext-on-no-key behaviour
-- [ ] 1.2 Unavailable policy resolver and jest test key
-- [ ] 1.3 EncryptionUnavailableError and CrudHttpError headers
+- [ ] 1.2 Unavailable policy resolver and jest test key — baaff20f99 (resolver; jest key pending)
+- [x] 1.3 EncryptionUnavailableError and CrudHttpError headers — baaff20f99, d7b91357fc
 
 ### Phase 2: Write enforcement
 
@@ -80,10 +80,10 @@ Phase 2 of the spec, Steps 1–13 including 10a. The spec's Phase 2 section is a
 
 ### Phase 5: Boot, init and fresh install
 
-- [ ] 5.1 Boot banner
-- [ ] 5.2 mercato init preflight and DEK-first tenant setup
-- [ ] 5.3 Fresh-install key fill
-- [ ] 5.4 Compose env mapping
+- [x] 5.1 Boot banner — 24fbb89c48
+- [ ] 5.2 mercato init preflight and DEK-first tenant setup — 3a40429400 (CLI part; setupInitialTenant pending)
+- [x] 5.3 Fresh-install key fill — 2993098769
+- [x] 5.4 Compose env mapping — 545535d0ed
 
 ### Phase 6: Docs and agent rules
 
