@@ -61,7 +61,7 @@ export async function filterVisibleMessages(ctx: SearchResultVisibilityContext):
 
   const [
     { Message, MessageRecipient },
-    { canUseChannelThreadFallback },
+    { canUseChannelThreadFallback, hasOrganizationAccess },
     {
       EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
       resolveActorFeatures,
@@ -95,7 +95,9 @@ export async function filterVisibleMessages(ctx: SearchResultVisibilityContext):
   )
 
   const scopedMessages = messages.filter(
-    (message) => message.tenantId === ctx.tenantId && isOrganizationVisible(ctx, message.organizationId ?? null),
+    (message) => message.tenantId === ctx.tenantId
+      && isOrganizationVisible(ctx, message.organizationId ?? null)
+      && hasOrganizationAccess(auth.orgId ?? null, message.organizationId),
   )
   if (!scopedMessages.length) return []
 

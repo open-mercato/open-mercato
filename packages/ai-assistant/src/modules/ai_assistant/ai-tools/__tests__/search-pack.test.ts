@@ -1,3 +1,4 @@
+import * as organizationScope from '@open-mercato/core/modules/directory/utils/organizationScope'
 /**
  * Step 3.8 — `search.*` tool pack unit tests.
  *
@@ -707,4 +708,28 @@ describe('search viewer for per-record visibility (PR #9648 B-8)', () => {
     )
     expect(result).toEqual({ found: false, entityId: 'sales:sales_note', recordId: 'rec-1' })
   })
+})
+
+
+it.each([HOME_ORG_ID, null])('legacy search tools retain actor org %s when requested scope differs', async (actorOrg) => {
+  const scopeSpy = jest.spyOn(organizationScope, 'resolveOrganizationScopeForRequest').mockResolvedValue({
+    tenantId: 'tenant-1', selectedId: ALLOWED_ORG_ID, filterIds: [ALLOWED_ORG_ID], allowedIds: [ALLOWED_ORG_ID],
+  } as never)
+  try {
+    const { service, calls } = makeSearchService([])
+    const ctx = makeCtx({ organizationId: actorOrg })
+    ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
+      if (name === 'searchService') return service
+      if (name === 'searchIndexer') return permissiveLookup()
+      return undefined
+    })
+    await findTool('search.hybrid_search').handler({ q: 'example' }, ctx as never)
+    await findTool('search.get_record_context').handler({ entityId: 'catalog:product', recordId: 'record-1' }, ctx as never)
+    expect(calls).toHaveLength(2)
+    for (const call of calls) {
+      expect(call.options).toMatchObject({ organizationId: ALLOWED_ORG_ID, viewer: { auth: { orgId: actorOrg } } })
+    }
+  } finally {
+    scopeSpy.mockRestore()
+  }
 })

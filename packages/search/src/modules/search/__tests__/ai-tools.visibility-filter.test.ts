@@ -1,3 +1,4 @@
+import * as organizationScope from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { SearchResultVisibilityContext } from '@open-mercato/shared/modules/search'
 import { aiTools } from '../ai-tools'
 
@@ -143,6 +144,18 @@ describe('search AI tools honor the entity filterResults hook', () => {
     ).rejects.toThrow(/aclFeaturesMode "any" without filterResults/)
   })
 
+  it.each([
+    { aclFeaturesMode: 'any', aclFeatures: ['attachments.view'] },
+    { aclFeaturesMode: 'any', aclFeatures: [] },
+    { aclFeaturesMode: 'invalid', aclFeatures: ['attachments.view'] },
+  ] as const)('superadmin get and aggregate reject invalid configuration %j before querying', async (invalidConfig) => {
+    const { ctx, mockQuery } = makeCtx([{ id: VISIBLE_ID }], undefined, { isSuperAdmin: true })
+    Object.assign((ctx.container.resolve('searchIndexer') as { getEntityConfig: (id: string) => unknown }).getEntityConfig(SECTION_ENTITY) as object, invalidConfig)
+    await expect(getTool.handler({ entityType: SECTION_ENTITY, recordId: VISIBLE_ID }, ctx)).rejects.toThrow(/access denied|Insufficient permissions/)
+    await expect(aggregateTool.handler({ entityType: SECTION_ENTITY, groupBy: 'text', operation: 'count' }, ctx)).rejects.toThrow(/access denied|Insufficient permissions/)
+    expect(mockQuery).not.toHaveBeenCalled()
+  })
+
   it('search_get and search_aggregate still run filterResults for superadmins and API-key callers', async () => {
     const superadminRun = makeCtx(
       [{ id: HIDDEN_ID, text: 'private message' }],
@@ -165,4 +178,26 @@ describe('search AI tools honor the entity filterResults hook', () => {
       keyId: 'key-42',
     })
   })
+})
+
+
+it.each([HOME_ORG_ID, null])('direct and query tools preserve actor organization %s when search selects another org', async (actorOrg) => {
+  const selectedOrg = '20000000-0000-4000-8000-000000000002'
+  const scopeSpy = jest.spyOn(organizationScope, 'resolveOrganizationScopeForRequest').mockResolvedValue({
+    tenantId: 'tenant-1', selectedId: selectedOrg, filterIds: [selectedOrg], allowedIds: [selectedOrg],
+  } as never)
+  try {
+    const { ctx, filterSpy } = makeCtx([{ id: VISIBLE_ID }], onlyVisible)
+    Object.assign(ctx, { organizationId: actorOrg })
+    await getTool.handler({ entityType: SECTION_ENTITY, recordId: VISIBLE_ID }, ctx)
+    expect(filterSpy?.mock.calls[0][0]).toMatchObject({ organizationId: selectedOrg, viewer: { auth: { orgId: actorOrg } } })
+    const search = jest.fn().mockResolvedValue([])
+    const resolveOriginal = ctx.container.resolve
+    const queryCtx = { ...ctx, container: { resolve: (name: string) => name === 'searchService' ? { search } : resolveOriginal(name) } }
+    const queryTool = aiTools.find((tool) => tool.name === 'search_query')!
+    await queryTool.handler({ query: 'example' }, queryCtx)
+    expect(search.mock.calls[0][1]).toMatchObject({ organizationId: selectedOrg, viewer: { auth: { orgId: actorOrg } } })
+  } finally {
+    scopeSpy.mockRestore()
+  }
 })

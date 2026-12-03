@@ -101,13 +101,11 @@ function authorizeEntityAccess(entityType: string, ctx: ToolContext): SearchEnti
     )
   }
 
-  if (ctx.isSuperAdmin) return config
-
   let denial: SearchEntityDenyReason | undefined
   const allowed = canReadSearchEntity(
     entityType,
     searchIndexer,
-    { grantedFeatures: ctx.userFeatures, isSuperAdmin: false },
+    { grantedFeatures: ctx.userFeatures, isSuperAdmin: ctx.isSuperAdmin },
     {
       onDeny: (_entityId, reason) => {
         denial = reason
@@ -177,14 +175,14 @@ async function resolveActorOrganizationScope(ctx: ToolContext): Promise<{
  * every hit. An API-key caller is the key itself (`api_key:<id>`, no user), so
  * owner checks see the key's own ACL rather than its creator's.
  */
-function buildSearchViewer(ctx: ToolContext, organizationId: string | undefined): SearchViewer | undefined {
+function buildSearchViewer(ctx: ToolContext): SearchViewer | undefined {
   if (!ctx.userId || !ctx.tenantId) return undefined
   const apiKeyId = typeof ctx.apiKeyId === 'string' && ctx.apiKeyId.length > 0 ? ctx.apiKeyId : null
   return {
     auth: {
       sub: apiKeyId ? `api_key:${apiKeyId}` : ctx.userId,
       tenantId: ctx.tenantId,
-      orgId: organizationId ?? null,
+      orgId: ctx.organizationId ?? null,
       features: [...ctx.userFeatures],
       isSuperAdmin: ctx.isSuperAdmin === true,
       ...(apiKeyId ? { isApiKey: true, keyId: apiKeyId } : { userId: ctx.userId }),
@@ -208,7 +206,7 @@ async function filterRecordsByVisibility<TRecord extends Record<string, unknown>
 ): Promise<TRecord[]> {
   const filterResults = config.filterResults
   if (!filterResults || records.length === 0) return records
-  const viewer = buildSearchViewer(ctx, organizationId)
+  const viewer = buildSearchViewer(ctx)
   if (!viewer || !ctx.tenantId) return []
   const candidates: Array<{ record: TRecord; result: SearchResult }> = []
   for (const record of records) {
@@ -341,7 +339,7 @@ Searches customers, products, orders, deals, and more in one call.`,
       entityTypes: readableEntityTypes,
       strategies: input.strategies as SearchStrategyId[],
       limit: input.limit,
-      viewer: buildSearchViewer(ctx, orgScope.organizationId),
+      viewer: buildSearchViewer(ctx),
     })
 
     const results = filterSearchResultsByEntityAccess(rawResults, searchIndexer, subject)

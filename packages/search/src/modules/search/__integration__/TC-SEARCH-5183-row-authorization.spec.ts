@@ -26,6 +26,7 @@ type SearchHit = {
 
 type SearchResponse = {
   results?: SearchHit[]
+  entries?: SearchHit[]
 }
 
 const MESSAGE_ENTITY = 'messages:message'
@@ -41,11 +42,11 @@ type UserCleanupTracker = {
 async function searchRecords(
   request: APIRequestContext,
   token: string,
-  endpoint: '/api/search/search/global' | '/api/search/search',
+  endpoint: '/api/search/search/global' | '/api/search/search' | '/api/search/index',
   query: string,
   entityType: string,
 ): Promise<{ status: number; raw: string; results: SearchHit[] }> {
-  const params = new URLSearchParams({ q: query, limit: '25', entityTypes: entityType })
+  const params = new URLSearchParams({ q: query, limit: '100', entityTypes: entityType, entityId: entityType })
   const response = await apiRequest(request, 'GET', `${endpoint}?${params.toString()}`, { token })
   const raw = await response.text()
   let parsed: SearchResponse = {}
@@ -57,7 +58,7 @@ async function searchRecords(
   return {
     status: response.status(),
     raw,
-    results: Array.isArray(parsed.results) ? parsed.results : [],
+    results: Array.isArray(parsed.results) ? parsed.results : Array.isArray(parsed.entries) ? parsed.entries : [],
   }
 }
 
@@ -67,11 +68,12 @@ async function waitUntilIndexed(
   query: string,
   entityType: string,
   expectedRecordIds: string[],
+  endpoint: '/api/search/search/global' | '/api/search/index' = '/api/search/search/global',
 ): Promise<void> {
   await expect
     .poll(
       async () => {
-        const res = await searchRecords(request, token, '/api/search/search/global', query, entityType)
+        const res = await searchRecords(request, token, endpoint, query, entityType)
         if (res.status !== 200) return `status:${res.status}`
         const found = new Set(
           res.results.filter((item) => item.entityId === entityType).map((item) => item.recordId),
@@ -133,7 +135,8 @@ async function cleanupTrackedUsers(
  * Creates same-organization allowed and denied records sharing a search term and proves
  * denied titles/snippets never leave GET /api/search/search/global or GET /api/search/search.
  */
-test.describe('TC-SEARCH-019: row-aware search authorization for messages and polymorphic sales entities', () => {
+for (const surface of ['search', 'index'] as const) {
+test.describe(`TC-SEARCH-5183: row-aware ${surface} authorization for messages and polymorphic sales entities`, () => {
   test('messages:message returns only rows where the caller is a permitted participant', async ({ request }) => {
     test.slow()
     let adminToken: string | null = null
@@ -143,6 +146,11 @@ test.describe('TC-SEARCH-019: row-aware search authorization for messages and po
 
     try {
       adminToken = await getAuthToken(request, 'admin')
+      if (surface === 'index') {
+        const probe = await apiRequest(request, 'GET', '/api/search/index?limit=1', { token: adminToken })
+        test.skip(probe.status() === 503, 'Vector listing requires an available vector provider')
+        expect(probe.status()).toBe(200)
+      }
       const adminCtx = getTokenContext(adminToken)
       expect(adminCtx.organizationId, 'admin token must carry an organizationId').toBeTruthy()
       const organizationId = adminCtx.organizationId as string
@@ -151,7 +159,7 @@ test.describe('TC-SEARCH-019: row-aware search authorization for messages and po
         request,
         adminToken,
         { tenantId: adminCtx.tenantId, organizationId },
-        'tc-search-019-msg',
+        'tc-search-5183-msg',
         ['search.global', 'search.view', 'messages.view'],
         tracker,
       )
@@ -159,13 +167,13 @@ test.describe('TC-SEARCH-019: row-aware search authorization for messages and po
         request,
         adminToken,
         { tenantId: adminCtx.tenantId, organizationId },
-        'tc-search-019-other',
+        'tc-search-5183-other',
         ['messages.view'],
         tracker,
       )
 
       const stamp = Date.now()
-      const sharedToken = `QATCSEARCH019MSG${stamp}`
+      const sharedToken = `QATCSEARCH5183MSG${stamp}`
       const allowedSecret = `ALLOWEDMSG${stamp}`
       const deniedSecret = `DENIEDSECRETMSG${stamp}`
 
@@ -194,9 +202,9 @@ test.describe('TC-SEARCH-019: row-aware search authorization for messages and po
       deniedMessageId = expectId((await readJsonSafe<{ id?: string }>(deniedRes))?.id, 'denied message id')
 
       // Admin is the sender of both messages, so polling as admin confirms both rows are indexed.
-      await waitUntilIndexed(request, adminToken, sharedToken, MESSAGE_ENTITY, [allowedMessageId, deniedMessageId])
+      await waitUntilIndexed(request, adminToken, sharedToken, MESSAGE_ENTITY, [allowedMessageId, deniedMessageId], surface === 'index' ? '/api/search/index' : '/api/search/search/global')
 
-      for (const endpoint of ['/api/search/search/global', '/api/search/search'] as const) {
+      for (const endpoint of surface === 'index' ? ['/api/search/index'] as const : ['/api/search/search/global', '/api/search/search'] as const) {
         const res = await searchRecords(request, viewer.token, endpoint, sharedToken, MESSAGE_ENTITY)
         expect(res.status, `${endpoint} should return 200`).toBe(200)
         const returnedIds = res.results.map((item) => item.recordId)
@@ -234,6 +242,11 @@ test.describe('TC-SEARCH-019: row-aware search authorization for messages and po
 
     try {
       adminToken = await getAuthToken(request, 'admin')
+      if (surface === 'index') {
+        const probe = await apiRequest(request, 'GET', '/api/search/index?limit=1', { token: adminToken })
+        test.skip(probe.status() === 503, 'Vector listing requires an available vector provider')
+        expect(probe.status()).toBe(200)
+      }
       if (!(await canManageSalesOrders(request, adminToken))) {
         test.skip(true, 'Admin cannot manage sales orders in this environment')
         return
@@ -246,7 +259,7 @@ test.describe('TC-SEARCH-019: row-aware search authorization for messages and po
         request,
         adminToken,
         { tenantId: adminCtx.tenantId, organizationId },
-        'tc-search-019-quote',
+        'tc-search-5183-quote',
         ['search.global', 'search.view', 'sales.quotes.view'],
         tracker,
       )
@@ -255,7 +268,7 @@ test.describe('TC-SEARCH-019: row-aware search authorization for messages and po
         request,
         adminToken,
         { tenantId: adminCtx.tenantId, organizationId },
-        'tc-search-019-order',
+        'tc-search-5183-order',
         ['search.global', 'search.view', 'sales.orders.view'],
         tracker,
       )
@@ -264,11 +277,11 @@ test.describe('TC-SEARCH-019: row-aware search authorization for messages and po
       quoteId = await createSalesQuoteFixture(request, adminToken)
 
       const stamp = Date.now()
-      const noteToken = `QATCSEARCH019NOTE${stamp}`
+      const noteToken = `QATCSEARCH5183NOTE${stamp}`
       const orderNoteSecret = `ORDERNOTESECRET${stamp}`
       const quoteNoteSecret = `QUOTENOTESECRET${stamp}`
 
-      const addrToken = `QATCSEARCH019ADDR${stamp}`
+      const addrToken = `QATCSEARCH5183ADDR${stamp}`
       const orderAddrSecret = `ORDERADDRSECRET${stamp}`
       const quoteAddrSecret = `QUOTEADDRSECRET${stamp}`
 
@@ -324,10 +337,10 @@ test.describe('TC-SEARCH-019: row-aware search authorization for messages and po
       expect(quoteAddrRes.status(), 'creating quote address should return 201').toBe(201)
       quoteAddressId = expectId((await readJsonSafe<{ id?: string }>(quoteAddrRes))?.id, 'quote address id')
 
-      await waitUntilIndexed(request, adminToken, noteToken, SALES_NOTE_ENTITY, [orderNoteId, quoteNoteId])
-      await waitUntilIndexed(request, adminToken, addrToken, SALES_ADDRESS_ENTITY, [orderAddressId, quoteAddressId])
+      await waitUntilIndexed(request, adminToken, noteToken, SALES_NOTE_ENTITY, [orderNoteId, quoteNoteId], surface === 'index' ? '/api/search/index' : '/api/search/search/global')
+      await waitUntilIndexed(request, adminToken, addrToken, SALES_ADDRESS_ENTITY, [orderAddressId, quoteAddressId], surface === 'index' ? '/api/search/index' : '/api/search/search/global')
 
-      for (const endpoint of ['/api/search/search/global', '/api/search/search'] as const) {
+      for (const endpoint of surface === 'index' ? ['/api/search/index'] as const : ['/api/search/search/global', '/api/search/search'] as const) {
         const quoteNotesRes = await searchRecords(request, quoteReader.token, endpoint, noteToken, SALES_NOTE_ENTITY)
         expect(quoteNotesRes.status).toBe(200)
         expect(quoteNotesRes.results.map((item) => item.recordId)).toContain(quoteNoteId)
@@ -373,3 +386,4 @@ test.describe('TC-SEARCH-019: row-aware search authorization for messages and po
     }
   })
 })
+}

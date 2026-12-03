@@ -87,6 +87,7 @@ const vectorStrategy = {
   }),
 }
 const searchIndexer = {
+  getEntityConfig: jest.fn(() => undefined),
   listEnabledEntities: jest.fn(() => ['customers:customer_entity']),
   purgeEntity: jest.fn(async () => undefined),
 }

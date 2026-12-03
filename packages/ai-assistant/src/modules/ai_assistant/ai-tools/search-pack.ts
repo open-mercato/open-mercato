@@ -122,14 +122,14 @@ async function resolveActorOrganizationScope(ctx: McpToolContext): Promise<{
  * every hit. An API-key caller is the key itself (`api_key:<id>`, no user), so
  * owner checks see the key's own ACL rather than its creator's.
  */
-function buildSearchViewer(ctx: McpToolContext, organizationId: string | null | undefined): SearchViewer | undefined {
+function buildSearchViewer(ctx: McpToolContext): SearchViewer | undefined {
   if (!ctx.userId || !ctx.tenantId) return undefined
   const apiKeyId = typeof ctx.apiKeyId === 'string' && ctx.apiKeyId.length > 0 ? ctx.apiKeyId : null
   return {
     auth: {
       sub: apiKeyId ? `api_key:${apiKeyId}` : ctx.userId,
       tenantId: ctx.tenantId,
-      orgId: organizationId ?? null,
+      orgId: ctx.organizationId ?? null,
       features: [...ctx.userFeatures],
       isSuperAdmin: ctx.isSuperAdmin === true,
       ...(apiKeyId ? { isApiKey: true, keyId: apiKeyId } : { userId: ctx.userId }),
@@ -201,7 +201,7 @@ const hybridSearchTool = defineAiTool({
         limit,
         strategies: input.strategies as SearchStrategyId[] | undefined,
         entityTypes: input.entityTypes,
-        viewer: buildSearchViewer(ctx, ctx.organizationId),
+        viewer: buildSearchViewer(ctx),
       })
       const timingMs = Date.now() - started
       const strategiesUsed = Array.from(
@@ -247,7 +247,7 @@ const hybridSearchTool = defineAiTool({
       limit,
       strategies: input.strategies as SearchStrategyId[] | undefined,
       entityTypes: readableEntityTypes,
-      viewer: buildSearchViewer(ctx, orgScope.organizationId),
+      viewer: buildSearchViewer(ctx),
     })
     const results = filterSearchResultsByEntityAccess(rawResults, lookup, subject)
     const timingMs = Date.now() - started
@@ -310,7 +310,7 @@ const getRecordContextTool = defineAiTool({
       organizationIds: orgScope.organizationIds,
       limit: 5,
       entityTypes: [input.entityId],
-      viewer: buildSearchViewer(ctx, orgScope.organizationId),
+      viewer: buildSearchViewer(ctx),
     })
     const results = lookup ? filterSearchResultsByEntityAccess(rawResults, lookup, subject) : rawResults
     const match = results.find((result) => result.recordId === input.recordId)

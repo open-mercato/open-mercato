@@ -315,6 +315,38 @@ describe('filterVisibleMessages', () => {
     expect(await filterVisibleMessages(emptyOrgCtx.ctx)).toEqual([])
   })
 
+  it.each([ORG_ID, null])('intersects multi-organization search with the actor detail scope %s', async (actorOrg) => {
+    const results = [makeResult(MSG_SENT), makeResult(MSG_OTHER_ORG, OTHER_ORG_ID), makeResult(MSG_RECEIVED, null)]
+    const { ctx } = makeCtx({
+      results,
+      organizationId: null,
+      organizationIds: null,
+      authOverrides: { orgId: actorOrg, isSuperAdmin: true },
+      messages: [
+        { id: MSG_SENT, tenantId: TENANT_ID, organizationId: ORG_ID, senderUserId: USER_A },
+        { id: MSG_OTHER_ORG, tenantId: TENANT_ID, organizationId: OTHER_ORG_ID, senderUserId: USER_A },
+        { id: MSG_RECEIVED, tenantId: TENANT_ID, organizationId: null, senderUserId: USER_A },
+      ],
+    })
+    expect(await filterVisibleMessages(ctx)).toEqual([actorOrg ? results[0] : results[2]])
+    ctx.organizationIds = [ORG_ID, OTHER_ORG_ID]
+    expect(await filterVisibleMessages(ctx)).toEqual(actorOrg ? [results[0]] : [])
+  })
+
+  it('never resolves channel access outside the actor detail organization', async () => {
+    const channelAccessResolver = jest.fn().mockResolvedValue({ canAccess: true })
+    const { ctx } = makeCtx({
+      results: [makeResult(MSG_OTHER_ORG, OTHER_ORG_ID)],
+      organizationId: null,
+      organizationIds: [ORG_ID, OTHER_ORG_ID],
+      channelAccessResolver,
+      messages: [{ id: MSG_OTHER_ORG, tenantId: TENANT_ID, organizationId: OTHER_ORG_ID,
+        senderUserId: USER_B, isDraft: false, visibility: 'public', sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE }],
+    })
+    expect(await filterVisibleMessages(ctx)).toEqual([])
+    expect(channelAccessResolver).not.toHaveBeenCalled()
+  })
+
   it('throws when the request container is missing so SearchService fails closed', async () => {
     const { ctx } = makeCtx({ results: [makeResult(MSG_SENT)], omitContainer: true })
     await expect(filterVisibleMessages(ctx)).rejects.toThrow(/requires a request container/)

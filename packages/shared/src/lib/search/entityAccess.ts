@@ -53,9 +53,13 @@ export function canReadSearchEntity(
   subject: SearchEntityAccessSubject,
   options: SearchEntityAccessOptions = {},
 ): boolean {
-  if (subject.isSuperAdmin) return true
-
   const config = lookup.getEntityConfig(entityId)
+  const mode = config?.aclFeaturesMode ?? 'all'
+  if (mode !== 'all' && mode !== 'any') {
+    options.onDeny?.(entityId, 'insufficient-features')
+    return false
+  }
+  if (subject.isSuperAdmin && mode === 'all') return true
   if (!config) {
     options.onDeny?.(entityId, 'unconfigured')
     return false
@@ -67,7 +71,6 @@ export function canReadSearchEntity(
     return false
   }
 
-  const mode = config.aclFeaturesMode ?? 'all'
   if (mode === 'all') {
     const allowed = authorizeFeatures(required, {
       grantedFeatures: subject.grantedFeatures,
@@ -82,6 +85,7 @@ export function canReadSearchEntity(
       options.onDeny?.(entityId, 'missing-result-filter')
       return false
     }
+    if (subject.isSuperAdmin) return true
     const allowed = required.some((feature) => authorizeFeatures([feature], {
       grantedFeatures: subject.grantedFeatures,
       unrestricted: false,
@@ -113,7 +117,9 @@ export function resolveReadableEntityTypes(
   subject: SearchEntityAccessSubject,
   requestedEntityTypes?: string[],
 ): string[] | undefined {
-  if (subject.isSuperAdmin) return requestedEntityTypes
+  if (subject.isSuperAdmin) {
+    return requestedEntityTypes?.filter((entityId) => canReadSearchEntity(entityId, lookup, subject))
+  }
 
   const readable = lookup
     .getAllEntityConfigs()
@@ -140,8 +146,6 @@ export function filterSearchResultsByEntityAccess<T extends { entityId: string }
   subject: SearchEntityAccessSubject,
   options: SearchEntityAccessOptions = {},
 ): T[] {
-  if (subject.isSuperAdmin) return [...results]
-
   const decisions = new Map<string, boolean>()
   return results.filter((result) => {
     const cached = decisions.get(result.entityId)

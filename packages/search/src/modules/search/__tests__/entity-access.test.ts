@@ -267,3 +267,20 @@ describe('filterSearchResultsByEntityAccess', () => {
     expect(denied).toEqual(['customers:customer_person_profile', 'wms:warehouse'])
   })
 })
+
+
+describe('superadmin configuration validation', () => {
+  it.each([
+    { aclFeaturesMode: 'any', aclFeatures: ['sales.orders.view'] },
+    { aclFeaturesMode: 'any', aclFeatures: ['sales.orders.view'], filterResults: true },
+    { aclFeaturesMode: 'any', aclFeatures: [], filterResults: ({ results }: { results: unknown[] }) => results },
+    { aclFeaturesMode: 'unknown', aclFeatures: ['sales.orders.view'] },
+  ])('denies malformed explicit mode configuration through every wrapper: %j', (invalidConfig) => {
+    const config = { entityId: 'sales:sales_note', ...invalidConfig } as unknown as SearchEntityConfig
+    const invalidLookup = { getEntityConfig: () => config, getAllEntityConfigs: () => [config] }
+    const subject = { grantedFeatures: ['*'], isSuperAdmin: true }
+    expect(canReadSearchEntity(config.entityId, invalidLookup, subject)).toBe(false)
+    expect(resolveReadableEntityTypes(invalidLookup, subject, [config.entityId])).toEqual([])
+    expect(filterSearchResultsByEntityAccess([result(config.entityId, 'hidden')], invalidLookup, subject)).toEqual([])
+  })
+})
