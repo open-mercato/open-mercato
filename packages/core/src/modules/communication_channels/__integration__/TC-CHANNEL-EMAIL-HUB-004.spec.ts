@@ -28,6 +28,8 @@ import {
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { deleteMessageIfExists } from '@open-mercato/core/modules/messages/__integration__/helpers'
 
+export const integrationMeta = { dependsOnModules: ['attachments', 'customers', 'messages'] }
+
 /**
  * TC-CHANNEL-EMAIL-HUB-004 — composing from a connected mailbox (#6258).
  *
@@ -156,7 +158,7 @@ test.describe('TC-CHANNEL-EMAIL-HUB-004: compose from a connected mailbox', () =
   })
 
   test('rolls back an unsuccessful link write and preserves a subsequently accepted delivery', async ({ request }) => withNextRuntime(async () => {
-    test.slow()
+    test.setTimeout(120_000)
     const token = await getAuthToken(request)
     test.skip(!await isChannelSeedingAvailable(request, token), 'OM_ENABLE_TEST_CHANNEL_SEEDING is not enabled.')
     const stamp = randomUUID()
