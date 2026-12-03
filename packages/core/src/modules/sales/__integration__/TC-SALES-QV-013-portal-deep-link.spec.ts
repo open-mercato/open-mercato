@@ -1,4 +1,4 @@
-import { expect, test, type Browser } from '@playwright/test'
+import { expect, test, type Browser, type Page } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
@@ -27,6 +27,20 @@ export const integrationMeta = { dependsOnModules: ['sales', 'customer_accounts'
  */
 const MALICIOUS_RETURN_TO = ['//evil.example/quotes', '/\\evil.example', 'https://evil.example/quotes', '/../backend', '/login']
 
+async function fillPasswordLogin(page: Page, actor: PortalActor): Promise<void> {
+  const submit = page.getByRole('button', { name: PORTAL_QUOTE_UI.loginSubmit, exact: true })
+  await expect(submit).toBeVisible({ timeout: 30_000 })
+  await expect
+    .poll(
+      () => submit.evaluate((element) => Object.keys(element).some((key) => key.startsWith('__reactFiber'))),
+      { timeout: 30_000, message: 'the portal login form hydrates before it is filled' },
+    )
+    .toBe(true)
+  await page.locator(PORTAL_QUOTE_UI.loginEmailSelector).fill(actor.email)
+  await page.locator(PORTAL_QUOTE_UI.loginPasswordSelector).fill(actor.password)
+  await expect(page.locator(PORTAL_QUOTE_UI.loginEmailSelector)).toHaveValue(actor.email)
+}
+
 async function passwordLogin(
   browser: Browser,
   loginUrl: string,
@@ -35,10 +49,10 @@ async function passwordLogin(
   const context = await browser.newContext({ baseURL: appOrigin() })
   const page = await context.newPage()
   await page.goto(loginUrl, { waitUntil: 'domcontentloaded' })
-  await page.locator(PORTAL_QUOTE_UI.loginEmailSelector).fill(actor.email)
-  await page.locator(PORTAL_QUOTE_UI.loginPasswordSelector).fill(actor.password)
+  await fillPasswordLogin(page, actor)
   const loginResponse = page.waitForResponse(
     (response) => response.url().includes('/api/customer_accounts/login') && response.request().method() === 'POST',
+    { timeout: 30_000 },
   )
   await page.getByRole('button', { name: PORTAL_QUOTE_UI.loginSubmit, exact: true }).click()
   expect((await loginResponse).status(), 'the password login succeeds').toBe(200)
@@ -77,8 +91,7 @@ test.describe('TC-SALES-QV-013: portal deep link', () => {
         const loginUrl = new URL(page.url())
         expect(loginUrl.searchParams.get('returnTo')).toBe(expectedReturnTo)
 
-        await page.locator(PORTAL_QUOTE_UI.loginEmailSelector).fill(actor.email)
-        await page.locator(PORTAL_QUOTE_UI.loginPasswordSelector).fill(actor.password)
+        await fillPasswordLogin(page, actor)
         await page.getByRole('button', { name: PORTAL_QUOTE_UI.loginSubmit, exact: true }).click()
         await page.waitForURL(new RegExp(`${quotePath}$`), { timeout: 20_000 })
         await expect(page.locator(QUOTE_VIEW_UI.documentSelector), 'the login lands on the quote').toBeVisible()
