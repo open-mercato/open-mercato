@@ -845,3 +845,7 @@ STABLE `PUT /api/auth/profile`: a sensitive change (real email change or new pas
 STABLE HTTP private bytes require `attachments.view`; a bridge preserves the bypass.
 [Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
+
+## #7336 2026-11-15
+
+STABLE §7 invoices + undo: additive fields; 500/400 to 404; stale undo 409; unstorable custom fields 500; incomplete replaceLines 400; replaceLines with payments 409; unknown orderLineId 400. No step waived. [Migration](UPGRADE_NOTES.md#sales-invoice-write-path-for-imported-invoices-7336)
