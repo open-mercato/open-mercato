@@ -468,7 +468,7 @@ export default function ContactsImportPage() {
     {
       id: 'outlookCompany',
       header: t('channel_ms365.contactsImport.columns.outlookCompany', 'Company in Outlook'),
-      meta: { maxWidth: '200px', truncate: true },
+      meta: { maxWidth: '200px', truncate: true, tooltipContent: (row: ContactRow) => row.companyName ?? undefined },
       cell: ({ row }) => row.original.companyName
         ? <span className="text-sm">{row.original.companyName}</span>
         : <span className="text-sm text-muted-foreground">{t('channel_ms365.contactsImport.noValue', '—')}</span>,

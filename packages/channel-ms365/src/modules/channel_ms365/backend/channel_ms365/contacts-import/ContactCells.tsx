@@ -64,8 +64,14 @@ export function NameCell({
   if (!contact.needsName) {
     return (
       <div className="flex min-w-0 max-w-xs flex-col">
-        <span className="truncate text-sm font-medium">{draft.label}</span>
-        {contact.jobTitle ? <span className="truncate text-xs text-muted-foreground">{contact.jobTitle}</span> : null}
+        <SimpleTooltip content={draft.label}>
+          <span className="truncate text-sm font-medium">{draft.label}</span>
+        </SimpleTooltip>
+        {contact.jobTitle ? (
+          <SimpleTooltip content={contact.jobTitle}>
+            <span className="truncate text-xs text-muted-foreground">{contact.jobTitle}</span>
+          </SimpleTooltip>
+        ) : null}
       </div>
     )
   }

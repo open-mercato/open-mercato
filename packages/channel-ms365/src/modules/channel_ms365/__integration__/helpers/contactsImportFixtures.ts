@@ -41,7 +41,7 @@ export const SEED_SCOPES_WITHOUT_CONTACTS = [
   'Mail.Send',
 ]
 export const TEST_SEAM_DISABLED_REASON =
-  'the contacts test seam answers 404: start the app with OM_ENABLE_TEST_CHANNEL_SEEDING=true (set by the ephemeral runner and CI)'
+  'the contacts test seam answers 404: start the app with OM_ENABLE_TEST_CHANNEL_SEEDING=true (set by the ephemeral runner and CI); with AUTO_SPAWN_WORKERS=false the Playwright process needs it too'
 
 export const IMPORTER_FEATURES = [
   'channel_ms365.contacts.import',
