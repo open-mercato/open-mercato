@@ -235,7 +235,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
             <div key={entry.id} className="flex items-center justify-between gap-3 px-3 py-2" data-testid={`company-link-type-row-${entry.id}`}>
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="text-sm font-medium">{entry.name}</span>
-                <Tag variant={entry.dependencyType === 'parent_child' ? 'info' : 'neutral'}>
+                <Tag variant="neutral">
                   {entry.dependencyType === 'parent_child'
                     ? t('customers.companyLinkTypes.dependency.parentChild', 'Parent → child')
                     : t('customers.companyLinkTypes.dependency.equal', 'Equal')}
