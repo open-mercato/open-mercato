@@ -60,11 +60,6 @@ export function CompanyHierarchySection({ companyId, companyName, refreshKey }: 
   const inactiveLabel = t('customers.companies.hierarchy.inactive', 'Inactive')
 
   React.useEffect(() => {
-    setPage(1)
-    setData(null)
-  }, [companyId])
-
-  React.useEffect(() => {
     let cancelled = false
     setLoading(true)
     setError(null)
