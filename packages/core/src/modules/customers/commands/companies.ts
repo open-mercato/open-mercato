@@ -1159,10 +1159,6 @@ const updateCompanyCommand = {
         await em.flush()
       }
 
-      const resetValues = buildCustomFieldResetMap(before.custom, payload?.after?.custom)
-      if (Object.keys(resetValues).length) {
-        await setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, resetValues, em)
-      }
       return { entity, profile }
     })
 
@@ -1180,6 +1176,11 @@ const updateCompanyCommand = {
       events: companyCrudEvents,
     })
     await emitQueryIndexUpsertEvents(ctx, [companyEntityIndexEntry(entity)])
+
+    const resetValues = buildCustomFieldResetMap(before.custom, payload?.after?.custom)
+    if (Object.keys(resetValues).length) {
+      await setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, resetValues)
+    }
   },
   redo({ input, ctx }): Promise<{ entityId: string }> {
     return updateCompanyCommand.execute(input, ctx, true)
