@@ -52,7 +52,7 @@ PR: #11603
 
 ### Phase 3: `audit_logs` pilot
 
-- [ ] 3.1 Characterization tests for actions, actions/export and access on unchanged code
+- [x] 3.1 Characterization tests for actions, actions/export and access on unchanged code — bd6ad479b9
 - [ ] 3.2 ActionLogService listScoped/countScoped on a ReadScopeData builder; schema moved to validators
 - [ ] 3.3 AccessLogService listScoped with none short-circuit
 - [ ] 3.4 recordReadScope in shared and the DI bridge with subclass-override detection
