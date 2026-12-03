@@ -261,7 +261,12 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Signature verification failed (source flow)', schema: errorSchema },
         { status: 404, description: 'Endpoint not found', schema: errorSchema },
         { status: 429, description: 'Rate limit exceeded', schema: errorSchema },
-        { status: 503, description: 'Webhook integration disabled', schema: errorSchema },
+        {
+          status: 503,
+          description:
+            'Webhook integration disabled (adapter flow), or the encryption key for the source credentials is temporarily unavailable and no other configuration verified the request (source flow); the key outage answer carries a Retry-After header and the same delivery should be retried',
+          schema: errorSchema,
+        },
       ],
     },
   },
