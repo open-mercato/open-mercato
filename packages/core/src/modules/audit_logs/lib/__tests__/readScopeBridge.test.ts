@@ -191,6 +191,48 @@ describe('audit-log read-scope DI bridge', () => {
       expect(listOverride).not.toHaveBeenCalled()
     })
 
+    it('keeps calling a leaf subclass that overrides list on top of an intermediate listScoped override', async () => {
+      const scopedOverride = jest.fn(async () => page)
+      const leafList = jest.fn(async () => page)
+      class ScopedActionLogService extends ActionLogService {
+        override async listScoped(...args: Parameters<ActionLogService['listScoped']>) {
+          return scopedOverride(...args) as ReturnType<ActionLogService['listScoped']>
+        }
+      }
+      class MaskingLeafActionLogService extends ScopedActionLogService {
+        override async list(query: Parameters<ActionLogService['list']>[0]) {
+          return leafList(query) as ReturnType<ActionLogService['list']>
+        }
+      }
+      const service = new MaskingLeafActionLogService({} as never)
+
+      await listActionLogsWithReadScope(service, scope, { resourceKind: 'product' })
+
+      expect(leafList).toHaveBeenCalledWith({ resourceKind: 'product', tenantId, organizationId: orgA })
+      expect(scopedOverride).not.toHaveBeenCalled()
+    })
+
+    it('calls listScoped when a leaf subclass overrides listScoped on top of an intermediate list override', async () => {
+      const listOverride = jest.fn(async () => page)
+      const scopedOverride = jest.fn(async () => page)
+      class MaskingActionLogService extends ActionLogService {
+        override async list(query: Parameters<ActionLogService['list']>[0]) {
+          return listOverride(query) as ReturnType<ActionLogService['list']>
+        }
+      }
+      class ScopedLeafActionLogService extends MaskingActionLogService {
+        override async listScoped(...args: Parameters<ActionLogService['listScoped']>) {
+          return scopedOverride(...args) as ReturnType<ActionLogService['listScoped']>
+        }
+      }
+      const service = new ScopedLeafActionLogService({} as never)
+
+      await listActionLogsWithReadScope(service, scope, {})
+
+      expect(scopedOverride).toHaveBeenCalledWith(scope, {})
+      expect(listOverride).not.toHaveBeenCalled()
+    })
+
     it('keeps calling an access-log subclass that overrides list only', async () => {
       const override = jest.fn(async () => page)
       class MaskingAccessLogService extends AccessLogService {

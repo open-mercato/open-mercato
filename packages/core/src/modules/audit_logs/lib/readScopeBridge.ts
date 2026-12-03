@@ -1,7 +1,7 @@
 import { normalizeReadScopeData, type ReadScope } from '@open-mercato/shared/lib/auth/readScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
-import { AccessLogService } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
+import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
+import type { AccessLogService } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
 import type {
   AccessLogScopedFilters,
   ActionLogScopedFilters,
@@ -31,19 +31,30 @@ function legacyIdsOf(scope: ReadScope): LegacyIds | null {
   }
 }
 
+function definitionDepth(service: object, method: string): number {
+  let depth = 0
+  let current: object | null = service
+  while (current) {
+    if (Object.prototype.hasOwnProperty.call(current, method)) return depth
+    current = Object.getPrototypeOf(current)
+    depth += 1
+  }
+  return Number.POSITIVE_INFINITY
+}
+
 /**
- * True when the service can be called through `listScoped`: it has the method and does not
- * customize only deprecated methods (a subclass overriding `list` — or, for action logs,
- * `count` — but inheriting `listScoped` would otherwise lose its override without an error).
+ * True when the service can be called through `listScoped`: it has the method, and no
+ * deprecated method (`list`, or for action logs also `count`) is defined closer to the
+ * instance than `listScoped`. A subclass at any depth of the class chain that customizes
+ * a deprecated method but inherits `listScoped` would otherwise lose its override silently.
  */
 function canUseListScoped(
-  service: { list: unknown; listScoped?: unknown; count?: unknown },
-  base: { prototype: { list: unknown; listScoped: unknown; count?: unknown } },
+  service: { listScoped?: unknown },
+  legacyMethods: readonly string[],
 ): boolean {
   if (typeof service.listScoped !== 'function') return false
-  if (service.listScoped !== base.prototype.listScoped) return true
-  if (service.list !== base.prototype.list) return false
-  return base.prototype.count === undefined || service.count === base.prototype.count
+  const scopedDepth = definitionDepth(service, 'listScoped')
+  return legacyMethods.every((method) => definitionDepth(service, method) >= scopedDepth)
 }
 
 function warnLegacyFallback(serviceKey: string): void {
@@ -65,7 +76,7 @@ export async function listActionLogsWithReadScope(
   scope: ReadScope,
   filters: ActionLogScopedFilters,
 ): Promise<ActionLogPage> {
-  if (canUseListScoped(service, ActionLogService) && service.listScoped) return service.listScoped(scope, filters)
+  if (canUseListScoped(service, ['list', 'count']) && service.listScoped) return service.listScoped(scope, filters)
   warnLegacyFallback('actionLogService')
   const ids = legacyIdsOf(scope)
   if (!ids) return emptyPage(filters)
@@ -83,7 +94,7 @@ export async function listAccessLogsWithReadScope(
   scope: ReadScope,
   filters: AccessLogScopedFilters,
 ): Promise<AccessLogPage> {
-  if (canUseListScoped(service, AccessLogService) && service.listScoped) return service.listScoped(scope, filters)
+  if (canUseListScoped(service, ['list']) && service.listScoped) return service.listScoped(scope, filters)
   warnLegacyFallback('accessLogService')
   const ids = legacyIdsOf(scope)
   if (!ids) return emptyPage(filters)
