@@ -75,7 +75,7 @@ function buildFreeMailDomainsResponse(overrides: FreeMailDomainOverrides | null)
     defaults: [...DEFAULT_FREE_MAIL_DOMAINS],
     additional: overrides?.additional ?? [],
     excluded: overrides?.excluded ?? [],
-    effective: Array.from(policy.effective).sort(),
+    effective: Array.from(policy.effective).sort((left, right) => left.localeCompare(right)),
     updatedAt: overrides?.updatedAt ?? null,
   }
 }
