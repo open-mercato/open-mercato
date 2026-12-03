@@ -340,7 +340,8 @@ export async function upsertIndexBatch(
           // The copy keeps `doc` — the encrypted row written to `entity_indexes` — untouched.
           // A caller that passes no `decryptDoc` keeps the build-time aggregate by design:
           // without a decryption step there is no plaintext to recompose it from.
-          tokenDoc = rebuildAggregateSearchField(decrypted, { entityType, config: searchConfig })
+          guardCiphertext = options.ciphertextGuard?.()
+          tokenDoc = rebuildAggregateSearchField(decrypted, { entityType, config: searchConfig, guardCiphertext })
         }
       } catch (decryptError) {
         // Only affects the search tokens built below; the indexed document itself is

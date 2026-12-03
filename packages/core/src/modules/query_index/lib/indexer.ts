@@ -526,6 +526,7 @@ export async function reindexSearchTokensForRecord(
   const searchDoc = rebuildAggregateSearchField(tokenDoc, {
     entityType: args.entityType,
     config: searchConfig,
+    guardCiphertext,
   })
   await replaceSearchTokensForRecord(db, {
     entityType: args.entityType,
