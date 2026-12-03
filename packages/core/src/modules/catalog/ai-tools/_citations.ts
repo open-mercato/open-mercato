@@ -85,7 +85,7 @@ export function emitCatalogCitations(
 ): void {
   const accepted = candidates.filter((candidate): candidate is AiCitationCandidate => candidate !== null)
   if (accepted.length === 0) return
-  emitCitations(ctx, accepted)
+  emitCitations(ctx, accepted, { candidatesOnly: true })
 }
 
 export function withCitationsTag<T extends { tags?: string[] }>(definition: T): T {
