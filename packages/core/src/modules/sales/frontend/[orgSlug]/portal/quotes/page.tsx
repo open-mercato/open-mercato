@@ -10,7 +10,6 @@ import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
-import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { usePortalContext } from '@open-mercato/ui/portal/PortalContext'
 import { PortalPageHeader } from '@open-mercato/ui/portal/components/PortalPageHeader'
@@ -144,7 +143,6 @@ export default function SalesPortalQuotesListPage({ params }: Props) {
         title={t('sales.portal.quotes.listTitle', 'Quotes')}
         description={t('sales.portal.quotes.listDescription', 'Quotes sent to you. Open one to review, save it as PDF or accept it.')}
       />
-      {error ? <ErrorMessage label={error} /> : null}
       <section className="overflow-hidden rounded-xl border border-border bg-card">
         <DataTable<PortalQuoteListItem>
           embedded
@@ -167,7 +165,6 @@ export default function SalesPortalQuotesListPage({ params }: Props) {
           onRowClick={(row) => {
             router.push(`/${orgSlug}/portal/quotes/${encodeURIComponent(row.id)}`)
           }}
-          rowClickActionIds={['open']}
           emptyState={(
             <EmptyState
               variant="subtle"
