@@ -89,7 +89,7 @@ beforeEach(() => {
   })
 })
 
-const credentials = { email: 'customer@example.test', password: 'Secret123!', tenantId, organizationId }
+const credentials = { email: 'customer@example.test', password: 'Secret123!Portal', tenantId, organizationId }
 const cases = [
   { name: 'login', handler: login, data: credentials },
   { name: 'signup', handler: signup, data: { ...credentials, displayName: 'Customer' } },

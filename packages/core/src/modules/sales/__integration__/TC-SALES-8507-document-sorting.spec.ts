@@ -32,20 +32,18 @@ for (const { resource, numberField, label } of [
 
     test.beforeAll(async ({ request }) => {
       token = await getAuthToken(request, 'admin')
-      for (let offset = 0; offset < numbers.length; offset += 7) {
-        await Promise.all(numbers.slice(offset, offset + 7).reverse().map(async (number) => {
-          const response = await apiRequest(request, 'POST', `/api/sales/${resource}`, {
-            token,
-            retryTransport: false,
-            data: {
-              [numberField]: number,
-              currencyCode: 'USD',
-              lines: [{ name: number, currencyCode: 'USD', quantity: 1, unitPriceNet: 1, unitPriceGross: 1 }],
-            },
-          })
-          expect(response.status()).toBe(201)
-          fixtureIds.push(expectId((await readJsonSafe<{ id?: string }>(response))?.id, 'Owned sales document id'))
-        }))
+      for (const number of numbers.slice().reverse()) {
+        const response = await apiRequest(request, 'POST', `/api/sales/${resource}`, {
+          token,
+          retryTransport: false,
+          data: {
+            [numberField]: number,
+            currencyCode: 'USD',
+            lines: [{ name: number, currencyCode: 'USD', quantity: 1, unitPriceNet: 1, unitPriceGross: 1 }],
+          },
+        })
+        expect(response.status()).toBe(201)
+        fixtureIds.push(expectId((await readJsonSafe<{ id?: string }>(response))?.id, 'Owned sales document id'))
       }
     })
 
@@ -56,9 +54,14 @@ for (const { resource, numberField, label } of [
       }
     })
 
-    test('sorts persisted numbers both ways and resets pagination for each sortable field', async ({ page }) => {
+    test('sorts persisted numbers both ways and resets pagination for each sortable field', async ({ page, request }) => {
       await login(page, 'admin')
       await page.goto(`/backend/sales/${resource}`)
+      await expect.poll(async () => {
+        const response = await apiRequest(request, 'GET', `/api/sales/${resource}?search=${encodeURIComponent(prefix)}`, { token })
+        if (!response.ok()) return 0
+        return (await readJsonSafe<{ total?: number }>(response))?.total ?? 0
+      }).toBe(numbers.length)
       const search = page.getByPlaceholder(`Search ${resource}…`, { exact: true })
       const filtered = page.waitForResponse((response) => {
         const url = new URL(response.url())
