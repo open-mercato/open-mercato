@@ -305,6 +305,145 @@ describe('catalog.product-unit-conversions', () => {
         body: { error: 'uom.default_sales_unit_conversion_required' },
       })
     })
+
+    it('rejects moving a conversion onto the default sales unit while deactivating it', async () => {
+      const { updateCmd } = loadCommands()
+      const em = createMockEm()
+
+      const existingRecord = {
+        id: CONVERSION_ID,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        product: {
+          id: PRODUCT_ID,
+          organizationId: ORG_ID,
+          tenantId: TENANT_ID,
+          defaultSalesUnit: 'kg',
+        },
+        unitCode: 'g',
+        toBaseFactor: '1',
+        sortOrder: 0,
+        isActive: true,
+        metadata: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      }
+      em.findOne.mockResolvedValueOnce(existingRecord)
+
+      const ctx = createMockCtx(em)
+      const execute = (updateCmd as Record<string, Function>).execute
+
+      await expect(
+        execute(
+          {
+            id: CONVERSION_ID,
+            organizationId: ORG_ID,
+            tenantId: TENANT_ID,
+            unitCode: 'kg',
+            isActive: false,
+          },
+          ctx,
+        ),
+      ).rejects.toMatchObject({
+        status: 409,
+        body: { error: 'uom.default_sales_unit_conversion_required' },
+      })
+      expect(existingRecord.unitCode).toBe('g')
+      expect(existingRecord.isActive).toBe(true)
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('rejects moving an inactive conversion onto the default sales unit', async () => {
+      const { updateCmd } = loadCommands()
+      const em = createMockEm()
+
+      const existingRecord = {
+        id: CONVERSION_ID,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        product: {
+          id: PRODUCT_ID,
+          organizationId: ORG_ID,
+          tenantId: TENANT_ID,
+          defaultSalesUnit: 'kg',
+        },
+        unitCode: 'g',
+        toBaseFactor: '1',
+        sortOrder: 0,
+        isActive: false,
+        metadata: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      }
+      em.findOne.mockResolvedValueOnce(existingRecord)
+
+      const ctx = createMockCtx(em)
+      const execute = (updateCmd as Record<string, Function>).execute
+
+      await expect(
+        execute(
+          {
+            id: CONVERSION_ID,
+            organizationId: ORG_ID,
+            tenantId: TENANT_ID,
+            unitCode: 'kg',
+          },
+          ctx,
+        ),
+      ).rejects.toMatchObject({
+        status: 409,
+        body: { error: 'uom.default_sales_unit_conversion_required' },
+      })
+      expect(existingRecord.unitCode).toBe('g')
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('does not apply the default sales unit guard to a conversion moved off that unit', async () => {
+      const { updateCmd } = loadCommands()
+      const em = createMockEm()
+
+      const existingRecord = {
+        id: CONVERSION_ID,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        product: {
+          id: PRODUCT_ID,
+          organizationId: ORG_ID,
+          tenantId: TENANT_ID,
+          defaultSalesUnit: 'kg',
+        },
+        unitCode: 'kg',
+        toBaseFactor: '1',
+        sortOrder: 0,
+        isActive: true,
+        metadata: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      }
+      em.findOne.mockResolvedValueOnce(existingRecord)
+
+      const ctx = createMockCtx(em)
+      const execute = (updateCmd as Record<string, Function>).execute
+
+      const result = await execute(
+        {
+          id: CONVERSION_ID,
+          organizationId: ORG_ID,
+          tenantId: TENANT_ID,
+          unitCode: 'g',
+          isActive: false,
+        },
+        ctx,
+      )
+
+      expect(result).toEqual({ conversionId: CONVERSION_ID })
+      expect(existingRecord.unitCode).toBe('g')
+      expect(existingRecord.isActive).toBe(false)
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe('delete command', () => {

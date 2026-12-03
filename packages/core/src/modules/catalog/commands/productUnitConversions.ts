@@ -208,6 +208,7 @@ function applyConversionSnapshot(
 async function ensureDefaultSalesUnitIsNotRemoved(
   em: EntityManager,
   record: CatalogProductUnitConversion,
+  nextUnitCode: string,
   nextIsActive: boolean,
 ): Promise<void> {
   if (nextIsActive) return;
@@ -220,7 +221,7 @@ async function ensureDefaultSalesUnitIsNotRemoved(
       : record.product;
   if (!product) return;
   const defaultSalesUnitKey = toUnitLookupKey(product.defaultSalesUnit);
-  const conversionUnitKey = toUnitLookupKey(record.unitCode);
+  const conversionUnitKey = toUnitLookupKey(nextUnitCode);
   if (
     defaultSalesUnitKey &&
     conversionUnitKey &&
@@ -426,8 +427,13 @@ const updateProductUnitConversionCommand: CommandHandler<
             unitCode: parsed.unitCode,
           })
         : undefined;
-    if (parsed.isActive !== undefined) {
-      await ensureDefaultSalesUnitIsNotRemoved(em, record, parsed.isActive);
+    if (parsed.isActive !== undefined || resolvedUnitCode !== undefined) {
+      await ensureDefaultSalesUnitIsNotRemoved(
+        em,
+        record,
+        resolvedUnitCode ?? record.unitCode,
+        parsed.isActive ?? record.isActive,
+      );
     }
 
     // Apply all scalar mutations after queries are complete
@@ -577,7 +583,7 @@ const deleteProductUnitConversionCommand: CommandHandler<
       });
     ensureTenantScope(ctx, record.tenantId);
     ensureOrganizationScope(ctx, record.organizationId);
-    await ensureDefaultSalesUnitIsNotRemoved(em, record, false);
+    await ensureDefaultSalesUnitIsNotRemoved(em, record, record.unitCode, false);
 
     em.remove(record);
     await em.transactional(async () => {
