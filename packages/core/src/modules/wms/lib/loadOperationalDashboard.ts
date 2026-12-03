@@ -559,14 +559,19 @@ async function loadExpiringSoonDailyCounts(
      and l.expires_at is not null
      and l.expires_at >= bucket.day
      and l.expires_at <= bucket.day + interval '${EXPIRING_SOON_DAYS} days'
+    join wms_inventory_balances b
+      on b.lot_id = l.id
+     and b.organization_id = l.organization_id
+     and b.tenant_id = l.tenant_id
+     and b.deleted_at is null
+     and (
+       coalesce(b.quantity_on_hand, 0)
+       - coalesce(b.quantity_reserved, 0)
+       - coalesce(b.quantity_allocated, 0)
+     ) > 0
   `
   if (scope.warehouseId) {
-    sql += `
-     join wms_inventory_balances b
-       on b.lot_id = l.id
-      and b.deleted_at is null
-      and b.warehouse_id = ?
-    `
+    sql += ' and b.warehouse_id = ?'
     params.push(scope.warehouseId)
   }
   sql += ' group by bucket.day order by bucket.day'
