@@ -78,7 +78,7 @@ Guide shorthand: `<pkg>` = `packages/<pkg>/AGENTS.md` (so `core` = `packages/cor
 | Replacing/wrapping UI components via `widgets/components.ts` (`replace`/`wrapper`/`props`) | `core` → Component Replacement + `ui` |
 | Custom fields/entities, DSL helpers (`defineLink`, `cf.*`), `ce.ts` | `core` → Custom Fields |
 | Entity extensions, cross-module data links, `data/extensions.ts` | `core` → Extensions |
-| Coupling one module to another (events / widget injection + enrichers / FK-id + snapshot / soft-optional `tryResolve`), depending on an OPTIONAL integration | `core` → Cross-Module Coupling + `packages/core/src/__tests__/module-decoupling.test.ts` |
+| Coupling one module to another (events / widget injection + enrichers / FK-id + snapshot / soft-optional `tryResolve`), depending on an OPTIONAL integration, retention guidance for Database Usage | `core` → Cross-Module Coupling + `packages/core/src/__tests__/module-decoupling.test.ts` |
 | RBAC features in `acl.ts`, declarative guards, permission checks | `core` → Access Control |
 | Wildcard ACL handling in feature-gated runtime helpers (menus, notification handlers, mutation guards, command interceptors, AI tools) | `core` → Access Control + `shared` + `ui` + `core:auth` (portal: `core:customer_accounts`) |
 | Encrypted queries (`findWithDecryption`), encryption defaults, GDPR fields | `core` → Encryption |
@@ -151,14 +151,15 @@ Most `om-*` skills come from the shared [open-mercato/skills](https://github.com
 Full policy (labels, priority/risk inference, pipeline moves, QA exemption, self-QA, batch QA, claims): [`.ai/docs/pr-workflow.md`](.ai/docs/pr-workflow.md). The boundaries:
 
 - Pipeline labels are mutually exclusive: `review`, `changes-requested`, `qa`, `qa-failed`, `merge-queue`, `blocked`, `do-not-merge`. A ready non-draft PR carries `review` unless it is already in another pipeline state.
-- Category (`bug`, `feature`, `refactor`, `security`, `dependencies`, `enterprise`, `documentation`) and meta (`needs-qa`, `needs-human-qa`, `qa-batch-check`, `skip-qa`, `qa-approved`, `qa-self-verified`, `in-progress`, `ci-monitoring`, `screenshots`) labels are additive.
-- Every non-draft PR carries **exactly one** priority label (`priority-low|medium|high|extreme`, urgency) and **exactly one** risk label (`risk-low|medium|high`, blast radius). They are orthogonal; when signals conflict pick the higher one and say why in the label comment.
-- **Ready to merge:** required CI green on the current head, an approval, no outstanding changes requested, no conflicts, Enterprise guard passed. `qa-failed`, `do-not-merge`, `blocked` are hard blocks. A missing `qa-approved` or `review` instead of `merge-queue` never block (merge skills still wait for `in-progress`): QA runs on an on-demand `stabilize/qa-<date>` batch. Never combine `skip-qa` with `needs-qa`/`needs-human-qa`/`qa-approved`.
-- **Automated-verification exemption:** a change touching no UI-rendering file (no `.tsx` outside tests, nothing under `packages/ui/src/` or `**/components/**`) takes `skip-qa` — **but only** with the database structure and API surface unchanged, no `BACKWARD_COMPATIBILITY.md` contract broken, and automated tests for the changed behavior in the same PR; otherwise it keeps `needs-qa`.
-- `qa-approved`/`qa-self-verified` are label writes: a `read`-permission contributor posts the QA evidence comment and a maintainer applies the labels; a skill that cannot apply them MUST report it stopped there.
-- The `qa` pipeline label means manual QA is **in progress** and is set by QA reviewers only — `om-auto-*` skills request QA with labels and never touch `qa`.
-- Auto-skills claim a PR/issue with all three signals (assignee, `in-progress` label, claim comment), release `in-progress` even on failure, and comment the rationale whenever they change a pipeline/meta label.
-- `ci-monitoring` is a meta label, **not** a claim signal: it means the work is finished and reported and only CI is still being watched. A PR carrying it without `in-progress`, a non-self assignee or a fresh claim comment MUST NOT be treated as in progress — it is free to claim.
+- Category (`bug`, `feature`, `refactor`, `security`, `dependencies`, `enterprise`, `documentation`) and meta (`needs-qa`, `needs-human-qa`, `qa-batch-check`, `skip-qa`, `qa-approved`, `qa-self-verified`, `needs-triage`, `human-triage-accepted`, `triaged`, `in-progress`, `ci-monitoring`, `screenshots`) labels are additive.
+- **Review-start gate:** review starts only once `triaged` holds on the current head and (for external authors not in `.github/core-team.json` or `prTriage.trustedBots`) a human applied `human-triage-accepted` (removing `needs-triage`); bots never count as human acceptors.
+- Every non-draft PR carries **exactly one** priority (`priority-low|medium|high|extreme`) and **exactly one** risk (`risk-low|medium|high`) label; on conflict pick the higher one and state why.
+- **Ready to merge:** required CI green on the current head, an approval, no outstanding changes requested, no conflicts, Enterprise guard passed. `qa-failed`, `do-not-merge`, `blocked` are hard blocks. Missing `qa-approved` or `review` instead of `merge-queue` never block (merge skills still wait for `in-progress`): QA runs on an on-demand `stabilize/qa-<date>` batch. Never combine `skip-qa` with `needs-qa`/`needs-human-qa`/`qa-approved`.
+- **Automated-verification exemption:** a change touching no UI-rendering file (no `.tsx` outside tests, nothing under `packages/ui/src/` or `**/components/**`) takes `skip-qa` only with DB schema and API surface unchanged, no `BACKWARD_COMPATIBILITY.md` break, and tests in the same PR; otherwise it keeps `needs-qa`.
+- `qa-approved`/`qa-self-verified` are label writes: `read`-permission contributors post QA evidence and a maintainer applies the labels; skills that cannot apply them MUST report they stopped there.
+- The `qa` pipeline label means manual QA is **in progress** (QA reviewers only) — `om-auto-*` skills never touch `qa`.
+- Auto-skills claim PRs/issues with assignee + `in-progress` + claim comment, release `in-progress` even on failure, and comment rationale on pipeline/meta label changes.
+- `ci-monitoring` is **not** a claim signal (only watching CI after work is reported); without `in-progress`, a non-self assignee, or a fresh claim comment, the PR is free to claim.
 
 ### Documentation and Specifications
 

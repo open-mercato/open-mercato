@@ -18,7 +18,7 @@ function resolveVaultRequestTimeoutMs(): number {
   return resolveTimeoutMs(parsed, DEFAULT_VAULT_REQUEST_TIMEOUT_MS)
 }
 
-function resolveVaultRecoveryCooldownMs(): number {
+export function resolveVaultRecoveryCooldownMs(): number {
   const raw = process.env.VAULT_RECOVERY_COOLDOWN_MS
   const parsed = raw ? Number.parseInt(raw, 10) : undefined
   return resolveTimeoutMs(parsed, DEFAULT_VAULT_RECOVERY_COOLDOWN_MS)

@@ -3,15 +3,20 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 import { chromium } from '@playwright/test'
-import { createAppBin, createStandaloneInstallEnv, ensureVerdaccioPublished, VERDACCIO_URL, runCommand } from './lib/verdaccio'
+import { createAppBin, createStandaloneInstallEnv, ensureVerdaccioPublished, VERDACCIO_URL } from './lib/verdaccio'
 import { assertProductionBuildArtifacts } from './lib/standalone-build-artifacts.mjs'
+import { createStandaloneCommandRunner, stopStandaloneChild } from './lib/standalone-command.mjs'
+import { createStandaloneIntegrationEnvironment, writeStandaloneIntegrationEnv } from './lib/standalone-integration-env.mjs'
+import { startStandaloneDatabase } from './lib/standalone-local-database.mjs'
+import { createStandaloneCleanup, registerStandaloneCleanup } from './lib/standalone-local-cleanup.mjs'
 import { findChromiumPreflightFailure, PLAYWRIGHT_BROWSERS_DOCS_URL } from './lib/playwright-browsers.mjs'
 import { withPackedStandaloneRegistry } from './lib/packed-kernel-boot'
 import { parsePresetBootArgs, runPresetBoot } from './lib/standalone-preset-boot'
@@ -38,12 +43,6 @@ const red = (value: string) => `\x1b[31m${value}\x1b[0m`
 
 const STANDALONE_BUILD_NODE_OPTIONS = '--max-old-space-size=8192'
 
-type EphemeralEnvState = {
-  status?: string
-  baseUrl?: string
-  databaseUrl?: string
-  queueBaseDir?: string
-}
 
 function assertExists(filePath: string, label: string): void {
   if (!fs.existsSync(filePath)) {
@@ -78,140 +77,59 @@ function withStandaloneBuildNodeOptions(value: string | undefined): string {
   return `${normalized} ${STANDALONE_BUILD_NODE_OPTIONS}`
 }
 
-// The Playwright specs default to `<cwd>/.ai/qa/email-capture.jsonl`, and they run
-// from the monorepo root — mirror that path so the standalone app writes where the
-// specs read (TC-AUTH-033).
-function standaloneEmailCapturePath(): string {
-  return path.join(ROOT, '.ai', 'qa', 'email-capture.jsonl')
-}
-
-function writeStandaloneEnv(appDir: string): void {
-  const envExamplePath = path.join(appDir, '.env.example')
-  const envPath = path.join(appDir, '.env')
-  const example = fs.existsSync(envExamplePath) ? fs.readFileSync(envExamplePath, 'utf8') : ''
-  const envLines = [
-    example.trimEnd(),
-    'APP_URL=http://localhost:3000',
-    'NEXT_PUBLIC_APP_URL=http://localhost:3000',
-    // `yarn start` serves a production build, so NODE_ENV is production inside the
-    // server process even with NODE_ENV=test below, and customer-portal email links
-    // refuse to fall back to localhost there — portal invites 502 without this.
-    'PLATFORM_PORTAL_BASE_URL=http://localhost:3000',
-    // The app and the Playwright specs run from different working directories, so
-    // the captured-email path must be absolute and identical on both sides.
-    `OM_TEST_EMAIL_CAPTURE_PATH=${standaloneEmailCapturePath()}`,
-    'DATABASE_URL=postgres://mercato:secret@localhost:5432/mercato_test',
-    'JWT_SECRET=ci-standalone-test-jwt-secret-32-chars-min',
-    'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=ci-standalone-test-fallback-key',
-    'NODE_ENV=test',
-    'OM_TEST_MODE=1',
-    'OM_TEST_AUTH_RATE_LIMIT_MODE=opt-in',
-    // Registers the network-free `push_stub` channel adapter (inert unless a
-    // delivery row carries provider='push_stub'). Mirrors the ephemeral harness,
-    // which sets it on both the app server and the Playwright process; without it
-    // TC-PUSH-003 resolves no adapter and every delivery lands in `failed`.
-    'OM_ENABLE_PUSH_STUB_ADAPTER=1',
-    // Documents collaboration. NEXT_PUBLIC_* is inlined at build time, so it must be
-    // in the app .env before the build; the sidecar the Playwright process starts
-    // verifies the tokens this app mints, so both halves share one secret.
-    'NEXT_PUBLIC_DOCUMENTS_COLLAB_URL=ws://127.0.0.1:4101',
-    'DOCUMENTS_COLLAB_JWT_SECRET_V2=local-standalone-documents-collab-v2-secret-32b',
-    // Required for the loopback collab URL above to be accepted: the server runs
-    // with NODE_ENV=production and resolveDocumentsCollaborationEndpoint() rejects a
-    // loopback ws:// host there unless this opts in. App-side only — in the Playwright
-    // process the same variable opts TC-DOCUMENTS-017's realtime spec in instead.
-    'OM_DOCUMENTS_COLLAB_INTEGRATION=1',
-    'OM_DISABLE_EMAIL_DELIVERY=1',
-    'OM_WEBHOOKS_ALLOW_PRIVATE_URLS=1',
-    'ENABLE_CRUD_API_CACHE=true',
-    'MOCK_GATEWAY_WEBHOOK_SECRET=open-mercato-mock-dev-webhook-secret',
-    'MOCK_CARRIER_WEBHOOK_SECRET=open-mercato-mock-dev-carrier-webhook-secret',
-    'NEXT_PUBLIC_OM_EXAMPLE_CHECKOUT_TEST_INJECTIONS_ENABLED=true',
-    'OM_ENABLE_ENTERPRISE_MODULES=true',
-    'OM_ENABLE_ENTERPRISE_MODULES_SSO=true',
-    'OM_ENABLE_ENTERPRISE_MODULES_SECURITY=true',
-    'AUTO_SPAWN_WORKERS=false',
-    'AUTO_SPAWN_SCHEDULER=false',
-    // Cross-process strategy required: queue jobs drain in child processes, so a
-    // per-process memory cache would leave the server serving stale CRUD entries.
-    // The path is pinned absolute so every process opens the same store.
-    'CACHE_STRATEGY=sqlite',
-    `CACHE_SQLITE_PATH=${path.join(appDir, '.mercato', 'cache', 'cache.db')}`,
-  ].filter(Boolean)
-
-  fs.writeFileSync(envPath, `${envLines.join('\n')}\n`)
-}
-
 function rootIntegrationArgs(): string[] {
   const separator = process.argv.indexOf('--')
   const rawArgs = separator === -1 ? process.argv.slice(2) : process.argv.slice(separator + 1)
   return rawArgs.filter((arg) => arg !== '--cleanup')
 }
 
-async function waitForStandaloneEphemeralApp(params: {
-  appDir: string
-  env: NodeJS.ProcessEnv
-}): Promise<{
-  process: ChildProcessWithoutNullStreams
-  baseUrl: string
-  databaseUrl: string
-  queueBaseDir: string
-}> {
-  const statePath = path.join(params.appDir, '.ai', 'qa', 'ephemeral-env.json')
-  try {
-    fs.rmSync(statePath, { force: true })
-  } catch {}
-
-  let exited: { code: number | null; signal: NodeJS.Signals | null } | null = null
-  const child = spawn(process.execPath, [path.join(params.appDir, 'scripts/mercato-cli.mjs'), 'test:ephemeral', '--no-reuse-env', '--no-screenshots'], {
-    cwd: params.appDir,
-    env: { ...process.env, ...params.env },
-    stdio: ['ignore', 'pipe', 'pipe'],
+async function availableAppPort(): Promise<number> {
+  const server = createServer()
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      if (!address || typeof address === 'string') {
+        server.close()
+        reject(new Error('Could not allocate a standalone app port'))
+        return
+      }
+      server.close((error) => error ? reject(error) : resolve(address.port))
+    })
   })
-
-  child.stdout.on('data', (chunk) => process.stdout.write(chunk))
-  child.stderr.on('data', (chunk) => process.stderr.write(chunk))
-  child.on('exit', (code, signal) => {
-    exited = { code, signal }
-  })
-
-  const deadline = Date.now() + 240_000
-  while (Date.now() < deadline) {
-    if (exited) {
-      throw new Error(`Standalone ephemeral app exited before readiness (code ${exited.code ?? 'unknown'}, signal ${exited.signal ?? 'none'})`)
-    }
-
-    if (fs.existsSync(statePath)) {
-      try {
-        const state = readJson<EphemeralEnvState>(statePath)
-        if (state.status === 'running' && state.baseUrl && state.databaseUrl && state.queueBaseDir) {
-          return {
-            process: child,
-            baseUrl: state.baseUrl,
-            databaseUrl: state.databaseUrl,
-            queueBaseDir: state.queueBaseDir,
-          }
-        }
-      } catch {}
-    }
-    await delay(500)
-  }
-
-  await stopStandaloneProcess(child)
-  throw new Error('Timed out waiting for standalone ephemeral app readiness and runtime state')
 }
 
-async function stopStandaloneProcess(child: ChildProcess | null): Promise<void> {
-  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return
-  const exited = once(child, 'exit')
-  child.kill('SIGTERM')
-  const timeout = setTimeout(() => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-  }, 30_000)
+async function waitForStandaloneApp(params: {
+  appDir: string
+  env: NodeJS.ProcessEnv
+  onStarted: (child: ChildProcessWithoutNullStreams) => void
+}): Promise<ChildProcessWithoutNullStreams> {
+  const child = spawn('yarn', ['start'], {
+    cwd: params.appDir,
+    env: { ...process.env, ...params.env, NODE_ENV: 'production', PORT: new URL(params.env.APP_URL!).port },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
+  })
+  params.onStarted(child)
+  child.stdout.on('data', (chunk: Buffer) => process.stdout.write(chunk))
+  child.stderr.on('data', (chunk: Buffer) => process.stderr.write(chunk))
+  let spawnError: Error | null = null
+  child.once('error', (error) => { spawnError = error })
   try {
-    await exited
-  } finally {
-    clearTimeout(timeout)
+    const deadline = Date.now() + 180_000
+    while (Date.now() < deadline) {
+      if (spawnError) throw spawnError
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error('Standalone production server exited before readiness')
+      try {
+        const response = await fetch(`${params.env.APP_URL}/login`, { signal: AbortSignal.timeout(2_000) })
+        if (response.ok) return child
+      } catch {}
+      await delay(500)
+    }
+    throw new Error('Standalone production server did not become ready')
+  } catch (error) {
+    await stopStandaloneChild(child)
+    throw error
   }
 }
 
@@ -341,6 +259,7 @@ async function runTemplateImportCase(params: {
   scaffoldDir: string
   tempRoot: string
   installEnv: NodeJS.ProcessEnv
+  run: (command: string, args: string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv }) => Promise<void>
 }): Promise<void> {
   console.log(cyan('Creating an app from a locally served app template (--template)'))
   const archive = await packTemplateFixture(params.scaffoldDir, params.tempRoot)
@@ -404,8 +323,8 @@ async function runTemplateImportCase(params: {
   // As the printed next steps say: cp .env.example .env, then install and generate (no second build, to keep the lane short).
   const envExample = path.join(templateAppDir, '.env.example')
   if (fs.existsSync(envExample)) fs.copyFileSync(envExample, path.join(templateAppDir, '.env'))
-  runCommand('yarn', ['install'], { cwd: templateAppDir, env: params.installEnv })
-  runCommand('yarn', ['generate'], { cwd: templateAppDir, env: params.installEnv })
+  await params.run('yarn', ['install'], { cwd: templateAppDir, env: params.installEnv })
+  await params.run('yarn', ['generate'], { cwd: templateAppDir, env: params.installEnv })
   console.log(green('✔ App created from the template installs and generates'))
 }
 
@@ -447,50 +366,30 @@ async function main(): Promise<void> {
   const appDir = path.join(tempRoot, 'standalone-app')
   const standaloneInstallEnv = createStandaloneInstallEnv(tempRoot)
   let standaloneProcess: ChildProcessWithoutNullStreams | null = null
+  let outboxWorker: ReturnType<typeof spawn> | null = null
 
-  const integrationEnv: NodeJS.ProcessEnv = {
-    APP_URL: 'http://localhost:3000',
-    NEXT_PUBLIC_APP_URL: 'http://localhost:3000',
-    PLATFORM_PORTAL_BASE_URL: 'http://localhost:3000',
-    OM_TEST_EMAIL_CAPTURE_PATH: standaloneEmailCapturePath(),
-    OM_INIT_SUPERADMIN_PASSWORD: 'StandaloneSmokeTest-Only-1!',
-    JWT_SECRET: 'ci-standalone-test-jwt-secret-32-chars-min',
-    OM_SECURITY_MFA_SETUP_SECRET: 'ci-standalone-test-mfa-setup-secret',
-    TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'ci-standalone-test-fallback-key',
-    OM_TEST_MODE: '1',
-    OM_TEST_AUTH_RATE_LIMIT_MODE: 'opt-in',
-    // Second half of the pairing above: with AUTO_SPAWN_WORKERS=false the
-    // `push-deliveries` job runs in a drain child of THIS process, which never
-    // reads the scaffolded app's .env.
-    OM_ENABLE_PUSH_STUB_ADAPTER: '1',
-    NEXT_PUBLIC_DOCUMENTS_COLLAB_URL: 'ws://127.0.0.1:4101',
-    DOCUMENTS_COLLAB_JWT_SECRET_V2: 'local-standalone-documents-collab-v2-secret-32b',
-    OM_DISABLE_EMAIL_DELIVERY: '1',
-    OM_WEBHOOKS_ALLOW_PRIVATE_URLS: '1',
-    ENABLE_CRUD_API_CACHE: 'true',
-    MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
-    MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
-    NEXT_PUBLIC_OM_EXAMPLE_CHECKOUT_TEST_INJECTIONS_ENABLED: 'true',
-    OM_ENABLE_ENTERPRISE_MODULES: 'true',
-    OM_ENABLE_ENTERPRISE_MODULES_SSO: 'true',
-    OM_ENABLE_ENTERPRISE_MODULES_SECURITY: 'true',
-    AUTO_SPAWN_WORKERS: 'false',
-    AUTO_SPAWN_SCHEDULER: 'false',
-    CACHE_STRATEGY: 'sqlite',
-    CACHE_SQLITE_PATH: path.join(appDir, '.mercato', 'cache', 'cache.db'),
-    OM_DRAIN_DEBUG: '1',
-    OM_INTEGRATION_APP_READY_TIMEOUT_SECONDS: '180',
-    OM_TEST_APP_ROOT: appDir,
-    NODE_OPTIONS: withStandaloneBuildNodeOptions(process.env.NODE_OPTIONS),
-    NODE_ENV: 'test',
-  }
+  let database: Awaited<ReturnType<typeof startStandaloneDatabase>> | null = null
+  let stopDatabase: (() => void) | null = null
+  const commandRunner = createStandaloneCommandRunner({ defaultCwd: ROOT })
+  const cleanupRuntime = createStandaloneCleanup({
+    stopCommand: commandRunner.stop,
+    stopServer: async () => {
+      try {
+        await stopStandaloneChild(outboxWorker)
+      } finally {
+        await stopStandaloneChild(standaloneProcess)
+      }
+    },
+    stopDatabase: () => stopDatabase?.(),
+  })
+  const removeSignalHandlers = registerStandaloneCleanup(cleanupRuntime)
 
   console.log(cyan(`Using temporary app directory: ${appDir}`))
 
   try {
-    await ensureVerdaccioPublished(ROOT)
+    await commandRunner.run('yarn', ['registry:publish'])
 
-    runCommand(process.execPath, [CREATE_APP_BIN, appDir, '--registry', VERDACCIO_URL, '--skip-agentic-setup'], { cwd: ROOT })
+    await commandRunner.run(process.execPath, [CREATE_APP_BIN, appDir, '--registry', VERDACCIO_URL, '--skip-agentic-setup'])
 
     assertExists(path.join(appDir, 'package.json'), 'Scaffolded standalone app created')
     assertExists(path.join(appDir, '.ai', 'qa', 'tests', 'playwright.config.ts'), 'Standalone QA config present')
@@ -500,23 +399,41 @@ async function main(): Promise<void> {
     }
     console.log(green(`✔ Scaffolded standalone app uses Verdaccio at ${VERDACCIO_URL}`))
 
+    database = await startStandaloneDatabase({ onStarted: (resource) => { stopDatabase = resource.stop } })
+    const baseUrl = `http://localhost:${await availableAppPort()}`
+    const { appEnv, testEnv } = createStandaloneIntegrationEnvironment({
+      appDir,
+      repoRoot: ROOT,
+      baseUrl,
+      databaseUrl: database.databaseUrl,
+    })
+    const appRuntimeEnv: NodeJS.ProcessEnv = {
+      ...appEnv,
+      NODE_OPTIONS: withStandaloneBuildNodeOptions(process.env.NODE_OPTIONS),
+    }
+    const integrationEnv: NodeJS.ProcessEnv = {
+      ...testEnv,
+      NODE_OPTIONS: withStandaloneBuildNodeOptions(process.env.NODE_OPTIONS),
+    }
+
     await runTemplateImportCase({
       scaffoldDir: appDir,
       tempRoot,
       installEnv: standaloneInstallEnv,
+      run: commandRunner.run,
     })
 
-    writeStandaloneEnv(appDir)
+    writeStandaloneIntegrationEnv(appDir, appEnv)
     ensureEnterpriseDependency(appDir)
-    runCommand('yarn', ['install'], {
+    await commandRunner.run('yarn', ['install'], {
       cwd: appDir,
       env: standaloneInstallEnv,
     })
 
     console.log(cyan('Building the runtime-disabled scaffold baseline in production mode'))
-    runCommand('yarn', ['build'], {
+    await commandRunner.run('yarn', ['build'], {
       cwd: appDir,
-      env: { ...integrationEnv, NODE_ENV: 'production' },
+      env: { ...appRuntimeEnv, NODE_ENV: 'production' },
     })
     assertProductionBuildArtifacts(appDir, { onSuccess: (label) => console.log(green(`✔ ${label}`)) })
     const useSectionFixtures = process.env.OM_TEST_CRUD_FORM_POLICY_FIXTURES === '1'
@@ -538,45 +455,35 @@ async function main(): Promise<void> {
       additionalPropertiesSource: "overrides: { forms: { sections: { 'example.todo/showcase/update/observer': null } } },",
     } : EXAMPLE_ACTIVATION_ENTRY)
     console.log(cyan('Building the explicitly activated example fixture in production mode'))
-    runCommand('yarn', ['build'], {
+    await commandRunner.run('yarn', ['build'], {
       cwd: appDir,
-      env: { ...integrationEnv, NODE_ENV: 'production' },
+      env: { ...appRuntimeEnv, NODE_ENV: 'production' },
     })
     assertProductionBuildArtifacts(appDir, { onSuccess: (label) => console.log(green(`✔ Activated ${label}`)) })
     await assertExampleActivation(appDir)
     console.log(green('✔ Activated disposable app exposes example without design_system'))
 
-    const standalone = await waitForStandaloneEphemeralApp({
+    await commandRunner.run('yarn', ['initialize'], { cwd: appDir, env: appRuntimeEnv })
+    standaloneProcess = await waitForStandaloneApp({
       appDir,
-      env: integrationEnv,
+      env: appRuntimeEnv,
+      onStarted: (child) => { standaloneProcess = child },
     })
-    standaloneProcess = standalone.process
 
-    console.log(cyan(`Running monorepo integration tests against standalone app at ${standalone.baseUrl}`))
+    console.log(cyan(`Running monorepo integration tests against standalone app at ${baseUrl}`))
     if (testArgs.length > 0) {
       console.log(cyan(`Playwright args: ${testArgs.join(' ')}`))
     }
-    const testEnvironment = {
-      ...integrationEnv,
-      BASE_URL: standalone.baseUrl,
-      APP_URL: standalone.baseUrl,
-      NEXT_PUBLIC_APP_URL: standalone.baseUrl,
-      DATABASE_URL: standalone.databaseUrl,
-      QUEUE_BASE_DIR: standalone.queueBaseDir,
-      OM_INTEGRATION_TEST: 'true',
-      OM_TEST_APP_ROOT: appDir,
-    }
-    const outboxWorker = spawn(process.execPath, [path.join(appDir, 'scripts/mercato-cli.mjs'), 'queue', 'worker', 'crud-form-section-outbox'], {
-      cwd: appDir,
-      env: { ...process.env, ...testEnvironment },
-      stdio: 'inherit',
-    })
-    try {
+    if (useSectionFixtures) {
+      outboxWorker = spawn(process.execPath, [path.join(appDir, 'scripts/mercato-cli.mjs'), 'queue', 'worker', 'crud-form-section-outbox'], {
+        cwd: appDir,
+        env: { ...process.env, ...appRuntimeEnv, NODE_ENV: 'production' },
+        stdio: 'inherit',
+        detached: process.platform !== 'win32',
+      })
       await once(outboxWorker, 'spawn')
-      runCommand('yarn', ['test:integration', ...testArgs], { cwd: ROOT, env: testEnvironment })
-    } finally {
-      await stopStandaloneProcess(outboxWorker)
     }
+    await commandRunner.run('yarn', ['test:integration', ...testArgs], { env: integrationEnv })
 
     assertExists(
       path.join(ROOT, '.ai', 'qa', 'test-results', 'results.json'),
@@ -588,8 +495,7 @@ async function main(): Promise<void> {
     console.log(yellow(`Standalone app dependencies were installed from Verdaccio at ${VERDACCIO_URL}.`))
 
     if (cleanup) {
-      await stopStandaloneProcess(standaloneProcess)
-      standaloneProcess = null
+      await cleanupRuntime()
       fs.rmSync(tempRoot, { recursive: true, force: true })
       console.log(yellow(`Cleaned up ${tempRoot}`))
     } else {
@@ -601,7 +507,11 @@ async function main(): Promise<void> {
     console.error(yellow(`Temporary app preserved at: ${appDir}`))
     process.exitCode = 1
   } finally {
-    await stopStandaloneProcess(standaloneProcess)
+    try {
+      await cleanupRuntime()
+    } finally {
+      removeSignalHandlers()
+    }
   }
 }
 

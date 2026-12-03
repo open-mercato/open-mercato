@@ -1,7 +1,18 @@
 // Note: Generated files and DI container are imported statically to avoid ESM/CJS interop issues.
 // Commands that need to run before generation (e.g., `init`) handle missing modules gracefully.
 
-import { registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
+import { getQueueProviderManifestPaths } from './lib/generators/queue-providers'
+import { resolveQueueStrategySetting } from '@open-mercato/queue'
+import {
+  closeQueueProviders,
+  describeQueueRouting,
+  getExternalQueueStatus,
+  isExternalQueueSelected,
+  redriveExternalQueue,
+  resolveQueueSelection,
+} from '@open-mercato/queue/driver-runtime'
+import { QueueDriverError } from '@open-mercato/queue/driver'
+import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
@@ -13,7 +24,7 @@ import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
-import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { redactCliArgs, redactCliText } from './lib/cli-output'
 import { formatInitSummary } from './lib/init-summary'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
@@ -127,6 +138,26 @@ export function resolveQueueAbandonHook(
     )
   }
   return declaring[0]?.onJobAbandoned
+}
+
+async function stopFailedWorkerGroup(): Promise<void> {
+  const { setTimeout } = await import('node:timers/promises')
+  const timer = new AbortController()
+  const close = (async () => {
+    try {
+      await closeManagedQueueWorkers()
+    } finally {
+      await closeQueueProviders()
+    }
+  })()
+  try {
+    await Promise.race([
+      close.catch(() => undefined),
+      setTimeout(12_000, undefined, { signal: timer.signal }),
+    ])
+  } finally {
+    timer.abort()
+  }
 }
 
 function shouldEmbedLocalSchedulerInSharedWorker(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -964,6 +995,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       webResearchAdapterInputs: adapterInputs.manifestPaths,
       webResearchAdapterFullReasons: adapterInputs.fullReasons,
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
+      queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1166,6 +1198,10 @@ export async function run(argv = process.argv) {
       if (reinstall) {
         // Load env variables so DATABASE_URL is available
         await ensureEnvLoaded()
+        const selection = resolveQueueSelection()
+        if (selection.mode === 'npm') {
+          throw new Error('[internal] Database reinstall is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
+        }
         console.log('♻️  Reinstall mode enabled: dropping all database tables...')
         const dbUrl = process.env.DATABASE_URL
         if (!dbUrl) {
@@ -1299,7 +1335,7 @@ export async function run(argv = process.argv) {
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateQueueProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1308,6 +1344,7 @@ export async function run(argv = process.argv) {
       await generateModulePackageSources({ resolver, quiet: true })
       await generateWebResearchAdapters({ resolver, quiet: true })
       await generateCacheProviders({ resolver, quiet: true })
+      await generateQueueProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -1946,7 +1983,10 @@ export async function run(argv = process.argv) {
 
             console.log(`[worker] Starting workers for all queues: ${discoveredQueues.join(', ')}`)
 
-            // Start all queue workers in background mode
+            // An external consumer can exit independently of the shared worker process.
+            // Forward that exit so the supervisor can restart the entire cohort.
+            const unexpectedStop = Promise.withResolvers<never>()
+            void unexpectedStop.promise.catch(() => undefined)
             const workerPromises = discoveredQueues.map(async (queue) => {
               const queueWorkers = allWorkers.filter((w) => w.queue === queue)
               const concurrency =
@@ -1959,23 +1999,27 @@ export async function run(argv = process.argv) {
 
               console.log(`[worker] Starting "${queue}" with ${queueWorkers.length} handler(s), concurrency: ${concurrency}`)
 
-              const queueRedisUrl = getRedisUrl('QUEUE')
               await runWorker({
                 queueName: queue,
-                connection: queueRedisUrl ? { url: queueRedisUrl } : undefined,
                 concurrency,
                 lockDuration,
                 maxStalledCount,
                 onJobAbandoned,
                 background: true,
+                onUnexpectedStop: unexpectedStop.reject,
                 handler: createPerJobWorkerHandler(queueWorkers, createRequestContainer),
               })
             })
 
-            await Promise.all(workerPromises)
+            try {
+              await Promise.race([Promise.all(workerPromises), unexpectedStop.promise])
+            } catch (error) {
+              await stopFailedWorkerGroup()
+              throw error
+            }
 
             if (runSchedulerInWorker) {
-              const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+              const queueStrategy = resolveQueueStrategySetting()
               if (queueStrategy !== 'local') {
                 throw new Error('[worker] --with-scheduler is supported only with QUEUE_STRATEGY=local.')
               }
@@ -2015,8 +2059,11 @@ export async function run(argv = process.argv) {
 
             console.log('[worker] All workers started. Press Ctrl+C to stop')
 
-            // Keep the process alive
-            await new Promise(() => {})
+            try {
+              await unexpectedStop.promise
+            } finally {
+              await stopFailedWorkerGroup()
+            }
           } else {
             // Find workers for this specific queue
             const queueWorkers = allWorkers.filter((w) => w.queue === queueName)
@@ -2035,10 +2082,8 @@ export async function run(argv = process.argv) {
 
               console.log(`[worker] Found ${queueWorkers.length} worker(s) for queue "${queueName}"`)
 
-              const queueRedisUrl = getRedisUrl('QUEUE')
               await runWorker({
                 queueName: queueName!,
-                connection: queueRedisUrl ? { url: queueRedisUrl } : undefined,
                 concurrency,
                 lockDuration,
                 maxStalledCount,
@@ -2063,14 +2108,12 @@ export async function run(argv = process.argv) {
             return
           }
 
-          const strategyEnv = process.env.QUEUE_STRATEGY || 'local'
-          const { createQueue } = await import('@open-mercato/queue')
-
-          const queue = strategyEnv === 'async'
-            ? createQueue(queueName, 'async', {
-                connection: { url: getRedisUrlOrThrow('QUEUE') },
-              })
-            : createQueue(queueName, 'local')
+          if (isExternalQueueSelected(queueName)) {
+            await closeQueueProviders()
+            throw new QueueDriverError('unsupported_operation', { queueName })
+          }
+          const { createQueue, resolveQueueStrategy } = await import('@open-mercato/queue')
+          const queue = createQueue(queueName, resolveQueueStrategy())
 
           const res = await queue.clear()
           await queue.close()
@@ -2086,14 +2129,22 @@ export async function run(argv = process.argv) {
             return
           }
 
-          const strategyEnv = process.env.QUEUE_STRATEGY || 'local'
-          const { createQueue } = await import('@open-mercato/queue')
-
-          const queue = strategyEnv === 'async'
-            ? createQueue(queueName, 'async', {
-                connection: { url: getRedisUrlOrThrow('QUEUE') },
-              })
-            : createQueue(queueName, 'local')
+          if (isExternalQueueSelected(queueName)) {
+            try {
+              const status = await getExternalQueueStatus(queueName)
+              if (!status) throw new QueueDriverError('not_ready', { queueName })
+              console.log(`Queue "${status.queueName}" status (${status.packageName}):`)
+              if (!Object.keys(status.metrics).length) console.log('  Metrics: unavailable')
+              for (const [metric, value] of Object.entries(status.metrics)) {
+                console.log(`  ${metric}: ${value ?? 'unavailable'}`)
+              }
+              return
+            } finally {
+              await closeQueueProviders()
+            }
+          }
+          const { createQueue, resolveQueueStrategy } = await import('@open-mercato/queue')
+          const queue = createQueue(queueName, resolveQueueStrategy())
 
           const counts = await queue.getJobCounts()
           console.log(`Queue "${queueName}" status:`)
@@ -2102,6 +2153,33 @@ export async function run(argv = process.argv) {
           console.log(`  Completed: ${counts.completed}`)
           console.log(`  Failed:    ${counts.failed}`)
           await queue.close()
+        },
+      },
+      {
+        command: 'routing',
+        run: async () => {
+          try {
+            const queues = [...new Set(getRegisteredCliWorkers().map((worker) => worker.queue))]
+            console.log(JSON.stringify(await describeQueueRouting(queues), null, 2))
+          } finally {
+            await closeQueueProviders()
+          }
+        },
+      },
+      {
+        command: 'redrive',
+        run: async (args: string[]) => {
+          const [queueName, limitText = '10'] = args
+          const limit = Number(limitText)
+          if (!queueName || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+            throw new Error('[internal] Usage: mercato queue redrive <queueName> [limit 1–100]')
+          }
+          try {
+            const moved = await redriveExternalQueue(queueName, limit)
+            console.log(`Redrove ${moved} jobs for queue "${queueName}"`)
+          } finally {
+            await closeQueueProviders()
+          }
         },
       },
     ],
@@ -2537,7 +2615,7 @@ export async function run(argv = process.argv) {
               // they agree.
               applyEventsSingleDeliveryGuard({ processEnv: process.env, runtimeEnv, autoSpawnWorkersMode })
               const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
-              const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+              const queueStrategy = resolveQueueStrategySetting()
               const schedulerStartStatus = devSupervisorManifest?.schedulerStartStatus
                 ?? lookupModuleCommand(getCliModules(), 'scheduler', 'start').status
               const embedSchedulerInSharedWorker =
@@ -2720,7 +2798,7 @@ export async function run(argv = process.argv) {
           const processes: ChildProcess[] = []
           const autoSpawnWorkersMode = resolveAutoSpawnWorkersMode(process.env)
           const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
-          const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+          const queueStrategy = resolveQueueStrategySetting()
           const runtimeEnv = buildServerProcessEnvironment(process.env)
           // Guard the default-on events single-delivery (see the dev `server`
           // command): fall back to safe inline dual-dispatch when this process
