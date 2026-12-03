@@ -88,6 +88,24 @@ function PageSelectHeader({ label }: { label: string }) {
 
 type TrackedImport = { importId: string; progressJobId: string | null }
 
+const IMPORT_ID_PARAM = 'importId'
+const IMPORT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function readImportIdFromUrl(): string | null {
+  if (typeof window === 'undefined') return null
+  const value = new URLSearchParams(window.location.search).get(IMPORT_ID_PARAM)
+  return value && IMPORT_ID_PATTERN.test(value) ? value : null
+}
+
+function writeImportIdToUrl(importId: string | null): void {
+  if (typeof window === 'undefined') return
+  const url = new URL(window.location.href)
+  if (url.searchParams.get(IMPORT_ID_PARAM) === importId) return
+  if (importId) url.searchParams.set(IMPORT_ID_PARAM, importId)
+  else url.searchParams.delete(IMPORT_ID_PARAM)
+  window.history.replaceState(null, '', url)
+}
+
 type StatusState =
   | { phase: 'loading' }
   | { phase: 'error'; message: string }
@@ -144,6 +162,8 @@ export default function ContactsImportPage() {
   const completedImportsRef = React.useRef<Set<string>>(new Set())
   const scopeVersionRef = React.useRef(scopeVersion)
   scopeVersionRef.current = scopeVersion
+  const restoreImportIdRef = React.useRef<string | null | undefined>(undefined)
+  if (restoreImportIdRef.current === undefined) restoreImportIdRef.current = readImportIdFromUrl()
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -201,6 +221,7 @@ export default function ContactsImportPage() {
         trackedIdRef.current = null
         setTracked(null)
         setImportRecord(null)
+        writeImportIdToUrl(null)
         return
       }
       reportContactsImportUiError(error, 'import_refresh')
@@ -213,12 +234,26 @@ export default function ContactsImportPage() {
     trackedIdRef.current = next?.importId ?? null
     setTracked(next)
     setLiveJob(null)
+    writeImportIdToUrl(next?.importId ?? null)
   }, [])
 
   const attachExistingImport = React.useCallback((next: TrackedImport) => {
     if (trackedIdRef.current !== next.importId) setSubmitted(null)
     attachImport(next)
   }, [attachImport])
+
+  const restoreFinishedImport = React.useCallback(async (importId: string, requestScopeVersion: number) => {
+    try {
+      const record = await fetchImportRecord(importId)
+      if (scopeVersionRef.current !== requestScopeVersion || trackedIdRef.current) return
+      if (!isTerminalImportStatus(record.effectiveStatus)) return
+      completedImportsRef.current.add(record.id)
+      attachExistingImport({ importId: record.id, progressJobId: record.progressJobId })
+      handleImportRecord(record)
+    } catch (error) {
+      reportContactsImportUiError(error, 'import_restore')
+    }
+  }, [attachExistingImport, handleImportRecord])
 
   React.useEffect(() => {
     attachImport(null)
@@ -237,9 +272,13 @@ export default function ContactsImportPage() {
       .then((loaded) => {
         if (cancelled) return
         setStatusState({ phase: 'ready', status: loaded })
+        const restoreImportId = restoreImportIdRef.current
+        restoreImportIdRef.current = null
         if (loaded.activeImport) {
           attachExistingImport({ importId: loaded.activeImport.id, progressJobId: loaded.activeImport.progressJobId })
           void refreshImport(loaded.activeImport.id)
+        } else if (restoreImportId) {
+          void restoreFinishedImport(restoreImportId, scopeVersionRef.current)
         }
       })
       .catch((error: unknown) => {
@@ -257,7 +296,7 @@ export default function ContactsImportPage() {
         setStatusState({ phase: 'error', message })
       })
     return () => { cancelled = true }
-  }, [attachExistingImport, refreshImport, resetPager, scopeVersion, statusToken, t])
+  }, [attachExistingImport, refreshImport, resetPager, restoreFinishedImport, scopeVersion, statusToken, t])
 
   const contactsEnabled = statusState.phase === 'ready' && !statusGate && !contactsGate
 
@@ -405,7 +444,7 @@ export default function ContactsImportPage() {
     {
       id: 'email',
       header: t('channel_ms365.contactsImport.columns.email', 'Email'),
-      meta: { maxWidth: '240px' },
+      meta: { maxWidth: '240px', tooltipContent: (row: ContactRow) => row.emails.join(', ') },
       cell: ({ row }) => <EmailCell contact={row.original} />,
     },
     {

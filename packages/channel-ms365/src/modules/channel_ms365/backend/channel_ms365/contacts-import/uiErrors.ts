@@ -7,6 +7,7 @@ export type ContactsImportUiOperation =
   | 'status_load'
   | 'contacts_load'
   | 'import_refresh'
+  | 'import_restore'
   | 'import_start'
   | 'import_cancel'
   | 'organization_lookup'

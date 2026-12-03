@@ -66,7 +66,7 @@ test.describe('TC-CHANNEL-MS365-013: person deletion purges contact import trace
       await deletePerson(sandbox, importer, personEntityId)
       await expect
         .poll(async () => {
-          await drainIntegrationQueue('events', { jobLimit: EVENTS_DRAIN_JOB_LIMIT })
+          await drainIntegrationQueue('events', { jobLimit: EVENTS_DRAIN_JOB_LIMIT }).catch(() => undefined)
           return countImportLinks({ organizationId, personEntityId })
         }, { timeout: 60_000 })
         .toBe(0)

@@ -579,4 +579,68 @@ describe('ContactsImportPage', () => {
     expect(await screen.findByTestId('gate')).toHaveTextContent('channel_not_connected')
     expect(contactsCalls()).toHaveLength(0)
   })
+  describe('keeping the finished import reachable', () => {
+    const FINISHED_ID = '11111111-2222-4333-8444-555555555555'
+    const finishedImport = () => runningImport({
+      id: FINISHED_ID,
+      status: 'completed',
+      effectiveStatus: 'completed',
+      progressJobId: null,
+      createdCount: 1,
+      results: [{ index: 0, contactId: 'contact-new', outcome: 'created', personEntityId: 'person-1' }],
+    })
+
+    afterEach(() => {
+      window.history.replaceState(null, '', '/')
+    })
+
+    it('restores the result panel from the importId URL parameter without a completion flash', async () => {
+      window.history.replaceState(null, '', `/?importId=${FINISHED_ID}`)
+      installRoutes({ status: status(), importRecord: finishedImport() })
+
+      renderWithProviders(<ContactsImportPage />)
+
+      expect(await screen.findByTestId('contacts-import-result')).toBeInTheDocument()
+      expect(importCalls()).toEqual([`/api/channel_ms365/contacts/imports/${FINISHED_ID}`])
+      expect(new URLSearchParams(window.location.search).get('importId')).toBe(FINISHED_ID)
+      expect(flash).not.toHaveBeenCalled()
+    })
+
+    it('ignores a malformed importId parameter', async () => {
+      window.history.replaceState(null, '', '/?importId=not-a-uuid')
+      installRoutes({ status: status(), importRecord: finishedImport() })
+
+      renderWithProviders(<ContactsImportPage />)
+
+      await waitFor(() => expect(contactsCalls().length).toBeGreaterThan(0))
+      expect(importCalls()).toEqual([])
+      expect(screen.queryByTestId('contacts-import-result')).not.toBeInTheDocument()
+    })
+
+    it('does not restore an import that is not finished', async () => {
+      window.history.replaceState(null, '', `/?importId=${FINISHED_ID}`)
+      installRoutes({ status: status(), importRecord: runningImport({ id: FINISHED_ID }) })
+
+      renderWithProviders(<ContactsImportPage />)
+
+      await waitFor(() => expect(importCalls()).toEqual([`/api/channel_ms365/contacts/imports/${FINISHED_ID}`]))
+      expect(screen.queryByTestId('contacts-import-result')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('contacts-import-active')).not.toBeInTheDocument()
+      expect(new URLSearchParams(window.location.search).get('importId')).toBeNull()
+    })
+
+    it('records the started import in the URL', async () => {
+      installRoutes({
+        status: status(),
+        pages: { first: { items: [contact({ contactId: 'contact-new' })], hasMore: false, nextCursor: null } },
+        importRecord: runningImport({ id: FINISHED_ID }),
+      })
+      mockRunMutation.mockResolvedValue({ importId: FINISHED_ID, progressJobId: 'job-1' })
+
+      renderWithProviders(<ContactsImportPage />)
+      await selectAndImport()
+
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get('importId')).toBe(FINISHED_ID))
+    })
+  })
 })

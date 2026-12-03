@@ -63,12 +63,13 @@ export function ImportResultPanel({ record, submitted, importAnywayPending, onIm
     {
       id: 'contact',
       header: t('channel_ms365.contactsImport.result.columns.contact', 'Contact'),
-      meta: { maxWidth: '240px', truncate: true },
+      meta: { maxWidth: '240px', truncate: true, tooltipContent: (row: ResultRow) => row.label },
       cell: ({ row }) => <span className="text-sm">{row.original.label}</span>,
     },
     {
       id: 'outcome',
       header: t('channel_ms365.contactsImport.result.columns.outcome', 'Outcome'),
+      meta: { truncate: false },
       cell: ({ row }) => (
         <StatusBadge variant={outcomeVariant(row.original.entry.outcome, row.original.entry.code)} dot>
           {outcomeLabel(t, row.original.entry.outcome)}
