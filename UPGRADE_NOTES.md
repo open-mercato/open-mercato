@@ -8,6 +8,14 @@
 
 **Action:** run `yarn db:migrate`. An app that **overrides** `customerGroupsService` through `entry.overrides.di` keeps type-checking: `resolveTerms` may return the pre-Release 5 shape (`LegacyResolvedTerms`), and the module's own consumers fill the four missing fields with their tenant defaults through `normalizeResolvedTerms`. Overrides should still return the four new `ResolvedTerms` fields and their `sources` entries, and honour `organizationId` for the base-currency fallback; code outside the module that reads the four fields from a possibly overridden service should call `normalizeResolvedTerms` first. Code that resolves `sources` values as group ids must skip `'base_currency'`. Callers of the shipped service need no change.
 
+## Agent results: failures go to review, not-applicable can be routed (#9648)
+
+`abstain_or_review` integrity rules no longer treat a failure as "not applicable". If a rule's `notApplicable` lists `tool_returned_empty` or `retrieval_empty`, a run where that tool call failed, or where the agent's context could not be assembled, is now recorded as needs review: the check is `warn`, auto-approval is held for proposal agents, and the run appears under **Needs review** in Traces. Runs whose tools genuinely returned nothing stay not applicable. Review the agents that declare these signals; no configuration change is required.
+
+New, all additive: an optional `route: 'review'` on `notApplicable` notifies reviewers about abstentions without relabelling them; a Traces **Not applicable** tab (`filter=not-applicable`); the event `agent_orchestrator.run.failure_detected`; and two in-app notification types, `agent_orchestrator.run.not_applicable` and `agent_orchestrator.run.failure_detected`, on by default. Users who muted `agent_orchestrator.run.review_requested` receive the new types until they mute them too. Consumers of `agent_orchestrator.run.review_requested` should check `payload.kind` for `not_applicable`. An omitted `kind` still means needs review.
+
+Review notifications for unattended runs now go only to users who hold both `agent_orchestrator.guardrail.manage` and `agent_orchestrator.trace.view`, so nobody is notified about a trace they cannot open. The default roles hold both. The notifications service's `createForFeature` accepts an optional `additionalRequiredFeatures` for this (organization-restricted fan-out only). No database migration.
+
 ## Message audit history visibility
 
 Message action history and CSV exports now apply Messages visibility to saved snapshots and change values. Select the message's organization when reading its history. Audit rows remain visible according to audit permissions, with null snapshots and changes whenever access to the content cannot be established. The change applies to existing rows without a database migration.
