@@ -420,7 +420,7 @@ test.describe('TC-CHANNEL-MS365-010: contacts import validation, ACL and concurr
   test('the per-user import rate limit answers 429 past the limit', async ({ request }) => {
     const points = Number(process.env.RATE_LIMIT_CHANNEL_MS365_CONTACTS_IMPORT_POINTS ?? 10)
     test.skip(
-      process.env.OM_TEST_RATE_LIMIT_MODE !== 'enabled',
+      process.env.OM_TEST_RATE_LIMIT_MODE !== 'enabled' || process.env.OM_TEST_MODE !== '1',
       'rate limits are disabled in the integration environment; start the app and run the spec with OM_TEST_MODE=1 and OM_TEST_RATE_LIMIT_MODE=enabled',
     )
     test.setTimeout(120_000)

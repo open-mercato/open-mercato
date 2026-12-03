@@ -1,4 +1,3 @@
-import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { sql } from 'kysely'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -84,9 +83,9 @@ async function connectContactsChannel(
 ): Promise<Response> {
   const credentialsService = resolveCredentialsService(ctx.container)
   if (!credentialsService?.save) {
-    return NextResponse.json(
+    return jsonNoStore(
       { error: ctx.translate('api.errors.serviceUnavailable', 'Service temporarily unavailable') },
-      { status: 503 },
+      503,
     )
   }
   const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId, userId: ctx.userId }
@@ -171,7 +170,7 @@ async function backdateImport(
 export async function POST(req: Request, context?: ContactsRouteHandlerContext): Promise<Response> {
   if (!isTestChannelSeedingEnabled()) {
     const { translate } = await resolveTranslations()
-    return NextResponse.json({ error: translate('api.errors.notFound', 'Not found') }, { status: 404 })
+    return jsonNoStore({ error: translate('api.errors.notFound', 'Not found') }, 404)
   }
   try {
     const ctx = await resolveContactsRouteContext(req, context, { write: true })

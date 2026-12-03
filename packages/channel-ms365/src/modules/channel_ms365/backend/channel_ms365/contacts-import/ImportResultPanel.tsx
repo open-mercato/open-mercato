@@ -78,7 +78,7 @@ export function ImportResultPanel({ record, submitted, importAnywayPending, onIm
     {
       id: 'details',
       header: t('channel_ms365.contactsImport.result.columns.details', 'Details'),
-      meta: { maxWidth: '360px' },
+      meta: { truncate: false },
       cell: ({ row }) => {
         const { entry } = row.original
         const details = [
@@ -87,7 +87,7 @@ export function ImportResultPanel({ record, submitted, importAnywayPending, onIm
           ...(entry.notes ?? []).map((note) => codeLabel(t, note)),
         ].filter((value): value is string => Boolean(value))
         if (!details.length) return <span className="text-sm text-muted-foreground">{t('channel_ms365.contactsImport.result.noDetails', '—')}</span>
-        return <span className="text-sm">{details.join(' · ')}</span>
+        return <span className="block max-w-sm text-sm">{details.join(' · ')}</span>
       },
     },
     {

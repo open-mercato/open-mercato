@@ -63,14 +63,14 @@ export function NameCell({
   const t = useT()
   if (!contact.needsName) {
     return (
-      <div className="flex min-w-0 flex-col">
+      <div className="flex min-w-0 max-w-xs flex-col">
         <span className="truncate text-sm font-medium">{draft.label}</span>
         {contact.jobTitle ? <span className="truncate text-xs text-muted-foreground">{contact.jobTitle}</span> : null}
       </div>
     )
   }
   return (
-    <div className="flex min-w-56 flex-col gap-2">
+    <div className="flex min-w-56 max-w-xs flex-col gap-2">
       <span className="text-xs text-muted-foreground">
         {t('channel_ms365.contactsImport.needsName', 'This contact has no name in Outlook. Enter one to import it.')}
       </span>

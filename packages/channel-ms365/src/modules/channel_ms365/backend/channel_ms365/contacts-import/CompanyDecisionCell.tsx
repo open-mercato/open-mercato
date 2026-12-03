@@ -77,7 +77,7 @@ export function CompanyDecisionCell({
   const nameInvalid = decision.action === 'create' && !isDecisionValid(decision)
 
   return (
-    <div className="flex min-w-56 flex-col gap-1.5">
+    <div className="flex min-w-56 max-w-xs flex-col gap-1.5">
       <Select value={decisionValue(decision)} onValueChange={handleValueChange} disabled={disabled}>
         <SelectTrigger
           size={32}

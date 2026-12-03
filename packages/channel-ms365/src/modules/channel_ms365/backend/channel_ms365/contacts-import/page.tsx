@@ -392,7 +392,7 @@ export default function ContactsImportPage() {
     {
       id: 'name',
       header: t('channel_ms365.contactsImport.columns.name', 'Name'),
-      meta: { maxWidth: '280px' },
+      meta: { truncate: false },
       cell: ({ row }) => (
         <NameCell
           contact={row.original}
@@ -419,11 +419,13 @@ export default function ContactsImportPage() {
     {
       id: 'state',
       header: t('channel_ms365.contactsImport.columns.state', 'State'),
+      meta: { truncate: false },
       cell: ({ row }) => <StateCell contact={row.original} />,
     },
     {
       id: 'companyDecision',
       header: t('channel_ms365.contactsImport.columns.companyDecision', 'Company decision'),
+      meta: { truncate: false },
       cell: ({ row }) => {
         const contact = row.original
         if (contact.state !== 'new') {
