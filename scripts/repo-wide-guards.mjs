@@ -53,6 +53,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'packages and apps — production imports of the deprecated mutation guard helpers (#11199)',
       },
       {
+        path: 'src/__tests__/encryption-key-getter-callers.test.ts',
+        scans: 'every apps/* and packages/* src root, the create-app template and scripts/ — calls of the deprecated tenant key getters outside the allowlist',
+      },
+      {
         path: 'src/__tests__/di-classic-proxy.test.ts',
         scans: 'module DI registrations across packages, host apps and the create-app template — CLASSIC factories require PROXY for destructuring',
       },

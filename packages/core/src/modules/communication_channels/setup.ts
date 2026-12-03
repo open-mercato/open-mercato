@@ -203,16 +203,8 @@ export const setup: ModuleSetupConfig = {
         const credentialsService = container.resolve('integrationCredentialsService') as CredentialsServiceLike
         const testSeedIntegrationId = `channel_${TEST_SEED_PROVIDER_KEY}`
         const credentialScope = { tenantId, organizationId, userId: null }
-        const { inspectStoredCredentials } = await import(
-          '@open-mercato/core/modules/integrations/lib/credentials-service'
-        )
-        const existingCredentials = await inspectStoredCredentials(
-          credentialsService,
-          testSeedIntegrationId,
-          credentialScope,
-          { via: 'resolve' },
-        )
-        if (existingCredentials.state === 'absent') {
+        const existingCredentials = await credentialsService.resolve(testSeedIntegrationId, credentialScope)
+        if (!existingCredentials) {
           await credentialsService.save(
             testSeedIntegrationId,
             { testSeed: true, fromAddress: TEST_SEED_FROM_ADDRESS },
