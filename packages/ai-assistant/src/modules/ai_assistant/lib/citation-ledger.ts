@@ -53,6 +53,8 @@ function recordIdOf(candidate: AiCitationCandidate): string | null {
   return candidate.ref.slice(separator + 1)
 }
 
+const CITATION_CANDIDATE_MAX_ALIASES = 5
+
 function mergeMissingFields(target: AiCitationCandidate, source: AiCitationCandidate): AiCitationCandidate {
   const merged: AiCitationCandidate = { ...target }
   if (!merged.label && source.label) merged.label = source.label
@@ -60,7 +62,7 @@ function mergeMissingFields(target: AiCitationCandidate, source: AiCitationCandi
   if (source.aliases?.length) {
     const aliases = [...(merged.aliases ?? [])]
     for (const alias of source.aliases) if (!aliases.includes(alias)) aliases.push(alias)
-    merged.aliases = aliases
+    merged.aliases = aliases.slice(0, CITATION_CANDIDATE_MAX_ALIASES)
   }
   return merged
 }

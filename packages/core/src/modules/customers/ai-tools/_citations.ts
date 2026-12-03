@@ -1,6 +1,7 @@
 import type { AiToolExecutionContext } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { emitCitations, toRecordCitation, type AiCitationCandidate } from '@open-mercato/shared/lib/ai/citations'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { reportError } from '@open-mercato/telemetry'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { CustomerCompanyProfile, CustomerPersonProfile } from '../data/entities'
 import {
@@ -62,20 +63,25 @@ export async function loadCustomerProfileIds(
   const profileIdByCustomerId = new Map<string, string>()
   const ids = Array.from(new Set(customerIds.filter((id): id is string => typeof id === 'string' && id.length > 0)))
   if (ids.length === 0 || !ctx.citationCandidates) return profileIdByCustomerId
-  const scope = await resolveAiToolScope(ctx)
-  if (scope.denyAll) return profileIdByCustomerId
-  const em = resolveEm(ctx)
-  const where = { ...scope.where, entity: { $in: ids } }
-  const profiles =
-    kind === 'person'
-      ? await findWithDecryption(em, CustomerPersonProfile, where, undefined, scope)
-      : await findWithDecryption(em, CustomerCompanyProfile, where, undefined, scope)
-  for (const profile of profiles) {
-    if (!isInAiToolScope(profile, scope)) continue
-    const customerId = readId((profile as { entity?: unknown }).entity)
-    if (customerId && !profileIdByCustomerId.has(customerId)) profileIdByCustomerId.set(customerId, profile.id)
+  try {
+    const scope = await resolveAiToolScope(ctx)
+    if (scope.denyAll) return profileIdByCustomerId
+    const em = resolveEm(ctx)
+    const where = { ...scope.where, entity: { $in: ids } }
+    const profiles =
+      kind === 'person'
+        ? await findWithDecryption(em, CustomerPersonProfile, where, undefined, scope)
+        : await findWithDecryption(em, CustomerCompanyProfile, where, undefined, scope)
+    for (const profile of profiles) {
+      if (!isInAiToolScope(profile, scope)) continue
+      const customerId = readId((profile as { entity?: unknown }).entity)
+      if (customerId && !profileIdByCustomerId.has(customerId)) profileIdByCustomerId.set(customerId, profile.id)
+    }
+    return profileIdByCustomerId
+  } catch (error) {
+    reportError(error, { module: 'customers', code: 'customers.ai_citations.profile_lookup_failed' })
+    return new Map<string, string>()
   }
-  return profileIdByCustomerId
 }
 
 export async function registerCustomerListCitations(

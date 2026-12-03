@@ -150,7 +150,12 @@ function parseChunks(body: string): Array<Record<string, unknown>> {
   return chunks
 }
 
-async function runTurn(steps: ScriptedStep[], agent: AiAgentDefinition = makeAgent(), tool = citingTool('customers.read_deals')) {
+async function runTurn(
+  steps: ScriptedStep[],
+  agent: AiAgentDefinition = makeAgent(),
+  tool = citingTool('customers.read_deals'),
+  authContext: typeof baseAuth = baseAuth,
+) {
   registerMcpTool(tool, { moduleId: 'customers' })
   for (const metaTool of metaAiTools) registerMcpTool(metaTool, { moduleId: 'ai_assistant' })
   seedAgentRegistryForTests([agent])
@@ -158,7 +163,7 @@ async function runTurn(steps: ScriptedStep[], agent: AiAgentDefinition = makeAge
   const response = await runAiAgentText({
     agentId: 'customers.assistant',
     messages: baseMessages as never,
-    authContext: baseAuth,
+    authContext,
   })
   const chunks = parseChunks(await response.text())
   return {
@@ -261,6 +266,17 @@ describe('runAiAgentText grounded citations', () => {
       citingTool('customers.read_deals', 'ok', ['read']),
     )
     expect(noCitingTool.toolNames).not.toContain('meta__cite_sources')
+  })
+
+  it('does not expose the declaration tool when the caller lacks its feature', async () => {
+    const denied = await runTurn([{ text: 'Hi.' }], makeAgent(), citingTool('customers.read_deals'), {
+      ...baseAuth,
+      features: ['customers.view'],
+      isSuperAdmin: false,
+    })
+    expect(denied.toolNames).toContain('customers__read_deals')
+    expect(denied.toolNames).not.toContain('meta__cite_sources')
+    expect(denied.systemPrompt).not.toContain(CITATION_RUNTIME_PROMPT_SECTION)
   })
 
   it('keeps the legacy per-call citations part when the declaration tool is not exposed', async () => {

@@ -192,7 +192,8 @@ function toIsoDeal(value: unknown): string | null {
 
 function readAssociation(row: Record<string, unknown> | null | undefined): { id: string; label: string | null } | null {
   if (!row || typeof row !== 'object' || typeof row.id !== 'string' || !row.id) return null
-  return { id: row.id, label: typeof row.label === 'string' ? row.label : null }
+  const label = typeof row.label === 'string' ? row.label.trim() : ''
+  return { id: row.id, label: label.length > 0 && label !== row.id ? label : null }
 }
 
 function isAssociation(row: { id: string; label: string | null } | null): row is { id: string; label: string | null } {

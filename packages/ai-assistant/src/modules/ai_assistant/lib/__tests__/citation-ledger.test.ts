@@ -106,6 +106,15 @@ describe('createCitationLedger', () => {
     expect(ledger.snapshot()?.read).toEqual([{ kind: 'record', ref: 'customers:customer_deal:a', label: 'First', href: '/x' }])
   })
 
+  it('keeps at most five aliases when repeated reads merge them', () => {
+    const ledger = createCitationLedger()
+    const ref = 'customers:customer_person_profile:p1'
+    registerCall(ledger, [{ kind: 'record', ref, aliases: ['a1', 'a2', 'a3', 'a4'] }])
+    registerCall(ledger, [{ kind: 'record', ref, aliases: ['a5', 'a6', 'a7'] }])
+    expect(ledger.declare(['a5'])).toMatchObject({ accepted: 1 })
+    expect(ledger.declare(['a6'])).toMatchObject({ accepted: 0, rejected: ['a6'] })
+  })
+
   it('caps the read list per call and per turn while a later record stays declarable', () => {
     const ledger = createCitationLedger()
     registerCall(ledger, Array.from({ length: 60 }, (_, index) => deal(`a${index}`)))
