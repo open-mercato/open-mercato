@@ -608,13 +608,28 @@ describe('readCredentialRowLayered', () => {
     expect((mockFindOneWithDecryption.mock.calls[0][2] as { userId?: unknown }).userId).toBe('user-a')
   })
 
-  it('returns field_ciphertext when the field-level layer stayed sealed', async () => {
+  it('returns field_ciphertext when the field-level layer stayed sealed and no read key is available', async () => {
     storedRow(encryptWithAesGcm(JSON.stringify({ apiKey: 'x' }), generateDek()).value)
-    const kms = readKms(generateDek())
+    const kms = readKms(null)
 
     await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms, validate }))
       .resolves.toEqual({ kind: 'field_ciphertext', rowId: 'row-1' })
-    expect(kms.getTenantDek).not.toHaveBeenCalled()
+    expect(kms.createTenantDek).not.toHaveBeenCalled()
+  })
+
+  it('returns envelope_undecryptable when the field-level layer stayed sealed under another key while the current key was in hand', async () => {
+    storedRow(encryptWithAesGcm(JSON.stringify({ apiKey: 'x' }), generateDek()).value)
+
+    await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms: readKms(generateDek()), validate }))
+      .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'row-1' })
+  })
+
+  it('opens a field-level layer the ORM left sealed when a read key opens it', async () => {
+    const dek = generateDek()
+    storedRow(encryptWithAesGcm(JSON.stringify(sealed({ apiKey: 'outer' }, dek)), dek).value)
+
+    await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms: readKms(dek), validate }))
+      .resolves.toEqual({ kind: 'ok', rowId: 'row-1', value: { apiKey: 'outer' } })
   })
 
   it('returns no_dek when the KMS has no key, and sealed-while-disabled with encryption off', async () => {
@@ -637,13 +652,17 @@ describe('readCredentialRowLayered', () => {
       .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'row-1' })
   })
 
-  it('returns invalid parse for a non-object blob and invalid schema when validate rejects it', async () => {
+  it('treats an envelope that decrypts but does not parse like one that does not open, and returns invalid for a bad row or schema', async () => {
     const dek = generateDek()
     storedRow({ [encryptedBlobKey]: encryptWithAesGcm('not-json', dek).value })
     await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms: readKms(dek), validate }))
-      .resolves.toEqual({ kind: 'invalid', rowId: 'row-1', cause: 'parse' })
+      .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'row-1' })
 
     storedRow(sealed([1, 2], dek))
+    await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms: readKms(dek), validate }))
+      .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'row-1' })
+
+    storedRow('not-json')
     await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms: readKms(dek), validate }))
       .resolves.toEqual({ kind: 'invalid', rowId: 'row-1', cause: 'parse' })
 

@@ -12,11 +12,13 @@ import { saveCredentialsSchema } from '../../../data/validators'
 import {
   isCredentialsEncryptionUnavailableError,
   isCredentialsSealedWhileDisabledError,
+  isCredentialsUndecryptableError,
   isReservedOAuthGrantId,
   type CredentialsService,
 } from '../../../lib/credentials-service'
 import { collectCredentialUrlValidationErrors } from '../../../lib/credentials-field-validation'
 import {
+  MASKED_SECRET_VALUE,
   maskSecretCredentials,
   mergeMaskedSecretCredentials,
   MaskedSecretDestinationChangedError,
@@ -50,6 +52,32 @@ function reportSealedCredentials(integrationId: string, tenantId: string): void 
       + 'them as unconfigured; re-save the credentials to store them in the clear.',
     { integrationId, tenantId },
   )
+}
+
+/**
+ * No available key opens the stored credentials although the tenant's current key was in hand (a
+ * changed or wrong key, not an outage). The form loads empty so the admin can enter every secret
+ * again; only a full replacement is saved over the unreadable blob.
+ */
+function reportUndecryptableCredentials(error: unknown, integrationId: string, tenantId: string): void {
+  logger.warn(
+    'Integration credentials cannot be opened with any available encryption key. The admin form will '
+      + 'show them as unconfigured; only a full replacement of the credentials is saved.',
+    { integrationId, tenantId },
+  )
+  getTelemetryRuntime()?.reportError(error, {
+    module: 'integrations',
+    code: 'integrations.credentials_undecryptable',
+    attributes: { integrationId, tenantId },
+  })
+}
+
+function isFullCredentialsReplacement(
+  credentials: Record<string, unknown>,
+  unchangedSecretFields: readonly string[] | undefined,
+): boolean {
+  if (unchangedSecretFields && unchangedSecretFields.length > 0) return false
+  return !Object.values(credentials).some((value) => value === MASKED_SECRET_VALUE)
 }
 
 export const metadata = {
@@ -110,7 +138,11 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
     values = await credentialsService.resolve(integration.id, scope)
     updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
   } catch (error) {
-    if (isCredentialsSealedWhileDisabledError(error)) {
+    if (isCredentialsUndecryptableError(error)) {
+      reportUndecryptableCredentials(error, integration.id, auth.tenantId)
+      values = null
+      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
+    } else if (isCredentialsSealedWhileDisabledError(error)) {
       reportSealedCredentials(integration.id, auth.tenantId)
       values = null
       updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
@@ -228,10 +260,20 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     try {
       existing = await credentialsService.resolve(integration.id, scope)
     } catch (error) {
-      // Nothing to merge against, but the save itself must go through: this is the state the
-      // re-entry is meant to escape from.
-      if (!isCredentialsSealedWhileDisabledError(error)) throw error
-      reportSealedCredentials(integration.id, auth.tenantId)
+      if (isCredentialsUndecryptableError(error)) {
+        reportUndecryptableCredentials(error, integration.id, auth.tenantId)
+        if (!isFullCredentialsReplacement(payloadData.credentials, payloadData.unchangedSecretFields)) {
+          const { t } = await resolveTranslations()
+          return NextResponse.json(
+            { error: t('integrations.credentials.errors.undecryptable'), code: 'CREDENTIALS_UNDECRYPTABLE' },
+            { status: 409 },
+          )
+        }
+      } else if (isCredentialsSealedWhileDisabledError(error)) {
+        reportSealedCredentials(integration.id, auth.tenantId)
+      } else {
+        throw error
+      }
     }
     const credentialsToSave = mergeMaskedSecretCredentials(
       schema,

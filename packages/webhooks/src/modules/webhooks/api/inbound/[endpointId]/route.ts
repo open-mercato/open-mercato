@@ -20,6 +20,8 @@ import { getWebhookSource } from '../../../lib/inbound-registry'
 import { receiveInboundWebhook } from '../../../lib/inbound-receipt'
 import { isWebhookIntegrationEnabled, WEBHOOK_INTEGRATION_DISABLED_MESSAGE } from '../../../lib/integration-state'
 import { json } from '../../helpers'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { InboundEndpointConfigEntity } from '../../../data/entities'
 
 type IntegrationCredentialsService = {
@@ -27,6 +29,15 @@ type IntegrationCredentialsService = {
     integrationId: string,
     scope: { organizationId: string; tenantId: string },
   ) => Promise<Record<string, unknown> | null>
+}
+
+const logger = createLogger('webhooks').child({ component: 'inbound-webhook' })
+
+const CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
+
+function isCredentialsEncryptionUnavailable(error: unknown): error is Error & { reason?: string } {
+  return error instanceof Error
+    && (error as Error & { code?: unknown }).code === CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE
 }
 
 function toStringCredentials(credentials: Record<string, unknown> | null): Record<string, string> {
@@ -115,9 +126,26 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     let verifiedScope: { organizationId: string; tenantId: string } | null = null
     for (const config of configs) {
       const scope = { organizationId: config.organizationId, tenantId: config.tenantId }
-      const credentials = credentialsService
-        ? await credentialsService.resolve(`webhook_source_${params.endpointId}`, scope)
-        : null
+      let credentials: Record<string, unknown> | null = null
+      try {
+        credentials = credentialsService
+          ? await credentialsService.resolve(`webhook_source_${params.endpointId}`, scope)
+          : null
+      } catch (error) {
+        if (!isCredentialsEncryptionUnavailable(error)) throw error
+        logger.warn('Inbound webhook config skipped: its source credentials cannot be opened', {
+          endpointId: params.endpointId,
+          tenantId: config.tenantId,
+          organizationId: config.organizationId,
+          reason: error.reason,
+        })
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'webhooks',
+          code: 'webhooks.inbound_credentials_unavailable',
+          attributes: { endpointId: params.endpointId, tenantId: config.tenantId, reason: error.reason },
+        })
+        continue
+      }
       let valid = false
       try {
         valid = await source.verifier(inboundRequest, toStringCredentials(credentials))
