@@ -443,7 +443,7 @@ describe('catalog.product-unit-conversions', () => {
       expect(existingRecord.sortOrder).toBe(3)
     })
 
-    it('does not apply the default sales unit guard to a conversion moved off that unit', async () => {
+    it('still rejects deactivating the default sales unit conversion while moving it off that unit', async () => {
       const { updateCmd } = loadCommands()
       const em = createMockEm()
 
@@ -471,21 +471,24 @@ describe('catalog.product-unit-conversions', () => {
       const ctx = createMockCtx(em)
       const execute = (updateCmd as Record<string, Function>).execute
 
-      const result = await execute(
-        {
-          id: CONVERSION_ID,
-          organizationId: ORG_ID,
-          tenantId: TENANT_ID,
-          unitCode: 'g',
-          isActive: false,
-        },
-        ctx,
-      )
-
-      expect(result).toEqual({ conversionId: CONVERSION_ID })
-      expect(existingRecord.unitCode).toBe('g')
-      expect(existingRecord.isActive).toBe(false)
-      expect(em.flush).toHaveBeenCalledTimes(1)
+      await expect(
+        execute(
+          {
+            id: CONVERSION_ID,
+            organizationId: ORG_ID,
+            tenantId: TENANT_ID,
+            unitCode: 'g',
+            isActive: false,
+          },
+          ctx,
+        ),
+      ).rejects.toMatchObject({
+        status: 409,
+        body: { error: 'uom.default_sales_unit_conversion_required' },
+      })
+      expect(existingRecord.unitCode).toBe('kg')
+      expect(existingRecord.isActive).toBe(true)
+      expect(em.flush).not.toHaveBeenCalled()
     })
   })
 

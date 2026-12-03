@@ -117,10 +117,13 @@ test.describe('TC-CAT-UOM-003: default sales unit guard on conversion update', (
         token,
         data: { id: defaultUnitId, unitCode: 'dozen', isActive: false },
       })
-      expect(moveOffDefault.status(), `Moving off the default unit should succeed: ${moveOffDefault.status()}`).toBe(200)
-      const movedRow = await readConversion(request, token, productId, defaultUnitId)
-      expect(movedRow?.unit_code ?? movedRow?.unitCode).toBe('dozen')
-      expect(movedRow?.is_active ?? movedRow?.isActive).toBe(false)
+      expect(moveOffDefault.status()).toBe(409)
+      expect((await readJsonSafe<{ error?: string }>(moveOffDefault))?.error).toBe(
+        'uom.default_sales_unit_conversion_required',
+      )
+      const defaultUnitRow = await readConversion(request, token, productId, defaultUnitId)
+      expect(defaultUnitRow?.unit_code ?? defaultUnitRow?.unitCode).toBe('box')
+      expect(defaultUnitRow?.is_active ?? defaultUnitRow?.isActive).toBe(true)
     } finally {
       if (token && productId) {
         await apiRequest(request, 'PUT', '/api/catalog/products', {
