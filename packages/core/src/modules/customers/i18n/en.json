@@ -2175,6 +2175,7 @@
   "customers.notifications.deal.lost.title": "Deal Lost",
   "customers.notifications.deal.won.body": "{dealTitle} has been marked as won{dealValue, select, other { ({dealValue})}}",
   "customers.notifications.deal.won.title": "Deal Won",
+  "customers.optionalRequires.attachments": "Files on deal details",
   "customers.optionalRequires.communication_channels": "Mailbox connections and email replies in CRM",
   "customers.optionalRequires.example": "Links to legacy example tasks",
   "customers.optionalRequires.perspectives": "Saved views in the deals timeline",

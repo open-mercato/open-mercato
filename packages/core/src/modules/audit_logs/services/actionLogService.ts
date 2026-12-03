@@ -1,6 +1,7 @@
 import { raw, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
+import { requiresAuditPayloadViewer } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { z } from 'zod'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import {
@@ -923,6 +924,9 @@ export class ActionLogService {
     if (!row) return null
 
     const entry = { id: row.id, actorUserId: row.actor_user_id, createdAt: row.created_at }
+    if (requiresAuditPayloadViewer(resourceKind)) {
+      return { ...entry, changesJson: null, snapshotBefore: null, snapshotAfter: null }
+    }
     try {
       const decrypted = await this.decryptEntryPayload({
         tenantId: row.tenant_id,
