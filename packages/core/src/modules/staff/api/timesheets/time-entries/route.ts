@@ -104,7 +104,13 @@ const listSchema = z
   .object({
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(50),
-    staffMemberId: z.string().uuid().optional(),
+    /** One staff member id, or a comma-separated list of them. */
+    staffMemberId: z
+      .string()
+      .refine((value) => value.split(',').every((part) => z.string().uuid().safeParse(part.trim()).success), {
+        message: 'Invalid uuid',
+      })
+      .optional(),
     from: dateFilterSchema,
     to: dateFilterSchema,
     projectId: z.string().uuid().optional(),
@@ -174,18 +180,6 @@ function splitTaskIdList(value: unknown): string[] | null {
     .split(',')
     .map((entry) => entry.trim())
     .filter((entry) => UUID_PATTERN.test(entry))
-}
-
-type RbacServiceLike = {
-  getGrantedFeatures?: (
-    userId: string,
-    options: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<string[]>
-  userHasAllFeatures?: (
-    userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<boolean>
 }
 
 type ContainerLike = { resolve: (name: string) => unknown }
@@ -326,8 +320,12 @@ export async function buildScopedTimeEntryListFilters(
   if (access.projectIds.length > 0) {
     branches.push({ [F.time_project_id]: { $in: access.projectIds } })
   }
-  if (access.staffMemberId) {
-    branches.push({ [F.time_project_id]: { $eq: null }, [F.staff_member_id]: access.staffMemberId })
+  const ownMemberIds = access.staffMemberIds ?? (access.staffMemberId ? [access.staffMemberId] : [])
+  if (ownMemberIds.length > 0) {
+    branches.push({
+      [F.time_project_id]: { $eq: null },
+      [F.staff_member_id]: ownMemberIds.length === 1 ? ownMemberIds[0] : { $in: ownMemberIds },
+    })
   }
   if (branches.length === 0) {
     // A caller with no membership and no staff record gets no row at all — not a
@@ -379,17 +377,12 @@ export const timeEntryListFields = [
 export type { TimeEntryTagSummary } from '../../../lib/timesheets/timeEntryDecoration'
 
 async function callerHasRatesView(ctx: CrudCtx): Promise<boolean> {
-  const userId = ctx.auth?.sub
-  if (!userId) return false
   const { tenantId, organizationId } = resolveCtxScope(ctx)
-  try {
-    const rbac = ctx.container.resolve('rbacService') as RbacServiceLike | undefined
-    if (!rbac?.userHasAllFeatures) return false
-    return await rbac.userHasAllFeatures(userId, [RATES_FEATURE], { tenantId, organizationId })
-  } catch {
-    // Fail closed: an unreadable grant set never opens the money fields.
-    return false
-  }
+  const access = await resolveFeatureAccess(ctx.container, ctx.auth?.sub ?? null, [RATES_FEATURE], {
+    tenantId,
+    organizationId,
+  })
+  return access.allowed
 }
 
 /**

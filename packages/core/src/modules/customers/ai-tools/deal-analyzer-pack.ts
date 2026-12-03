@@ -23,6 +23,8 @@ import {
   CustomerEntity,
 } from '../data/entities'
 import { resolveEm } from './_shared'
+import { registerCitations, toDealCitation } from './_citations'
+import { buildDealCitationLabel } from '../lib/recordLinks'
 import type { CustomersAiToolDefinition } from './types'
 
 function refIdOf(ref: unknown): string | undefined {
@@ -106,7 +108,7 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
     'Fetch and analyze open deals for the caller tenant. Returns each deal with its days-since-last-activity and a health score (0–100, lower = more stalled). Results are ranked most-at-risk first.',
   inputSchema: analyzeDealsInput as z.ZodType<AnalyzeDealsInput>,
   requiredFeatures: ['customers.deals.view'],
-  tags: ['read', 'customers', 'analytics'],
+  tags: ['read', 'customers', 'analytics', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx): Promise<AnalyzeDealsOutput> => {
     const scope = await resolveAiToolScope(ctx)
@@ -264,6 +266,11 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
     const stalledCount = truncated.filter(
       (d) => d.daysSinceLastActivity >= input.daysOfActivityWindow,
     ).length
+
+    registerCitations(
+      ctx,
+      truncated.map((deal) => toDealCitation({ dealId: deal.id, label: buildDealCitationLabel(deal) })),
+    )
 
     return {
       deals: truncated,

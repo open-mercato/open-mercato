@@ -16,6 +16,7 @@ import { bindRequestScopeContainer, runWithRequestScopeContainer, trackRequestSc
 import { parseBooleanWithDefault } from '../boolean'
 import { onModulesRegistered } from '../modules/registry'
 import { isCacheProviderError } from '../cache/providers'
+import { isKmsDriverError } from '../encryption/kms-driver'
 import { asScopedService, getProcessDiRegistrar, isProcessDiRegistrar, runCallerSetups, runProcessActivations } from './process-registrar'
 
 const logger = createLogger('shared').child({ component: 'di' })
@@ -705,7 +706,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           setBootstrapCache(harvestBootstrapCache(container))
         }
       } catch (error) {
-        if (isCacheProviderError(error)) throw error
+        if (isCacheProviderError(error) || isKmsDriverError(error)) throw error
       }
     }
   }
