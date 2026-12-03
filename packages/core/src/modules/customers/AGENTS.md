@@ -121,7 +121,7 @@ Use `collectCustomFieldValues()` from `@open-mercato/ui/backend/utils/customFiel
 
 ## CLI Commands
 
-- `mercato customers seed-perf` — deterministic perf-test dataset seeder (`lib/perfSeed/`; contract in `perf/docs/contracts.md`). It bulk-inserts encrypted rows via `TenantDataEncryptionService` and never reindexes, so run `mercato search reindex --tenant --org --force` afterwards.
+- `mercato customers seed-perf` — deterministic perf-test dataset seeder (`lib/perfSeed/`; contract in `perf/docs/contracts.md`). It bulk-inserts encrypted rows via `TenantDataEncryptionService` and never reindexes, so run both `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` afterwards (as `mercato init` does); the first alone leaves most entity types without `entity_indexes` rows and search tokens. `perf/bin/perf seed` does this and verifies the coverage.
 
 ## AI Agents in This Module
 

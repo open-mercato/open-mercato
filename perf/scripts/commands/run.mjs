@@ -106,7 +106,6 @@ async function buildRunMetadata(context, { runId, scenario, profile, tier, flags
     datasetAgeDays: datasetAgeDays(manifest?.anchor),
     datasetChecksum: manifest?.checksum ?? null,
     datasetSeed: manifest?.seed ?? null,
-    catalogHash: fileHash(join(tierDataDir(tier), 'catalog.json')),
     snapshotId: restoreMarker.snapshotId,
     restoredAt: restoreMarker.restoredAt ?? null,
     indexCoverage: slimIndexCoverage(restoreMarker.indexCoverage),
@@ -122,6 +121,7 @@ async function buildRunMetadata(context, { runId, scenario, profile, tier, flags
       knee: flags.knee ?? null,
       workload: workload.name ?? null,
       workloadHash: fileHash(workloadPath),
+      catalogHash: fileHash(join(tierDataDir(tier), 'catalog.json')),
       excludeJourneys: typeof flags['exclude-journeys'] === 'string' ? flags['exclude-journeys'] : null,
     },
     httpTimeoutMs: HTTP_TIMEOUT_SECONDS * 1000,
@@ -207,12 +207,12 @@ export async function run(positional, flags) {
   log(`calibrating RTT against ${target.CALIBRATE_URL}`)
   metadata.rtt = await calibrate(target.CALIBRATE_URL, { samples: 30 })
   if (metadata.rtt.failures > 0) throw new Error(`[perf] ${metadata.rtt.failures}/30 calibration requests to ${target.CALIBRATE_URL} failed; the target is not healthy or not the configured SUT`)
+  writeJsonFile(statePath('last-restore.json'), { ...restoreMarker, loadPhaseRanSince: true, lastRunId: runId })
+  await writeDatabaseMarker(sut, database, { tier, snapshotId: restoreMarker.snapshotId, restoredAt: restoreMarker.restoredAt, loadRunId: runId })
   await resetStatements(sut, database)
   metadata.startedAt = new Date().toISOString()
   metadata.statementsResetAt = metadata.startedAt
   writeJsonFile(join(dir, 'run.json'), metadata)
-  writeJsonFile(statePath('last-restore.json'), { ...restoreMarker, loadPhaseRanSince: true, lastRunId: runId })
-  await writeDatabaseMarker(sut, database, { tier, snapshotId: restoreMarker.snapshotId, restoredAt: restoreMarker.restoredAt, loadRunId: runId })
   log(`run ${runId}: k6 ${SCENARIO_FILES[scenario]} profile ${profile}`)
   const watchdog = watchdogArmed ? startWatchdog({ target, sut, database, metadata, dir, scenario }) : null
   let exitCode

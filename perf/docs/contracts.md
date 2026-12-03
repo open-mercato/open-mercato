@@ -43,9 +43,9 @@ PROM_RW_URL=http://prometheus:9090/api/v1/write   # generator VPS / Linux laptop
 | `background-tenants.json` | `[{ "tenantId", "organizationId" }]` |
 | `users.json` (mode 600) | `[{ "email", "password", "role": "admin" \| "employee", "userId", "staffMemberId" \| null }]`, 200 entries |
 | `owners.json` | `{ "owners": [{ "userId", "staffMemberId": string \| null }] }`, consumed by `seed-perf --owners-file` |
-| `last-restore.json` | `{ "tier", "snapshotId", "restoredAt", "migrationHead", "loadPhaseRanSince": false }` |
+| `last-restore.json` | `{ "tier", "snapshotId", "restoredAt", "migrationHead", "migrationsApplied", "indexCoverage", "loadPhaseRanSince": false }`. The same restore is written into the database as `COMMENT ON DATABASE` (`om-perf-restore:{ tier, snapshotId, restoredAt, loadRunId }`); `run` refuses when the two differ or `loadRunId` is set |
 | `caddy-root.crt` | PEM root of Caddy's local CA (`/data/caddy/pki/authorities/local/root.crt` in the `tls` container), refreshed by every `up` when `PERF_TLS_CADDYFILE=Caddyfile.internal`. Node scripts trust it; `perf/bin/perf` exports it as `NODE_EXTRA_CA_CERTS`. |
-| `snapshots/<tier>.json` | `{ "tier", "snapshotId", "manifestChecksum", "anchor", "migrationHead", "keyFingerprint", "createdAt", "durationMs" }` |
+| `snapshots/<tier>.json` | `{ "tier", "snapshotId", "manifestChecksum", "anchor", "migrationHead", "indexCoverage", "indexTables", "keyFingerprint", "createdAt", "durationMs" }`. `indexCoverage` is `{ ok, rows[], tenants[{ label, ok }], failing[] }` (rows of the measured tenant; one entry per tenant-scoped entity type the seeder writes: `{ entityId, records, indexed, missingIndex, needsTokens, tokenEntities, matches }`). `indexTables` is `[{ table, heapBytes, totalBytes, liveRows, deadRows }]` for `entity_indexes` and `search_tokens` |
 
 ## Seeder: `mercato customers seed-perf`
 
@@ -58,7 +58,8 @@ yarn mercato customers seed-perf --tenant <id> --org <id> --tier S|M|L|XS
 - `XS` is a 2,000-entity tier for unit, integration and smoke checks. `--scale` multiplies a tier's entity count (it is how background tenants get 5%).
 - Output goes to `<out-dir>` (default `./.mercato/perf-seed/<tier>`): `manifest.json` and `catalog.json`. The orchestration copies them to `perf/data/<tier>/`.
 - Exit codes: `0` success, `2` usage error, `3` verification failed, `4` resumable failure.
-- It does **not** run reindexing. `perf/bin/perf seed` does that afterwards: `search reindex`, then `query_index reindex` for all entities (as `mercato init` does), then an `entity_indexes` and search token coverage check.
+- It does **not** run reindexing. `perf/bin/perf seed` does that afterwards: `search reindex`, then `query_index reindex` for all entities (as `mercato init` does), then a coverage check.
+- Coverage check (`perf/scripts/lib/index-coverage.mjs`): for every tenant-scoped entity type the seeder writes, **each** live record must have an `entity_indexes` row, and for the types with search fields at least 99% of the records must have `search_tokens` rows. `seed` runs it per tenant; `snapshot` runs it again for the measured and every background tenant and refuses to copy a dataset that fails. `customer_deal_people` and `customer_deal_companies` have no tenant columns, so `query_index reindex` skips them and the check does too.
 
 ### `manifest.json`
 
@@ -128,7 +129,9 @@ Scenario files live in `perf/k6/scenarios/`: `smoke.js`, `baseline.js`, `mixed.j
 Each one writes `summary.json` from `handleSummary`.
 
 Metric tags: `group` (`read` | `write` | `heavy` | `shell` | `auth`), `journey`, `name` (the endpoint tag from the
-spec's API table, e.g. `people.list:list`), `phase`, `step` (the load step index). Custom metrics:
+spec's API table, e.g. `people.list:list`), `phase`, `step` (the load step index), `stage` (`ramp` | `hold`), `measured` (`1` | `0`).
+`step`, `stage` and `measured` are set **per request at send time** (`refreshStepTags` in `lib/http.js`), not once per iteration.
+Every protocol request also sends the header `X-Perf-Tag: <name>|<step>|<measured>`; the proxy writes it to its access log as `perf_tag`. Custom metrics:
 - `om_conflicts` (Counter, 409 optimistic lock),
 - `om_journey_duration` (Trend, tag `journey`),
 - `om_bulk_job_duration` (Trend).
@@ -142,7 +145,40 @@ spec's API table, e.g. `people.list:list`), `phase`, `step` (the load step index
 `run.json` fields: `runId`, `scenario`, `profile`, `tier`, `gitSha`, `imageDigest`, `modules[]`,
 `envHash`, `envNotable{}`, `hardwareProfile`, `generatorLocation`, `rtt{p50,p95}` (before k6), `rttAfter{p50,p95}` (after k6), `k6Version`,
 `migrationHead`, `datasetAnchor`, `datasetAgeDays`, `snapshotId`, `startedAt`, `finishedAt`, `params{}`,
-`localValidation` (boolean).
+`localValidation` (boolean), and since 2026-12-03:
+
+| Field | Meaning |
+|---|---|
+| `gitSha`, `gitShaSource` | `image-label`: the revision label of the image the `app` container runs (`org.opencontainers.image.revision`, written by `perf/bin/perf build`; `-dirty` when the checkout had uncommitted or untracked files at build time). `checkout`: the image has no label, so the value is the SUT checkout at run time and does not prove which build ran |
+| `checkoutSha`, `harnessSha` | SUT checkout at run time; the operator checkout that drove the run (`-dirty` when `perf/` or `scripts/` had changes) |
+| `imageDigest` | Image id of the running `app` container (not of the tag) |
+| `modules[]`, `modulesSource` | Read from `apps/mercato/src/modules.ts` inside the `app` container (`container`), else from the operator checkout |
+| `restoredAt`, `migrationsAppliedOnRestore` | From the restore marker; the second is `true` only after `restore --allow-migrations` |
+| `indexCoverage`, `indexCoverageWaived` | `{ ok, rows[{ entityId, records, indexed, tokenEntities, needsTokens, matches }], tenants[] }` copied from the snapshot, or `null` for a snapshot older than the check. `indexCoverageWaived: true` means the run was started with `--allow-unverified-index` |
+| `plan` | `{ warmupSeconds, steps[{ step, targetVus, rampSeconds, holdSeconds }] }` for `step`, `stress`, `soak` and `interference`, else `null`. `step` equals the k6 `step` tag |
+| `params.workloadHash`, `params.catalogHash`, `params.excludeJourneys` | sha256 prefixes of `config/workload.json` and `data/<tier>/catalog.json`; the `--exclude-journeys` value |
+| `httpTimeoutMs` | The k6 client timeout; latencies at this value are censored |
+| `statementsResetAt`, `statementsWindow`, `statementsRequestsBefore` | `measured`: `pg_stat_statements` was reset when the first `measured=1` request was seen, so the database section excludes warm-up. `run`: reset once before k6 |
+| `safetyMode`, `safetyAbort` | `watchdog` or `per-vu`; `safetyAbort` is `null` or `{ rule: "error-rate" \| "watchdog-blind", at, windowSeconds, errorRate, requests, statusCounts }` |
+| `k6ExitCode` | `0`; `99` a k6 threshold failed; `105` k6 was interrupted (the watchdog, when `safetyAbort` is set); `108` a script aborted the test (per-VU rule or setup failure) |
+
+## Safety abort
+
+- With `PROM_RW_URL` and `PROM_QUERY_URL` set, `run` arms a watchdog (`perf/scripts/lib/watchdog.mjs`). Every 15 s it reads
+  `k6_http_reqs_total{run_id}` from Prometheus and stops k6 (`docker kill --signal INT`, exit 105) when the **run-wide** share of
+  `expected_response="false"` requests over `safety.errorWindow` exceeds `safety.maxErrorRate`, with at least 100 requests in the
+  window and at least one full window since the start. It also stops a run whose metrics it cannot read for two windows.
+  k6 gets `SAFETY_ABORT=0`, which switches the per-VU rule off.
+- Without Prometheus, k6 keeps its own rule (`SAFETY_ABORT=1`): one VU whose own requests fail above the limit for a window aborts the
+  test (exit 108). That rule sees one VU, not the run; every aborted step and stress run of rounds 1 and 2 ended this way.
+- The cumulative k6 thresholds from `safety` (`http_req_failed`, `http_req_duration` p95) stay in both modes (exit 99).
+
+## Proxy access log
+
+Caddy writes one JSON line per request to stdout (`raw/logs/tls.log`): `logger` (`http.log.access…`), `ts`, `duration` (seconds,
+measured at the proxy), `status`, `size`, `request.{method,host,uri,proto}` and `perf_tag`. Request and response headers,
+client addresses and TLS details are deleted from the line. `report.mjs` builds the server-side per-tag durations from it.
+Browser VU requests carry no tag.
 
 ## workload.json
 
@@ -167,9 +203,9 @@ Shares and weights are relative numbers (they need not sum to 100).
 | `smoke` | `{ vus, duration, thinkTime }` | Phase 4 |
 | `baseline` | `{ samples, warmupRounds }` | Phase 5; `SAMPLES` overrides `samples` |
 | `browser` | `{ vus, maxVus, duration }` | k6 browser VUs running alongside protocol load |
-| `safety` | `{ maxErrorRate, errorWindow, maxP95Ms }` | The only conditions that abort a run |
+| `safety` | `{ maxErrorRate, errorWindow, maxP95Ms }` | The only conditions that abort a run; how they are applied is in "Safety abort" |
 | `reference` | `{ readP95Ms, errorRate, lcpMs, inpMs, cls }` | Non-failing reference lines in the report |
-| `saturation` | `{ p95Factor, maxErrorRate, minThroughputGrowthRatio }` | Knee criteria applied by `report.mjs` against the first measured step |
+| `saturation` | `{ p95Factor, maxErrorRate, minThroughputGrowthRatio }` | Knee criteria applied by `report.mjs` against the first measured step; evaluated for the `step` scenario only. The knee is the step's target VUs |
 | `generatorLimits` | `{ maxCpuShare, maxDroppedIterations }` | A step over these is marked invalid in the report |
 
 ## Orchestration additions
@@ -184,13 +220,21 @@ INSECURE_TLS=1                            # k6 only (protocol + browser VUs); No
 ```
 
 Extra k6 environment set by `perf/bin/perf run`: `SAMPLES` (baseline, from `--samples`),
-`KNEE_VUS` (stress, soak, interference, from `--knee`), `LABEL`. Every k6 run also gets
+`KNEE_VUS` (stress, soak, interference, from `--knee`), `LABEL`, `EXCLUDE_JOURNEYS` (from `--exclude-journeys`),
+`HTTP_TIMEOUT` (60 s) and `SAFETY_ABORT` (see "Safety abort"). Every k6 run also gets
 `--tag run_id=<RUN_ID>` and two outputs: `experimental-prometheus-rw` and `csv=/out/metrics.csv.gz`.
 `report.mjs` computes per-tag statistics from the CSV (tags `name`, `group`, `journey`, `step`,
 `phase` as columns or in `extra_tags`), and falls back to `summary.json` submetrics when the CSV is
-missing. Rows tagged `step=warmup` are excluded.
+missing. CSV rules: rows tagged `measured=0` (or `step=warmup`) are excluded; latency percentiles use successful requests only
+(failed ones are counted and listed separately, 409 as conflicts); p95 needs 20 samples and p99 needs 100; a value at
+`httpTimeoutMs` is marked censored; malformed rows and a truncated gzip are counted, not fatal; `stage=ramp` rows are left out of
+per-step latency when the step has hold rows. The target VUs of a step come from `run.plan`, not from the observed maximum.
+`report` refuses to rebuild a report on another target's Prometheus (`run.targetName`) and keeps the stored resource tables
+when Prometheus no longer holds the window.
 
 The run folder additionally holds `report.json` (aggregated statistics, no secrets, committed),
-which `compare.mjs` reads. `perf/.state/` also holds `target-ack.json` (first-use confirmation of the
+which `compare.mjs` reads. Since 2026-12-03 it also has `thresholds`, `serverTags`, `serverOverallTags`, `serverCounters`, `tail`,
+`saturationEvaluated`, `comparison`; per tag `requests`, `failed`, `failedP50`, `conflicts`, `slow`, `censored`, `statusCounts`
+(`count` is the number of successful samples); per step `targetVus`, `observedMaxVus`, `holdStartTs`, `statusCounts`. `perf/.state/` also holds `target-ack.json` (first-use confirmation of the
 target), `seed-<tier>.json` (seed + reindex + verification result; `snapshot` requires `verified: true`)
 and `snapshots/<tier>.keys.env` (mode 600, the encryption keys the snapshot was seeded with).

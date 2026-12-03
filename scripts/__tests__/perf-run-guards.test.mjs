@@ -93,7 +93,7 @@ test('restore waits for the worker and an idle queue', async () => {
   assert.equal(pauses, 3)
   await assert.rejects(
     waitForBackgroundWork(fakeSut([{ services: ['app', 'postgres'], backlog: 0 }]), { stablePolls: 1, intervalMs: 0, timeoutMs: 20, pause: () => new Promise((resolve) => setTimeout(resolve, 5)) }),
-    /not running: worker, scheduler/,
+    /not running: worker/,
   )
 })
 

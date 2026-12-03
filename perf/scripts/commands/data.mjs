@@ -330,17 +330,23 @@ async function runningServices(sut) {
   return result.stdout.split('\n').map((line) => line.trim()).filter(Boolean)
 }
 
-export async function waitForBackgroundWork(sut, { stablePolls = 3, intervalMs = 5000, timeoutMs = 60 * 60 * 1000, pause = sleep } = {}) {
+const SETTLE_REQUIRED_SERVICES = ['app', 'worker']
+
+export async function waitForBackgroundWork(sut, { stablePolls = 3, intervalMs = 5000, timeoutMs = 20 * 60 * 1000, pause = sleep } = {}) {
   const deadline = Date.now() + timeoutMs
   let stable = 0
   let lastState = 'not checked'
   while (Date.now() < deadline) {
     const running = await runningServices(sut)
-    const missing = APP_SERVICES.filter((service) => !running.includes(service))
+    const missing = SETTLE_REQUIRED_SERVICES.filter((service) => !running.includes(service))
     const backlog = missing.length ? null : await queueBacklog(sut)
     stable = missing.length === 0 && backlog === 0 ? stable + 1 : 0
     lastState = missing.length ? `not running: ${missing.join(', ')}` : `queue backlog ${backlog ?? 'unreadable'}`
-    if (stable >= stablePolls) return
+    if (stable >= stablePolls) {
+      const stopped = APP_SERVICES.filter((service) => !running.includes(service))
+      if (stopped.length) log(`WARNING: not running after the restore: ${stopped.join(', ')}; scheduled jobs will not fire in this run`)
+      return
+    }
     if (stable === 0) log(`waiting for the worker and an idle queue (${lastState})`)
     await pause(intervalMs)
   }

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { REPO_ROOT } from './paths.mjs'
-import { runProcess } from './exec.mjs'
+import { runProcess, shellQuote } from './exec.mjs'
 
 export function parseModuleIds(modulesSource) {
   const ids = new Set()
@@ -62,17 +62,18 @@ export async function queryMigrationHead(sut, database) {
 export const REVISION_LABEL = 'org.opencontainers.image.revision'
 export const DIRTY_LABEL = 'io.open-mercato.perf.dirty'
 const MODULES_PATH_IN_CONTAINER = '/app/apps/mercato/src/modules.ts'
+const RESULTS_EXCLUDE = ':(exclude)perf/results'
 
 async function checkoutOutput(sut, args) {
   const result = sut.remote
-    ? await sut.shell(`git ${args.join(' ')}`, { allowFail: true })
+    ? await sut.shell(`git ${args.map(shellQuote).join(' ')}`, { allowFail: true })
     : await runProcess('git', args, { allowFail: true })
   return result.code === 0 ? result.stdout.trim() : null
 }
 
 export async function checkoutRevision(sut) {
   const sha = await checkoutOutput(sut, ['rev-parse', 'HEAD'])
-  const changes = await checkoutOutput(sut, ['status', '--porcelain'])
+  const changes = await checkoutOutput(sut, ['status', '--porcelain', '--', '.', RESULTS_EXCLUDE])
   return { sha: sha || null, dirty: changes === null ? null : changes.length > 0 }
 }
 
@@ -83,7 +84,7 @@ export async function gitSha(sut) {
 
 export async function harnessSha() {
   const sha = await runProcess('git', ['rev-parse', 'HEAD'], { allowFail: true })
-  const changes = await runProcess('git', ['status', '--porcelain', '--', 'perf', 'scripts'], { allowFail: true })
+  const changes = await runProcess('git', ['status', '--porcelain', '--', 'perf', 'scripts', RESULTS_EXCLUDE], { allowFail: true })
   const value = sha.code === 0 ? sha.stdout.trim() : ''
   if (!value) return null
   return changes.stdout.trim() ? `${value}-dirty` : value
