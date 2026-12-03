@@ -36,14 +36,16 @@ Related: spec #10631 (Follow-up 5). Independent of PR #11603.
 
 ## Progress
 
+PR: #11618
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix
 
-- [ ] 1.1 Load the document under the organization filter and return 404 when not visible
-- [ ] 1.2 Scope the action-log read to the document's organization for restricted callers
+- [x] 1.1 Load the document under the organization filter and return 404 when not visible — 1d36e795d0
+- [x] 1.2 Scope the action-log read to the document's organization for restricted callers — 1d36e795d0
 
 ### Phase 2: Tests
 
-- [ ] 2.1 Unit tests for restricted, selected and unrestricted callers
-- [ ] 2.2 Integration test reproducing the restricted API key scenario
+- [x] 2.1 Unit tests for restricted, selected and unrestricted callers — b00e25fcb9
+- [x] 2.2 Integration test reproducing the restricted API key scenario — 67b27d7289
