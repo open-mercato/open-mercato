@@ -105,6 +105,26 @@ describe('portal notification routes', () => {
     expect(mockCreateRequestContainer).not.toHaveBeenCalled()
   })
 
+  it('breaks creation timestamp ties by ID when paginating notifications', async () => {
+    const metadata = new MetadataStorage()
+    metadata.set(Notification, new EntityMetadata({ class: Notification, className: Notification.name }))
+    mockEm.getMetadata.mockReturnValue(metadata)
+    mockDatabaseOperations.find.mockResolvedValueOnce([])
+    mockDatabaseOperations.count.mockResolvedValueOnce(6)
+
+    const response = await listNotifications(request('GET', '?page=2&pageSize=5'))
+
+    expect(response.status).toBe(200)
+    expect(mockDatabaseOperations.find).toHaveBeenCalledWith(Notification, {
+      ...notificationScope,
+      status: { $ne: 'dismissed' },
+    }, {
+      orderBy: { createdAt: 'DESC', id: 'DESC' },
+      limit: 5,
+      offset: 5,
+    })
+  })
+
   it.each([
     { configuration: 'the package entity', registeredEntity: Notification },
     {

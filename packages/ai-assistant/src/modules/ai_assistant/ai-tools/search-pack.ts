@@ -186,7 +186,7 @@ const hybridSearchTool = defineAiTool({
     'Run a global fulltext + vector + token search across enabled entities for the current tenant/organization.',
   inputSchema: hybridSearchInput,
   requiredFeatures: ['search.view'],
-  tags: ['read', 'search'],
+  tags: ['read', 'search', 'citations'],
   handler: async (rawInput, ctx) => {
     if (!ctx.tenantId) {
       throw new Error('Tenant context is required for search.hybrid_search')
@@ -283,7 +283,7 @@ const getRecordContextTool = defineAiTool({
     'Resolve presenter, links, and URL for a specific record by re-querying the search index. Returns { found: false } when no hit matches the recordId.',
   inputSchema: getRecordContextInput,
   requiredFeatures: ['search.view'],
-  tags: ['read', 'search'],
+  tags: ['read', 'search', 'citations'],
   handler: async (rawInput, ctx) => {
     if (!ctx.tenantId) {
       throw new Error('Tenant context is required for search.get_record_context')

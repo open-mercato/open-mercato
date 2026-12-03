@@ -583,15 +583,35 @@ describe('buildNativeStepRecord', () => {
       endedAtMs: T0 + 100,
     })
     expect(record.toolCalls).toEqual([
-      { toolName: 'customers.get_deal', args: { id: 'd1' }, result: { title: 'Big deal' }, durationMs: 0 },
+      { toolName: 'customers.get_deal', args: { id: 'd1' }, result: { title: 'Big deal' }, durationMs: 0, toolCallId: 'call-1' },
       {
         toolName: 'customers.list_people',
         args: { query: 'acme' },
         result: undefined,
         error: { code: 'ToolExecutionError', message: 'search backend down' },
         durationMs: 0,
+        toolCallId: 'call-2',
       },
     ])
+  })
+
+  it('records the AI SDK tool call id on each tool span as gen_ai.tool.call.id', () => {
+    const payload = buildNativeTracePayload({
+      ...baseInput(),
+      steps: [buildNativeStepRecord(SDK7_STEP, T0 + 100)],
+    })
+    const toolSpans = (payload.spans ?? []).filter((span) => span.kind === 'tool')
+    expect(toolSpans.map((span) => span.attributes)).toEqual([
+      { 'gen_ai.tool.call.id': 'call-1' },
+      { 'gen_ai.tool.call.id': 'call-2' },
+    ])
+  })
+
+  it('writes no tool span attributes when the step reported no call id', () => {
+    const payload = buildNativeTracePayload(baseInput())
+    const toolSpan = (payload.spans ?? []).find((span) => span.kind === 'tool')
+    expect(toolSpan).toBeDefined()
+    expect(toolSpan).not.toHaveProperty('attributes')
   })
 
   it('persists non-empty request/response summaries and the tool error in the trace payload', () => {
@@ -697,6 +717,24 @@ describe('ingest integration (idempotent upsert onto the stamped run)', () => {
     for (const span of llmSpans) {
       expect(storedByExternal.get(span.externalSpanId)).toEqual(span.attributes)
     }
+  })
+
+  it('stores the native tool call id on the tool span through the ingest normalizer', async () => {
+    const { em, storeFor } = createFakeEm()
+    const payload = buildNativeTracePayload({
+      ...baseInput(),
+      steps: [
+        {
+          ...TWO_STEPS[0],
+          toolCalls: [{ toolName: 'customers.get_deal', args: { id: 'd1' }, result: { ok: true }, durationMs: 5, toolCallId: 'call-7' }],
+        },
+      ],
+    })
+
+    await ingestTrace(em, { tenantId: 't1', organizationId: 'o1' }, payload)
+
+    const toolSpan = storeFor(AgentSpan).find((span) => span.kind === 'tool')
+    expect(toolSpan?.attributes).toEqual({ 'gen_ai.tool.call.id': 'call-7' })
   })
 })
 
