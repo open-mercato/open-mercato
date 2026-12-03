@@ -40,6 +40,9 @@ model to CI logs, or generate a new key on every container boot.
   timeouts consistently to app and sidecars. Vault credentials are never substituted
   into a derived encryption key. With no explicit fallback, a Vault outage has no
   derived fallback; provision and verify keys and monitor availability.
+  During such an outage writes of encrypted fields are refused with HTTP 503 by default
+  (`OM_ENCRYPTION_UNAVAILABLE_POLICY`, forwarded by the Compose files); see
+  [When no key is available](../../apps/docs/docs/user-guide/encryption.mdx#when-no-key-is-available).
 
 For a new Vault-only installation, provision a separate random `LOOKUP_HASH_PEPPER`
 of at least 32 UTF-8 bytes. The preflight rejects a missing/weak/published effective

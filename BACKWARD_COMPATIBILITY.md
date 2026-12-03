@@ -849,3 +849,7 @@ Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull
 ## 2026-12-03 — #11582
 
 STABLE credentials service throws for a blob no key opens, not `{}`; a bridge would keep callers overwriting unreadable secrets. A replacement `tenantEncryptionService` needs `getReadDeks`, `getWriteDek`. Steps 1–3 [waived by @kmrosiek (PR author)](https://github.com/open-mercato/open-mercato/pull/11582#issuecomment-7384840166). [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).
+
+## 2026-12-03 — KMS-unavailable policy Phase 2 (#11616)
+
+STABLE encrypted writes with no usable key return 503 `ENCRYPTION_UNAVAILABLE` instead of plaintext; supersedes the classification of 2026-11-25 Encrypted custom field writes. Bridge: `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext`. Replacement `tenantEncryptionService` needs `requireWriteDek`, `runWithPinnedWriteDek`. [Guide](UPGRADE_NOTES.md#kms-unavailable-phase2-policy). Named waiver pending.

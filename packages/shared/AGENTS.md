@@ -8,6 +8,8 @@ Use `@open-mercato/shared` for cross-cutting utilities, types, DSL helpers, and 
 2. **MUST check for existing utilities** before adding new helpers — avoid duplication
 3. **MUST export narrow interfaces** (e.g., `QueryEngine`) — never pass `any`/`unknown`
 4. **MUST centralize reusable types and constants here** to prevent drift across packages
+5. **New encrypt paths MUST call `requireWriteDek`** (never skip on `isEnabled()` alone) — see `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`
+6. **A caller that runs a command inside its own transaction lifetime MUST hold the write-key pin around it** (`tenantEncryptionService.runWithPinnedWriteDek`)
 
 ## Ask First
 
