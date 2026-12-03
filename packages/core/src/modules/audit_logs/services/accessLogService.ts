@@ -46,15 +46,34 @@ function toNonNegativeNumber(value: string | undefined, fallback: number): numbe
   return parsed
 }
 
-const CORE_RESOURCE_KINDS = resolveCoreResourceKinds(process.env)
-const CORE_RETENTION_DAYS = toPositiveNumber(process.env.AUDIT_LOGS_CORE_RETENTION_DAYS, 7)
-const NON_CORE_RETENTION_HOURS = toPositiveNumber(process.env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS, 8)
+export interface AccessLogRetentionConfig {
+  coreResourceKinds: string[]
+  coreRetentionDays: number
+  nonCoreRetentionHours: number
+  rotateIntervalMs: number
+}
+
+export function resolveAccessLogRetentionConfig(
+  env: Record<string, string | undefined> = process.env,
+): AccessLogRetentionConfig {
+  return {
+    coreResourceKinds: Array.from(resolveCoreResourceKinds(env)),
+    coreRetentionDays: toPositiveNumber(env.AUDIT_LOGS_CORE_RETENTION_DAYS, 7),
+    nonCoreRetentionHours: toPositiveNumber(env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS, 8),
+    rotateIntervalMs: toNonNegativeNumber(env.AUDIT_LOGS_ROTATE_INTERVAL_MS, 60_000),
+  }
+}
+
+const INITIAL_RETENTION_CONFIG = resolveAccessLogRetentionConfig(process.env)
+const CORE_RESOURCE_KINDS = new Set(INITIAL_RETENTION_CONFIG.coreResourceKinds)
+const CORE_RETENTION_DAYS = INITIAL_RETENTION_CONFIG.coreRetentionDays
+const NON_CORE_RETENTION_HOURS = INITIAL_RETENTION_CONFIG.nonCoreRetentionHours
 const CORE_RETENTION_MS = CORE_RETENTION_DAYS * 24 * 60 * 60 * 1000
 const NON_CORE_RETENTION_MS = NON_CORE_RETENTION_HOURS * 60 * 60 * 1000
 // Rotation runs after every successful write; without a gate that means two
 // DELETE statements per CRUD GET. Amortize to one rotation per interval per
 // process — `0` opts back into rotate-on-every-write (test harnesses).
-const ROTATE_INTERVAL_MS = toNonNegativeNumber(process.env.AUDIT_LOGS_ROTATE_INTERVAL_MS, 60_000)
+const ROTATE_INTERVAL_MS = INITIAL_RETENTION_CONFIG.rotateIntervalMs
 
 const UUID_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/
 // Postgres has a hard limit of 65k bind parameters per statement. Each access
