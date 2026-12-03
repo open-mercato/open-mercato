@@ -165,8 +165,6 @@
   "channel_ms365.contactsImport.states.pendingLinkTooltip": "An earlier import of this contact was interrupted. Importing it again checks for a duplicate first.",
   "channel_ms365.contactsImport.title": "Import contacts from Outlook",
   "channel_ms365.contactsImport.toolbarButton": "Import from Outlook",
-  "channel_ms365.integration.contactsImportEnabled.help": "Lets users import their Outlook contacts into the CRM. Add the Contacts.Read delegated permission to the Entra app registration; users must reconnect their mailbox after you enable this. Enable it only when the organization has a lawful basis for importing contacts.",
-  "channel_ms365.integration.contactsImportEnabled.label": "Allow contacts import",
   "channel_ms365.optionalRequires.customers": "Import Outlook contacts as CRM people and companies",
   "channel_ms365.optionalRequires.scheduler": "Daily purge of old contacts import records"
 }

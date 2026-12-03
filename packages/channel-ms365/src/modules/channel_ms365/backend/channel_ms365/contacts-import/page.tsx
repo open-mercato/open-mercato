@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, Download, RefreshCw } from 'lucide-react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
@@ -182,6 +183,7 @@ export default function ContactsImportPage() {
   }, [handleImportRecord, t])
 
   const attachImport = React.useCallback((next: TrackedImport | null) => {
+    if ((next?.importId ?? null) !== trackedIdRef.current) setImportRecord(null)
     trackedIdRef.current = next?.importId ?? null
     setTracked(next)
     setLiveJob(null)
@@ -465,6 +467,10 @@ export default function ContactsImportPage() {
         return
       }
       reportContactsImportUiError(error, 'import_start')
+      if (error instanceof ForbiddenError) {
+        flash(errorLabel(t, 'forbidden'), 'error')
+        return
+      }
       if (!isContactsImportApiError(error)) {
         flash(guardBlockMessage(error) ?? errorLabel(t, null), 'error')
         return
@@ -532,7 +538,10 @@ export default function ContactsImportPage() {
       await refreshImport(importId)
     } catch (error) {
       reportContactsImportUiError(error, 'import_cancel')
-      flash(guardBlockMessage(error) ?? errorLabel(t, isContactsImportApiError(error) ? error.code : null), 'error')
+      const message = error instanceof ForbiddenError
+        ? errorLabel(t, 'forbidden')
+        : guardBlockMessage(error) ?? errorLabel(t, isContactsImportApiError(error) ? error.code : null)
+      flash(message, 'error')
     } finally {
       setCancelling(false)
     }

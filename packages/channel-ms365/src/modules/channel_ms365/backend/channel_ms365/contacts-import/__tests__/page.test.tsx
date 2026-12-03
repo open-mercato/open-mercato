@@ -10,6 +10,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import ContactsImportPage from '../page'
 import { ContactsImportApiError } from '../api'
 import type { ContactCandidate, ContactsImportStatus } from '../types'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 
 type ApiResponse = { ok: boolean; status: number; result: unknown }
 type CellContext = { row: { original: unknown } }
@@ -349,6 +350,17 @@ describe('ContactsImportPage', () => {
       await selectAndImport()
 
       await waitFor(() => expect(flash).toHaveBeenCalledWith('Blocked by the record lock', 'error'))
+      expect(reportTelemetryError).not.toHaveBeenCalled()
+    })
+
+    it('shows the forbidden label when the server answers 403', async () => {
+      installRoutes({ status: status(), pages: newContactPage })
+      mockRunMutation.mockRejectedValue(new ForbiddenError())
+
+      renderWithProviders(<ContactsImportPage />)
+      await selectAndImport()
+
+      await waitFor(() => expect(flash).toHaveBeenCalledWith('You do not have permission to do this.', 'error'))
       expect(reportTelemetryError).not.toHaveBeenCalled()
     })
 

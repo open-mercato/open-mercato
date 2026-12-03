@@ -165,8 +165,6 @@
   "channel_ms365.contactsImport.states.pendingLinkTooltip": "Una importación anterior de este contacto se interrumpió. Al importarlo de nuevo se comprueba primero si hay un duplicado.",
   "channel_ms365.contactsImport.title": "Importar contactos de Outlook",
   "channel_ms365.contactsImport.toolbarButton": "Importar de Outlook",
-  "channel_ms365.integration.contactsImportEnabled.help": "Permite a los usuarios importar sus contactos de Outlook al CRM. Añade el permiso delegado Contacts.Read al registro de la aplicación en Entra; después de activarlo, los usuarios deben volver a conectar su buzón. Actívalo solo si la organización tiene una base jurídica para importar contactos.",
-  "channel_ms365.integration.contactsImportEnabled.label": "Permitir la importación de contactos",
   "channel_ms365.optionalRequires.customers": "Importar contactos de Outlook como personas y empresas del CRM",
   "channel_ms365.optionalRequires.scheduler": "Eliminación diaria de registros antiguos de importación de contactos"
 }

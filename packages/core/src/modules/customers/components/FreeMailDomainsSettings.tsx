@@ -57,6 +57,12 @@ function isUnexpectedSaveError(error: unknown): boolean {
   return !(error instanceof Error && error.constructor === Error && error.message.trim().length > 0)
 }
 
+const EXPECTED_LOAD_ERROR_NAMES = new Set(['AbortError', 'UnauthorizedError', 'ForbiddenError'])
+
+function isUnexpectedLoadError(error: unknown): boolean {
+  return !(error instanceof Error && EXPECTED_LOAD_ERROR_NAMES.has(error.name))
+}
+
 function reportUiError(error: unknown, operation: 'load' | 'save'): void {
   reportTelemetryError(error, { module: 'customers', code: UI_ERROR_CODE, attributes: { operation } })
 }
@@ -119,7 +125,7 @@ export function FreeMailDomainsSettings() {
         applyPayload(normalizePayload(call.result))
       })
       .catch((error: unknown) => {
-        reportUiError(error, 'load')
+        if (isUnexpectedLoadError(error)) reportUiError(error, 'load')
         if (!cancelled) setLoadError(t('customers.settings.freeMailDomains.loadError', 'Failed to load free-mail domains.'))
       })
       .finally(() => {

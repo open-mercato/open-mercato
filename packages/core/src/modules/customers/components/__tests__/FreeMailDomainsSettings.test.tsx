@@ -156,6 +156,17 @@ describe('FreeMailDomainsSettings', () => {
     })
   })
 
+  it('does not report an expected forbidden load', async () => {
+    const failure = new Error('Forbidden')
+    failure.name = 'ForbiddenError'
+    apiCallMock.mockRejectedValue(failure)
+
+    renderWithProviders(<FreeMailDomainsSettings />)
+
+    expect(await screen.findByText('Failed to load free-mail domains.')).toBeTruthy()
+    expect(reportTelemetryError).not.toHaveBeenCalled()
+  })
+
   it('reports a server-side save failure', async () => {
     apiCallMock.mockImplementation(async (_path, init) => {
       if (!init?.method) return { ok: true, status: 200, result: loaded }
