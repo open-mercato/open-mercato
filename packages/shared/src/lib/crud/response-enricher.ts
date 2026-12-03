@@ -1,3 +1,4 @@
+import type { CrudFormSectionCapabilityProviderFact } from '../../modules/form-section-facts'
 /**
  * Response Enricher Contract
  *
@@ -14,7 +15,15 @@
  * The EntityManager is read-only — enrichers MUST NOT perform writes.
  */
 export interface EnricherContext {
+  /**
+   * Organization the request is scoped to, or `''` when no single organization is in
+   * scope (for example an API key created for all organizations). The empty string is
+   * a "no organization" sentinel kept for type compatibility, never an id: check it for
+   * truthiness (`context.organizationId || null`) before binding it to a uuid column or
+   * a decryption scope. `?? null` does not catch it.
+   */
   organizationId: string
+  /** Tenant the request is scoped to, or `''` when the caller has none. Same sentinel rule as `organizationId`. */
   tenantId: string
   userId: string
   /** Concrete entity currently being enriched, including for wildcard enrichers. */
@@ -55,8 +64,12 @@ export interface ResponseEnricher<TRecord = any, TEnriched = any> {
   /** Unique identifier: `<module>.<enricher-name>` */
   id: string
 
+  crudFormSectionCapabilities?: readonly CrudFormSectionCapabilityProviderFact[]
+
   /** Target entity to enrich: `<module>.<entity>` (e.g., 'customers.person') or `*` for all entities. */
   targetEntity: string
+
+  detailOnly?: boolean
 
   /** ACL features required for this enricher to run */
   features?: string[]

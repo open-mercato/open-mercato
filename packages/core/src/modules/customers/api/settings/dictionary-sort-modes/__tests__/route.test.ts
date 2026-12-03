@@ -3,8 +3,7 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 
 const em = {}
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const commandBusExecuteMock = jest.fn()
 const loadCustomerSettingsMock = jest.fn()
 const invalidateDictionaryCacheMock = jest.fn()
@@ -13,6 +12,7 @@ const commandBus = { execute: commandBusExecuteMock }
 const cache = { get: jest.fn(), set: jest.fn(), invalidateByTag: jest.fn() }
 const container = {
   resolve: jest.fn((token: string) => {
+    if (token === 'crudMutationGuardService') return mutationGuard
     if (token === 'em') return em
     if (token === 'commandBus') return commandBus
     if (token === 'cache') return cache
@@ -45,11 +45,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
-}))
-
 jest.mock('../../../../commands/settings', () => ({
   loadCustomerSettings: (...args: unknown[]) => loadCustomerSettingsMock(...args),
 }))
@@ -64,8 +59,8 @@ describe('customer dictionary sort modes settings route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     loadCustomerSettingsMock.mockResolvedValue(null)
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     commandBusExecuteMock.mockResolvedValue({
       result: {
         settingsId: '44444444-4444-4444-8444-444444444444',
@@ -128,8 +123,7 @@ describe('customer dictionary sort modes settings route', () => {
         sources: 'label_desc',
       },
     })
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -158,7 +152,7 @@ describe('customer dictionary sort modes settings route', () => {
         }),
       }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalled()
     expect(invalidateDictionaryCacheMock).toHaveBeenCalled()
   })
 })

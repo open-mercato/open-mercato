@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { AddressEditor, type AddressEditorDraft } from '../AddressEditor'
 
@@ -25,6 +25,23 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe('AddressEditor — the contact fields are the caller\'s to offer', () => {
+  it('keeps earlier field edits when several inputs change in one render batch', () => {
+    function ControlledEditor() {
+      const [value, setValue] = React.useState(draft())
+      return <AddressEditor value={value} format="street_first" t={t} onChange={setValue} />
+    }
+
+    renderWithProviders(<ControlledEditor />)
+
+    act(() => {
+      fireEvent.change(screen.getByPlaceholderText('Label'), { target: { value: 'Site' } })
+      fireEvent.change(screen.getByPlaceholderText('Street'), { target: { value: '12 Discovery Street' } })
+    })
+
+    expect(screen.getByPlaceholderText('Label')).toHaveValue('Site')
+    expect(screen.getByPlaceholderText('Street')).toHaveValue('12 Discovery Street')
+  })
+
   it('offers the phone without the tax id, and the other way round', () => {
     // Not symmetry for its own sake: a phone is a contact detail and a tax identifier is not, and the
     // two part company at Phase 3 — `CustomerAddress` gains a `phone` column and no tax id, so the
