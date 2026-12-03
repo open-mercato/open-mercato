@@ -26,18 +26,18 @@ Open Mercato enforces tenant and organization isolation mostly at the route laye
 
 This spec moves the decision into a value the service requires. Audience: platform and module developers who write custom (non-`makeCrudRoute`) read paths. Benefit: a missing or empty scope fails closed by construction, not by convention.
 
-> **Market Reference**: Django's per-request tenant managers (`django-tenants`, `django-scopes`) make unscoped queries raise unless code explicitly enters `scopes_disabled()`; Rails' `acts_as_tenant` raises `ActsAsTenant::Errors::NoTenantSet` when `require_tenant` is on. **Adopted:** the explicit, named opt-out (`systemScope()` ≈ `scopes_disabled()`) and failing closed when scope is missing. **Rejected:** ambient/thread-local scope (Node request scoping is already handled by DI containers, and implicit global state hides which call sites are unrestricted) and ORM-global filters for now (124 files use raw Kysely, which bypasses them; see Alternatives).
+> **Market Reference**: Django's per-request tenant managers (`django-tenants`, `django-scopes`) make unscoped queries raise unless code explicitly enters `scopes_disabled()`; Rails' `acts_as_tenant` raises `ActsAsTenant::Errors::NoTenantSet` when `require_tenant` is on. **Adopted:** the explicit, named opt-out (`systemScope()` ≈ `scopes_disabled()`) and failing closed when scope is missing. **Rejected:** ambient/thread-local scope (Node request scoping is already handled by DI containers, and implicit global state hides which call sites are unrestricted) and ORM-global filters for now (about 150 non-test files under `packages/` import Kysely, which bypasses them; see Alternatives).
 
 ## Problem Statement
 
-`ActionLogService.buildListQuery` (`packages/core/src/modules/audit_logs/services/actionLogService.ts:496-497`) adds predicates only when values are truthy:
+`ActionLogService.buildListQuery` (`packages/core/src/modules/audit_logs/services/actionLogService.ts:563-564`) adds predicates only when values are truthy:
 
 ```ts
 if (parsed.tenantId) query = query.where('action_logs.tenant_id', '=', parsed.tenantId)
 if (parsed.organizationId) query = query.where('action_logs.organization_id', '=', parsed.organizationId)
 ```
 
-`AccessLogService.list` (`accessLogService.ts:418-425`) does the same for tenant, and returns an empty page only when a caller explicitly passes `organizationIds: []`.
+`AccessLogService.list` (`accessLogService.ts:440-446`) does the same for tenant, and returns an empty page only when a caller explicitly passes `organizationIds: []`.
 
 Evidence that the convention "routes deny first" keeps failing:
 
@@ -45,7 +45,7 @@ Evidence that the convention "routes deny first" keeps failing:
 |---|---|---|---|
 | #3817 / #3818 | `tenantId` (tenant-less principal with `view_tenant`) | Decrypted action logs of **every tenant** | Route guard `requireResolvedTenantScope` (spec 2026-07-28) |
 | #10432 | `organizationId` (explicitly empty org scope with `view_tenant`) | Every organization's action logs incl. snapshots, list + CSV export | Route guard `resolveSingleOrganizationIdOrDeny` |
-| `record_locks` follow-up | `organizationId` (null passed to `findLatestActionLogWithScopeFallback`) | Latest action log id + conflict data for a known resource id | Route guard, #10448 |
+| `record_locks` follow-up | `organizationId` (null passed to `findLatestActionLogWithScopeFallback`) | Latest action log id + conflict data for a known resource id | Route guard, #10448; the service read was later replaced by a required-scope history API (#10592) |
 
 The #6932 hardening (2026-10-07) recorded the intended invariant: "`organizationId: undefined` remains exclusive to unrestricted scope". Nothing enforces it. #10432 slipped through because those routes obtained the fallback indirectly (`resolveFeatureCheckContext().organizationId`), which the pattern-based audit did not match.
 
@@ -72,7 +72,7 @@ The #6932 hardening (2026-10-07) recorded the intended invariant: "`organization
 | `allTenants` carries an `organizations` part too | A tenant-less superadmin with a selected or requested org is read today as `organization_id = X` with no tenant predicate. Without this, the resolver would widen that caller to every organization of every tenant. |
 | The tenant predicate comes from `auth.tenantId`, as today | The routes pass `auth.tenantId`, not `scope.tenantId`. Keeping the same source avoids a second, untested way to pick the tenant. |
 | An explicitly empty org scope is `none` on **all three** routes, including `access` | Since #10503 the dispatcher answers 403 for `allowedIds: []` before any route runs. `access` still has no guard for the other empty shape: an unrestricted caller with a dead home org (`filterIds: []`) reads by organization id. Preserving that would need a way to hand an organization scope to a caller whose scope is empty, which is the pattern this spec removes. Accepted as behavior change D2; see 📝 Delta. |
-| Type named `ReadScope` | `OrganizationScope` already names two different types (`shared/lib/auth/principal-service.ts:57`, `shared/lib/search/availability.ts:4`) plus the directory one; a fourth meaning would confuse. |
+| Type named `ReadScope` | `OrganizationScope` already names two different types (`shared/lib/auth/principal-service.ts:78`, `shared/lib/search/availability.ts:4`) plus the directory one; a fourth meaning would confuse. |
 
 ### Alternatives Considered
 
@@ -80,7 +80,8 @@ The #6932 hardening (2026-10-07) recorded the intended invariant: "`organization
 |---|---|
 | Keep the route-level convention and audit harder | Three incidents show audits miss indirect forms; it keeps safety dependent on memory. |
 | Make `tenantId` / `organizationId` required strings on `list` | Cannot express "all organizations" or "all tenants" without a sentinel; superadmin and workers would break or invent magic values. |
-| MikroORM global filters / Postgres row-level security | Defense in depth worth a later spec, but 124 non-test files use raw Kysely (bypasses ORM filters) and RLS needs per-connection session variables across web, workers, CLI and migrations. Far larger blast radius. |
+| MikroORM global filters | About 150 non-test files under `packages/` import Kysely (count on `main` @ `4a0659af46`), which bypasses ORM filters. |
+| Postgres row-level security | Enterprise RLS now exists (#9424, `.ai/specs/enterprise/2026-11-12-row-level-security.md`): opt-in, enterprise-only, enforces the **tenant** boundary per pooled connection and keeps application organization filters. It is defense in depth below this spec, not a replacement: OSS installs do not have it, it does not cover organization isolation (#10432 was an organization leak), and the superadmin / system reads this spec names explicitly would need its separate privileged execution boundary. `ReadScope` stays the application-level contract in both editions. |
 | Plain (unbranded) union + review | Anyone can write `{ kind: 'all' }` to silence a 403 — the same convention problem in a new shape. |
 | Change `list` in place (breaking) | Violates the deprecation protocol; third-party callers break in one release. |
 
@@ -136,7 +137,7 @@ export type ReadScope = ReadScopeData & { readonly [readScopeBrand]: true }
 
 ### Resolver (`packages/core/src/modules/directory/utils/readScope.ts`)
 
-Code references in this section are to `main` @ `03fe07e365`, which includes #10432, #10503 and #10629.
+Code references in this section are to `main` @ `4a0659af46`, which includes #10432, #10503, #10629 and #10788.
 
 ```ts
 export type ResolvedReadScope = {
@@ -160,11 +161,12 @@ export async function resolveReadScope(input: {
 ```
 
 - `resolveReadScope` calls the existing `resolveFeatureCheckContext` once, then `deriveReadScope`. `deriveReadScope` is pure and synchronous, so the truth table is tested without a container.
-- `organizationId` is the effective single organization (`O` below), or `null`. Routes keep using it where they use `organizationId` today: the `canViewTenant` RBAC check in `access`, redaction context, and the response body. `featureContext.organizationId` is the pre-narrowing default that `actions` and `actions/export` pass to their `canViewTenant` check. Neither changes.
+- `organizationId` is the effective single organization (`O` below), or `null`. Routes keep using it where they use `organizationId` today: the `canViewTenant` check, redaction context, and the response body.
+- **Actor visibility (`canViewTenant`) is evaluated against `O` on all three routes.** Since #10788 every route calls `canViewTenantAuditLogs({ rbac, auth, organizationId: O, requestedOrganizationId: Q })` (`audit_logs/api/audit-logs/readScope.ts`) after the `?organizationId=` narrowing, so the organization checked is the organization read. When `O` is `null` (R5, R7) the check passes only for a `view_tenant` grant that is not limited to particular organizations (`resolveFeatureOrganizationAccess(...).unrestricted`); a tenant-less principal keeps the plain feature result. A requested `Q` that is not a UUID makes the check return `false` before RBAC runs. The pilot passes `ResolvedReadScope.organizationId` into this helper unchanged; it does not move the check into `ReadScope` (Design Decisions: actor narrowing stays a filter). `featureContext.organizationId` is no longer used for this check.
 
 **Inputs.** `V` = `featureContext.scope.allowedIds` (the visibility set; `null` means unrestricted). `E` = `featureContext.organizationId`, which `resolveFeatureCheckOrganizationId` computes as `scope.selectedId`, else `auth.orgId` when `V` is `null` or contains it, else `V[0]`, else `null`. `Q` = `requestedOrganizationId`.
 
-**Step 1: effective organization `O`.** Same expression as `actions/route.ts:203-208`, `actions/export/route.ts:159-164` and `access/route.ts:104-109`:
+**Step 1: effective organization `O`.** Same expression as `actions/route.ts:218-223`, `actions/export/route.ts:153-158` and `access/route.ts:104-109`:
 
 ```ts
 const O = Q && (V === null || V.includes(Q)) ? Q : E
@@ -195,8 +197,8 @@ const O = Q && (V === null || V.includes(Q)) ? Q : E
 
 Notes on the rows:
 
-- **R3a and R3b are one check** (`isExplicitlyEmptyOrganizationScope`), split here because only R3a is stopped before the route. #10503 made the dispatcher deny `allowedIds: []`; it does not look at `filterIds`. R3b arises when `resolveOrganizationScope` drops a home org that no longer resolves and the fallback set comes back empty (`organizationScope.ts:363-397`); its `allowedIds` is `null`, so it still reaches `access`.
-- **R4 covers a restricted caller without a usable single organization.** `resolveOrganizationScope` only returns a `selectedId` inside the allowed set, `E` checks `auth.orgId` against `V`, and `Q` is checked in Step 1, so a scope that comes straight from it always has `O` inside `V`. The dispatcher's feature narrowing was the exception: it replaced `allowedIds` with the feature-approved set after computing `E`, so an API key with no organization arrived with `V` = `[A]` and `O` = `null` and read the whole tenant. #10629 closed that: `resolveFeatureCheckContext` now recomputes a null `organizationId` from the narrowed scope (`organizationScope.ts:646`), so that key arrives with `O` = the first approved organization (sorted by id) and falls under R8. No path to R4a or R4b is known today. Both stay in the resolver as guards against a future change to those helpers: R4a returns `some V`, the organizations the caller's feature grant covers (what `access` already does for other-actor reads, `access/route.ts:125-127`), R4b returns `none`, and a restricted caller (`V` is an array) can never receive `all`.
+- **R3a and R3b are one check** (`isExplicitlyEmptyOrganizationScope`), split here because only R3a is stopped before the route. #10503 made the dispatcher deny `allowedIds: []`; it does not look at `filterIds`. R3b arises when `resolveOrganizationScope` drops a home org that no longer resolves and the fallback set comes back empty (`organizationScope.ts:364-398`); its `allowedIds` is `null`, so it still reaches `access`.
+- **R4 covers a restricted caller without a usable single organization.** `resolveOrganizationScope` only returns a `selectedId` inside the allowed set, `E` checks `auth.orgId` against `V`, and `Q` is checked in Step 1, so a scope that comes straight from it always has `O` inside `V`. The dispatcher's feature narrowing was the exception: it replaced `allowedIds` with the feature-approved set after computing `E`, so an API key with no organization arrived with `V` = `[A]` and `O` = `null` and read the whole tenant. #10629 closed that: `resolveFeatureCheckContext` now recomputes a null `organizationId` from the narrowed scope (`organizationScope.ts:661`), so that key arrives with `O` = the first approved organization (sorted by id) and falls under R8. No path to R4a or R4b is known today. Both stay in the resolver as guards against a future change to those helpers: R4a returns `some V`, the organizations the caller's feature grant covers (what `access` already does for other-actor reads, `access/route.ts:121-123`), R4b returns `none`, and a restricted caller (`V` is an array) can never receive `all`.
 - **R7 is narrower than "unrestricted caller with no selection".** `E` falls back to `auth.orgId`, so an unrestricted non-superadmin with a home org lands in R8 with their home org, even after choosing "All organizations". R7 is reached only when `scope.selectedId` and `auth.orgId` are both `null` and no `Q` is honored: a superadmin viewing all organizations (the org cookie override clears `auth.orgId`), or a principal with no home org.
 - **R5 / R6**: a superadmin reaches the routes without a tenant only as an API key with a null tenant or through a trusted auth envelope; a blank tenant cookie is not applied. "All rows" is still subject to the actor filters the routes add (`access` defaults to the caller's own rows).
 - **R6**: `Q` is honored for an unrestricted caller without checking which tenant the org belongs to, as today. With a tenant (R8) a foreign org id matches no rows; without one (R6) it reads that org. Only a superadmin reaches R6.
@@ -220,7 +222,7 @@ No schema, entity or migration changes.
 
 ## API Contracts
 
-Same routes, query parameters, response shapes and status codes as on `main` @ `03fe07e365`. One response body changes on the `access` route (📝 Delta D2). The contract changes are TypeScript:
+Same routes, query parameters, response shapes and status codes as on `main` @ `4a0659af46`. One response body changes on the `access` route (📝 Delta D2). The contract changes are TypeScript:
 
 | Surface | Change | BC class |
 |---|---|---|
@@ -233,7 +235,7 @@ Same routes, query parameters, response shapes and status codes as on `main` @ `
 | `@open-mercato/core/modules/directory/utils/readScope` (`resolveReadScope`, `deriveReadScope`, `ResolvedReadScope`) | New import path | Additive |
 | `isSuperAdminAuth` exported from `@open-mercato/shared/lib/auth/server` | Existing private function becomes an export | Additive |
 
-DI keys `actionLogService` / `accessLogService` are unchanged.
+DI keys `actionLogService` / `accessLogService` are unchanged. `actionLogHistoryService` (added by #10592, the same `ActionLogService` class, consumed by `record_locks` through the `ActionLogHistoryService` pick type) is unchanged too; the new methods appear on it but are not part of its pick type.
 
 ## 📝 Delta
 
@@ -267,7 +269,7 @@ None.
 ## Migration & Compatibility
 
 - **Deprecation protocol** (`BACKWARD_COMPATIBILITY.md`): `list` / `count` keep working with identical behavior, carry `@deprecated` JSDoc pointing to `listScoped`, and are listed in `UPGRADE_NOTES.md` with a before/after snippet. Removal is a follow-up (see Follow-ups), no earlier than one minor release after the pilot ships, and only once no in-repo callers remain.
-- **In-repo callers outside `audit_logs`** keep calling the deprecated `list` during the pilot: `sales/api/document-history/route.ts:98`, `customers/api/deals/[id]/route.ts:186`, `warranty_claims/lib/replacementOrderUndo.ts:28`. They migrate in follow-up PRs, one module per PR (see Follow-ups).
+- **In-repo callers outside `audit_logs`** keep calling the deprecated `list` during the pilot: `sales/api/document-history/route.ts:98`, `customers/api/deals/[id]/route.ts:186`, `warranty_claims/lib/replacementOrderUndo.ts:28`, and, through `ActionLogService.listByCorrelationKeys`, `enterprise/agent_orchestrator/api/runs/[id]/actions/route.ts:136`. They migrate in follow-up PRs, one module per PR (see Follow-ups).
 - **Third-party modules** see deprecation warnings only (TypeScript `@deprecated` strike-through), no runtime change.
 - **Backports:** none. This is a forward-looking hardening; the route-level fixes (#10432 and earlier) are what release lines receive.
 
@@ -284,7 +286,7 @@ None.
    Wire it as its own step in the `lint` job of `.github/workflows/ci.yml` (`node scripts/check-read-scope-constructor.mjs`, next to `yarn lint:check-graph`), following the `check-oauth-publish-shape.mjs` precedent, plus a root script alias `lint:check-read-scope` for local runs. The root `lint` script (`turbo run lint`) is not changed. Runs in seconds.
 
 ### Phase 2: resolver in core/directory
-1. Export `isSuperAdminAuth` from `packages/shared/src/lib/auth/server.ts` (it is module-private today at line 155). `audit_logs/api/audit-logs/readScope.ts` drops its private copy and imports it. `core/directory` imports nothing from `audit_logs`.
+1. Export `isSuperAdminAuth` from `packages/shared/src/lib/auth/server.ts` (it is module-private today at line 177). `audit_logs/api/audit-logs/readScope.ts` drops its private copy and imports it. `core/directory` imports nothing from `audit_logs`.
 2. Add `deriveReadScope` and `resolveReadScope` in `packages/core/src/modules/directory/utils/readScope.ts`, built on `resolveFeatureCheckContext`, `isExplicitlyEmptyOrganizationScope` and `isSuperAdminAuth`.
 3. Table-driven unit test of `deriveReadScope`: every row of the Step 1 table (requested org inside and outside visibility, with `allowedIds` both `null` and an array) and every rule R1–R8. R3a, R4a and R4b are not reachable through the routes, so they are covered here with hand-built contexts: `allowedIds: []` → `none`, restricted caller with no effective org → `some allowedIds`, effective org outside `allowedIds` → `none`.
 
@@ -295,7 +297,7 @@ None.
 4. Migrate the three routes to `resolveReadScope({ ..., requestedOrganizationId })` + `listScoped`. Keep `requireResolvedTenantScope` and the #10432 403 responses on `actions` / `actions/export`. Characterization tests stay green; the D2 expectation flips in this commit. Non-UUID ids still produce 400.
 5. Mark `list` / `count` `@deprecated`; add the `UPGRADE_NOTES.md` entry, which also records D2; update the `packages/core/AGENTS.md` "Access Control" section with a one-line rule: "read services take a `ReadScope`".
 
-**Pilot boundary.** "The pilot services fail closed" applies to `list` / `count` only. These `ActionLogService` reads keep an optional or truthiness-gated scope, or none at all, and are not touched: `latestUndoableForActor`, `latestUndoneForActor`, `latestUndoableForResource`, `findById`, `findByUndoToken`, and the related-entries query (`actionLogService.ts:911-912`). They belong to Follow-ups 2 (single-record loads) and 4 (inventory).
+**Pilot boundary.** "The pilot services fail closed" applies to `list` / `count` only. These `ActionLogService` reads keep an optional or truthiness-gated scope, or none at all, and are not touched: `latestUndoableForActor`, `latestUndoneForActor`, `latestUndoableForResource`, `findById`, `findByUndoToken`, `listByCorrelationKeys` (calls `list` with both ids required; caller `enterprise/agent_orchestrator/api/runs/[id]/actions/route.ts:136`), and the optional tenant / organization filter in `backfillProjections` (`actionLogService.ts:1062-1063`, a CLI read-then-update loop, system-only). They belong to Follow-ups 2 (single-record loads) and 4 (inventory). The resource-history reads added by #10592 (`findLatestResourceHistory`, `findLatestActorHistory`, `findResourceHistoryById`) already require a tenant and an explicit `AuditHistoryOrganizationScope` (`exact` org or null, or `tenant-level-fallback` over listed / all non-null orgs) and return `null` for anything else; they are fail-closed today and stay as they are. Whether that type converges with `ReadScope` (it can express `organization_id IS NULL`, which `ReadScope` deliberately cannot) is decided by Follow-up 4.
 
 ### File Manifest
 
@@ -335,7 +337,7 @@ None.
 - **Scenario**: `resolveReadScope` maps a caller state differently than the routes did, widening or narrowing reads. The first draft of this spec did exactly that in three places (narrowing after the visibility set was lost, the `access` empty scope, the tenant-less superadmin with an org).
 - **Severity**: High
 - **Affected area**: The three audit-log routes, later every migrated route.
-- **Mitigation**: Truth-table unit test (Phase 2) plus route characterization tests written before the switch (Phase 3.1), both covering the narrowing table and R1–R8. Rule R4 is implemented and tested: a restricted caller with no effective org reads only its `allowedIds`, one whose effective org lies outside `allowedIds` gets `none`, and a restricted caller can never get `all`. #10503 and #10629 changed two "Today" cells after this spec was first written; the tables were re-checked against `main` @ `03fe07e365`, and the implementer re-checks them again at the start of Phase 3.
+- **Mitigation**: Truth-table unit test (Phase 2) plus route characterization tests written before the switch (Phase 3.1), both covering the narrowing table and R1–R8. Rule R4 is implemented and tested: a restricted caller with no effective org reads only its `allowedIds`, one whose effective org lies outside `allowedIds` gets `none`, and a restricted caller can never get `all`. #10503 and #10629 changed two "Today" cells after this spec was first written; the tables were re-checked against `main` @ `03fe07e365` and again at `4a0659af46` (after #10788 moved the `view_tenant` check), and the implementer re-checks them again at the start of Phase 3.
 - **Residual risk**: A state that is wrong for an unrestricted caller (`allowedIds: null`) cannot be caught by R4, because nothing bounds that caller's organization. Accepted; it equals today's behavior.
 
 #### Other custom read routes may ignore the narrowed scope
@@ -399,15 +401,15 @@ Not applicable: read-only change, no writes, events or external calls.
 
 1. **Manifest-driven empty-scope test** — separate spec: run every `GET` route from the generated API manifest as an empty-scope principal and as an org-A principal; assert no org-B data. Catches leaks on paths this spec does not migrate.
 2. **Single-record load scoping** (deferred Q2-b of the 2026-05-29 spec) — separate spec: `findOne({ id })` / `findOneWithDecryption` take a `ReadScope`.
-3. **`record_locks`** — #10448 (merged) denies lock routes on an empty organization scope. Whether `findLatestActionLogWithScopeFallback` still needs a `ReadScope` is decided by the inventory (item 4).
+3. **`record_locks`** — closed on `main`. #10448 denies lock routes on an empty organization scope, and #10592 removed `findLatestActionLogWithScopeFallback`: `record_locks` now reads history through `actionLogHistoryService` with a required `AuditHistoryOrganizationScope`, which never runs a query without a tenant and an organization predicate. No `ReadScope` work remains here beyond the type-convergence question in item 4.
 4. **Inventory of optional-scope services** — tracking issue, not filed yet: ledger of every service method under `packages/**` (and `external/official-modules/**` when present) whose tenant/organization predicate is optional or truthiness-gated, classified migrate / safe-by-construction / system-only, with one issue per module to migrate. It starts with the `ActionLogService` reads named under "Pilot boundary".
-5. **Migrate the other `ActionLogService.list` callers** — one issue each, not filed yet: `sales/api/document-history/route.ts`, `customers/api/deals/[id]/route.ts`, `warranty_claims/lib/replacementOrderUndo.ts`.
+5. **Migrate the other `ActionLogService.list` callers** — one issue each, not filed yet: `sales/api/document-history/route.ts`, `customers/api/deals/[id]/route.ts`, `warranty_claims/lib/replacementOrderUndo.ts`, and `ActionLogService.listByCorrelationKeys` (public, calls `list`; caller `enterprise/agent_orchestrator/api/runs/[id]/actions/route.ts`, maps to `tenant T` + `some [org]`).
 6. **Remove deprecated `list` / `count`** — issue, not filed yet, gated on one minor release after the pilot and zero in-repo callers; note it in `UPGRADE_NOTES.md`.
 7. **Multi-org reads** (#6337) — once `some` scopes exist, restricted multi-org users could read all allowed orgs instead of `allowedIds[0]`; product decision, separate change.
 
 Items 4–6 have no issue numbers because none exist yet. File them when the pilot PR opens and replace "not filed yet" with the numbers.
 
-## Final Compliance Report — 2026-11-26
+## Final Compliance Report — 2026-12-03
 
 ### AGENTS.md Files Reviewed
 - `AGENTS.md` (root)
@@ -428,7 +430,7 @@ Items 4–6 have no issue numbers because none exist yet. File them when the pil
 | root AGENTS.md | No `any`; derive types from zod | Compliant | Scoped filter types via `.omit` on existing schemas; `ReadScope` is a precise union |
 | root AGENTS.md | Ask before changing public contracts / touching multiple modules | Compliant | Architect green light obtained; pilot limited to `audit_logs` + shared + directory helper; other modules in follow-up PRs, one per module |
 | packages/shared/AGENTS.md | Shared has zero domain dependencies | Compliant | `ReadScope` and helpers are infrastructure; the resolver that reads directory scope lives in `core/directory` |
-| packages/shared/AGENTS.md | Check for existing utilities before adding helpers | Compliant | Reuses `resolveFeatureCheckContext`, `isExplicitlyEmptyOrganizationScope` semantics; distinct name avoids the existing `OrganizationScope` collisions |
+| packages/shared/AGENTS.md | Check for existing utilities before adding helpers | Compliant | Reuses `resolveFeatureCheckContext`, `isExplicitlyEmptyOrganizationScope` semantics; distinct name avoids the existing `OrganizationScope` collisions. Two narrower fail-closed scope types landed on `main` since the first draft and are left in place: `AuditHistoryOrganizationScope` (#10592, single-resource history) and `AiToolScope` with `denyAll` (#11231, `directory/utils/aiToolScope.ts`). Convergence is Follow-up 4 |
 | packages/core/AGENTS.md | Use `findWithDecryption` for encrypted entities | Compliant | Unchanged; services keep their decryption paths |
 | packages/core/AGENTS.md | API routes export `openApi` | Compliant | No route contract change |
 | .ai/specs/AGENTS.md | Required sections and changelog | Compliant | All present |
@@ -441,7 +443,7 @@ Items 4–6 have no issue numbers because none exist yet. File them when the pil
 | API contracts match UI/UX section | Pass | No UI change; one response-body change (D2) listed in API Contracts and 📝 Delta |
 | Risks cover all write operations | Pass | No writes |
 | Resolver truth table matches Problem Statement incidents | Pass | #3817/#3818 → R2 `none`; #10432 → R3 `none` |
-| Resolver tables match the routes on `main` @ `03fe07e365` | Pass | Re-read after #10503 and #10629 merged: dispatcher empty-scope deny, the null-organization anchor in `resolveFeatureCheckContext`, and the three route files (their scope lines are unchanged). Earlier check at `a433fc7e8d`: Narrowing expression, default-org fallback, empty-scope handling per route and the tenant-less superadmin read re-checked against the three route files and `directory/utils/organizationScope.ts`, then by a fresh-context review that found R3b and the bound-feature-scope path (now D2, D3) |
+| Resolver tables match the routes on `main` @ `4a0659af46` | Pass | Re-read on 2026-12-03: the scope lines of the three routes and `resolveOrganizationScope` / `resolveFeatureCheckContext` behave as at `03fe07e365` (only line numbers moved; #10629's narrowing was extracted into `resolveFeatureScopedOrganizationIds` without a behavior change). #10788 changed only the actor-visibility check, which is outside `ReadScope`. Earlier check at `03fe07e365`, after #10503 and #10629 merged: dispatcher empty-scope deny, the null-organization anchor in `resolveFeatureCheckContext`, and the three route files (their scope lines are unchanged). Earlier check at `a433fc7e8d`: Narrowing expression, default-org fallback, empty-scope handling per route and the tenant-less superadmin read re-checked against the three route files and `directory/utils/organizationScope.ts`, then by a fresh-context review that found R3b and the bound-feature-scope path (now D2, D3) |
 | Every phase leaves the app working | Pass | Phases 1–2 add code not yet called by routes; Phase 3 is behavior-preserving behind characterization tests, except D2. Phases 1–3 ship together as one capability |
 | Scope cohesion | Pass | Fresh-context review: inventory, other-module migrations and removal moved to Follow-ups |
 
@@ -486,6 +488,15 @@ None.
 - Truth table: R3a is now a 403 from the dispatcher on all three routes; R4a is no longer reachable and stays as a guard; the API key with no organization falls under R8.
 - Phase 2.3 and 3.1 updated: unreachable rules are tested with hand-built contexts, and the `null-org-feature-scope.test.ts` suite from #10629 must stay green through the migration.
 - Risk entry for other custom read routes rewritten for the post-#10629 state; `record_locks` follow-up updated (#10448 merged). Line references re-checked.
+
+### 2026-12-03
+- Re-checked against `main` @ `4a0659af46` (36 commits since `03fe07e365` touched the audit-log, directory-scope, shared-auth or caller files). The resolver tables, R1–R8 and D2 are unchanged; only line references moved (routes, services, `organizationScope.ts`, `server.ts`, `principal-service.ts`).
+- #10788 (`security(audit_logs): check view_tenant against the organization being read`): all three routes now evaluate `audit_logs.view_tenant` against the narrowed organization `O` through `canViewTenantAuditLogs`, and a read with no organization needs a grant that is not organization-restricted. Rewrote the Resolver bullet that said `actions` / `actions/export` check the pre-narrowing default; `ResolvedReadScope.organizationId` feeds that helper.
+- #10592: `findLatestActionLogWithScopeFallback` is gone; `record_locks` reads through the new `actionLogHistoryService` DI key with a required `AuditHistoryOrganizationScope`. Follow-up 3 marked closed; the history methods are listed under "Pilot boundary" as already fail-closed; the DI note mentions the new key.
+- Added `listByCorrelationKeys` (agent_orchestrator caller) to the caller list and Follow-up 5, and replaced the wrong "related-entries query" reference with `backfillProjections`.
+- #9424 (enterprise RLS, tenant-only, opt-in) split the RLS row in Alternatives: it is defense in depth below this spec, not a replacement. Kysely file count refreshed.
+- Noted the two narrower fail-closed scope types now on `main` (`AuditHistoryOrganizationScope`, `AiToolScope`) in the compliance matrix; convergence goes to Follow-up 4.
+- Not addressed in this revision: the open readiness-audit findings on this PR (Phase 3.2 allowlist, `AGENTS.md` budget, D2 integration test and widened shapes, CI wiring, shared exports, DI overrides, filter input types, approvals evidence).
 
 ### Review — 2026-11-26
 - **Reviewer**: Agent
