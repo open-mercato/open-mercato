@@ -142,6 +142,26 @@ No frozen or stable surface is broken. The Phase 1 dated entry has to be measure
 - Open PRs that will move line numbers: #11456 (`subscriber.ts`), #11548 (`tenantDataEncryptionService.ts`, `policyMemo.ts`), #11514 (`kms.ts`). Re-grep at implementation time, as the spec already asks.
 - Phases 2 and 3 were not re-audited.
 
+## Addendum — second pass, 2026-12-03 (code at `main` @ `65f330a5df`)
+
+A further audit was run after #11539 merged and #11514 moved. Every claim was checked against the code. None changes a decision; all confirmed ones are written into the spec.
+
+| Claim | Verdict | What was done |
+|---|---|---|
+| `secretStorage.ts` line references are stale; reads already use `getReadDeks`; `canEncryptSecrets` must use the write key | confirmed (drift from #11539, merged after the baseline of this report) | Phase 1 Step 3 re-grounded; the preview uses `getWriteDek` |
+| `secretStorage.ts:111` keeps a `getDek()` fallback the getter gate would flag | confirmed (same cause) | fallback removed; `EncryptionServiceLike` updated |
+| `getWriteDek() ?? createDek()` changes the outcome of a throwing lookup | confirmed, narrow (only a KMS that throws; the built-in services return `null`) | `getWriteDek` propagates a throw like `getDek`; `requireWriteDek` and `resolveWriteDecision` translate it |
+| The D18 check uses the `:863` list, built before the other read keys | confirmed (imprecise sentence; the intent "after all read keys" was already stated) | second pass over the final result; test added |
+| #11514's host forwards `getTenantReadDeks` | confirmed at PR head `612845e283`; this report's earlier statement was wrong | rule 6 corrected; rule for a driver with read keys and no cache stated; resolved by whichever PR lands second |
+| "No behaviour change for healthy setups" contradicts the credentials change | confirmed (wording) | Phasing sentence qualified |
+| No named test for the helpers, `entities/cli.ts:1068`, the preflight script, the detection switch | confirmed (minor) | tests named in Phase 1 Step 5; one Integration Coverage row for the single-tenant consumers |
+| `LayeredCredentialRead` is exported, so the narrowing needs a classification | partly: it is exported, and this report called it module-internal; but its effective type does not change | stated as "not a contract change" |
+| New public functions are not listed as additive | confirmed (minor) | listed per phase |
+| The deprecation warning has no phase; the `data-encryption.mdx` line has no step | confirmed (minor) | warning starts in Phase 3 Step 2; the docs line is in Phase 1 Step 3 |
+| `tillio` and Discord consumers are missing from the list | confirmed (minor; `tillio` is the notable one) | added, with the `tenantSystemId` case |
+
+The spec now carries a freeze rule in its Verdict: later findings reopen it only when they change a decision or show data loss, data exposure or a broken contract.
+
 ## Appendix — test files that stub the legacy getters
 
 `getDek` (20): `customers/api/people/__tests__/encrypted-custom-fields.pg.test.ts`; `auth/__tests__/cli-rotate-encryption.test.ts`, `cli-rotate-encryption-maintenance.test.ts`, `cli-rotate-encryption.integration.test.ts`; `audit_logs/services/__tests__/actionLogService.history.test.ts`, `actionLogService.apiKeySelfView.test.ts`; `dashboards/services/__tests__/widgetDataService.test.ts`; `query_index/__tests__/hybrid-engine.test.ts`; `entities/__tests__/cli-backfill-system-encryption.test.ts`, `cli-rotate-encryption.test.ts`, `cli-system-scope-guards.test.ts`; `entities/lib/__tests__/helpers.test.ts`; `agent_orchestrator/lib/webSearch/__tests__/secretStorage.test.ts`; shared `encryption/__tests__/customFieldValues.plaintext-fallback.test.ts`, `customFieldValues.test.ts`, `customEntityDoc.test.ts`, `indexDoc.custom-field-kinds.test.ts`; shared `crud/__tests__/custom-fields.test.ts`, `custom-fields.null-scope.test.ts`; shared `data/__tests__/engine.custom-entity-encryption.test.ts`.
