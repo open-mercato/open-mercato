@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -117,9 +117,11 @@ export function FulltextSearchSection({
   const fetchActivityLogs = React.useCallback(async () => {
     setActivityLoading(true)
     try {
-      const response = await fetch('/api/query_index/status')
-      if (response.ok) {
-        const body = await response.json() as { logs?: ActivityLog[]; errors?: ActivityLog[] }
+      const call = await apiCall<{ logs?: ActivityLog[]; errors?: ActivityLog[] }>('/api/query_index/status', {
+        headers: { 'x-om-forbidden-redirect': '0' },
+      })
+      const body = call.result
+      if (call.ok && body) {
         // Combine logs and errors
         const allLogs: ActivityLog[] = []
         if (body.logs) {
@@ -180,16 +182,16 @@ export function FulltextSearchSection({
     setReindexing(action)
 
     try {
-      const response = await fetch('/api/search/reindex', {
+      const call = await apiCall<ReindexResponse>('/api/search/reindex', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, useQueue: action === 'reindex' }),
       })
 
-      const body = await response.json() as ReindexResponse
+      const body = call.result
 
-      if (!response.ok || body.error || body.ok === false) {
-        throw new Error(body.error || t('search.settings.reindexErrorLabel', 'Failed to reindex'))
+      if (!call.ok || !body || body.error || body.ok === false) {
+        throw new Error(body?.error || t('search.settings.reindexErrorLabel', 'Failed to reindex'))
       }
 
       if (body.stats) {
