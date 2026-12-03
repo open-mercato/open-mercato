@@ -49,3 +49,7 @@ PR: #11618
 
 - [x] 2.1 Unit tests for restricted, selected and unrestricted callers — b00e25fcb9
 - [x] 2.2 Integration test reproducing the restricted API key scenario — 67b27d7289
+
+### Phase 3: Review fixes
+
+- [x] 3.1 Use the full organization scope (selected plus descendants) for the document lookup — 87fbf73691
