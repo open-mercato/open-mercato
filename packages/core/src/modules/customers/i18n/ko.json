@@ -2175,6 +2175,7 @@
   "customers.notifications.deal.lost.title": "거래 실패",
   "customers.notifications.deal.won.body": "{dealTitle}이(가) 성사로 표시되었습니다{dealValue, select, other { ({dealValue})}}",
   "customers.notifications.deal.won.title": "거래 성사",
+  "customers.optionalRequires.attachments": "거래 상세 정보의 파일",
   "customers.optionalRequires.communication_channels": "CRM의 사서함 연결 및 이메일 답장",
   "customers.optionalRequires.example": "이전 예제 작업 링크",
   "customers.optionalRequires.perspectives": "거래 타임라인의 저장된 보기",
