@@ -59,15 +59,76 @@ export async function queryMigrationHead(sut, database) {
   return buildMigrationHead(rows)
 }
 
-export async function gitSha(sut) {
+export const REVISION_LABEL = 'org.opencontainers.image.revision'
+export const DIRTY_LABEL = 'io.open-mercato.perf.dirty'
+const MODULES_PATH_IN_CONTAINER = '/app/apps/mercato/src/modules.ts'
+
+async function checkoutOutput(sut, args) {
   const result = sut.remote
-    ? await sut.shell('git rev-parse HEAD', { allowFail: true })
-    : await runProcess('git', ['rev-parse', 'HEAD'], { allowFail: true })
-  const dirty = sut.remote
-    ? await sut.shell('git status --porcelain --untracked-files=no | head -1', { allowFail: true })
-    : await runProcess('git', ['status', '--porcelain', '--untracked-files=no'], { allowFail: true })
-  const sha = result.stdout.trim() || null
-  return sha && dirty.stdout.trim() ? `${sha}-dirty` : sha
+    ? await sut.shell(`git ${args.join(' ')}`, { allowFail: true })
+    : await runProcess('git', args, { allowFail: true })
+  return result.code === 0 ? result.stdout.trim() : null
+}
+
+export async function checkoutRevision(sut) {
+  const sha = await checkoutOutput(sut, ['rev-parse', 'HEAD'])
+  const changes = await checkoutOutput(sut, ['status', '--porcelain'])
+  return { sha: sha || null, dirty: changes === null ? null : changes.length > 0 }
+}
+
+export async function gitSha(sut) {
+  const { sha, dirty } = await checkoutRevision(sut)
+  return sha && dirty ? `${sha}-dirty` : sha
+}
+
+export async function harnessSha() {
+  const sha = await runProcess('git', ['rev-parse', 'HEAD'], { allowFail: true })
+  const changes = await runProcess('git', ['status', '--porcelain', '--', 'perf', 'scripts'], { allowFail: true })
+  const value = sha.code === 0 ? sha.stdout.trim() : ''
+  if (!value) return null
+  return changes.stdout.trim() ? `${value}-dirty` : value
+}
+
+export function buildIdentityEnv({ sha, dirty }) {
+  return { PERF_BUILD_REVISION: sha ?? 'unknown', PERF_BUILD_DIRTY: dirty === null ? 'unknown' : dirty ? 'true' : 'false' }
+}
+
+export function resolveBuildIdentity({ labels, checkoutSha }) {
+  const revision = String(labels?.[REVISION_LABEL] ?? '').trim()
+  if (/^[0-9a-f]{7,40}$/i.test(revision)) {
+    const dirty = String(labels?.[DIRTY_LABEL] ?? '').trim()
+    return { gitSha: dirty === 'false' ? revision : `${revision}-dirty`, gitShaSource: 'image-label' }
+  }
+  return { gitSha: checkoutSha ?? null, gitShaSource: 'checkout' }
+}
+
+export async function runningImage(sut, service = 'app') {
+  const container = await sut.compose(['ps', '-q', service], { allowFail: true })
+  const containerId = container.stdout.trim().split('\n')[0]
+  if (container.code !== 0 || !containerId) return { imageId: null, labels: null }
+  const image = await sut.docker(['inspect', containerId, '--format', '{{.Image}}'], { allowFail: true })
+  const imageId = image.code === 0 ? image.stdout.trim() : null
+  if (!imageId) return { imageId: null, labels: null }
+  const labels = await sut.docker(['image', 'inspect', imageId, '--format', '{{json .Config.Labels}}'], { allowFail: true })
+  let parsed = null
+  try {
+    parsed = labels.code === 0 ? JSON.parse(labels.stdout.trim() || 'null') : null
+  } catch {
+    parsed = null
+  }
+  return { imageId, labels: parsed }
+}
+
+export async function buildIdentity(sut) {
+  const image = await runningImage(sut)
+  const checkoutSha = await gitSha(sut)
+  return { ...resolveBuildIdentity({ labels: image.labels, checkoutSha }), imageId: image.imageId, checkoutSha }
+}
+
+export async function readDeployedModuleList(sut) {
+  const result = await sut.exec('app', ['cat', MODULES_PATH_IN_CONTAINER], { allowFail: true })
+  if (result.code === 0 && result.stdout.includes('enabledModules')) return { ...splitModuleSource(result.stdout), source: 'container' }
+  return { ...readModuleList(), source: 'operator-checkout' }
 }
 
 export async function imageDigest(sut, image) {

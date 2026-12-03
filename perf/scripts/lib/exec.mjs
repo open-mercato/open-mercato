@@ -8,13 +8,14 @@ export function shellQuote(value) {
 }
 
 export function runProcess(command, args, options = {}) {
-  const { input, cwd = REPO_ROOT, capture = true, allowFail = false, env, onStdout } = options
+  const { input, cwd = REPO_ROOT, capture = true, allowFail = false, env, onStdout, onSpawn } = options
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd,
       env: env ? { ...process.env, ...env } : process.env,
       stdio: [input === undefined ? 'ignore' : 'pipe', capture ? 'pipe' : 'inherit', capture ? 'pipe' : 'inherit'],
     })
+    if (onSpawn) onSpawn(child)
     const stdoutChunks = []
     const stderrChunks = []
     if (capture) {
@@ -46,6 +47,14 @@ export function runProcess(command, args, options = {}) {
   })
 }
 
+export function remoteEnvPrefix(env) {
+  const entries = Object.entries(env ?? {})
+  for (const [key] of entries) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`[perf] invalid environment variable name ${key}`)
+  }
+  return entries.length ? `env ${entries.map(([key, value]) => `${key}=${shellQuote(value)}`).join(' ')} ` : ''
+}
+
 export function composeArgs(extra = []) {
   const files = COMPOSE_FILES.flatMap((file) => ['-f', file])
   return ['compose', '-p', COMPOSE_PROJECT, '--env-file', SUT_ENV_RELATIVE, ...files, ...extra]
@@ -58,8 +67,9 @@ export function createSut(target) {
 
   function docker(args, options = {}) {
     if (!sshHost) return runProcess('docker', args, options)
-    const remote = `cd ${shellQuote(remoteDir)} && docker ${args.map(shellQuote).join(' ')}`
-    return runProcess('ssh', ['-o', 'BatchMode=yes', sshHost, remote], options)
+    const { env, ...remoteOptions } = options
+    const remote = `cd ${shellQuote(remoteDir)} && ${remoteEnvPrefix(env)}docker ${args.map(shellQuote).join(' ')}`
+    return runProcess('ssh', ['-o', 'BatchMode=yes', sshHost, remote], remoteOptions)
   }
 
   function shell(script, options = {}) {

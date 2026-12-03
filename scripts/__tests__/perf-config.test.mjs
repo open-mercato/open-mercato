@@ -96,12 +96,16 @@ test('dataset age is counted in whole days from the anchor', () => {
 
 test('run ids and the restore guard', () => {
   assert.equal(buildRunId({ date: '2026-11-26', tier: 'S', scenario: 'step', label: 'Mini Run!' }), '2026-11-26-S-step-mini-run')
-  const marker = { tier: 'S', loadPhaseRanSince: false, restoredAt: 'x', snapshotId: 's' }
+  const marker = { tier: 'S', loadPhaseRanSince: false, restoredAt: 'x', snapshotId: 's', indexCoverage: { ok: true, rows: [] } }
   assert.doesNotThrow(() => assertRunnable({ restoreMarker: marker, tier: 'S', scenario: 'smoke' }))
   assert.throws(() => assertRunnable({ restoreMarker: null, tier: 'S', scenario: 'smoke' }), /no restore marker/)
   assert.throws(() => assertRunnable({ restoreMarker: { ...marker, loadPhaseRanSince: true }, tier: 'S', scenario: 'smoke' }), /already ran/)
   assert.throws(() => assertRunnable({ restoreMarker: marker, tier: 'L', scenario: 'smoke' }), /holds tier S/)
   assert.throws(() => assertRunnable({ restoreMarker: marker, tier: 'S', scenario: 'nope' }), /unknown scenario/)
+  const unverified = { ...marker, indexCoverage: undefined }
+  assert.throws(() => assertRunnable({ restoreMarker: unverified, tier: 'S', scenario: 'smoke' }), /taken before the coverage check existed/)
+  assert.throws(() => assertRunnable({ restoreMarker: { ...marker, indexCoverage: { ok: false, rows: [] } }, tier: 'S', scenario: 'smoke' }), /failed its entity_indexes/)
+  assert.doesNotThrow(() => assertRunnable({ restoreMarker: unverified, tier: 'S', scenario: 'smoke', allowUnverifiedIndex: true }))
 })
 
 test('user plan has 20 admins and 180 employees and owners skip unprovisioned users', () => {

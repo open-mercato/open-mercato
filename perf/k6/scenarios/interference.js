@@ -3,28 +3,15 @@ import { baseOptions, env, workload } from '../lib/config.js'
 import { makeHandleSummary } from '../lib/summary.js'
 import { applyTimelineTags } from '../lib/steps.js'
 import { referenceThresholds, safetyThresholds } from '../lib/pure/endpoints.js'
-import { buildTimeline, formatDuration, parseDuration, timelineDuration, timelineToStages } from '../lib/pure/stages.js'
+import { buildTimeline, formatDuration, interferenceSteps, interferenceVus, parseDuration, timelineDuration, timelineToStages } from '../lib/pure/stages.js'
 import { availableJourneys, createLoginIteration, createMixedIteration } from '../journeys/mixed.js'
 import { runJourney } from '../journeys/registry.js'
 import { browserScenario, createBrowserJourney } from '../journeys/browser-crm.js'
 
 const settings = workload.interference
 
-function protocolVus() {
-  if (Number.isFinite(env.interferenceVus)) return env.interferenceVus
-  const configured = Number(settings.vus ?? 50)
-  if (Number.isFinite(env.kneeVus) && env.kneeVus < configured) {
-    return Math.max(1, Math.round(env.kneeVus * Number(settings.kneeFraction ?? 0.5)))
-  }
-  return configured
-}
-
-const vus = protocolVus()
-const timeline = buildTimeline([
-  { label: 'control', vus, ramp: '1m', hold: settings.controlWindow },
-  { label: 'injection', vus, ramp: 0, hold: settings.injectionWindow },
-  { label: 'recovery', vus, ramp: 0, hold: settings.recoveryWindow },
-], { warmup: workload.warmup })
+const vus = interferenceVus(settings, { kneeVus: env.kneeVus, interferenceVus: env.interferenceVus })
+const timeline = buildTimeline(interferenceSteps(settings, vus), { warmup: workload.warmup })
 const injectionStartSec = timeline.find((segment) => segment.step === 'injection').startSec
 const totalDuration = `${Math.ceil(timelineDuration(timeline))}s`
 const injectorJourneys = (settings.injectorJourneys || []).filter((name) => availableJourneys().includes(name))

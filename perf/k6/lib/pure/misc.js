@@ -56,6 +56,11 @@ export function nextStageId(stages, currentStageId) {
   return ordered[(currentIndex + 1) % ordered.length].id
 }
 
+export function perfTagValue(name, step, measured) {
+  const clean = (value) => String(value ?? '').replace(/[^\x21-\x7e]/g, '_').replace(/\|/g, '_')
+  return `${clean(name)}|${clean(step)}|${measured ? '1' : '0'}`
+}
+
 export function createErrorWindow({ windowMs = 120000, minSamples = 30, maxErrorRate = 0.2 } = {}) {
   const samples = []
   let errors = 0

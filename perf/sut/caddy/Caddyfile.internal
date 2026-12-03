@@ -10,6 +10,22 @@
 
 https://localhost, https://tls, https://{$PERF_TLS_HOST:127.0.0.1} {
 	tls internal
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+				request>tls delete
+				request>remote_ip delete
+				request>remote_port delete
+				request>client_ip delete
+				resp_headers delete
+				user_id delete
+			}
+		}
+	}
+	log_append perf_tag {http.request.header.X-Perf-Tag}
 	reverse_proxy app:3000 {
 		transport http {
 			keepalive 4s

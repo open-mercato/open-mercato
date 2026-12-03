@@ -61,6 +61,10 @@ x-perf-worker-depends-on: &perf-worker-depends-on
 
 services:
   app:
+    build:
+      labels:
+        org.opencontainers.image.revision: ${PERF_BUILD_REVISION:-unknown}
+        io.open-mercato.perf.dirty: ${PERF_BUILD_DIRTY:-unknown}
     ports: !reset []
     command:
       - /bin/sh
@@ -123,6 +127,8 @@ services:
       - auto_explain.log_min_duration=1000
       - -c
       - auto_explain.log_analyze=on
+      - -c
+      - auto_explain.log_timing=off
       - -c
       - auto_explain.log_buffers=on
       - -c

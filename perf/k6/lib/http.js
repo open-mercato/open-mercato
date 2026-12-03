@@ -5,6 +5,7 @@ import { env, safetyErrorWindowMs, workload } from './config.js'
 import { conflicts } from './metrics.js'
 import { journeyContext } from './context.js'
 import { authHeaders } from './session.js'
+import { perfTag, refreshStepTags } from './steps.js'
 import { createErrorWindow, withQuery } from './pure/misc.js'
 
 const SUCCESS = http.expectedStatuses({ min: 200, max: 399 })
@@ -29,7 +30,7 @@ function recordSafety(isError) {
   }
   const state = errorWindow(Date.now(), isError)
   if (state.tripped) {
-    exec.test.abort(`[safety] error rate ${(state.rate * 100).toFixed(1)}% over the last ${workload.safety.errorWindow} on VU ${exec.vu.idInTest}`)
+    exec.test.abort(`[safety] one VU saw ${(state.rate * 100).toFixed(1)}% of its own ${state.samples} requests fail over the last ${workload.safety.errorWindow} (VU ${exec.vu.idInTest}; this is a per-VU window, not the run-wide error rate)`)
   }
 }
 
@@ -70,7 +71,7 @@ function requestTags(spec) {
 
 function buildRequest(spec) {
   const method = spec.method || 'GET'
-  const headers = { Accept: 'application/json', ...(spec.anonymous ? {} : authHeaders()), ...(spec.headers || {}) }
+  const headers = { Accept: 'application/json', 'X-Perf-Tag': perfTag(spec.name), ...(spec.anonymous ? {} : authHeaders()), ...(spec.headers || {}) }
   let body = null
   if (spec.form) {
     body = spec.form
@@ -114,6 +115,7 @@ function evaluate(response, spec) {
 }
 
 export function request(spec) {
+  refreshStepTags()
   const built = buildRequest(spec)
   const response = http.request(built.method, built.url, built.body, built.params)
   return evaluate(response, spec)
@@ -122,6 +124,7 @@ export function request(spec) {
 export function batch(specs) {
   const list = specs.filter(Boolean)
   if (list.length === 0) return {}
+  refreshStepTags()
   const built = list.map(buildRequest)
   const responses = http.batch(built)
   const results = {}

@@ -69,6 +69,42 @@ export function resolveProfileSteps(profile, options = {}) {
   return (profile.steps ?? []).map((entry) => normalizeStep(entry, defaults))
 }
 
+export function interferenceVus(settings, { kneeVus, interferenceVus: explicit } = {}) {
+  if (Number.isFinite(explicit)) return explicit
+  const configured = Number(settings.vus ?? 50)
+  if (Number.isFinite(kneeVus) && kneeVus < configured) {
+    return Math.max(1, Math.round(kneeVus * Number(settings.kneeFraction ?? 0.5)))
+  }
+  return configured
+}
+
+export function interferenceSteps(settings, vus) {
+  return [
+    { label: 'control', vus, ramp: '1m', hold: settings.controlWindow },
+    { label: 'injection', vus, ramp: 0, hold: settings.injectionWindow },
+    { label: 'recovery', vus, ramp: 0, hold: settings.recoveryWindow },
+  ]
+}
+
+export function timelinePlan(timeline) {
+  const steps = []
+  let warmupSeconds = 0
+  for (const segment of timeline) {
+    if (segment.step === 'warmup') {
+      warmupSeconds += segment.durationSec
+      continue
+    }
+    let entry = steps.find((candidate) => candidate.step === String(segment.step))
+    if (!entry) {
+      entry = { step: String(segment.step), targetVus: segment.target, rampSeconds: 0, holdSeconds: 0 }
+      steps.push(entry)
+    }
+    if (segment.stage === 'ramp') entry.rampSeconds += segment.durationSec
+    else entry.holdSeconds += segment.durationSec
+  }
+  return { warmupSeconds, steps }
+}
+
 function pushSegment(timeline, segment) {
   const startSec = timeline.length ? timeline[timeline.length - 1].endSec : 0
   if (segment.durationSec <= 0) return

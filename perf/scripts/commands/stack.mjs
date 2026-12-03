@@ -8,6 +8,7 @@ import { log, loadContext } from '../lib/context.mjs'
 import { assertTargetAcknowledged, loadTarget } from '../lib/target.mjs'
 import { PERF_ROOT, STATE_DIR, SUT_ENV_EXAMPLE, SUT_ENV_PATH, SUT_ENV_RELATIVE, TARGET_ENV_PATH, statePath } from '../lib/paths.mjs'
 import { ensureStateDir, readJsonFile, writeTextFile } from '../lib/state.mjs'
+import { buildIdentityEnv, checkoutRevision } from '../lib/sutinfo.mjs'
 import { generatorCompose, k6Environment } from './generator.mjs'
 
 export async function pushSutEnv(sut) {
@@ -39,9 +40,16 @@ async function ensureStatementsExtension(sut, database) {
   await sut.psql(sql, { database: 'postgres' })
 }
 
+async function buildAppImage(sut) {
+  const revision = await checkoutRevision(sut)
+  if (!revision.sha) log('the SUT checkout has no git revision; the image is labelled "unknown" and runs record the checkout state at run time')
+  else log(`building the app image from ${revision.sha}${revision.dirty ? ' with uncommitted or untracked changes (labelled dirty)' : ''}`)
+  await sut.compose(['build', 'app'], { capture: false, env: buildIdentityEnv(revision) })
+}
+
 export async function build() {
   const { sut } = loadContext()
-  await sut.compose(['build', 'app'], { capture: false })
+  await buildAppImage(sut)
 }
 
 export async function up(flags) {
@@ -50,7 +58,7 @@ export async function up(flags) {
   const problems = findUnsafeSecrets(sutEnv)
   if (problems.length) throw new Error(`[perf] refusing to start: ${problems.join('; ')}. Run perf/bin/perf init-secrets.`)
   await pushSutEnv(sut)
-  if (flags.build) await sut.compose(['build', 'app'], { capture: false })
+  if (flags.build) await buildAppImage(sut)
   log('starting the om-perf stack (first boot runs mercato init and can take 10+ minutes)')
   await sut.compose(['up', '-d'], { capture: false })
   const caPath = usesInternalCa(sutEnv) ? await storeCaddyRoot(sut) : null

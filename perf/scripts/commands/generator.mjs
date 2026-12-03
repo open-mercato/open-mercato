@@ -2,6 +2,7 @@ import { GENERATOR_PROJECT } from '../lib/paths.mjs'
 
 const GENERATOR_FILE = 'perf/generator/compose.generator.yml'
 export const K6_IMAGE = 'grafana/k6:1.8.2-with-browser'
+export const HTTP_TIMEOUT_SECONDS = 60
 
 const GENERATOR_OVERLAYS = {
   sut: 'perf/generator/compose.generator.local.yml',
@@ -24,7 +25,7 @@ export function generatorCompose(target, { offline = false } = {}, args = []) {
   return ['compose', '-p', GENERATOR_PROJECT, ...files, ...args]
 }
 
-export function k6Environment({ target, tier, scenario, profile, runId, outDir = '/out', samples, knee, label }) {
+export function k6Environment({ target, tier, scenario, profile, runId, outDir = '/out', samples, knee, label, excludeJourneys, safetyAbort }) {
   const environment = {
     BASE_URL: target.BASE_URL,
     TIER: tier,
@@ -38,10 +39,13 @@ export function k6Environment({ target, tier, scenario, profile, runId, outDir =
     K6_PROMETHEUS_RW_SERVER_URL: target.PROM_RW_URL ?? '',
     K6_PROMETHEUS_RW_TREND_STATS: 'p(50),p(95),p(99),max',
     SUMMARY_OUT: `${outDir}/summary.json`,
+    HTTP_TIMEOUT: `${HTTP_TIMEOUT_SECONDS}s`,
   }
   if (samples !== undefined) environment.SAMPLES = String(samples)
   if (knee !== undefined) environment.KNEE_VUS = String(knee)
   if (label !== undefined) environment.LABEL = String(label)
+  if (typeof excludeJourneys === 'string' && excludeJourneys.trim()) environment.EXCLUDE_JOURNEYS = excludeJourneys.trim()
+  if (safetyAbort !== undefined) environment.SAFETY_ABORT = safetyAbort ? '1' : '0'
   return environment
 }
 

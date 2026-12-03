@@ -6,10 +6,12 @@ import { log, loadContext, quoteIdentifier, requireTier } from '../lib/context.m
 import { assertTargetAcknowledged } from '../lib/target.mjs'
 import { queryMigrationHead } from '../lib/sutinfo.mjs'
 import { checkSearchCounts, formatSearchCount } from '../lib/search-counts.mjs'
-import { checkIndexCoverage, formatIndexCoverage } from '../lib/index-coverage.mjs'
+import { checkIndexCoverage, formatIndexCoverage, mergeTenantCoverage, readIndexTableSizes } from '../lib/index-coverage.mjs'
+import { writeDatabaseMarker } from '../lib/restore-marker.mjs'
 import { ensureStateDir, readJsonFile, writeJsonFile, writeTextFile } from '../lib/state.mjs'
 import { APP_SERVICES, CONFIG_DIR, meiliDataVolume, meiliTemplateVolume, statePath, templateDatabaseName, tierDataDir } from '../lib/paths.mjs'
 import { provisionUsers } from '../provision-users.mjs'
+import { pushSutEnv } from './stack.mjs'
 
 const HELPER_IMAGE = 'alpine:3.22.7'
 const SEED_EXIT_MESSAGES = {
@@ -256,6 +258,28 @@ function requireKeys(sutEnv) {
   }
 }
 
+function expectedBackgroundTenants(tier) {
+  const manifest = readJsonFile(join(tierDataDir(tier), 'manifest.json'), null)
+  const tiers = readJsonFile(join(CONFIG_DIR, 'tiers.json'))
+  const profile = tiers.profiles[manifest?.profile ?? 'perf-v1']
+  return Number(profile?.tiers?.[tier]?.backgroundTenants ?? 0)
+}
+
+async function coverageOfAllTenants(sut, database, tier) {
+  const measured = readJsonFile(statePath('tenant.json'))
+  const background = readJsonFile(statePath('background-tenants.json'), [])
+  const expected = expectedBackgroundTenants(tier)
+  if (background.length < expected) {
+    throw new Error(`[perf] tier ${tier} needs ${expected} background tenants and ${background.length} exist; run perf/bin/perf seed --background --tier ${tier} first`)
+  }
+  const tenants = [{ label: 'measured', coverage: await verifyIndexCoverage(sut, measured, database) }]
+  for (const [index, scope] of background.entries()) {
+    log(`index coverage of background tenant ${index + 1}`)
+    tenants.push({ label: `background-${index + 1}`, coverage: await verifyIndexCoverage(sut, scope, database) })
+  }
+  return mergeTenantCoverage(tenants)
+}
+
 export async function snapshot(flags) {
   const { target, sut, sutEnv, database, deployEnv } = loadContext()
   assertTargetAcknowledged(target, flags)
@@ -264,6 +288,13 @@ export async function snapshot(flags) {
   if (!seedState?.verified) throw new Error(`[perf] no verified seed for tier ${tier} (perf/.state/seed-${tier}.json); snapshots are only taken from verified datasets`)
   requireKeys(sutEnv)
   const startedAt = Date.now()
+  const backlog = await queueBacklog(sut)
+  if (backlog !== 0) throw new Error(`[perf] the queue is not idle (backlog ${backlog ?? 'unreadable'}); a snapshot taken now would lose queued work. Wait for the worker and retry`)
+  await vacuumAnalyze(sut, database)
+  const indexCoverage = await coverageOfAllTenants(sut, database, tier)
+  if (!indexCoverage.ok) throw new Error('[perf] the dataset is not fully indexed (see the FAIL lines above); a snapshot of it would repeat the missing-index datasets of rounds 1 and 2')
+  const indexTables = await readIndexTableSizes(sut, database)
+  for (const entry of indexTables) log(`${entry.table}: heap ${Math.round(entry.heapBytes / 1048576)} MB, total ${Math.round(entry.totalBytes / 1048576)} MB, live rows ${entry.liveRows}, dead rows ${entry.deadRows}`)
   const migrationHead = await queryMigrationHead(sut, database)
   const templateName = templateDatabaseName(tier)
   await stopAppServices(sut)
@@ -283,6 +314,8 @@ export async function snapshot(flags) {
     manifestChecksum: seedState.manifestChecksum,
     anchor: seedState.anchor,
     migrationHead,
+    indexCoverage,
+    indexTables,
     keyFingerprint: keyFingerprint(sutEnv),
     createdAt,
     durationMs: Date.now() - startedAt,
@@ -290,6 +323,33 @@ export async function snapshot(flags) {
   writeJsonFile(statePath('snapshots', `${tier}.json`), record)
   writeTextFile(statePath('snapshots', `${tier}.keys.env`), keyBackupText(sutEnv), 0o600)
   log(`snapshot ${record.snapshotId} taken in ${Math.round(record.durationMs / 1000)} s; keys backed up to perf/.state/snapshots/${tier}.keys.env`)
+}
+
+async function runningServices(sut) {
+  const result = await sut.compose(['ps', '--status', 'running', '--services'], { allowFail: true })
+  return result.stdout.split('\n').map((line) => line.trim()).filter(Boolean)
+}
+
+export async function waitForBackgroundWork(sut, { stablePolls = 3, intervalMs = 5000, timeoutMs = 60 * 60 * 1000, pause = sleep } = {}) {
+  const deadline = Date.now() + timeoutMs
+  let stable = 0
+  let lastState = 'not checked'
+  while (Date.now() < deadline) {
+    const running = await runningServices(sut)
+    const missing = APP_SERVICES.filter((service) => !running.includes(service))
+    const backlog = missing.length ? null : await queueBacklog(sut)
+    stable = missing.length === 0 && backlog === 0 ? stable + 1 : 0
+    lastState = missing.length ? `not running: ${missing.join(', ')}` : `queue backlog ${backlog ?? 'unreadable'}`
+    if (stable >= stablePolls) return
+    if (stable === 0) log(`waiting for the worker and an idle queue (${lastState})`)
+    await pause(intervalMs)
+  }
+  throw new Error(`[perf] the stack did not settle before the timeout (${lastState}); check \`docker compose … logs worker\``)
+}
+
+export function migrationHeadProblem(snapshotHead, restoredHead) {
+  if (!snapshotHead?.hash || !restoredHead?.hash || snapshotHead.hash === restoredHead.hash) return null
+  return `the app applied migrations on start: the snapshot head is ${snapshotHead.hash} (latest ${snapshotHead.latest}), the database is now at ${restoredHead.hash} (latest ${restoredHead.latest})`
 }
 
 export async function restore(flags) {
@@ -302,6 +362,7 @@ export async function restore(flags) {
     throw new Error(`[perf] encryption keys in sut.local.env do not match snapshot ${record.snapshotId}; restore the keys from perf/.state/snapshots/${tier}.keys.env`)
   }
   const startedAt = Date.now()
+  await pushSutEnv(sut)
   await stopAppServices(sut)
   log(`recreating ${database} from ${templateDatabaseName(tier)}`)
   await sut.psql([
@@ -312,16 +373,25 @@ export async function restore(flags) {
   await withMeiliStopped(sut, () => copyVolume(sut, meiliTemplateVolume(tier), meiliDataVolume(deployEnv)))
   await sut.exec('redis', ['redis-cli', 'FLUSHALL'])
   await startAppServices(sut, target)
-  await sut.psql('analyze;\ncreate extension if not exists pg_stat_statements;\nselect pg_stat_statements_reset();\n', { database })
   const migrationHead = await queryMigrationHead(sut, database)
+  const headProblem = migrationHeadProblem(record.migrationHead, migrationHead)
+  if (headProblem && !flags['allow-migrations']) {
+    throw new Error(`[perf] ${headProblem}. The dataset is no longer the snapshot, and the migration step can queue a full query_index reindex. Seed and snapshot with this build, or re-run restore with --allow-migrations to accept it (it is recorded in run.json)`)
+  }
+  if (headProblem) log(`accepted with --allow-migrations: ${headProblem}`)
+  await waitForBackgroundWork(sut)
+  await sut.psql('create extension if not exists pg_stat_statements;\nselect pg_stat_statements_reset();\n', { database })
   const marker = {
     tier,
     snapshotId: record.snapshotId,
     restoredAt: new Date().toISOString(),
     migrationHead,
+    migrationsApplied: Boolean(headProblem),
+    indexCoverage: record.indexCoverage ?? null,
     loadPhaseRanSince: false,
     durationMs: Date.now() - startedAt,
   }
+  await writeDatabaseMarker(sut, database, { tier, snapshotId: marker.snapshotId, restoredAt: marker.restoredAt, loadRunId: null })
   writeJsonFile(statePath('last-restore.json'), marker)
-  log(`restored ${record.snapshotId} in ${Math.round(marker.durationMs / 1000)} s (migration head ${migrationHead.hash})`)
+  log(`restored ${record.snapshotId} in ${Math.round(marker.durationMs / 1000)} s (migration head ${migrationHead.hash}${record.indexCoverage ? `, index coverage ${record.indexCoverage.ok ? 'verified' : 'FAILED'}` : ', index coverage not recorded in this snapshot'})`)
 }
