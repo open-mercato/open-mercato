@@ -35,7 +35,7 @@ Made by the product owner on 2026-12-03, not reopened here:
 | D6 | One record = one source: `kind: 'record'`, `ref: '<entityId>:<recordId>'` with search's entity ids. | §Architecture 5 |
 | D7 | Links come from each module's existing search URL builders; a missing builder is added; no client-side kind→URL map. | §Architecture 6 |
 | D8 | Sources list shows 5, then "Show more (N)". Server caps unchanged: 20 per call, 50 per run. | §UI/UX, §Caps |
-| D9 | Agent prompts get the "sources are shown automatically, refer to them as [1], [2]" guidance. | §Architecture 4 |
+| D9 | Agent prompts explain that sources appear automatically. Inline numbers require a confirmed mapping and are deferred. | §Architecture 4 |
 | D10 | Labels match the search presenter title for the same record. | §Architecture 6 |
 | D11 | Candidates: single-record reads, list/search reads, derived tools reading identifiable records with a backend page. Excluded: config/reference reads, pure aggregates, mutations, `meta.*`/plumbing, OpenCode/MCP search tools. | §Tool coverage |
 | D12 | "Link to filtered list" sources deferred. | Non-goals |
@@ -50,8 +50,8 @@ Made by the product owner on 2026-12-03, not reopened here:
 | Q4 | Candidate cap: D8 keeps 20 per call / 50 per run, but a `list_deals` page holds up to 100 rows and the model may present row 30. (Interpretation of D8, surfaced for the owner.) | The ledger (memory only, never persisted) keeps up to 100 candidates per call and 200 per turn so any row of a returned page can be declared and verified. What is displayed and persisted stays within D8: Sources ≤ 20 per turn (one `meta.cite_sources` call accepts ≤ 20 refs), Records read ≤ 20 per tool call and ≤ 50 per turn, run citations ≤ 50. | Keeps the display caps as decided while not making records beyond position 20 un-citable. | reversible |
 | Q5 | Fallback presentation when nothing is declared: collapsed or expanded "Records read"? | Collapsed, same as always. The disclosure is visible under the answer with its count. | D2 says the list is "closed by default"; it is still source information. Switching the fallback to expanded is a one-line change. | reversible |
 | Q6 | `attachments.read_attachment` / `list_record_attachments`: the brief names a page `/backend/storage/attachments/[id]` that does not exist. | Not candidates in this spec (no backend page). `attachments.get_document_sections` keeps citing sections (`kind: 'attachment'`). | Adding an attachment detail page is a UI feature, not a citation change. | reversible |
-| Q7 | Prompt guidance: per-agent sentence (D9) or runtime-injected? | Runtime-injected section, appended to every chat agent that has at least one citing tool (same pattern as `TASK_PLAN_RUNTIME_PROMPT_SECTION`); the existing per-agent source sentences (customers `ai-agents.ts:163-164`, catalog `:187-188`) are removed. | One wording, cannot drift per module, and new citing tools get the guidance without editing agents. Still satisfies D9 ("each agent whose tools start citing gets the guidance"). | reversible |
-| Q8 | Should the public helper keep the name `emitCitations`? | Yes. Same signature; its meaning becomes "make these records available as sources this turn" (register candidates). No new export name. | Every existing caller keeps compiling and automatically gets D1 semantics; renaming adds a deprecation bridge for nothing. Behaviour change documented in `UPGRADE_NOTES.md`. | reversible |
+| Q7 | Prompt guidance: per-agent sentence (D9) or runtime-injected? | Runtime-injected section, appended to every chat agent that has at least one citing tool (same pattern as `TASK_PLAN_RUNTIME_PROMPT_SECTION`); the existing per-agent source sentences (customers `ai-agents.ts:163-164`, catalog `:187-188`) are removed. | One wording, cannot drift per module, and new citing tools get the guidance without editing agents. Only agents that can declare sources receive the guidance. | reversible |
+| Q8 | Should the public helper keep the name `emitCitations`? | Yes. The same signature supports candidate registration for opted-in chat tools and existing UI part emission for other callers. | Opted-in tools adopt D1 while existing callers retain their emission behavior. Behaviour change documented in `UPGRADE_NOTES.md`. | reversible |
 | Q9 | One spec or two (two-level mechanism vs. per-module tool coverage)? | One spec, two phases. Phase 1 (mechanism) ships alone and already fixes the search noise; Phase 2 (module coverage) depends on it. | Coverage without the mechanism would multiply the "everything read" noise D1 rejects, so Phase 2 cannot ship first. | reversible |
 
 ## 📝 Proposed Solution
@@ -87,20 +87,20 @@ Takeaway: candidates and the declaration meet in one server-side object per turn
 ### 1. Candidate ledger (`@open-mercato/shared`, `@open-mercato/ai-assistant`)
 
 - `McpToolContext` gains `citationCandidates?: AiCitationCandidateCollector` (`packages/shared/src/lib/ai/tool-types.ts`, additive, next to `uiParts`). Interface: `register(candidates: readonly AiCitationCandidate[]): void`. `AiCitationCandidate = AiCitation & { aliases?: string[] }` — `aliases` are extra ids the model may use to declare the record (Q2); they are matching hints, never displayed or persisted.
-- `resolveAiAgentTools` (`lib/agent-tools.ts:493`) creates one `createCitationLedger()` per request beside `uiPartQueue` and returns it on `ResolvedAgentTools` as `citationLedger`. Each tool call's `freshContext` (`agent-tools.ts:401`) gets its own collector from `ledger.forCall()`: registrations are staged per call and committed to the turn ledger only when `executeTool` succeeds (dropped on failure). Parallel calls in one step each stage independently; commit order is completion order, which only affects the "Records read" order, never what is grounded. `defineApiBackedAiTool` spreads the context (`api-backed-tool.ts:58`), so `toOperation` / `mapResponse` see it without changes.
+- `resolveAiAgentTools` (`lib/agent-tools.ts:493`) creates one `createCitationLedger()` per request beside `uiPartQueue` and returns it on `ResolvedAgentTools` as `citationLedger`. Each opted-in citing tool call's `freshContext` (`agent-tools.ts:401`) gets its own collector from `ledger.forCall()`: registrations are staged per call and committed to the turn ledger only when `executeTool` succeeds (dropped on failure). Parallel calls in one step each stage independently; commit order is completion order, which determines registration order and which candidates fit when the turn cap is reached. `defineApiBackedAiTool` spreads the context (`api-backed-tool.ts:58`), so `toOperation` / `mapResponse` see it without changes.
 - Ledger (`ai_assistant/lib/citation-ledger.ts`, new): ordered map keyed by `kind+ref+locator` (the existing `citationKey`). A later registration of the same key fills missing `label`/`href` but never overwrites present ones (first tool wins). Bounded per Q4 (100 per call, 200 per turn; overflow logged once). Holds `declared: string[]` in declaration order.
 - The ledger is created only by the chat path. MCP, `/tools/execute`, approval-gated mutation execution and object mode do not set `citationCandidates`.
 
 ### 2. `emitCitations` registers instead of rendering
 
-`emitCitations(ctx, citations, { title? })` keeps its signature and return value (accepted, normalized list). New behaviour: normalize (validation, unsafe-href drop, dedupe — unchanged), then `ctx.citationCandidates?.register(accepted)`. It no longer enqueues an `ai_assistant:citations` part on `ctx.uiParts`, so citations stop appearing in tool output. `title` is ignored (kept for signature compatibility; `@deprecated` JSDoc). For registration only, the per-call normalization cap is 100 (Q4); what is *displayed* and persisted per call stays 20 (§3), so D8's display caps hold. This is an interpretation of D8, flagged in Q4.
+`emitCitations(ctx, citations, { title? })` keeps its signature and return value (accepted, normalized list). New behaviour: normalize (validation, unsafe-href drop, dedupe — unchanged), then `ctx.citationCandidates?.register(accepted)`. When a collector is present, the helper registers candidates and the turn renderer supplies headings. Without a collector, preserve the current `uiParts` emission and title handling. The public return value retains its existing 20-item cap. For registration only, the per-call normalization cap is 100 (Q4); what is *displayed* and persisted per call stays 20 (§3), so D8's display caps hold. This is an interpretation of D8, flagged in Q4.
 
 Accepted input objects may carry `aliases`; `aiCitationSchema` itself is unchanged, the candidate schema is `aiCitationSchema.extend({ aliases: z.array(z.string().min(1).max(200)).max(5).optional() })`.
 
 ### 3. Declaration and the end-of-turn part
 
 - **`meta.cite_sources`** (new, `ai_assistant/ai-tools/meta-pack.ts`): input `{ refs: string[] }` (1–20 items, each ≤ 512 chars), `isMutation: false`, `requiredFeatures: ['ai_assistant.view']`, tags `['read', 'meta', 'citations']`. Handler resolves each ref against `ctx.citationCandidates` (via a `declare(refs)` method on the same collector): exact `ref` match first, then exact match on a candidate's record id (the segment after the last `:` for `kind: 'record'`) or an alias, accepted only when exactly one candidate matches. Returns `{ accepted: n, rejected: string[] }` to the model. Unmatched refs are never shown. Repeated calls append (dedupe keeps the first position). Without a ledger (non-chat channel) it returns `{ accepted: 0, rejected: refs }`.
-- Exposure: decided per request inside `resolveAiAgentTools`, after the policy filter, not at agent registration (`normalizeTaskPlanTool` in `agent-registry.ts:117-124` reads an agent flag and is not reusable here). If at least one tool that survived the policy filter carries the `citations` tag and the call is in chat mode, the runtime adds the `meta.cite_sources` dynamic tool to the tools map and reports `citationsEnabled: true` on `ResolvedAgentTools`; tenant overrides of `allowedTools` are therefore already applied. An agent can opt out with `citations: { enabled: false }` on its definition (new optional field). The client marks it internal like the task-plan tool (`useAiChat.ts:620`), so it never shows as a tool row.
+- Exposure: decided per request inside `resolveAiAgentTools`, after the policy filter, not at agent registration (`normalizeTaskPlanTool` in `agent-registry.ts:117-124` reads an agent flag and is not reusable here). Expose the registered `meta.cite_sources` in chat only when a citing tool survives filtering and the declaration tool itself appears in the effective `allowedTools` and passes the normal registry and policy checks. Add the tool to participating first-party default allowlists in the phase where their citing tools ship. An override may omit or disable it and a denied feature prevents exposure. Report `citationsEnabled: true` only when the declaration tool is exposed. Use the existing model-safe tool name for prompt guidance, stop-condition matching and client filtering. An agent can opt out with `citations: { enabled: false }` on its definition (new optional field). The client marks it internal like the task-plan tool (`useAiChat.ts:620`), so it never shows as a tool row.
 - **End-of-turn emission:** `injectTaskPlanIntoStream` (`lib/task-plan-stream.ts:351`) becomes the turn stream wrapper and takes an optional `citationLedger`; all three dispatch sites (`agent-runtime.ts:2254`, `:2282`, `:2317`, including the `input.generateText` callback path) pass it. When it sees the `finish` chunk, or the upstream stream ends without one (upstream error), it first writes one additive SSE chunk `{ type: 'data-ai-citations', data: AiCitationsPartPayload }`, built by `ledger.snapshot()`:
   - `citations`: declared candidates in declaration order, full server-held objects (label/href come from tools, never from the model), ≤ 20.
   - `read`: all candidates in registration order, capped at 20 per originating tool call and 50 total; `readTotal`: the uncapped count.
@@ -111,7 +111,7 @@ Accepted input objects may carry `aliases`; `aiCitationSchema` itself is unchang
 
 ### 4. Prompt guidance and the optional stop (D3, D9)
 
-- Runtime prompt section (`lib/citation-prompt.ts`, new), appended by `runAiAgentText` when `meta.cite_sources` is exposed: "Records you read are offered to the operator as sources. After deciding which records your answer presents, call `meta.cite_sources` once with their ids, in the order you mention them, in the same step as your final answer. They appear under the answer automatically, numbered in that order — refer to them as [1], [2]; do not paste links or raw ids. Do not cite records you did not read in this turn."
+- Runtime prompt section (`lib/citation-prompt.ts`, new), appended by `runAiAgentText` when `meta.cite_sources` is exposed: "Records you read are offered to the operator as sources. After deciding which records your answer presents, call `meta.cite_sources` once with their ids, in the order you mention them, in the same step as your final answer. Accepted sources appear under the answer automatically. Avoid inline citation numbers, links and raw ids. Do not cite records you did not read in this turn."
 - Cheap stop: the runtime adds one custom `StopCondition` to `translateStopConditions` output for such agents: stop when the last step contains non-empty text and its only tool calls are `meta.cite_sources`. Without it, a cite call made together with the final text would trigger one more model round trip. With it, the declaration costs only its own tool-call tokens. No `toolChoice` forcing.
 
 ### 5. Identity (D6)
@@ -139,7 +139,7 @@ Today every builder is a non-exported helper inside `search.ts` (customers `buil
 | Module | Registers candidates (tag `citations`) | Records | Not candidates (reason) |
 |---|---|---|---|
 | search (ai-assistant) | `search.hybrid_search`, `search.get_record_context` | any indexed record (unchanged ref/label/href) | — |
-| attachments | `attachments.get_document_sections` (with `includeText: true`, unchanged) | sections | `read_attachment`, `list_record_attachments` (no page, Q6) |
+| attachments | `attachments.get_document_sections` (with `includeText: true`, unchanged) | sections, with the returned section UUID as a server-held alias for the canonical attachment ref | `read_attachment`, `list_record_attachments` (no page, Q6) |
 | customers | `get_person`, `get_company`, `get_deal` (+ its nested `people`/`companies`), `list_people`, `list_companies`, `list_deals`, `analyze_deals` | person, company, deal | activities/tasks/comments/addresses/tags tools (Q3); `get_settings`, `list_pipeline_stages` (config) |
 | catalog | `get_product`, `get_product_bundle`, `list_selected_products`, `list_products`, `search_products`, `get_category`, `get_category_brief`, `list_categories`, `list_variants`, `list_offers`, `draft_description_from_attributes`, `extract_attributes_from_description`, `draft_description_from_media`, `suggest_title_variants`, `suggest_price_adjustment` | product, category, variant, offer | `list_prices`, `list_product_media`, `get_product_media`, `list_product_tags` (Q3); `show_stats` (aggregate); config tools |
 | warranty_claims | `get_claim`, `list_claims`, `suggest_triage`, `draft_customer_reply`, `summarize_claim`, `assess_damage_photo`, `extract_proof_of_purchase` | claim | — |
@@ -155,7 +155,7 @@ Derived tools that return only text for a claim (`draft_customer_reply`, `summar
 No new tables or columns. Changed JSON shapes, all additive:
 
 - `ai_chat_messages.ui_parts` — the turn part payload gains optional `read` and `readTotal`.
-- `ai_agent_runs.citations` (encrypted jsonb) — entries become `AiRunCitation = AiCitation & { cited?: boolean }`: declared sources first with `cited: true`, then remaining read candidates without the flag, ≤ 50 total. `agent-run-capture.ts:232` takes the ledger snapshot instead of `collectRunCitations(toolResults)`; `collectRunCitations` stays exported for legacy tool outputs and AO.
+- `ai_agent_runs.citations` (encrypted jsonb) — entries become `AiRunCitation = AiCitation & { cited?: boolean }`: declared sources first with `cited: true`, then remaining read candidates with `cited: false`, ≤ 50 total. `agent-run-capture.ts:232` takes the ledger snapshot instead of `collectRunCitations(toolResults)`; `collectRunCitations` stays exported for legacy tool outputs and AO.
 
 ## 📝 API Contracts
 
@@ -163,7 +163,7 @@ No new tables or columns. Changed JSON shapes, all additive:
 - **Tool:** `meta.cite_sources` input `{ refs: string[] }` → `{ accepted: number, rejected: string[] }`.
 - **Agent definition:** `AiAgentDefinition` gains optional `citations?: { enabled?: boolean; stopAfterDeclaration?: boolean }` (both default `true`; additive).
 - **Tool context:** `McpToolContext.citationCandidates?: AiCitationCandidateCollector` (additive; undefined off the chat path).
-- **`GET /api/ai_assistant/ai/runs/:id`:** `citations[]` entries may carry `cited: true`. OpenAPI schema updated.
+- **`GET /api/ai_assistant/ai/runs/:id`:** `citations[]` entries may carry a boolean `cited`. OpenAPI schema updated.
 - No new HTTP routes.
 
 ## 📝 UI/UX
@@ -176,7 +176,7 @@ No new tables or columns. Changed JSON shapes, all additive:
 
 `mergeConsecutiveCitationParts` becomes `collectMessageCitations(parts)`: merges every `ai_assistant:citations` part of the message (legacy per-tool parts and the turn part) into one block placed after the message's other parts; legacy entries count as Sources only when the message has no turn part. Strings via `useT` (`ui.ai.citations.recordsRead`, `ui.ai.citations.showMoreCount`, `ui.ai.citations.showLessSources`, `ui.ai.citations.andMore`), all locales. Styling: existing tokens only (`border-border`, `bg-muted/40`, `text-muted-foreground`), no status colours, no arbitrary sizes.
 
-Run detail (`AiRunDetailPageClient.tsx:275-383`): when any entry has `cited`, show "Sources" (cited) and "Records read" (rest); otherwise today's single "Sources" list.
+Run detail (`AiRunDetailPageClient.tsx:275-383`): when any entry carries a boolean `cited`, show Sources for true entries and Records read for false entries. Omit an empty Sources heading on fallback-only runs. Runs whose entries all omit the field retain the historical single Sources list.
 
 No mockups accompany this spec; the layout reuses the existing Sources block, adding one truncation control and one collapsed list.
 
@@ -206,7 +206,7 @@ No mockups accompany this spec; the layout reuses the existing Sources block, ad
 ## 📝 Risks & Impact Review
 
 - **Tenant / scope:** candidates come only from tool results already produced under the caller's tenant, organization and features; the model can only select among them; label/href are server-held. The new list-tool profile lookup filters by `tenant_id` and `organization_id`. A citation therefore never references a record the caller could not read. Target pages enforce their own ACL. Risk: low.
-- **Behaviour change for `emitCitations` callers (BC):** third-party tools keep compiling; their citations move from "always shown" to "Records read unless declared". Documented in `UPGRADE_NOTES.md` and `citations.mdx`; the frozen component id `ai_assistant:citations` is unchanged; payload changes are additive. Exported types gain optional fields only. `mergeConsecutiveCitationParts` stays exported as a deprecated wrapper around `collectMessageCitations` for one minor version.
+- **Behaviour change for `emitCitations` callers (BC):** third-party tools keep their existing emission behavior unless they opt into the collector. Opted-in chat tools move to "Records read unless declared". Documented in `UPGRADE_NOTES.md` and `citations.mdx`; the frozen component id `ai_assistant:citations` is unchanged; payload changes are additive. Exported types gain optional fields only. `mergeConsecutiveCitationParts` stays exported as a deprecated wrapper around `collectMessageCitations` for one minor version.
 - **Model compliance:** weaker models may skip the declaration. Impact is graceful (fallback list). Measured by the deterministic test plus a manual check on the default provider.
 - **Token cost:** goes down for search turns (citations leave tool output); up by one short tool call per answering turn that read records.
 - **Rollback:** after reverting the release, old code ignores `read`: turns with declared sources show those sources only, and fallback-only turns (`citations: []`) show no sources block. Messages stored before this change are unaffected. Acceptable for a rollback window; called out so nobody mistakes it for data loss (the part is still stored).
@@ -216,7 +216,7 @@ No mockups accompany this spec; the layout reuses the existing Sources block, ad
 ### Capability: ai-chat-sources
 
 #### MODIFIED Requirement: Tool-emitted citations are shown under the answer
-The system SHALL show under an assistant answer, as numbered Sources, only the records the model declared through `meta.cite_sources` that a tool returned in the same turn, and SHALL list every record the tools returned in a collapsed "Records read (N)" list.
+The system SHALL show under an assistant answer, as numbered Sources, only the records the model declared through `meta.cite_sources` that a tool returned in the same turn, and SHALL present a collapsed "Records read (N)" list subject to §3 display caps.
 
 ##### Scenario: Search with many hits, answer about one
 - WHEN `search.hybrid_search` returns 15 deals and the model declares one of them
@@ -254,7 +254,7 @@ The system SHALL show the first 5 Sources and a "Show more (N)" control for the 
 
 ## 📋 Phasing
 
-- **Phase 1 — Grounded two-level sources (ai-assistant, shared, ui).** Ledger, `emitCitations` semantics, `meta.cite_sources`, end-of-turn part, persistence, renderer, run detail, prompt section, stop condition. Existing `search.*` and `get_document_sections` emitters move to the new semantics automatically. Ships alone.
+- **Phase 1 — Grounded two-level sources (ai-assistant, shared, ui).** Ledger, `emitCitations` semantics, `meta.cite_sources`, end-of-turn part, persistence, renderer, run detail, prompt section, stop condition. Opt the existing `search.*` and `get_document_sections` emitters into the new semantics and update participating default agent allowlists. Ships alone.
 - **Phase 2 — Module coverage (core).** `recordLinks.ts` per module, candidate registration in the tools of §7, removal of per-agent source sentences, docs. Each module is its own step and can ship as its own PR; the fresh-context review suggested splitting Phase 2 into a follow-up spec, which remains an option (Q9).
 
 ## 📋 Implementation Plan
@@ -268,7 +268,7 @@ The system SHALL show the first 5 Sources and a "Show more (N)" control for the 
 5. Stream wrapper emits `data-ai-citations` before `finish` / on abort; `extractAssistantSnapshot` persists it; run capture uses the ledger snapshot with `cited`. Add `search.*` tools to the `citations` tag.
 6. **Grounding test (the brief's required proof)** — `lib/__tests__/agent-runtime.citations.test.ts` with `MockLanguageModelV2` through `runAiAgentText` and a stub tool that calls `emitCitations` for records A, B, C: (a) model declares B and a never-read ref X → stream part `citations = [B]`, `read = [A, B, C]`, X rejected; (b) model declares nothing → `citations = []`, `read = [A, B, C]`; (c) declaration in the final-text step ends the loop without another model call.
 7. UI: `useAiChat` handles `data-ai-citations` and marks `meta.cite_sources` internal; `collectMessageCitations`; `CitationsPart` two levels, 5/"Show more", legacy rendering; i18n keys in all locales; run detail split. RTL tests.
-8. Integration: extend `TC-AI-CITATIONS-020` (provider-free) with an imported conversation whose assistant message has a turn part (2 sources + 7 read): asserts Sources numbering, collapsed "Records read (7)", expand, and a legacy part still rendering; run detail with `cited` entries. The live-LLM case declares via `search.hybrid_search` and asserts Sources ⊆ Records read.
+8. Integration: extend `TC-AI-CITATIONS-020` (provider-free) with an imported conversation whose assistant message has a turn part (2 sources + 7 read): asserts Sources numbering, collapsed "Records read (7)", expand, and a legacy part still rendering; run detail with `cited` entries. Verify fallback-only runs with explicit false flags and historical runs with no flags. Add deterministic coverage for the attachment UUID alias, for a rejected ref preceding an accepted ref, and for disabled, omitted and feature-denied declaration tools. The live-LLM case declares via `search.hybrid_search` and asserts Sources ⊆ Records read.
 9. Docs: `citations.mdx` (new semantics, `meta.cite_sources`, MUST rules: emit only through `emitCitations`, cite only returned records, no hand-built parts), `packages/ai-assistant/AGENTS.md` line, `UPGRADE_NOTES.md`.
 
 ### Phase 2
@@ -307,3 +307,4 @@ The system SHALL show the first 5 Sources and a "Show more (N)" control for the 
 ### 2026-12-03
 - Initial spec from the product-owner brief; autonomous defaults Q1–Q9.
 - Fresh-context review fixes: per-call staging, per-request exposure instead of registry-time, three wrapper dispatch sites, honest abort and rollback behaviour, stop-condition opt-out, D8 interpretation flagged.
+- Specification review fixes: declaration-tool policy, section identifiers, source numbering, and fallback-only run details.
