@@ -159,6 +159,9 @@ describe('wms inventory writes into an inactive location', () => {
     ['still allows a negative adjustment on an inactive location', 'wms.inventory.adjust', { ...intoInactive, delta: -2, reason: 'drain' }, false],
     ['still posts a cycle count that lowers stock on an inactive location', 'wms.inventory.cycleCount', { ...count, countedQuantity: 3 }, false],
     ['still replays a receipt posted before the location was deactivated', 'wms.inventory.receive', { ...intoInactive, quantity: 1 }, true],
+    ['still replays a move posted before the location was deactivated', 'wms.inventory.move', moveInto, true],
+    ['still replays an adjustment posted before the location was deactivated', 'wms.inventory.adjust', { ...intoInactive, delta: 2, reason: 'found' }, true],
+    ['still replays a cycle count posted before the location was deactivated', 'wms.inventory.cycleCount', { ...count, countedQuantity: 8 }, true],
   ])('%s', async (_title, commandId, input, existingMovement) => {
     mockLookups({ existingMovement })
     await expect(run(commandId, input)).resolves.toMatchObject({ movementId: existingMovement ? MOVEMENT_ID : 'generated-id' })
