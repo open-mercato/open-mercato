@@ -184,12 +184,10 @@ export default function EditOrganizationPage({ params }: { params?: { id?: strin
     if (!tenantId) {
       setParentTree([])
       setChildSummary([])
-      setOriginalChildIds([])
       return
     }
     void loadParentTree(tenantId, [])
     setChildSummary([])
-    setOriginalChildIds([])
   }, [actorIsSuperAdmin, loadParentTree, orgId, tenantId])
 
   const fields = React.useMemo<CrudField[]>(() => [
