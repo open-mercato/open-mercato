@@ -3,6 +3,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import type { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
@@ -157,6 +158,7 @@ export async function resolveQuotePortalLink(input: ResolveQuotePortalLinkInput)
   try {
     return await resolveLink(input)
   } catch (err) {
+    getTelemetryRuntime()?.reportError(err, { module: 'sales', code: 'sales.quote_portal_link_resolution_failed' })
     return fallback('resolution_failed', input.quote, err)
   }
 }

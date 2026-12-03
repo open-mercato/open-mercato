@@ -5,13 +5,14 @@ import Link from 'next/link'
 import { ArrowLeft, SearchX } from 'lucide-react'
 import { replaceWithPageReload } from '@open-mercato/shared/lib/navigation/pageReload'
 import { buildPortalLoginHref } from '@open-mercato/shared/lib/navigation/portalReturnTo'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { usePortalContext } from '@open-mercato/ui/portal/PortalContext'
 import { QuoteDocumentView } from '../../../../../components/quote-document/QuoteDocumentView'
 import { AcceptQuoteDialog } from '../../../../../components/quote-document/AcceptQuoteDialog'
@@ -29,14 +30,16 @@ const logger = createLogger('sales')
 
 const EMPTY_TRACKER_BODY: Record<string, unknown> = {}
 
+const ACCEPT_MUTATION_CONTEXT_ID = 'sales-portal-quote-accept'
+
 type Props = { params: { orgSlug: string; id: string } }
 
 type LoadState = 'loading' | 'ready' | 'notFound' | 'error'
 
-function formatDate(value: string | null): string | null {
+function formatDate(value: string | null, locale: string): string | null {
   if (!value) return null
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString()
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString(locale)
 }
 
 function readErrorMessage(result: unknown): string | null {
@@ -47,6 +50,7 @@ function readErrorMessage(result: unknown): string | null {
 
 export default function SalesPortalQuoteDetailPage({ params }: Props) {
   const t = useT()
+  const locale = useLocale()
   const { auth } = usePortalContext()
   const { user, loading } = auth
   const orgSlug = params.orgSlug
@@ -57,6 +61,11 @@ export default function SalesPortalQuoteDetailPage({ params }: Props) {
   const [accepting, setAccepting] = React.useState(false)
   const [acceptError, setAcceptError] = React.useState<string | null>(null)
   const [acceptedOrder, setAcceptedOrder] = React.useState<PortalQuoteAcceptResponse | null>(null)
+  const guardedMutation = useGuardedMutation<Record<string, unknown>>({
+    contextId: ACCEPT_MUTATION_CONTEXT_ID,
+    blockedMessage: t('sales.quotes.public.acceptFailed', 'Failed to accept quote.'),
+  })
+  const { runMutation, retryLastMutation } = guardedMutation
 
   React.useEffect(() => {
     if (!loading && !user) replaceWithPageReload(buildPortalLoginHref(orgSlug, `/quotes/${quoteId}`))
@@ -111,10 +120,23 @@ export default function SalesPortalQuoteDetailPage({ params }: Props) {
     setAccepting(true)
     setAcceptError(null)
     try {
-      const response = await apiCall<PortalQuoteAcceptResponse>(portalQuoteUrl(quoteId, 'accept'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+      const response = await runMutation({
+        operation: () => apiCall<PortalQuoteAcceptResponse>(portalQuoteUrl(quoteId, 'accept'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        }),
+        context: {
+          moduleId: 'sales',
+          entityId: 'sales.quote',
+          operation: 'portal_accept',
+          quoteId,
+          formId: ACCEPT_MUTATION_CONTEXT_ID,
+          resourceKind: 'sales.quote',
+          resourceId: quoteId,
+          retryLastMutation,
+        },
+        mutationPayload: { quoteId },
       })
       if (response.ok && response.result?.orderNumber) {
         setDialogOpen(false)
@@ -128,7 +150,7 @@ export default function SalesPortalQuoteDetailPage({ params }: Props) {
     } finally {
       setAccepting(false)
     }
-  }, [accepting, quoteId, t])
+  }, [accepting, quoteId, retryLastMutation, runMutation, t])
 
   const openAcceptDialog = React.useCallback(() => {
     setAcceptError(null)
@@ -186,7 +208,7 @@ export default function SalesPortalQuoteDetailPage({ params }: Props) {
     )
   }
 
-  const validUntil = formatDate(data.quote.validUntil)
+  const validUntil = formatDate(data.quote.validUntil, locale)
   const printNote = data.isExpired
     ? validUntil
       ? t('sales.quotes.public.printExpired', 'This quote expired on {{date}}.', { date: validUntil })

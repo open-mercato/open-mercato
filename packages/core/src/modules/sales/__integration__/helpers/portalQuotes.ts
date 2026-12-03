@@ -396,7 +396,19 @@ async function putToggleOverride(
   return apiRequest(request, 'PUT', '/api/feature_toggles/overrides', { token, data })
 }
 
-/** Overrides `portal_enabled` for the admin's tenant while `run` executes, then clears the override. */
+async function readToggleOverride(
+  request: APIRequestContext,
+  token: string,
+  toggleId: string,
+): Promise<{ isOverride: false } | { isOverride: true; overrideValue: boolean }> {
+  const response = await apiRequest(request, 'GET', `/api/feature_toggles/global/${encodeURIComponent(toggleId)}/override`, { token })
+  expect(response.status(), 'reading the current toggle override should return 200').toBe(200)
+  const body = await readJsonSafe<{ id?: string; value?: unknown }>(response)
+  if (!body?.id) return { isOverride: false }
+  return { isOverride: true, overrideValue: body.value === true }
+}
+
+/** Overrides `portal_enabled` for the admin's tenant while `run` executes, then restores the previous override state. */
 export async function withPortalEnabledOverride<T>(
   request: APIRequestContext,
   adminToken: string,
@@ -404,12 +416,13 @@ export async function withPortalEnabledOverride<T>(
   run: () => Promise<T>,
 ): Promise<T> {
   const toggleId = await resolveToggleId(request, adminToken, PORTAL_ENABLED_TOGGLE)
+  const previous = await readToggleOverride(request, adminToken, toggleId)
   const set = await putToggleOverride(request, adminToken, { toggleId, isOverride: true, overrideValue: value })
   expect(set.status(), 'setting the portal_enabled override should return 200').toBe(200)
   try {
     return await run()
   } finally {
-    await putToggleOverride(request, adminToken, { toggleId, isOverride: false }).catch(() => undefined)
+    await putToggleOverride(request, adminToken, { toggleId, ...previous }).catch(() => undefined)
   }
 }
 

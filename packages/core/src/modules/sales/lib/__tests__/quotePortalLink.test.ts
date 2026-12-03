@@ -8,6 +8,11 @@ const mockResolvePortalRoot = jest.fn()
 const mockUrlForCustomerOrg = jest.fn()
 const mockHasRegistry = jest.fn()
 const mockIsModuleEnabled = jest.fn()
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
 
 jest.mock('../quoteViewTracking', () => ({
   loadQuoteCustomerSettings: (...args: unknown[]) => mockLoadSettings(...args),
@@ -220,6 +225,17 @@ describe('resolveQuotePortalLink', () => {
     expect((await resolveWith(services)).result).toBeNull()
     mockLoadSettings.mockRejectedValue(new Error('settings unavailable'))
     expect((await resolveWith()).result).toBeNull()
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ module: 'sales', code: 'sales.quote_portal_link_resolution_failed' }),
+    )
+  })
+
+  test('a planned miss is not reported as an error', async () => {
+    mockReportError.mockClear()
+    mockResolvePortalRoot.mockResolvedValue(null)
+    expect((await resolveWith()).result).toBeNull()
+    expect(mockReportError).not.toHaveBeenCalled()
   })
 })
 
