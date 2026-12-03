@@ -9,6 +9,7 @@ import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { Form, FormVersion } from '../data/entities'
 import {
+  formCreateCommandSchema,
   formCreateRequestSchema,
   formListQuerySchema,
   type FormCreateCommandInput,
@@ -188,11 +189,11 @@ export async function POST(req: Request) {
       operation: 'create',
       request: req,
       payload: scoped as Record<string, unknown>,
-      run: async () => {
+      run: async (modifiedPayload) => {
         const commandBus = ctx.container.resolve('commandBus') as CommandBus
         const { result, logEntry } = await commandBus.execute<FormCreateCommandInput, { formId: string }>(
           'forms.form.create',
-          { input: scoped as FormCreateCommandInput, ctx },
+          { input: formCreateCommandSchema.parse({ ...scoped, ...modifiedPayload, organizationId, tenantId }), ctx },
         )
         const response = NextResponse.json({ id: result?.formId ?? null }, { status: 201 })
         return attachOperationMetadata(response, logEntry, FORM_RESOURCE_KIND, result?.formId ?? null)

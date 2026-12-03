@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
+import { resolvePublicWidgetModuleId } from '@open-mercato/core/modules/dashboards/lib/publicWidgetModuleId'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema, dashboardWidgetCatalogSchema } from '../openapi'
 
@@ -34,7 +35,7 @@ export async function GET(req: Request) {
       defaultEnabled: !!widget.metadata.defaultEnabled,
       defaultSettings: widget.metadata.defaultSettings ?? null,
       features: widget.metadata.features ?? [],
-      moduleId: widget.moduleId,
+      moduleId: resolvePublicWidgetModuleId(widget),
       icon: widget.metadata.icon ?? null,
       loaderKey: widget.key,
       supportsRefresh: !!widget.metadata.supportsRefresh,

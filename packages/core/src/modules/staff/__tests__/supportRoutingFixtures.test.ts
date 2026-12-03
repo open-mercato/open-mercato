@@ -134,14 +134,18 @@ it('cleans up its project and temporary customer when clearing the customer fail
   expect(deleteEntityIfExists).toHaveBeenCalledWith(request, admin, '/api/customers/companies', 'owned-customer')
 })
 
-it('cleans up its project and temporary customer when no task statuses are seeded', async () => {
+it('rejects a customer-free project whose normal creation did not seed task statuses', async () => {
   const routing = setupRouting([], { omitTaskStatuses: true })
   const cleanup = new Cleanup()
   try {
     await expect(createCustomerFreeProject(request, admin, cleanup)).rejects.toThrow()
+    expect(routing.projects.get(ownedProjectId)?.customer_id).toBeNull()
+    expect(mockApiRequest.mock.calls.some(([, method, pathname]) =>
+      method === 'GET' && pathname.startsWith('/api/staff/timesheets/task-statuses?'))).toBe(true)
   } finally {
     await cleanup.run()
   }
+  expect(routing.currentProjectId()).toBe('original-fallback-project')
   expect(routing.projects.size).toBe(0)
   expect(routing.events).toEqual([`delete:${ownedProjectId}`])
   expect(deleteEntityIfExists).toHaveBeenCalledWith(request, admin, '/api/customers/companies', 'owned-customer')

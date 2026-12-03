@@ -15,6 +15,8 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-CHANNEL-API-010 — undoing a channel delete never revives a second live
  * connection next to the one the user reconnected in the meantime.

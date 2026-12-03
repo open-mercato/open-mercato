@@ -82,7 +82,15 @@ import { parseExtensionHeaders } from '../umes/extension-headers'
 import { createGenericOptimisticLockReader } from './optimistic-lock'
 import { registerOptimisticLockReaderIfAbsent } from './optimistic-lock-store'
 import { createLogger } from '../logger'
-import { getForeignKeyViolationConstraint, isForeignKeyViolation, isTransientDbError, readPgSqlState } from '../db/pg-errors'
+import {
+  getForeignKeyViolationConstraint,
+  getUniqueViolationConstraint,
+  isForeignKeyViolation,
+  isTransientDbError,
+  isUniqueViolation,
+  readPgSqlState,
+} from '../db/pg-errors'
+import { isDatabaseRuntimeEnabled } from '../db/runtime'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import {
   createBoundedPendingOperationTracker,
@@ -659,8 +667,8 @@ function resolveRequestId(request?: Request): string {
  *
  * - `DATABASE_UNAVAILABLE` — `isTransientDbError` matched (503 branch).
  * - `DATABASE_ERROR` — a Postgres SQLSTATE is present (via `readPgSqlState`)
- *   but was not already classified as transient (503) or a foreign-key
- *   violation (409).
+ *   but was not already classified as transient (503), foreign-key (409), or
+ *   unique-constraint (409) violation.
  * - `PERSISTENCE_ERROR` — a MikroORM `ValidationError`/`NotFoundError` that
  *   was not already handled by a more specific branch.
  * - `INTERNAL_ERROR` — default fallback for anything else.
@@ -744,6 +752,7 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
     })
     getTelemetryRuntime()?.reportError(err, {
       module: 'crud',
+      code: 'crud.foreign_key_violation',
       attributes: { requestId, errorName: 'ForeignKeyViolation', constraint: constraint ?? undefined },
     })
     return json(
@@ -753,6 +762,35 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
           'The record is still referenced by other data, or references a record that does not exist',
         ),
         code: 'FOREIGN_KEY_VIOLATION',
+        requestId,
+      },
+      { status: 409, headers: { 'x-request-id': requestId } },
+    )
+  }
+
+  if (isUniqueViolation(err)) {
+    // SQLSTATE 23505: insert/update collided with an existing unique key (or
+    // partial unique index). Same data-state conflict shape as FK — answer 409
+    // instead of a raw 500 (issue #6467: relocating an email interaction onto a
+    // CRM record that already has the same external_message_id). Constraint
+    // names stay in the log/telemetry only.
+    const requestId = resolveRequestId(request)
+    const constraint = getUniqueViolationConstraint(err)
+    logger.warn('Unique constraint violation during CRUD handler', {
+      message: err instanceof Error ? err.message : undefined,
+      constraint,
+      requestId,
+    })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'crud',
+      code: 'crud.unique_violation',
+      attributes: { requestId, errorName: 'UniqueViolation', constraint: constraint ?? undefined },
+    })
+    const { translate } = await resolveTranslations()
+    return json(
+      {
+        error: translate('errors.unique_violation', 'A record with the same unique values already exists'),
+        code: 'UNIQUE_VIOLATION',
         requestId,
       },
       { status: 409, headers: { 'x-request-id': requestId } },
@@ -898,7 +936,7 @@ function resolveAccessLogService(container: AwilixContainer): AccessLogServiceLi
 }
 
 function shouldBlockAccessLogWrites(): boolean {
-  return process.env.OM_CRUD_ACCESS_LOG_BLOCKING === '1'
+  return isDatabaseRuntimeEnabled() || process.env.OM_CRUD_ACCESS_LOG_BLOCKING === '1'
 }
 
 const CRUD_ACCESS_LOG_TRACKER_KEY = Symbol.for('@open-mercato/shared.crudAccessLogPendingTracker')
@@ -1073,6 +1111,7 @@ export async function logCrudAccess(options: LogCrudAccessOptions): Promise<LogC
             Promise.resolve(service.log(payload)).catch((err) => {
               try {
                 logger.error('Failed to record access log', { err, payload })
+                getTelemetryRuntime()?.reportError(err, { module: 'shared', code: 'shared.crud_access_log_failed' })
               } catch {}
               return undefined
             }),
@@ -1082,6 +1121,7 @@ export async function logCrudAccess(options: LogCrudAccessOptions): Promise<LogC
     } catch (err) {
       try {
         logger.error('Failed to record access logs (batch)', { err, count: payloads.length })
+        getTelemetryRuntime()?.reportError(err, { module: 'shared', code: 'shared.crud_access_log_batch_failed' })
       } catch {}
     }
   }, [tenantId?.toLowerCase() ?? ''])
@@ -1477,6 +1517,22 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   }
 
   /**
+   * Scope handed to response enrichers and API interceptors. Their context types keep
+   * `organizationId: string` / `tenantId: string`, so a caller without one (an API key
+   * created for all organizations) gets the documented `''` sentinel and never a
+   * fallback organization the request did not select (#10188).
+   */
+  function resolveExtensionContextScope(
+    ctx: CrudCtx,
+    auth: NonNullable<CrudCtx['auth']>,
+  ): { organizationId: string; tenantId: string } {
+    return {
+      organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? '',
+      tenantId: auth.tenantId ?? '',
+    }
+  }
+
+  /**
    * Build enricher context from CRUD context and resolve user features for ACL gating.
    * Returns null if enrichers are not configured or auth is missing.
    */
@@ -1487,8 +1543,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     const userFeatures = await resolveUserFeaturesOnce(ctx)
 
     return {
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? '',
-      tenantId: ctx.auth.tenantId ?? '',
+      ...resolveExtensionContextScope(ctx, ctx.auth),
       userId: ctx.auth.sub,
       em: ctx.container.resolve('em') as EntityManager,
       container: ctx.container,
@@ -1521,8 +1576,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     if (!ctx.auth) return null
     return {
       userId: ctx.auth.sub,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? '',
-      tenantId: ctx.auth.tenantId ?? '',
+      ...resolveExtensionContextScope(ctx, ctx.auth),
       em: ctx.container.resolve('em') as EntityManager,
       container: ctx.container,
       userFeatures: await resolveUserFeatures(ctx),
