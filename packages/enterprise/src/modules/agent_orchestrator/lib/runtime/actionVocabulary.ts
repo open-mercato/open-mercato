@@ -1,4 +1,8 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  getWorkflowSafeCommand,
+  type WorkflowSafeCommandRisk,
+} from '@open-mercato/shared/modules/workflows/safe-commands'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'action-vocabulary' })
 
@@ -124,4 +128,20 @@ export function isEffectWithinVocabulary(
   }
   if (commandId && vocabulary.commandIds.has(commandId)) return true
   return vocabulary.activityTypeIds.has(actionType)
+}
+
+/**
+ * The SERVER-side risk tier of an action type, declared by the module that owns the
+ * workflow-safe command it effects. The command is found the way `executeProposal`
+ * finds it: through `actionCommandMap` when the caller maps the type, otherwise the
+ * type itself names the command. `null` when nothing on the server declares one —
+ * the auto-approval policy then treats the action as `high`. Never read from the
+ * agent's output: an agent can be steered into calling a dangerous action `low`.
+ */
+export function resolveServerActionRisk(
+  actionType: string,
+  actionCommandMap?: Readonly<Record<string, string>> | null,
+): WorkflowSafeCommandRisk | null {
+  const commandId = actionCommandMap?.[actionType] ?? actionType
+  return getWorkflowSafeCommand(commandId)?.risk ?? null
 }

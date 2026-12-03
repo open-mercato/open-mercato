@@ -20,13 +20,13 @@ import {
   CustomerCompanyProfile,
   CustomerDeal,
   CustomerDealCompanyLink,
+  CustomerLabelAssignment,
   CustomerActivity,
   CustomerInteraction,
   CustomerTodoLink,
   CustomerEntity,
   CustomerPersonCompanyLink,
   CustomerPersonProfile,
-  CustomerTagAssignment,
 } from '../data/entities'
 import {
   captureInteractionRestoreDetails,
@@ -40,6 +40,12 @@ import {
   restoreEntityLabelAssignments,
   type LabelAssignmentRestoreSnapshot,
 } from './entityLabelAssignments'
+import { emitEntityChildDeleteEffects, loadEntityChildIndexEntries, removeEntityChildren, requireEntityCleanupAccess } from './entityChildren'
+import {
+  removeCustomerDeleteDependencies,
+  restoreCustomerDeleteDependencies,
+  type CustomerDeleteDependenciesSnapshot,
+} from './entityDeleteDependencies'
 import {
   companyCreateSchema,
   companyUpdateSchema,
@@ -57,6 +63,7 @@ import {
   syncEntityTags,
   loadEntityTagIds,
   shouldBumpOptimisticLockVersion,
+  resolveCreatorUserId,
   emitQueryIndexDeleteEvents,
   emitQueryIndexUpsertEvents,
   type QueryIndexEventEntry,
@@ -137,6 +144,22 @@ function companyEntityIndexEntry(entity: CustomerEntity): QueryIndexEventEntry {
     recordId: entity.id,
     tenantId: entity.tenantId,
     organizationId: entity.organizationId,
+  }
+}
+
+async function assertCompanyHasNoBlockingDependents(
+  em: EntityManager,
+  company: CustomerEntity,
+  undoContext?: CommandRuntimeContext,
+): Promise<void> {
+  const scope = { tenantId: company.tenantId, organizationId: company.organizationId }
+  const personLinks = await em.count(CustomerPersonCompanyLink, { company, deletedAt: null, ...scope })
+  const dealLinks = await em.count(CustomerDealCompanyLink, { company })
+  const directPeople = await em.count(CustomerPersonProfile, { company, ...scope })
+  if (personLinks > 0 || dealLinks > 0 || directPeople > 0) {
+    if (undoContext) await requireEntityCleanupAccess(em, company, undoContext, 'customers.companies.manage')
+    const { translate } = await resolveTranslations()
+    throw buildCompanyHasDependentsError(translate, { personLinks, dealLinks, directPeople })
   }
 }
 
@@ -222,6 +245,7 @@ type CompanySnapshot = {
     displayName: string
     description: string | null
     ownerUserId: string | null
+    createdByUserId: string | null
     primaryEmail: string | null
     primaryPhone: string | null
     status: string | null
@@ -269,6 +293,7 @@ type CompanyUndoPayload = {
   before?: CompanySnapshot | null
   after?: CompanySnapshot | null
   labelAssignments?: LabelAssignmentRestoreSnapshot[]
+  dependencies?: CustomerDeleteDependenciesSnapshot
 }
 
 async function loadCompanySnapshot(
@@ -342,6 +367,7 @@ async function loadCompanySnapshot(
       displayName: entity.displayName,
       description: entity.description ?? null,
       ownerUserId: entity.ownerUserId ?? null,
+      createdByUserId: entity.createdByUserId ?? null,
       primaryEmail: entity.primaryEmail ?? null,
       primaryPhone: entity.primaryPhone ?? null,
       status: entity.status ?? null,
@@ -476,10 +502,11 @@ async function setCompanyCustomFields(
   profileId: string,
   organizationId: string,
   tenantId: string,
-  values: Record<string, unknown>
+  values: Record<string, unknown>,
+  transactionalEm?: EntityManager,
 ) {
   if (!values || !Object.keys(values).length) return
-  const em = (ctx.container.resolve('em') as EntityManager)
+  const em = transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
   const routing = await resolveCompanyCustomFieldRouting(em, tenantId, organizationId)
   const entityScoped: Record<string, unknown> = {}
   const profileScoped: Record<string, unknown> = {}
@@ -498,6 +525,7 @@ async function setCompanyCustomFields(
       organizationId,
       tenantId,
       values: entityScoped,
+      transactionalEm,
       notify: false,
     })
   }
@@ -509,6 +537,7 @@ async function setCompanyCustomFields(
       organizationId,
       tenantId,
       values: profileScoped,
+      transactionalEm,
       notify: false,
     })
   }
@@ -549,6 +578,7 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
     const nextInteractionIcon = normalizeOptionalString(parsed.nextInteraction?.icon)
     const nextInteractionColor = normalizeHexColor(parsed.nextInteraction?.color)
     const primaryPhone = normalizeOptionalString(parsed.primaryPhone)
+    const createdByUserId = resolveCreatorUserId(ctx, { tenantId: parsed.tenantId })
     const entity = em.create(CustomerEntity, {
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
@@ -556,6 +586,7 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
       displayName: parsed.displayName,
       description: parsed.description ?? null,
       ownerUserId: parsed.ownerUserId ?? null,
+      createdByUserId,
       primaryEmail: parsed.primaryEmail ?? null,
       primaryPhone,
       status: parsed.status ?? null,
@@ -594,8 +625,8 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
         em.persist(profile)
       },
       () => syncEntityTags(em, entity, parsed.tags),
+      () => setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, custom, em),
     ], { transaction: true })
-    await setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, custom)
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -640,35 +671,46 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
     const entityId = logEntry?.resourceId
     if (!entityId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const entity = await findScopedCustomerCommandRecord(em, CustomerEntity, { id: entityId }, undefined, ctx)
-    if (!entity) return
-    const profile = await findOneWithDecryption(em, CustomerCompanyProfile, { entity, tenantId: entity.tenantId, organizationId: entity.organizationId }, undefined, {
-      tenantId: entity.tenantId,
-      organizationId: entity.organizationId,
-    })
-    const identifiers = {
-      id: payload?.after?.profile.id ?? profile?.id ?? entity.id,
-      organizationId: entity.organizationId,
-      tenantId: entity.tenantId,
-    }
-    await withAtomicFlush(em, [
-      async () => {
-        await em.nativeDelete(CustomerCompanyProfile, { entity, organizationId: entity.organizationId, tenantId: entity.tenantId })
-        await em.nativeDelete(CustomerTagAssignment, { entity, organizationId: entity.organizationId, tenantId: entity.tenantId })
-        em.remove(entity)
-      },
-    ], { transaction: true })
+    let removed: { entity: CustomerEntity; profileId: string; indexDeletes: QueryIndexEventEntry[] } | undefined
+    await withAtomicFlush(em, [async () => {
+      const entity = await findScopedCustomerCommandRecord(
+        em, CustomerEntity, { id: entityId, kind: 'company' }, { lockMode: LockMode.PESSIMISTIC_WRITE }, ctx,
+      )
+      if (!entity) return
+      const scope = { tenantId: entity.tenantId, organizationId: entity.organizationId }
+      const deletedPersonLinks = { company: entity, deletedAt: { $ne: null }, ...scope }
+      await assertCompanyHasNoBlockingDependents(em, entity, ctx)
+      const indexDeletes = await loadEntityChildIndexEntries(em, entity)
+      if (indexDeletes.length || await em.count(CustomerLabelAssignment, { entity, ...scope })
+        || await em.count(CustomerPersonCompanyLink, deletedPersonLinks)) {
+        await requireEntityCleanupAccess(em, entity, ctx, 'customers.companies.manage')
+      }
+      const profile = await findOneWithDecryption(em, CustomerCompanyProfile, { entity, ...scope }, undefined, scope)
+      const labels = await removeEntityLabelAssignments(em, entity)
+      await removeEntityChildren(em, entity)
+      await em.nativeDelete(CustomerPersonCompanyLink, deletedPersonLinks)
+      await em.nativeDelete(CustomerCompanyProfile, { entity, ...scope })
+      em.remove(entity)
+      removed = {
+        entity,
+        profileId: payload?.after?.profile.id ?? profile?.id ?? entity.id,
+        indexDeletes: [...indexDeletes, ...labelAssignmentIndexEntries(entity, labels)],
+      }
+    }], { transaction: true })
+    if (!removed) return
+    const { entity, profileId, indexDeletes } = removed
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudUndoSideEffects({
       dataEngine: de,
       action: 'deleted',
       entity,
-      identifiers,
+      identifiers: { id: profileId, organizationId: entity.organizationId, tenantId: entity.tenantId },
       indexer: companyCrudIndexer,
       events: companyCrudEvents,
     })
     await emitQueryIndexDeleteEvents(ctx, [companyEntityIndexEntry(entity)])
+    await emitEntityChildDeleteEffects(ctx, entity, indexDeletes)
   },
   redo: async ({ logEntry, ctx }) => {
     const redoSnapshot = resolveRedoSnapshot<CompanySnapshot>(logEntry)
@@ -697,6 +739,7 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
         displayName: after.entity.displayName,
         description: after.entity.description,
         ownerUserId: after.entity.ownerUserId,
+        createdByUserId: after.entity.createdByUserId ?? null,
         primaryEmail: after.entity.primaryEmail,
         primaryPhone: after.entity.primaryPhone,
         status: after.entity.status,
@@ -769,7 +812,7 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
     const restoredProfile = profile
 
     await withAtomicFlush(em, [
-      () => syncEntityTags(em, restoredEntity, after.tagIds),
+      () => syncEntityTags(em, restoredEntity, after.tagIds, { ignoreMissing: true }),
     ], { transaction: true })
 
     const restoreValues = buildCustomFieldResetMap(after.custom, undefined)
@@ -796,7 +839,7 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
   },
 }
 
-const updateCompanyCommand: CommandHandler<CompanyUpdateInput, { entityId: string }> = {
+const updateCompanyCommand = {
   id: 'customers.companies.update',
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(companyUpdateSchema, rawInput)
@@ -804,7 +847,11 @@ const updateCompanyCommand: CommandHandler<CompanyUpdateInput, { entityId: strin
     const snapshot = await loadCompanySnapshot(em, parsed.id, ctx)
     return snapshot ? { before: snapshot } : {}
   },
-  async execute(rawInput, ctx) {
+  async execute(
+    rawInput: CompanyUpdateInput,
+    ctx: CommandRuntimeContext,
+    ignoreMissingTags = false,
+  ): Promise<{ entityId: string; updatedAt: Date }> {
     const { parsed: parsedInput, custom } = parseWithCustomFields(companyUpdateSchema, rawInput)
     const parsed = withExactAmounts(parsedInput, rawInput, ['annualRevenue'] as const)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -873,10 +920,9 @@ const updateCompanyCommand: CommandHandler<CompanyUpdateInput, { entityId: strin
           record.updatedAt = new Date()
         }
       },
-      () => syncEntityTags(em, record, parsed.tags),
+      () => syncEntityTags(em, record, parsed.tags, { ignoreMissing: ignoreMissingTags }),
+      () => setCompanyCustomFields(ctx, record.id, profile.id, record.organizationId, record.tenantId, custom, em),
     ], { transaction: true })
-
-    await setCompanyCustomFields(ctx, record.id, profile.id, record.organizationId, record.tenantId, custom)
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -944,6 +990,7 @@ const updateCompanyCommand: CommandHandler<CompanyUpdateInput, { entityId: strin
         displayName: before.entity.displayName,
         description: before.entity.description,
         ownerUserId: before.entity.ownerUserId,
+        createdByUserId: before.entity.createdByUserId ?? null,
         primaryEmail: before.entity.primaryEmail,
         primaryPhone: before.entity.primaryPhone,
         status: before.entity.status,
@@ -1014,7 +1061,7 @@ const updateCompanyCommand: CommandHandler<CompanyUpdateInput, { entityId: strin
     }
 
     await em.flush()
-    await syncEntityTags(em, entity, before.tagIds)
+    await syncEntityTags(em, entity, before.tagIds, { ignoreMissing: true })
     await em.flush()
 
     await em.nativeDelete(CustomerDealCompanyLink, { company: entity })
@@ -1088,11 +1135,14 @@ const updateCompanyCommand: CommandHandler<CompanyUpdateInput, { entityId: strin
       await setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, resetValues)
     }
   },
-}
+  redo({ input, ctx }): Promise<{ entityId: string }> {
+    return updateCompanyCommand.execute(input, ctx, true)
+  },
+} satisfies CommandHandler<CompanyUpdateInput, { entityId: string }>
 
 const deleteCompanyCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },
-  { entityId: string; labelAssignments?: LabelAssignmentRestoreSnapshot[] }
+  { entityId: string; labelAssignments?: LabelAssignmentRestoreSnapshot[]; dependencies?: CustomerDeleteDependenciesSnapshot }
 > =
   {
     id: 'customers.companies.delete',
@@ -1107,7 +1157,7 @@ const deleteCompanyCommand: CommandHandler<
       const baseEm = (ctx.container.resolve('em') as EntityManager).fork()
       const snapshot = await loadCompanySnapshot(baseEm, id, ctx)
 
-      const { record, profile, labelAssignments } = await baseEm.transactional(async (em) => {
+      const { record, profile, labelAssignments, dependencies } = await baseEm.transactional(async (em) => {
         // Lock the entity row first, before any dependent check or child
         // cleanup, so a concurrent insert of a child row (label assignment,
         // person link, deal link, direct person, etc.) serializes behind
@@ -1128,22 +1178,7 @@ const deleteCompanyCommand: CommandHandler<
           organizationId: record.organizationId,
           tenantId: record.tenantId,
         }
-        const personLinks = await em.count(CustomerPersonCompanyLink, {
-          company: record,
-          deletedAt: null,
-          ...dependentScope,
-        })
-        const dealLinks = await em.count(CustomerDealCompanyLink, {
-          company: record,
-        })
-        const directPeople = await em.count(CustomerPersonProfile, {
-          company: record,
-          ...dependentScope,
-        })
-        if (personLinks > 0 || dealLinks > 0 || directPeople > 0) {
-          const { translate } = await resolveTranslations()
-          throw buildCompanyHasDependentsError(translate, { personLinks, dealLinks, directPeople })
-        }
+        await assertCompanyHasNoBlockingDependents(em, record)
 
         const profile = await findOneWithDecryption(em, CustomerCompanyProfile, { entity: record, tenantId: record.tenantId, organizationId: record.organizationId }, undefined, {
           tenantId: record.tenantId,
@@ -1160,18 +1195,14 @@ const deleteCompanyCommand: CommandHandler<
           ...dependentScope,
         })
         await em.nativeDelete(CustomerDealCompanyLink, { company: record })
-        await em.nativeDelete(CustomerActivity, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
-        await em.nativeDelete(CustomerInteraction, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
-        await em.nativeDelete(CustomerTodoLink, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
         await em.nativeDelete(CustomerCompanyProfile, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
-        await em.nativeDelete(CustomerAddress, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
-        await em.nativeDelete(CustomerComment, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
-        await em.nativeDelete(CustomerTagAssignment, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
+        await removeEntityChildren(em, record)
         if (profile) {
           await em.nativeDelete(CustomFieldValue, { entityId: COMPANY_ENTITY_ID, recordId: profile.id })
         }
         await em.nativeDelete(CustomFieldValue, { entityId: CUSTOMER_ENTITY_ID, recordId: record.id })
         const labelAssignments = await removeEntityLabelAssignments(em, record)
+        const dependencies = await removeCustomerDeleteDependencies(em, record)
         const txEntity = await findOneWithDecryption(
           em,
           CustomerEntity,
@@ -1180,7 +1211,7 @@ const deleteCompanyCommand: CommandHandler<
           { tenantId: record.tenantId, organizationId: record.organizationId },
         )
         if (txEntity) em.remove(txEntity)
-        return { record, profile, labelAssignments }
+        return { record, profile, labelAssignments, dependencies }
       })
 
       const indexDeletes: QueryIndexEventEntry[] = []
@@ -1268,7 +1299,7 @@ const deleteCompanyCommand: CommandHandler<
       await emitQueryIndexDeleteEvents(ctx, labelAssignmentIndexEntries(record, labelAssignments))
       await emitQueryIndexUpsertEvents(ctx, memberUpserts)
       await emitQueryIndexUpsertEvents(ctx, dealUpserts)
-      return { entityId: record.id, labelAssignments }
+      return { entityId: record.id, labelAssignments, ...(dependencies && { dependencies }) }
     },
     buildLog: async ({ result, snapshots }) => {
       const before = snapshots.before as CompanySnapshot | undefined
@@ -1285,6 +1316,7 @@ const deleteCompanyCommand: CommandHandler<
           undo: {
             before,
             labelAssignments: result?.labelAssignments,
+            dependencies: result?.dependencies,
           } satisfies CompanyUndoPayload,
         },
       }
@@ -1308,6 +1340,7 @@ const deleteCompanyCommand: CommandHandler<
           displayName: before.entity.displayName,
           description: before.entity.description,
           ownerUserId: before.entity.ownerUserId,
+          createdByUserId: before.entity.createdByUserId ?? null,
           primaryEmail: before.entity.primaryEmail,
           primaryPhone: before.entity.primaryPhone,
           status: before.entity.status,
@@ -1386,7 +1419,7 @@ const deleteCompanyCommand: CommandHandler<
       let restoredLabelAssignments: LabelAssignmentRestoreSnapshot[] = []
 
       await withAtomicFlush(em, [
-        () => syncEntityTags(em, entity, before.tagIds),
+        () => syncEntityTags(em, entity, before.tagIds, { ignoreMissing: true }),
         async () => {
           const relatedDealIds = new Set<string>()
           for (const link of beforeDeals) relatedDealIds.add(link.dealId)
@@ -1556,6 +1589,7 @@ const deleteCompanyCommand: CommandHandler<
         },
         async () => {
           restoredLabelAssignments = await restoreEntityLabelAssignments(em, entity, payload?.labelAssignments)
+          await restoreCustomerDeleteDependencies(em, entity, payload?.dependencies)
         },
       ], { transaction: true })
 

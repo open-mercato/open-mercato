@@ -1,3 +1,4 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -26,7 +27,7 @@ export function getWebhookQueue(queueName: string = WEBHOOK_DELIVERIES_QUEUE): Q
 }
 
 async function ensureLocalWebhookQueueWorkerStarted(): Promise<void> {
-  if (process.env.QUEUE_STRATEGY === 'async') return
+  if (resolveQueueStrategySetting() === 'async') return
 
   const globalStore = globalThis as typeof globalThis & {
     [LOCAL_WORKER_PROMISE_KEY]?: Promise<void>
@@ -83,8 +84,8 @@ export function getInboundDispatchQueue(
   return created
 }
 
-async function ensureLocalInboundQueueWorkerStarted(): Promise<void> {
-  if (process.env.QUEUE_STRATEGY === 'async') return
+export async function ensureLocalInboundQueueWorkerStarted(): Promise<void> {
+  if (resolveQueueStrategySetting() === 'async') return
 
   const globalStore = globalThis as typeof globalThis & {
     [LOCAL_INBOUND_WORKER_PROMISE_KEY]?: Promise<void>
@@ -119,9 +120,14 @@ async function ensureLocalInboundQueueWorkerStarted(): Promise<void> {
   await globalStore[LOCAL_INBOUND_WORKER_PROMISE_KEY]
 }
 
-export async function enqueueInboundDispatch(job: InboundDispatchJob): Promise<string> {
+export async function enqueueInboundDispatch(
+  job: InboundDispatchJob,
+  options?: { startLocalWorker?: boolean; jobId?: string; timeoutMs?: number },
+): Promise<string> {
   const queue = getInboundDispatchQueue()
-  const jobId = await queue.enqueue(job)
-  await ensureLocalInboundQueueWorkerStarted()
+  const jobId = options?.jobId !== undefined || options?.timeoutMs !== undefined
+    ? await queue.enqueue(job, { jobId: options.jobId, timeoutMs: options.timeoutMs })
+    : await queue.enqueue(job)
+  if (options?.startLocalWorker !== false) await ensureLocalInboundQueueWorkerStarted()
   return jobId
 }

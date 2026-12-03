@@ -11,6 +11,51 @@ import type {
   UpdateEnforcementPolicyInput,
 } from '../data/validators'
 import { emitSecurityEvent } from '../events'
+import {
+  resolveEffectiveEnforcement,
+  type EnforcementPolicyLayer,
+} from '../lib/enforcement-precedence'
+
+function readStringList(value: unknown): string[] {
+  const parsed = typeof value === 'string' ? safeParseJson(value) : value
+  if (!Array.isArray(parsed)) return []
+  return parsed.filter((item): item is string => typeof item === 'string' && item.length > 0)
+}
+
+function normalizeMethodList(value: unknown): string[] | null {
+  const list = readStringList(value)
+  return list.length > 0 ? Array.from(new Set(list)) : null
+}
+
+function safeParseJson(value: string): unknown {
+  try {
+    return JSON.parse(value)
+  } catch {
+    return null
+  }
+}
+
+function readCompliancePolicyLayers(value: unknown): EnforcementPolicyLayer[] {
+  const parsed = typeof value === 'string' ? safeParseJson(value) : value
+  if (!Array.isArray(parsed)) return []
+  const layers: EnforcementPolicyLayer[] = []
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== 'object') continue
+    const record = entry as Record<string, unknown>
+    const scope = Object.values(EnforcementScope).find((candidate) => candidate === record.scope)
+    if (!scope) continue
+    const deadlineMs = typeof record.deadlineMs === 'number' ? record.deadlineMs : Number(record.deadlineMs ?? NaN)
+    layers.push({
+      scope,
+      isEnforced: record.isEnforced === true,
+      allowedMethods: normalizeMethodList(record.allowedMethods),
+      enforcementDeadline: record.deadlineMs === null || record.deadlineMs === undefined || Number.isNaN(deadlineMs)
+        ? null
+        : new Date(deadlineMs),
+    })
+  }
+  return layers
+}
 
 type EnforcementResult = {
   enforced: boolean
@@ -326,31 +371,72 @@ export class MfaEnforcementService {
   }
 
   async checkUserCompliance(userId: string): Promise<UserCompliance> {
-    const policy = await this.getEffectivePolicyForUser(userId)
-    if (!policy || !policy.isEnforced) {
+    const [row] = await this.em.execute<Array<{
+      policies: unknown
+      method_types: unknown
+    }>>(`
+      select coalesce((
+               select jsonb_agg(jsonb_build_object(
+                 'scope', policy.scope,
+                 'isEnforced', policy.is_enforced,
+                 'allowedMethods', policy.allowed_methods,
+                 'deadlineMs', (extract(epoch from policy.enforcement_deadline) * 1000)::double precision
+               ))
+               from (
+                 select distinct on (scope) scope, is_enforced, allowed_methods, enforcement_deadline
+                 from mfa_enforcement_policies
+                 where account.tenant_id is not null and deleted_at is null and (
+                   (scope = ? and tenant_id = account.tenant_id and organization_id = account.organization_id)
+                   or (scope = ? and tenant_id = account.tenant_id and organization_id is null)
+                   or (scope = ? and tenant_id is null and organization_id is null)
+                 )
+                 order by scope, updated_at desc
+               ) as policy
+             ), '[]'::jsonb) as policies,
+             coalesce((
+               select jsonb_agg(distinct method.type)
+               from user_mfa_methods as method
+               where method.user_id = account.id
+                 and method.tenant_id = account.tenant_id
+                 and method.is_active = true
+                 and method.deleted_at is null
+             ), '[]'::jsonb) as method_types
+      from users as account
+      where account.id = ? and account.deleted_at is null
+    `, [
+      EnforcementScope.ORGANISATION,
+      EnforcementScope.TENANT,
+      EnforcementScope.PLATFORM,
+      userId,
+    ])
+    if (!row) {
+      throw new MfaEnforcementServiceError('User not found', 404)
+    }
+
+    const effective = resolveEffectiveEnforcement(readCompliancePolicyLayers(row.policies))
+    if (!effective.enforced) {
       return { compliant: true, enforced: false }
     }
 
-    const methodFilter = this.buildAllowedMethodsFilter(policy.allowedMethods ?? null)
-    const methodCount = await this.em.count(UserMfaMethod, {
-      userId,
-      isActive: true,
-      deletedAt: null,
-      ...methodFilter,
-    })
+    const methodTypes = readStringList(row.method_types)
+    const allowedMethods = effective.allowedMethods
+    const compliant = allowedMethods
+      ? methodTypes.some((type) => allowedMethods.includes(type))
+      : methodTypes.length > 0
 
     return {
-      compliant: methodCount > 0,
+      compliant,
       enforced: true,
-      deadline: policy.enforcementDeadline ?? undefined,
+      deadline: effective.enforcementDeadline ?? undefined,
     }
   }
 
   async getEffectivePolicyForUser(userId: string): Promise<MfaEnforcementPolicy | null> {
     const user = await this.findUserById(userId)
-    if (!user?.tenantId) {
+    if (!user) {
       throw new MfaEnforcementServiceError('User not found', 404)
     }
+    if (!user.tenantId) return null
 
     return this.resolveEffectivePolicy(user.tenantId, user.organizationId ?? undefined)
   }
@@ -359,19 +445,36 @@ export class MfaEnforcementService {
     tenantId: string,
     orgId?: string,
   ): Promise<MfaEnforcementPolicy | null> {
-    if (orgId) {
-      const organizationPolicy = await this.findPolicyByScope(
-        EnforcementScope.ORGANISATION,
-        tenantId,
-        orgId,
-      )
-      if (organizationPolicy) return organizationPolicy
-    }
+    const [organizationPolicy, tenantPolicy, platformPolicy] = await Promise.all([
+      orgId ? this.findPolicyByScope(EnforcementScope.ORGANISATION, tenantId, orgId) : Promise.resolve(null),
+      this.findPolicyByScope(EnforcementScope.TENANT, tenantId, undefined),
+      this.findPolicyByScope(EnforcementScope.PLATFORM, undefined, undefined),
+    ])
+    const effective = resolveEffectiveEnforcement([platformPolicy, tenantPolicy, organizationPolicy])
+    const policy = effective.policy
+    if (!policy || !effective.enforced) return policy
 
-    const tenantPolicy = await this.findPolicyByScope(EnforcementScope.TENANT, tenantId, undefined)
-    if (tenantPolicy) return tenantPolicy
+    const sameMethods = JSON.stringify(normalizeMethodList(policy.allowedMethods))
+      === JSON.stringify(effective.allowedMethods)
+    const sameDeadline = (policy.enforcementDeadline?.getTime() ?? null)
+      === (effective.enforcementDeadline?.getTime() ?? null)
+    if (sameMethods && sameDeadline) return policy
 
-    return this.findPolicyByScope(EnforcementScope.PLATFORM, undefined, undefined)
+    const view = new MfaEnforcementPolicy()
+    Object.assign(view, {
+      id: policy.id,
+      scope: policy.scope,
+      tenantId: policy.tenantId ?? null,
+      organizationId: policy.organizationId ?? null,
+      isEnforced: true,
+      allowedMethods: effective.allowedMethods,
+      enforcementDeadline: effective.enforcementDeadline,
+      enforcedBy: policy.enforcedBy,
+      createdAt: policy.createdAt,
+      updatedAt: policy.updatedAt,
+      deletedAt: policy.deletedAt ?? null,
+    })
+    return view
   }
 
   private assertCreatePolicyScope(

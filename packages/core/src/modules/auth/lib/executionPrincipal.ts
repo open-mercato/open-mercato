@@ -51,6 +51,7 @@ export type ProvisionExecutionPrincipalInput = {
    * whole point of re-scoping on every save.
    */
   mergeFeatures?: boolean
+  transactionalEm?: EntityManager
 }
 
 /**
@@ -117,9 +118,7 @@ export async function provisionExecutionPrincipal(
   const roleName = executionPrincipalRoleName(principalKey, namePrefix)
   const principalEmail = executionPrincipalEmail(principalKey, organizationId, namePrefix)
 
-  const em = (container.resolve('em') as EntityManager).fork()
-
-  return em.transactional(async (trx) => {
+  const provision = async (trx: EntityManager) => {
     let role = await findOneWithDecryption(
       trx,
       Role,
@@ -213,7 +212,10 @@ export async function provisionExecutionPrincipal(
     }
 
     return { userId: user.id, roleId: role.id }
-  })
+  }
+
+  if (input.transactionalEm) return provision(input.transactionalEm)
+  return (container.resolve('em') as EntityManager).fork().transactional(provision)
 }
 
 /**

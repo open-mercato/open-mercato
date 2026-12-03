@@ -14,6 +14,19 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveFeatureCheckContext: jest.fn(async ({ auth }: { auth: { tenantId: string; orgId: string | null } }) => ({
+    organizationId: auth.orgId,
+    scope: {
+      selectedId: auth.orgId,
+      filterIds: auth.orgId ? [auth.orgId] : null,
+      allowedIds: null,
+      tenantId: auth.tenantId,
+    },
+    allowedOrganizationIds: null,
+  })),
+}))
+
 const TENANT_A = '11111111-1111-4111-8111-111111111111'
 const ORG_A = '22222222-2222-4222-8222-222222222222'
 const ORG_B = '33333333-3333-4333-8333-333333333333'
@@ -63,6 +76,7 @@ function createKyselyFake(rows: Row[]) {
       const cell = row[key]
       if (op === 'is') return cell === null
       if (op === '=') return cell === value
+      if (op === 'in') return Array.isArray(value) && value.includes(cell)
       return false
     }
   }
@@ -134,6 +148,11 @@ function seedRow(overrides: Partial<Row>): Row {
 type RunRow = { id: string; agentId: string; agentVersion: string | null; organizationId: string }
 type ProposalRow = { id: string; runId: string; agentId: string; workflowInstanceId: string | null; organizationId: string }
 
+const rbacService = {
+  userHasAllFeatures: jest.fn(async () => false),
+  resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: false, organizationIds: [] })),
+}
+
 async function setup(
   rows: Row[],
   decrypt: (row: Row) => Partial<Row> = () => ({}),
@@ -159,6 +178,7 @@ async function setup(
   ;(createRequestContainer as jest.Mock).mockResolvedValue({
     resolve: (token: string) => {
       if (token === 'em') return { fork: () => ({ getKysely: () => kysely }) }
+      if (token === 'rbacService') return rbacService
       return null
     },
   })
@@ -173,6 +193,56 @@ const params = Promise.resolve({ humanUserId: HUMAN })
 describe('GET /api/agent_orchestrator/audit/by-instigator/:humanUserId', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    rbacService.userHasAllFeatures.mockResolvedValue(false)
+    rbacService.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false, organizationIds: [] })
+  })
+
+  it('returns 403 for another user\'s chain when the caller lacks audit_logs.view_tenant', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: OTHER_HUMAN, tenantId: TENANT_A, orgId: ORG_A })
+    await setup([seedRow({ id: 'direct-1', actor_user_id: HUMAN })])
+
+    const res = await GET(makeRequest(), { params })
+
+    expect(res.status).toBe(403)
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(OTHER_HUMAN, ['audit_logs.view_tenant'], {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+    })
+  })
+
+  it('returns another user\'s chain when the caller holds audit_logs.view_tenant in the read organization', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: OTHER_HUMAN, tenantId: TENANT_A, orgId: ORG_A })
+    rbacService.userHasAllFeatures.mockResolvedValue(true)
+    await setup([seedRow({ id: 'direct-1', actor_user_id: HUMAN })])
+
+    const res = await GET(makeRequest(), { params })
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.items.map((item: { id: string }) => item.id)).toEqual(['direct-1'])
+  })
+
+  it('denies another user\'s tenant-wide chain unless the view_tenant grant is unrestricted', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: OTHER_HUMAN, tenantId: TENANT_A, orgId: null })
+    rbacService.userHasAllFeatures.mockResolvedValue(true)
+    await setup([seedRow({ id: 'direct-1', actor_user_id: HUMAN })])
+
+    expect((await GET(makeRequest(), { params })).status).toBe(403)
+
+    rbacService.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, organizationIds: [] })
+    expect((await GET(makeRequest(), { params })).status).toBe(200)
+  })
+
+  it('serves the caller\'s own chain without consulting audit_logs.view_tenant', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: HUMAN, tenantId: TENANT_A, orgId: ORG_A })
+    await setup([seedRow({ id: 'direct-1', actor_user_id: HUMAN })])
+
+    expect((await GET(makeRequest(), { params })).status).toBe(200)
+    expect(rbacService.userHasAllFeatures).not.toHaveBeenCalled()
   })
 
   it('returns actions a human caused directly AND via agents, tagged accordingly', async () => {
