@@ -34,13 +34,13 @@ export interface KmsService {
   /**
    * The legacy key lookup. Do not call directly: decrypt with {@link resolveReadDeks}, write with
    * {@link resolveWriteDek}, or use `TenantDataEncryptionService.getReadDeks()`/`getWriteDek()`.
-   * Kept with today's results for out-of-tree callers; `encryption-key-getter-callers.test.ts`
-   * keeps in-repo code off it.
+   * Kept with today's results for out-of-tree callers until at least 0.14.0;
+   * `encryption-key-getter-callers.test.ts` keeps in-repo code off it.
    */
   getTenantDek(tenantId: string): Promise<TenantDek | null>
   /**
    * The legacy key provisioning. Do not call directly: use {@link resolveWriteDek} with
-   * `createIfMissing`. Kept with today's results for out-of-tree callers.
+   * `createIfMissing`. Kept with today's results for out-of-tree callers until at least 0.14.0.
    */
   createTenantDek(tenantId: string): Promise<TenantDek | null>
   isHealthy(): boolean

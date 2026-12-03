@@ -327,7 +327,8 @@ export class TenantDataEncryptionService {
 
   /**
    * @deprecated Use `getReadDeks(keyId)` to decrypt and `getWriteDek(keyId)` to choose the key a
-   * write seals under. Kept with today's results (the legacy key selection and cache).
+   * write seals under. Kept with today's results (the legacy key selection and cache); removal no
+   * earlier than 0.14.0.
    */
   async getDek(tenantId: string | null | undefined): Promise<TenantDek | null> {
     return this.getLegacyDek(tenantId)
@@ -395,7 +396,8 @@ export class TenantDataEncryptionService {
 
   /**
    * @deprecated Provisioning moves to the write-key resolver; until then keep using it only after
-   * `getWriteDek()` returned `null` on a write path. Kept with today's results.
+   * `getWriteDek()` returned `null` on a write path. Kept with today's results; removal no earlier
+   * than 0.14.0.
    */
   async createDek(tenantId: string): Promise<TenantDek | null> {
     const dek = await this.kms.createTenantDek(tenantId)
