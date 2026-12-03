@@ -1,0 +1,97 @@
+<!--meta
+{
+  "id": "s23", "order": 23, "label": "23 Wpłata częściowa",
+  "title": "Wpłata częściowa",
+  "task": "Klient zapłacił mniej niż wynoszą faktury; księgowa przypisuje wpłatę do jednej faktury i widzi, ile zostaje do zapłaty.",
+  "nav": "receivables", "crumb": "Wpłata częściowa", "url": "/backend/finance/receivables/payments/new",
+  "refs": ["SPEC-024 §Receivables", "Figma 14:35526"],
+  "notes": [
+    "Ten sam formularz co 09, ale wpłata jest mniejsza niż należności: system proponuje przypisanie do najstarszej faktury, a kafelek \"Nieprzypisane\" pokazuje 0,00 EUR, gdy cała wpłata jest rozliczona.",
+    "Paski w sekcji \"Pozostało na fakturach\" pokazują, jaka część każdej faktury pozostaje otwarta po zaksięgowaniu."
+  ],
+  "height": 984
+}
+meta-->
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Wpłata częściowa</h1><p>Nord GmbH, przelew 3 000 EUR</p></div></div>
+  <div class="fin-head-actions">
+    <a class="btn btn-primary" href="#s24" data-goto="s24">Zaksięguj wpłatę</a>
+  </div>
+</div>
+
+<div class="fin-form-grid c4">
+  <div class="fin-field"><label>Klient *</label><button class="fin-select" type="button"><span>Nord GmbH</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  <div class="fin-field"><label>Data księgowania *</label><button class="fin-select" type="button"><span>25 września 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  <div class="fin-field"><span class="label">Waluta wpłaty</span><span class="static">EUR</span></div>
+  <div class="fin-field"><span class="label">Rodzaj rozliczenia</span><span class="static">Wpłata częściowa</span></div>
+</div>
+
+<div class="fin-stack-sm">
+  <div class="fin-grid-3">
+    <div class="fin-kpi"><div class="h"><span>Kwota wpłaty</span><svg><use href="#ic-wallet-cards"/></svg></div><div class="v num">3 000,00 EUR</div><div class="s">Kwota otrzymanego przelewu</div></div>
+    <div class="fin-kpi"><div class="h"><span>Przypisano do faktur</span><svg><use href="#ic-file-text"/></svg></div><div class="v num">3 000,00 EUR</div><div class="s">Rozliczane dokumenty</div></div>
+    <div class="fin-kpi"><div class="h"><span>Nieprzypisane</span><svg><use href="#ic-clock"/></svg></div><div class="v num">0,00 EUR</div><div class="s">Pozostało do przypisania</div></div>
+  </div>
+  <div class="fin-bar s09-progress" role="progressbar" aria-label="Część wpłaty przypisana do faktur" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100"><i style="width:100%"></i></div>
+</div>
+
+<section class="fin-section s09-alloc">
+  <div class="fin-section-head">
+    <h2 class="fin-section-title"><svg><use href="#ic-file-text"/></svg>Przypisanie wpłaty do faktur</h2>
+    <div class="fin-section-actions"><button class="btn btn-outline" type="button">Wybierz faktury</button><span class="muted">2 faktury</span></div>
+  </div>
+  <table class="fin-table edit">
+    <thead><tr>
+      <th><span class="sort">Faktura <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th><span class="sort">Termin płatności <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="right"><span class="sort">Do zapłaty (EUR) <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="right w-in"><span class="sort">Przypisz (EUR) * <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="right"><span class="sort">Saldo po (EUR) <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+    </tr></thead>
+    <tbody>
+      <tr>
+        <td><a class="link u" href="#s09-faktura" data-goto="s09-faktura">FS/2026/094</a></td>
+        <td class="num">25 wrz 2026</td>
+        <td class="right num">6 400,00</td>
+        <td class="w-in"><div class="fin-input right num">3 000,00</div></td>
+        <td class="right num">3 400,00</td>
+      </tr>
+      <tr>
+        <td><a class="link u" href="#s09-faktura" data-goto="s09-faktura">FS/2026/087</a></td>
+        <td class="num">24 wrz 2026</td>
+        <td class="right num">1 250,00</td>
+        <td class="w-in"><div class="fin-input right num">0,00</div></td>
+        <td class="right num">1 250,00</td>
+      </tr>
+    </tbody>
+  </table>
+  <div class="fin-table-foot"><b class="num">Łącznie do zapłaty: 7 650,00 EUR</b><b class="accent num">Przypisano: 3 000,00 EUR</b></div>
+</section>
+
+<div class="fin-grid-main-aside">
+  <section class="fin-section s09-overpay s09-remaining">
+    <div class="fin-section-head">
+      <h2 class="fin-section-title"><svg><use href="#ic-arrow-left-right"/></svg>Pozostało na fakturach</h2>
+      <b class="big num">4 650,00 EUR</b>
+    </div>
+    <div class="rows">
+      <div>
+        <div class="fin-between"><a class="fin-link u" href="#s09-faktura" data-goto="s09-faktura">FS/2026/094</a><b class="num">3 400,00 EUR</b></div>
+        <div class="fin-bar" role="progressbar" aria-label="FS/2026/094 — część pozostała do zapłaty" aria-valuenow="53" aria-valuemin="0" aria-valuemax="100"><i style="width:53%"></i></div>
+      </div>
+      <div>
+        <div class="fin-between"><a class="fin-link u" href="#s09-faktura" data-goto="s09-faktura">FS/2026/087</a><b class="num">1 250,00 EUR</b></div>
+        <div class="fin-bar" role="progressbar" aria-label="FS/2026/087 — część pozostała do zapłaty" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100"><i style="width:100%"></i></div>
+      </div>
+    </div>
+  </section>
+  <aside class="fin-section s09-summary">
+    <div class="fin-section-head"><h2 class="fin-section-title"><svg><use href="#ic-wallet-cards"/></svg>Podsumowanie zapisu</h2></div>
+    <div class="fin-kv dense">
+      <div><span class="small">Wpłata</span><span class="num">3 000,00 EUR</span></div>
+      <div><span class="small">Na faktury</span><span class="num">3 000,00 EUR</span></div>
+      <div><span class="small">Do przypisania</span><span class="num">0,00 EUR</span></div>
+    </div>
+    <div><span class="fin-pill ok"><svg><use href="#ic-circle-check"/></svg>Gotowe do zaksięgowania</span></div>
+  </aside>
+</div>

@@ -1,0 +1,89 @@
+<!--meta
+{
+  "id": "s18", "order": 18, "label": "18 Saldo konta",
+  "title": "Saldo konta",
+  "task": "Księgowa sprawdza saldo i obroty rachunku bankowego 131-01, przegląda ostatnie operacje i przechodzi do uzgodnienia lub historii zapisów.",
+  "nav": "ledger", "crumb": "Saldo konta", "url": "/backend/finance/accounts/131-01",
+  "refs": ["SPEC-024 §Account Balance", "Figma 14:34961"],
+  "notes": [
+    "Saldo i obroty liczone są z zapisów zaksięgowanych na koncie 131-01 w wybranym okresie; wykres pokazuje saldo narastająco od stycznia, z podświetlonym bieżącym miesiącem.",
+    "Operacje na liście prowadzą do dokumentów źródłowych: rozliczenia wpłaty (09), faktury zakupowej (03) i operacji bankowej bez dopasowania (20). \"Eksportuj historię\" otwiera wybór formatu (ekran 11b)."
+  ],
+  "height": 964
+}
+meta-->
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Saldo konta</h1><p>131-01 Rachunek bankowy PLN</p></div></div>
+  <div class="fin-head-actions">
+    <button class="btn btn-outline" type="button"><span>Wrzesień 2026</span><svg><use href="#ic-chevron-down"/></svg></button>
+    <a class="btn btn-primary" href="#s11-eksport" data-goto="s11-eksport">Eksportuj historię</a>
+  </div>
+</div>
+
+<section class="fin-hero">
+  <div class="fin-hero-wave" aria-hidden="true">
+    <svg viewBox="0 0 1168 112" preserveAspectRatio="none">
+      <path class="fill" d="M0 112 L0 96 C120 92 240 84 360 78 C480 72 600 68 720 60 C840 52 960 40 1080 28 L1168 20 L1168 112 Z"/>
+      <path class="line" d="M0 96 C120 92 240 84 360 78 C480 72 600 68 720 60 C840 52 960 40 1080 28 L1168 20"/>
+    </svg>
+  </div>
+  <div class="fin-hero-main">
+    <div class="fin-hero-label">Saldo rachunku <small>25 wrz 2026</small></div>
+    <div class="fin-hero-value num">824 180 zł</div>
+    <div class="fin-hero-delta"><b class="num">+122 280 zł</b> we wrześniu</div>
+    <div class="fin-hero-stats">
+      <div class="fin-stat"><span class="l">Obroty Winien</span><span class="v num">1 204 500 zł</span></div>
+      <div class="fin-stat"><span class="l">Obroty Ma</span><span class="v num">380 320 zł</span></div>
+      <div class="fin-stat"><span class="l">Waluta rachunku</span><span class="v">PLN</span></div>
+    </div>
+  </div>
+  <aside class="fin-hero-aside">
+    <h2>Rachunek 131-01</h2>
+    <a class="fin-todo" href="#s04" data-goto="s04"><svg class="t-icon"><use href="#ic-file-text"/></svg><span class="tx">Uzgodnij operacje</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+    <a class="fin-todo" href="#s12" data-goto="s12"><svg class="t-icon"><use href="#ic-wallet-cards"/></svg><span class="tx">Historia zapisów</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+    <a class="fin-todo" href="#s11-eksport" data-goto="s11-eksport"><svg class="t-icon"><use href="#ic-landmark"/></svg><span class="tx">Eksportuj historię</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+  </aside>
+</section>
+
+<div class="fin-grid-main-aside">
+  <div>
+    <div class="fin-chart-head">
+      <h2>Saldo rachunku w czasie</h2>
+      <button class="fin-select" type="button" style="width:auto;min-width:11.5rem"><span>2026 do września</span><svg><use href="#ic-chevron-down"/></svg></button>
+    </div>
+    <div class="fin-stats" style="margin-top:1rem">
+      <div class="fin-stat"><span class="l">Saldo na 1 września</span><span class="v num">701 900 zł</span></div>
+      <div class="fin-stat"><span class="l">Wpływy we wrześniu</span><span class="v num">185 600 zł</span></div>
+      <div class="fin-stat"><span class="l">Wypływy we wrześniu</span><span class="v num accent">63 320 zł</span></div>
+    </div>
+    <div class="fin-bars s18-chart" style="margin-top:1.5rem" role="img" aria-label="Saldo rachunku po miesiącach, kwoty w tys. zł">
+      <div class="y"><span>900</span><span>675</span><span>450</span><span>225</span><span>0</span></div>
+      <div class="fin-line">
+        <svg viewBox="0 0 720 144" preserveAspectRatio="none" aria-hidden="true">
+          <rect class="band" x="600" y="0" width="80" height="144"/>
+          <line class="grid" x1="0" y1="0.5" x2="720" y2="0.5"/>
+          <line class="grid" x1="0" y1="36.5" x2="720" y2="36.5"/>
+          <line class="grid" x1="0" y1="72.5" x2="720" y2="72.5"/>
+          <line class="grid" x1="0" y1="108.5" x2="720" y2="108.5"/>
+          <line class="grid" x1="0" y1="143.5" x2="720" y2="143.5"/>
+          <path class="area" d="M40 132.5 L120 117.4 L200 102.2 L280 87.1 L360 72 L440 56.9 L520 41.8 L600 26.6 L680 11.5 L680 144 L40 144 Z"/>
+          <path class="path" d="M40 132.5 L120 117.4 L200 102.2 L280 87.1 L360 72 L440 56.9 L520 41.8 L600 26.6 L680 11.5"/>
+          <circle class="pt" cx="40" cy="132.5" r="2.5"/><circle class="pt" cx="120" cy="117.4" r="2.5"/><circle class="pt" cx="200" cy="102.2" r="2.5"/>
+          <circle class="pt" cx="280" cy="87.1" r="2.5"/><circle class="pt" cx="360" cy="72" r="2.5"/><circle class="pt" cx="440" cy="56.9" r="2.5"/>
+          <circle class="pt" cx="520" cy="41.8" r="2.5"/><circle class="pt" cx="600" cy="26.6" r="2.5"/><circle class="pt" cx="680" cy="11.5" r="2.5"/>
+        </svg>
+      </div>
+      <div class="x"><span>sty</span><span>lut</span><span>mar</span><span>kwi</span><span>maj</span><span>cze</span><span>lip</span><span>sie</span><span>wrz</span></div>
+    </div>
+    <div class="fin-legend"><span><i class="b"></i> Saldo</span><span>Kwoty w tys. zł</span></div>
+  </div>
+  <aside class="fin-rail">
+    <h2>Ostatnie operacje</h2>
+    <div class="fin-list">
+      <div><div><a class="t link" href="#s09" data-goto="s09">Wpłata od klienta</a><div class="s">FS/2026/091</div></div><div class="r"><b class="num">+34 720 zł</b><small>25 wrz</small></div></div>
+      <div><div><a class="t link" href="#s03" data-goto="s03">Przelew do dostawcy</a><div class="s">FV/88/09/2026</div></div><div class="r"><b class="num">−12 300 zł</b><small>25 wrz</small></div></div>
+      <div><div><a class="t link" href="#s20" data-goto="s20">Opłata bankowa</a><div class="s">Prowizja rachunku</div></div><div class="r"><b class="num">−42 zł</b><small>24 wrz</small></div></div>
+      <div><div><a class="t link" href="#s09" data-goto="s09">Wpłata od klienta</a><div class="s">FS/2026/088</div></div><div class="r"><b class="num">+8 400 zł</b><small>23 wrz</small></div></div>
+    </div>
+  </aside>
+</div>

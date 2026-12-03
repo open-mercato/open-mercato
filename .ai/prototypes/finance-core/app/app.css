@@ -1,0 +1,63 @@
+/* Working-prototype additions on top of finance.css (shell layout, native controls, toasts, palette). */
+html, body { height: 100%; }
+body.app-body { margin: 0; background: var(--background); }
+#app.fin-app { height: 100vh; min-height: 0; grid-template-rows: 100vh; }
+#app.fin-app .fin-sidebar { overflow-y: auto; }
+#app.fin-app .fin-main { height: 100vh; overflow-y: auto; position: relative; }
+#app.fin-app .fin-topbar { position: sticky; top: 0; z-index: var(--z-index-sticky); }
+#app.nav-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
+#app.nav-collapsed .fin-sidebar { display: none; }
+#app .fin-page { min-height: calc(100vh - 4rem); }
+#app .fin-hero { margin: 0 -2rem; flex: none; }
+#app .fin-page > * { flex-shrink: 0; }
+#app .fin-crumbs { min-width: 0; flex: 0 1 auto; overflow: hidden; }
+#app .fin-crumbs b { overflow: hidden; text-overflow: ellipsis; }
+
+/* Overlay roots cover the whole app */
+#dialog-root, #popover-root { position: absolute; inset: 0; z-index: var(--z-index-modal); pointer-events: none; }
+#dialog-root .fin-overlay, #popover-root .fin-popover { pointer-events: auto; }
+#dialog-root .fin-overlay-modal { position: fixed; }
+#popover-root { z-index: var(--z-index-popover); }
+#popover-root .app-popover { position: absolute; }
+#toast-root { position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); z-index: var(--z-index-popover); }
+.app-toast { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.625rem 0.875rem; border-radius: var(--radius-lg); background: var(--foreground); color: var(--background); font-size: 0.875rem; box-shadow: var(--shadow-lg); white-space: nowrap; }
+.app-toast svg { width: 1rem; height: 1rem; }
+.app-toast.success svg { color: var(--brand-lime); }
+.app-toast.error svg { color: var(--status-error-icon); }
+body.has-dialog #app-main { overflow: hidden; }
+
+/* Native controls styled like the mock controls */
+.fin-input.native, .fin-select.native, .fin-textarea.native { font: inherit; appearance: none; -webkit-appearance: none; outline: none; }
+.fin-input.native:focus, .fin-select.native:focus, .fin-textarea.native:focus { border-color: var(--ring); box-shadow: 0 0 0 3px var(--focus-ring-outer); }
+.fin-select.native { padding-right: 2.25rem; background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23737373' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>"); background-repeat: no-repeat; background-position: right 0.75rem center; cursor: pointer; }
+.fin-input.native.right { text-align: right; }
+.fin-input.native::placeholder { color: var(--muted-foreground); }
+.fin-input.native[readonly] { background: var(--muted); color: var(--muted-foreground); }
+.fin-search input.plain-input { border: 0; background: transparent; outline: none; flex: 1; min-width: 0; font: inherit; color: var(--foreground); }
+.fin-search input.plain-input::placeholder { color: var(--muted-foreground); }
+.fin-search > span { display: inline-flex; color: var(--muted-foreground); }
+.fin-check.native, .fin-radio.native { appearance: none; -webkit-appearance: none; margin: 0; cursor: pointer; }
+.fin-check.native:checked { background: var(--fin-accent); border-color: var(--fin-accent); background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'><path d='M20 6 9 17l-5-5'/></svg>"); background-size: 0.75rem; background-position: center; background-repeat: no-repeat; }
+.fin-radio.native:checked { border-color: var(--fin-accent); background: radial-gradient(circle, var(--fin-accent) 0 0.25rem, transparent 0.3rem); }
+.fin-app button:disabled, .fin-app .btn:disabled { cursor: not-allowed; }
+.fin-app .btn-primary:disabled { background: color-mix(in oklab, var(--fin-accent) 45%, var(--background)); }
+
+/* Command palette */
+.palette-list { display: flex; flex-direction: column; gap: 0.125rem; max-height: 22rem; overflow-y: auto; margin-top: 0.5rem; }
+.palette-item { display: flex; align-items: center; justify-content: space-between; gap: 1rem; height: 2.5rem; padding: 0 0.75rem; border: 0; border-radius: var(--radius-md); background: transparent; font: inherit; text-align: left; cursor: pointer; }
+.palette-item:hover, .palette-item:focus-visible { background: var(--muted); }
+.palette-item small { color: var(--muted-foreground); font-family: var(--font-geist-mono); font-size: 0.75rem; }
+
+/* Clickable rows and table helpers */
+.fin-table tr.clickable { cursor: pointer; }
+.fin-table tr.clickable:hover td { background: color-mix(in oklab, var(--muted) 50%, transparent); }
+.fin-table th button.sort { display: inline-flex; align-items: center; gap: 0.375rem; border: 0; background: transparent; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+.fin-table th button.sort[aria-sort="ascending"] svg, .fin-table th button.sort[aria-sort="descending"] svg { color: var(--foreground); }
+.fin-table th button.sort[aria-sort="descending"] svg { transform: rotate(180deg); }
+.fin-empty { padding: 2.5rem 1rem; text-align: center; color: var(--muted-foreground); font-size: 0.875rem; }
+
+/* Settings placeholder */
+.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; }
+
+/* Sidebar entries rendered as buttons */
+button.fin-nav-item { width: 100%; border: 0; background: transparent; text-align: left; font: inherit; }

@@ -1,0 +1,19 @@
+<!--meta
+{
+  "id": "s04-import", "order": 4.1, "label": "04a Uzgodnienie — importuj wyciąg",
+  "task": "Księgowa wskazuje plik wyciągu, format i rachunek; po imporcie operacje pojawiają się w tabeli uzgodnienia.",
+  "base": "s04", "overlay": "modal",
+  "refs": ["Figma 14:40103"],
+  "notes": ["Format jest rozpoznawany z rozszerzenia pliku, ale można go nadpisać. Rachunek domyślnie przyjmuje wartość z filtra na stronie."]
+}
+meta-->
+<div class="fin-modal s04-import">
+  <div class="fin-modal-head"><div><b>Importuj wyciąg</b><small>Rachunek operacyjny PLN</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s04"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Plik *</label><div class="fin-input">WB-09-2026.csv</div></div>
+    <div class="fin-field"><label>Format *</label><button class="fin-select" type="button"><span>CSV</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Rachunek *</label><button class="fin-select" type="button"><span>Rachunek operacyjny PLN</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s04">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s04">Importuj</button></div>
+</div>

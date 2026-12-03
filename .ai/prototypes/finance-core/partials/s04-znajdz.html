@@ -1,0 +1,26 @@
+<!--meta
+{
+  "id": "s04-znajdz", "order": 4.2, "label": "04b Uzgodnienie — znajdź zapis",
+  "task": "Księgowa szuka w księdze istniejącego zapisu dla operacji z wyciągu po opisie, kwocie i okresie; brak wyniku odsyła do utworzenia nowego zapisu.",
+  "base": "s04", "overlay": "modal",
+  "refs": ["Figma 14:39638"],
+  "notes": ["Filtry są wstępnie wypełnione danymi wybranej operacji. Wynik wyszukiwania to lista zapisów do zaznaczenia; tutaj pokazany stan pusty.", "\"Wróć do opłaty\" zamyka dialog i wraca do panelu opłaty, z którego można utworzyć nowy zapis (ekran 20)."]
+}
+meta-->
+<div class="fin-modal w-600 s04-znajdz">
+  <div class="fin-modal-head"><div><b>Znajdź zapis w księdze</b><small>Opłata bankowa, 42,00 PLN, 24 września 2026</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s04"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Opis lub numer zapisu</label><div class="fin-input">Opłata bankowa</div></div>
+    <div class="fin-form-grid c2">
+      <div class="fin-field"><label>Kwota (PLN)</label><div class="fin-input right num">42,00</div></div>
+      <div class="fin-field"><label>Okres</label><button class="fin-select" type="button"><span>Wrzesień 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    </div>
+    <hr class="fin-divider" />
+    <div class="s04-znajdz-empty">
+      <b>Nie znaleziono zapisów</b>
+      <p class="muted">Zmień filtry lub utwórz zapis tej opłaty</p>
+    </div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s04">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s04">Wróć do opłaty</button></div>
+</div>

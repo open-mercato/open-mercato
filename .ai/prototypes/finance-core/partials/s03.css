@@ -1,0 +1,16 @@
+/* 03 Faktura zakupowa */
+.s03-invoice .s03-lines th:nth-child(1) { width: 34%; }
+.s03-invoice .s03-lines th:nth-child(2) { width: 26%; }
+.s03-invoice .s03-lines th:nth-child(3) { width: 16%; }
+.s03-invoice .s03-lines td:nth-child(3) .fin-select { width: 10rem; }
+.s03-invoice .s03-lines td.right { padding-right: 0.75rem; }
+.s03-invoice .fin-sum-row { padding-top: 1rem; }
+.s03-invoice .fin-sum-row .big { font-size: 1.5rem; }
+.s03-invoice .s03-doc { display: flex; flex-direction: column; align-items: flex-start; gap: 0.75rem; }
+.s03-invoice .s03-doc b { font-size: 1.0625rem; font-weight: 400; }
+.s03-invoice .s03-doc .btn { min-width: 11.25rem; }
+.s03-invoice .fin-kv > div { padding: 0.375rem 0; min-height: 2.125rem; }
+
+/* 03a dialog: result tiles */
+.s03-dialog .fin-info-tile b { font-size: 0.9375rem; }
+.s03-dialog .fin-modal-body { gap: 1rem; }
