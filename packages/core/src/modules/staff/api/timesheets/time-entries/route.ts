@@ -40,13 +40,17 @@ import { sanitizeSearchTerm } from '../../helpers'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { StaffTimeEntry, StaffTimeEntryTag, StaffTimeProject } from '../../../data/entities'
 import { staffTimeEntryCreateSchema, staffTimeEntryUpdateSchema } from '../../../data/validators'
+import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { buildTimeEntryListFilters, isParseableDateFilter } from '../../../lib/timesheets/timeEntryListFilters'
 import { staffTimeEntryCommandIds, staffTimeEntryCrudEvents } from '../../../lib/crud'
 import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess, type ProjectAccess } from '../../../lib/time-tracking/access'
 import { readTimeTrackingSettings } from '../../../lib/time-tracking/settings'
 import { decorateTimeEntryRows } from '../../../lib/timesheets/timeEntryDecoration'
+import { parseWithLocalizedIssues } from '../../../lib/validationIssues'
 import { computeTimeEntryTotals } from '../../../lib/timesheets/timeEntryTotals'
+import { DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES } from '../../../lib/time-tracking/cost'
+import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
 import { createStaffCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../../openapi'
 
 const logger = createLogger('staff').child({ component: 'api/timesheets/time-entries' })
@@ -100,7 +104,13 @@ const listSchema = z
   .object({
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(50),
-    staffMemberId: z.string().uuid().optional(),
+    /** One staff member id, or a comma-separated list of them. */
+    staffMemberId: z
+      .string()
+      .refine((value) => value.split(',').every((part) => z.string().uuid().safeParse(part.trim()).success), {
+        message: 'Invalid uuid',
+      })
+      .optional(),
     from: dateFilterSchema,
     to: dateFilterSchema,
     projectId: z.string().uuid().optional(),
@@ -322,8 +332,12 @@ export async function buildScopedTimeEntryListFilters(
   if (access.projectIds.length > 0) {
     branches.push({ [F.time_project_id]: { $in: access.projectIds } })
   }
-  if (access.staffMemberId) {
-    branches.push({ [F.time_project_id]: { $eq: null }, [F.staff_member_id]: access.staffMemberId })
+  const ownMemberIds = access.staffMemberIds ?? (access.staffMemberId ? [access.staffMemberId] : [])
+  if (ownMemberIds.length > 0) {
+    branches.push({
+      [F.time_project_id]: { $eq: null },
+      [F.staff_member_id]: ownMemberIds.length === 1 ? ownMemberIds[0] : { $in: ownMemberIds },
+    })
   }
   if (branches.length === 0) {
     // A caller with no membership and no staff record gets no row at all — not a
@@ -404,9 +418,12 @@ export async function decorateTimeEntryList(payload: unknown, ctx: CrudCtx): Pro
     tenantId,
     organizationId,
     canSeeRates: await callerHasRatesView(ctx),
+    container: ctx.container,
     onError: (err) => logger.error('staff.timesheets.time-entries response decoration failed', { err }),
   })
 }
+
+const TIME_ENTRY_MONEY_FIELDS = ['rateOverrideAmount'] as const
 
 function resolveListOrganizationIds(ctx: CrudCtx): string[] {
   if (Array.isArray(ctx.organizationIds)) return Array.from(new Set(ctx.organizationIds))
@@ -448,6 +465,9 @@ export async function attachTimeEntryTotals(
       organizationIds: resolveListOrganizationIds(ctx),
       canSeeRates: rates.allowed,
       includeDeleted: parseBooleanToken(typeof query.withDeleted === 'string' ? query.withDeleted : null) === true,
+      resolveDecimalPlaces: async (code) =>
+        (await resolveCurrencyDecimalPlaces(ctx.container, { code, tenantId, organizationId })) ??
+        DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES,
     })
   } catch (err) {
     logger.error('staff.timesheets.time-entries totals failed', { err })
@@ -489,7 +509,11 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(staffTimeEntryCreateSchema, raw ?? {}, ctx, translate)
+        return withExactAmounts(
+          parseWithLocalizedIssues(() => parseScopedCommandInput(staffTimeEntryCreateSchema, raw ?? {}, ctx, translate), translate),
+          raw,
+          TIME_ENTRY_MONEY_FIELDS,
+        )
       },
       response: ({ result }) => ({ id: result?.timeEntryId ?? null }),
       status: 201,
@@ -499,7 +523,11 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(staffTimeEntryUpdateSchema, raw ?? {}, ctx, translate)
+        return withExactAmounts(
+          parseWithLocalizedIssues(() => parseScopedCommandInput(staffTimeEntryUpdateSchema, raw ?? {}, ctx, translate), translate),
+          raw,
+          TIME_ENTRY_MONEY_FIELDS,
+        )
       },
       response: () => ({ ok: true }),
     },
@@ -563,6 +591,8 @@ const timeEntryListItemSchema = z.object({
   tags: z.array(timeEntryTagSchema).optional(),
   /** Present only for a caller holding `staff.timesheets.rates.view`; `null` when non-billable. */
   cost: z.number().nullable().optional(),
+  /** Exact decimal string of `cost` (no float rounding); same presence rule as `cost`. */
+  costExact: z.string().nullable().optional(),
   /** Present only for a caller holding `staff.timesheets.rates.view`. */
   currencyCode: z.string().nullable().optional(),
 })

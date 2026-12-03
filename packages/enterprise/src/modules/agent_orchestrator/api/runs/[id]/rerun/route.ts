@@ -6,9 +6,10 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { AgentRun } from '../../../../data/entities'
-import { guardrailKind, guardrailPhase } from '../../../../data/validators'
+import { agentRerunRequestSchema, guardrailKind, guardrailPhase } from '../../../../data/validators'
 import {
   AgentGuardrailBlockedError,
   AgentNotFoundError,
@@ -17,8 +18,27 @@ import {
   type AgentRunCtx,
   type AgentRuntimeService,
 } from '../../../../lib/runtime/agentRuntime'
+import {
+  isAgentCallSettingsUnsupportedError,
+  isAgentInvokeDeniedError,
+  isAgentPrincipalMissingError,
+  isRuntimeOverrideDisabledError,
+} from '../../../../lib/runtime/errors'
 import { isAgentCapacityError, resolveAdmissionMaxWaitMs } from '../../../../lib/runtime/admission'
 import { withRerunOf } from '../../../../lib/runtime/rerunContext'
+import {
+  callSettingsUnsupportedErrorSchema,
+  parseAgentRunRequest,
+  runtimeOverrideDisabledErrorSchema,
+  runtimeOverrideDisabledResponse,
+} from '../../../../lib/runtime/agentRunHttp'
+import {
+  invokerFromAuth,
+  invokeDeniedBody,
+  invokeDeniedErrorSchema,
+  principalMissingBody,
+  principalMissingErrorSchema,
+} from '../../../../lib/access/invokeDenial'
 
 /**
  * "Re-run" from the trace inspector: executes the run's agent again with the
@@ -39,6 +59,7 @@ const guardrailBlockedErrorSchema = errorSchema.extend({
   kind: guardrailKind,
   phase: guardrailPhase,
   guardrailSetVersion: z.string().nullable(),
+  ruleId: z.string().nullable().optional(),
 })
 
 type RouteContext = { params: Promise<{ id: string }> }
@@ -53,6 +74,17 @@ export async function POST(req: Request, ctx: RouteContext) {
   const { id } = await ctx.params
   if (!z.string().uuid().safeParse(id).success) {
     return NextResponse.json({ error: 'Run not found' }, { status: 404 })
+  }
+
+  const rawBody = await readJsonSafe<unknown>(req, {})
+  const body = agentRerunRequestSchema.safeParse(
+    rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) ? rawBody : {},
+  )
+  if (!body.success) {
+    return NextResponse.json(
+      { error: 'Validation failed', fieldErrors: body.error.flatten().fieldErrors },
+      { status: 422 },
+    )
   }
 
   const container = await createRequestContainer()
@@ -81,34 +113,55 @@ export async function POST(req: Request, ctx: RouteContext) {
   )
   if (!sourceRun) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId,
-    userId: auth.sub,
-    resourceKind: 'agent_orchestrator.agent_run',
-    resourceId: sourceRun.agentId,
-    operation: 'custom',
-    requestMethod: 'POST',
-    requestHeaders: req.headers,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+    input: {
+      resourceKind: 'agent_orchestrator.agent_run',
+      resourceId: sourceRun.agentId,
+      operation: 'create',
+      mutationPayload: { input: sourceRun.input, ...body.data },
+    },
+    legacyOperation: 'custom',
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
+
+  const guarded = parseAgentRunRequest(guardResult.modifiedPayload ?? { input: sourceRun.input, ...body.data })
+  if (!guarded.ok) return guarded.response
 
   const runCtx: AgentRunCtx = {
     tenantId: auth.tenantId,
     organizationId,
     userId: auth.sub,
+    invoker: invokerFromAuth(auth),
+    entryPoint: 'rerun',
+    ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
   }
 
   const startedAt = new Date()
   try {
     const agentRuntime = container.resolve('agentRuntime') as AgentRuntimeService
-    await withRerunOf(sourceRun.id, () => agentRuntime.run(sourceRun.agentId, sourceRun.input, runCtx))
+    await withRerunOf(sourceRun.id, () => agentRuntime.run(sourceRun.agentId, guarded.input, runCtx))
   } catch (err) {
     if (err instanceof AgentNotFoundError) {
       return NextResponse.json({ error: 'Agent not found' }, { status: 404 })
     }
+    if (isAgentInvokeDeniedError(err)) {
+      return NextResponse.json(invokeDeniedBody(err, sourceRun.agentId), { status: 403 })
+    }
+    if (isAgentPrincipalMissingError(err)) {
+      return NextResponse.json(principalMissingBody(err, sourceRun.agentId), { status: 409 })
+    }
+    if (isAgentCallSettingsUnsupportedError(err)) {
+      return NextResponse.json(
+        { error: 'This agent does not accept per-call model settings', code: 'agent_call_settings_unsupported' },
+        { status: 422 },
+      )
+    }
+    if (isRuntimeOverrideDisabledError(err)) return runtimeOverrideDisabledResponse()
     // Subclass FIRST: a guardrail block is a policy verdict, not a model bug —
     // the typed reason (kind/phase/set version) must reach the client instead
     // of the generic invalid-output message (data-honesty spec §3.6).
@@ -120,6 +173,7 @@ export async function POST(req: Request, ctx: RouteContext) {
           kind: err.kind,
           phase: err.phase,
           guardrailSetVersion: err.guardrailSetVersion ?? null,
+          ruleId: err.ruleId ?? null,
         },
         { status: 422 },
       )
@@ -140,19 +194,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     throw err
   }
 
-  if (guardResult?.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId,
-      userId: auth.sub,
-      resourceKind: 'agent_orchestrator.agent_run',
-      resourceId: sourceRun.agentId,
-      operation: 'custom',
-      requestMethod: 'POST',
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   const newRun = await em.fork().findOne(
     AgentRun,
@@ -175,18 +217,39 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Execute the run again with its original input',
       description:
-        'Runs the same agent with the decrypted original input through the standard execution path (admission control, guardrails, disposition) and links the new run via rerun_of_run_id. Returns the new run id. Org-scoped; gated by agent_orchestrator.agents.run.',
+        'Runs the same agent with the decrypted original input through the standard execution path (admission control, guardrails, disposition) and links the new run via rerun_of_run_id. Returns the new run id. Org-scoped; gated by agent_orchestrator.agents.run. The body is optional: `callSettings` (same keys and limits as POST /agents/{id}/run) override the agent\'s model settings for the new run only; without them the new run uses the agent\'s current settings.',
+      requestBody: {
+        contentType: 'application/json',
+        schema: agentRerunRequestSchema,
+        description: 'Optional per-call model settings for the new run.',
+      },
       responses: [{ status: 200, description: 'The new run id', schema: resultSchema }],
       errors: [
-        { status: 400, description: 'Tenant context missing, or no single organization is selected', schema: errorSchema },
+        {
+          status: 400,
+          description:
+            'Tenant context missing, no single organization is selected, or `callSettings` sent to an agent declaring `allowRuntimeOverride: false` (`code: "runtime_override_disabled"`)',
+          schema: z.union([errorSchema, runtimeOverrideDisabledErrorSchema]),
+        },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing agent_orchestrator.agents.run', schema: errorSchema },
+        {
+          status: 403,
+          description:
+            'Missing agent_orchestrator.agents.run, or the caller may not invoke the run\'s agent (`code: "agent_invoke_denied"`; the agent\'s required features are never echoed)',
+          schema: z.union([errorSchema, invokeDeniedErrorSchema]),
+        },
         { status: 404, description: 'Unknown run id, cross-tenant run, or the agent is no longer registered', schema: errorSchema },
+        {
+          status: 409,
+          description:
+            'The run\'s agent declares `principal.required` and has no enabled principal in this organization (`code: "agent_principal_missing"`)',
+          schema: principalMissingErrorSchema,
+        },
         {
           status: 422,
           description:
-            'Invalid model output, run wall-clock timeout — or a runtime guardrail block, in which case the body carries `code: "guardrail_blocked"` plus the typed `kind`/`phase`/`guardrailSetVersion` reason',
-          schema: z.union([errorSchema, guardrailBlockedErrorSchema]),
+            'Invalid `callSettings`, invalid model output, run wall-clock timeout, `callSettings` the agent\'s runtime cannot apply (`code: "agent_call_settings_unsupported"`) — or a runtime guardrail block, in which case the body carries `code: "guardrail_blocked"` plus the typed `kind`/`phase`/`guardrailSetVersion` reason',
+          schema: z.union([errorSchema, guardrailBlockedErrorSchema, callSettingsUnsupportedErrorSchema]),
         },
         { status: 429, description: 'Agent run capacity exhausted (admission control); includes Retry-After', schema: errorSchema },
       ],

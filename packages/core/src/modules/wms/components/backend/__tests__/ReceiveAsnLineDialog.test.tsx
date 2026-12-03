@@ -129,6 +129,8 @@ const line = {
 describe('ReceiveAsnLineDialog', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockApiCall.mockReset()
+    mockRunMutation.mockReset()
     mockRunMutation.mockImplementation(async ({ operation }: { operation: () => Promise<unknown> }) =>
       operation(),
     )
@@ -277,12 +279,75 @@ describe('ReceiveAsnLineDialog', () => {
     expect(mockApiCall.mock.calls[2][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshUpdatedAt)
   })
 
-  it('reloads the received quantity after a conflict before the additional receipt is retried', async () => {
+  it.each(['passed', 'failed'] as const)(
+    'replays one %s receipt after a lost response, a stale 409, and a reload',
+    async (qcStatus) => {
+      const freshUpdatedAt = '2026-08-22T10:05:00.000Z'
+      const onOpenChange = jest.fn()
+      mockApiCall
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockResolvedValueOnce(conflict(freshUpdatedAt))
+        .mockResolvedValueOnce(lineReload(5))
+        .mockResolvedValueOnce(receiveOk(5, [], 0))
+
+      render(
+        <ReceiveAsnLineDialog
+          open
+          onOpenChange={onOpenChange}
+          access={access}
+          asnId="11111111-1111-1111-1111-111111111111"
+          warehouseId="22222222-2222-2222-2222-222222222222"
+          line={{
+            ...line,
+            expectedQty: 5,
+            receivedQty: 2,
+            qcStatus,
+            rejectionReason: qcStatus === 'failed' ? 'Damaged carton' : null,
+          }}
+        />,
+      )
+
+      fireEvent.change(screen.getByTestId('receive-asn-qty'), { target: { value: '3' } })
+      fireEvent.click(screen.getByTestId('receive-asn-submit'))
+      await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(screen.getByTestId('receive-asn-submit')).not.toBeDisabled())
+
+      fireEvent.click(screen.getByTestId('receive-asn-submit'))
+      await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(3))
+      expect(screen.getByText(/Received: 5/)).toBeTruthy()
+
+      fireEvent.click(screen.getByTestId('receive-asn-submit'))
+      await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(4))
+
+      const bodies = [0, 1, 3].map((index) => JSON.parse(String(mockApiCall.mock.calls[index][1].body)) as {
+        targetReceivedQty?: number
+        idempotencyKey?: string
+        qcStatus?: string
+      })
+      expect(bodies.map((body) => body.targetReceivedQty)).toEqual([5, 5, 5])
+      expect(bodies[0]?.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/)
+      expect(bodies[1]?.idempotencyKey).toBe(bodies[0]?.idempotencyKey)
+      expect(bodies[2]?.idempotencyKey).toBe(bodies[0]?.idempotencyKey)
+      expect(bodies[2]?.qcStatus).toBe(qcStatus)
+      expect(mockApiCall.mock.calls[0][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(line.asnUpdatedAt)
+      expect(mockApiCall.mock.calls[1][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(line.asnUpdatedAt)
+      expect(mockApiCall.mock.calls[3][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshUpdatedAt)
+      await waitFor(() =>
+        expect(flash).toHaveBeenCalledWith(
+          qcStatus === 'failed' ? 'ASN line recorded with QC fail' : 'ASN line received',
+          'success',
+        ),
+      )
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+    },
+  )
+
+  it('starts a new batch when the quantity changes after a conflict', async () => {
     const freshUpdatedAt = '2026-08-22T10:05:00.000Z'
     mockApiCall
       .mockResolvedValueOnce(conflict(freshUpdatedAt))
       .mockResolvedValueOnce(lineReload(5))
-      .mockResolvedValueOnce(receiveOk(5, []))
+      .mockResolvedValueOnce(receiveOk(6, ['mov-2'], 1))
 
     render(
       <ReceiveAsnLineDialog
@@ -291,29 +356,29 @@ describe('ReceiveAsnLineDialog', () => {
         access={access}
         asnId="11111111-1111-1111-1111-111111111111"
         warehouseId="22222222-2222-2222-2222-222222222222"
-        line={line}
+        line={{ ...line, expectedQty: 8, receivedQty: 2 }}
       />,
     )
 
     fireEvent.change(screen.getByTestId('receive-asn-qty'), { target: { value: '3' } })
     fireEvent.click(screen.getByTestId('receive-asn-submit'))
-
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(2))
-    const firstBody = JSON.parse(String(mockApiCall.mock.calls[0][1].body)) as { targetReceivedQty?: number }
-    expect(firstBody.targetReceivedQty).toBe(5)
-    expect(flash).not.toHaveBeenCalled()
-    expect(screen.getByText(/Received: 5/)).toBeTruthy()
 
+    fireEvent.change(screen.getByTestId('receive-asn-qty'), { target: { value: '1' } })
     fireEvent.click(screen.getByTestId('receive-asn-submit'))
-
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(3))
-    const retryBody = JSON.parse(String(mockApiCall.mock.calls[2][1].body)) as { targetReceivedQty?: number }
-    expect(retryBody.targetReceivedQty).toBe(8)
-    await waitFor(() =>
-      expect(flash).toHaveBeenCalledWith(expect.stringContaining('Nothing new was recorded'), 'warning'),
-    )
-    expect(flash).not.toHaveBeenCalledWith('ASN line received', 'success')
-    expect(screen.getByTestId('receive-asn-submit')).toBeTruthy()
+
+    const first = JSON.parse(String(mockApiCall.mock.calls[0][1].body)) as {
+      targetReceivedQty?: number
+      idempotencyKey?: string
+    }
+    const next = JSON.parse(String(mockApiCall.mock.calls[2][1].body)) as {
+      targetReceivedQty?: number
+      idempotencyKey?: string
+    }
+    expect(first.targetReceivedQty).toBe(5)
+    expect(next.targetReceivedQty).toBe(6)
+    expect(next.idempotencyKey).not.toBe(first.idempotencyKey)
   })
 
   it('warns instead of reporting success when a retry after a failed reload is a stale no-op', async () => {
@@ -398,27 +463,6 @@ describe('ReceiveAsnLineDialog', () => {
     )
     expect(flash).not.toHaveBeenCalledWith(expect.stringContaining('Nothing new was recorded'), 'warning')
     expect(onOpenChange).toHaveBeenCalledWith(false)
-  })
-
-  it('keeps a same-target replay successful when the response was lost', async () => {
-    mockApiCall.mockResolvedValueOnce(receiveOk(10, []))
-
-    render(
-      <ReceiveAsnLineDialog
-        open
-        onOpenChange={jest.fn()}
-        access={access}
-        asnId="11111111-1111-1111-1111-111111111111"
-        warehouseId="22222222-2222-2222-2222-222222222222"
-        line={line}
-      />,
-    )
-
-    fireEvent.click(screen.getByTestId('receive-asn-submit'))
-
-    await waitFor(() => expect(flash).toHaveBeenCalled())
-    const body = JSON.parse(String(mockApiCall.mock.calls[0][1].body)) as { targetReceivedQty?: number }
-    expect(body.targetReceivedQty).toBe(10)
   })
 
   it('forwards trimmed serials stored on the line', async () => {

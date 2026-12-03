@@ -42,6 +42,7 @@ export type DealPeopleSectionProps = {
   fallbackPeople?: LinkedPersonSummary[]
   addActionLabel: string
   disabled?: boolean
+  readOnly?: boolean
   emptyLabel: string
   emptyState: TabEmptyStateConfig
   translator?: Translator
@@ -57,6 +58,7 @@ export function DealPeopleSection({
   fallbackPeople,
   addActionLabel,
   disabled = false,
+  readOnly = false,
   emptyLabel,
   emptyState,
   translator,
@@ -220,10 +222,6 @@ export function DealPeopleSection({
         addActionLabel={addActionLabel}
         onAddPerson={() => setCreateDialogOpen(true)}
         sectionTitle={translate('customers.deals.detail.people.sectionTitle', 'People')}
-        sectionSubtitle={translate(
-          'customers.deals.detail.people.sectionSubtitle',
-          'Contacts involved in this deal',
-        )}
         searchPlaceholder={translate(
           'customers.deals.detail.people.searchPlaceholder',
           'Search by name, role, email...',
@@ -235,6 +233,7 @@ export function DealPeopleSection({
         emptyLabel={emptyLabel}
         emptyState={emptyState}
         disabled={disabled}
+        readOnly={readOnly}
         translator={translate}
         runGuardedMutation={runGuardedMutation}
         onLoadingChange={onLoadingChange}

@@ -147,6 +147,35 @@ export function resolveAsnReceiveAttempt(input: {
   return { attemptKey, targetReceivedQty, applyQty }
 }
 
+const MAX_APPLIED_RECEIVE_ATTEMPT_KEYS = 32
+
+export function readAppliedReceiveAttemptKeys(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+}
+
+/** True when this client attempt id already committed a receipt on the line. */
+export function hasAppliedReceiveAttempt(
+  keys: unknown,
+  idempotencyKey: string | null | undefined,
+): boolean {
+  const key = idempotencyKey?.trim()
+  if (!key) return false
+  return readAppliedReceiveAttemptKeys(keys).includes(key)
+}
+
+/** Append a committed attempt id. The same id stays a replay even if a later request raises the target. */
+export function rememberAppliedReceiveAttempt(
+  keys: unknown,
+  idempotencyKey: string | null | undefined,
+): string[] | null {
+  const key = idempotencyKey?.trim()
+  if (!key) return null
+  const next = readAppliedReceiveAttemptKeys(keys).filter((item) => item !== key)
+  next.push(key)
+  return next.slice(-MAX_APPLIED_RECEIVE_ATTEMPT_KEYS)
+}
+
 /** Deterministic movement referenceId so client retries reuse inventory idempotency. */
 export function buildAsnReceiveReferenceId(input: {
   attemptKey: string

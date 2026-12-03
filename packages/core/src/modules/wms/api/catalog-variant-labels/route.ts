@@ -15,6 +15,7 @@ import { E } from '#generated/entities.ids.generated'
 import {
   buildCatalogVariantLabelFilters,
   CATALOG_VARIANT_LABEL_FIELDS,
+  CATALOG_VARIANT_LABEL_TOO_MANY_IDS,
   catalogVariantLabelsQuerySchema,
   parseCatalogVariantLabelsQuery,
   toCatalogVariantLabelItem,
@@ -85,7 +86,14 @@ export async function GET(request: Request) {
     }
     if (error instanceof z.ZodError) {
       return NextResponse.json(
-        { error: translate('wms.errors.validationFailed', 'Validation failed'), details: error.issues },
+        {
+          error: translate('wms.errors.validationFailed', 'Validation failed'),
+          details: error.issues.map((issue) =>
+            issue.message === CATALOG_VARIANT_LABEL_TOO_MANY_IDS
+              ? { ...issue, message: translate(CATALOG_VARIANT_LABEL_TOO_MANY_IDS, 'Too many ids') }
+              : issue,
+          ),
+        },
         { status: 400 },
       )
     }

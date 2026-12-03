@@ -77,6 +77,27 @@ export function parseReceiveSerialNumbers(value: string): string[] {
     .filter((part) => part.length > 0)
 }
 
+type OpenReceiptAttempt = {
+  signature: string
+  idempotencyKey: string
+  targetReceivedQty: number
+}
+
+function receiptAttemptSignature(input: {
+  receivedQty: number
+  qcStatus: 'passed' | 'failed'
+  targetStagingLocationId?: string
+  lotNumber?: string
+  rejectionReason?: string
+  serialNumbers: string[]
+}): string {
+  return JSON.stringify(input)
+}
+
+function createReceiptAttemptId(): string {
+  return globalThis.crypto.randomUUID()
+}
+
 async function reloadReceivingLineQty(lineId: string): Promise<number | null> {
   const call = await apiCall<{
     items?: Array<{ received_qty?: string | number | null }>
@@ -216,6 +237,8 @@ export function ReceiveAsnLineDialog({
   const intendedDeltaRef = React.useRef(0)
   /** Set when a 409 could not reload the line, so a later no-op must not look like a new receipt. */
   const receiptNeedsReconcileRef = React.useRef(false)
+  /** Frozen across transport failures and 409 recovery. A new form signature starts a new batch. */
+  const receiptAttemptRef = React.useRef<OpenReceiptAttempt | null>(null)
 
   const closeDialog = React.useCallback(() => {
     if (submitting) return
@@ -226,6 +249,7 @@ export function ReceiveAsnLineDialog({
     if (!open || !line) return
     baselineReceivedQtyRef.current = line.receivedQty
     receiptNeedsReconcileRef.current = false
+    receiptAttemptRef.current = null
     setBaselineReceivedQty(line.receivedQty)
     setReceivedQty(remaining > 0 ? remaining : 1)
     const nextQcStatus = initialReceiveQcDecision(line.qcStatus)
@@ -303,6 +327,22 @@ export function ReceiveAsnLineDialog({
       setSubmitting(true)
       setFieldErrors({})
       intendedDeltaRef.current = parsed.data.receivedQty
+      const attemptSignature = receiptAttemptSignature({
+        receivedQty: parsed.data.receivedQty,
+        qcStatus: parsed.data.qcStatus,
+        targetStagingLocationId: parsed.data.targetStagingLocationId,
+        lotNumber: parsed.data.lotNumber,
+        rejectionReason: parsed.data.rejectionReason,
+        serialNumbers,
+      })
+      const openAttempt = receiptAttemptRef.current
+      if (!openAttempt || openAttempt.signature !== attemptSignature) {
+        receiptAttemptRef.current = {
+          signature: attemptSignature,
+          idempotencyKey: createReceiptAttemptId(),
+          targetReceivedQty: baselineReceivedQtyRef.current + parsed.data.receivedQty,
+        }
+      }
       const attemptFields = {
         qcStatus: parsed.data.qcStatus,
         targetStagingLocationId: parsed.data.targetStagingLocationId,
@@ -323,15 +363,17 @@ export function ReceiveAsnLineDialog({
         } = {}
         await runMutation({
           operation: async () => {
+            const attempt = receiptAttemptRef.current
+            if (!attempt) return {}
             const delta = intendedDeltaRef.current
-            const baseline = baselineReceivedQtyRef.current
-            const targetReceivedQty = baseline + delta
+            const targetReceivedQty = attempt.targetReceivedQty
             const payload: Record<string, unknown> = {
               organizationId: access.organizationId,
               tenantId: access.tenantId,
               lineId: line.lineId,
               receivedQty: delta,
               targetReceivedQty,
+              idempotencyKey: attempt.idempotencyKey,
               qcStatus: attemptFields.qcStatus,
               performedBy: access.userId,
             }
@@ -432,6 +474,7 @@ export function ReceiveAsnLineDialog({
         })
 
         if (conflictHandled) return
+        receiptAttemptRef.current = null
         if (!deltaApplied) {
           flash(
             t(

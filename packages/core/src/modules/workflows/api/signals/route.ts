@@ -5,7 +5,11 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { z } from 'zod'
-import { sendSignalByCorrelationKey } from '../../lib/signal-handler'
+import { sendSignalByCorrelationKeyWithResults } from '../../lib/signal-handler'
+import {
+  resolveExternalSignalErrorRefusal,
+  resolveExternalSignalInputRefusal,
+} from '../../lib/signal-refusal'
 import {
   workflowsTag,
   sendSignalByCorrelationRequestSchema,
@@ -69,22 +73,29 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
     const input = sendSignalByKeySchema.parse(body)
 
-    const count = await sendSignalByCorrelationKey(em, container, {
+    const refusal = await resolveExternalSignalInputRefusal(input.signalName, input.payload)
+    if (refusal) return NextResponse.json(refusal, { status: 400 })
+
+    const { count, failures } = await sendSignalByCorrelationKeyWithResults(em, container, {
       correlationKey: input.correlationKey,
       signalName: input.signalName,
       payload: input.payload,
       userId: auth.sub,
       tenantId,
       organizationId,
+      origin: 'external',
     })
 
     return NextResponse.json({
       success: true,
       message: `Signal sent to ${count} workflow(s)`,
       count,
+      failures,
     })
   } catch (error: any) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const refusal = await resolveExternalSignalErrorRefusal(error)
+    if (refusal) return NextResponse.json(refusal, { status: 400 })
     logger.error('Signal error', { err: error })
     return NextResponse.json(
       { error: error.message || 'Failed to send signal' },
@@ -99,7 +110,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Send signal to workflows by correlation key',
-      description: 'Sends a signal to all workflow instances waiting for the specified signal that match the correlation key. Returns the count of workflows that received the signal.',
+      description: 'Sends a signal to all workflow instances waiting for the specified signal that match the correlation key. Returns the count of workflows that received the signal and, per instance, every delivery that failed (for example `WORKFLOW_NOT_PAUSED` when a concurrent delivery already claimed the instance).',
       requestBody: {
         contentType: 'application/json',
         schema: sendSignalByCorrelationRequestSchema,
@@ -108,7 +119,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Signal sent to matching workflows', schema: sendSignalByCorrelationResponseSchema },
       ],
       errors: [
-        { status: 400, description: 'Missing tenant or organization context', schema: workflowErrorSchema },
+        { status: 400, description: 'Missing tenant or organization context, an engine-internal signal name (`RESERVED_SIGNAL_NAME`), or a payload carrying reserved workflow context keys (`RESERVED_SIGNAL_PAYLOAD_KEY`, `reservedKeys`)', schema: workflowErrorSchema },
         { status: 401, description: 'Unauthorized', schema: workflowErrorSchema },
         { status: 403, description: 'Insufficient permissions', schema: workflowErrorSchema },
         { status: 500, description: 'Internal server error', schema: workflowErrorSchema },

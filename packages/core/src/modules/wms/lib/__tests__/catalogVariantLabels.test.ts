@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   buildCatalogVariantLabelFilters,
   CATALOG_VARIANT_LABEL_FIELDS,
+  CATALOG_VARIANT_LABEL_TOO_MANY_IDS,
   parseCatalogVariantLabelsQuery,
   toCatalogVariantLabelItem,
 } from '../catalogVariantLabels'
@@ -53,6 +54,12 @@ describe('catalog variant label query', () => {
     ).join(',')
 
     expect(() => parseCatalogVariantLabelsQuery(new URLSearchParams({ ids }))).toThrow(z.ZodError)
+    try {
+      parseCatalogVariantLabelsQuery(new URLSearchParams({ ids }))
+    } catch (error) {
+      expect(error).toBeInstanceOf(z.ZodError)
+      expect((error as z.ZodError).issues[0]?.message).toBe(CATALOG_VARIANT_LABEL_TOO_MANY_IDS)
+    }
   })
 
   it('drops rows that are not a variant id and omits non-label fields', () => {

@@ -1,9 +1,11 @@
 import { z } from 'zod'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
+import { withDecimalCaps } from '@open-mercato/shared/lib/decimal'
 import { COORDINATE_RANGES } from '@open-mercato/shared/lib/location/coordinates'
 import { dictionaryEntrySortModeSchema } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import { calendarEventTypeBehaviorSchema } from '../calendar-event-types'
 import { calendarDayStartInstant, calendarWallTimeToInstant, isCalendarTimezone } from '../lib/calendar/timezone'
+import { PIPELINE_STAGE_COLOR_TONES } from '../lib/pipelineStageColors'
 
 const uuid = () => z.string().uuid()
 
@@ -60,6 +62,8 @@ const clearableDomainSchema = z.preprocess(
 const clearableStringSchema = (max: number) =>
   z.preprocess(emptyStringToNull, z.string().trim().max(max).nullable().optional())
 
+const moneyInputSchema = <T extends z.ZodType>(schema: T) => withDecimalCaps(schema)
+
 // Annual revenue maps to a nullable numeric column. `''`/whitespace/null all clear it;
 // `.nullable()` short-circuits before coercion so null does not coerce to 0. See #3050.
 const clearableRevenueSchema = z.preprocess(
@@ -67,7 +71,7 @@ const clearableRevenueSchema = z.preprocess(
     if (typeof value === 'string' && value.trim().length === 0) return null
     return value
   },
-  z.coerce.number().min(0).nullable().optional(),
+  moneyInputSchema(z.coerce.number().min(0)).nullable().optional(),
 )
 
 const interactionPhoneNumberSchema = z.string().trim().max(50).optional().nullable()
@@ -125,6 +129,9 @@ const personDetailsSchema = {
 const personFirstNameSchema = z.string().trim().min(1).max(120)
 const personLastNameSchema = z.string().trim().min(1).max(120)
 
+export const COMPANY_TAX_ID_MAX_LENGTH = 64
+export const COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY = 'customers.companies.form.taxId.tooLong'
+
 const companyDetailsSchema = {
   // Nullable so blanked values on edit clear the columns instead of being dropped. See #3050.
   legalName: clearableStringSchema(200),
@@ -134,6 +141,7 @@ const companyDetailsSchema = {
   industry: z.string().trim().max(150).optional(),
   sizeBucket: clearableStringSchema(100),
   annualRevenue: clearableRevenueSchema,
+  taxId: clearableStringSchema(COMPANY_TAX_ID_MAX_LENGTH),
 }
 
 export const personCreateSchema = scopedSchema.extend({
@@ -176,7 +184,7 @@ export const dealCreateSchema = scopedSchema.extend({
   pipelineStage: z.string().max(100).optional(),
   pipelineId: uuid().optional(),
   pipelineStageId: uuid().optional(),
-  valueAmount: z.coerce.number().min(0).optional(),
+  valueAmount: moneyInputSchema(z.coerce.number().min(0)).optional(),
   valueCurrency: z.string().min(3).max(3).optional(),
   probability: z.number().min(0).max(100).optional(),
   expectedCloseAt: z.coerce.date().optional(),
@@ -198,6 +206,13 @@ export const dealUpdateSchema = z
     id: uuid(),
   })
   .merge(dealCreateSchema.partial())
+
+export const dealReopenSchema = z.strictObject({
+  id: uuid(),
+  pipelineStageId: uuid().nullable(),
+})
+
+export type DealReopenInput = z.infer<typeof dealReopenSchema>
 
 // Bulk update schemas — used by `api/deals/bulk-update-{owner,stage}/route.ts`. Kept here
 // so all deal-write contracts live next to `dealCreateSchema` / `dealUpdateSchema`.
@@ -262,6 +277,7 @@ export const commentUpdateSchema = z
     id: uuid(),
   })
   .merge(commentCreateSchema.partial())
+  .extend({ authorUserId: uuid().nullable().optional() })
 
 export const addressCreateSchema = scopedSchema.extend({
   entityId: uuid(),
@@ -342,12 +358,11 @@ const dictionaryLabelSchema = z.string().trim().max(150)
 // Migration20260519120000_pipeline_stage_color_tones; AddStageDialog now writes those
 // directly. Other dictionary kinds still store hex. Accept either format so round-tripping
 // a migrated pipeline-stage entry through the dictionary edit UI doesn't fail validation.
-const DICTIONARY_COLOR_TONES = ['success', 'warning', 'info', 'error', 'neutral', 'brand', 'pink'] as const
 const dictionaryColorSchema = z
   .string()
   .trim()
   .regex(
-    new RegExp(`^(#[0-9a-fA-F]{6}|${DICTIONARY_COLOR_TONES.join('|')})$`),
+    new RegExp(`^(#[0-9a-fA-F]{6}|${PIPELINE_STAGE_COLOR_TONES.join('|')})$`),
     'Color must be a six-digit hex code (e.g. #3366ff) or a semantic tone identifier',
   )
 const dictionaryIconSchema = z.string().trim().max(48)
@@ -372,7 +387,11 @@ export const customerDictionaryEntryCreateSchema = scopedSchema.extend({
   color: dictionaryColorSchema.nullable().optional(),
   icon: dictionaryIconSchema.nullable().optional(),
   behavior: calendarEventTypeBehaviorSchema.nullable().optional(),
-}).superRefine(validateDictionaryBehavior)
+  createOnly: z.boolean().optional(),
+}).superRefine(validateDictionaryBehavior).refine(
+  (entry) => !entry.createOnly || entry.kind === 'activity_type',
+  { path: ['createOnly'], message: 'Create-only is only supported for activity types' },
+)
 
 export type CustomerDictionaryEntryCreateInput = z.infer<typeof customerDictionaryEntryCreateSchema>
 
@@ -498,6 +517,9 @@ const interactionGuestPermissionsSchema = z
 
 export const calendarTimezoneSchema = z.string().trim().min(1).max(120).refine(isCalendarTimezone, { message: 'customers.calendar.editor.validation.timezoneInvalid' })
 
+export const interactionBodyFormatSchema = z.enum(['text', 'markdown'])
+export type InteractionBodyFormat = z.infer<typeof interactionBodyFormatSchema>
+
 const interactionExtendedFields = {
   timezone: calendarTimezoneSchema.optional().nullable(),
   durationMinutes: z.number().int().min(0).optional().nullable(),
@@ -519,6 +541,7 @@ const interactionCreateBaseSchema = scopedSchema.extend({
   enforceSelectableType: z.boolean().optional(),
   title: z.string().trim().max(500).optional().nullable(),
   body: z.string().trim().max(10000).optional().nullable(),
+  bodyFormat: interactionBodyFormatSchema.nullish(),
   // Lenient like `deal_status` (status: z.string().max(50)). The `interaction-statuses`
   // dictionary drives the UI dropdown; the API accepts any string <=50 chars so existing
   // rows, external writers, and the dispatch-crm MCP keep working. Open/terminal semantics
@@ -605,6 +628,7 @@ const interactionUpdateBaseSchema = z
         confirmDiscardInapplicableValues: z.boolean().optional(),
         title: z.string().trim().max(500).optional().nullable(),
         body: z.string().trim().max(10000).optional().nullable(),
+        bodyFormat: interactionBodyFormatSchema.nullish(),
         status: z.string().max(50).optional(),
         date: z.string().trim().min(1, ACTIVITY_DATE_REQUIRED_MESSAGE_KEY).optional().nullable(),
         time: z.string().trim().min(1, ACTIVITY_TIME_REQUIRED_MESSAGE_KEY).optional().nullable(),
@@ -715,12 +739,14 @@ export type InteractionCancelInput = z.infer<typeof interactionCancelSchema>
 export const pipelineCreateSchema = scopedSchema.extend({
   name: z.string().trim().min(1).max(200),
   isDefault: z.boolean().optional(),
+  stageProbabilitiesEnabled: z.boolean().optional(),
 })
 
 export const pipelineUpdateSchema = z.object({
   id: uuid(),
   name: z.string().trim().min(1).max(200).optional(),
   isDefault: z.boolean().optional(),
+  stageProbabilitiesEnabled: z.boolean().optional(),
 })
 
 export const pipelineDeleteSchema = z.object({
@@ -733,12 +759,15 @@ export type PipelineDeleteInput = z.infer<typeof pipelineDeleteSchema>
 
 // --- Pipeline Stage schemas ---
 
+const stageDefaultProbabilitySchema = z.number().int().min(0).max(100).nullable().optional()
+
 export const pipelineStageCreateSchema = scopedSchema.extend({
   pipelineId: uuid(),
   label: z.string().trim().min(1).max(200),
   order: z.number().int().min(0).optional(),
   color: z.string().trim().max(20).nullish(),
   icon: z.string().trim().max(100).nullish(),
+  defaultProbability: stageDefaultProbabilitySchema,
 })
 
 export const pipelineStageUpdateSchema = z.object({
@@ -747,6 +776,7 @@ export const pipelineStageUpdateSchema = z.object({
   order: z.number().int().min(0).optional(),
   color: z.string().trim().max(20).nullish(),
   icon: z.string().trim().max(100).nullish(),
+  defaultProbability: stageDefaultProbabilitySchema,
 })
 
 export const pipelineStageDeleteSchema = z.object({
@@ -888,3 +918,28 @@ export const personCompanyLinkDeleteSchema = scopedSchema
 export type PersonCompanyLinkCreateInput = z.infer<typeof personCompanyLinkCreateSchema>
 export type PersonCompanyLinkUpdateInput = z.infer<typeof personCompanyLinkUpdateSchema>
 export type PersonCompanyLinkDeleteInput = z.infer<typeof personCompanyLinkDeleteSchema>
+
+export const DEAL_TIMELINE_SAVED_VIEW_VERSION = 1 as const
+
+export const DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES = 100
+
+export const DEAL_TIMELINE_SAVED_VIEW_MAX_STATUS_LENGTH = 100
+
+export const DEAL_TIMELINE_SAVED_VIEW_MAX_SEARCH_LENGTH = 200
+
+export const dealTimelineSavedViewSchema = z.object({
+  v: z.literal(DEAL_TIMELINE_SAVED_VIEW_VERSION),
+  status: z
+    .array(z.string().min(1).max(DEAL_TIMELINE_SAVED_VIEW_MAX_STATUS_LENGTH))
+    .max(DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES)
+    .default([]),
+  pipelineId: uuid().nullable().default(null),
+  ownerUserId: z.array(uuid()).max(DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES).default([]),
+  personId: z.array(uuid()).max(DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES).default([]),
+  companyId: z.array(uuid()).max(DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES).default([]),
+  excludeClosed: z.boolean().default(true),
+  groupBy: z.enum(['owner', 'stage']).default('owner'),
+  bucket: z.enum(['week', 'month', 'quarter']).default('week'),
+})
+
+export type DealTimelineSavedViewPayload = z.infer<typeof dealTimelineSavedViewSchema>

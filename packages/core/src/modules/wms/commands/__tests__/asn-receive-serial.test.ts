@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { Asn, PutawayTask, ReceivingLine, WarehouseLocation } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -44,6 +45,13 @@ const WH_ID = '55555555-5555-4555-8555-555555555555'
 const LOC_ID = '66666666-6666-4666-8666-666666666666'
 const VARIANT_ID = '77777777-7777-4777-8777-777777777777'
 const USER_ID = '99999999-9999-4999-8999-999999999999'
+const ATTEMPT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+
+function staleLockRequest(): Request {
+  return new Request('http://localhost/api/wms/asns/receive', {
+    headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: '2000-01-01T00:00:00.000Z' },
+  })
+}
 
 function createEm() {
   const em = {
@@ -67,12 +75,14 @@ function createEm() {
   return em
 }
 
-function createCtx(em: ReturnType<typeof createEm>) {
+function createCtx(em: ReturnType<typeof createEm>, request?: Request) {
   return {
+    request,
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'dataEngine') return {}
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`Unexpected resolve: ${name}`)
       },
     },
@@ -308,6 +318,80 @@ describe('wms.asns.receive-line serial identity', () => {
       expect.anything(),
       expect.objectContaining({ serialNumber: 'S2', quantity: 1 }),
     )
+    expect(receivingLine.receivedQty).toBe('2')
+    expect(receivingLine.serialNumbers).toEqual(['S1', 'S2'])
+  })
+
+  it.each([
+    ['passed', ['S1']],
+    ['failed', ['S1']],
+    ['failed', ['S1', 'S2', 'S3']],
+  ] as const)(
+    'rejects a serial count that does not match the received quantity (%s, %j) without writes',
+    async (qcStatus, serialNumbers) => {
+      const em = createEm()
+      const receivingLine = line()
+      stubReceiveLookups(em, receivingLine)
+
+      const handler = commandRegistry.get('wms.asns.receive-line')
+      await expect(
+        handler!.execute(
+          receiveInput({
+            qcStatus,
+            serialNumbers: [...serialNumbers],
+            rejectionReason: qcStatus === 'failed' ? 'damaged' : undefined,
+          }),
+          createCtx(em) as never,
+        ),
+      ).rejects.toMatchObject({ status: 422, body: { error: 'tracking_required' } })
+
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(applyInventoryReceiveInTransaction).not.toHaveBeenCalled()
+      expect(receivingLine.receivedQty).toBe('0')
+      expect(receivingLine.serialNumbers).toBeNull()
+      expect(receivingLine.qcStatus).toBe('pending')
+    },
+  )
+
+  it('records QC-fail serials when the count matches the received quantity', async () => {
+    const em = createEm()
+    const receivingLine = line({ expectedQty: '4', receivedQty: '1', serialNumbers: ['S1'], qcStatus: 'failed' })
+    stubReceiveLookups(em, receivingLine)
+
+    const handler = commandRegistry.get('wms.asns.receive-line')
+    await handler!.execute(
+      receiveInput({
+        qcStatus: 'failed',
+        rejectionReason: 'damaged',
+        receivedQty: 2,
+        targetReceivedQty: 3,
+        serialNumbers: ['S2', 'S3'],
+      }),
+      createCtx(em) as never,
+    )
+
+    expect(applyInventoryReceiveInTransaction).not.toHaveBeenCalled()
+    expect(receivingLine.receivedQty).toBe('3')
+    expect(receivingLine.serialNumbers).toEqual(['S1', 'S2', 'S3'])
+    expect(receivingLine.qcStatus).toBe('failed')
+  })
+
+  it('treats a QC-fail retry already at the target quantity as a no-op even with a mismatched serial list', async () => {
+    const em = createEm()
+    const receivingLine = line({ receivedQty: '2', serialNumbers: ['S1', 'S2'], qcStatus: 'failed' })
+    stubReceiveLookups(em, receivingLine)
+
+    const handler = commandRegistry.get('wms.asns.receive-line')
+    await handler!.execute(
+      receiveInput({
+        qcStatus: 'failed',
+        rejectionReason: 'damaged',
+        serialNumbers: ['S1'],
+      }),
+      createCtx(em) as never,
+    )
+
+    expect(em.flush).not.toHaveBeenCalled()
     expect(receivingLine.receivedQty).toBe('2')
     expect(receivingLine.serialNumbers).toEqual(['S1', 'S2'])
   })
@@ -553,4 +637,104 @@ describe('wms.asns.receive-line serial identity', () => {
     expect(em.flush).not.toHaveBeenCalled()
     expect(applyInventoryReceiveInTransaction).not.toHaveBeenCalled()
   })
+
+  it.each(['passed', 'failed'] as const)(
+    'treats a repeated attempt id as one %s batch when the response was lost',
+    async (qcStatus) => {
+      const em = createEm()
+      const receivingLine = line({
+        expectedQty: '8',
+        receivedQty: '5',
+        qcStatus,
+        rejectionReason: qcStatus === 'failed' ? 'damaged' : null,
+        appliedReceiveIdempotencyKeys: [ATTEMPT_ID],
+      })
+      stubReceiveLookups(em, receivingLine)
+
+      const handler = commandRegistry.get('wms.asns.receive-line')
+      const result = await handler!.execute(
+        receiveInput({
+          receivedQty: 3,
+          targetReceivedQty: 8,
+          qcStatus,
+          rejectionReason: qcStatus === 'failed' ? 'damaged' : undefined,
+          idempotencyKey: ATTEMPT_ID,
+        }),
+        createCtx(em, staleLockRequest()) as never,
+      )
+
+      expect(result).toEqual(expect.objectContaining({
+        movementIds: [],
+        appliedQty: 0,
+        receivedQty: 5,
+      }))
+      expect(receivingLine.receivedQty).toBe('5')
+      expect(applyInventoryReceiveInTransaction).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['passed', 'failed'] as const)(
+    'still rejects a new %s batch when the ASN version is stale',
+    async (qcStatus) => {
+      const em = createEm()
+      const receivingLine = line({
+        expectedQty: '8',
+        receivedQty: '5',
+        qcStatus,
+        rejectionReason: qcStatus === 'failed' ? 'damaged' : null,
+      })
+      stubReceiveLookups(em, receivingLine)
+
+      const handler = commandRegistry.get('wms.asns.receive-line')
+      await expect(
+        handler!.execute(
+          receiveInput({
+            receivedQty: 3,
+            targetReceivedQty: 8,
+            qcStatus,
+            rejectionReason: qcStatus === 'failed' ? 'damaged' : undefined,
+            idempotencyKey: ATTEMPT_ID,
+          }),
+          createCtx(em, staleLockRequest()) as never,
+        ),
+      ).rejects.toMatchObject({ status: 409 })
+
+      expect(receivingLine.receivedQty).toBe('5')
+      expect(applyInventoryReceiveInTransaction).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['passed', 'failed'] as const)(
+    'records the attempt id when a %s receipt commits',
+    async (qcStatus) => {
+      const em = createEm()
+      const receivingLine = line({ expectedQty: '5', receivedQty: '2' })
+      stubReceiveLookups(em, receivingLine)
+
+      const handler = commandRegistry.get('wms.asns.receive-line')
+      const result = await handler!.execute(
+        receiveInput({
+          receivedQty: 3,
+          targetReceivedQty: 5,
+          qcStatus,
+          rejectionReason: qcStatus === 'failed' ? 'damaged' : undefined,
+          idempotencyKey: ATTEMPT_ID,
+        }),
+        createCtx(em) as never,
+      )
+
+      expect(result).toEqual(expect.objectContaining({
+        appliedQty: 3,
+        receivedQty: 5,
+      }))
+      expect(receivingLine.appliedReceiveIdempotencyKeys).toEqual([ATTEMPT_ID])
+      if (qcStatus === 'passed') {
+        expect(applyInventoryReceiveInTransaction).toHaveBeenCalledTimes(1)
+      } else {
+        expect(applyInventoryReceiveInTransaction).not.toHaveBeenCalled()
+      }
+    },
+  )
 })

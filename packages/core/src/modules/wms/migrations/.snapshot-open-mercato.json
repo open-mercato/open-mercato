@@ -3437,6 +3437,22 @@
           "comment": null,
           "enumItems": [],
           "mappedType": "text"
+        },
+        "applied_receive_idempotency_keys": {
+          "name": "applied_receive_idempotency_keys",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "json"
         }
       },
       "indexes": [

@@ -29,6 +29,10 @@ jest.mock('../../lib/thumbnailCache', () => ({
   writeThumbnailCache: jest.fn(async () => undefined),
 }))
 jest.mock('../../data/entities', () => ({ Attachment: class Attachment {}, AttachmentPartition: class AttachmentPartition {} }))
+jest.mock('../../lib/documentStructure/purge', () => ({
+  purgeDocumentStructure: jest.fn(async () => ({ extractionCount: 0, sectionCount: 0, indexedSectionIds: [] })),
+  enqueuePurgedSectionSearchDelete: jest.fn(async () => undefined),
+}))
 
 const attachment = {
   id: 'attachment-test', tenantId: 'tenant-test', organizationId: 'org-test',
@@ -88,6 +92,10 @@ const validate = jest.fn(({ config }: { config: Readonly<Record<string, unknown>
 function mockResolve<T>(key: string): T {
   const values: Record<string, unknown> = {
     em: mockEm, dataEngine: null, attachmentQuotaService: quota,
+    rbacService: {
+      loadAcl: async () => ({ isSuperAdmin: false, organizations: ['org-test'] }),
+      getEffectiveFeatures: async () => ['attachments.view'],
+    },
     storageDriverFactory: new StorageDriverFactory(mockEm as unknown as EntityManager),
   }
   return values[key] as T

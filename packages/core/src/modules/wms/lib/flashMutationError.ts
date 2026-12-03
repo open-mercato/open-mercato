@@ -36,10 +36,19 @@ const FORBIDDEN_FEATURE_MESSAGE_FALLBACKS: Record<string, string> = {
 
 /**
  * Maps WMS command error codes (the `error` field of the response body, copied
- * onto the thrown error by `raiseCrudError`) to translated operator messages so
- * dialogs never flash a raw token such as `location_capacity_exceeded`.
+ * onto the thrown error by `raiseCrudError`, or the thrown message itself) to
+ * translated operator messages so dialogs never flash a raw token such as
+ * `location_capacity_exceeded`.
  */
 const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
+  lot_required: {
+    key: 'wms.backend.inventory.receive.errors.lotRequired',
+    fallback: 'Lot number is required for this variant.',
+  },
+  serial_required: {
+    key: 'wms.backend.inventory.receive.errors.serialRequired',
+    fallback: 'Serial number is required for this variant.',
+  },
   duplicate_serial: {
     key: 'wms.errors.codes.duplicateSerial',
     fallback: 'One or more serial numbers are already in stock. Check the serials and try again.',
@@ -66,13 +75,22 @@ const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
   },
 }
 
-function resolveErrorCodeMessage(error: unknown, t?: TranslateFn): string | null {
-  if (!error || typeof error !== 'object') return null
-  const code = (error as Record<string, unknown>).error
-  if (typeof code !== 'string') return null
+function lookupErrorCode(code: string, t?: TranslateFn): string | null {
   const entry = ERROR_CODE_MESSAGES[code]
   if (!entry) return null
   return t ? t(entry.key, entry.fallback) : entry.fallback
+}
+
+function resolveErrorCodeMessage(error: unknown, t?: TranslateFn): string | null {
+  if (error && typeof error === 'object') {
+    const code = (error as Record<string, unknown>).error
+    if (typeof code === 'string') {
+      const fromBody = lookupErrorCode(code, t)
+      if (fromBody) return fromBody
+    }
+  }
+  if (error instanceof Error) return lookupErrorCode(error.message.trim(), t)
+  return null
 }
 
 /**

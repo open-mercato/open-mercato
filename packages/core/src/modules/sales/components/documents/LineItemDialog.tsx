@@ -12,12 +12,17 @@ import {
   type CrudCustomFieldRenderProps,
 } from "@open-mercato/ui/backend/CrudForm";
 import { collectCustomFieldValues } from "@open-mercato/ui/backend/utils/customFieldValues";
-import { apiCall, withScopedApiRequestHeaders } from "@open-mercato/ui/backend/utils/apiCall";
-import { useSalesDocumentMutation } from "./useSalesDocumentMutation";
+import {
+  apiCall,
+  withScopedApiRequestHeaders,
+} from "@open-mercato/ui/backend/utils/apiCall";
 import { buildOptimisticLockHeader } from "@open-mercato/ui/backend/utils/optimisticLock";
 import { createCrud, updateCrud } from "@open-mercato/ui/backend/utils/crud";
-import { createCrudFormError } from "@open-mercato/ui/backend/utils/serverErrors";
-import { handleSectionMutationError } from "./optimisticLock";
+import {
+  createCrudFormError,
+  normalizeCrudServerError,
+} from "@open-mercato/ui/backend/utils/serverErrors";
+import { handleSectionMutationError, salesDocumentMutationVersion } from "./optimisticLock";
 import {
   Dialog,
   DialogContent,
@@ -50,18 +55,33 @@ import { E } from "#generated/entities.ids.generated";
 import { useT, useLocale } from "@open-mercato/shared/lib/i18n/context";
 import { useOrganizationScopeDetail } from "@open-mercato/shared/lib/frontend/useOrganizationScope";
 import {
+  buildServiceLookupSubtitle,
+  deriveUnitPrices,
   formatMoney,
+  normalizeCurrencyCode,
   normalizeNumber,
-  resolveCatalogPriceAmount,
+  resolveCatalogPriceAmountExact,
+  resolveMoneyDecimalPlaces,
+  roundMoney,
+  toExactAmount,
+  translateLineItemServerError,
 } from "./lineItemUtils";
 import type { SalesLineRecord } from "./lineItemTypes";
 import { prepareShippedLineUpdatePayload } from "./lineItemShipmentLock";
+import { useCurrencyDecimalPlacesLoader } from "./currencyDecimalPlaces";
 import {
   normalizeCustomFieldSubmitValue,
   extractCustomFieldValues,
 } from "./customFieldHelpers";
 import { canonicalizeUnitCode } from "@open-mercato/shared/lib/units/unitCodes";
-import { parseLocaleNumber } from "@open-mercato/shared/lib/number";
+import { parseLocaleDecimal, parseLocaleNumber } from "@open-mercato/shared/lib/number";
+import {
+  compareDecimals,
+  decimalToString,
+  divideDecimals,
+  multiplyDecimals,
+  type DecimalInput,
+} from "@open-mercato/shared/lib/decimal";
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('sales')
@@ -78,6 +98,17 @@ type ProductOption = {
   defaultSalesUnitQuantity?: number | null;
 };
 
+type ServiceOption = {
+  id: string;
+  title: string;
+  description: string | null;
+  scope: string | null;
+  defaultPriceAmount: string | null;
+  defaultPriceCurrencyCode: string | null;
+  defaultMediaUrl: string | null;
+  workRequirements: unknown[];
+};
+
 type VariantOption = {
   id: string;
   title: string;
@@ -89,8 +120,8 @@ type VariantOption = {
 
 type PriceOption = {
   id: string;
-  amountNet: number | null;
-  amountGross: number | null;
+  amountNet: string | null;
+  amountGross: string | null;
   currencyCode: string | null;
   displayMode: "including-tax" | "excluding-tax" | null;
   taxRate: number | null;
@@ -161,9 +192,10 @@ type UnitOption = {
 };
 
 type LineFormState = {
-  lineMode: "catalog" | "custom";
+  lineMode: "product" | "service" | "custom";
   productId: string | null;
   variantId: string | null;
+  serviceId: string | null;
   quantity: string;
   quantityUnit: string | null;
   priceId: string | null;
@@ -187,8 +219,8 @@ type ApiPriceKind = {
 };
 
 type ApiPriceItem = Record<string, unknown> & {
-  unit_price_net?: number | null;
-  unit_price_gross?: number | null;
+  unit_price_net?: number | string | null;
+  unit_price_gross?: number | string | null;
   currency_code?: string | null;
   currencyCode?: string | null;
   display_mode?: string | null;
@@ -254,11 +286,14 @@ type LineMetadataRecord = {
   variantTitle?: string;
   variantSku?: string;
   variantThumbnail?: string;
+  serviceTitle?: string;
+  serviceScope?: string | null;
 };
 
 type CatalogSnapshotRecord = Record<string, unknown> & {
   product?: Record<string, unknown> | null;
   variant?: Record<string, unknown> | null;
+  service?: Record<string, unknown> | null;
 };
 
 type SnapshotEntity = {
@@ -299,9 +334,10 @@ type SalesLineDialogProps = {
 };
 
 const defaultForm = (currencyCode?: string | null): LineFormState => ({
-  lineMode: "catalog",
+  lineMode: "product",
   productId: null,
   variantId: null,
+  serviceId: null,
   quantity: "1",
   quantityUnit: null,
   priceId: null,
@@ -316,7 +352,10 @@ const defaultForm = (currencyCode?: string | null): LineFormState => ({
   statusEntryId: null,
 });
 
-const UNIT_PRICE_INPUT_SCALE = 4;
+const OPTIONAL_CATALOG_SERVICE_HEADERS = {
+  "x-om-forbidden-redirect": "0",
+  "x-om-unauthorized-redirect": "0",
+};
 
 function buildPriceScopeReason(
   item: Record<string, unknown>,
@@ -406,12 +445,8 @@ function normalizeQuantityPreview(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
 }
 
-function normalizeUnitPriceInputValue(value: number): string {
-  if (!Number.isFinite(value)) return "";
-  const factor = 10 ** UNIT_PRICE_INPUT_SCALE;
-  const rounded = Math.round((value + Number.EPSILON) * factor) / factor;
-  if (!Number.isFinite(rounded)) return "";
-  return rounded.toString();
+function normalizeUnitPriceInputValue(value: DecimalInput, source: DecimalInput): string {
+  return roundMoney(value, resolveMoneyDecimalPlaces(source));
 }
 
 function mapProductOption(item: Record<string, unknown>): ProductOption | null {
@@ -479,6 +514,39 @@ function mapProductOption(item: Record<string, unknown>): ProductOption | null {
   };
 }
 
+function mapServiceOption(item: Record<string, unknown>): ServiceOption | null {
+  const id = typeof item.id === "string" ? item.id : null;
+  if (!id) return null;
+  const title = typeof item.title === "string" && item.title.trim().length ? item.title : id;
+  const priceAmount = toExactAmount(item.defaultPriceAmount ?? item.default_price_amount);
+  const currency =
+    typeof item.defaultPriceCurrencyCode === "string"
+      ? item.defaultPriceCurrencyCode
+      : typeof item.default_price_currency_code === "string"
+        ? item.default_price_currency_code
+        : null;
+  const mediaUrl =
+    typeof item.defaultMediaUrl === "string"
+      ? item.defaultMediaUrl
+      : typeof item.default_media_url === "string"
+        ? item.default_media_url
+        : null;
+  return {
+    id,
+    title,
+    description: typeof item.description === "string" ? item.description : null,
+    scope: typeof item.scope === "string" ? item.scope : null,
+    defaultPriceAmount: priceAmount,
+    defaultPriceCurrencyCode: currency,
+    defaultMediaUrl: mediaUrl,
+    workRequirements: Array.isArray(item.workRequirements)
+      ? item.workRequirements
+      : Array.isArray(item.work_requirements)
+        ? item.work_requirements
+        : [],
+  };
+}
+
 export function LineItemDialog({
   open,
   kind,
@@ -495,7 +563,6 @@ export function LineItemDialog({
   onDraftSaved,
 }: SalesLineDialogProps) {
   const t = useT();
-  const runDocumentMutation = useSalesDocumentMutation(kind, documentId);
   const locale = useLocale();
   // These fields are hand-rolled text inputs, so the raw string a user typed reaches the
   // submit handler. It carries the separator the surrounding UI displays, which follows the
@@ -511,6 +578,16 @@ export function LineItemDialog({
     },
     [locale],
   );
+  const parseUserDecimal = React.useCallback(
+    (value: unknown): string | null => {
+      if (value == null) return "0";
+      if (typeof value === "number") return Number.isFinite(value) ? decimalToString(value) : null;
+      if (typeof value !== "string") return null;
+      if (!value.trim()) return "0";
+      return parseLocaleDecimal(value, locale);
+    },
+    [locale],
+  );
   const numberExample = React.useMemo(() => {
     try {
       return new Intl.NumberFormat(locale, {
@@ -521,17 +598,20 @@ export function LineItemDialog({
       return "110.70";
     }
   }, [locale]);
+  const loadDecimalPlacesForCurrency = useCurrencyDecimalPlacesLoader();
   const scope = useOrganizationScopeDetail();
   const resolvedOrganizationId = organizationId ?? scope.organizationId ?? null;
   const resolvedTenantId = tenantId ?? scope.tenantId ?? null;
   const [initialValues, setInitialValues] = React.useState<LineFormState>(() =>
     defaultForm(currencyCode),
   );
-  const [lineMode, setLineMode] = React.useState<"catalog" | "custom">(
+  const [lineMode, setLineMode] = React.useState<"product" | "service" | "custom">(
     defaultForm(currencyCode).lineMode,
   );
   const [productOption, setProductOption] =
     React.useState<ProductOption | null>(null);
+  const [serviceOption, setServiceOption] =
+    React.useState<ServiceOption | null>(null);
   const [variantOption, setVariantOption] =
     React.useState<VariantOption | null>(null);
   const [priceOptions, setPriceOptions] = React.useState<PriceOption[]>([]);
@@ -545,6 +625,7 @@ export function LineItemDialog({
     React.useState(false);
   const [, setLineStatusLoading] = React.useState(false);
   const productOptionsRef = React.useRef<Map<string, ProductOption>>(new Map());
+  const serviceOptionsRef = React.useRef<Map<string, ServiceOption>>(new Map());
   const variantOptionsRef = React.useRef<Map<string, VariantOption>>(new Map());
   const selectedProductIdRef = React.useRef<string | null>(null);
   const taxRatesRef = React.useRef<TaxRateOption[]>([]);
@@ -654,6 +735,7 @@ export function LineItemDialog({
       setLineMode(base.lineMode);
       selectedProductIdRef.current = null;
       setProductOption(null);
+      setServiceOption(null);
       setVariantOption(null);
       setPriceOptions([]);
       setUnitOptions([]);
@@ -781,7 +863,8 @@ export function LineItemDialog({
             icon: option.thumbnailUrl ? (
               <img
                 src={option.thumbnailUrl}
-                alt={option.title}
+                alt=""
+                aria-hidden="true"
                 className="h-8 w-8 rounded object-cover"
               />
             ) : (
@@ -800,6 +883,76 @@ export function LineItemDialog({
       });
     },
     [],
+  );
+
+  const loadServiceOptionById = React.useCallback(
+    async (serviceId: string): Promise<ServiceOption | null> => {
+      if (!serviceId) return null;
+      const response = await apiCall<{
+        items?: Array<Record<string, unknown>>;
+      }>(
+        `/api/catalog/services?ids=${encodeURIComponent(serviceId)}&pageSize=1`,
+        { headers: OPTIONAL_CATALOG_SERVICE_HEADERS },
+        { fallback: { items: [] } },
+      );
+      const items = Array.isArray(response.result?.items)
+        ? response.result.items
+        : [];
+      const matched =
+        items.find((entry) => entry.id === serviceId) ?? items[0] ?? null;
+      if (!matched) return null;
+      const option = mapServiceOption(matched);
+      if (option) serviceOptionsRef.current.set(option.id, option);
+      return option;
+    },
+    [],
+  );
+
+  const loadServiceOptions = React.useCallback(
+    async (query?: string): Promise<LookupSelectItem[]> => {
+      const params = new URLSearchParams({ pageSize: "8", isActive: "true" });
+      if (query && query.trim().length) params.set("search", query.trim());
+      const response = await apiCall<{
+        items?: Array<Record<string, unknown>>;
+      }>(
+        `/api/catalog/services?${params.toString()}`,
+        { headers: OPTIONAL_CATALOG_SERVICE_HEADERS },
+        { fallback: { items: [] } },
+      );
+      const items = Array.isArray(response.result?.items)
+        ? (response.result?.items ?? [])
+        : [];
+      return items
+        .filter((item) => Boolean(resolvedOrganizationId)
+          && (item.organizationId ?? item.organization_id) === resolvedOrganizationId)
+        .map((item) => {
+          const option = mapServiceOption(item);
+          if (!option) return null;
+          serviceOptionsRef.current.set(option.id, option);
+          const subtitle = buildServiceLookupSubtitle(
+            option.title,
+            option.scope,
+            option.description,
+          );
+          return {
+            id: option.id,
+            title: option.title,
+            subtitle,
+            icon: option.defaultMediaUrl ? (
+              <img
+                src={option.defaultMediaUrl}
+                alt=""
+                aria-hidden="true"
+                className="h-8 w-8 rounded object-cover"
+              />
+            ) : (
+              buildPlaceholder(option.title)
+            ),
+          } as LookupSelectItem;
+        })
+        .filter((entry): entry is LookupSelectItem => Boolean(entry));
+    },
+    [resolvedOrganizationId],
   );
 
   const loadVariantOptions = React.useCallback(
@@ -859,7 +1012,8 @@ export function LineItemDialog({
             icon: thumbnail ? (
               <img
                 src={thumbnail}
-                alt={title}
+                alt=""
+                aria-hidden="true"
                 className="h-8 w-8 rounded object-cover"
               />
             ) : (
@@ -1005,20 +1159,12 @@ export function LineItemDialog({
           .map((item) => {
             const id = typeof item.id === "string" ? item.id : null;
             if (!id) return null;
-            const amountNetRaw = normalizeNumber(
+            const amountNet = toExactAmount(
               (item as ApiPriceItem).unit_price_net,
-              Number.NaN,
             );
-            const amountGrossRaw = normalizeNumber(
+            const amountGross = toExactAmount(
               (item as ApiPriceItem).unit_price_gross,
-              Number.NaN,
             );
-            const amountNet = Number.isFinite(amountNetRaw)
-              ? amountNetRaw
-              : null;
-            const amountGross = Number.isFinite(amountGrossRaw)
-              ? amountGrossRaw
-              : null;
             const currency =
               typeof (item as ApiPriceItem).currency_code === "string"
                 ? (item as ApiPriceItem).currency_code
@@ -1119,7 +1265,7 @@ export function LineItemDialog({
           .filter((entry): entry is PriceOption => Boolean(entry))
           .filter(
             (entry) =>
-              resolveCatalogPriceAmount(
+              resolveCatalogPriceAmountExact(
                 entry.amountNet,
                 entry.amountGross,
                 entry.displayMode === "excluding-tax" ? "net" : "gross",
@@ -1177,8 +1323,8 @@ export function LineItemDialog({
       fromUnit: string | null | undefined,
       toUnit: string | null | undefined,
     ): string | null => {
-      const amount = parseUserNumber(rawUnitPrice) ?? Number.NaN;
-      if (!Number.isFinite(amount) || amount <= 0) return null;
+      const amount = parseUserDecimal(rawUnitPrice);
+      if (amount === null || compareDecimals(amount, 0) <= 0) return null;
       const fromCode = normalizeUnitCode(fromUnit);
       const toCode = normalizeUnitCode(toUnit);
       if (!fromCode || !toCode || fromCode === toCode) return null;
@@ -1192,12 +1338,15 @@ export function LineItemDialog({
       ) {
         return null;
       }
-      const baseAmount = amount / fromFactor;
-      const convertedAmount = baseAmount * toFactor;
-      if (!Number.isFinite(convertedAmount) || convertedAmount <= 0) return null;
-      return normalizeUnitPriceInputValue(convertedAmount);
+      const convertedAmount = divideDecimals(
+        multiplyDecimals(amount, toFactor),
+        fromFactor,
+        resolveMoneyDecimalPlaces(amount),
+      );
+      if (compareDecimals(convertedAmount, 0) <= 0) return null;
+      return normalizeUnitPriceInputValue(convertedAmount, amount);
     },
-    [parseUserNumber, resolveUnitPriceFactor],
+    [parseUserDecimal, resolveUnitPriceFactor],
   );
 
   const applyPriceSelection = React.useCallback(
@@ -1214,18 +1363,16 @@ export function LineItemDialog({
         const mode =
           selected.displayMode === "excluding-tax" ? "net" : "gross";
         const amountPerBaseUnit =
-          resolveCatalogPriceAmount(
+          resolveCatalogPriceAmountExact(
             selected.amountNet,
             selected.amountGross,
             mode,
-          ) ?? 0;
+          ) ?? "0";
         const factor = resolveUnitPriceFactor(options?.quantityUnit ?? null);
-        const amount = Number.isFinite(amountPerBaseUnit * factor)
-          ? amountPerBaseUnit * factor
-          : amountPerBaseUnit;
+        const amount = multiplyDecimals(amountPerBaseUnit, factor);
         setFormValue("priceId", selected.id);
         setFormValue("priceMode", mode);
-        setFormValue("unitPrice", normalizeUnitPriceInputValue(amount));
+        setFormValue("unitPrice", normalizeUnitPriceInputValue(amount, amountPerBaseUnit));
         setFormValue("taxRate", selected.taxRate ?? null);
         setFormValue("taxRateId", findTaxRateIdByValue(selected.taxRate));
         setFormValue(
@@ -1472,10 +1619,17 @@ export function LineItemDialog({
           ),
         );
       }
-      const lineMode = values.lineMode === "custom" ? "custom" : "catalog";
+      const lineMode =
+        values.lineMode === "custom"
+          ? "custom"
+          : values.lineMode === "service"
+            ? "service"
+            : "product";
       const isCustomLine = lineMode === "custom";
+      const isServiceLine = lineMode === "service";
+      const isProductLine = lineMode === "product";
 
-      if (!isCustomLine && !values.productId) {
+      if (isProductLine && !values.productId) {
         throw createCrudFormError(
           t(
             "sales.documents.items.errorProductRequired",
@@ -1489,7 +1643,7 @@ export function LineItemDialog({
           },
         );
       }
-      if (!isCustomLine && !values.variantId) {
+      if (isProductLine && !values.variantId) {
         throw createCrudFormError(
           t(
             "sales.documents.items.errorVariantRequired",
@@ -1499,6 +1653,20 @@ export function LineItemDialog({
             variantId: t(
               "sales.documents.items.errorVariantRequired",
               "Select a variant to continue.",
+            ),
+          },
+        );
+      }
+      if (isServiceLine && !values.serviceId) {
+        throw createCrudFormError(
+          t(
+            "sales.documents.items.errorServiceRequired",
+            "Select a service to continue.",
+          ),
+          {
+            serviceId: t(
+              "sales.documents.items.errorServiceRequired",
+              "Select a service to continue.",
             ),
           },
         );
@@ -1542,7 +1710,7 @@ export function LineItemDialog({
       }
       const resolvedQuantityUnit = (() => {
         const entered = normalizeUnitCode(values.quantityUnit);
-        if (isCustomLine) return entered;
+        if (!isProductLine) return entered;
         return (
           entered ??
           normalizeUnitCode(productOption?.defaultSalesUnit) ??
@@ -1550,8 +1718,8 @@ export function LineItemDialog({
         );
       })();
 
-      const unitPriceNumber = parseUserNumber(values.unitPrice);
-      if (unitPriceNumber === null) {
+      const unitPriceAmount = parseUserDecimal(values.unitPrice);
+      if (unitPriceAmount === null) {
         const message = t(
           "sales.documents.items.errorUnitPriceInvalid",
           "Enter the unit price as a number, for example {{example}}.",
@@ -1559,7 +1727,7 @@ export function LineItemDialog({
         );
         throw createCrudFormError(message, { unitPrice: message });
       }
-      if (unitPriceNumber <= 0) {
+      if (compareDecimals(unitPriceAmount, 0) <= 0) {
         throw createCrudFormError(
           t(
             "sales.documents.items.errorUnitPrice",
@@ -1575,14 +1743,13 @@ export function LineItemDialog({
       }
 
       const selectedPrice =
-        !isCustomLine && values.priceId
+        isProductLine && values.priceId
           ? (priceOptions.find((price) => price.id === values.priceId) ?? null)
           : null;
       const resolvedCurrency =
-        (values.currencyCode as string | null | undefined) ??
-        selectedPrice?.currencyCode ??
-        currencyCode ??
-        null;
+        normalizeCurrencyCode(values.currencyCode) ??
+        normalizeCurrencyCode(selectedPrice?.currencyCode) ??
+        normalizeCurrencyCode(currencyCode);
       if (!resolvedCurrency) {
         throw createCrudFormError(
           t("sales.documents.items.errorCurrency", "Currency is required."),
@@ -1598,6 +1765,8 @@ export function LineItemDialog({
       const resolvedNameRaw = (values.name ?? "").toString().trim();
       const resolvedName = isCustomLine
         ? resolvedNameRaw
+        : isServiceLine
+          ? resolvedNameRaw || serviceOption?.title || undefined
         : resolvedNameRaw ||
           variantOption?.title ||
           productOption?.title ||
@@ -1633,36 +1802,35 @@ export function LineItemDialog({
       const normalizedTaxRate = Number.isFinite(resolvedTaxRate)
         ? resolvedTaxRate
         : 0;
-      const unitPriceNetValue =
-        resolvedPriceMode === "net"
-          ? unitPriceNumber
-          : unitPriceNumber / (1 + normalizedTaxRate / 100);
-      const unitPriceGrossValue =
-        resolvedPriceMode === "gross"
-          ? unitPriceNumber
-          : unitPriceNumber * (1 + normalizedTaxRate / 100);
-      const safeUnitPriceNet = Number.isFinite(unitPriceNetValue)
-        ? unitPriceNetValue
-        : unitPriceNumber;
-      const safeUnitPriceGross = Number.isFinite(unitPriceGrossValue)
-        ? unitPriceGrossValue
-        : unitPriceNumber;
-      const totalNetAmount = safeUnitPriceNet * qtyNumber;
-      const totalGrossAmount = safeUnitPriceGross * qtyNumber;
+      const currencyPrecision = {
+        code: String(resolvedCurrency),
+        decimalPlaces: await loadDecimalPlacesForCurrency(String(resolvedCurrency)),
+      };
+      const {
+        unitPriceNet: safeUnitPriceNet,
+        unitPriceGross: safeUnitPriceGross,
+      } = deriveUnitPrices(
+        resolvedPriceMode,
+        unitPriceAmount,
+        normalizedTaxRate,
+        currencyPrecision,
+      );
+      const totalNetAmount = decimalToString(multiplyDecimals(safeUnitPriceNet, qtyNumber));
+      const totalGrossAmount = decimalToString(multiplyDecimals(safeUnitPriceGross, qtyNumber));
 
       const metadata = {
         ...(catalogSnapshot ?? {}),
-        ...(!isCustomLine && values.priceId ? { priceId: values.priceId } : {}),
+        ...(isProductLine && values.priceId ? { priceId: values.priceId } : {}),
         priceMode: resolvedPriceMode,
         ...(selectedTaxRateId ? { taxRateId: selectedTaxRateId } : {}),
-        ...(!isCustomLine && productOption
+        ...(isProductLine && productOption
           ? {
               productTitle: productOption.title,
               productSku: productOption.sku ?? null,
               productThumbnail: productOption.thumbnailUrl ?? null,
             }
           : {}),
-        ...(!isCustomLine && variantOption
+        ...(isProductLine && variantOption
           ? {
               variantTitle: variantOption.title,
               variantSku: variantOption.sku ?? null,
@@ -1672,37 +1840,89 @@ export function LineItemDialog({
                 null,
             }
           : {}),
+        ...(isServiceLine && serviceOption
+          ? {
+              serviceTitle: serviceOption.title,
+              serviceScope: serviceOption.scope ?? null,
+            }
+          : {}),
         ...(isCustomLine ? { customLine: true } : {}),
         lineMode,
         ...(resolvedQuantityUnit ? { quantityUnit: resolvedQuantityUnit } : {}),
       };
 
+      const initialLineMode = initialValues.lineMode;
+      const lineModeChanged = Boolean(editingId) && initialLineMode !== lineMode;
+      const switchedToCustomLine =
+        Boolean(editingId) && initialLineMode !== "custom";
+      const isDraftEdit = Boolean(editingId) && Boolean(onDraftSaved);
+      const storedKind =
+        typeof initialLine?.kind === "string" && initialLine.kind.length
+          ? initialLine.kind
+          : null;
+      const modeKind = isServiceLine ? "service" : isProductLine ? "product" : null;
+      const switchedKind = !lineModeChanged
+        ? null
+        : modeKind ?? (initialLineMode === "service" ? "product" : null);
+      const resolvedKind = !editingId
+        ? modeKind
+        : (switchedKind ?? (isDraftEdit ? (storedKind ?? modeKind) : null));
+      const kindPayload: Record<string, unknown> = resolvedKind
+        ? { kind: resolvedKind }
+        : {};
+      const lineReferencePayload: Record<string, unknown> = isProductLine
+        ? {
+            ...kindPayload,
+            productId: String(values.productId),
+            productVariantId: String(values.variantId),
+            serviceId: null,
+          }
+        : isServiceLine
+          ? {
+              ...kindPayload,
+              serviceId: String(values.serviceId),
+              productId: null,
+              productVariantId: null,
+            }
+          : switchedToCustomLine
+            ? {
+                ...kindPayload,
+                productId: null,
+                productVariantId: null,
+                serviceId: null,
+              }
+            : isDraftEdit
+              ? {
+                  ...kindPayload,
+                  productId: initialLine?.productId ?? null,
+                  productVariantId: initialLine?.productVariantId ?? null,
+                  serviceId: initialLine?.serviceId ?? null,
+                }
+              : kindPayload;
+
       const payload: Record<string, unknown> = {
         ...(resolvedDocumentId ? { [documentKey]: resolvedDocumentId } : {}),
         ...(resolvedOrg ? { organizationId: resolvedOrg } : {}),
         ...(resolvedTenant ? { tenantId: resolvedTenant } : {}),
-        productId: isCustomLine
-          ? undefined
-          : values.productId
-            ? String(values.productId)
-            : undefined,
-        productVariantId: isCustomLine
-          ? undefined
-          : values.variantId
-            ? String(values.variantId)
-            : undefined,
+        ...lineReferencePayload,
         quantity: qtyNumber,
-        quantityUnit: resolvedQuantityUnit ?? undefined,
-        currencyCode: String(resolvedCurrency),
+        quantityUnit: resolvedQuantityUnit ?? (editingId ? null : undefined),
+        currencyCode: resolvedCurrency,
         priceId:
-          !isCustomLine && values.priceId ? String(values.priceId) : undefined,
+          isProductLine && values.priceId ? String(values.priceId) : undefined,
         priceMode: resolvedPriceMode,
         taxRate: Number.isFinite(resolvedTaxRate) ? resolvedTaxRate : undefined,
         unitPriceNet: safeUnitPriceNet,
         unitPriceGross: safeUnitPriceGross,
         totalNetAmount,
         totalGrossAmount,
-        ...(catalogSnapshot ? { catalogSnapshot } : {}),
+        ...(catalogSnapshot
+          ? { catalogSnapshot }
+          : lineModeChanged
+            ? { catalogSnapshot: null }
+            : isDraftEdit && initialLine?.catalogSnapshot
+              ? { catalogSnapshot: initialLine.catalogSnapshot }
+              : {}),
         metadata,
         customFieldSetId: values.customFieldSetId ?? undefined,
         ...(typeof values.statusEntryId === "string" &&
@@ -1719,14 +1939,19 @@ export function LineItemDialog({
       }
       if (resolvedName) payload.name = resolvedName;
 
-      const submittedPayload = prepareShippedLineUpdatePayload(
-        payload,
+      const shippedLine =
         isShippedOrderLine && initialLine
           ? {
               quantity: initialLine.quantity,
-              totalNetAmount: initialLine.totalNet,
-              totalGrossAmount: initialLine.totalGross,
+              totalNetAmount: initialLine.totalNetExact ?? initialLine.totalNet,
+              totalGrossAmount: initialLine.totalGrossExact ?? initialLine.totalGross,
             }
+          : null;
+      const submittedPayload = prepareShippedLineUpdatePayload(
+        payload,
+        shippedLine,
+        shippedLine && shippedLine.quantity !== qtyNumber
+          ? currencyPrecision
           : null,
       );
 
@@ -1737,34 +1962,35 @@ export function LineItemDialog({
           return;
         }
         const action = editingId ? updateCrud : createCrud;
-        const result = await runDocumentMutation(() => withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(documentUpdatedAt),
-          () =>
-            action(
-              resourcePath,
-              editingId
-                ? { id: editingId, ...submittedPayload }
-                : submittedPayload,
-              {
-                errorMessage: t(
-                  "sales.documents.items.errorSave",
-                  "Failed to save line.",
-                ),
-              },
-            ),
-        ), editingId ? { id: editingId, ...submittedPayload } : submittedPayload);
+        const requestBody = editingId ? { id: editingId, ...submittedPayload } : submittedPayload;
+        const errorMessage = t("sales.documents.items.errorSave", "Failed to save line.");
+        const expectedUpdatedAt = salesDocumentMutationVersion(
+          { kind, id: resolvedDocumentId, updatedAt: documentUpdatedAt },
+          t,
+        );
+        const result = await withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(expectedUpdatedAt),
+          () => action(resourcePath, requestBody, { errorMessage }),
+        );
         if (result.ok) {
           if (onSaved) await onSaved();
           closeDialog();
         }
       } catch (err) {
-        if (
-          handleSectionMutationError(err, t, () => {
-            if (onSaved) void onSaved();
-          })
-        ) {
-          closeDialog();
-          return;
+        const handledConflict = handleSectionMutationError(err, t, () => {
+          if (onSaved) void onSaved();
+        });
+        if (!handledConflict) {
+          const serverError = normalizeCrudServerError(err);
+          if (
+            typeof serverError.message === "string" &&
+            serverError.message.startsWith("uom.")
+          ) {
+            throw new Error(
+              translateLineItemServerError(serverError.message, t),
+              { cause: err },
+            );
+          }
         }
         throw err;
       }
@@ -1776,12 +2002,16 @@ export function LineItemDialog({
       documentUpdatedAt,
       editingId,
       initialLine,
+      initialValues.lineMode,
       isShippedOrderLine,
+      kind,
+      loadDecimalPlacesForCurrency,
       onDraftSaved,
       priceOptions,
       productOption,
       quantityFloor,
       resourcePath,
+      serviceOption,
       shipmentStateUnknown,
       shippedQuantity,
       t,
@@ -1789,15 +2019,17 @@ export function LineItemDialog({
       onSaved,
       closeDialog,
       numberExample,
+      parseUserDecimal,
       parseUserNumber,
       resolvedOrganizationId,
       resolvedTenantId,
-      runDocumentMutation,
     ],
   );
 
   const fields = React.useMemo<CrudField[]>(() => {
     const isCustomLine = lineMode === "custom";
+    const isProductLine = lineMode === "product";
+    const isServiceLine = lineMode === "service";
     return [
       {
         id: "lineMode",
@@ -1805,13 +2037,14 @@ export function LineItemDialog({
         type: "custom",
         layout: "full",
         component: ({ value, setValue, setFormValue }: FieldRenderProps) => {
-          const mode = value === "custom" ? "custom" : "catalog";
-          const switchMode = (next: "catalog" | "custom") => {
+          const mode =
+            value === "custom" ? "custom" : value === "service" ? "service" : "product";
+          const switchMode = (next: "product" | "service" | "custom") => {
             if (next === mode) return;
             setValue(next);
             selectedProductIdRef.current = null;
             setLineMode(next);
-            if (next === "custom") {
+            if (next !== "product") {
               setProductOption(null);
               setVariantOption(null);
               setPriceOptions([]);
@@ -1819,9 +2052,15 @@ export function LineItemDialog({
               setFormValue?.("productId", null);
               setFormValue?.("variantId", null);
               setFormValue?.("priceId", null);
-              setFormValue?.("catalogSnapshot", null);
               setFormValue?.("quantityUnit", null);
-            } else {
+            }
+            if (next !== "service") {
+              setServiceOption(null);
+              setFormValue?.("serviceId", null);
+            }
+            if (next === "custom") {
+              setFormValue?.("catalogSnapshot", null);
+            } else if (next === "product") {
               if (deletedCatalogReference) {
                 setDeletedCatalogReference(false);
                 setProductOption(null);
@@ -1836,6 +2075,11 @@ export function LineItemDialog({
               }
               setFormValue?.("unitPrice", "");
               setFormValue?.("priceMode", "gross");
+            } else {
+              if (deletedCatalogReference) setDeletedCatalogReference(false);
+              setFormValue?.("unitPrice", "");
+              setFormValue?.("priceMode", "gross");
+              setFormValue?.("catalogSnapshot", null);
             }
           };
           return (
@@ -1844,11 +2088,20 @@ export function LineItemDialog({
                 <Button
                   type="button"
                   size="sm"
-                  variant={mode === "catalog" ? "default" : "ghost"}
+                  variant={mode === "product" ? "default" : "ghost"}
                   disabled={isShippedOrderLine}
-                  onClick={() => switchMode("catalog")}
+                  onClick={() => switchMode("product")}
                 >
-                  {t("sales.documents.items.lineMode.catalog", "Catalog item")}
+                  {t("sales.documents.items.lineMode.product", "Product")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={mode === "service" ? "default" : "ghost"}
+                  disabled={isShippedOrderLine}
+                  onClick={() => switchMode("service")}
+                >
+                  {t("sales.documents.items.lineMode.service", "Service")}
                 </Button>
                 <Button
                   type="button"
@@ -1863,7 +2116,7 @@ export function LineItemDialog({
               <p className="text-xs text-muted-foreground">
                 {t(
                   "sales.documents.items.lineMode.helper",
-                  "Use catalog products or create a freeform line with your own price.",
+                  "Use catalog products, catalog services, or a freeform line with your own price.",
                 )}
               </p>
             </div>
@@ -1891,7 +2144,7 @@ export function LineItemDialog({
                   <AlertDescription>
                     {t(
                       "sales.documents.items.deletedCatalogReference.description",
-                      "The saved line data is kept and the line is shown as a custom line. Switch to Catalog item to replace it with an existing product.",
+                      "The saved line data is kept and the line is shown as a custom line. Switch to Product to replace it with an existing product.",
                     )}
                   </AlertDescription>
                 </Alert>
@@ -1899,7 +2152,103 @@ export function LineItemDialog({
             } satisfies CrudField,
           ]
         : []),
-      ...(!isCustomLine
+      ...(isServiceLine
+        ? [
+            {
+              id: "serviceId",
+              label: t("sales.documents.items.service", "Service"),
+              type: "custom",
+              required: true,
+              layout: "full",
+              component: ({ value, setValue, setFormValue, values }: FieldRenderProps) => (
+                <LookupSelect
+                  value={typeof value === "string" ? value : null}
+                  onChange={(next) => {
+                    const selectedOption = next
+                      ? (serviceOptionsRef.current.get(next) ?? null)
+                      : null;
+                    setServiceOption(selectedOption);
+                    setValue(next ?? null);
+                    if (selectedOption) {
+                      setFormValue?.("name", selectedOption.title);
+                      setFormValue?.("productId", null);
+                      setFormValue?.("variantId", null);
+                      setFormValue?.("priceId", null);
+                      setFormValue?.("quantityUnit", null);
+                      if (selectedOption.defaultPriceAmount !== null) {
+                        setFormValue?.(
+                          "unitPrice",
+                          normalizeUnitPriceInputValue(selectedOption.defaultPriceAmount, selectedOption.defaultPriceAmount),
+                        );
+                      }
+                      if (selectedOption.defaultPriceCurrencyCode) {
+                        setFormValue?.("currencyCode", selectedOption.defaultPriceCurrencyCode);
+                      }
+                      setFormValue?.("catalogSnapshot", {
+                        service: {
+                          id: selectedOption.id,
+                          title: selectedOption.title,
+                          description: selectedOption.description,
+                          scope: selectedOption.scope,
+                          defaultPriceAmount: selectedOption.defaultPriceAmount,
+                          defaultPriceCurrencyCode: selectedOption.defaultPriceCurrencyCode,
+                          workRequirements: selectedOption.workRequirements,
+                        },
+                      });
+                    } else {
+                      setFormValue?.("catalogSnapshot", null);
+                    }
+                    const existingQuantity = typeof values?.quantity === "string" ? values.quantity : "";
+                    if (!existingQuantity.trim()) setFormValue?.("quantity", "1");
+                  }}
+                  fetchItems={loadServiceOptions}
+                  options={
+                    serviceOption
+                      ? [
+                          {
+                            id: serviceOption.id,
+                            title: serviceOption.title,
+                            subtitle: buildServiceLookupSubtitle(
+                              serviceOption.title,
+                              serviceOption.scope,
+                              serviceOption.description,
+                            ),
+                            icon: serviceOption.defaultMediaUrl ? (
+                              <img
+                                src={serviceOption.defaultMediaUrl}
+                                alt=""
+                                aria-hidden="true"
+                                className="h-8 w-8 rounded object-cover"
+                              />
+                            ) : (
+                              buildPlaceholder(serviceOption.title)
+                            ),
+                          },
+                        ]
+                      : undefined
+                  }
+                  minQuery={1}
+                  searchPlaceholder={t(
+                    "sales.documents.items.serviceSearch",
+                    "Search service",
+                  )}
+                  selectLabel={t("ui.lookupSelect.select", "Select")}
+                  selectedLabel={t("ui.lookupSelect.selected", "Selected")}
+                  clearLabel={t("ui.lookupSelect.clearSelection", "Clear selection")}
+                  emptyLabel={t("ui.lookupSelect.noResults", "No results")}
+                  loadingLabel={t("ui.lookupSelect.searching", "Searching...")}
+                  startTypingLabel={t("ui.lookupSelect.startTyping", "Start typing to search.")}
+                  selectedHintLabel={(id) =>
+                    t("sales.documents.items.selectedService", "Selected {{id}}", {
+                      id: serviceOption?.title ?? id,
+                    })
+                  }
+                />
+              ),
+            } satisfies CrudField,
+          ]
+        : []),
+      ...(isProductLine
         ? [
             {
               id: "productId",
@@ -1914,6 +2263,7 @@ export function LineItemDialog({
                 values,
               }: FieldRenderProps) => (
                 <LookupSelect
+                  defaultOpen
                   value={typeof value === "string" ? value : null}
                   onChange={(next) => {
                     const selectedOption = next
@@ -2001,7 +2351,8 @@ export function LineItemDialog({
                             icon: productOption.thumbnailUrl ? (
                               <img
                                 src={productOption.thumbnailUrl}
-                                alt={productOption.title ?? productOption.id}
+                                alt=""
+                                aria-hidden="true"
                                 className="h-8 w-8 rounded object-cover"
                               />
                             ) : (
@@ -2061,6 +2412,7 @@ export function LineItemDialog({
                     : null;
                 return (
                   <LookupSelect
+                    defaultOpen
                     key={productId ?? "no-product"}
                     value={typeof value === "string" ? value : null}
                     onChange={(next) => {
@@ -2116,7 +2468,8 @@ export function LineItemDialog({
                               icon: variantOption.thumbnailUrl ? (
                                 <img
                                   src={variantOption.thumbnailUrl}
-                                  alt={variantOption.title ?? variantOption.id}
+                                  alt=""
+                                  aria-hidden="true"
                                   className="h-8 w-8 rounded object-cover"
                                 />
                               ) : (
@@ -2169,10 +2522,7 @@ export function LineItemDialog({
                     ) ?? null)
                   : null;
                 if (isShippedOrderLine) {
-                  const lockedAmount = normalizeNumber(
-                    values?.unitPrice,
-                    Number.NaN,
-                  );
+                  const lockedAmount = toExactAmount(values?.unitPrice);
                   const lockedCurrency =
                     selectedPrice?.currencyCode ??
                     (typeof values?.currencyCode === "string"
@@ -2183,7 +2533,7 @@ export function LineItemDialog({
                     values?.priceMode === "net"
                       ? t("sales.documents.items.priceNet", "Net")
                       : t("sales.documents.items.priceGross", "Gross");
-                  const lockedAmountLabel = Number.isFinite(lockedAmount)
+                  const lockedAmountLabel = lockedAmount !== null
                     ? `${formatMoney(lockedAmount, lockedCurrency, locale)} — ${lockedModeLabel}`
                     : lockedModeLabel;
                   const lockedPriceDetail =
@@ -2208,6 +2558,7 @@ export function LineItemDialog({
                 }
                 return (
                   <LookupSelect
+                    defaultOpen
                     key={
                       productId
                         ? `${productId}-${variantId ?? "no-variant"}`
@@ -2336,12 +2687,10 @@ export function LineItemDialog({
               : (selectedPrice.amountGross ?? selectedPrice.amountNet ?? null)
             : null;
           const convertedAmount =
-            selectedBaseAmount !== null &&
-            unitFactor !== null &&
-            Number.isFinite(selectedBaseAmount * unitFactor)
-              ? selectedBaseAmount * unitFactor
+            selectedBaseAmount !== null && unitFactor !== null
+              ? decimalToString(multiplyDecimals(selectedBaseAmount, unitFactor))
               : null;
-          const isCatalogLine = lineMode !== "custom";
+          const isCatalogLine = lineMode === "product";
           return (
             <div className="space-y-2">
               <div className="flex gap-2">
@@ -2385,7 +2734,7 @@ export function LineItemDialog({
                       "sales.documents.items.priceBasisTemplate",
                       "Catalog price basis: {{baseAmount}} / {{baseUnit}}. Converted for {{unit}}: {{baseAmount}} × {{factor}} = {{convertedAmount}}.",
                       {
-                        baseAmount: formatMoney(selectedBaseAmount as number, selectedCurrency, locale),
+                        baseAmount: formatMoney(selectedBaseAmount as string, selectedCurrency, locale),
                         baseUnit: baseUnitCode,
                         unit: quantityUnitCode,
                         factor: unitFactor,
@@ -2512,7 +2861,7 @@ export function LineItemDialog({
             typeof values?.productId === "string" ? values.productId : null;
           const variantId =
             typeof values?.variantId === "string" ? values.variantId : null;
-          if (isCustomLine) {
+          if (!isProductLine) {
             return (
               <Input
                 value={typeof value === "string" ? value : ""}
@@ -2666,6 +3015,7 @@ export function LineItemDialog({
         layout: "full",
         component: ({ values }: FieldRenderProps) => {
           if (isCustomLine) return null;
+          if (!isProductLine) return null;
           const quantity = parseUserNumber(values?.quantity) ?? Number.NaN;
           const enteredUnit = normalizeUnitCode(values?.quantityUnit);
           if (!Number.isFinite(quantity) || quantity <= 0 || !enteredUnit) {
@@ -2762,12 +3112,14 @@ export function LineItemDialog({
     loadPrices,
     loadProductUnits,
     loadProductOptions,
+    loadServiceOptions,
     loadVariantOptions,
     fetchLineStatusItems,
     deletedCatalogReference,
     priceLoading,
     priceOptions,
     productOption,
+    serviceOption,
     unitOptions,
     lineMode,
     variantOption,
@@ -2824,16 +3176,24 @@ export function LineItemDialog({
       (snapshot as CatalogSnapshotRecord).variant
         ? ((snapshot as CatalogSnapshotRecord).variant as Record<string, unknown>)
         : null;
+    const snapshotService =
+      snapshot &&
+      typeof snapshot === "object" &&
+      typeof (snapshot as CatalogSnapshotRecord).service === "object" &&
+      (snapshot as CatalogSnapshotRecord).service
+        ? ((snapshot as CatalogSnapshotRecord).service as Record<string, unknown>)
+        : null;
     const metaRec = (typeof meta === "object" && meta ? meta : null) as LineMetadataRecord | null;
     const metaLineMode =
       typeof metaRec?.lineMode === "string" &&
-      (metaRec.lineMode === "custom" || metaRec.lineMode === "catalog")
-        ? (metaRec.lineMode as "custom" | "catalog")
+      (metaRec.lineMode === "custom" || metaRec.lineMode === "catalog" || metaRec.lineMode === "product" || metaRec.lineMode === "service")
+        ? (metaRec.lineMode === "catalog" ? "product" : metaRec.lineMode as "custom" | "product" | "service")
         : metaRec?.customLine
           ? "custom"
           : undefined;
     nextForm.productId = initialLine.productId;
     nextForm.variantId = initialLine.productVariantId;
+    nextForm.serviceId = initialLine.serviceId ?? null;
     nextForm.quantity = initialLine.quantity.toString();
     nextForm.quantityUnit = normalizeUnitCode(initialLine.quantityUnit) ?? null;
     const metaMode = metaRec?.priceMode;
@@ -2843,8 +3203,8 @@ export function LineItemDialog({
         : (initialLine.priceMode ?? "gross");
     nextForm.unitPrice =
       resolvedPriceMode === "net"
-        ? initialLine.unitPriceNet.toString()
-        : initialLine.unitPriceGross.toString();
+        ? (initialLine.unitPriceNetExact ?? initialLine.unitPriceNet.toString())
+        : (initialLine.unitPriceGrossExact ?? initialLine.unitPriceGross.toString());
     nextForm.priceMode = resolvedPriceMode;
     nextForm.taxRate = Number.isFinite(initialLine.taxRate)
       ? initialLine.taxRate
@@ -2855,8 +3215,9 @@ export function LineItemDialog({
     nextForm.statusEntryId = initialLine.statusEntryId ?? null;
     nextForm.lineMode =
       metaLineMode ??
+      (initialLine.serviceId ? "service" : undefined) ??
       (initialLine.productId || initialLine.productVariantId
-        ? "catalog"
+        ? "product"
         : "custom");
     const metaTaxRateId =
       typeof metaRec?.taxRateId === "string"
@@ -2879,6 +3240,7 @@ export function LineItemDialog({
     }
     let resolvedProductOption: ProductOption | null = null;
     let resolvedVariantOption: VariantOption | null = null;
+    let resolvedServiceOption: ServiceOption | null = null;
     if (metaRec) {
       const metaRecord = metaRec;
       const mode = metaRecord.priceMode;
@@ -2886,8 +3248,8 @@ export function LineItemDialog({
         nextForm.priceMode = mode;
         nextForm.unitPrice =
           mode === "net"
-            ? initialLine.unitPriceNet.toString()
-            : initialLine.unitPriceGross.toString();
+            ? (initialLine.unitPriceNetExact ?? initialLine.unitPriceNet.toString())
+            : (initialLine.unitPriceGrossExact ?? initialLine.unitPriceGross.toString());
       }
       nextForm.priceId =
         typeof metaRecord.priceId === "string"
@@ -2944,6 +3306,26 @@ export function LineItemDialog({
         };
         variantOptionsRef.current.set(initialLine.productVariantId, option);
         resolvedVariantOption = option;
+      }
+      if (typeof metaRecord.serviceTitle === "string" && initialLine.serviceId) {
+        const option: ServiceOption = {
+          id: initialLine.serviceId,
+          title: metaRecord.serviceTitle,
+          description: snapshotService && typeof snapshotService.description === "string" ? snapshotService.description : null,
+          scope: typeof metaRecord.serviceScope === "string"
+            ? metaRecord.serviceScope
+            : snapshotService && typeof snapshotService.scope === "string"
+              ? snapshotService.scope
+              : null,
+          defaultPriceAmount: null,
+          defaultPriceCurrencyCode: null,
+          defaultMediaUrl: null,
+          workRequirements: snapshotService && Array.isArray(snapshotService.workRequirements)
+            ? snapshotService.workRequirements
+            : [],
+        };
+        serviceOptionsRef.current.set(initialLine.serviceId, option);
+        resolvedServiceOption = option;
       }
     }
     if (!resolvedProductOption && initialLine.productId && snapshotProduct) {
@@ -3025,6 +3407,11 @@ export function LineItemDialog({
     } else {
       setVariantOption(null);
     }
+    if (resolvedServiceOption) {
+      setServiceOption(resolvedServiceOption);
+    } else {
+      setServiceOption(null);
+    }
     const customValues = extractCustomFieldValues(
       initialLine as Record<string, unknown>,
     );
@@ -3034,6 +3421,7 @@ export function LineItemDialog({
       const nextMerged = { ...merged, lineMode: "custom" as const };
       setDeletedCatalogReference(true);
       setProductOption(null);
+      setServiceOption(null);
       setVariantOption(null);
       setPriceOptions([]);
       setUnitOptions([]);
@@ -3044,7 +3432,17 @@ export function LineItemDialog({
     setInitialValues(merged);
     setLineMode(merged.lineMode);
     setFormResetKey((prev) => prev + 1);
-    if (initialLine.productId) {
+    if (initialLine.serviceId) {
+      void loadServiceOptionById(initialLine.serviceId)
+        .then((currentService) => {
+          if (cancelled || !currentService) return;
+          if (merged.lineMode === "service") setServiceOption(currentService);
+        })
+        .catch((err) => {
+          logger.error("sales.document.items.verifyServiceReference", { err });
+        });
+    }
+    if (initialLine.productId && merged.lineMode === "product") {
       void (async () => {
         try {
           const currentProduct = await loadProductOptionById(
@@ -3113,6 +3511,7 @@ export function LineItemDialog({
     findTaxRateIdByValue,
     initialLine,
     loadProductOptionById,
+    loadServiceOptionById,
     loadPrices,
     loadProductUnits,
     loadVariantOptions,
@@ -3163,6 +3562,9 @@ export function LineItemDialog({
         ) : null}
         <CrudForm<LineFormState>
           key={formResetKey}
+          formId={`record-lock:sales.${kind}:${documentId ?? "pending"}`}
+          resourceKind={`sales.${kind}`}
+          resourceId={documentId ?? undefined}
           embedded
           fields={fields}
           groups={groups}

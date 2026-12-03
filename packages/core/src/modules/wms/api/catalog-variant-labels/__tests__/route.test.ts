@@ -42,7 +42,9 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { E } from '#generated/entities.ids.generated'
+import { CATALOG_VARIANT_LABEL_TOO_MANY_IDS } from '../../../lib/catalogVariantLabels'
 import { GET, metadata } from '../route'
 
 const createRequestContainerMock = createRequestContainer as jest.Mock
@@ -104,6 +106,28 @@ describe('GET /api/wms/catalog-variant-labels', () => {
       total: 1,
       totalPages: 1,
     })
+  })
+
+  it('translates the too-many-ids validator detail', async () => {
+    const resolveTranslationsMock = resolveTranslations as jest.Mock
+    resolveTranslationsMock.mockResolvedValueOnce({
+      translate: (key: string, fallback?: string) =>
+        key === CATALOG_VARIANT_LABEL_TOO_MANY_IDS ? 'Za dużo identyfikatorów' : (fallback ?? key),
+    })
+    const ids = Array.from({ length: 101 }, (_, index) =>
+      `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    ).join(',')
+
+    const response = await GET(new Request(
+      `http://localhost/api/wms/catalog-variant-labels?ids=${encodeURIComponent(ids)}`,
+    ))
+
+    expect(response.status).toBe(400)
+    const body = await response.json() as { error?: string; details?: Array<{ message?: string; path?: string[] }> }
+    expect(body.error).toBe('Validation failed')
+    expect(body.details?.[0]?.message).toBe('Za dużo identyfikatorów')
+    expect(body.details?.[0]?.path).toEqual(['ids'])
+    expect(query).not.toHaveBeenCalled()
   })
 
   it('rejects an oversized page before querying', async () => {

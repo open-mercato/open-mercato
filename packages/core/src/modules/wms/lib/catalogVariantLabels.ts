@@ -9,6 +9,8 @@ export const CATALOG_VARIANT_LABELS_ENDPOINT = '/api/wms/catalog-variant-labels'
 export const CATALOG_VARIANT_LABEL_FIELDS = ['id', 'name', 'sku', 'is_active'] as const
 
 const MAX_LABEL_IDS = 100
+
+export const CATALOG_VARIANT_LABEL_TOO_MANY_IDS = 'wms.api.catalogVariantLabels.errors.tooManyIds'
 const uuidSchema = z.string().uuid()
 
 export const catalogVariantLabelsQuerySchema = z.object({
@@ -48,7 +50,7 @@ export function parseCatalogVariantLabelsQuery(searchParams: URLSearchParams): C
     throw new z.ZodError([
       {
         code: z.ZodIssueCode.custom,
-        message: 'Too many ids',
+        message: CATALOG_VARIANT_LABEL_TOO_MANY_IDS,
         path: ['ids'],
       },
     ])
