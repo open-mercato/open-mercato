@@ -9,6 +9,7 @@ import {
   type KmsService,
 } from '@open-mercato/shared/lib/encryption/kms'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   parseDecryptedFieldValue,
   type TenantDataEncryptionService,
@@ -210,11 +211,15 @@ export async function ensureCredentialsEncryptionMap(
 
 type CredentialsReadKeys = { kind: 'keys'; keys: string[] } | { kind: 'none' }
 
+const readKeyLogger = createLogger('integrations').child({ component: 'credentials-read-keys' })
+
 async function resolveCredentialsReadKeys(kms: KmsService, tenantId: string): Promise<CredentialsReadKeys> {
   try {
     const keys = (await resolveReadDeks(kms, tenantId)).map((dek) => dek.key).filter((key) => Boolean(key))
     return keys.length > 0 ? { kind: 'keys', keys } : { kind: 'none' }
-  } catch {
+  } catch (err) {
+    readKeyLogger.warn('Tenant key lookup failed; integration credentials cannot be opened', { tenantId, err })
+    reportTelemetryError(err, { module: 'integrations', code: 'integrations.credentials_key_lookup_failed', attributes: { tenantId } })
     return { kind: 'none' }
   }
 }

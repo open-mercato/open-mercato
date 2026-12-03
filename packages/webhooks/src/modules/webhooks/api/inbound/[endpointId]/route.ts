@@ -124,6 +124,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     )
 
     let verifiedScope: { organizationId: string; tenantId: string } | null = null
+    let skippedForMissingKey = false
     for (const config of configs) {
       const scope = { organizationId: config.organizationId, tenantId: config.tenantId }
       let credentials: Record<string, unknown> | null = null
@@ -144,6 +145,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
           code: 'webhooks.inbound_credentials_unavailable',
           attributes: { endpointId: params.endpointId, tenantId: config.tenantId, reason: error.reason },
         })
+        if (error.reason === 'no-dek') skippedForMissingKey = true
         continue
       }
       let valid = false
@@ -158,6 +160,9 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       }
     }
 
+    if (!verifiedScope && skippedForMissingKey) {
+      return json({ error: 'Webhook credentials temporarily unavailable' }, { status: 503, headers: { 'Retry-After': '30' } })
+    }
     if (!verifiedScope) {
       return json({ error: 'Signature verification failed' }, { status: 401 })
     }

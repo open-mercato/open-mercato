@@ -12,7 +12,7 @@ import {
   type KmsService,
   type TenantDek,
 } from '@open-mercato/shared/lib/encryption/kms'
-import { reportError } from '@open-mercato/telemetry'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { encryptWithAesGcm, decryptWithAesGcm, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { getSharedApiKeyAuthCache } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -115,7 +115,7 @@ async function decryptSessionSecret(
     readDeks = await resolveReadDeks(kms, tenantId)
   } catch (err) {
     logger.warn('Tenant key lookup failed; cannot recover session secret', { tenantId, err })
-    reportError(err, { logger, module: 'api_keys', code: 'api_keys.session_secret_key_lookup_failed' })
+    reportTelemetryError(err, { module: 'api_keys', code: 'api_keys.session_secret_key_lookup_failed', attributes: { tenantId } })
     return null
   }
   for (const dek of readDeks) {

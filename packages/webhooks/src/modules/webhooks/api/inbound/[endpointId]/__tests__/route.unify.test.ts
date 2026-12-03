@@ -435,11 +435,22 @@ it('skips a config whose credentials no key opens, reports that tenant and verif
 })
 
 it('treats a config with unopenable credentials as not verified', async () => {
-  credentialsResolve.mockRejectedValue(new CredentialsUnavailableDouble('no-dek'))
+  credentialsResolve.mockRejectedValue(new CredentialsUnavailableDouble('undecryptable'))
   registerWebhookSource(makeSource({ verifier: async () => true }))
 
   const response = await postTo('stripe')
 
   expect(response.status).toBe(401)
+  expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+})
+
+it('answers a retryable 503 when no config verifies and one was skipped because its key is unavailable', async () => {
+  credentialsResolve.mockRejectedValue(new CredentialsUnavailableDouble('no-dek'))
+  registerWebhookSource(makeSource({ verifier: async () => true }))
+
+  const response = await postTo('stripe')
+
+  expect(response.status).toBe(503)
+  expect(response.headers.get('Retry-After')).toBe('30')
   expect(enqueueInboundDispatch).not.toHaveBeenCalled()
 })
