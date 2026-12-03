@@ -51,7 +51,7 @@ export const PORTAL_QUOTE_UI = {
   acceptedSelector: '[data-portal-quote-accepted]',
   loginEmailSelector: '#login-email',
   loginPasswordSelector: '#login-password',
-  loginSubmit: 'Sign In',
+  loginSubmit: 'Log In',
   portalViewerChannel: 'Customer portal',
   sentFlash: 'Quote sent.',
   sentViaPortalFlash: 'Quote sent via the customer portal.',

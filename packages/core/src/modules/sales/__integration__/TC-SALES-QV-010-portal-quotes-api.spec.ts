@@ -168,8 +168,8 @@ test.describe('TC-SALES-QV-010: portal quote API', () => {
       expect((await listPortalQuotes(request, null)).status, 'list without a session').toBe(401)
       expect((await getPortalQuote(request, null, quoteId)).status, 'detail without a session').toBe(401)
       expect((await acceptPortalQuote(request, null, quoteId)).status, 'accept without a session').toBe(401)
-      expect((await startPortalVisit(request, null, quoteId)).status, 'start without a session').toBe(401)
-      expect((await objectToPortalQuote(request, null, quoteId)).status, 'objection without a session').toBe(401)
+      expect((await startPortalVisit(request, null, quoteId)).status(), 'start without a session').toBe(401)
+      expect((await objectToPortalQuote(request, null, quoteId)).status(), 'objection without a session').toBe(401)
 
       expect((await listPortalQuotes(request, outsider.session)).status, 'list without portal.quotes.view').toBe(403)
       expect((await getPortalQuote(request, outsider.session, quoteId)).status, 'detail without portal.quotes.view').toBe(403)
