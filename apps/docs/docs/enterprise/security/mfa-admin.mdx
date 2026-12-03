@@ -23,6 +23,16 @@ Each policy defines:
 
 Policies can be filtered by scope and status, and searched by target identifiers or allowed methods.
 
+### How overlapping policies combine
+
+A user can be covered by a platform, a tenant and an organisation policy at once. A narrower scope can only tighten a broader one:
+
+- MFA is required when **any** applicable policy is enforced. A disabled organisation policy does not exempt the organisation from an enforced tenant or platform policy.
+- Allowed methods narrow from the broadest enforced policy. A narrower list that shares no method with the broader one is ignored.
+- The earliest deadline applies. An enforced policy without a deadline requires enrollment immediately.
+
+Only super admins and administrators with access to all organizations of a tenant can create, change or delete a `tenant`-scope policy. An administrator restricted to some organizations can manage policies for those organizations only.
+
 ### Creating and editing a policy
 
 Click **Create new policy** or an existing row to open the policy form. The same form is used for creating and editing.

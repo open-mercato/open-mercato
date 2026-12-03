@@ -4,7 +4,7 @@ import { crudFormSectionsPrivateHeaders, crudFormSectionsResolvePath } from '@op
 import { NextResponse, type NextRequest } from 'next/server'
 import { findApiRouteManifestMatch, getApiRouteManifests, registerApiRouteManifests, type ApiRouteBeforeAuth, type HttpMethod } from '@open-mercato/shared/modules/registry'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiRouteFacades } from '@/.mercato/generated/api-route-shards.generated'
 import { attachTrustedAuthContext, resolveAuthFromRequestDetailed, shareDispatcherAuthResolution } from '@open-mercato/shared/lib/auth/server'
 import { bootstrap } from '@/bootstrap-api'
@@ -227,7 +227,16 @@ export async function checkAuthorization(
       auth,
       request: req,
       requiredFeatures,
+    }).catch((error: unknown) => {
+      reportTelemetryError(error, { module: 'api', code: 'api.organization_scope_resolution_failed' })
+      return null
     })
+    if (!featureContext) {
+      return NextResponse.json(
+        { error: t('api.errors.serviceUnavailable', 'Service temporarily unavailable'), code: 'organization_scope_unavailable' },
+        { status: 503, headers: { 'retry-after': '2' } },
+      )
+    }
     const { organizationId } = featureContext
     // An organization scope that resolved to no organization at all is deny-all. The
     // ACL list alone cannot tell: ids that no longer resolve (a soft-deleted
@@ -778,8 +787,16 @@ async function routeAdmittedRequest(
   }
 }
 
+function applyDatabaseUsageNoStoreHeaders(pathname: string, response: Response): Response {
+  if (pathname === '/api/database_usage' || pathname.startsWith('/api/database_usage/')) {
+    response.headers.set('Cache-Control', 'private, no-store')
+  }
+  return response
+}
+
 export async function GET(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {
-  return handleRequest('GET', req, params)
+  const response = await handleRequest('GET', req, params)
+  return applyDatabaseUsageNoStoreHeaders(req.nextUrl.pathname, response)
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {
@@ -787,7 +804,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
   if (req.nextUrl.pathname === `/api${crudFormSectionsResolvePath}`) {
     for (const [name, value] of Object.entries(crudFormSectionsPrivateHeaders)) response.headers.set(name, value)
   }
-  return response
+  return applyDatabaseUsageNoStoreHeaders(req.nextUrl.pathname, response)
 }
 
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {
