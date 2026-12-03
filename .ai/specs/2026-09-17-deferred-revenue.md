@@ -356,22 +356,16 @@ independent implementations of the same pattern, not a shared library
     `ctx.transactionalEm`. No command may rely on ambient joining, and
     none may call a ledger command after its own callback has returned.
 
-    **Pinned ledger contract (assumption, verified against the unmerged
-    ledger stack, not against `main`).** `ledger` ships no code on
-    `main` yet, so this decision pins the contract it assumes, from the
-    ledger work in PR #6340 at commit `91e0e529`
-    (`packages/core/src/modules/ledger/commands/postJournalEntry.ts:484-510`
-    — `withPostingTransaction` — and `:546-552` — event emission):
-    (a) a supplied `ctx.transactionalEm` is used for every write and
-    for the row locks the posting takes; (b) an absent
-    `transactionalEm` opens a new transaction on a fork; (c) a composed
-    posting suppresses its own `ledger.journal_entry.posted` emission,
-    so **the composing caller emits it after its own real commit** —
-    this module owns that emission for the four commands (Phase 1
-    declares no events of its own, Canonical Mechanisms). If the merged
-    ledger contract differs, this decision is where it must be
-    re-verified before implementation, and the dependency is pinned by
-    PR link rather than by filename.
+    **Shipped ledger contract.** PR #9860 merged the ledger implementation
+    in `fdc0bb3d77`. Its `withPostingTransaction` helper in
+    `packages/core/src/modules/ledger/commands/postJournalEntry.ts` uses
+    the supplied `ctx.transactionalEm` for the posting writes and row locks.
+    Without that manager, it opens a transaction on a fork. Both
+    `postJournalEntry` and `reverseJournalEntry` suppress their own
+    `ledger.journal_entry.posted` emission when composed, so **the composing
+    caller emits it after its own commit**. This module owns that emission
+    for the four commands (Phase 1 declares no events of its own, Canonical
+    Mechanisms).
 
     With the propagation explicit, the finding's required
     transaction/recovery boundary holds: a crash between the ledger
@@ -788,7 +782,7 @@ the last part.
 |---|---|---|---|
 | `sales.SalesInvoiceLine` / `SalesInvoiceLineRevenueAccount` | Direct `entityManager` read, scoped by `organizationId`/`tenantId`, no ORM relation | `deferred_revenue` (this module owns the read; neither `sales` nor `sales_invoice_gl_posting` is aware of it) | If `sales_invoice_gl_posting` is not installed, no `SalesInvoiceLineRevenueAccount` row can exist for any line, so `POST .../deferrals` always resolves its existing **404** ("no `SalesInvoiceLineRevenueAccount` row for this line") — the same response an installed-but-not-yet-posted line already produces; no new failure mode, and `deferred_revenue` never appears in either module's own `requires` |
 | `sales.SalesCreditMemo`, `SalesCreditMemoLine`, `SalesReturnLine`, and `sales.SalesInvoiceLine.order_line_id` (Design decision 14) | Direct `entityManager` read, scoped identically. No `sales` row references `SalesInvoiceLine.id`, so the match key is `SalesCreditMemo.invoice_id` (header-level) and the `order_line_id` of credit-memo and return lines — see Design decision 14 for what stays uncovered | `deferred_revenue` | If the table doesn't exist (module not installed or the correction feature not yet shipped), the read returns no matching rows, the same as "no correction exists yet", so the guard stays silent; a future version of `sales` changing the entity shape, or adding a direct invoice-line link, is the real risk (see Risks) |
-| `ledger.postJournalEntry` / `ledger.reverseJournalEntry` | `commandBus.execute(..., { ctx: { ...ctx, transactionalEm: em } })` — the caller's transaction-bound `EntityManager` is passed **explicitly**; a nested execute does not join the caller's transaction on its own (Design decision 12, corrected 2026-11-18). The composing caller emits `ledger.journal_entry.posted` after its own commit because a composed posting suppresses its own emission | `ledger` (hard `requires` — `deferred_revenue` cannot function at all without it; contract pinned to the unmerged ledger work in PR #6340 at `91e0e529`, Design decision 12) | N/A — hard dependency, module absence is not a supported configuration |
+| `ledger.postJournalEntry` / `ledger.reverseJournalEntry` | `commandBus.execute(..., { ctx: { ...ctx, transactionalEm: em } })` — the caller's transaction-bound `EntityManager` is passed **explicitly**; a nested execute does not join the caller's transaction on its own (Design decision 12, corrected 2026-11-18). The composing caller emits `ledger.journal_entry.posted` after its own commit because a composed posting suppresses its own emission | `ledger` (hard `requires`, Design decision 12; contract shipped in PR #9860) | N/A — hard dependency, module absence is not a supported configuration |
 
 ### Tenant & Organization Scoping
 
@@ -817,11 +811,9 @@ spec**, only pinned dependencies:
   (Migration & Backward Compatibility, "Existing-tenant account
   provisioning").
 - The ledger contract — `ledger.postJournalEntry`/`reverseJournalEntry`
-  with `withPostingTransaction` and post-commit event emission — is
-  pinned to the unmerged ledger work in PR #6340 at `91e0e529`
-  (Design decision 12). The GL core engine spec it belongs to is not on
-  this PR's tree, so the dependency is referenced by PR and commit, not
-  by filename.
+  with `withPostingTransaction` and post-commit event emission — shipped
+  in PR #9860 at `fdc0bb3d77` and is documented in
+  `2026-08-18-general-ledger-core-engine.md` (Design decision 12).
 
 ## Data Model
 
@@ -2012,3 +2004,8 @@ their operation-specific deferral permission. The API and UI acceptance
 cases cover each permission independently and check source scope before
 financial amounts are calculated. The route matrix also follows the
 documented create, accrue, stop and cancel responses.
+
+### 2026-12-03 — Confirmed the shipped ledger dependency
+
+PR #9860 superseded #6340 and shipped the transaction and event contract on
+`main`. Design decision 12 now references the merged implementation.
