@@ -28,7 +28,7 @@ export const integrationMeta = { dependsOnModules: ['sales'] }
  * Spec: .ai/specs/2026-12-02-sales-quote-view-tracking-and-pdf.md (API Contracts › Phase 1)
  *
  * Covers: GET/PUT round trip, enum and 30–1095 validation, https-only privacy URL,
- * `portalLinksEnabled: true` rejected before Phase 4, 403 without `sales.settings.manage`,
+ * a non-boolean `portalLinksEnabled` rejected, 403 without `sales.settings.manage`,
  * 409 on a stale `updatedAt`, undo restores the previous values, 400 under "All organizations"
  * without a concrete organization, and the `sales.quote_views.manage` gate on tracking fields.
  */
@@ -57,7 +57,7 @@ test.describe('TC-SALES-QV-002: quote customer settings API', () => {
         ['non-integer retention', { ...base, retentionDays: 45.5 }],
         ['http privacy policy', { ...base, privacyPolicyUrl: 'http://example.com/privacy' }],
         ['privacy policy over 2048 characters', { ...base, privacyPolicyUrl: `https://example.com/${'a'.repeat(2048)}` }],
-        ['portal links before Phase 4', { ...base, portalLinksEnabled: true }],
+        ['non-boolean portal links switch', { ...base, portalLinksEnabled: 'yes' }],
       ]
       for (const [label, body] of invalidBodies) {
         const response = await putQuoteCustomerSettings(request, adminToken, body, { updatedAt: initial.updatedAt })

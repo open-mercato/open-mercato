@@ -92,7 +92,9 @@ export type QuoteCustomerSettings = {
   documentLogo: { qualifies: boolean }
 }
 
-export type QuoteCustomerSettingsPatch = Partial<Pick<QuoteCustomerSettings, 'trackingMode' | 'retentionDays' | 'privacyPolicyUrl'>>
+export type QuoteCustomerSettingsPatch = Partial<
+  Pick<QuoteCustomerSettings, 'trackingMode' | 'retentionDays' | 'privacyPolicyUrl' | 'portalLinksEnabled'>
+>
 
 export type ViewTrackingBlock = {
   mode: TrackingMode
@@ -248,6 +250,7 @@ export async function saveQuoteCustomerSettings(
       trackingMode: patch.trackingMode ?? current.trackingMode,
       retentionDays: patch.retentionDays ?? current.retentionDays,
       privacyPolicyUrl: patch.privacyPolicyUrl === undefined ? current.privacyPolicyUrl : patch.privacyPolicyUrl,
+      ...(patch.portalLinksEnabled === undefined ? {} : { portalLinksEnabled: patch.portalLinksEnabled }),
     },
     { cookie, updatedAt: current.updatedAt },
   )
@@ -258,7 +261,7 @@ export async function saveQuoteCustomerSettings(
 
 /**
  * Applies the given quote customer settings for the duration of `run` and restores the
- * previous tracking values in `finally`, so the shared organization is left as found.
+ * previous values in `finally`, so the shared organization is left as found.
  */
 export async function withQuoteCustomerSettings<T>(
   request: APIRequestContext,
@@ -279,6 +282,7 @@ export async function withQuoteCustomerSettings<T>(
         trackingMode: previous.trackingMode,
         retentionDays: previous.retentionDays,
         privacyPolicyUrl: previous.privacyPolicyUrl,
+        ...(patch.portalLinksEnabled === undefined ? {} : { portalLinksEnabled: previous.portalLinksEnabled }),
       },
       cookie,
     ).catch(() => undefined)
