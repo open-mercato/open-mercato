@@ -19,7 +19,7 @@ import { PERSON_ENTITY_ID } from '../../../lib/customFieldRouting'
 import '../../../commands/people'
 import { GET } from '../[id]/route'
 import { POST, PUT } from '../route'
-import { startFakeVault, type FakeVault } from './fake-vault'
+import { startFakeVault, type FakeVault } from '../../../../../__tests__/support/fake-vault'
 
 type RequestContainer = { resolve: (name: string) => unknown }
 
