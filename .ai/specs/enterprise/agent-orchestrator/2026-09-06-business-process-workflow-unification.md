@@ -205,6 +205,11 @@ GET  /api/agent_orchestrator/executions/{executionId}
   → { status, milestonesReached[], proposals[], dispositions[], outcome | null }
 ```
 
+When workflows is disabled, a valid request for a new execution returns
+`503 { error, code: "workflows_unavailable" }` without inserting an execution or
+publishing its start. A matching idempotency key still returns the previously
+accepted execution ID with `202`.
+
 Plus the existing lifecycle events, renamed: `agent_orchestrator.process.execution.started` /
 `.completed` / `.failed`.
 
@@ -308,6 +313,28 @@ running with the same queue backend as the producers. The starter still accepts
 `{ executionId }` and the scheduled tick payload. The start command ID, execution ID
 response, idempotency key, and lifecycle event contract stay compatible.
 
+#11295 rejects new starts synchronously when workflows is disabled. Clients that
+previously polled a failed execution in this configuration should handle
+`workflows_unavailable` on the POST and retry after workflows is enabled. A
+previously accepted request remains replayable with its existing key.
+
+#11418 uses the existing process executions endpoint for Run now. Browser coverage
+submits the dialog against a new manual-trigger fixture and reads the accepted run back.
+Per-definition history bypasses the CRUD list cache because process commands and
+workflow projection updates write outside the CRUD factory.
+
+#11419 marks generated single-agent transitions as automatic and opts their agent step
+into using business fields from the workflow context when there is no explicit input
+mapping. The data migration repairs matching legacy graphs in place, using the
+process owner and scope. Runs already stranded at Start require operator review before
+restart. Unit coverage verifies the generated graph, forwarded input, and preservation
+of explicit mappings.
+
+#11408 requires a provisioned workflow execution grant for event-triggered
+`INVOKE_AGENT` steps. Without one, the step reports a grant error before enqueuing the
+agent. Configure only the permissions the agent and its tools need. The principal
+resolution and dispatch tests cover both the granted and refused paths.
+
 Pre-upgrade rows have no publication intent. Existing queued jobs can drain normally.
 Investigate an unlinked legacy row against the existing queue and workflow audit before
 starting it again. A missing projection link alone cannot show whether a workflow exists.
@@ -331,6 +358,7 @@ architectural gain.
 
 - 2026-09-06 — spec written.
 - 2026-11-30 — Added durable process-start publication and replay-safe workflow kickoff (#11092).
+- 2026-12-01 — Documented the disabled-workflows response and idempotent replay (#11295).
 - 2026-09-14 — **implementation audit against the tree.** The structural core of this spec has
   landed: `AgentProcessRun`/`agent_process_runs`, `resolveWorkflowProcessRun.ts`, the three
   `task-run-workflow-*` subscribers, `executionPrincipal.ts`, `backend/agentic-tasks/*` and
