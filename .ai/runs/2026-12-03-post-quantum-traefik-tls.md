@@ -35,6 +35,12 @@ Older Docker Engines must meet the selected Traefik version's Docker API minimum
 
 Run ID: f2d470cc-e574-477a-a3a6-31b7dd3e4f21
 
+## Hosted CI repair
+
+Eight enterprise integration tests stopped at the tenant catalog guard because the checked-in inventory predated the MFA verification state migration. The existing security module declaration classifies the table as identity storage. The inventory generator produced that entry and the existing authentication initialization table. The set of tables with enforced policies stayed the same. [Failing integration job](https://github.com/open-mercato/open-mercato/actions/runs/47068629824/job/144125251604)
+
+The catalog guard reproduced the same error with the parent inventory and passed with the regenerated one. The enterprise build and all 50 RLS catalog tests passed locally.
+
 ## Progress
 
 PR: #11570
@@ -49,3 +55,7 @@ PR: #11570
 
 - [x] 2.1 Add regression coverage and verify the overlay at runtime — 2adae8dcf3d377aca63f0f8f83ea40d3543c06f2
 - [x] 2.2 Record validation and review evidence — 2adae8dcf3d377aca63f0f8f83ea40d3543c06f2
+
+### Phase 3: Repair hosted CI
+
+- [x] 3.1 Regenerate the RLS inventory and verify the original catalog error — 3f8af036be42a0d4a74c1f8bab1c008720916680
