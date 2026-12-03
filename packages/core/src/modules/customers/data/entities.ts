@@ -248,6 +248,7 @@ export class CustomerPersonCompanyLink {
 
 @Entity({ tableName: 'customer_companies' })
 @Index({ name: 'customer_companies_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
+@Index({ name: 'customer_companies_parent_company_idx', properties: ['parentCompanyId', 'tenantId', 'organizationId'] })
 @Index({
   name: 'idx_customer_companies_entity_id',
   expression:
@@ -301,6 +302,14 @@ export class CustomerCompanyProfile {
   })
   entity!: CustomerEntity
 
+  @ManyToOne(() => CustomerEntity, {
+    fieldName: 'parent_company_id',
+    nullable: true,
+    mapToPk: true,
+    deleteRule: 'restrict',
+    updateRule: 'cascade',
+  })
+  parentCompanyId?: string | null
 }
 
 @Entity({ tableName: 'customer_deals' })

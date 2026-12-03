@@ -56,6 +56,7 @@ import {
   type CompanyPersonUnionEntry,
 } from '../../../lib/personCompanies'
 import { normalizeCustomerDetailCustomFields } from '../../detailCustomFields'
+import { companyRefSchema, serializeCompanyRef } from '../payload'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import {
@@ -116,6 +117,7 @@ function buildCompanyDetailCacheKey(parts: {
   interactionMode: string
   includeTokens: string[]
   cacheAccess: string
+  parentCompanyId: string | null
 }): string {
   const sortKeys = (values: string[]): string[] =>
     [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
@@ -135,6 +137,7 @@ function buildCompanyDetailCacheKey(parts: {
     `mode:${parts.interactionMode}`,
     `include:${includeTokens}`,
     `view:${parts.cacheAccess}`,
+    `hierarchy:${parts.parentCompanyId ?? 'root'}`,
   ].join('|')
 }
 
@@ -484,10 +487,26 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     tenantId: companyScope.tenantId,
     organizationId: companyScope.organizationId,
   }
-  const [companyShareGrants, companySharedChannelIds] = await Promise.all([
+  const hierarchyScope = { tenantId: company.tenantId, organizationId: company.organizationId }
+  const parentCompanyId = company.companyProfile?.parentCompanyId ?? null
+  const [companyShareGrants, companySharedChannelIds, [parent]] = await Promise.all([
     listGrantsForViewer(em, companyEmailScope, viewerUserId),
     listSharedChannelIds(em, companyEmailScope, viewerUserId),
+    parentCompanyId
+      ? findWithDecryption(
+          em,
+          CustomerEntity,
+          { ...hierarchyScope, id: { $in: [parentCompanyId] }, kind: 'company', deletedAt: null },
+          { fields: ['id', 'displayName', 'isActive', 'updatedAt', 'tenantId', 'organizationId'] },
+          hierarchyScope,
+        )
+      : [],
   ])
+  const parentCompany = parent ? serializeCompanyRef(parent) : null
+  const respond = async (basePayload: Record<string, unknown>) => {
+    const detail = parentCompany ? { ...basePayload, parentCompany } : basePayload
+    return NextResponse.json(await enrichCustomerDetailResponse(detail, 'company', { auth, container, em, ...companyScope }))
+  }
   const emailVisibilityFilter = buildEmailVisibilityMikroFilter({
     currentUserId: viewerUserId,
     userFeatures: undefined,
@@ -514,11 +533,12 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         interactionMode,
         includeTokens: Array.from(include),
         cacheAccess,
+        parentCompanyId,
       })
     : null
   if (cache && cacheKey) {
     const cached = await runWithCacheTenant(cacheTenantId, () => cache.get(cacheKey))
-    if (cached) return NextResponse.json(await enrichCustomerDetailResponse(cached as Record<string, unknown>, 'company', { auth, container, em, tenantId: companyScope.tenantId, organizationId: companyScope.organizationId }))
+    if (cached) return respond(cached as Record<string, unknown>)
   }
 
   const shouldLoadCanonicalInteractions = includeInteractions || includeActivities || includeTodos
@@ -954,6 +974,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
 
   const payload = {
     interactionMode,
+    parentCompanyId,
+    parentCompany: null,
     company: {
       id: company.id,
       displayName: company.displayName,
@@ -988,6 +1010,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           sizeBucket: profile.sizeBucket,
           annualRevenue: profile.annualRevenue,
           taxId: profile.taxId ?? null,
+          parentCompanyId: profile.parentCompanyId ?? null,
         }
       : null,
     customFields,
@@ -1177,7 +1200,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     }
   }
 
-  return NextResponse.json(await enrichCustomerDetailResponse(payload, 'company', { auth, container, em, tenantId: companyScope.tenantId, organizationId: companyScope.organizationId }))
+  return respond(payload)
 }
 
 const companyDetailQuerySchema = z.object({
@@ -1189,6 +1212,8 @@ const companyDetailQuerySchema = z.object({
 
 const companyDetailResponseSchema = z.object({
   interactionMode: z.enum(['canonical', 'legacy']),
+  parentCompanyId: z.string().uuid().nullable(),
+  parentCompany: companyRefSchema.nullable(),
   company: z.object({
     id: z.string().uuid(),
     displayName: z.string().nullable().optional(),
@@ -1223,6 +1248,7 @@ const companyDetailResponseSchema = z.object({
       sizeBucket: z.string().nullable().optional(),
       annualRevenue: z.number().nullable().optional(),
       taxId: z.string().nullable().optional(),
+      parentCompanyId: z.string().uuid().nullable().optional(),
     })
     .nullable(),
   customFields: z.record(z.string(), z.unknown()),

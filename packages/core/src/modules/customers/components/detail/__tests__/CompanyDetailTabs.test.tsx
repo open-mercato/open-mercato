@@ -122,11 +122,12 @@ describe('CompanyDetailTabs', () => {
       'Groups',
       'Claims',
       'People',
+      'Hierarchy',
       'Deals',
-      'Activity log',
     ])
     expect(screen.getByRole('tablist').className).not.toMatch(/overflow-x-auto/)
     fireEvent.click(screen.getByRole('button', { name: /^More/ }))
+    expect(screen.getByRole('menuitem', { name: /activity log/i })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('menuitem', { name: /changelog/i }))
     expect(onTabChange).toHaveBeenCalledWith('changelog')
   })

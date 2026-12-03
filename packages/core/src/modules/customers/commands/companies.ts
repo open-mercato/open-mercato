@@ -81,6 +81,7 @@ import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import { resolveExactDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
+import { assertValidCompanyParent, lockCompanyHierarchy } from '../lib/companyHierarchy'
 
 const COMPANY_ENTITY_ID = 'customers:customer_company_profile'
 const INTERACTION_ENTITY_ID = 'customers:customer_interaction'
@@ -105,6 +106,7 @@ type CompanyDeleteBlockerCounts = {
   personLinks: number
   dealLinks: number
   directPeople: number
+  childCompanies: number
 }
 
 function buildCompanyHasDependentsError(
@@ -125,6 +127,11 @@ function buildCompanyHasDependentsError(
   if (counts.directPeople > 0) {
     blockers.push(
       translate('customers.companies.delete.blockers.directPeople', 'persons whose primary company is this one ({{count}})', { count: counts.directPeople }),
+    )
+  }
+  if (counts.childCompanies > 0) {
+    blockers.push(
+      translate('customers.companies.delete.blockers.childCompanies', 'child companies ({{count}})', { count: counts.childCompanies }),
     )
   }
   const summary = blockers.join(', ')
@@ -243,6 +250,7 @@ type CompanySnapshot = {
   }
   profile: {
     id: string
+    parentCompanyId?: string | null
     legalName: string | null
     brandName: string | null
     domain: string | null
@@ -364,6 +372,7 @@ async function loadCompanySnapshot(
     },
     profile: {
       id: profile.id,
+      parentCompanyId: profile.parentCompanyId ?? null,
       legalName: profile.legalName ?? null,
       brandName: profile.brandName ?? null,
       domain: profile.domain ?? null,
@@ -535,6 +544,31 @@ function normalizeHexColor(value: string | null | undefined): string | null {
   return /^#([0-9a-f]{6})$/.test(trimmed) ? trimmed : null
 }
 
+async function applyCompanyParent(
+  em: EntityManager,
+  profile: CustomerCompanyProfile,
+  company: { id: string | null; tenantId: string; organizationId: string },
+  parentId: string | null | undefined,
+  restoring = false,
+): Promise<void> {
+  if (parentId === undefined || parentId === (profile.parentCompanyId ?? null)) return
+  if (parentId !== null) {
+    const { translate } = await resolveTranslations()
+    const scope = { tenantId: company.tenantId, organizationId: company.organizationId }
+    await lockCompanyHierarchy(em, scope, translate)
+    await assertValidCompanyParent(em, { ...scope, childId: company.id, parentId, translate, restoring })
+  }
+  profile.parentCompanyId = parentId
+}
+
+function countChildCompanies(em: EntityManager, company: CustomerEntity): Promise<number> {
+  return em.count(CustomerCompanyProfile, {
+    parentCompanyId: company.id,
+    tenantId: company.tenantId,
+    organizationId: company.organizationId,
+  })
+}
+
 const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: string; companyId: string }> = {
   id: 'customers.companies.create',
   async execute(rawInput, ctx) {
@@ -598,6 +632,7 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
     })
 
     await withAtomicFlush(em, [
+      () => applyCompanyParent(em, profile, { id: null, tenantId: parsed.tenantId, organizationId: parsed.organizationId }, parsed.parentCompanyId),
       () => {
         em.persist(entity)
         em.persist(profile)
@@ -662,6 +697,12 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
     }
     await withAtomicFlush(em, [
       async () => {
+        const { translate } = await resolveTranslations()
+        await lockCompanyHierarchy(em, { tenantId: entity.tenantId, organizationId: entity.organizationId }, translate)
+        const childCompanies = await countChildCompanies(em, entity)
+        if (childCompanies > 0) {
+          throw buildCompanyHasDependentsError(translate, { personLinks: 0, dealLinks: 0, directPeople: 0, childCompanies })
+        }
         await em.nativeDelete(CustomerCompanyProfile, { entity, organizationId: entity.organizationId, tenantId: entity.tenantId })
         await em.nativeDelete(CustomerTagAssignment, { entity, organizationId: entity.organizationId, tenantId: entity.tenantId })
         em.remove(entity)
@@ -778,6 +819,7 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
     const restoredProfile = profile
 
     await withAtomicFlush(em, [
+      () => applyCompanyParent(em, restoredProfile, restoredEntity, after.profile.parentCompanyId, true),
       () => syncEntityTags(em, restoredEntity, after.tagIds, { ignoreMissing: true }),
     ], { transaction: true })
 
@@ -837,8 +879,10 @@ const updateCompanyCommand = {
     })
     if (!profile) throw notFound('Company profile not found')
 
+    const parentChanged = parsed.parentCompanyId !== undefined && parsed.parentCompanyId !== (profile.parentCompanyId ?? null)
     await withAtomicFlush(em, [
-      () => {
+      async () => {
+        await applyCompanyParent(em, profile, record, parsed.parentCompanyId)
         if (parsed.displayName !== undefined) record.displayName = parsed.displayName
         if (parsed.description !== undefined) record.description = parsed.description ?? null
         if (parsed.ownerUserId !== undefined) record.ownerUserId = parsed.ownerUserId ?? null
@@ -882,7 +926,7 @@ const updateCompanyCommand = {
           parsed.legalName, parsed.brandName, parsed.domain, parsed.websiteUrl,
           parsed.industry, parsed.sizeBucket, parsed.annualRevenue, parsed.taxId,
         ].some((value) => value !== undefined)
-        if (shouldBumpOptimisticLockVersion(profileFieldsUpdated, custom, parsed.tags)) {
+        if (shouldBumpOptimisticLockVersion(profileFieldsUpdated || parentChanged, custom, parsed.tags)) {
           record.updatedAt = new Date()
         }
       },
@@ -942,6 +986,11 @@ const updateCompanyCommand = {
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await em.transactional(async (tx) => {
+      const scope = { tenantId: before.entity.tenantId, organizationId: before.entity.organizationId }
+      const stored = await findOneWithDecryption(tx, CustomerCompanyProfile, { entity: before.entity.id, ...scope }, undefined, scope)
+      if (stored) await applyCompanyParent(tx, stored, before.entity, before.profile.parentCompanyId, true)
+    })
     await redactRestoredNextInteractionName(em, before.entity)
     let entity = await findOneWithDecryption(em, CustomerEntity, { id: before.entity.id, tenantId: before.entity.tenantId, organizationId: before.entity.organizationId }, undefined, {
       tenantId: before.entity.tenantId,
@@ -1123,6 +1172,10 @@ const deleteCompanyCommand: CommandHandler<
       const snapshot = await loadCompanySnapshot(baseEm, id, ctx)
 
       const { record, profile, labelAssignments, dependencies } = await baseEm.transactional(async (em) => {
+        if (snapshot) {
+          const { translate } = await resolveTranslations()
+          await lockCompanyHierarchy(em, { tenantId: snapshot.entity.tenantId, organizationId: snapshot.entity.organizationId }, translate)
+        }
         // Lock the entity row first, before any dependent check or child
         // cleanup, so a concurrent insert of a child row (label assignment,
         // person link, deal link, direct person, etc.) serializes behind
@@ -1155,9 +1208,10 @@ const deleteCompanyCommand: CommandHandler<
           company: record,
           ...dependentScope,
         })
-        if (personLinks > 0 || dealLinks > 0 || directPeople > 0) {
+        const childCompanies = await countChildCompanies(em, record)
+        if (personLinks > 0 || dealLinks > 0 || directPeople > 0 || childCompanies > 0) {
           const { translate } = await resolveTranslations()
-          throw buildCompanyHasDependentsError(translate, { personLinks, dealLinks, directPeople })
+          throw buildCompanyHasDependentsError(translate, { personLinks, dealLinks, directPeople, childCompanies })
         }
 
         const profile = await findOneWithDecryption(em, CustomerCompanyProfile, { entity: record, tenantId: record.tenantId, organizationId: record.organizationId }, undefined, {
@@ -1401,8 +1455,10 @@ const deleteCompanyCommand: CommandHandler<
 
       let dealMap = new Map<string, CustomerDeal>()
       let restoredLabelAssignments: LabelAssignmentRestoreSnapshot[] = []
+      const restoredProfile = profile
 
       await withAtomicFlush(em, [
+        () => applyCompanyParent(em, restoredProfile, entity, before.profile.parentCompanyId, true),
         () => syncEntityTags(em, entity, before.tagIds, { ignoreMissing: true }),
         async () => {
           const relatedDealIds = new Set<string>()
