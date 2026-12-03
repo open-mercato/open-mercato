@@ -264,6 +264,7 @@ function makeHarness(
       if (name === 'dataEngine') return dataEngine
       if (name === 'cache')
         return { deleteByTags: jest.fn(async () => undefined) }
+      if (name === 'tenantEncryptionService') return undefined
       throw new Error(`Unexpected dependency: ${name}`)
     },
   }

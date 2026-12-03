@@ -3,6 +3,10 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
+import { asValue, createContainer, InjectionMode } from 'awilix'
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback?: string) => fallback ?? _key }),
@@ -81,5 +85,37 @@ describe('directory.tenants.create provisions the DEK before the tenant row (D10
     await run()
     expect(service.requireWriteDek).not.toHaveBeenCalled()
     expect(dataEngine.createOrmEntity).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails through the command bus while the caller\'s own key is pinned and cached, and writes no tenant row', async () => {
+    const callerTenant = '11111111-1111-4111-8111-111111111111'
+    const key = Buffer.alloc(32, 4).toString('base64')
+    const kms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: async (tenantId: string) => (tenantId === callerTenant ? { tenantId, key, fetchedAt: Date.now() } : null),
+      createTenantDek: async (tenantId: string) => (tenantId === callerTenant ? { tenantId, key, fetchedAt: Date.now() } : null),
+      getCachedTenantDek: () => null,
+    }
+    const createOrmEntity = jest.fn()
+    const actionLog = jest.fn(async () => null)
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    container.register({
+      tenantEncryptionService: asValue(new TenantDataEncryptionService({ execute: async () => [] } as never, { kms, isolatedKeyCache: true })),
+      dataEngine: asValue({ createOrmEntity, flushOrmEntityChanges: jest.fn(async () => {}) }),
+      actionLogService: asValue({ log: actionLog }),
+    })
+
+    await expect(new CommandBus().execute('directory.tenants.create', {
+      input: { name: 'New tenant' },
+      ctx: {
+        container,
+        auth: { sub: 'superadmin', tenantId: callerTenant, orgId: null, isSuperAdmin: true } as never,
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+      },
+    })).rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' } })
+    expect(createOrmEntity).not.toHaveBeenCalled()
+    expect(actionLog).not.toHaveBeenCalled()
   })
 })

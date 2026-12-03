@@ -52,8 +52,19 @@ export function requireWriteDekFromStubs(
   }
 }
 
-/** Adds `requireWriteDek` (derived from the double's own stubs) unless the double already has one. */
-export function withRequireWriteDek<T extends LegacyWriteKeyStubs>(double: T): T & Pick<TenantDataEncryptionService, 'requireWriteDek'> {
-  const existing = (double as { requireWriteDek?: TenantDataEncryptionService['requireWriteDek'] }).requireWriteDek
-  return Object.assign(double, { requireWriteDek: existing ?? requireWriteDekFromStubs(double) })
+type WritePinMethods = Pick<TenantDataEncryptionService, 'requireWriteDek' | 'runWithPinnedWriteDek'>
+
+/**
+ * Adds `requireWriteDek` (derived from the double's own stubs) and a `runWithPinnedWriteDek` that
+ * refuses through it before running the callback, unless the double already has them.
+ */
+export function withRequireWriteDek<T extends LegacyWriteKeyStubs>(double: T): T & WritePinMethods {
+  const existing = double as Partial<WritePinMethods>
+  const requireWriteDek = existing.requireWriteDek ?? requireWriteDekFromStubs(double)
+  const runWithPinnedWriteDek: TenantDataEncryptionService['runWithPinnedWriteDek'] = existing.runWithPinnedWriteDek
+    ?? (async (keyId, fn) => {
+      await requireWriteDek(keyId)
+      return await fn()
+    })
+  return Object.assign(double, { requireWriteDek, runWithPinnedWriteDek })
 }

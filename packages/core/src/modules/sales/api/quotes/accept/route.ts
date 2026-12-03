@@ -128,6 +128,7 @@ export async function POST(req: Request) {
       const ctx: CommandRuntimeContext = {
         container,
         auth: null,
+        tenantId: quote.tenantId,
         organizationScope: null,
         selectedOrganizationId: quote.organizationId,
         organizationIds: [quote.organizationId],

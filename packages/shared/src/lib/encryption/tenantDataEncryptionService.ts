@@ -505,6 +505,29 @@ export class TenantDataEncryptionService {
     return null
   }
 
+  /**
+   * Runs `fn` with the write key of `keyId` pinned: `requireWriteDek` is answered once, before `fn`,
+   * and every `requireWriteDek(keyId)` inside `fn` (awaited work included) returns that answer
+   * without a cache or KMS lookup, even if the key becomes unavailable meanwhile. Under `reject`
+   * with no key it throws before `fn` runs; under `plaintext` the pin holds "no key".
+   *
+   * A call for a key id that already has an active pin in the current async context joins it and
+   * does not revoke it. The opener revokes the pin when `fn` settles, so work started inside `fn`
+   * and not awaited resolves its own key afterwards.
+   */
+  async runWithPinnedWriteDek<T>(keyId: string | null | undefined, fn: () => Promise<T> | T): Promise<T> {
+    if (!isTenantDataEncryptionEnabled() || !keyId || readActiveWriteDekPin(keyId)) return await fn()
+    const dek = await this.requireWriteDek(keyId)
+    const pin: WriteDekPin = { keyId, dek, revoked: false }
+    const scope = new Map(writeDekPins.getStore() ?? [])
+    scope.set(keyId, pin)
+    try {
+      return await writeDekPins.run(scope, fn)
+    } finally {
+      pin.revoked = true
+    }
+  }
+
   private mustRejectWithoutKey(options?: RequireWriteDekOptions): boolean {
     if (options?.secret || this.pinnedProvider || isKmsDriverSelected()) return true
     return resolveEncryptionUnavailablePolicy() === 'reject'
