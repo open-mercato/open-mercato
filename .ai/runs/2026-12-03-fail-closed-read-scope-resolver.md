@@ -1,10 +1,10 @@
-# Fail-closed read scope — Phases 1–2 (primitives + resolver)
+# Fail-closed read scope — Phases 1–3 (primitives, resolver, audit_logs pilot)
 
 Source doc: .ai/specs/2026-11-23-fail-closed-service-read-scope.md (on spec PR #10631, branch `spec/fail-closed-service-read-scope`)
 
 ## Goal
 
-Ship the `ReadScope` primitives (spec Phase 1) and the `resolveReadScope` / `deriveReadScope` resolver with its truth-table test (spec Phase 2), so the `audit_logs` pilot (Phase 3) can migrate onto them in a follow-up PR.
+Ship the `ReadScope` primitives (spec Phase 1), the `resolveReadScope` / `deriveReadScope` resolver with its truth-table test (spec Phase 2), and the `audit_logs` pilot (spec Phase 3) in one PR, as the spec ships them together. Phase 3 was added to this PR on 2026-12-03 after the spec owner approved the revised spec (spec commit `952bcd8549`).
 
 ## Scope
 
@@ -15,7 +15,6 @@ Ship the `ReadScope` primitives (spec Phase 1) and the `resolveReadScope` / `der
 
 ## Non-goals
 
-- Phase 3 (service `listScoped` / `countScoped`, DI bridge, route migration, D2 behavior change, deprecations, UPGRADE_NOTES / BACKWARD_COMPATIBILITY entries, docs page, TC-AUD-023). No route calls the new code yet, so no runtime behavior changes.
 - `attachments/lib/access.ts` keeps its own `isSuperAdminAuth` (spec Follow-up 4).
 
 ## Why Phase 1 is included
@@ -50,3 +49,14 @@ PR: #11603
 - [x] 2.1 Export isSuperAdminAuth from shared auth server and reuse it in audit_logs — efc78b7d16
 - [x] 2.2 Add deriveReadScope and resolveReadScope — 2638eed3ae
 - [x] 2.3 Truth-table unit test of deriveReadScope — 2638eed3ae
+
+### Phase 3: `audit_logs` pilot
+
+- [ ] 3.1 Characterization tests for actions, actions/export and access on unchanged code
+- [ ] 3.2 ActionLogService listScoped/countScoped on a ReadScopeData builder; schema moved to validators
+- [ ] 3.3 AccessLogService listScoped with none short-circuit
+- [ ] 3.4 recordReadScope in shared and the DI bridge with subclass-override detection
+- [ ] 3.5 Migrate the three audit-log routes to resolveReadScope and the bridge (D2 flips)
+- [ ] 3.6 Migrate sales, customers and warranty_claims callers and listByCorrelationKeys
+- [ ] 3.7 D2a case in TC-AUD-021
+- [ ] 3.8 Deprecations, UPGRADE_NOTES, BACKWARD_COMPATIBILITY entry, docs page and sidebar
