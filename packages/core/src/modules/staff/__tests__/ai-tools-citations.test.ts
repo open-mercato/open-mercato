@@ -90,6 +90,17 @@ describe('staff.draft_client_report citation candidates', () => {
     ])
   })
 
+  it('emits no citations outside the chat collector', async () => {
+    mockRun.mockResolvedValue({ success: true, statusCode: 200, data: { projects: [{ id: PROJECT_ID, name: 'Website relaunch' }] } })
+    const { ctx } = buildContext()
+    const enqueue = jest.fn()
+    await tool('staff.draft_client_report').handler(
+      { timeProjectIds: [PROJECT_ID], periodFrom: '2026-11-01', periodTo: '2026-11-30' },
+      { ...ctx, citationCandidates: undefined, uiParts: { enqueue } },
+    )
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
   it('tags only draft_client_report with citations and allows the agent to declare sources', () => {
     const citing = timeTrackingAiTools
       .filter((candidate) => candidate.tags?.includes('citations'))

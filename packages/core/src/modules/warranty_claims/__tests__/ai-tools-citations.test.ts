@@ -125,6 +125,15 @@ describe('warranty_claims citation candidates', () => {
     ])
   })
 
+  it('emits no citations outside the chat collector', async () => {
+    findWithDecryptionMock.mockResolvedValue([buildClaim()])
+    const { ctx } = buildContext()
+    const enqueue = jest.fn()
+    const legacyCtx = { ...ctx, citationCandidates: undefined, uiParts: { enqueue } }
+    await tool('warranty_claims.list_claims').handler({}, legacyCtx)
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
   it('get_claim registers the loaded claim', async () => {
     findOneWithDecryptionMock.mockResolvedValue(buildClaim())
     const { ctx, register } = buildContext()

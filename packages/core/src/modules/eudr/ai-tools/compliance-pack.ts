@@ -495,17 +495,19 @@ const listStatementReadinessTool: EudrAiToolDefinition = {
       }),
     )
 
-    emitCitations(
-      ctx,
-      statements.map((statement) =>
-        toRecordCitation({
-          entityId: EUDR_STATEMENT_ENTITY_ID,
-          recordId: statement.id,
-          label: buildEudrStatementCitationLabel({ title: statement.title }),
-          href: buildEudrStatementHref(statement.id),
-        }),
-      ),
-    )
+    if (ctx.citationCandidates) {
+      emitCitations(
+        ctx,
+        statements.map((statement) =>
+          toRecordCitation({
+            entityId: EUDR_STATEMENT_ENTITY_ID,
+            recordId: statement.id,
+            label: buildEudrStatementCitationLabel({ title: statement.title }),
+            href: buildEudrStatementHref(statement.id),
+          }),
+        ),
+      )
+    }
 
     return {
       items,
@@ -544,7 +546,7 @@ const listEvidenceGapsTool: EudrAiToolDefinition = {
       scope,
     )
 
-    if (submissions.length > 0) {
+    if (ctx.citationCandidates && submissions.length > 0) {
       const { t: translate } = await resolveTranslations()
       const submissionLabel = translate('eudr.search.badge.submission', 'Evidence submission')
       emitCitations(
@@ -608,7 +610,7 @@ const checkProductScopeTool: EudrAiToolDefinition = {
     const effectiveHsCode = input.hsCode ?? catalogProduct?.hsCode ?? null
     const suggestedCommodity = suggestCommodityForHsCode(effectiveHsCode)
 
-    if (catalogProduct) {
+    if (catalogProduct && ctx.citationCandidates) {
       emitCitations(ctx, [
         toRecordCitation({
           entityId: CATALOG_PRODUCT_ENTITY_ID,

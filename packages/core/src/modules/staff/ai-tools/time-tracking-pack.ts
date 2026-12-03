@@ -482,21 +482,23 @@ const draftClientReportTool = Object.assign(defineApiBackedAiTool<
       nonbillableMinutes: toMinutes(project.nonbillableMinutes),
       entryCount: toMinutes(project.entryCount),
     }))
-    emitCitations(
-      ctx,
-      projects.flatMap((project) =>
-        project.id
-          ? [
-              toRecordCitation({
-                entityId: STAFF_TIME_PROJECT_ENTITY_ID,
-                recordId: project.id,
-                label: buildStaffTimeProjectCitationLabel(project),
-                href: buildStaffTimeProjectHref(project.id),
-              }),
-            ]
-          : [],
-      ),
-    )
+    if (ctx.citationCandidates) {
+      emitCitations(
+        ctx,
+        projects.flatMap((project) =>
+          project.id
+            ? [
+                toRecordCitation({
+                  entityId: STAFF_TIME_PROJECT_ENTITY_ID,
+                  recordId: project.id,
+                  label: buildStaffTimeProjectCitationLabel(project),
+                  href: buildStaffTimeProjectHref(project.id),
+                }),
+              ]
+            : [],
+        ),
+      )
+    }
     return {
       periodFrom: input.periodFrom,
       periodTo: input.periodTo,

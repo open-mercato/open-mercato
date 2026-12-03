@@ -51,6 +51,7 @@ function requireTenantContext(ctx: ToolContext): { tenantId: string; organizatio
 }
 
 function emitProposalCitations(ctx: ToolContext, proposals: ReadonlyArray<{ id: string; summary?: unknown }>): void {
+  if (!ctx.citationCandidates) return
   emitCitations(
     ctx,
     proposals.map((proposal) =>

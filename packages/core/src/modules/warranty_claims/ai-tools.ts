@@ -265,6 +265,7 @@ function toClaimCitation(claim: CitableClaim) {
 }
 
 function emitClaimCitations(ctx: WarrantyClaimsToolContext, claims: readonly CitableClaim[]): void {
+  if (!ctx.citationCandidates) return
   emitCitations(ctx, claims.map(toClaimCitation))
 }
 

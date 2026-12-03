@@ -95,6 +95,17 @@ describe('inbox_ops citation candidates', () => {
     ])
   })
 
+  it('emits no citations outside the chat collector', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([buildProposal(PROPOSAL_ID, 'Shipment delay')]).mockResolvedValueOnce([])
+    const { ctx } = buildContext()
+    const enqueue = jest.fn()
+    await tool('inbox_ops_list_proposals').handler(
+      { limit: 10 } as never,
+      { ...ctx, citationCandidates: undefined, uiParts: { enqueue } } as never,
+    )
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
   it('inbox_ops_get_proposal registers the loaded proposal', async () => {
     mockFindOneWithDecryption.mockResolvedValueOnce(buildProposal(PROPOSAL_ID, 'Shipment delay'))
     mockFindWithDecryption.mockResolvedValue([])

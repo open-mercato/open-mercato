@@ -81,6 +81,16 @@ describe('eudr compliance tools citation candidates', () => {
     ])
   })
 
+  it('emits no citations outside the chat collector', async () => {
+    const { ctx } = buildContext({
+      statements: [{ id: STATEMENT_ID, title: 'Cocoa Q4 statement', status: 'draft', commodity: 'cocoa', actorRole: null, referencedStatements: [] }],
+    })
+    const enqueue = jest.fn()
+    const legacyCtx = { ...ctx, citationCandidates: undefined, uiParts: { enqueue } }
+    await tool('eudr.list_statement_readiness').handler({}, legacyCtx)
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
   it('list_evidence_gaps registers every returned evidence submission', async () => {
     mockFindWithDecryption.mockResolvedValueOnce([
       { id: SUBMISSION_ID, batchNumber: 'B-7', supplierSnapshot: { displayName: 'Acme Farms' }, commodity: 'cocoa', status: 'draft', completenessScore: 40, missingFields: [], originCountry: 'BR' },
