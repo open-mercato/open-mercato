@@ -193,6 +193,12 @@ the optional integration degrades without preventing dashboard reads.
 | Top Products | sales:order_lines | BarChart | Best-selling products |
 | Top Customers | sales:orders | TopNTable | Highest-revenue customers |
 
+Single and batched widget data requests require `analytics.view` and all view
+grants for the requested source. The `customers:entities` source can aggregate
+people and companies together, so it requires both `customers.people.view` and
+`customers.companies.view`. The Customer Growth widget uses the same grants for
+visibility. The `catalog:products` source requires `catalog.products.view`.
+
 ## Adding New Analytics
 
 ### Step 1: Create Module Analytics Config
@@ -318,6 +324,9 @@ const direction = determineChangeDirection(current, previous)
 ```
 
 ## Changelog
+
+### 2026-11-30
+- Wired customer and catalog analytics to declared entity view grants (#11192).
 
 ### 2026-08-01
 - Added optional `metadata.currency` propagation for money widgets.

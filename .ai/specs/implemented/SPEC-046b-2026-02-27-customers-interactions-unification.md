@@ -258,8 +258,8 @@ Legacy tables:
 ### Security & Validation Contract
 1. Every request body/query for canonical and compatibility endpoints is validated with zod before business logic.
 2. Route metadata uses declarative guards:
-   - read: `requireAuth`, `requireFeatures: ['customers.view']`
-   - write: `requireAuth`, `requireFeatures: ['customers.create'|'customers.edit'|'customers.delete']` as applicable
+   - interaction and task reads, including the legacy todos adapter: `requireAuth`, `requireFeatures: ['customers.interactions.view']`
+   - interaction and task writes: `requireAuth`, `requireFeatures: ['customers.interactions.manage']` on the canonical interactions and legacy todos CRUD routes
 3. Custom write handlers (non-CRUD factory routes like `complete`/`cancel`) must run mutation guard hooks before/after success.
 4. Interaction titles and unmarked bodies are displayed as plaintext. Activity previews parse only explicitly marked Markdown bodies and render the resulting text with React. Existing bodies are never inferred or backfilled by pattern because a literal plaintext entity can have the same stored bytes as a Markdown escape.
 5. Integration secrets/tokens are never stored in interaction payloads and never logged by customers module routes/commands.
@@ -605,6 +605,9 @@ Large tenants may face expensive initial recompute. Mitigation: batch recompute 
 - **Fully compliant**: Approved for implementation planning.
 
 ## Changelog
+### 2026-11-30
+- The legacy todos reader now uses the declared `customers.interactions.view` grant (#11192).
+
 ### 2026-11-25
 - Record the format when the activity dialog writes a note body and apply it in legacy and V2 activity previews (#10328). Browser coverage checks a Markdown edit, trailing whitespace, and literal entity text across person, company, and deal views.
 

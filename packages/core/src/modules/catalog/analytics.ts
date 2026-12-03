@@ -4,7 +4,7 @@ export const analyticsConfig: AnalyticsModuleConfig = {
   entities: [
     {
       entityId: 'catalog:products',
-      requiredFeatures: ['catalog.view'],
+      requiredFeatures: ['catalog.products.view'],
       entityConfig: {
         tableName: 'catalog_products',
         dateField: 'created_at',
