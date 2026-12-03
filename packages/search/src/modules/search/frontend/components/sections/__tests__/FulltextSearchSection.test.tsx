@@ -45,7 +45,7 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 function mockFetch(reindexBody: unknown) {
-  const fetchMock = jest.fn((url: string) => {
+  const fetchMock = jest.fn((url: string, _init?: RequestInit) => {
     if (url === '/api/search/reindex') return jsonResponse(reindexBody)
     return jsonResponse({ logs: [], errors: [] })
   })
@@ -126,12 +126,14 @@ describe('FulltextSearchSection full reindex result', () => {
   })
 
   it('flashes success when the reindex is ok', async () => {
-    mockFetch({ ok: true, action: 'reindex', entityId: null, result: { entitiesProcessed: 1, recordsIndexed: 3 } })
+    const fetchMock = mockFetch({ ok: true, action: 'reindex', entityId: null, result: { entitiesProcessed: 1, recordsIndexed: 3 } })
 
     const { onRefresh } = await runFullReindex()
 
     expect(flashMock).toHaveBeenCalledWith('Operation completed successfully: 3 documents indexed', 'success')
     expect(onRefresh).toHaveBeenCalled()
+    const activityRequest = fetchMock.mock.calls.find(([url]) => url === '/api/query_index/status')
+    expect(new Headers(activityRequest?.[1]?.headers).get('x-om-forbidden-redirect')).toBe('0')
   })
 })
 

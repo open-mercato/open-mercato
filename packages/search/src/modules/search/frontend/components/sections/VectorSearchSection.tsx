@@ -225,7 +225,9 @@ export function VectorSearchSection({
   const fetchActivityLogs = React.useCallback(async () => {
     setActivityLoading(true)
     try {
-      const call = await apiCall<{ logs?: ActivityLog[]; errors?: ActivityLog[] }>('/api/query_index/status')
+      const call = await apiCall<{ logs?: ActivityLog[]; errors?: ActivityLog[] }>('/api/query_index/status', {
+        headers: { 'x-om-forbidden-redirect': '0' },
+      })
       const body = call.result
       if (call.ok && body) {
         const allLogs: ActivityLog[] = []
