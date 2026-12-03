@@ -89,6 +89,7 @@ describe('POST /api/workflows/signals', () => {
       userId: 'user-1',
       tenantId: testTenantId,
       organizationId: testOrgId,
+      origin: 'external',
     })
   })
 
@@ -113,6 +114,40 @@ describe('POST /api/workflows/signals', () => {
     )
 
     expect(response.status).toBe(403)
+    expect(mockSendWithResults).not.toHaveBeenCalled()
+  })
+
+  it('refuses an engine-internal signal name with 400 before fanning out (#10609)', async () => {
+    const response = await sendByCorrelationKey(
+      makeRequest({
+        correlationKey: 'batch-4',
+        signalName: 'agent_orchestrator.proposal.ready',
+        payload: { disposition: 'approved' },
+      }),
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(400)
+    expect(body.code).toBe('RESERVED_SIGNAL_NAME')
+    expect(typeof body.error).toBe('string')
+    expect(mockSendWithResults).not.toHaveBeenCalled()
+  })
+
+  it('refuses a payload carrying reserved context keys with 400 and names them (#10609)', async () => {
+    const response = await sendByCorrelationKey(
+      makeRequest({
+        correlationKey: 'batch-5',
+        signalName: 'approval_granted',
+        payload: { approved: true, __agentOutcome: { outcome: 'approved' }, _pendingAsyncActivities: [] },
+      }),
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(400)
+    expect(body).toMatchObject({
+      code: 'RESERVED_SIGNAL_PAYLOAD_KEY',
+      reservedKeys: ['__agentOutcome', '_pendingAsyncActivities'],
+    })
     expect(mockSendWithResults).not.toHaveBeenCalled()
   })
 })

@@ -184,4 +184,14 @@ describe('InlineActivityComposer', () => {
     expect(localStorage.getItem('om:inline-composer:week-preview:deal')).toBeNull()
     expect(screen.getByTestId('mini-week-calendar')).toBeInTheDocument()
   })
+
+  it('lets the heading and save action share a wrapping row at narrow widths (#8382)', () => {
+    renderWithProviders(<InlineActivityComposer entityType="deal" entityId="deal-1" />)
+
+    const saveButton = screen.getByRole('button', { name: /Save activity/i })
+    const headerRow = screen.getByRole('heading', { name: /Add activity/i }).parentElement
+
+    expect(headerRow).toContainElement(saveButton)
+    expect(headerRow).toHaveClass('flex-wrap')
+  })
 })

@@ -1,8 +1,10 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRedisUrl, getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { WorkflowDefinition } from './data/entities'
+import { isBusinessRulesModuleEnabled } from './lib/optional-modules'
 import { BusinessRule, type RuleType } from '@open-mercato/core/modules/business_rules/data/entities'
 import {
   invalidateBusinessRuleDiscoveryCache,
@@ -65,6 +67,11 @@ const seedDemoWithRules: ModuleCli = {
     if (!tenantId || !organizationId) {
       console.error('Usage: mercato workflows seed-demo-with-rules --tenant <tenantId> --org <organizationId>')
       console.error('   or: mercato workflows seed-demo-with-rules -t <tenantId> -o <organizationId>')
+      return
+    }
+
+    if (!isBusinessRulesModuleEnabled()) {
+      console.log('⊘ business_rules module is disabled; no guard rules to seed.')
       return
     }
 
@@ -214,6 +221,11 @@ const seedOrderApproval: ModuleCli = {
       return
     }
 
+    if (!isBusinessRulesModuleEnabled()) {
+      console.log('⊘ business_rules module is disabled; no guard rules to seed.')
+      return
+    }
+
     try {
       const { resolve } = await createRequestContainer()
       const em = resolve<EntityManager>('em')
@@ -284,7 +296,7 @@ const startWorker: ModuleCli = {
     const args = parseArgs(rest)
     const concurrency = parseInt(args.concurrency ?? args.c ?? '5')
 
-    const strategy = process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local'
+    const strategy = resolveQueueStrategySetting() === 'async' ? 'async' : 'local'
 
     console.log('[Workflow Worker] Starting activity worker...')
     console.log(`[Workflow Worker] Strategy: ${strategy}`)

@@ -4,11 +4,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { AgentMetricRollup } from '../../../../data/entities'
 import { runWindow, agentMetricRollupMetricsSchema } from '../../../../data/validators'
 import {
   ROLLUP_WINDOW_MS,
-  ROLLUP_BUCKET_MS,
+  readFreshRollupsByAgent,
   computeAgentMetrics,
 } from '../../../../lib/metrics/metricRollupService'
 
@@ -22,13 +21,6 @@ import {
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['agent_orchestrator.trace.view'] },
 }
-
-/**
- * A rollup is considered fresh when it was computed within 2 buckets of now.
- * Beyond that the scheduler likely missed ticks, so we live-compute instead of
- * serving a stale window.
- */
-const ROLLUP_FRESHNESS_MS = 2 * ROLLUP_BUCKET_MS
 
 const errorSchema = z.object({ error: z.string() })
 
@@ -44,24 +36,16 @@ export async function GET(req: Request, ctx: RouteContext) {
   const { id: agentId } = await ctx.params
   const url = new URL(req.url)
   const window = runWindow.catch('30d').parse(url.searchParams.get('window') ?? '30d')
-  const since = new Date(Date.now() - ROLLUP_WINDOW_MS[window])
+  const windowSpanMs = ROLLUP_WINDOW_MS[window]
+  const since = new Date(Date.now() - windowSpanMs)
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
   const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
 
-  // Prefer the freshest rollup row whose window length matches the request.
-  const windowSpanMs = ROLLUP_WINDOW_MS[window]
-  const candidate = await em.findOne(
-    AgentMetricRollup,
-    { organizationId: scope.organizationId, agentId },
-    { orderBy: { computedAt: 'desc' } },
-  )
-  if (
-    candidate &&
-    Math.abs(candidate.windowEnd.getTime() - candidate.windowStart.getTime() - windowSpanMs) < ROLLUP_BUCKET_MS &&
-    Date.now() - candidate.computedAt.getTime() <= ROLLUP_FRESHNESS_MS
-  ) {
+  const freshByAgent = await readFreshRollupsByAgent(em, scope, windowSpanMs, [agentId])
+  const candidate = freshByAgent.get(agentId)
+  if (candidate) {
     const parsed = agentMetricRollupMetricsSchema.safeParse(candidate.metrics)
     if (parsed.success) {
       return NextResponse.json({
