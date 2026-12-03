@@ -179,6 +179,21 @@ describe('normalizeReadScopeData', () => {
     expect(isNoneScope(data)).toBe(true)
   })
 
+  it('returns none for malformed in-process scope data instead of throwing', () => {
+    const malformed = [
+      undefined,
+      null,
+      { kind: 'unknown' },
+      { kind: 'tenant', tenantId: 'tenant-1' },
+      { kind: 'allTenants', organizations: { kind: 'some' } },
+      { kind: 'tenant', tenantId: 'tenant-1', organizations: { kind: 'some', ids: 'org-1' } },
+      { kind: 'tenant', tenantId: 'tenant-1', organizations: { kind: 'other' } },
+    ]
+    for (const data of malformed) {
+      expect(normalizeReadScopeData(data as unknown as ReadScopeData)).toEqual({ kind: 'none' })
+    }
+  })
+
   it('trims and dedupes organization ids and trims the tenant', () => {
     expect(normalizeReadScopeData({
       kind: 'tenant',

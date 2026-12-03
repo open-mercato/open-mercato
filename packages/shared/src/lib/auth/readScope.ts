@@ -45,10 +45,12 @@ function normalizeId(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
-function normalizeOrganizations(organizations: OrganizationReadScope): OrganizationReadScope | null {
+function normalizeOrganizations(organizations: OrganizationReadScope | null | undefined): OrganizationReadScope | null {
+  if (!organizations || typeof organizations !== 'object') return null
   if (organizations.kind === 'all') return { kind: 'all' }
+  if (organizations.kind !== 'some' || !Array.isArray(organizations.ids)) return null
   const ids = Array.from(
-    new Set((organizations.ids ?? []).map(normalizeId).filter((id): id is string => id !== null)),
+    new Set(organizations.ids.map(normalizeId).filter((id): id is string => id !== null)),
   )
   if (ids.length === 0) return null
   return { kind: 'some', ids: ids as [string, ...string[]] }
@@ -59,7 +61,8 @@ function normalizeOrganizations(organizations: OrganizationReadScope): Organizat
  * organization set with no usable id, becomes `none` instead of "no restriction".
  */
 export function normalizeReadScopeData(data: ReadScopeData): ReadScopeData {
-  if (data.kind === 'none') return NONE_SCOPE_DATA
+  if (!data || typeof data !== 'object' || data.kind === 'none') return NONE_SCOPE_DATA
+  if (data.kind !== 'tenant' && data.kind !== 'allTenants') return NONE_SCOPE_DATA
   const organizations = normalizeOrganizations(data.organizations)
   if (!organizations) return NONE_SCOPE_DATA
   if (data.kind === 'allTenants') return { kind: 'allTenants', organizations }
