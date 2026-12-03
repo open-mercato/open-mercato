@@ -16,6 +16,13 @@ import {
 import { isValidReturnSignature, readReturnQuery } from '../../lib/return-bridge'
 
 const INTEGRATION_ID = 'gateway_autopay'
+const KEY_OUTAGE_RETRY_AFTER_SECONDS = '30'
+const CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
+
+function isCredentialsEncryptionUnavailable(error: unknown): error is Error & { reason?: string } {
+  return error instanceof Error
+    && (error as Error & { code?: unknown }).code === CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE
+}
 
 export const metadata = {
   path: '/gateway_autopay/return',
@@ -48,12 +55,26 @@ export async function GET(req: Request) {
     const candidates = await findAutopayCandidates(em, query.orderId)
 
     const verified = []
+    let skippedForMissingKey = false
     for (const candidate of candidates) {
-      const credentials = await credentialsService.resolve(INTEGRATION_ID, {
-        organizationId: candidate.organizationId,
-        tenantId: candidate.tenantId,
-      })
+      let credentials: Record<string, unknown> | null
+      try {
+        credentials = await credentialsService.resolve(INTEGRATION_ID, {
+          organizationId: candidate.organizationId,
+          tenantId: candidate.tenantId,
+        })
+      } catch (error: unknown) {
+        if (!isCredentialsEncryptionUnavailable(error)) throw error
+        reportAutopayError(error, 'gateway_autopay.return_failed')
+        if (error.reason === 'no-dek') skippedForMissingKey = true
+        continue
+      }
       if (credentials && isValidReturnSignature(credentials, query)) verified.push(candidate)
+    }
+    if (verified.length === 0 && skippedForMissingKey) {
+      const response = unavailable(503)
+      response.headers.set('Retry-After', KEY_OUTAGE_RETRY_AFTER_SECONDS)
+      return response
     }
     if (verified.length !== 1) return unavailable(400)
 
@@ -98,6 +119,7 @@ export const openApi = {
         { status: 400, description: 'The return could not be matched to exactly one payment' },
         { status: 429, description: 'Too many requests' },
         { status: 500, description: 'The return could not be processed' },
+        { status: 503, description: 'Gateway credentials temporarily unavailable; retry after the Retry-After delay' },
       ],
     },
   },
