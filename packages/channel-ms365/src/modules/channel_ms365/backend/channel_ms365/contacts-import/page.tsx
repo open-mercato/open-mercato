@@ -262,7 +262,8 @@ export default function ContactsImportPage() {
       handleImportRecord(record)
     } catch (error) {
       reportContactsImportUiError(error, 'import_restore')
-      if (mountedRef.current && !trackedIdRef.current) writeImportIdToUrl(null)
+      const unrestorable = isContactsImportApiError(error) && (error.status === 403 || error.status === 404)
+      if (unrestorable && mountedRef.current && !trackedIdRef.current) writeImportIdToUrl(null)
     }
   }, [attachExistingImport, handleImportRecord])
 

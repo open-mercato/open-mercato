@@ -661,6 +661,23 @@ describe('ContactsImportPage', () => {
       expect(reportTelemetryError).not.toHaveBeenCalled()
     })
 
+    it('keeps the importId parameter when the restore fails unexpectedly', async () => {
+      window.history.replaceState(null, '', `/?importId=${FINISHED_ID}`)
+      installRoutes({ status: status() })
+      const routed = mockApiCall.getMockImplementation()
+      mockApiCall.mockImplementation(async (path: string, ...rest: unknown[]) => {
+        if (path.startsWith('/api/channel_ms365/contacts/imports/')) {
+          return { ok: false, status: 503, result: { error: 'Unavailable' } }
+        }
+        return routed?.(path, ...rest)
+      })
+
+      renderWithProviders(<ContactsImportPage />)
+
+      await waitFor(() => expect(reportTelemetryError).toHaveBeenCalled())
+      expect(new URLSearchParams(window.location.search).get('importId')).toBe(FINISHED_ID)
+    })
+
     it('does not write the URL after the page unmounts', async () => {
       installRoutes({
         status: status(),

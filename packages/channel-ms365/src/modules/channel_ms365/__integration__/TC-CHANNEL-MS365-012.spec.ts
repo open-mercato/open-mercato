@@ -96,7 +96,8 @@ function createdPersonIds(record: ImportRecord): string[] {
  * The review page starts an import, follows it through the progress job, and
  * shows the result panel; its "Open imported people" link opens the People list
  * filtered by `ids`, which renders an "Imported people (N)" chip and keeps the
- * other URL parameters while the user searches and sorts. Also covers the
+ * other URL parameters while the user searches and sorts. Going back to (or
+ * reloading) the review page restores the result panel from `?importId=`. Also covers the
  * "Import queued" Alert with cancel, and a completion that happens while the
  * page is hidden. Fixtures live in a sandbox organization removed in `finally`.
  */
@@ -127,6 +128,19 @@ test.describe('TC-CHANNEL-MS365-012: contacts import progress and result', () =>
         const row = page.getByRole('row').filter({ has: page.getByTestId(`contacts-import-select-${contactId}`) })
         await expect(row.getByText('Imported', { exact: true })).toBeVisible({ timeout: 30_000 })
       }
+
+      await expect.poll(() => new URL(page.url()).searchParams.get('importId'), { timeout: 15_000 }).toBe(importId)
+      await resultPanel.getByRole('link', { name: 'Open imported people' }).click()
+      await expect(page).toHaveURL(/\/backend\/customers\/people\?/)
+
+      await page.goBack()
+      await expect(page).toHaveURL(new RegExp(`importId=${importId}`))
+      await expect(resultPanel).toBeVisible({ timeout: 30_000 })
+      await expect(resultPanel).toContainText(`${CONTACT_IDS.length} imported, 0 skipped, 0 failed`)
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(resultPanel).toBeVisible({ timeout: 30_000 })
+      await expect(resultPanel).toContainText(`${CONTACT_IDS.length} imported, 0 skipped, 0 failed`)
+      expect(new URL(page.url()).searchParams.get('importId')).toBe(importId)
 
       await resultPanel.getByRole('link', { name: 'Open imported people' }).click()
       await expect(page).toHaveURL(/\/backend\/customers\/people\?/)
