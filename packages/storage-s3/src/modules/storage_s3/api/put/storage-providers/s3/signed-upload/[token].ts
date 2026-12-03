@@ -24,7 +24,6 @@ type RouteContext = { params?: Promise<{ token?: string }> | { token?: string } 
 class UploadBodyTooLargeError extends Error {}
 
 const CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
-const KEY_OUTAGE_RETRY_AFTER_SECONDS = '30'
 
 function isCredentialsEncryptionUnavailable(error: unknown): error is Error & { reason?: string } {
   return error instanceof Error
@@ -125,7 +124,7 @@ export async function PUT(req: Request, ctx: RouteContext) {
     if (error.reason === 'no-dek') {
       return NextResponse.json(
         { error: t('storage_s3.errors.persistFailed', 'Failed to persist attachment.') },
-        { status: 503, headers: { 'Retry-After': KEY_OUTAGE_RETRY_AFTER_SECONDS } },
+        { status: 503 },
       )
     }
     credentials = null
@@ -173,7 +172,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid upload', schema: z.object({ error: z.string() }) },
         { status: 410, description: 'Token invalid or expired', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Upload exceeds reserved size', schema: z.object({ error: z.string() }) },
-        { status: 503, description: 'Storage credentials temporarily unavailable; retry after the Retry-After delay', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'Storage credentials temporarily unavailable; the reservation is released, so request a new signed upload', schema: z.object({ error: z.string() }) },
       ],
     },
   },

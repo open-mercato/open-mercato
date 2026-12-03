@@ -124,6 +124,9 @@ export type CiphertextGuardSource = { isEnabled?: () => boolean } | null | undef
  * Accepted trade-off of D18: the status cannot tell a sealed field from an envelope-shaped string a
  * user typed into a plain custom field, so such a value also turns the guard on for its row. Only
  * that one field of the user's own record keeps its previous tokens; every other field is indexed.
+ * When that field feeds the `search_text` aggregate, the aggregate keeps its previous tokens too,
+ * for as long as the field stays sealed: until the key returns, or for good when no key ever opens
+ * the value (then clear or re-enter the field to index the record's aggregate again).
  */
 export function resolveCiphertextGuard(encryption: CiphertextGuardSource, status?: DecryptStatus): boolean {
   if (typeof status?.readKeyAvailable === 'boolean') return !status.readKeyAvailable

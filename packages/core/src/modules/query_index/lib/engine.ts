@@ -102,8 +102,8 @@ const SEALED_DOCUMENT_SERVICE_ERROR_CODE = 'query_index.custom_entity_document_s
  * expected reading.
  */
 function createSealedDocumentServiceError(entity: string): Error {
-  const error = new Error('[internal] QueryEngine: tenantEncryptionService cannot open custom entity documents because it does not implement getReadDeks()')
-  logger.error('Custom entity documents stay sealed: the registered tenantEncryptionService does not implement getReadDeks()', { entity })
+  const error = new Error('[internal] QueryEngine: tenantEncryptionService cannot open custom entity documents because it does not implement getReadDeks() and isEnabled()')
+  logger.error('Custom entity documents stay sealed: the registered tenantEncryptionService does not implement getReadDeks() and isEnabled()', { entity })
   try {
     getTelemetryRuntime()?.reportError(error, { module: 'query_index', code: SEALED_DOCUMENT_SERVICE_ERROR_CODE, attributes: { entity } })
   } catch (telemetryError) {

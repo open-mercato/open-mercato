@@ -215,7 +215,7 @@ describe('storage_s3 quota lifecycle', () => {
     const response = await PUT(signedUploadRequest(), { params: { token: 'token' } })
 
     expect(response.status).toBe(503)
-    expect(response.headers.get('Retry-After')).toBe('30')
+    expect(response.headers.get('Retry-After')).toBeNull()
     expect(mockQuotaService.release).toHaveBeenCalledWith('reservation-1', 'lease-claimed')
     expect(mockPutObject).not.toHaveBeenCalled()
     expect(mockReportError).toHaveBeenCalledWith(outage, expect.objectContaining({
