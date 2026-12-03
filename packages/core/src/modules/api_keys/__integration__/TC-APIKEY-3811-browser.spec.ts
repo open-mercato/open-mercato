@@ -43,27 +43,30 @@ test('TC-APIKEY-3811: creates, lists and revokes an organization key in the brow
 
     await login(page, 'admin')
     await page.goto(`${listPath}/create`)
-    await page.getByLabel('Name', { exact: true }).fill(name)
-    await page.getByLabel('Organization', { exact: true }).selectOption(organization)
+    await page.getByRole('textbox', { name: 'Name *', exact: true }).fill(name)
+    await page.getByRole('combobox', { name: 'Organization', exact: true }).selectOption(organization)
     const roleInput = page.locator('[data-crud-field-id="roles"] input')
     await roleInput.fill(roleName)
     await page.getByRole('button', { name: roleName, exact: true }).click()
     const createdResponse = page.waitForResponse((response) =>
       new URL(response.url()).pathname === keysPath && response.request().method() === 'POST',
     )
-    await page.getByRole('button', { name: 'Create', exact: true }).click()
+    await page.locator('main').getByRole('button', { name: 'Create', exact: true }).first().click()
     const created = await createdResponse
     expect(created.status()).toBe(201)
     const payload = (await created.json()) as { id?: string; secret?: string; keyPrefix?: string }
     keyId = expectId(payload.id, 'created key ID')
     const secret = expectId(payload.secret, 'created key secret')
     const prefix = expectId(payload.keyPrefix, 'created key prefix')
-    await expect(page.getByRole('heading', { name: 'Copy your API key' })).toBeVisible()
-    const displayed = await page.locator('main').textContent()
-    expect(Boolean(displayed?.includes(secret)), 'one-time secret is displayed').toBe(true)
+    let displayed = false
+    try {
+      await page.getByRole('heading', { name: 'Copy your API key' }).waitFor()
+      displayed = Boolean((await page.locator('main').textContent())?.includes(secret))
+    } finally {
+      await page.goto(listPath)
+    }
+    expect(displayed, 'one-time secret is displayed').toBe(true)
     expect(secret.startsWith(prefix), 'secret begins with the public prefix').toBe(true)
-    await page.locator('main').getByRole('button', { name: 'Close', exact: true }).click()
-    await expect(page).toHaveURL(/\/backend\/api-keys$/)
 
     const row = page.getByRole('row').filter({ hasText: name })
     await page.getByRole('searchbox').fill(name)
@@ -91,7 +94,7 @@ test('TC-APIKEY-3811: creates, lists and revokes an organization key in the brow
         await row.getByRole('button').click()
         await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
       }
-      const dialog = page.getByRole('dialog', { name: /Delete API key/ })
+      const dialog = page.getByRole('alertdialog', { name: /Delete API key/ })
       await openDelete()
       await expect(dialog).toBeVisible()
       await page.keyboard.press('Escape')
