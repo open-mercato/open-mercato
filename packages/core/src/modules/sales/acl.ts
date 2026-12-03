@@ -107,6 +107,13 @@ export const features = [
     module: 'sales',
     dependsOn: ['sales.channels.view'],
   },
+  { id: 'sales.quote_views.view', title: 'View customer views of quotes and orders', module: 'sales' },
+  {
+    id: 'sales.quote_views.manage',
+    title: 'Manage quote view tracking and erase view data',
+    module: 'sales',
+    dependsOn: ['sales.quote_views.view'],
+  },
   { id: 'sales.settings.view', title: 'View sales configuration', module: 'sales' },
   {
     id: 'sales.settings.manage',

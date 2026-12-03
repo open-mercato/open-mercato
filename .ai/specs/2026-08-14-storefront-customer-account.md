@@ -647,6 +647,10 @@ Where a wholesale buyer actually spends their time (§6.2).
 
 ## 16) Changelog
 
+### 2026-12-02 (cross-reference, decided)
+
+- [`2026-12-02-sales-quote-view-tracking-and-pdf.md`](2026-12-02-sales-quote-view-tracking-and-pdf.md) delivers (its Q9, decided 2026-12-02) the portal quote list, detail and accept routes from `sales` at `/api/sales/portal/quotes`, reusing this spec's feature id `portal.quotes.accept`, with "addressed to me" visibility that widens through `buildOrderVisibilityFilter` once it exists. With Q9 decided, the §8 `/quotes` rows here become references to those routes instead of new `customer_accounts` routes, and portal accept runs no route mutation guard, matching the public accept (that spec's D7: record-lock guards expect staff actors). Nothing else in this spec changes.
+
 ### 2026-09-16 (rev 3 — shopping lists, shared line resolution, saved-cart reconciliation)
 
 - **§7 rewritten as a shared resolver.** Reorder's per-line difference analysis was private to reorder while list conversion shared only the final `cart.lines.bulkAdd` call — so a list, which drifts further from current prices and availability than a month-old order does, could add lines silently. Extracted `portalLineResolutionService.resolveLineSet` (§7.1) and gave both surfaces the same difference classes. Reorder still always previews (§7.2); list conversion previews **only when a difference exists** (§7.3), since a mandatory two-step on an unchanged list is friction carrying no information. Confirm re-resolves and refuses a `resolutionToken` whose resolution has moved, so stock consumed between preview and confirm cannot turn accepted-difference-set-A into cart-B.

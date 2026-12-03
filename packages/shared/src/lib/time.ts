@@ -63,3 +63,46 @@ export function formatRelativeTime(
   if (absSeconds < 365 * 24 * 60 * 60) return format('month', 30 * 24 * 60 * 60)
   return format('year', 365 * 24 * 60 * 60)
 }
+
+type DurationUnit = 'hour' | 'minute' | 'second'
+
+const DURATION_UNIT_FALLBACK: Record<DurationUnit, string> = {
+  hour: 'h',
+  minute: 'min',
+  second: 's',
+}
+
+function formatDurationUnit(value: number, unit: DurationUnit, locale?: string | string[]): string {
+  if (typeof Intl !== 'undefined' && typeof Intl.NumberFormat === 'function') {
+    try {
+      return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short' }).format(value)
+    } catch {
+      return `${value} ${DURATION_UNIT_FALLBACK[unit]}`
+    }
+  }
+  return `${value} ${DURATION_UNIT_FALLBACK[unit]}`
+}
+
+/**
+ * Formats a duration given in whole seconds as a short, localized string
+ * (`45 sec`, `2 min 30 sec`, `1 hr 5 min`) using `Intl.NumberFormat` unit
+ * formatting. Negative, fractional and non-finite inputs are floored to
+ * whole seconds and clamped at zero.
+ */
+export function formatDurationSeconds(seconds: number | null | undefined, locale?: string | string[]): string {
+  const total = typeof seconds === 'number' && Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const remainingSeconds = total % 60
+  if (hours > 0) {
+    const parts = [formatDurationUnit(hours, 'hour', locale)]
+    if (minutes > 0) parts.push(formatDurationUnit(minutes, 'minute', locale))
+    return parts.join(' ')
+  }
+  if (minutes > 0) {
+    const parts = [formatDurationUnit(minutes, 'minute', locale)]
+    if (remainingSeconds > 0) parts.push(formatDurationUnit(remainingSeconds, 'second', locale))
+    return parts.join(' ')
+  }
+  return formatDurationUnit(remainingSeconds, 'second', locale)
+}

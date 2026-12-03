@@ -38,6 +38,7 @@ import {
   SalesQuote,
   SalesQuoteLine,
   SalesQuoteAdjustment,
+  SalesQuoteView,
   SalesOrder,
   SalesOrderLine,
   SalesOrderAdjustment,
@@ -7758,6 +7759,15 @@ const convertQuoteToOrderCommand: CommandHandler<
       await em.nativeDelete(SalesQuoteLine, { quote: snapshot.quote.id });
       em.remove(quote);
       await em.flush();
+      await em.nativeUpdate(
+        SalesQuoteView,
+        {
+          quoteId: snapshot.quote.id,
+          tenantId: snapshot.quote.tenantId,
+          organizationId: snapshot.quote.organizationId,
+        },
+        { orderId: order.id },
+      );
 
       return { orderId: order.id };
     };
@@ -7859,6 +7869,15 @@ const convertQuoteToOrderCommand: CommandHandler<
       }
       await restoreQuoteGraph(em, quoteSnapshot);
       await em.flush();
+      await em.nativeUpdate(
+        SalesQuoteView,
+        {
+          quoteId: quoteSnapshot.quote.id,
+          tenantId: quoteSnapshot.quote.tenantId,
+          organizationId: quoteSnapshot.quote.organizationId,
+        },
+        { orderId: null },
+      );
     };
     if (orderSnapshot) {
       await withVerifiedOrderGraph(
