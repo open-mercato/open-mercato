@@ -7,4 +7,5 @@ const packageDir = dirname(fileURLToPath(import.meta.url))
 await buildPackage(packageDir, {
   name: 'events',
   entryPoints: 'src/**/*.ts',
+  copyJson: true,
 })

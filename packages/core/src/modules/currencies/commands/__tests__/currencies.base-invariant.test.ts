@@ -111,7 +111,6 @@ function buildEnv(currencies: Row[], rates: Row[] = []) {
   const table = (entity: unknown): Row[] => {
     const name = (entity as { name?: string })?.name
     if (name === 'ExchangeRate') return rates
-    if (name === 'Organization') return organizations
     return currencies
   }
   const em: Row = {
@@ -158,9 +157,20 @@ function buildEnv(currencies: Row[], rates: Row[] = []) {
     emitEvent: jest.fn(),
     flushOrmEntityChanges: jest.fn(),
   }
+  const organizationHierarchyService = {
+    resolveAncestorIds: jest.fn(async (input: { tenantId: string; organizationId: string }) => {
+      const organization = organizations.find((row) => row.id === input.organizationId && row.deletedAt === null)
+      return organization && (organization.tenant as Row).id === input.tenantId ? [] : null
+    }),
+  }
   const ctx = {
     container: {
-      resolve: jest.fn((token: string) => (token === 'em' ? em : token === 'dataEngine' ? dataEngine : undefined)),
+      resolve: jest.fn((token: string) => {
+        if (token === 'em') return em
+        if (token === 'dataEngine') return dataEngine
+        if (token === 'organizationHierarchyService') return organizationHierarchyService
+        return undefined
+      }),
     },
     auth: { sub: 'user-1', tenantId: TENANT, orgId: ORG },
     organizationScope: null,

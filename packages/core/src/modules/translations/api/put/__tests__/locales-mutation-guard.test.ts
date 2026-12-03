@@ -2,13 +2,13 @@ const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const setValueMock = jest.fn()
 const translateMock = jest.fn((key: string, fallback?: string) => fallback ?? key)
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'moduleConfigService') return { setValue: (...args: unknown[]) => setValueMock(...args) }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
@@ -25,11 +25,6 @@ jest.mock('@open-mercato/core/modules/translations/api/context', () => ({
   resolveTranslationsRouteContext: jest.fn(async () => context),
   requireTranslationFeatures: jest.fn(async () => undefined),
   resolveTranslationsActorId: jest.fn(() => userId),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -52,8 +47,8 @@ const makeRequest = () =>
 describe('translations locales route mutation guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     setValueMock.mockResolvedValue(undefined)
   })
 
@@ -61,8 +56,7 @@ describe('translations locales route mutation guard', () => {
     const response = await PUT(makeRequest())
 
     expect(response.status).toBe(200)
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -78,8 +72,7 @@ describe('translations locales route mutation guard', () => {
       ['en', 'fr'],
       { tenantId },
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         resourceKind: 'translations.locales',
         operation: 'custom',
@@ -89,14 +82,14 @@ describe('translations locales route mutation guard', () => {
   })
 
   it('aborts the locale update before persisting when the guard blocks the write', async () => {
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: false, status: 409, body: { error: 'Conflict' } })
+    mutationGuard.validateMutation.mockResolvedValue({ ok: false, status: 409, body: { error: 'Conflict' } })
 
     const response = await PUT(makeRequest())
 
     expect(response.status).toBe(409)
     await expect(response.json()).resolves.toEqual({ error: 'Conflict' })
     expect(setValueMock).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   it('answers 503 without running the guard or persisting when the configs module is disabled', async () => {
@@ -109,9 +102,9 @@ describe('translations locales route mutation guard', () => {
     expect(response.status).toBe(503)
     await expect(response.json()).resolves.toEqual({ error: 'Settings storage unavailable' })
     expect(translateMock).toHaveBeenCalledWith('translations.locales.errors.storageUnavailable', expect.any(String))
-    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
     expect(setValueMock).not.toHaveBeenCalled()
-    expect(runCrudMutationGuardAfterSuccessMock).not.toHaveBeenCalled()
+    expect(mutationGuard.afterMutationSuccess).not.toHaveBeenCalled()
   })
 
   it('still rejects an invalid body with 400 before checking settings storage', async () => {
@@ -123,6 +116,6 @@ describe('translations locales route mutation guard', () => {
 
     expect(response.status).toBe(400)
     expect(container.resolve).not.toHaveBeenCalled()
-    expect(validateCrudMutationGuardMock).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
   })
 })
