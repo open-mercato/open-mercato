@@ -5,6 +5,7 @@ import type { IntegrationCredentialsSchema } from '@open-mercato/shared/modules/
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitIntegrationsEvent } from '../../events'
 import {
   resolveUserFeatures,
@@ -30,6 +31,10 @@ jest.mock('@open-mercato/shared/modules/integrations/types', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({ t: (key: string) => key })),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: jest.fn(() => null),
 }))
 
 jest.mock('../../events', () => ({
@@ -365,6 +370,88 @@ describe('integrations credentials route — credentials sealed before the encry
     )
     expect(response.status).toBe(503)
     expect(saveMock).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * Credentials no available key opens although the tenant's current key was in hand (a changed or
+ * wrong key, spec 2026-11-25 Phase 1). The form loads empty and a full replacement is saved; a merge
+ * of masked secrets onto the unreadable blob is refused with 409 and leaves it unchanged.
+ */
+describe('integrations credentials route — credentials no read key opens (undecryptable)', () => {
+  const saveMock = jest.fn()
+  const resolveMock = jest.fn()
+  const reportError = jest.fn()
+
+  function undecryptable(): CredentialsEncryptionUnavailableError {
+    return new CredentialsEncryptionUnavailableError('t1', 'undecryptable')
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    saveMock.mockReset()
+    resolveMock.mockReset()
+    reportError.mockReset()
+    ;(getTelemetryRuntime as jest.Mock).mockReturnValue({ reportError })
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: 't1', orgId: 'o1', sub: 'u1' })
+    ;(getIntegration as jest.Mock).mockReturnValue({ id: 'sync_akeneo', title: 'Akeneo PIM' })
+    ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      resolve: (key: string) => {
+        if (key === 'integrationCredentialsService') {
+          return { getSchema: () => secretSchema, save: saveMock, resolve: resolveMock, resolveUpdatedAt: jest.fn().mockResolvedValue(null) }
+        }
+        throw new Error(`unexpected resolve(${key})`)
+      },
+    })
+  })
+
+  it('GET loads the form empty and reports the error', async () => {
+    resolveMock.mockRejectedValue(undecryptable())
+    const response = await GET(
+      new Request('http://localhost/api/integrations/sync_akeneo/credentials'),
+      { params: { id: 'sync_akeneo' } },
+    )
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.credentials).toEqual({})
+    expect(body.secretFieldsConfigured).toEqual({ clientSecret: false })
+    expect(reportError).toHaveBeenCalledWith(
+      expect.any(CredentialsEncryptionUnavailableError),
+      expect.objectContaining({ module: 'integrations', code: 'integrations.credentials_undecryptable' }),
+    )
+  })
+
+  it('PUT saves a full replacement over the unreadable blob', async () => {
+    resolveMock.mockRejectedValue(undecryptable())
+    const response = await PUT(
+      buildRequest({ apiUrl: 'https://akeneo.example', clientSecret: 'freshly-typed' }),
+      { params: { id: 'sync_akeneo' } },
+    )
+    expect(response.status).toBe(200)
+    expect(saveMock).toHaveBeenCalledWith(
+      'sync_akeneo',
+      { apiUrl: 'https://akeneo.example', clientSecret: 'freshly-typed' },
+      { organizationId: 'o1', tenantId: 't1' },
+    )
+  })
+
+  it.each([
+    { credentials: { apiUrl: 'https://akeneo.example', clientSecret: MASKED_SECRET_VALUE } },
+    { credentials: { apiUrl: 'https://akeneo.example' }, unchangedSecretFields: ['clientSecret'] },
+  ])('PUT refuses a masked merge with 409 and leaves the blob unchanged: %j', async (payload) => {
+    resolveMock.mockRejectedValue(undecryptable())
+    const response = await PUT(buildRequest(payload.credentials, payload.unchangedSecretFields), {
+      params: { id: 'sync_akeneo' },
+    })
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toEqual({
+      error: 'integrations.credentials.errors.undecryptable',
+      code: 'CREDENTIALS_UNDECRYPTABLE',
+    })
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(emitIntegrationsEvent).not.toHaveBeenCalled()
+    expect(runIntegrationMutationGuardAfterSuccess).not.toHaveBeenCalled()
   })
 })
 

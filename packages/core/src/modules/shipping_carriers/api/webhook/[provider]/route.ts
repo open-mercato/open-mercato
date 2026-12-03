@@ -5,7 +5,11 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CredentialsService } from '../../../../integrations/lib/credentials-service'
+import {
+  isCredentialsEncryptionUnavailableError,
+  type CredentialsService,
+} from '../../../../integrations/lib/credentials-service'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CarrierShipment } from '../../../data/entities'
 import { getShippingAdapter } from '../../../lib/adapter-registry'
 import { getShippingCarrierQueue } from '../../../lib/queue'
@@ -106,7 +110,25 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
 
     for (const candidate of candidates) {
       const candidateScope = { organizationId: candidate.organizationId, tenantId: candidate.tenantId }
-      const credentials = await integrationCredentialsService.resolve(`carrier_${providerKey}`, candidateScope) ?? {}
+      let credentials: Record<string, unknown>
+      try {
+        credentials = await integrationCredentialsService.resolve(`carrier_${providerKey}`, candidateScope) ?? {}
+      } catch (error: unknown) {
+        if (!isCredentialsEncryptionUnavailableError(error)) throw error
+        logger.warn('Webhook candidate skipped: its carrier credentials cannot be opened', {
+          providerKey,
+          tenantId: candidate.tenantId,
+          organizationId: candidate.organizationId,
+          reason: error.reason,
+        })
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'shipping_carriers',
+          code: 'shipping_carriers.webhook_credentials_unavailable',
+          attributes: { providerKey, tenantId: candidate.tenantId, reason: error.reason },
+        })
+        lastVerificationError = error
+        continue
+      }
       try {
         const event = await adapter.verifyWebhook({ rawBody, headers, credentials })
         verifiedMatches.push({ shipment: candidate, scope: candidateScope, event })

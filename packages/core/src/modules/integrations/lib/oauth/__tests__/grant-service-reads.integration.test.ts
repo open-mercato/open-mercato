@@ -6,7 +6,7 @@ import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { IntegrationCredentials } from '../../../data/entities'
-import { createTestKms, startPgTestOrm, type PgTestOrm, type TestKms } from '../../../__tests__/support/pgTestOrm'
+import { createOutageKms, createTestKms, startPgTestOrm, type PgTestOrm, type TestKms } from '../../../__tests__/support/pgTestOrm'
 import {
   createCredentialsService,
   eraseIntegrationCredentials,
@@ -490,9 +490,8 @@ describeWithPostgres('integrationOAuthGrantService provider data and reads again
       {
         label: 'field-level ciphertext the layer cannot open',
         prepare: async () => {
-          const grantKms = activeKms
           harness().setKms(createTestKms({ behavior: 'no_dek' }))
-          return { kms: grantKms }
+          return { kms: createOutageKms() }
         },
       },
     ]
@@ -742,13 +741,12 @@ describeWithPostgres('integrationOAuthGrantService provider data and reads again
 
       const fieldOwner = createOwner()
       await connectOwner(fieldOwner)
-      const grantKms = activeKms
       harness().setKms(createTestKms({ behavior: 'no_dek' }))
 
-      const fieldCiphertext = await createService({ kms: grantKms }).inspectGrant(descriptorOf(fieldOwner), fieldOwner)
+      const fieldCiphertext = await createService({ kms: createOutageKms() }).inspectGrant(descriptorOf(fieldOwner), fieldOwner)
 
       expect(fieldCiphertext).toEqual({ status: 'unavailable', connectionState: 'unavailable', unavailableReason: 'platform', baseUrlMissing: false })
-      expect(await createService({ kms: grantKms }).readGrantStatus(INTEGRATION_ID, scopeOf(fieldOwner))).toBe('unavailable')
+      expect(await createService({ kms: createOutageKms() }).readGrantStatus(INTEGRATION_ID, scopeOf(fieldOwner))).toBe('unavailable')
       expect(mapInspectionToHealth(fieldCiphertext).details.code).toBe(OAUTH_HEALTH_CODES.platformUnavailable)
       expect(reportError).not.toHaveBeenCalled()
     }, CASE_TIMEOUT_MS)

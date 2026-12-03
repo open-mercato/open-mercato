@@ -5,6 +5,7 @@ import { TILLIO_INTEGRATION_ID } from '../integration'
 import { environmentSchema, type TillioEnvironment } from './environment'
 import { attachOperator, detachOperator, TillioOperatorLimitError } from './operators'
 import type { TillioLockRunner } from './locking'
+import { inspectStoredCredentials } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { readOperatorsBlob, type TillioCredentialsService, type TillioOperatorRecord } from './operators-store'
 
 const logger = createLogger('tillio').child({ component: 'preset' })
@@ -162,7 +163,22 @@ export async function applyTillioEnvPreset(params: ApplyTillioEnvPresetParams): 
   }
 
   const force = params.force ?? preset.force
-  const existing = await params.credentialsService.getRaw(TILLIO_INTEGRATION_ID, params.scope)
+  const inspection = await inspectStoredCredentials(
+    params.credentialsService,
+    TILLIO_INTEGRATION_ID,
+    params.scope,
+    { via: 'getRaw' },
+  )
+  if (inspection.state === 'undecryptable') {
+    if (!force) {
+      return { status: 'skipped', reason: 'Tillio credentials already exist but cannot be opened with any available encryption key.' }
+    }
+    return {
+      status: 'blocked',
+      reason: `The stored ${TILLIO_INTEGRATION_ID} credentials cannot be opened with any available encryption key; the preset does not overwrite them. Re-enter them in the integration settings.`,
+    }
+  }
+  const existing = inspection.state === 'readable' ? inspection.credentials : null
   // Overwriting silently would undo a rotation somebody performed in the UI.
   const credentialsAction = existing && !force ? 'kept' : 'saved'
 
