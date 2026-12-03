@@ -9,6 +9,7 @@ import {
   TenantDataEncryptionService,
   type DecryptStatus,
 } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { rebuildAggregateSearchField } from '../lib/document'
 import { buildSearchTokenRows, resetCiphertextGuardState, resolveCiphertextGuard } from '../lib/search-tokens'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
@@ -88,6 +89,27 @@ async function indexRow(
   return { tokenDoc, guardCiphertext, fields: new Set(rows.map((row) => row.field)) }
 }
 
+async function indexRowWithAggregate(
+  service: TenantDataEncryptionService,
+  tenantId: string,
+  doc: Record<string, unknown>,
+  status: DecryptStatus,
+) {
+  const tokenDoc = await decryptIndexDocForSearch(
+    ENTITY_TYPE,
+    doc,
+    { tenantId, organizationId: null },
+    service,
+    new Map<string | null, string | null>(),
+    undefined,
+    status,
+  )
+  const guardCiphertext = resolveCiphertextGuard(service, status)
+  const searchDoc = rebuildAggregateSearchField(tokenDoc, { entityType: ENTITY_TYPE, guardCiphertext })
+  const rows = buildSearchTokenRows({ entityType: ENTITY_TYPE, recordId: 'row-1', tenantId, organizationId: null, doc: searchDoc, guardCiphertext })
+  return { searchDoc, guardCiphertext, rows, fields: new Set(rows.map((row) => row.field)) }
+}
+
 beforeEach(() => {
   resetCiphertextGuardState()
   process.env = { ...originalEnv }
@@ -153,6 +175,47 @@ describe('the search-token guard follows the decrypt outcome (D18)', () => {
     expect(status.readKeyAvailable).toBe(false)
     expect(result.guardCiphertext).toBe(true)
     expect(result.fields.has('cf:secret')).toBe(false)
+  })
+
+  it('writes no search_text tokens while a field that feeds the aggregate stays sealed', async () => {
+    configureVault({ fallback: true })
+    const tenantId = nextTenant('aggregate-sealed')
+    const vaultKey = generateDek()
+    installVault({ [tenantId]: vaultKey }, { down: true })
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms: createKmsService() })
+    const sealed = seal('renewal for acme', vaultKey)
+    const status: DecryptStatus = {}
+
+    const result = await indexRowWithAggregate(service, tenantId, {
+      title: sealed,
+      status_label: 'open',
+      search_text: `${sealed}\nopen`,
+    }, status)
+
+    expect(result.guardCiphertext).toBe(true)
+    expect(result.searchDoc.search_text).toBe('open')
+    expect(result.fields).toEqual(new Set(['status_label']))
+    expect(result.rows.filter((row) => row.field === 'search_text')).toEqual([])
+  })
+
+  it('tokenizes search_text from the opened values once every field opens', async () => {
+    configureVault({ fallback: true })
+    const tenantId = nextTenant('aggregate-open')
+    const vaultKey = generateDek()
+    installVault({ [tenantId]: vaultKey })
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms: createKmsService() })
+    const sealed = seal('renewal for acme', vaultKey)
+    const status: DecryptStatus = {}
+
+    const result = await indexRowWithAggregate(service, tenantId, {
+      title: sealed,
+      status_label: 'open',
+      search_text: `${sealed}\nopen`,
+    }, status)
+
+    expect(result.guardCiphertext).toBe(false)
+    expect(result.searchDoc.search_text).toBe('renewal for acme\nopen')
+    expect(result.fields).toEqual(new Set(['title', 'status_label', 'search_text']))
   })
 
   it('leaves the status undefined on an unhealthy Vault-only instance, so the guard stays on as today', async () => {

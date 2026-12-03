@@ -75,6 +75,7 @@ import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
 import { resolveCfDefIndexOrgCandidates } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createDefinitionsCacheTags } from '@open-mercato/core/modules/entities/api/definitions.cache'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
@@ -89,6 +90,26 @@ const logger = createLogger('query_index').child({ component: 'engine' })
 function customDocumentValue(row: Record<string, unknown>, field: string): unknown {
   const bare = field.replace(/^cf[:_]/, '')
   return row[field] ?? row[`cf_${bare.replace(/[^a-zA-Z0-9_]/g, '_')}`] ?? row[`cf:${bare}`] ?? row[bare]
+}
+
+const SEALED_DOCUMENT_SERVICE_ERROR_CODE = 'query_index.custom_entity_document_service_incompatible'
+
+/**
+ * A custom-entity document is opened with the tenant's read keys (`getReadDeks`), so an encryption
+ * service that cannot list them leaves every protected value sealed. Returning those values would
+ * hand ciphertext to the caller as if it were the field's content, so the query fails instead. A
+ * service that reports encryption as switched off is exempt: sealed values are that state's
+ * expected reading.
+ */
+function createSealedDocumentServiceError(entity: string): Error {
+  const error = new Error('[internal] QueryEngine: tenantEncryptionService cannot open custom entity documents because it does not implement getReadDeks()')
+  logger.error('Custom entity documents stay sealed: the registered tenantEncryptionService does not implement getReadDeks()', { entity })
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'query_index', code: SEALED_DOCUMENT_SERVICE_ERROR_CODE, attributes: { entity } })
+  } catch (telemetryError) {
+    logger.warn('Failed to report an incompatible tenantEncryptionService', { entity, err: telemetryError })
+  }
+  return error
 }
 
 function assertCustomDocumentPlaintext(actual: unknown): void {
@@ -2642,6 +2663,18 @@ export class HybridQueryEngine implements QueryEngine {
     const page = opts.page?.page ?? 1
     const pageSize = opts.page?.pageSize ?? 20
 
+    const serviceReportsDisabled = (): boolean =>
+      typeof encryptionService?.isEnabled === 'function' && encryptionService.isEnabled() === false
+    let sealedDocumentServiceError: Error | null = null
+    const assertDocumentOpened = (doc: Record<string, unknown>): void => {
+      if (documentEncryptionService || !encryptedKeys.size) return
+      const sealed = Object.entries(doc).some(([key, value]) => isProtected(key)
+        && (isCustomEntityDocumentCiphertext(value) || (Array.isArray(value) && value.some(isCustomEntityDocumentCiphertext))))
+      if (!sealed || serviceReportsDisabled()) return
+      sealedDocumentServiceError ??= createSealedDocumentServiceError(entity)
+      throw sealedDocumentServiceError
+    }
+
     const decryptRow = async (item: Record<string, unknown>): Promise<Record<string, unknown>> => {
       let next = item
       if (encryptionService) {
@@ -2655,6 +2688,7 @@ export class HybridQueryEngine implements QueryEngine {
         if (decision.decrypt) {
           const fields = Object.entries(resolveKinds(decision.organizationId, decision.tenantId)).map(([key, kind]) => ({ key, kind, encrypted: encryptedKeys.has(key) }))
           next = await decryptCustomEntityDocument(item, fields, decision.tenantId, documentEncryptionService)
+          assertDocumentOpened(next)
         }
       }
       const projected = { ...next }
