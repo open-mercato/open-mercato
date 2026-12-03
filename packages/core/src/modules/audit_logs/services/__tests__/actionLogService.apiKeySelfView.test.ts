@@ -93,7 +93,7 @@ describe('ActionLogService API-key self-view list query', () => {
     const execute = jest.fn(async () => storedRows.map((entry) => ({ id: entry.id })))
     const pagedQuery = { offset: () => ({ execute }) }
     stubListQuery(service, { select: () => ({ limit: () => pagedQuery }) })
-    jest.spyOn(service as unknown as { countWithScope: () => Promise<number> }, 'countWithScope').mockResolvedValue(storedRows.length)
+    jest.spyOn(service, 'count').mockResolvedValue(storedRows.length)
 
     const result = await service.list({ tenantId, actorSubject: keySubject })
 
@@ -108,7 +108,7 @@ describe('ActionLogService API-key self-view list query', () => {
     const service = new ActionLogService(em as never)
     const execute = jest.fn(async () => storedRows.map((entry) => ({ id: entry.id })))
     stubListQuery(service, { select: () => ({ limit: () => ({ offset: () => ({ execute }) }) }) })
-    jest.spyOn(service as unknown as { countWithScope: () => Promise<number> }, 'countWithScope').mockResolvedValue(1)
+    jest.spyOn(service, 'count').mockResolvedValue(1)
 
     const result = await service.list({ tenantId, actorSubject: keyId })
 

@@ -795,7 +795,7 @@ describe('ActionLogService.list pagination', () => {
   function buildServiceWithSpies(items: unknown[], total: number) {
     const service = new ActionLogService({} as unknown as ConstructorParameters<typeof ActionLogService>[0])
     const loadEntries = jest.spyOn(service as any, 'loadEntries').mockResolvedValue(items as any)
-    const count = jest.spyOn(service as any, 'countWithScope').mockResolvedValue(total)
+    const count = jest.spyOn(service as any, 'count').mockResolvedValue(total)
     return { service, loadEntries, count }
   }
 
@@ -1234,9 +1234,13 @@ describe('ActionLogService correlation key filter', () => {
     const emptyPage = { items: [], total: 0, page: 1, pageSize: 50, totalPages: 1 }
     const list = jest.spyOn(service as unknown as { listWithScope: () => Promise<typeof emptyPage> }, 'listWithScope')
       .mockResolvedValue(emptyPage)
-    const deprecatedList = jest.spyOn(service, 'list')
+    const deprecatedList = jest.spyOn(ActionLogService.prototype, 'list')
     return { service, list, deprecatedList }
   }
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
 
   it('lists by correlation keys within the tenant and organization scope, without going through list', async () => {
     const { service, list, deprecatedList } = buildServiceWithListSpy()
@@ -1248,6 +1252,36 @@ describe('ActionLogService correlation key filter', () => {
       expect.objectContaining({ correlationKeys: [runKey, proposalKey], page: 2, pageSize: 25 }),
     )
     expect(deprecatedList).not.toHaveBeenCalled()
+  })
+
+  it('keeps calling a subclass list override for correlation history', async () => {
+    const emptyPage = { items: [], total: 0, page: 1, pageSize: 50, totalPages: 1 }
+    const override = jest.fn(async () => emptyPage)
+    class MaskingActionLogService extends ActionLogService {
+      override async list(query: Parameters<ActionLogService['list']>[0]) {
+        return override(query) as ReturnType<ActionLogService['list']>
+      }
+    }
+    const service = new MaskingActionLogService({} as unknown as ConstructorParameters<typeof ActionLogService>[0])
+
+    await service.listByCorrelationKeys({ tenantId, organizationId, keys: [runKey], page: 2, pageSize: 25 })
+
+    expect(override).toHaveBeenCalledWith({ tenantId, organizationId, correlationKeys: [runKey], page: 2, pageSize: 25 })
+  })
+
+  it('routes correlation history through list so a subclass count override still sets the total', async () => {
+    class CountingActionLogService extends ActionLogService {
+      override async count() {
+        return 77
+      }
+    }
+    const service = new CountingActionLogService({} as unknown as ConstructorParameters<typeof ActionLogService>[0])
+    jest.spyOn(service as unknown as { loadEntries: () => Promise<unknown[]> }, 'loadEntries').mockResolvedValue([])
+
+    const result = await service.listByCorrelationKeys({ tenantId, organizationId, keys: [runKey], pageSize: 10 })
+
+    expect(result.total).toBe(77)
+    expect(result.totalPages).toBe(8)
   })
 
   it('caps the page size at 100', async () => {

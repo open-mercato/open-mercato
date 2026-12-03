@@ -183,3 +183,44 @@ describe('ActionLogService.list and count (deprecated) keep their optional-id be
     expect(scopePredicates(queries[0])).toEqual(expected)
   })
 })
+
+describe('ActionLogService.list keeps calling count for pagination totals', () => {
+  it('uses a subclass count override as the total of the deprecated list', async () => {
+    class CountingActionLogService extends ActionLogService {
+      override async count() {
+        return 42
+      }
+    }
+    const queries: RecordedQuery[] = []
+    const selectFrom = jest.fn(() => {
+      const recorded: RecordedQuery = { wheres: [] }
+      queries.push(recorded)
+      const builder: Record<string, unknown> = {}
+      for (const method of ['selectAll', 'select', 'orderBy', 'limit', 'offset']) builder[method] = () => builder
+      builder.where = (...args: unknown[]) => {
+        recorded.wheres.push(args)
+        return builder
+      }
+      builder.execute = async () => []
+      return builder
+    })
+    const service = new CountingActionLogService({ getKysely: () => ({ selectFrom }) } as never)
+
+    const result = await service.list({ tenantId, pageSize: 10 })
+
+    expect(result.total).toBe(42)
+    expect(result.totalPages).toBe(5)
+    expect(queries).toHaveLength(1)
+  })
+
+  it('does not consult count from listScoped', async () => {
+    const { service } = buildService({ total: 3 })
+    const count = jest.spyOn(ActionLogService.prototype, 'count')
+
+    const result = await service.listScoped(testScope({ kind: 'tenant', tenantId, organizations: { kind: 'all' } }))
+
+    expect(result.total).toBe(3)
+    expect(count).not.toHaveBeenCalled()
+    count.mockRestore()
+  })
+})

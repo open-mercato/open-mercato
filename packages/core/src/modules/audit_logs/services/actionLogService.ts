@@ -702,17 +702,29 @@ export class ActionLogService {
     return typeof rawCount === 'number' ? rawCount : Number.parseInt(rawCount, 10) || 0
   }
 
-  private async listWithScope(scope: ReadScopeData, parsed: ParsedActionLogListQuery) {
+  private async listWithScope(
+    scope: ReadScopeData,
+    parsed: ParsedActionLogListQuery,
+    countEntries: () => Promise<number> = () => this.countWithScope(scope, parsed),
+  ) {
     const { page, pageSize } = this.resolvePagination(parsed)
     if (normalizeReadScopeData(scope).kind === 'none') {
       return { items: [] as ActionLog[], total: 0, page, pageSize, totalPages: 1 }
     }
     const [items, total] = await Promise.all([
       this.loadEntries(scope, parsed),
-      this.countWithScope(scope, parsed),
+      countEntries(),
     ])
     const totalPages = Math.max(1, Math.ceil((total || 0) / (pageSize || 1)))
     return { items, total, page, pageSize, totalPages }
+  }
+
+  /**
+   * True when a subclass customized the deprecated `list` or `count`; reads that used to go
+   * through `list` keep doing so for the compatibility window.
+   */
+  private overridesDeprecatedReads(): boolean {
+    return this.list !== ActionLogService.prototype.list || this.count !== ActionLogService.prototype.count
   }
 
   /**
@@ -736,7 +748,7 @@ export class ActionLogService {
 
   async list(query: Partial<ActionLogListQuery>) {
     const parsed = this.parseListQuery(query)
-    return this.listWithScope(this.scopeFromListQuery(parsed), parsed)
+    return this.listWithScope(this.scopeFromListQuery(parsed), parsed, () => this.count(parsed))
   }
 
   async listByCorrelationKeys(params: {
@@ -753,6 +765,15 @@ export class ActionLogService {
     const pageSize = Math.min(CORRELATION_LIST_MAX_PAGE_SIZE, params.pageSize && params.pageSize > 0 ? Math.floor(params.pageSize) : 50)
     if (!params.tenantId || !params.organizationId || keys.length === 0) {
       return { items: [] as ActionLog[], total: 0, page, pageSize, totalPages: 1 }
+    }
+    if (this.overridesDeprecatedReads()) {
+      return this.list({
+        tenantId: params.tenantId,
+        organizationId: params.organizationId,
+        correlationKeys: keys,
+        page,
+        pageSize,
+      })
     }
     const scope: ReadScopeData = {
       kind: 'tenant',
