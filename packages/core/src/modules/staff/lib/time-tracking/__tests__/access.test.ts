@@ -18,6 +18,11 @@ const OTHER_ORG = 'org-2'
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, expected]) => {
     const actual = row[key] ?? null
+    if (expected && typeof expected === 'object') {
+      const operator = expected as { $in?: unknown[]; $ne?: unknown }
+      if (operator.$in) return operator.$in.includes(actual)
+      if ('$ne' in operator) return actual !== (operator.$ne ?? null)
+    }
     return actual === (expected ?? null)
   })
 }
@@ -188,6 +193,43 @@ describe('resolveProjectAccess', () => {
     const em = createEm({ members: [staffMemberRow()], memberships: [membershipRow()] })
     const access = await resolveProjectAccess({ em, ...baseCtx, userId: null, userFeatures: [] })
     expect(access).toEqual({ canManageAll: false, projectIds: [], staffMemberId: null })
+  })
+
+  it('never binds an API key subject to the staff member lookup (#10188)', async () => {
+    const em = createEm({ members: [staffMemberRow()], memberships: [membershipRow()] })
+    const findOne = jest.spyOn(em, 'findOne').mockRejectedValue(new Error('invalid input syntax for type uuid'))
+    const userId = 'api_key:00000000-0000-4000-8000-0000000000cc'
+
+    const manager = await resolveProjectAccess({ em, ...baseCtx, userId, canManageAll: true })
+    const viewer = await resolveProjectAccess({ em, ...baseCtx, userId, canManageAll: false })
+
+    expect(manager).toEqual({ canManageAll: true, projectIds: [], staffMemberId: null })
+    expect(viewer).toEqual({ canManageAll: false, projectIds: [], staffMemberId: null })
+    expect(findOne).not.toHaveBeenCalled()
+  })
+})
+
+describe('resolveProjectAccess with several staff records in one organization', () => {
+  it('treats every record linked to the caller as their own and grants the projects of all of them', async () => {
+    const em = createEm({
+      members: [
+        staffMemberRow(),
+        staffMemberRow({ id: 'member-2' }),
+        staffMemberRow({ id: 'member-other-org', organizationId: OTHER_ORG }),
+        staffMemberRow({ id: 'member-colleague', userId: 'user-2' }),
+      ],
+      memberships: [
+        membershipRow(),
+        membershipRow({ id: 'assignment-2', staffMemberId: 'member-2', timeProjectId: 'project-2' }),
+        membershipRow({ id: 'assignment-3', staffMemberId: 'member-colleague', timeProjectId: 'project-3' }),
+      ],
+    })
+
+    const access = await resolveProjectAccess({ em, ...baseCtx, userFeatures: ['staff.timesheets.view'] })
+
+    expect(access.staffMemberId).toBe('member-1')
+    expect(access.staffMemberIds).toEqual(['member-1', 'member-2'])
+    expect(access.projectIds).toEqual(['project-1', 'project-2'])
   })
 })
 

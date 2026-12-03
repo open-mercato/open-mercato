@@ -11,6 +11,7 @@ const mockApiCall = jest.fn()
 const mockPush = jest.fn()
 let mockScopeVersion = 0
 let mockOrganizationId = 'organization-1'
+let mockStageColor: string | null
 const viewFeatures = ['customers.deals.view', 'customers.pipelines.view']
 let mockGrantedFeatures = viewFeatures
 let mockRenderActualLane = false
@@ -102,7 +103,7 @@ jest.mock('../components/Lane', () => ({
     }
     const { deals, isLoadingMore, onLoadMore, stage, aggregate } = props
     return (
-      <section aria-label="Deal lane">
+      <section aria-label="Deal lane" data-tone={stage.tone} data-hex-color={stage.hexColor}>
         <output data-testid="deal-ids">{deals.map((deal) => deal.id).join(',')}</output>
         {aggregate && deals.length < aggregate.count ? (
           <button type="button" disabled={isLoadingMore} onClick={() => onLoadMore?.(stage.id)}>Show more</button>
@@ -164,6 +165,7 @@ describe('Deals Kanban', () => {
     window.history.replaceState(null, '', '/backend/customers/deals/pipeline')
     mockScopeVersion = 0
     mockOrganizationId = 'organization-1'
+    mockStageColor = null
     mockGrantedFeatures = viewFeatures
     mockRenderActualLane = false
     mockCurrencyDictionary.mockClear()
@@ -173,7 +175,7 @@ describe('Deals Kanban', () => {
     mockApiCall.mockImplementation(async (url: string) => {
       const pathname = new URL(url, 'http://localhost').pathname
       if (pathname === '/api/customers/pipelines') return { ok: true, result: { items: [{ id: 'pipeline-1', name: 'Sales', isDefault: true }] } }
-      if (pathname === '/api/customers/pipeline-stages') return { ok: true, result: { items: [{ id: 'stage-1', label: 'Qualified', order: 0, pipelineId: 'pipeline-1' }] } }
+      if (pathname === '/api/customers/pipeline-stages') return { ok: true, result: { items: [{ id: 'stage-1', label: 'Qualified', order: 0, pipelineId: 'pipeline-1', color: mockStageColor }] } }
       if (pathname === '/api/customers/deals/aggregate') return { ok: true, result: {
         baseCurrencyCode: 'EUR',
         perStage: [{ stageId: 'stage-1', count: 60, openCount: 60, totalInBaseCurrency: 1830, byCurrency: [{ currency: 'EUR', total: 1830, count: 60 }] }],
@@ -226,6 +228,22 @@ describe('Deals Kanban', () => {
     )
   })
 
+  it.each([
+    ['pink', 'pink', null],
+    ['#38BDF8', 'info', '#38BDF8'],
+    ['#22D3BB', 'info', '#22D3BB'],
+    [null, 'success', null],
+    ['invalid', 'success', null],
+    ['#0000; color: red', 'success', null],
+  ])('resolves lane appearance from stored color %s', async (color, tone, hexColor) => {
+    mockStageColor = color
+    renderBoard()
+
+    const lane = await screen.findByRole('region', { name: 'Deal lane' })
+    expect(lane).toHaveAttribute('data-tone', tone)
+    expect(lane.getAttribute('data-hex-color')).toBe(hexColor)
+  })
+
   it('requires both deal and pipeline view access at the route', () => {
     expect(metadata.requireFeatures).toEqual(viewFeatures)
   })
@@ -243,9 +261,15 @@ describe('Deals Kanban', () => {
     expect(mockCurrencyDictionary).toHaveBeenLastCalledWith(false)
     expect(mockFetchAssignableStaff).not.toHaveBeenCalled()
     expect(mockApiCall.mock.calls.some(([url]) => String(url).startsWith('/api/customers/companies'))).toBe(false)
-    expect(within(deal).queryByRole('button', { name: 'Deal actions' })).not.toBeInTheDocument()
     fireEvent.click(deal)
-    expect(mockPush).not.toHaveBeenCalled()
+    expect(mockPush).toHaveBeenCalledWith('/backend/customers/deals/deal-60')
+
+    mockPush.mockClear()
+    fireEvent.click(within(deal).getByRole('button', { name: 'Deal actions' }))
+    const openDeal = await screen.findByRole('menuitem', { name: 'Open deal' })
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1)
+    fireEvent.click(openDeal)
+    expect(mockPush).toHaveBeenCalledWith('/backend/customers/deals/deal-60')
 
     fireEvent.click(within(deal).getByRole('checkbox', { name: 'Select deal' }))
     expect(screen.getByRole('button', { name: 'Export CSV' })).toBeInTheDocument()
@@ -281,12 +305,9 @@ describe('Deals Kanban', () => {
     expect(Boolean(screen.queryByRole('link', { name: 'New deal' }))).toBe(deals)
     expect(Boolean(screen.queryByRole('button', { name: 'Quickly add a deal to Qualified' }))).toBe(deals)
     expect(screen.queryAllByRole('button', { name: 'New stage' })).toHaveLength(stages ? 2 : 0)
-    const openActions = within(deal).queryByRole('button', { name: 'Deal actions' })
-    expect(Boolean(openActions)).toBe(deals)
-    if (openActions) {
-      fireEvent.click(openActions)
-      expect(await screen.findByRole('menuitem', { name: 'Open deal' })).toBeInTheDocument()
-    }
+    fireEvent.click(within(deal).getByRole('button', { name: 'Deal actions' }))
+    expect(await screen.findByRole('menuitem', { name: 'Open deal' })).toBeInTheDocument()
+    expect(Boolean(screen.queryByRole('menuitem', { name: 'Edit' }))).toBe(deals)
   })
 
   it('shows a permission denial when the pipeline data request is forbidden', async () => {

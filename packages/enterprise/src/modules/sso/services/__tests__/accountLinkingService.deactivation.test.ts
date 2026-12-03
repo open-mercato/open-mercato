@@ -55,6 +55,15 @@ function createFixture(overrides: Partial<SsoUserDeactivation> = {}, linked = tr
   return { em, identity, user, deactivation, service: new AccountLinkingService(em as unknown as EntityManager, authorization as unknown as SsoAuthorizationService) }
 }
 
+const previousOwnershipCompat = process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+beforeAll(() => {
+  process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = 'true'
+})
+afterAll(() => {
+  if (previousOwnershipCompat === undefined) delete process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+  else process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = previousOwnershipCompat
+})
+
 describe('SCIM deactivation enforcement during account linking', () => {
   beforeEach(() => jest.mocked(findOneWithDecryption).mockReset())
 
