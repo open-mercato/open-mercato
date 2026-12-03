@@ -111,6 +111,7 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - `OAuthClientConfig` (communication_channels hub): added 2026-05-27 with `clientId` required; optional `clientSecret`, `tenantId`, `scopes`. New optional fields may be added; required `clientId` MUST NOT be removed.
 - `BackendChromePayload`: `groups`, `settingsSections`, `settingsPathPrefixes`, `profileSections`, `profilePathPrefixes`, `grantedFeatures`, `roles` — MUST NOT remove. `currentOrganization?` (`BackendChromeCurrentOrganization | null`) was added 2026-07-30 as an additive optional field (see [spec](.ai/specs/2026-07-30-backend-chrome-current-organization.md)); it is `null` under an all-organizations selection, when no organization is in scope, and when the lookup fails, so consumers MUST treat `null` as "unknown" rather than "no organization". `brand?` is **unchanged** and remains the branding channel — it populates only when the organization has a `logoUrl`, and `currentOrganization` does not supersede it.
 - `KanbanView`/`DEALS_VIEWS` (deals `ViewTabsRow`): **ADDITIVE-ONLY union**; append only.
+- `@open-mercato/queue/driver` v1 is additive.
 
 **STABLE field shape, changed value semantics in 0.6.8:** each entry in `BackendChromePayload.settingsSections` keeps its `id`, `label`, `labelKey`, `order`, and `items` fields, but `id` is now the section's **untranslated group id** (the page's `pageGroupKey`, e.g. `settings.sections.moduleConfigs`) instead of a slug of the rendered group label. The old value was locale-dependent, so it could not be targeted reliably (see [#4843](https://github.com/open-mercato/open-mercato/issues/4843)). Consumers matching a settings section — notably injected `menuItems[].groupId` — MUST use the group id, which is the form the widget-injection documentation already prescribes. `buildSettingsSections`' `sectionOrder` parameter keeps a deprecated fallback lookup on the old label slug for at least one minor release.
 
@@ -228,6 +229,7 @@ Module code resolves services by name from the Awilix container. Renaming a DI r
 - MAY add new DI registrations freely
 - MAY add optional methods to existing service interfaces
 - `calendarEventTypeRegistry` (Customers): the registration key and the `upsert`, `replace`, `patch`, `remove`, `removeSource`, and `snapshot` operations are STABLE additive contracts. Contributor modules may resolve it softly when Customers is optional.
+- `databaseUsageRetentionProvider:<moduleId>` (`shared/lib/db/retentionProvider`): STABLE, additive.
 
 ### 10. ACL Feature IDs (FROZEN)
 
@@ -363,20 +365,14 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 
 ## Command Interceptor HTTP Status (2026-08-06)
 
-`.ai/specs/2026-08-06-command-interceptor-http-status.md` lets a command interceptor's deliberate rejection carry an HTTP status and body, so a business block surfaces as (for example) `422` instead of a generic `500`. **All changes are additive** and pass the contract-surface checks above:
+[Command interceptor HTTP status](.ai/specs/2026-08-06-command-interceptor-http-status.md) lets a deliberate rejection carry its HTTP status and body.
 
-|Surface|Change|Classification|
-|---|---|---|
-|Type interface (`CommandInterceptorBeforeResult`)|Two new **optional** fields: `status?: number`, `body?: Record<string, unknown>`|✓ ADDITIVE (Type interface, optional fields)|
-|Function signature (`CommandInterceptorError` constructor)|New **optional** second parameter `options?: { status?, body?, cause? }`|✓ ADDITIVE (optional parameter appended; every `new CommandInterceptorError(message)` call site compiles and behaves identically)|
-|Function return types (`runCommandInterceptorsBefore`, `runCommandInterceptorsBeforeUndo`)|Returned `error` widens from `{ message: string }` to `{ message: string; status?: number; body?: Record<string, unknown> }`|✓ ADDITIVE (a widened return type is safe for readers; callers reading `.message` are unaffected)|
-|Import path / exports (`@open-mercato/shared/lib/commands`)|New exports: `isCommandInterceptorError`, `getCommandInterceptorHttpRejection`, `CommandInterceptorErrorOptions`, `CommandInterceptorHttpRejection`. `CommandInterceptorError` keeps its existing export|✓ ADDITIVE (new exports, nothing removed or renamed)|
-|HTTP response shapes (`makeCrudRoute` handlers, `POST /api/audit_logs/audit-logs/actions/undo`) — the two transports that shipped with the original spec|A rejection **that sets a status** answers with it; a rejection that sets none keeps the byte-identical generic `500` (CRUD) / `400 Undo failed` (undo)|✓ Behaviour-preserving for existing interceptors (regression-tested in `crud-factory.test.ts` and `undo.route.test.ts`)|
-|HTTP response shapes (direct `commandBus.execute` routes) — the transport rollout in [#5181](https://github.com/open-mercato/open-mercato/pull/5181) (issue [#5097](https://github.com/open-mercato/open-mercato/issues/5097))|The same mapping now reaches every first-party transport that owns its `try/catch`: 80 branches across 67 `packages/core` route files, one inline branch in `packages/enterprise/.../security/api/profile/password`, one inline branch in `packages/channel-discord/.../api/channels/[id]/ai-auto-reply`, and six module-level error mappers (`handleCheckoutRouteError`, `handleDocumentsRouteError`, `mapSudoError`, `mapMfaError`, `mapEnforcementError`, `mapSecurityUsersError`) covering 14 further bus-calling routes in `checkout`, `enterprise`-security and `documents`. A rejection that sets **no** status keeps each route's byte-identical historical answer, as do `CrudHttpError`, `ZodError` and optimistic-lock conflicts|✓ Behaviour-preserving for existing interceptors (pinned per response shape by behavioural tests in each affected package, and held against regression by the static guard `packages/core/src/__tests__/command-interceptor-http-coverage.test.ts`)|
-|HTTP response shapes — deliberately **not** covered|17 routes call the bus where no `catch` can receive the rejection (tracked in [#5435](https://github.com/open-mercato/open-mercato/issues/5435)), and the two `eudr` batch routes (`plots/import`, `product-mappings/suggestions/apply`) keep their published `HTTP 200` + `failed[]` contract because every bus call there sits behind a per-item `catch`|✓ No change (both exemption lists are asserted in both directions by the static guard, so neither can rot silently)|
-|Database schema, event IDs, ACL features, DI names, CLI commands|No change|✓ n/a|
+- `CommandInterceptorBeforeResult` gains optional `status?: number` and `body?: Record<string, unknown>`. The error returned by `runCommandInterceptorsBefore` and `runCommandInterceptorsBeforeUndo` gains the same fields.
+- `CommandInterceptorError` accepts optional `options?: { status?, body?, cause? }`. The existing constructor call stays valid. `@open-mercato/shared/lib/commands` adds `isCommandInterceptorError`, `getCommandInterceptorHttpRejection`, `CommandInterceptorErrorOptions` and `CommandInterceptorHttpRejection`.
+- `makeCrudRoute`, `POST /api/audit_logs/audit-logs/actions/undo` and the first-party direct `commandBus.execute` transports from [#5181](https://github.com/open-mercato/open-mercato/pull/5181) ([#5097](https://github.com/open-mercato/open-mercato/issues/5097)) honor the status. This covers core routes, enterprise profile/password, Discord AI auto-reply and six error mappers (`handleCheckoutRouteError`, `handleDocumentsRouteError`, `mapSudoError`, `mapMfaError`, `mapEnforcementError` and `mapSecurityUsersError`). Rejections without status, `CrudHttpError`, `ZodError` and optimistic-lock conflicts retain their prior responses. Without a status, CRUD keeps its generic `500` and undo its `400 Undo failed`. Tests and `packages/core/src/__tests__/command-interceptor-http-coverage.test.ts` enforce the mapping.
+- [#5435](https://github.com/open-mercato/open-mercato/issues/5435) tracks 17 routes without an applicable catch. The two EUDR batch routes (`plots/import` and `product-mappings/suggestions/apply`) retain HTTP 200 with `failed[]`. The coverage guard checks both exemption lists. Schema, event IDs, ACL, DI and CLI stay unchanged.
 
-**Migration**: no action required. The capability is opt-in per rejection — an interceptor that never sets `status` produces exactly the responses it produced before. Interceptors that want a deliberate status add `status` (and optionally `body`) to the `{ ok: false, message }` verdict they already return. First-party transports that call `commandBus.execute` inside their own `try/catch` **now do** honour the contract as of [#5181](https://github.com/open-mercato/open-mercato/pull/5181): every such route consults `getCommandInterceptorHttpRejection(err)` — directly, or through the module-level error mapper it already delegates to — immediately after its `isCrudHttpError` branch, or first in the `catch` where there is none, and the static coverage guard fails when a new bus-calling route ships without it. Third-party transports honour the same contract in the same two lines via `getCommandInterceptorHttpRejection(err)`, which validates the status is an integer in 400-599 before returning it.
+Existing clients require no migration. Interceptors opt in by adding `status` and optional `body` to the `{ ok: false, message }` verdict. Third-party transports call `getCommandInterceptorHttpRejection(err)` after the `isCrudHttpError` branch, or first in a catch without that branch. The helper accepts integer statuses from 400 to 599.
 
 ---
 
@@ -467,7 +463,7 @@ Relinking an email interaction (`PUT /api/customers/interactions`) onto a CRM re
 
 ## Passkey MFA Verification Payload (2026-08-14)
 
-Issue #3852 removed the non-cryptographic passkey verification shape from `PasskeyProvider` in the enterprise `security` module. This is a **deliberate breaking change to a STABLE contract surface (category 7, API request shapes)** that ships under the [Emergency Security Exception](#emergency-security-exception) rather than the ordinary deprecation protocol.
+#3852 removed the non-cryptographic `PasskeyProvider` verification shape from enterprise security. This STABLE category 7 break uses the [Emergency Security Exception](#emergency-security-exception).
 
 **Classification.** This public `MfaProviderInterface.verifySchema` union shape was client-validatable and covered by an enterprise legacy-compatibility test. Its removal is a STABLE break authorized by the security exception.
 
@@ -489,7 +485,7 @@ Issue #3852 removed the non-cryptographic passkey verification shape from `Passk
 |Failure mode|A payload that fails the schema, and an assertion the verifier throws on, return `false` instead of throwing — so they answer the documented `401` and count toward the challenge attempt limit instead of logging a `500` that skipped lockout|✓ Strictly safer (no verdict flips from negative to positive)|
 |API route URLs, HTTP methods, response schemas, database schema, event IDs, ACL features, DI names, CLI commands|No change|✓ n/a|
 
-**Why the deprecation protocol does not apply.** The protocol exists to give downstream authors a bridge release. Here the request shape being removed *is* the vulnerability: both values it compared are disclosed by the server, so a bridge would keep the passkey second factor bypassable for a minor version in both login MFA and sudo step-up. A security fix that leaves the hole open is not a fix.
+**Why the deprecation protocol does not apply.** The server discloses both fields compared by the removed request shape. A bridge would keep login MFA and sudo step-up bypassable for another minor release.
 
 **Migration path.** Send `startAuthentication()` output as `payload.response`. The first-party `PasskeyChallengeVerify` component already does, so shipped UIs are unaffected. Credentials enrolled through the setup path's client-supplied `publicKey` shortcut are **not** reliably rendered unusable by this change — depending on what the client supplied, such a row holds either a key nobody can sign with or a keypair the enroller controls, and the second kind produces assertions this change accepts. That shortcut is a separate open surface (#5296); operator-facing remediation is in [`UPGRADE_NOTES.md`][up].
 
@@ -746,6 +742,12 @@ STABLE API limits sorts, deleted rows, labels and global reads. Relation options
 
 STABLE translation API/localization require target permissions and registered text fields. A bridge leaks data. [Migration](UPGRADE_NOTES.md#entity-translation-authorization-and-field-registration-9139). [Piotr Karwatka (@pkarw) waived steps 1–3 on 2026-11-20](https://github.com/open-mercato/open-mercato/pull/9970#issuecomment-7042760775).
 
+## MFA audit (2026-11-15, #9144)
+
+STABLE `security.mfa.method.remove`: bridging retains seed disclosure and factor restoration.
+Steps 1–3 waiver awaits named human approval. Clients re-enroll; operators purge
+history and rotate factors: [migration](UPGRADE_NOTES.md#mfa-removal-audit-history-9144).
+
 ## SSO authority (2026-11-15, #9014)
 
 STABLE SSO/SCIM APIs and `SsoConfigService`/`ScimTokenService` reject configs/tokens without a live authorized author (403). A bridge permits escalation. Pass `actorUserId` in direct calls, re-save configs, and reissue tokens. [Piotr Karwatka (@pkarw) waived steps 1–3 on 2026-11-20](https://github.com/open-mercato/open-mercato/pull/10070#issuecomment-7042761315). [Upgrade](UPGRADE_NOTES.md#sso-configuration-and-scim-authority-9014); [Spec](.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md).
@@ -805,3 +807,9 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 ## Staff/ACL grant ceilings (2026-11-26, #10687, #10598)
 
 STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
+
+## 2026-11-05 — #8760
+
+STABLE HTTP private bytes require `attachments.view`; a bridge preserves the bypass.
+[Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
+Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).

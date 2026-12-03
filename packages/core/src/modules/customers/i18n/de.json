@@ -2175,6 +2175,7 @@
   "customers.notifications.deal.lost.title": "Geschäft verloren",
   "customers.notifications.deal.won.body": "{dealTitle} wurde als gewonnen markiert{dealValue, select, other { ({dealValue})}}",
   "customers.notifications.deal.won.title": "Geschäft gewonnen",
+  "customers.optionalRequires.attachments": "Dateien in den Details zu Verkaufschancen",
   "customers.optionalRequires.communication_channels": "Postfachverbindungen und E-Mail-Antworten im CRM",
   "customers.optionalRequires.example": "Links zu Beispielaufgaben aus früheren Versionen",
   "customers.optionalRequires.perspectives": "Gespeicherte Ansichten in der Verkaufschancen-Zeitleiste",
