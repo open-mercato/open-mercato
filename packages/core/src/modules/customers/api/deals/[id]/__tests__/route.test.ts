@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { normalizeReadScopeData } from '@open-mercato/shared/lib/auth/readScope'
+
 const mockGetAuthFromRequest = jest.fn()
 const mockResolveOrganizationScopeForRequest = jest.fn()
 const mockLoadCustomFieldValues = jest.fn()
@@ -530,7 +532,6 @@ describe('GET /api/customers/deals/[id]?include=stages action-log fallback read 
 
   it('reads the deal history through listScoped with the deal record scope', async () => {
     const { ActionLogService } = await import('@open-mercato/core/modules/audit_logs/services/actionLogService')
-    const { normalizeReadScopeData } = await import('@open-mercato/shared/lib/auth/readScope')
     const service = Object.create(ActionLogService.prototype) as InstanceType<typeof ActionLogService>
     const listScoped = jest.spyOn(service, 'listScoped').mockResolvedValue(logPage as never)
     mockActionLogService = service
