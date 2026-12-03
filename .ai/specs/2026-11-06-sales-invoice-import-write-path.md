@@ -205,7 +205,7 @@ Undo entries written before deployment already carry `customFields`, because `lo
 - Without the flag, or with `replaceLines: false`, `lines` stays accepted and ignored, as today.
 - A replacement on an invoice that a `SalesPaymentAllocation` row references answers 409 with `code: 'invoice_lines_held_by_payment'` and the translated `sales.invoices.errors.replaceLinesHeldByPayment`. The update reads the invoice with `FOR UPDATE` and counts the allocations, scoped by organization and tenant, before it changes anything.
 - The `replaceLines` rule goes on a separate `invoiceUpdateInputSchema`, a refined `invoiceUpdateSchema` used by the route and the command, so the exported schemas stay unrefined and their `.partial()` keeps working. It and `invoiceCreateInputSchema` first drop a required total sent as `null`, a blank string, a boolean or an array that reads as blank, so the request answers 400 instead of storing an amount nobody sent. Every other value stays for zod to coerce or reject, and other amounts keep reading those values as before. This is the pattern at `commands/documents.ts:629-732`: an unrefined base with refined schemas built from it.
-- Create and replacement share one line mapper, so a line stores the same net and order line on both paths. A line's `orderLineId` is stored as the `orderLine` relation and must be a live order line in the invoice's organization and tenant (400 otherwise). Undo re-inserts stored snapshot values as they are, without the mapper, and links each order line while its row exists.
+- Create and replacement share one line mapper, so a line stores the same net and order line on both paths. A line's `orderLineId` is stored as the `orderLine` relation and must be a live order line in the invoice's organization and tenant (400 otherwise). Undo re-inserts stored snapshot values as they are, without the mapper, and links each order line while its row exists. A replacement line's `serviceId` gets the same checks as on create (#11375): only a service line may carry one, and it must name a service of the invoice's organization, an archived one included.
 - The audit keeps lines in `snapshotBefore` and `snapshotAfter`, as for orders.
 
 **Update undo with lines.** It touches lines only when the update replaced them, which means the ids of `before.lines` and `after.lines` differ. Then it deletes the current lines and re-inserts the before-snapshot lines with their ids. A header-only undo leaves the lines alone. An undo that would restore lines answers the same 409 when a payment allocation references the invoice by then, checked under `FOR UPDATE` like the update.
@@ -650,6 +650,9 @@ Fully compliant. Phases 2 and 3 rest on the maintainers' yes to Q1.
 Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests__/validators.invoice-write-path.test.ts`, the adapted `documents.invoice-credit-memo-update.test.ts`, and `__integration__/TC-SALES-7336-*.spec.ts`. The two-transaction cases run against a real database: an allocation insert held open while create undo waits for its `FOR UPDATE` lock, the same insert held open while a line replacement waits, and two concurrent `replaceLines` updates. Unit tests pin the lock calls (mode, table, scope, order before the stale read), so removing a lock fails them. Create undo counts soft-deleted notes too, as well as soft-deleted credit memos.
 
 ## Changelog
+
+### 2026-12-03
+- Replacement lines check and store `serviceId` as create does (#11375)
 
 ### 2026-11-30
 - The sales maintainers answered yes to Q1 and Q2

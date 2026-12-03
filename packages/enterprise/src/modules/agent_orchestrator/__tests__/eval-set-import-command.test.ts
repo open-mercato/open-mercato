@@ -151,6 +151,54 @@ async function logEntryFor(result: ImportEvalSetCommandResult, em: EntityManager
 describe('agent_orchestrator.evalSets.import command', () => {
   beforeEach(() => jest.clearAllMocks())
 
+  it('rejects a stale live export before applying any case or assertion writes', async () => {
+    const { em, storeFor, flush } = createFakeEm()
+    await runImport(em, sampleFile())
+    flush.mockClear()
+    const first = storeFor(AgentEvalCase)[0]
+    const second = storeFor(AgentEvalCase)[1]
+    first.updatedAt = new Date('2026-12-01T10:00:00.000Z')
+    first.expected = { newer: true }
+    second.updatedAt = new Date('2026-11-30T10:00:00.000Z')
+
+    const file = sampleFile({
+      assertions: [{ key: 'new', scorerKey: 'output_present', severity: 'warn', title: 'New', config: {} }],
+      cases: [
+        { key: first.id, updatedAt: '2026-11-30T10:00:00.000Z', input: {}, expected: { older: true } },
+        { key: second.id, updatedAt: '2026-11-30T10:00:00.000Z', input: {}, expected: { changed: true } },
+      ],
+    })
+    await expect(runImport(em, file)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'eval_set_cases_conflict', caseKeys: [first.id] },
+    })
+    expect(first.expected).toEqual({ newer: true })
+    expect(second.expected).toBeNull()
+    expect(storeFor(AgentEvalAssertion)).toHaveLength(2)
+    expect(flush).not.toHaveBeenCalled()
+  })
+
+  it('updates a current version and creates a case if the export target has none', async () => {
+    const { em, storeFor } = createFakeEm()
+    await runImport(em, sampleFile())
+    const existing = storeFor(AgentEvalCase)[0]
+    const updatedAt = '2026-11-30T10:00:00.000Z'
+    existing.updatedAt = new Date(updatedAt)
+    const file = sampleFile({
+      assertions: [],
+      cases: [{ key: existing.id, updatedAt, input: { newInput: true } }],
+    })
+
+    await expect(runImport(em, file)).resolves.toMatchObject({ updated: { cases: 1, assertions: 0 } })
+    expect(existing.input).toEqual({ newInput: true })
+
+    const destination = createFakeEm()
+    await expect(runImport(destination.em, file)).resolves.toMatchObject({
+      created: { cases: 1, assertions: 0 },
+    })
+    expect(destination.storeFor(AgentEvalCase)[0].input).toEqual({ newInput: true })
+  })
+
   it('creates file-sourced draft cases and agent-scoped assertions', async () => {
     const { em, storeFor } = createFakeEm()
     const result = await runImport(em, sampleFile())

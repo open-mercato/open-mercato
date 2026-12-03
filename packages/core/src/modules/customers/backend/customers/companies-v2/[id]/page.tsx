@@ -29,6 +29,7 @@ import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/us
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
+import { CompanyHierarchySection } from '../../../../components/detail/CompanyHierarchySection'
 import { CompanyPeopleSection, type CompanyPersonSummary } from '../../../../components/detail/CompanyPeopleSection'
 import type { TagSummary } from '../../../../components/detail/types'
 import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
@@ -37,6 +38,7 @@ import { isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib
 import { CompanyDetailHeader } from '../../../../components/detail/CompanyDetailHeader'
 import { CompanyDetailTabs, COMPANY_DETAIL_TAB_IDS, resolveLegacyTab, type CompanyTabId } from '../../../../components/detail/CompanyDetailTabs'
 import { useDealsAccess } from '../../../../components/detail/useDealsAccess'
+import { usePeopleAccess } from '../../../../components/detail/usePeopleAccess'
 import { CompanyKpiBar } from '../../../../components/detail/CompanyKpiBar'
 import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../../components/detail/ScheduleActivityDialog'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
@@ -92,15 +94,17 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   )
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
   const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
+  const { canViewPeople } = usePeopleAccess()
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)
+  const [hierarchyRefreshKey, setHierarchyRefreshKey] = React.useState(0)
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
   const { organizationId } = useOrganizationScopeDetail()
   const formSchema = React.useMemo(() => createCompanyEditSchema(), [])
-  const formFields = React.useMemo(() => createCompanyEditFields(t), [t])
-  const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t), [t])
+  const formFields = React.useMemo(() => createCompanyEditFields(t, { includeParentCompany: true }), [t])
+  const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, { includeParentCompany: true }), [t])
   const initialValues = React.useMemo(
     () => (data ? mapCompanyOverviewToFormValues(data) : undefined),
     [data],
@@ -386,7 +390,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
       try {
         let payload: Record<string, unknown>
         try {
-          payload = buildCompanyEditPayload(values, organizationId, locale)
+          payload = buildCompanyEditPayload(values, organizationId, locale, {
+            initialParentCompanyId: initialValues?.parentCompanyId,
+          })
         } catch (err) {
           if (err instanceof Error) {
             if (err.message === 'DISPLAY_NAME_REQUIRED') {
@@ -401,13 +407,14 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           throw err
         }
         await updateCrud('customers/companies', payload)
+        setHierarchyRefreshKey((current) => current + 1)
         flash(t('customers.companies.form.updateSuccess', 'Company updated.'), 'success')
         await loadData()
       } finally {
         setIsSaving(false)
       }
     },
-    [loadData, locale, organizationId, t],
+    [initialValues, loadData, locale, organizationId, t],
   )
 
   // Save handler (triggers form submit via ref)
@@ -531,7 +538,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 activitiesCount={data.counts?.activities ?? 0}
                 sectionAction={sectionAction}
               >
-                {activeTab === 'people' && (
+                {activeTab === 'people' && canViewPeople && (
                   <CompanyPeopleSection
                     companyId={companyId}
                     companyName={companyDisplayName}
@@ -557,6 +564,10 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                       })
                     }}
                   />
+                )}
+
+                {activeTab === 'hierarchy' && (
+                  <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={hierarchyRefreshKey} />
                 )}
 
                 {activeTab === 'deals' && canViewDeals && (

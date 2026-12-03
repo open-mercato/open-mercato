@@ -25,6 +25,7 @@ import {
   SalesPaymentAllocation,
 } from '../../data/entities'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
+import { CatalogService } from '@open-mercato/core/modules/catalog/data/entities'
 import { invoiceUpdateInputSchema } from '../../data/validators'
 import { INVOICE_LINES_HELD_BY_PAYMENT_CODE } from '../shared'
 import { withExactInvoiceInput } from '../../lib/exactAmountFields'
@@ -124,6 +125,9 @@ const ORDER_LINE_ID = '66666666-6666-4666-8666-666666666666'
 const FOREIGN_ORDER_LINE_ID = '77777777-7777-4777-8777-777777777777'
 const SOFT_DELETED_ORDER_LINE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const GONE_ORDER_LINE_ID = '99999999-9999-4999-8999-999999999999'
+const SERVICE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const ARCHIVED_SERVICE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+const FOREIGN_SERVICE_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 
 type Row = Record<string, unknown>
 
@@ -142,6 +146,17 @@ const orderLines: Row[] = [
     tenantId: TENANT_ID,
     deletedAt: new Date('2026-11-02T00:00:00.000Z'),
   },
+]
+
+const services: Row[] = [
+  { id: SERVICE_ID, organizationId: ORG_ID, tenantId: TENANT_ID, deletedAt: null },
+  {
+    id: ARCHIVED_SERVICE_ID,
+    organizationId: ORG_ID,
+    tenantId: TENANT_ID,
+    deletedAt: new Date('2026-11-02T00:00:00.000Z'),
+  },
+  { id: FOREIGN_SERVICE_ID, organizationId: OTHER_ORG_ID, tenantId: TENANT_ID, deletedAt: null },
 ]
 
 function makeInvoice(overrides: Partial<SalesInvoice> = {}): SalesInvoice {
@@ -180,6 +195,7 @@ function makeLine(overrides: Row = {}): Row {
     tenantId: TENANT_ID,
     lineNumber: 1,
     kind: 'product',
+    serviceId: null,
     name: 'Widget',
     sku: null,
     description: null,
@@ -270,6 +286,16 @@ function makeFakeEm(state: FakeState) {
             ids.includes(row.id as string) &&
             row.organizationId === where.organizationId &&
             row.tenantId === where.tenantId,
+        )
+      }
+      if (entity === CatalogService) {
+        const ids = (where.id as { $in: string[] }).$in
+        return services.filter(
+          (row) =>
+            ids.includes(row.id as string) &&
+            row.organizationId === where.organizationId &&
+            row.tenantId === where.tenantId &&
+            (where.deletedAt !== null || row.deletedAt === null),
         )
       }
       if (entity !== SalesInvoiceLine) return []
@@ -965,6 +991,66 @@ describe('sales invoice write path (#7336)', () => {
       expect(em.calls.rollbacks).toBe(1)
     })
 
+    it('stores the service of a replacement service line, an archived service included', async () => {
+      const state = baseState()
+      const { ctx } = makeCtx(makeFakeEm(state))
+
+      await runUpdate(
+        {
+          ...updateScope,
+          replaceLines: true,
+          lines: [
+            { quantity: 1, currencyCode: 'EUR', kind: 'service', serviceId: SERVICE_ID },
+            { quantity: 1, currencyCode: 'EUR', kind: 'service', serviceId: ARCHIVED_SERVICE_ID },
+          ],
+          ...zeroTotals,
+        },
+        ctx,
+      )
+
+      expect(state.lines.map((line) => line.serviceId)).toEqual([SERVICE_ID, ARCHIVED_SERVICE_ID])
+    })
+
+    it('answers 400 before the row lock for a replacement line whose service is outside the organization', async () => {
+      const state = baseState()
+      const em = makeFakeEm(state)
+      const { ctx } = makeCtx(em)
+
+      await expect(
+        handler('sales.invoices.update').execute(
+          {
+            ...updateScope,
+            replaceLines: true,
+            lines: [{ quantity: 1, currencyCode: 'EUR', kind: 'service', serviceId: FOREIGN_SERVICE_ID }],
+            ...zeroTotals,
+          } as never,
+          ctx,
+        ),
+      ).rejects.toThrow('sales.errors.serviceNotFound')
+      expect(lockMock).not.toHaveBeenCalled()
+      expect(state.lines).toEqual([makeLine()])
+    })
+
+    it('rejects a replacement product line that references a service, before any transaction', async () => {
+      const state = baseState()
+      const em = makeFakeEm(state)
+      const { ctx } = makeCtx(em)
+
+      await expect(
+        handler('sales.invoices.update').execute(
+          {
+            ...updateScope,
+            replaceLines: true,
+            lines: [{ quantity: 1, currencyCode: 'EUR', serviceId: SERVICE_ID }],
+            ...zeroTotals,
+          } as never,
+          ctx,
+        ),
+      ).rejects.toThrow('sales.errors.serviceReferenceRequiresServiceKind')
+      expect(em.begin).not.toHaveBeenCalled()
+      expect(state.lines).toEqual([makeLine()])
+    })
+
     it('does not check order lines when the update keeps the lines', async () => {
       const state = baseState()
       const em = makeFakeEm(state)
@@ -1109,6 +1195,21 @@ describe('sales invoice write path (#7336)', () => {
       )
     })
 
+    it('restores the service of a replaced service line', async () => {
+      const state = baseState({ lines: [makeLine({ kind: 'service', serviceId: SERVICE_ID })] })
+      const undo = await updateAndCapture(state, {
+        replaceLines: true,
+        lines: [{ quantity: 1, currencyCode: 'EUR' }],
+        ...zeroTotals,
+      })
+      expect(state.lines[0].serviceId).toBeNull()
+      const { ctx } = makeCtx(makeFakeEm(state))
+
+      await runUndo('sales.invoices.update', undo, ctx)
+
+      expect(state.lines).toEqual([expect.objectContaining({ id: LINE_ID, kind: 'service', serviceId: SERVICE_ID })])
+    })
+
     it('restores the order line link of a replaced line', async () => {
       const state = baseState({ lines: [makeLine({ orderLine: { id: ORDER_LINE_ID } })] })
       const undo = await updateAndCapture(state, {
@@ -1216,7 +1317,14 @@ describe('sales invoice write path (#7336)', () => {
         customFieldSetId: null,
         customFields: { cf_company: 'c-1' },
       }
-      const { invoice: _ref, orderLine: _orderLine, organizationId: _o, tenantId: _t, ...legacyLine } = makeLine()
+      const {
+        invoice: _ref,
+        orderLine: _orderLine,
+        organizationId: _o,
+        tenantId: _t,
+        serviceId: _serviceId,
+        ...legacyLine
+      } = makeLine()
       const undo = {
         before: { invoice: legacyInvoice, lines: [{ ...legacyLine, orderLineId: null }] },
         after: {

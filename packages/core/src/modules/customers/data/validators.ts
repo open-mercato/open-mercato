@@ -5,8 +5,11 @@ import { COORDINATE_RANGES } from '@open-mercato/shared/lib/location/coordinates
 import { dictionaryEntrySortModeSchema } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import { calendarEventTypeBehaviorSchema } from '../calendar-event-types'
 import { calendarDayStartInstant, calendarWallTimeToInstant, isCalendarTimezone } from '../lib/calendar/timezone'
+import { PIPELINE_STAGE_COLOR_TONES } from '../lib/pipelineStageColors'
 
 const uuid = () => z.string().uuid()
+
+export const companyParentIdSchema = uuid().toLowerCase()
 
 export const CUSTOMER_PHONE_INVALID_MESSAGE_KEY = 'customers.people.form.primaryPhone.invalid'
 export const CUSTOMER_EMAIL_INVALID_MESSAGE_KEY = 'customers.people.form.primaryEmail.invalid'
@@ -132,6 +135,7 @@ export const COMPANY_TAX_ID_MAX_LENGTH = 64
 export const COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY = 'customers.companies.form.taxId.tooLong'
 
 const companyDetailsSchema = {
+  parentCompanyId: companyParentIdSchema.nullable().optional(),
   // Nullable so blanked values on edit clear the columns instead of being dropped. See #3050.
   legalName: clearableStringSchema(200),
   brandName: clearableStringSchema(200),
@@ -205,6 +209,13 @@ export const dealUpdateSchema = z
     id: uuid(),
   })
   .merge(dealCreateSchema.partial())
+
+export const dealReopenSchema = z.strictObject({
+  id: uuid(),
+  pipelineStageId: uuid().nullable(),
+})
+
+export type DealReopenInput = z.infer<typeof dealReopenSchema>
 
 // Bulk update schemas — used by `api/deals/bulk-update-{owner,stage}/route.ts`. Kept here
 // so all deal-write contracts live next to `dealCreateSchema` / `dealUpdateSchema`.
@@ -350,12 +361,11 @@ const dictionaryLabelSchema = z.string().trim().max(150)
 // Migration20260519120000_pipeline_stage_color_tones; AddStageDialog now writes those
 // directly. Other dictionary kinds still store hex. Accept either format so round-tripping
 // a migrated pipeline-stage entry through the dictionary edit UI doesn't fail validation.
-const DICTIONARY_COLOR_TONES = ['success', 'warning', 'info', 'error', 'neutral', 'brand', 'pink'] as const
 const dictionaryColorSchema = z
   .string()
   .trim()
   .regex(
-    new RegExp(`^(#[0-9a-fA-F]{6}|${DICTIONARY_COLOR_TONES.join('|')})$`),
+    new RegExp(`^(#[0-9a-fA-F]{6}|${PIPELINE_STAGE_COLOR_TONES.join('|')})$`),
     'Color must be a six-digit hex code (e.g. #3366ff) or a semantic tone identifier',
   )
 const dictionaryIconSchema = z.string().trim().max(48)
@@ -911,3 +921,28 @@ export const personCompanyLinkDeleteSchema = scopedSchema
 export type PersonCompanyLinkCreateInput = z.infer<typeof personCompanyLinkCreateSchema>
 export type PersonCompanyLinkUpdateInput = z.infer<typeof personCompanyLinkUpdateSchema>
 export type PersonCompanyLinkDeleteInput = z.infer<typeof personCompanyLinkDeleteSchema>
+
+export const DEAL_TIMELINE_SAVED_VIEW_VERSION = 1 as const
+
+export const DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES = 100
+
+export const DEAL_TIMELINE_SAVED_VIEW_MAX_STATUS_LENGTH = 100
+
+export const DEAL_TIMELINE_SAVED_VIEW_MAX_SEARCH_LENGTH = 200
+
+export const dealTimelineSavedViewSchema = z.object({
+  v: z.literal(DEAL_TIMELINE_SAVED_VIEW_VERSION),
+  status: z
+    .array(z.string().min(1).max(DEAL_TIMELINE_SAVED_VIEW_MAX_STATUS_LENGTH))
+    .max(DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES)
+    .default([]),
+  pipelineId: uuid().nullable().default(null),
+  ownerUserId: z.array(uuid()).max(DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES).default([]),
+  personId: z.array(uuid()).max(DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES).default([]),
+  companyId: z.array(uuid()).max(DEAL_TIMELINE_SAVED_VIEW_MAX_VALUES).default([]),
+  excludeClosed: z.boolean().default(true),
+  groupBy: z.enum(['owner', 'stage']).default('owner'),
+  bucket: z.enum(['week', 'month', 'quarter']).default('week'),
+})
+
+export type DealTimelineSavedViewPayload = z.infer<typeof dealTimelineSavedViewSchema>
