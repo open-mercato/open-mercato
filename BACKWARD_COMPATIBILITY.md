@@ -581,10 +581,6 @@ SCIM adds 429/503 before credentials; honor Retry-After. Optional `beforeAuth: A
 
 `AuthService.isUserSessionEligible({ userId, tenantId, organizationId, apiKeyId? })` is additive and optional for custom DI replacements. Without an API-key ID the core default permits existing behavior; with an ID it verifies live key ownership, scope, deletion and expiry, and SSO adds its scoped live deactivation policy. The internal auth context adds optional `sessionBoundApiKey` to distinguish delegated credentials from machine keys on cache hits. Existing import paths, signatures, HTTP payloads, and database schema remain unchanged. [Migration and operator guidance](UPGRADE_NOTES.md#scim-deactivation-blocks-fresh-sso-and-password-sign-in-7824).
 
-## Attachment owner access on direct readers (2026-11-03, #6282)
-
-STABLE behavior BREAK, protected owners only (e.g. Documents): the `attachments.*` AI tools, chat `attachmentIds`, the pending-action recheck, `catalog.draft_description_from_media` and Messages compose, reply and draft linking deny protected attachments the caller may not access, and CLI, worker and MCP processes whose generated bootstrap registrations are missing or fail to load deny every direct read and refuse attachment writes; without it they bypass the #6726 owner policy, and a bridge would keep that bypass. New exports and optional tool context and Messages link fields are additive; the spec lists them. [Migration](UPGRADE_NOTES.md#ai-attachment-tools-ai-chat-attachments-and-messages-linking-enforce-attachment-owner-policies-6282); [spec](.ai/specs/2026-11-03-attachment-direct-reader-owner-access.md). Human maintainer waiver: PENDING.
-
 ## #7809 2026-11-06
 
 STABLE CLI: production defaults/policy bypass preserve exposure; steps 1–3 waived by @pkarw. [Migration and approval](.ai/specs/2026-11-06-production-bootstrap-credentials.md).
@@ -638,3 +634,9 @@ authorized operation. Operators must upgrade the app and workers together, then
 reconcile incomplete gateway statuses and resubmit affected index jobs through
 supported operations. See the [upgrade notes](UPGRADE_NOTES.md#workflow-event-emission-requires-module-opt-in-9134)
 and [specification](.ai/specs/2026-11-20-workflow-event-emission-scope.md#migration--backward-compatibility).
+
+## MFA audit (2026-11-15, #9144)
+
+STABLE `security.mfa.method.remove`: bridging retains seed disclosure and factor restoration.
+Steps 1–3 waiver awaits named human approval. Clients re-enroll; operators purge
+history and rotate factors: [migration](UPGRADE_NOTES.md#mfa-removal-audit-history-9144).

@@ -23,7 +23,13 @@ test.describe('TC-MSG-003: Reply From Message Detail', () => {
       adminToken = fixture.senderToken;
 
       await login(page, 'admin');
+      // The organization switcher's first scope emission re-keys the detail query, which
+      // remounts the inline composer and drops anything typed before it lands. Wait for it.
+      const scopeResolved = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/directory/organization-switcher' && response.ok(),
+      );
       await page.goto(`/backend/messages/${fixture.messageId}`);
+      await scopeResolved;
 
       // Two "Reply" IconButtons exist: MainMessageHeader utility action + MessageHeader utility action.
       // .first() targets the MainMessageHeader button which opens the inline reply composer.
@@ -33,6 +39,7 @@ test.describe('TC-MSG-003: Reply From Message Detail', () => {
       await expect(page.getByPlaceholder('Write your reply...')).toBeVisible();
       const replyInput = page.getByPlaceholder('Write your reply...');
       await replyInput.fill(replyBody);
+      await expect(replyInput).toHaveValue(replyBody);
 
       const replyResponsePromise = page.waitForResponse((response) => {
         if (response.request().method() !== 'POST') return false;

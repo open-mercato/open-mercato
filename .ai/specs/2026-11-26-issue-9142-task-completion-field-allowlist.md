@@ -20,7 +20,7 @@ Steps rendered by a registered `formKey` renderer follow the same rule: every ke
 
 - Unit: both schema shapes accept declared fields and refuse undeclared ones; schema-less tasks accept `{}` only; reserved and inherited keys are refused; falsy and nested declared values pass; main and parallel-branch completion leave task, context, events and transitions untouched on refusal; staff and portal routes return 400 through the real handler.
 - Unit (follow-up): `invalidFields` in both route responses; a renderer-only (`formKey`, no `formSchema`) task refuses renderer values until they are declared; reserved-name Problems warning, pinned against `RESERVED_WORKFLOW_CONTEXT_KEYS`.
-- Integration: `TC-WF-9142-task-completion-field-allowlist` covers both schema shapes over the staff API, plus the portal route (declared-only fields, `invalidFields`, schema-less tasks accept `{}` only), asserting the task and run snapshot are unchanged after each forged key and that a valid completion still advances the run. TC-WF-015, TC-WF-021 and TC-WF-064 now declare the fields they submit.
+- Integration: `TC-WF-9142-task-completion-field-allowlist` covers both schema shapes over the staff API, plus the portal route (declared-only fields, `invalidFields`, schema-less tasks accept `{}` only), asserting the task and run snapshot are unchanged after each forged key and that a valid completion still advances the run. TC-WF-015 and TC-WF-021 now declare the fields they submit.
 
 ## Migration & Backward Compatibility
 

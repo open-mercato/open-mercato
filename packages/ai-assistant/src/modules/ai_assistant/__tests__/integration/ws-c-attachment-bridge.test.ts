@@ -1,16 +1,11 @@
 /**
  * Step 3.13 — Phase 1 WS-C integration tests (attachment bridge).
  *
- * Asserts the Step 3.7 attachment-to-model bridge upholds two invariants that
- * matter to every downstream agent turn:
- *
- *   1. Cross-tenant attachment ids passed by the caller are silently dropped —
- *      they MUST NOT surface in the resolved parts array and MUST NOT leak any
- *      metadata about the foreign tenant.
- *   2. An oversized image (> DEFAULT_MAX_INLINE_BYTES = 4 MB) with no
- *      `attachmentSigner` registered falls back to `source: 'metadata-only'`
- *      instead of failing the turn — the model is informed that the file
- *      exists without getting any raw bytes.
+ * On `release/v0.9.x` the Step 3.7 attachment-to-model bridge fails closed:
+ * the attachment owner-access checks (#6726 / #10762) are not on this line, so
+ * every attachment id — own-tenant or foreign — is denied before any record or
+ * storage read, no signed URL is minted, and the denial log never names a
+ * foreign tenant or organization.
  *
  * The underlying `resolveAttachmentParts` implementation is unit-tested in
  * `packages/ai-assistant/src/modules/ai_assistant/lib/__tests__/
@@ -26,12 +21,10 @@ const findOneWithDecryptionMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
-  findWithDecryption: async () => [],
 }))
 
 jest.mock('@open-mercato/core/modules/attachments/data/entities', () => ({
   Attachment: class AttachmentStub {},
-  AttachmentPartition: class AttachmentPartition {},
 }))
 
 const resolveAttachmentAbsolutePathMock = jest.fn(
@@ -108,7 +101,7 @@ function makeRow(overrides: AttachmentRowOverrides = {}): Record<string, unknown
 function makeContainer(options?: { signer?: AttachmentSigner | null; omitEm?: boolean }) {
   const registry: Record<string, unknown> = {}
   if (!options?.omitEm) {
-    registry.em = { __label: 'em-stub', find: async () => [] }
+    registry.em = { __label: 'em-stub' }
   }
   if (options?.signer) {
     registry.attachmentSigner = options.signer
@@ -147,85 +140,41 @@ describe('WS-C integration — attachment bridge', () => {
     warnSpy.mockRestore()
   })
 
-  it('drops cross-tenant attachments without leaking foreign metadata', async () => {
-    // Simulated tenants: caller is tenant-a; foreign-attachment belongs to tenant-b.
-    // findOneWithDecryption accepts the scope tuple but its mock returns the row
-    // as-if the query were scope-unaware, so the in-process row scope check is
-    // the gate that MUST drop this.
+  it('denies own-tenant and cross-tenant attachments without reading them or leaking foreign metadata', async () => {
     findOneWithDecryptionMock.mockImplementation(
       async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
         if (where.id === 'own-attachment') {
           return makeRow({ id: 'own-attachment', tenantId: 'tenant-a', organizationId: 'org-a' })
         }
         if (where.id === 'foreign-attachment') {
-          // The attachment belongs to tenant-b; the resolver should drop it.
-          return makeRow({
-            id: 'foreign-attachment',
-            tenantId: 'tenant-b',
-            organizationId: 'org-b',
-            mimeType: 'image/png',
-            fileSize: 1024,
-          })
+          return makeRow({ id: 'foreign-attachment', tenantId: 'tenant-b', organizationId: 'org-b', mimeType: 'image/png' })
         }
         return null
       },
     )
     fsReadFileMock.mockResolvedValue(Buffer.from([1, 2, 3]))
 
-    const auth = makeAuth()
     const parts = await resolveAttachmentParts({
       attachmentIds: ['own-attachment', 'foreign-attachment', 'not-found'],
-      authContext: auth,
-      container: makeContainer(),
-    })
-
-    const ids = parts.map((part) => part.attachmentId)
-    expect(ids).toEqual(['own-attachment'])
-    expect(ids).not.toContain('foreign-attachment')
-    expect(ids).not.toContain('not-found')
-
-    // The warn for the foreign attachment MUST NOT reveal tenant-b or org-b.
-    const warnCalls = warnSpy.mock.calls.map((call) => call.map((arg: unknown) => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join(' '))
-    const foreignWarn = warnCalls.find((message) => message.includes('foreign-attachment'))
-    expect(foreignWarn).toBeDefined()
-    expect(foreignWarn).not.toMatch(/tenant-b/)
-    expect(foreignWarn).not.toMatch(/org-b/)
-  })
-
-  it('oversized image with no attachment signer falls back to source=metadata-only', async () => {
-    findOneWithDecryptionMock.mockResolvedValue(
-      makeRow({
-        id: 'huge-image',
-        tenantId: 'tenant-a',
-        organizationId: 'org-a',
-        mimeType: 'image/png',
-        fileSize: 8 * 1024 * 1024,
-      }),
-    )
-
-    const parts = await resolveAttachmentParts({
-      attachmentIds: ['huge-image'],
       authContext: makeAuth(),
       container: makeContainer(),
     })
 
-    expect(parts).toHaveLength(1)
-    expect(parts[0].attachmentId).toBe('huge-image')
-    expect(parts[0].source).toBe('metadata-only')
-    // `fs.readFile` MUST NOT be consulted for oversized images — that would
-    // blow past the default 4 MB inline ceiling before the downgrade fires.
+    expect(parts).toEqual([])
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
     expect(fsReadFileMock).not.toHaveBeenCalled()
+
+    const warnCalls = warnSpy.mock.calls.map((call) => call.map((arg: unknown) => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join(' '))
+    expect(warnCalls.length).toBeGreaterThan(0)
+    for (const message of warnCalls) {
+      expect(message).not.toMatch(/tenant-b/)
+      expect(message).not.toMatch(/org-b/)
+    }
   })
 
-  it('oversized image WITH a signer is promoted to source=signed-url', async () => {
+  it('never signs a URL for a denied oversized image', async () => {
     findOneWithDecryptionMock.mockResolvedValue(
-      makeRow({
-        id: 'huge-image',
-        tenantId: 'tenant-a',
-        organizationId: 'org-a',
-        mimeType: 'image/png',
-        fileSize: 8 * 1024 * 1024,
-      }),
+      makeRow({ id: 'huge-image', mimeType: 'image/png', fileSize: 8 * 1024 * 1024 }),
     )
     const signer: AttachmentSigner = {
       sign: jest.fn().mockResolvedValue('https://example.com/signed/huge-image'),
@@ -237,17 +186,15 @@ describe('WS-C integration — attachment bridge', () => {
       container: makeContainer({ signer }),
     })
 
-    expect(parts).toHaveLength(1)
-    expect(parts[0].source).toBe('signed-url')
-    expect((parts[0] as { url?: string }).url).toBe('https://example.com/signed/huge-image')
-    expect(signer.sign).toHaveBeenCalledTimes(1)
+    expect(parts).toEqual([])
+    expect(signer.sign).not.toHaveBeenCalled()
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
   })
 
   it('missing DI container returns [] with a warn and never throws', async () => {
     const parts = await resolveAttachmentParts({
       attachmentIds: ['any-id'],
       authContext: makeAuth(),
-      // container omitted deliberately
     })
     expect(parts).toEqual([])
     expect(warnSpy).toHaveBeenCalled()

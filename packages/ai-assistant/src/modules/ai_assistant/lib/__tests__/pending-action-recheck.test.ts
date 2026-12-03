@@ -16,9 +16,7 @@ import type { AiPendingAction } from '../../data/entities'
 const findWithDecryptionMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: (em: unknown, entity: unknown, ...rest: unknown[]) => (
-    (entity as { name?: string } | undefined)?.name === 'AttachmentPartition' ? Promise.resolve([]) : findWithDecryptionMock(em, entity, ...rest)
-  ),
+  findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
   findOneWithDecryption: jest.fn(),
 }))
 
@@ -100,11 +98,11 @@ function makeCtx(overrides: Partial<PendingActionAuthContext> = {}): PendingActi
     isSuperAdmin: false,
     container: {
       resolve: (name: string) => {
-        if (name === 'em') return { find: async () => [] }
+        if (name === 'em') return {}
         throw new Error(`unknown dep ${name}`)
       },
     } as unknown as AwilixContainer,
-    em: { find: async () => [] } as never,
+    em: {} as never,
     ...overrides,
   }
 }

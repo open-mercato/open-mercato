@@ -831,7 +831,7 @@ The following endpoints MUST execute through command handlers (not direct servic
 | Endpoint | Required command id (proposed) | Undo policy |
 |---|---|---|
 | `PUT /api/security/profile/password` | `security.password.change` | Non-undoable (credential mutation) |
-| `DELETE /api/security/mfa/methods/:id` | `security.mfa.method.remove` | Undoable (restore soft-deleted method) where possible |
+| `DELETE /api/security/mfa/methods/:id` | `security.mfa.method.remove` | Non-undoable; re-enroll the factor to replace it |
 | `POST /api/security/mfa/recovery-codes/regenerate` | `security.mfa.recovery_codes.regenerate` | Non-undoable (old codes invalidated) |
 | `POST /api/security/enforcement` | `security.enforcement.create` | Undoable (delete created policy) |
 | `PUT /api/security/enforcement/:id` | `security.enforcement.update` | Undoable (revert previous policy snapshot) |
@@ -1909,6 +1909,58 @@ Integration tests for this module must be implemented under the existing QA harn
 
 ## Migration & Backward Compatibility
 
+### MFA removal audit hardening (#9144)
+
+MFA removal no longer records `secret` or `providerMetadata` in audit snapshots,
+and `security.mfa.method.remove` cannot be undone. New logs omit replay input.
+The stable command ID, DELETE route, removal authorization, and success response
+remain unchanged. Audit consumers must tolerate absent credential/undo data;
+users replace a removed factor by enrolling a new one.
+
+The data-only `Migration20261115120000_mfa_removal_audit_redaction` removes
+credential keys from existing before/after snapshots and recorded changes, drops
+nested undo and redo input payloads, and clears undo tokens for this command
+across tenants, including deleted rows and undo traces. It preserves unrelated
+commands and non-sensitive audit identifiers, tolerates absent audit tables,
+and is idempotent. Its down migration cannot recover erased credentials.
+No entity schema or schema snapshot changes.
+
+Default audit encryption also encrypts `command_id`. Encrypted command IDs are
+therefore selected through the dedicated, unencrypted `security.mfa_method`
+resource kind and the server's AES-GCM v1 envelope format. MFA removal is the
+only first-party command emitting this resource kind. Encrypted JSONB snapshots,
+payloads and changes are cleared completely because SQL cannot redact their
+contents without tenant keys; resource identifiers and unrelated encrypted
+history remain intact. Mixed plaintext/encrypted column states are covered too.
+
+This repair assumes the default map leaves the dedicated resource kind plaintext
+and no custom command reuses it. Custom maps encrypting both selectors are not
+covered; a custom encrypted command sharing that resource kind is also scrubbed.
+Operators must inspect such customizations and adapt the cleanup using tenant
+keys before treating it as complete. The ciphertext envelope check is structural,
+not authenticated command identification.
+
+Operators must stop old application/worker writers, deploy the fix everywhere,
+and apply the migration through their normal upgrade process before resuming
+audit access. Copies in backups, exports and replicas need separate retention
+handling; previously exposed factors must be treated as compromised and replaced.
+Purging logs does not revoke an already restored active factor.
+
+This narrows STABLE audit response/command replay behavior. A bridge would keep
+credential disclosure and factor resurrection available, so the emergency
+security exception is required for steps 1–3 of the deprecation protocol.
+Named human maintainer approval acknowledging that waiver is pending; automated
+review cannot provide it. Client/operator migration is recorded in
+[UPGRADE_NOTES.md](../../../../UPGRADE_NOTES.md#mfa-removal-audit-history-9144).
+
+Regression coverage: command-bus execution persists a sanitized audit record,
+legacy undo tokens fail before any claim or mutation for both owner and another
+tenant actor, and disposable PostgreSQL tests exercise historical cleanup,
+tenant/deleted-row/undo-trace coverage, unrelated rows, malformed/null JSON,
+idempotency, irreversible rollback and absent audit tables.
+Encrypted-command and JSONB fixtures use real AES-GCM payloads and verify that
+unrelated encrypted history and unrelated plaintext commands remain unchanged.
+
 - `POST /api/security/mfa/recovery-codes/regenerate` remains the stable, supported path for creating recovery codes and is now the only generation path.
 - MFA provider confirmation routes keep the existing response shape compatibility bridge (`recoveryCodes?: string[]` remains tolerated by local types/OpenAPI), but the platform no longer populates that field during setup. Consumers must call the regeneration endpoint after enrollment when they need a fresh recovery-code set.
 - Sudo challenge request and response contracts remain unchanged. `targetIdentifier`, `tenantId`, and `organizationId` supplied at verification are compatibility assertions and must exactly match the values captured at initiation.
@@ -1949,7 +2001,7 @@ security/
 │
 ├── commands/
 │   ├── changePassword.ts                       # security.password.change (non-undoable)
-│   ├── removeMfaMethod.ts                      # security.mfa.method.remove (undoable where possible)
+│   ├── removeMfaMethod.ts                      # security.mfa.method.remove (non-undoable)
 │   ├── regenerateRecoveryCodes.ts              # security.mfa.recovery_codes.regenerate (non-undoable)
 │   ├── createEnforcementPolicy.ts              # security.enforcement.create (undoable)
 │   ├── updateEnforcementPolicy.ts              # security.enforcement.update (undoable)
@@ -2130,6 +2182,12 @@ Ordinary self-service MFA management now requires `security.mfa.manage`, and the
 ### 2026-08-22 — Harden MFA emergency bypass with audit logging
 
 `OM_SECURITY_MFA_EMERGENCY_BYPASS` keeps its fail-closed default (`false`) and bypass semantics. When truthy, the system emits a warn-level structured log via `createLogger('security').child({ component: 'mfa-emergency-bypass' })` with a stable message `MFA emergency bypass is active` and fields `emergencyBypass:true, context` plus call-site context. Startup emits once per process (`context:startup, startup:true`); per-challenge warnings emit only when the flag actually changes the MFA outcome — login `api/interceptors.ts` after claims/service validation (`context:login MFA challenge bypassed, userId`), enrollment `lib/enforcement-redirect.ts` after enforcement/compliance/deadline evaluation (`context:mfa-enrollment-redirect bypassed, userId, pathname, enforced/compliant/overdue or reason`), and sudo `services/SudoChallengeService.ts` only when downgrading an MFA-capable challenge to password (`context:sudo challenge downgraded to password, configuredMethod, availableMfaMethodCount`). No bypass state is returned to clients. Env documentation in `apps/mercato/.env.example`, `packages/create-app/template/.env.example`, and the spec env block is updated to break-glass parity, and unit coverage asserts active/inactive, once-per-process startup, per-path structured fields, and negative cases (compliant, unenforced, non-overdue, password-only, invalid token/service).
+
+### 2026-11-15 — Remove MFA credential audit copies and undo (#9144)
+
+Removed credential fields and replay support from MFA removal auditing; added
+irreversible historical redaction and regression coverage through the command bus
+and PostgreSQL. Security compatibility waiver awaits named human approval.
 
 ### 2026-11-17 — Enforce enrollment at the API request boundary (#9152)
 
