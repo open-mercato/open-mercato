@@ -1,5 +1,11 @@
 # Upgrade Notes
 
+## Company hierarchy (#8389)
+
+Company profiles gain an optional parent company (`customer_companies.parent_company_id`, nullable, `ON DELETE RESTRICT`), a read-only `GET /api/customers/companies/{id}/hierarchy` route, a `?parentCompanyId=` filter on the companies list and a native **Hierarchy** tab on the company detail page. All changes are additive; existing companies have no parent. Run the existing migration workflow to add the column.
+
+The company detail page now owns the tab id `hierarchy`. A module that injects its own company tab with that id into `detail:customers.company:tabs` will no longer see it rendered, because native tab ids win; give the injected tab a module-prefixed id instead. Deleting a company that still has child companies returns the existing `422 COMPANY_HAS_DEPENDENTS` response until its children are reparented, detached or deleted.
+
 <a id="security-scope-precedence-10604"></a>
 
 ## MFA enforcement and sudo precedence: narrower scopes can only tighten (#10604)

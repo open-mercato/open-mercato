@@ -153,6 +153,8 @@ Test coverage shipped:
 
 Product decisions confirmed on 2026-12-02 (kept as implemented):
 
+- The native company detail tab id `hierarchy` takes precedence over an injected tab with the same id (see `UPGRADE_NOTES.md`).
+
 - The parent picker searches companies by name across every organization the user can see; a parent from another organization is rejected on save (404 field error).
 - The delete blocker counts every persisted child profile, including soft-deleted ones the Hierarchy tab hides (H3, matches the `ON DELETE RESTRICT` foreign key).
 - One hierarchy lock per organization serializes topology writes and company deletes in that organization.
@@ -163,7 +165,7 @@ Product decisions confirmed on 2026-12-02 (kept as implemented):
 Deferred, with reason:
 
 - The race tests drive the lock and validation helpers directly (with the Postgres adapter), not the full command bus; command tests assert each topology path goes through `withCompanyHierarchyLock`.
-- Browser coverage of 100+ children pagination, narrow viewport, bundle-size comparison and the client-boundary check were not run.
+- Browser coverage beyond the detail-form picker and hierarchy navigation (the create-page picker, keyboard submit/cancel, hydration, the stale-save conflict, 100+ children pagination and narrow viewport), the bundle-size comparison and the client-boundary check were not run. The create-page picker shares `CompanyParentField` with the detail form and is covered by its component tests; stale saves are covered by the command and API tests.
 
 ## Changelog
 
