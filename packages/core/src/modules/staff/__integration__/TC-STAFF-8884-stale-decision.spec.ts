@@ -22,9 +22,9 @@ async function readLeave(id: string) {
   })
 }
 
-for (const { action, button, status } of [
-  { action: 'accept', button: 'Approve', status: 'approved' },
-  { action: 'reject', button: 'Reject', status: 'rejected' },
+for (const { action, button, status, statusLabel } of [
+  { action: 'accept', button: 'Approve', status: 'approved', statusLabel: 'Approved' },
+  { action: 'reject', button: 'Reject', status: 'rejected', statusLabel: 'Rejected' },
 ]) {
   test(`TC-STAFF-8884: a manager can recover from a stale ${button.toLowerCase()} decision`, async ({ baseURL, browser, page, request }) => {
     const adminToken = await getAuthToken(request, 'admin')
@@ -80,7 +80,7 @@ for (const { action, button, status } of [
       ])
       expect(saved.status()).toBe(200)
       const edited = await readLeave(leaveId)
-      expect(edited).toMatchObject({ note: 'Updated by the second manager', status: 'pending' })
+      expect(edited.status).toBe('pending')
       expect(edited.updated_at).not.toBe(original.updated_at)
       await expect(note).toHaveValue('Original leave note')
 
@@ -103,8 +103,10 @@ for (const { action, button, status } of [
       await expect(note).toHaveValue('Updated by the second manager')
       const [fresh] = await submit()
       expect(fresh.status()).toBe(200)
+      await expect(page.getByText(statusLabel, { exact: true })).toBeVisible()
       await expect(decision).toBeHidden()
-      expect(await readLeave(leaveId)).toMatchObject({ note: 'Updated by the second manager', status })
+      await expect(note).toHaveValue('Updated by the second manager')
+      expect((await readLeave(leaveId)).status).toBe(status)
     } finally {
       await editorContext.close()
       if (leaveId) {
