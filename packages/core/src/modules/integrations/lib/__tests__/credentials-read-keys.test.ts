@@ -26,12 +26,18 @@ function dek(key: string): TenantDek {
   return { tenantId: scope.tenantId, key, fetchedAt: Date.now() }
 }
 
+function seal(plaintext: string, key: string): string {
+  const sealed = encryptWithAesGcm(plaintext, key).value
+  if (!sealed) throw new Error('[internal] fixture encryption failed')
+  return sealed
+}
+
 function sealedEnvelope(value: unknown, key: string): Record<string, unknown> {
-  return { [BLOB_KEY]: encryptWithAesGcm(JSON.stringify(value), key).value }
+  return { [BLOB_KEY]: seal(JSON.stringify(value), key) }
 }
 
 function sealedBothLayers(value: unknown, key: string): string {
-  return encryptWithAesGcm(JSON.stringify(sealedEnvelope(value, key)), key).value
+  return seal(JSON.stringify(sealedEnvelope(value, key)), key)
 }
 
 type KmsDouble = KmsService & {
@@ -67,9 +73,17 @@ function vaultWithFallbackKms(options: {
   }
 }
 
-function createEm() {
+type MockEntityManager = {
+  create: jest.Mock
+  persist: (entity: Record<string, unknown>) => MockEntityManager
+  flush: jest.Mock
+  execute: jest.Mock
+  isInTransaction: () => boolean
+}
+
+function createEm(): { em: MockEntityManager; persisted: Array<Record<string, unknown>> } {
   const persisted: Array<Record<string, unknown>> = []
-  const em = {
+  const em: MockEntityManager = {
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
     persist: jest.fn((entity: Record<string, unknown>) => {
       persisted.push(entity)
@@ -219,7 +233,7 @@ describe('credentials read keys (KMS-unavailable spec Phase 1)', () => {
 
   it('treats a blob that decrypts but does not parse like one that does not open', async () => {
     const key = generateDek()
-    storedRow({ [BLOB_KEY]: encryptWithAesGcm('not-json', key).value })
+    storedRow({ [BLOB_KEY]: seal('not-json', key) })
 
     await expectReason(createCredentialsService(createEm().em as never, null, { kms: singleKeyKms(key) }).getRaw('gateway_test', scope), 'undecryptable')
   })
