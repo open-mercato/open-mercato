@@ -51,7 +51,7 @@ export function toDealCitation(input: { dealId: string; label?: string | null })
 
 export function registerCitations(ctx: CitationContext, candidates: readonly AiCitationCandidate[]): void {
   if (candidates.length === 0) return
-  emitCitations(ctx, candidates)
+  emitCitations(ctx, candidates, { candidatesOnly: true })
 }
 
 export async function loadCustomerProfileIds(

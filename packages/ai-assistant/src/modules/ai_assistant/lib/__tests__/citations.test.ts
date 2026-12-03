@@ -229,6 +229,14 @@ describe('emitCitations with a candidate collector', () => {
     expect(registered[0]).toHaveLength(AI_CITATION_CANDIDATES_MAX_PER_CALL)
   })
 
+  it('emits nothing without a collector when candidatesOnly is set', () => {
+    const buffer = createToolUiPartBuffer()
+    expect(emitCitations({ uiParts: buffer }, [{ kind: 'kb', ref: 'a' }], { candidatesOnly: true })).toEqual([
+      { kind: 'kb', ref: 'a' },
+    ])
+    expect(buffer.drain()).toEqual([])
+  })
+
   it('registers nothing when no citation is valid', () => {
     const { registered, collector } = createCollector()
     expect(emitCitations({ citationCandidates: collector }, [{ kind: 'kb' }])).toEqual([])

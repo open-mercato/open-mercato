@@ -73,6 +73,13 @@ export interface AiCitationsPartPayload {
 export interface EmitCitationsOptions {
   /** @deprecated Ignored when the tool context carries a citation candidate collector. */
   title?: string
+  /**
+   * Register candidates only: when the context has no candidate collector
+   * (agent without `meta.cite_sources`, MCP, `/tools/execute`), emit nothing
+   * instead of the legacy per-call Sources part. Use for tools that newly
+   * offer records, so opted-out agents do not list every record they read.
+   */
+  candidatesOnly?: boolean
 }
 
 export interface ToRecordCitationInput {
@@ -160,6 +167,7 @@ export function emitCitations(
     if (candidates.length > 0) ctx.citationCandidates.register(candidates)
     return candidates.slice(0, AI_CITATIONS_MAX_PER_CALL).map(stripAliases)
   }
+  if (options.candidatesOnly) return normalizeCitations(source)
   const accepted = normalizeCitations(source)
   if (accepted.length === 0 || !ctx?.uiParts) return accepted
   const title = typeof options.title === 'string' ? options.title.trim().slice(0, 200) : ''
