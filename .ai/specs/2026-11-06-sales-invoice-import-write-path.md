@@ -69,7 +69,7 @@ Phase 1 does not depend on the answers.
 
 ## Proposed Solution
 
-1. **Custom fields** follow the path #4951 gave order and quote create, and the path the order update already uses (`commands/documents.ts:1585-1601`). They are narrowed as `setDocumentCustomFieldsIfSupplied` narrows them, sanitized, and written with `setRecordCustomFields` inside the command's atomic flush, and undo resets what the write changed.
+1. **Custom fields** follow the path #4951 gave order and quote create, and the path the order update already uses (`commands/documents.ts`). They are narrowed as `setDocumentCustomFieldsIfSupplied` narrows them, sanitized, and written with `setRecordCustomFields` inside the command's atomic flush, and undo resets what the write changed.
 2. **Negative amounts** are allowed on five line fields and three header fields. A gross total stays ≥ 0, because a document with a negative total is a credit memo.
 3. **Line replacement** is opt-in through `replaceLines: true`. An update without the flag keeps ignoring `lines`.
 4. **Every invoice update and its undo** run as one phased, row-locked transaction from Phase 1. Undo answers 409 if the invoice no longer matches what the write left behind, if a create undo would strand a payment allocation, credit memo or note, or if it would restore lines on an invoice a payment allocation references.
@@ -223,7 +223,7 @@ Undo entries written before deployment already carry `customFields`, because `lo
 |---|---|---|
 | `sales` → `entities` custom-field helpers | Existing imports used by every sales document | Not optional |
 | `sync-xero` → `sales`, writes | Command ids, as App Spec § 6.2 rule 1 requires, because its own mutation guard blocks the API. No ORM link | `sync-xero` requires `sales` |
-| `sync-xero` → `sales`, reads | App Spec § 6.2 rule 3 compares lines before writing, and no API returns them. The adapter reads `SalesInvoiceLine` by invoice id, scoped, through the class `sales` registers in DI (`di.ts:177`), and counts `SalesPaymentAllocation` rows the same way for App Spec § 6.2 rule 4 (`di.ts:181`). It holds no ORM relation, and no route is added | `sync-xero` requires `sales` |
+| `sync-xero` → `sales`, reads | App Spec § 6.2 rule 3 compares lines before writing, and no API returns them. The adapter reads `SalesInvoiceLine` by invoice id, scoped, through the class `sales` registers in DI (`sales/di.ts`), and counts `SalesPaymentAllocation` rows the same way for App Spec § 6.2 rule 4 (also registered in `sales/di.ts`). It holds no ORM relation, and no route is added | `sync-xero` requires `sales` |
 
 ### Relation to the Xero App Spec
 

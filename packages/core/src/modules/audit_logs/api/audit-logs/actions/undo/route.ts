@@ -44,6 +44,10 @@ const errorSchema = z.object({
   error: z.string(),
 })
 
+const coded409ErrorSchema = errorSchema.extend({
+  code: z.string().optional(),
+})
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -208,7 +212,7 @@ export const openApi: OpenApiRouteDoc = {
           status: 409,
           description:
             'The record changed after the action being undone, so undo would overwrite newer data, or the command refuses the undo in the record\'s current state (for example restoring invoice lines while a payment is allocated to the invoice). The body carries a translated message and may carry a `code`.',
-          schema: errorSchema,
+          schema: coded409ErrorSchema,
         },
         {
           status: 422,
