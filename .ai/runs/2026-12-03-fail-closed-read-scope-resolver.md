@@ -54,7 +54,7 @@ PR: #11603
 
 - [x] 3.1 Characterization tests for actions, actions/export and access on unchanged code — bd6ad479b9
 - [x] 3.2 ActionLogService listScoped/countScoped on a ReadScopeData builder; schema moved to validators — 32bc62fcfd
-- [ ] 3.3 AccessLogService listScoped with none short-circuit
+- [x] 3.3 AccessLogService listScoped with none short-circuit — a623d381f5
 - [ ] 3.4 recordReadScope in shared and the DI bridge with subclass-override detection
 - [ ] 3.5 Migrate the three audit-log routes to resolveReadScope and the bridge (D2 flips)
 - [ ] 3.6 Migrate sales, customers and warranty_claims callers and listByCorrelationKeys
