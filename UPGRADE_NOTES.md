@@ -1,11 +1,5 @@
 # Upgrade Notes
 
-## Standalone app Jest config transforms `kysely` and skips `__integration__` (#7621)
-
-New apps scaffolded with `create-mercato-app` get a `jest.config.cjs` that transforms `kysely` and ignores `__integration__/` specs. `kysely` ships as ESM only and is imported by `@mikro-orm/sql` and by framework modules such as notifications, so unit tests that load `@mikro-orm/postgresql` or those modules failed with `Must use import to load ES Module`. The Playwright specs under `__integration__/` were collected by Jest and failed.
-
-Existing apps own their copy of `jest.config.cjs`. To pick up the fix, add `kysely` next to `@mikro-orm` in `transformIgnorePatterns` and add `'/__integration__/'` to `testPathIgnorePatterns`. No database migration or runtime change is involved.
-
 ## Re-seeding sales status dictionaries keeps tenant-set colors and icons
 
 `mercato seed:defaults`, `mercato sales seed-statuses` and the sales `seedDefaults` setup hook no longer reset the color and icon of existing order, order-line, shipment and payment status entries to the built-in defaults. On an existing entry the seed only fills a color or icon that is empty, the same rule the customers deal-loss-reason seed uses. New entries are created with the defaults as before.
@@ -7584,3 +7578,9 @@ grants before delegating these administrative changes. No schema migration is
 required. These checks also apply to self-edits of user ACL overrides.
 See the [grant ceiling specification](.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
 and [@kmrosiek’s waiver decision](https://github.com/open-mercato/open-mercato/pull/10828#issuecomment-7258656190).
+
+## Standalone app Jest config transforms `kysely` and skips `__integration__` (#7621)
+
+New apps scaffolded with `create-mercato-app` get a `jest.config.cjs` that transforms `kysely` and ignores `__integration__/` specs. `kysely` ships as ESM only and is imported by `@mikro-orm/sql` and by framework modules such as notifications, so unit tests that load `@mikro-orm/postgresql` or those modules failed with `Must use import to load ES Module`. The Playwright specs under `__integration__/` were collected by Jest and failed.
+
+Existing apps own their copy of `jest.config.cjs`. To pick up the fix, add `kysely` next to `@mikro-orm` in `transformIgnorePatterns` and add `'/__integration__/'` to `testPathIgnorePatterns`. No database migration or runtime change is involved.
