@@ -68,7 +68,7 @@ export async function applyShopifyEnvPreset(params: {
   }
   if (existing.state === 'undecryptable') {
     throw new Error(
-      `The stored ${SHOPIFY_INTEGRATION_ID} credentials cannot be opened with any available encryption key; `
+      `[internal] The stored ${SHOPIFY_INTEGRATION_ID} credentials cannot be opened with any available encryption key; `
         + 'the preset does not overwrite them. Re-enter them in the integration settings.',
     )
   }
