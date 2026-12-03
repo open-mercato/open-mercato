@@ -84,13 +84,10 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
     defaultSort: { field: 'created_at', dir: 'desc' },
     buildFilters: async (query, ctx) => {
       const filters: Record<string, unknown> = {}
+      // Prefix search uses UUID ordering, which matches the hexadecimal prefix range.
+      const idRange = !query.id && query.idPrefix ? runIdPrefixRange(query.idPrefix) : undefined
       if (query.id) filters.id = { $eq: query.id }
-      else if (query.idPrefix) {
-        // Prefix search as an inclusive uuid range — `ilike` on a uuid column
-        // errors in Postgres, while uuid ordering is bytewise (= hex order).
-        const range = runIdPrefixRange(query.idPrefix)
-        if (range) filters.id = { $gte: range.from, $lte: range.to }
-      }
+      else if (idRange) filters.id = { $gte: idRange.from, $lte: idRange.to }
       if (query.agentId) filters.agent_id = { $eq: query.agentId }
       if (query.status) filters.status = { $eq: query.status }
       if (query.resultKind) filters.result_kind = { $eq: query.resultKind }
@@ -118,6 +115,8 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
         resultKind: query.resultKind ?? null,
         agentType: query.agentType ?? null,
         flagged: query.flagged ?? null,
+        runId: query.id,
+        runIdRange: idRange ?? undefined,
       })
       if (query.filter === 'needs-review') {
         // The traces-list union facet: failed eval OR low confidence OR an

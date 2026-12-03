@@ -49,6 +49,8 @@ function matches(row: JoinedRow, condition: Condition): boolean {
       return actual !== condition.value
     case '>=':
       return (toComparable(actual) as number) >= (toComparable(condition.value) as number)
+    case '<=':
+      return (toComparable(actual) as number) <= (toComparable(condition.value) as number)
     case '<':
       return (toComparable(actual) as number) < (toComparable(condition.value) as number)
     default:
@@ -353,4 +355,19 @@ describe('findNotApplicableRunIds', () => {
     expect(await findNotApplicableRunIds(em, { tenantId: null, organizationIds: null })).toEqual([])
     expect(await findNotApplicableRunIds(em, { tenantId: TENANT, organizationIds: [] })).toEqual([])
   })
+})
+
+it.each([
+  { runId: 'target-1' },
+  { runIdRange: { from: 'target-0', to: 'target-9' } },
+])('applies the not-applicable ID constraint before the triage cap (%j)', async (idScope) => {
+  const olderRun = run('target-1', { created_at: new Date('2026-11-01T00:00:00Z') })
+  const newerRun = run('other-1')
+  const checks = [olderRun, newerRun].map(({ id }) =>
+    warnCheck(id, { result: 'pass', evidence: { outcome: 'not_applicable' } }),
+  )
+  const { em } = createFakeEm(checks, [olderRun, newerRun])
+
+  await expect(findNotApplicableRunIds(em, { tenantId: TENANT, organizationIds: [ORG], ...idScope }, 1))
+    .resolves.toEqual(['target-1'])
 })

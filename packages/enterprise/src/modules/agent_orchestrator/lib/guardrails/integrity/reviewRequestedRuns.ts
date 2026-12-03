@@ -20,6 +20,8 @@ export type ReviewRequestedRunScope = {
   resultKind?: string | null
   agentType?: string | null
   flagged?: boolean | null
+  runId?: string
+  runIdRange?: { from: string; to: string }
 }
 
 type ReviewRequestedRunsDb = {
@@ -77,6 +79,10 @@ async function findAbstainFacetRunIds(
     query = query
       .where('agent_guardrail_checks.organization_id', 'in', organizationIds)
       .where('agent_runs.organization_id', 'in', organizationIds)
+  }
+  if (scope.runId) query = query.where('agent_runs.id', '=', scope.runId)
+  else if (scope.runIdRange) {
+    query = query.where('agent_runs.id', '>=', scope.runIdRange.from).where('agent_runs.id', '<=', scope.runIdRange.to)
   }
   if (scope.agentId) query = query.where('agent_runs.agent_id', '=', scope.agentId)
   if (scope.status) query = query.where('agent_runs.status', '=', scope.status)
