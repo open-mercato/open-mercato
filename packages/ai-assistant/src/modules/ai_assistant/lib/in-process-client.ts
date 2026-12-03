@@ -61,15 +61,13 @@ export class InProcessMcpClient implements McpClientInterface {
   private toolContext: McpToolContext
   private toolsLoaded = false
 
-  private constructor(auth: McpAuthSuccess, container: AwilixContainer, keyAuthenticated = false) {
+  private constructor(auth: McpAuthSuccess, container: AwilixContainer) {
     this.auth = auth
     this.container = container
     this.toolContext = {
       tenantId: auth.tenantId,
       organizationId: auth.organizationId,
       userId: auth.userId,
-      ...(keyAuthenticated ? { principalApiKeyId: auth.keyId } : {}),
-      ...(keyAuthenticated && auth.apiKeyUserId ? { apiKeyUserId: auth.apiKeyUserId } : {}),
       container,
       userFeatures: auth.features,
       isSuperAdmin: auth.isSuperAdmin,
@@ -87,7 +85,7 @@ export class InProcessMcpClient implements McpClientInterface {
       throw new Error(`Authentication failed: ${authResult.error}`)
     }
 
-    return new InProcessMcpClient(authResult, container, true)
+    return new InProcessMcpClient(authResult, container)
   }
 
   /**
