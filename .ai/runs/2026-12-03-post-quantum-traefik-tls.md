@@ -27,6 +27,12 @@ Ship the enhancement in the opt-in self-hosted Docker Compose overlay, including
 
 Older Docker Engines must meet the selected Traefik version's Docker API minimum. TLS interoperability is checked with both a hybrid-capable client and classical clients. Custom domain routing, ForwardAuth, and certificate behavior are release checks. The dev overlay uses a separate ACME state file to prevent a staging certificate being retained when switching to production. The Compose overlay protects traffic up to Traefik when the peer negotiates a hybrid group.
 
+## Validation and review evidence
+
+- The focused Compose suite passed all 25 tests. The pinned Traefik executable passed the hybrid, classical and routing probes and obtained a test certificate via TLS-ALPN-01. The independent local review confirmed the final changes. [Verification on PR #11570](https://github.com/open-mercato/open-mercato/pull/11570#issuecomment-7372454912)
+- Both package builds, generation and the i18n checks passed locally. The i18n checks ran through the Node loader because this environment rejects the tsx CLI's Unix socket. The wide scripts suite reported three failures from that launcher. The full local app typecheck exited 137 and the workspace unit suite stopped in the docs task. GitHub CI supplies the required checks for the PR.
+- The initial hosted `test` check stopped at the repository's draft guard. Marking the PR ready starts the required CI jobs. GitHub branch rules require a separate qualifying approval before merge.
+
 Run ID: f2d470cc-e574-477a-a3a6-31b7dd3e4f21
 
 ## Progress
@@ -42,4 +48,4 @@ PR: #11570
 ### Phase 2: Evidence
 
 - [x] 2.1 Add regression coverage and verify the overlay at runtime — 2adae8dcf3d377aca63f0f8f83ea40d3543c06f2
-- [ ] 2.2 Record validation and review evidence
+- [x] 2.2 Record validation and review evidence — 2adae8dcf3d377aca63f0f8f83ea40d3543c06f2
