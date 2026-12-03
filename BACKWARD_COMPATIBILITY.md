@@ -846,6 +846,6 @@ STABLE HTTP private bytes require `attachments.view`; a bridge preserves the byp
 [Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
 
-## KMS dual-key read (2026-12-03)
+## 2026-12-03 — #11582
 
-STABLE credentials throw, not `{}`; a replacement `tenantEncryptionService` needs `getReadDeks`, `getCurrentReadDek`, `getWriteDek`. [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).
+STABLE credentials service throws for a blob no key opens, not `{}`; a bridge keeps callers overwriting unreadable secrets. A replacement `tenantEncryptionService` needs `getReadDeks`, `getWriteDek`. Named waiver pending. [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).
