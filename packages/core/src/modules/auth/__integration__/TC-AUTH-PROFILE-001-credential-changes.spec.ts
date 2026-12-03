@@ -11,6 +11,8 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { optionalModules: ['security'] }
+
 const initialPassword = ' Valid3!Profile '
 const backendUrl = /\/backend(?:\/.*)?$/
 const loginUrl = /\/login(?:\?.*)?$/

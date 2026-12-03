@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import type { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { ConflictScope } from './preferences'
 import type { CalendarItem, CalendarRange } from '../../components/calendar/types'
@@ -149,6 +150,7 @@ export async function loadStaffAvailability(
   organizationId: string | null,
   signal: AbortSignal,
 ): Promise<StaffAvailability> {
+  if (isClientModuleEnabled('staff') === false) return EMPTY_STAFF_AVAILABILITY
   const batches: string[][] = []
   for (let offset = 0; offset < userIds.length; offset += USER_BATCH_SIZE) {
     batches.push(userIds.slice(offset, offset + USER_BATCH_SIZE))

@@ -18,6 +18,8 @@ import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/he
 import { composeMessageWithToken, deleteMessageIfExists } from './helpers'
 import { createEmailBudgetFixture } from './emailBudgetFixture'
 
+export const integrationMeta = { dependsOnModules: ['communication_channels'], optionalModules: ['customers'] }
+
 const DAILY_LIMIT_CONFIG = 'externalEmailDailyRecipientLimit'
 
 test.describe('TC-MSG-EMAIL-003: External email budgets reject without delivery', () => {
@@ -205,6 +207,10 @@ test.describe('TC-MSG-EMAIL-003: External email budgets reject without delivery'
   })
   for (const entrypoint of ['channel', 'customer'] as const) {
     test(`rejects an over-cap ${entrypoint} email before message and channel writes`, async ({ request }) => {
+      if (entrypoint === 'customer') {
+        const people = await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', { token })
+        test.skip(people.status() === 404, 'Requires the Customers email entry point')
+      }
       const firstEmail = `qa-direct-budget-first-${stamp}@example.test`
       const secondEmail = `qa-direct-budget-second-${stamp}@example.test`
       const ccEmail = `qa-direct-budget-cc-${stamp}@example.test`

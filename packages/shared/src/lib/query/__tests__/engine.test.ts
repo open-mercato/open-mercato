@@ -3,6 +3,8 @@ import { SortDir } from '../types'
 import { registerModules } from '../../i18n/server'
 import { clearSearchTokenPresenceCache } from '../../search/availability'
 import { clearEncryptedLikeFieldsCache, clearColumnExistsCache, columnExistsCacheSize } from '../engine'
+import { registerLoggerExtension, type LoggerExtensionRecord } from '../../logger'
+import { resetCiphertextLikeWarnCache } from '../ciphertext-search-warning'
 
 // The token-presence answer is cached process-wide (TTL); without clearing it,
 // probe-count assertions would observe hits from earlier tests in this file.
@@ -1885,6 +1887,48 @@ describe('module-scoped column-existence cache (#5605)', () => {
 })
 
 describe('BasicQueryEngine encrypted-search response diagnostics', () => {
+  test.each([
+    ['$eq', '=', 'synthetic-name'],
+    ['$ne', '!=', 'synthetic-name'],
+    ['$in', 'in', ['synthetic-name']],
+    ['$nin', 'not in', ['synthetic-name']],
+  ] as const)('warns about encrypted %s without changing the SQL predicate', async (operator, sqlOperator, value) => {
+    resetCiphertextLikeWarnCache()
+    const records: LoggerExtensionRecord[] = []
+    const dispose = registerLoggerExtension({ emit: (record) => records.push(record) })
+    const fakeDb = createFakeKysely({
+      customer_entities: [],
+      search_tokens: [{ one: 1 }],
+      'information_schema.tables': [{ table_name: 'search_tokens' }],
+      'information_schema.columns': ['tenant_id', 'display_name', 'display_name_hash']
+        .map((column_name) => ({ table_name: 'customer_entities', column_name })),
+    })
+    const service = { getEncryptedFieldNames: async () => ['displayName'] }
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      () => fakeDb as unknown as ReturnType<NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>>,
+      () => service as unknown as ReturnType<NonNullable<ConstructorParameters<typeof BasicQueryEngine>[2]>>,
+    )
+    try {
+      const result = await engine.query('customers:customer_entity', {
+        tenantId: 'synthetic-tenant', fields: ['id'],
+        filters: { display_name: { [operator]: value }, display_name_hash: 'synthetic-hash' },
+      })
+
+      expect(fakeDb._calls.find((call) => call._ops.table === 'customer_entities')?._ops.wheres)
+        .toContainEqual(['customer_entities.display_name', sqlOperator, value])
+      expect(fakeDb._calls.some((call) => call._ops.table === 'search_tokens')).toBe(false)
+      expect(result.meta?.ciphertextSearchWarnings).toBeUndefined()
+      const warnings = records.filter(({ fields }) => fields.reason === 'equality-on-ciphertext')
+      expect(warnings.map(({ fields }) => fields)).toEqual([{
+        component: 'query', entity: 'customers:customer_entity', field: 'display_name',
+        reason: 'equality-on-ciphertext', hint: expect.stringContaining('deterministic hash column'),
+      }])
+    } finally {
+      dispose()
+    }
+  })
+
   test.each(['development', 'production'])('reports joined encrypted-field diagnostics only outside production (%s)', async (environment) => {
     const originalEnvironment = process.env.NODE_ENV
     process.env.NODE_ENV = environment
@@ -2252,5 +2296,41 @@ describe('BasicQueryEngine all-of caller compatibility (#7996)', () => {
       expect.objectContaining({ key: 'labels', op: 'overlap', value: ['alpha'] }),
       expect.objectContaining({ key: 'labels', op: 'overlap', value: ['beta'] }),
     ]))
+  })
+})
+
+describe('BasicQueryEngine cf ne/nin value-set routing (#10168)', () => {
+  test.each([
+    ['ne', { 'cf:labels': { $ne: 'a' } }, 'a'],
+    ['nin', { 'cf:labels': { $nin: ['a', 'b'] } }, ['a', 'b']],
+    ['ne inside an OR group', { $or: [{ 'cf:labels': { $ne: 'a' } }, { 'cf:labels': { $eq: 'z' } }] }, 'a'],
+  ])('%s compiles to the value-set EXISTS on both the page and the count shape', async (_label, filters, value) => {
+    const fakeDb = createFakeKysely({
+      users: [],
+      custom_field_defs: [{ key: 'labels', entity_id: 'auth:user', is_active: true, config_json: '{"multi":true}', kind: 'select' }],
+      'information_schema.columns': [{ table_name: 'users', column_name: 'id' }, { table_name: 'users', column_name: 'tenant_id' }],
+    })
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      (() => fakeDb) as unknown as NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>,
+    )
+    const tracked = engine as unknown as {
+      buildCfValueExistsExpression: (eb: unknown, options: { key: string; op: string; value: unknown }) => unknown
+      applyColumnOp: (builder: unknown, column: unknown, op: string, value: unknown) => unknown
+      buildColumnOpExpression: (eb: unknown, column: unknown, op: string, value: unknown) => unknown
+    }
+    const existsSpy = jest.spyOn(tracked, 'buildCfValueExistsExpression')
+    const columnOpSpy = jest.spyOn(tracked, 'applyColumnOp')
+    const columnExpressionSpy = jest.spyOn(tracked, 'buildColumnOpExpression')
+    await engine.query('auth:user', { tenantId: 'tenant-1', fields: ['id', 'cf:labels'], filters })
+    const op = Array.isArray(value) ? 'nin' : 'ne'
+    const existsCalls = existsSpy.mock.calls.map((call) => call[1]).filter((options) => options.op === op)
+    expect(existsCalls).toHaveLength(2)
+    expect(existsCalls).toEqual([
+      expect.objectContaining({ key: 'labels', op, value }),
+      expect.objectContaining({ key: 'labels', op, value }),
+    ])
+    expect(columnOpSpy.mock.calls.filter((call) => call[2] === op)).toHaveLength(0)
+    expect(columnExpressionSpy.mock.calls.filter((call) => call[2] === op)).toHaveLength(0)
   })
 })

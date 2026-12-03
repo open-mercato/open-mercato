@@ -1,4 +1,5 @@
-import { hash } from 'bcryptjs'
+import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { randomBytes } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Role, RoleAcl, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
@@ -20,7 +21,7 @@ import {
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
+import { buildPasswordSchema, getPasswordPolicy, isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import type { TenantSetupScope } from '@open-mercato/shared/modules/setup'
@@ -312,6 +313,7 @@ export async function setupInitialTenant(
   })
 
   if (!existingUser) {
+    const passwordHash = await resolvePasswordHash(primaryUser)
     const baseUsers: Array<{
       email: string
       roles: string[]
@@ -328,7 +330,7 @@ export async function setupInitialTenant(
       const employeeEmail = employeeOverride ?? `employee@${DEFAULT_DERIVED_EMAIL_DOMAIN}`
       const envAdminPwd = readEnvValue('OM_INIT_ADMIN_PASSWORD')
       const envEmployeePwd = readEnvValue('OM_INIT_EMPLOYEE_PASSWORD')
-      const isProduction = process.env.NODE_ENV === 'production'
+      const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
       const allowDemo = options.allowDemoDerivedPasswords === true
       if (isProduction && !allowDemo) {
         const missing: string[] = []
@@ -349,6 +351,9 @@ export async function setupInitialTenant(
       const fallbackEmployeePwd = isProduction ? generateDerivedPassword() : DEMO_DERIVED_PASSWORD
       const adminPasswordPlain = envAdminPwd ?? fallbackAdminPwd
       const employeePasswordPlain = envEmployeePwd ?? fallbackEmployeePwd
+      const passwordSchema = buildPasswordSchema()
+      if (envAdminPwd || isProduction) passwordSchema.parse(adminPasswordPlain)
+      if (envEmployeePwd || isProduction) passwordSchema.parse(employeePasswordPlain)
       const adminPasswordHash = await hashProvisionedPassword(adminPasswordPlain)
       const employeePasswordHash = await hashProvisionedPassword(employeePasswordPlain)
       addUniqueBaseUser(baseUsers, {
@@ -364,8 +369,6 @@ export async function setupInitialTenant(
         generatedPassword: envEmployeePwd ? null : employeePasswordPlain,
       })
     }
-    const passwordHash = await resolvePasswordHash(primaryUser)
-
     await em.transactional(async (tem) => {
       const tenant = tem.create(Tenant, {
         name: options.orgName,
@@ -537,7 +540,10 @@ async function runTenantCreatedHooks(
   const enabledModuleIds = new Set(modules.map((mod) => mod.id))
   const runHooks = async (setupContainer?: AppContainer) => {
     for (const mod of modules) {
-      await mod.setup?.onTenantCreated?.({ em, ...scope, container: setupContainer, enabledModuleIds })
+      const onTenantCreated = mod.setup?.onTenantCreated
+      if (onTenantCreated) {
+        await runDatabaseTenantSetup({ em, ...scope, container: setupContainer, enabledModuleIds }, onTenantCreated)
+      }
     }
   }
 
@@ -586,14 +592,15 @@ function addUniqueBaseUser(
 const DEMO_DERIVED_PASSWORD = 'secret'
 
 /**
- * Generate a 16-character base64url password (96 bits of entropy) for a derived
+ * Generate a policy-compliant password with at least 96 bits of entropy for a derived
  * demo user in production when no env override is provided AND the caller
  * explicitly opted in via `allowDemoDerivedPasswords`. Surfaced via the
  * `users[].generatedPassword` snapshot so CLI callers can print it to the
  * operator — there is no other recovery path for these credentials.
  */
 function generateDerivedPassword(): string {
-  return randomBytes(12).toString('base64url')
+  const policy = getPasswordPolicy()
+  return `Aa1!${randomBytes(Math.max(12, policy.minLength)).toString('base64url')}`
 }
 
 function isDemoModeEnabled(): boolean {
@@ -609,7 +616,7 @@ function shouldKeepDemoSuperadminDuringInit(): boolean {
 
 async function resolvePasswordHash(input: PrimaryUserInput): Promise<string | null> {
   if (typeof input.hashedPassword === 'string') return input.hashedPassword
-  if (input.password) return hashProvisionedPassword(input.password)
+  if (input.password) return hashProvisionedPassword(buildPasswordSchema().parse(input.password))
   return null
 }
 
@@ -617,7 +624,7 @@ function hashProvisionedPassword(password: string): Promise<string> {
   if (!isWithinPasswordByteLimit(password)) {
     throw new Error('[internal] Provisioned password exceeds the bcrypt UTF-8 input limit')
   }
-  return hash(password, 10)
+  return getPasswordHasher().hash(password)
 }
 
 export async function ensureDefaultRoleAcls(
