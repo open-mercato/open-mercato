@@ -120,4 +120,42 @@ describe('customFieldValues encryption helpers', () => {
     const encryptedBool = await encryptCustomFieldValue(true, 'tenant-1', service, cache)
     expect(await decryptCustomFieldValue(encryptedBool, 'tenant-1', service, cache, { kind: 'boolean' })).toBe(true)
   })
+
+  describe('with a replacement service that has getReadDeks but no getCurrentReadDek', () => {
+    const otherKey = Buffer.alloc(32, 2).toString('base64')
+
+    it('reads with the first read key instead of throwing', async () => {
+      const service = {
+        isEnabled: () => true,
+        getWriteDek: async () => ({ key: fixedKey }),
+        getReadDeks: jest.fn(async () => [{ key: fixedKey }, { key: otherKey }]),
+      } as any
+      const encrypted = await encryptCustomFieldValue('secret', 'tenant-1', service)
+      expect(await decryptCustomFieldValue(encrypted, 'tenant-1', service)).toBe('secret')
+    })
+
+    it('still opens a value sealed with a later read key', async () => {
+      const writer = {
+        isEnabled: () => true,
+        getWriteDek: async () => ({ key: otherKey }),
+      } as any
+      const encrypted = await encryptCustomFieldValue('outage value', 'tenant-1', writer)
+      const reader = {
+        isEnabled: () => true,
+        getReadDeks: async () => [{ key: fixedKey }, { key: otherKey }],
+      } as any
+      const status: { readKeyAvailable?: boolean } = {}
+      expect(await decryptCustomFieldValue(encrypted, 'tenant-1', reader, undefined, { status })).toBe('outage value')
+      expect(status.readKeyAvailable).toBeUndefined()
+    })
+
+    it('returns the stored value and reports no read key when the list is empty', async () => {
+      const writer = { isEnabled: () => true, getWriteDek: async () => ({ key: fixedKey }) } as any
+      const encrypted = await encryptCustomFieldValue('secret', 'tenant-1', writer)
+      const reader = { isEnabled: () => true, getReadDeks: async () => [] } as any
+      const status: { readKeyAvailable?: boolean } = {}
+      expect(await decryptCustomFieldValue(encrypted, 'tenant-1', reader, undefined, { status })).toBe(encrypted)
+      expect(status.readKeyAvailable).toBe(false)
+    })
+  })
 })
