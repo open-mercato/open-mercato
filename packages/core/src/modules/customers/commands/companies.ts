@@ -1025,6 +1025,10 @@ const updateCompanyCommand = {
         tenantId: before.entity.tenantId,
         organizationId: before.entity.organizationId,
       })
+      let profile = entity ? await findOneWithDecryption(em, CustomerCompanyProfile, { entity, tenantId: entity.tenantId, organizationId: entity.organizationId }, undefined, {
+        tenantId: entity.tenantId,
+        organizationId: entity.organizationId,
+      }) : null
       if (!entity) {
         entity = em.create(CustomerEntity, {
           id: before.entity.id,
@@ -1071,12 +1075,7 @@ const updateCompanyCommand = {
         // advance the optimistic-lock version so a stale tab cannot overwrite it (#7033).
         entity.updatedAt = new Date()
       }
-      await em.flush()
 
-      let profile = await findOneWithDecryption(em, CustomerCompanyProfile, { entity, tenantId: entity.tenantId, organizationId: entity.organizationId }, undefined, {
-        tenantId: entity.tenantId,
-        organizationId: entity.organizationId,
-      })
       if (!profile) {
         profile = em.create(CustomerCompanyProfile, {
           id: before.profile.id,
@@ -1161,7 +1160,7 @@ const updateCompanyCommand = {
       }
 
       const resetValues = buildCustomFieldResetMap(before.custom, payload?.after?.custom)
-      if (Object.keys(resetValues, em).length) {
+      if (Object.keys(resetValues).length) {
         await setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, resetValues, em)
       }
       return { entity, profile }
