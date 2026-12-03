@@ -160,32 +160,69 @@ test('npm snapshot approval rejects self approval and fails closed before PR che
 })
 
 test('published standalone lanes verify the disabled baseline before activating TC-EXAMPLE-016', () => {
-  for (const workflowPath of [snapshotWorkflowPath, npmSnapshotPreviewWorkflowPath]) {
-    assertStandaloneExampleActivationLane(readText(workflowPath))
-  }
+  assertStandaloneExampleActivationLane(readText(npmSnapshotPreviewWorkflowPath))
+  assert.match(readText(snapshotWorkflowPath), /scripts\/ci\/standalone-integration\.mjs/)
+  const runner = readText(path.resolve('scripts/ci/standalone-integration.mjs'))
+  const baselineIndex = runner.indexOf("run('yarn', ['generate']")
+  const activationIndex = runner.indexOf('scripts/prepare-standalone-example-integration.ts')
+  const activatedGenerationIndex = runner.indexOf("run('yarn', ['generate']", baselineIndex + 1)
+  const buildIndex = runner.indexOf("run('yarn', ['build']")
+  const startIndex = runner.indexOf('await startServer()')
+  const testIndex = runner.indexOf("run('yarn', ['test:integration'")
+  assert.ok(baselineIndex >= 0 && baselineIndex < activationIndex)
+  assert.ok(activationIndex < activatedGenerationIndex && activatedGenerationIndex < buildIndex)
+  assert.ok(buildIndex < startIndex && startIndex < testIndex)
 })
 
-test('published standalone test processes drain queues when app workers are disabled', () => {
-  for (const workflowPath of [snapshotWorkflowPath, npmSnapshotPreviewWorkflowPath]) {
-    const workflow = parse(readText(workflowPath))
-    const steps = workflow.jobs['standalone-integration'].steps
-    const configure = steps.find((step) => step.name === 'Configure standalone app environment')
-    const integration = steps.find((step) => step.name === 'Run integration tests')
+function standaloneEnvironmentSource() {
+  return readText(path.resolve('scripts/lib/standalone-integration-env.mjs'))
+}
 
-    assert.match(configure.run, /^AUTO_SPAWN_WORKERS=false$/m, workflowPath)
-    assert.equal(integration.env.AUTO_SPAWN_WORKERS, 'false', workflowPath)
-    assert.equal(integration.env.OM_TEST_APP_ROOT, '/tmp/standalone-app', workflowPath)
-  }
+function standaloneRunnerStep(workflow) {
+  return workflow.jobs['standalone-integration'].steps.find(
+    (step) => step.run?.includes('scripts/ci/standalone-integration.mjs'),
+  )
+}
+
+test('published standalone test processes drain queues when app workers are disabled', () => {
+  const preview = parse(readText(npmSnapshotPreviewWorkflowPath))
+  const previewSteps = preview.jobs['standalone-integration'].steps
+  const previewConfigure = previewSteps.find((step) => step.name === 'Configure standalone app environment')
+  const previewIntegration = previewSteps.find((step) => step.name === 'Run integration tests')
+
+  assert.match(previewConfigure.run, /^AUTO_SPAWN_WORKERS=false$/m, npmSnapshotPreviewWorkflowPath)
+  assert.equal(previewIntegration.env.AUTO_SPAWN_WORKERS, 'false', npmSnapshotPreviewWorkflowPath)
+  assert.equal(previewIntegration.env.OM_TEST_APP_ROOT, '/tmp/standalone-app', npmSnapshotPreviewWorkflowPath)
+
+  const snapshot = parse(readText(snapshotWorkflowPath))
+  assert.ok(standaloneRunnerStep(snapshot), 'snapshot workflow runs the shared standalone lifecycle')
+  const environment = standaloneEnvironmentSource()
+  assert.match(environment, /AUTO_SPAWN_WORKERS: 'false'/)
+  assert.match(environment, /AUTO_SPAWN_SCHEDULER: 'false'/)
+  assert.match(environment, /OM_TEST_APP_ROOT: appDir/)
+  assert.match(environment, /assertStandaloneIntegrationEnvironment\(environment\)/)
 })
 
 for (const workflowPath of [snapshotWorkflowPath, npmSnapshotPreviewWorkflowPath]) {
   test(`${path.basename(workflowPath)} marks the standalone test process as isolated`, () => {
     const workflow = parse(readText(workflowPath))
     const standalone = workflow.jobs['standalone-integration']
+    assert.equal(standalone.services.postgres.env.POSTGRES_DB, 'mercato_test')
+
+    if (workflowPath === snapshotWorkflowPath) {
+      const runner = standaloneRunnerStep(workflow)
+      assert.ok(runner, 'snapshot workflow runs the shared standalone lifecycle')
+      assert.equal(new URL(runner.env.STANDALONE_DATABASE_URL).pathname, '/mercato_test')
+      const environment = standaloneEnvironmentSource()
+      assert.match(environment, /OM_INTEGRATION_TEST: 'true'/)
+      assert.match(environment, /OM_TEST_APP_ROOT: appDir/)
+      assert.match(environment, /DATABASE_URL: databaseUrl/)
+      return
+    }
+
     const configure = standalone.steps.find((step) => step.name === 'Configure standalone app environment')
     const integration = standalone.steps.find((step) => step.name === 'Run integration tests')
 
-    assert.equal(standalone.services.postgres.env.POSTGRES_DB, 'mercato_test')
     assert.match(configure.run, /^OM_INTEGRATION_TEST=true$/m)
     assert.equal(integration.env.OM_INTEGRATION_TEST, 'true')
     assert.equal(integration.env.OM_TEST_APP_ROOT, '/tmp/standalone-app')
@@ -196,38 +233,33 @@ for (const workflowPath of [snapshotWorkflowPath, npmSnapshotPreviewWorkflowPath
 
 test('develop snapshot standalone initialization replaces the scaffold database URL', () => {
   const workflow = readText(snapshotWorkflowPath)
-  const configureStart = stepIndex(workflow, 'Configure standalone app environment')
-  const configureEnd = stepIndex(workflow, 'Install standalone enterprise package')
-  const configureStep = workflow.slice(configureStart, configureEnd)
-  const appendedEnvironment = configureStep.slice(configureStep.indexOf("cat >> .env"))
-
-  assert.ok(configureStep.includes(
-    "sed -i 's|^DATABASE_URL=.*$|DATABASE_URL=postgres://mercato:secret@localhost:5432/mercato_test|' .env",
-  ))
-  assert.equal(countOccurrences(appendedEnvironment, 'DATABASE_URL='), 0)
+  const runner = readText(path.resolve('scripts/ci/standalone-integration.mjs'))
+  assert.match(workflow, /STANDALONE_DATABASE_URL: postgres:\/\/mercato:secret@localhost:5432\/mercato_test/)
+  assert.match(runner, /process\.env\.STANDALONE_DATABASE_URL/)
+  assert.match(runner, /writeStandaloneIntegrationEnv\(appDir, appEnv\)/)
+  assert.match(runner, /run\('yarn', \['initialize'\], \{ cwd: appDir, env: appEnv \}\)/)
 })
 
 test('develop snapshot standalone post-publish canary runs on a clean copy and never skips the integration suite', () => {
   const workflow = readText(snapshotWorkflowPath)
-  const installIndex = stepIndex(workflow, 'Install standalone app dependencies')
-  const copyIndex = stepIndex(workflow, 'Keep a clean copy of the scaffold for the post-publish canary')
-  const configureIndex = stepIndex(workflow, 'Configure standalone app environment')
-  const enterpriseIndex = stepIndex(workflow, 'Install standalone enterprise package')
-  const exampleActivationIndex = stepIndex(workflow, 'Verify disabled baseline and activate example integration fixture')
-  const integrationIndex = stepIndex(workflow, 'Run integration tests')
+  const integrationIndex = stepIndex(workflow, 'Run published standalone integration suite')
   const canaryIndex = stepIndex(workflow, 'Post-publish canary - yarn ci on a clean scaffold (7 GB cap)')
-
-  assert.ok(installIndex < copyIndex, 'The canary copy must be an installed, not merely scaffolded, app')
-  assert.ok(copyIndex < configureIndex, 'The canary copy must be taken before the job writes its own .env')
-  assert.ok(copyIndex < enterpriseIndex, 'The canary copy must be taken before the enterprise package is activated')
-  assert.ok(copyIndex < exampleActivationIndex, 'The canary copy must be taken before the example integration fixture is activated')
   assert.ok(integrationIndex < canaryIndex, 'A canary failure must not skip the integration suite')
+  assert.match(workflow.slice(integrationIndex, canaryIndex), /--canary-dir \/tmp\/standalone-app-canary/)
 
-  const copyStep = workflow.slice(copyIndex, configureIndex)
-  assert.match(copyStep, /cp -a \/tmp\/standalone-app \/tmp\/standalone-app-canary/)
+  const runner = readText(path.resolve('scripts/ci/standalone-integration.mjs'))
+  const installIndex = runner.indexOf("await run('yarn', ['install']")
+  const copyIndex = runner.indexOf("await run('cp', ['-a', appDir, canaryDir])")
+  const readyIndex = runner.indexOf('canary-ready=true')
+  const configureIndex = runner.indexOf('writeStandaloneIntegrationEnv(appDir, appEnv)')
+  const enterpriseIndex = runner.indexOf("await run('yarn', ['add',")
+  const activationIndex = runner.indexOf('scripts/prepare-standalone-example-integration.ts')
+  assert.ok(installIndex >= 0 && installIndex < copyIndex)
+  assert.ok(copyIndex < readyIndex && readyIndex < configureIndex)
+  assert.ok(configureIndex < enterpriseIndex && enterpriseIndex < activationIndex)
 
   const canaryStep = workflow.slice(canaryIndex)
-  assert.match(canaryStep, /if: \$\{\{ !cancelled\(\) && steps\.canary-copy\.outcome == 'success' \}\}/)
+  assert.match(canaryStep, /if: \$\{\{ !cancelled\(\) && steps\.standalone\.outputs\.canary-ready == 'true' \}\}/)
   assert.match(canaryStep, /\byarn ci\b/)
   assert.match(canaryStep, /docker run --rm --memory=7g --memory-swap=7g --cpus=2/)
   assert.match(canaryStep, /-e CIRCLE_NODE_TOTAL=2\b/, 'Next must start one build worker, as on a real 2-vCPU runner')
