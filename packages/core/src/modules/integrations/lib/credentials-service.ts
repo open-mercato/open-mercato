@@ -58,8 +58,10 @@ const CREDENTIALS_ENCRYPTION_REMEDY: Record<CredentialsEncryptionUnavailableReas
     'changed). Re-enter the credentials to store them under the current key.',
 }
 
+const CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
+
 export class CredentialsEncryptionUnavailableError extends Error {
-  readonly code = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
+  readonly code = CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE
   readonly reason: CredentialsEncryptionUnavailableReason
   constructor(tenantId: string, reason: CredentialsEncryptionUnavailableReason = 'no-dek') {
     super(
@@ -71,8 +73,18 @@ export class CredentialsEncryptionUnavailableError extends Error {
   }
 }
 
+/**
+ * Recognises the error by its `code` and `reason`, not by `instanceof`: a production Next.js build
+ * bundles this module more than once, so the service resolved from DI and the route that catches its
+ * error can hold different copies of the class, and `instanceof` is then always false.
+ */
 export function isCredentialsEncryptionUnavailableError(error: unknown): error is CredentialsEncryptionUnavailableError {
-  return error instanceof CredentialsEncryptionUnavailableError
+  if (error instanceof CredentialsEncryptionUnavailableError) return true
+  if (!(error instanceof Error)) return false
+  const candidate = error as Error & { code?: unknown; reason?: unknown }
+  return candidate.code === CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE
+    && typeof candidate.reason === 'string'
+    && Object.prototype.hasOwnProperty.call(CREDENTIALS_ENCRYPTION_REMEDY, candidate.reason)
 }
 
 /**

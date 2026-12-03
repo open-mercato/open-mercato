@@ -5,7 +5,7 @@ import { createRequestContainer, type AppContainer } from '@open-mercato/shared/
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getBundle, getBundleIntegrations, getIntegration } from '@open-mercato/shared/modules/integrations/types'
-import { CredentialsEncryptionUnavailableError, type CredentialsService } from '../../lib/credentials-service'
+import { isCredentialsEncryptionUnavailableError, type CredentialsService } from '../../lib/credentials-service'
 import type { IntegrationStateService } from '../../lib/state-service'
 import type { IntegrationLogService } from '../../lib/log-service'
 import { deriveIntegrationHealthStatus, getEffectiveHealthCheckConfig } from '../../lib/health-service'
@@ -107,11 +107,11 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
 
   const [credentials, credentialsUpdatedAt, state, analyticsMap, oauthGrant] = await Promise.all([
     credentialsService.resolve(integration.id, scope).catch((err) => {
-      if (err instanceof CredentialsEncryptionUnavailableError) return null
+      if (isCredentialsEncryptionUnavailableError(err)) return null
       throw err
     }),
     credentialsService.resolveUpdatedAt(integration.id, scope).catch((err) => {
-      if (err instanceof CredentialsEncryptionUnavailableError) return null
+      if (isCredentialsEncryptionUnavailableError(err)) return null
       throw err
     }),
     stateService.resolveState(integration.id, scope),
