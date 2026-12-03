@@ -32,12 +32,16 @@ const fulltextConfig: NonNullable<FulltextSearchSectionProps['fulltextConfig']> 
   },
 }
 
-function jsonResponse(body: unknown, status = 200) {
+function textResponse(text: string, status = 200) {
   return Promise.resolve({
     ok: status >= 200 && status < 300,
     status,
-    json: async () => body,
+    text: async () => text,
   } as Response)
+}
+
+function jsonResponse(body: unknown, status = 200) {
+  return textResponse(JSON.stringify(body), status)
 }
 
 function mockFetch(reindexBody: unknown) {
@@ -105,6 +109,20 @@ describe('FulltextSearchSection full reindex result', () => {
     await runFullReindex()
 
     expect(flashMock).toHaveBeenCalledWith('Failed to reindex', 'error')
+  })
+
+  it('flashes the localized reindex error when the server answers with a non-JSON failure', async () => {
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: jest.fn((url: string) => url === '/api/search/reindex'
+        ? textResponse('<html>Internal Server Error</html>', 500)
+        : jsonResponse({ logs: [], errors: [] })),
+    })
+
+    const { onRefresh } = await runFullReindex()
+
+    expect(flashMock).toHaveBeenCalledWith('Failed to reindex', 'error')
+    expect(onRefresh).not.toHaveBeenCalled()
   })
 
   it('flashes success when the reindex is ok', async () => {

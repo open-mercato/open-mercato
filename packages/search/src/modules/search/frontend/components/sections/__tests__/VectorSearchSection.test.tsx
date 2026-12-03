@@ -17,6 +17,7 @@ jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({
 const readApiResultOrThrowMock = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: jest.fn(() => new Promise(() => undefined)),
   readApiResultOrThrow: (...args: unknown[]) => readApiResultOrThrowMock(...args),
 }))
 
