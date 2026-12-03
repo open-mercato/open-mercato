@@ -370,6 +370,12 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
+function assertLocationAcceptsStock(location: WarehouseLocation) {
+  if (!location.isActive) {
+    throw new CrudHttpError(422, { error: 'inactive_location' })
+  }
+}
+
 async function requireReservation(em: EntityManager, ctx: CommandRuntimeContext, reservationId: string, scope?: Scope, lock = false) {
   const resolvedScope = scope ?? resolveScope(ctx)
   const reservation = await findOneWithDecryption(
@@ -1419,6 +1425,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           idempotentReplay: true,
         }
       }
+      if (delta > 0) assertLocationAcceptsStock(location)
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
@@ -1594,6 +1601,7 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
+  assertLocationAcceptsStock(location)
   // Persist movement before bumping balance so a unique-constraint replay cannot
   // leave an inflated on-hand and still report idempotentReplay: false.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
@@ -1795,6 +1803,7 @@ export async function applyInventoryMoveInTransaction(
       idempotentReplay: true,
     }
   }
+  assertLocationAcceptsStock(targetLocation)
   // Persist movement before mutating balances so unique-constraint replay cannot
   // leave skewed source/target on-hand and still report a fresh write.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
@@ -2010,6 +2019,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           idempotentReplay: true,
         }
       }
+      if (delta > 0) assertLocationAcceptsStock(location)
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {
           error: 'insufficient_stock',

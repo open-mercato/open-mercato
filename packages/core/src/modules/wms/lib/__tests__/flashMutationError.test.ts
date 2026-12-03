@@ -41,7 +41,8 @@ describe('flashMutationError', () => {
   it.each([
     ['lot_required', 'wms.backend.inventory.receive.errors.lotRequired'],
     ['serial_required', 'wms.backend.inventory.receive.errors.serialRequired'],
-  ])('maps the %s tracking code to its translated message', (code, key) => {
+    ['inactive_location', 'wms.errors.codes.inactiveLocation'],
+  ])('maps the %s code to its translated message', (code, key) => {
     const error = Object.assign(new Error(code), { status: 422 })
     const translate = jest.fn((translationKey: string) => `translated:${translationKey}`)
 

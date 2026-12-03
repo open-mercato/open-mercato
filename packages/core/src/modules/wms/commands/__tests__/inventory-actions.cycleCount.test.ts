@@ -121,6 +121,7 @@ describe('wms inventory cycle count command', () => {
           tenantId: TENANT,
           organizationId: ORG,
           warehouse: { id: WAREHOUSE_ID },
+          isActive: true,
         }
       }
       if (entity === InventoryBalance) {
@@ -190,7 +191,7 @@ describe('wms inventory cycle count command', () => {
       findOneWithDecryption.mockImplementation((_em, entity) => {
         if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
         if (entity === WarehouseLocation) {
-          return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID } }
+          return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
         }
         if (entity === InventoryBalance) return balance
         return null
