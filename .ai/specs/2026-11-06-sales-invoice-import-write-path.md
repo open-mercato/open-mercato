@@ -350,7 +350,7 @@ Each phase adds its rows to this table and to `UPGRADE_NOTES.md`.
 | Invoice undo side effects | Undo of create and update now runs index side effects, and replaced lines leave the index; no `sales.invoice.*` event is published (Phases 1 and 3) | Additive |
 | Events, DB schema, import paths, widget spots, ACL, notification IDs, DI, CLI, generated files | None | N/A |
 
-Readers checked on `main`: payments do not recompute invoice totals (the allocation loop at `commands/payments.ts:628`); no PDF, analytics or payment code reads invoice lines; nothing in core reads the three header amounts that may turn negative outside the invoices route. GL posting is specified (`.ai/specs/2026-08-18-sales-invoice-gl-posting.md`, #9903) and not implemented on `main` yet. It will read invoice lines and header totals, keep a revenue account per invoice line id, and refuse negative lines and totals that differ from the lines before it writes. A `replaceLines` update or a create undo on a posted invoice would leave its journal entry and per-line rows pointing at lines that no longer exist. `sales` does not depend on that module and cannot check this. The posting spec has no guard for it yet and lists a later edit of a posted invoice as an accepted risk; a guard would belong to that module, which can refuse both writes through command interceptors (they run before execute and before undo). Its author's comment on PR #9641 (2026-11-24) plans to keep posting off for an organization whose invoices mirror an external ledger. See [Risks](#risk-register).
+Readers checked on `main`: payments do not recompute invoice totals (the allocation loop at `commands/payments.ts:628`); no PDF, analytics or payment code reads invoice lines; nothing in core reads the three header amounts that may turn negative outside the invoices route. GL posting is specified (`.ai/specs/2026-08-18-sales-invoice-gl-posting.md`, #9903); `main` has only its module skeleton (#11034: tables `sales_invoice_gl_postings` and `sales_invoice_line_revenue_accounts`, no posting command yet). It will read invoice lines and header totals, keep a revenue account per invoice line id, and refuse negative lines and totals that differ from the lines before it writes. A `replaceLines` update or a create undo on a posted invoice would leave its journal entry and per-line rows pointing at lines that no longer exist. `sales` does not depend on that module and cannot check this. The posting spec has no guard for it yet and lists a later edit of a posted invoice as an accepted risk; a guard would belong to that module, which can refuse both writes through command interceptors (they run before execute and before undo). Its author's comment on PR #9641 (2026-11-24) plans to keep posting off for an organization whose invoices mirror an external ledger. See [Risks](#risk-register).
 
 ## Implementation Plan
 
@@ -506,7 +506,7 @@ The blast radius is limited to invoices and to writers that reference one. A rep
 - **Residual risk**: A source correction does not reach the lines until the allocation is removed. An allocation created after a replacement commits is not affected. #7202 may relax the rule.
 
 #### Line replacement or create undo on a posted invoice
-- **Scenario**: GL posting (`.ai/specs/2026-08-18-sales-invoice-gl-posting.md`, not implemented yet) has posted an invoice and stored a revenue account per line id. A `replaceLines` update or its undo gives the invoice other line ids, or a create undo deletes it, and the journal entry and per-line rows point at lines that no longer exist.
+- **Scenario**: GL posting (`.ai/specs/2026-08-18-sales-invoice-gl-posting.md`, only the #11034 skeleton on `main`) has posted an invoice and stored a revenue account per line id. A `replaceLines` update or its undo gives the invoice other line ids, or a create undo deletes it, and the journal entry and per-line rows point at lines that no longer exist.
 - **Severity**: Medium once posting ships; none today
 - **Affected area**: The GL posting module
 - **Mitigation**: None in `sales`, which does not depend on that module. Command interceptors run before execute and before undo, so the posting module can refuse these writes for a posted invoice. An organization that mirrors an external ledger is not expected to post in Open Mercato.
@@ -653,6 +653,7 @@ Tests: `commands/__tests__/documents.invoice-write-path.test.ts`, `data/__tests_
 
 ### 2026-12-03
 - Replacement lines check and store `serviceId` as create does (#11375)
+- GL posting readers: name the #11034 module skeleton and its tables
 
 ### 2026-11-30
 - The sales maintainers answered yes to Q1 and Q2
