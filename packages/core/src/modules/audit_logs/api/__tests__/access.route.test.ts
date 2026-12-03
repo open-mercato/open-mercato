@@ -1,4 +1,7 @@
 /** @jest-environment node */
+import { getAuthFromRequest as getAuthFromRequestMock } from '@open-mercato/shared/lib/auth/server'
+import { resolveFeatureCheckContext as resolveFeatureCheckContextMock } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { describeReadScopeCharacterization } from './readScopeCharacterization'
 import { GET } from '@open-mercato/core/modules/audit_logs/api/audit-logs/access/route'
 import { accessLogListSchema } from '@open-mercato/core/modules/audit_logs/data/validators'
 
@@ -308,4 +311,20 @@ describe('GET /api/audit_logs/audit-logs/access actor scope and organization sco
     expect(res.status).toBe(200)
     expect(listQuery()).toEqual(expect.objectContaining({ tenantId: undefined, actorUserId: undefined, organizationIds: undefined }))
   })
+})
+
+describeReadScopeCharacterization({
+  label: 'GET /api/audit_logs/audit-logs/access',
+  handler: GET,
+  kind: 'access',
+  path: 'access',
+  service: mockAccess,
+  rbac: mockRbac,
+  setAuth: (auth) => {
+    ;(getAuthFromRequestMock as jest.Mock).mockResolvedValue(auth)
+  },
+  setFeatureContext: (context) => {
+    ;(resolveFeatureCheckContextMock as jest.Mock).mockResolvedValue(context)
+  },
+  listSchema: accessLogListSchema,
 })
