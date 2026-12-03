@@ -121,6 +121,42 @@ test('normalizes an authorized fallback row and decrypts once under its actual o
   )
 })
 
+test('opens nested values that only the second read key opens, next to ones the first key opens', async () => {
+  const currentKey = generateDek()
+  const otherKey = generateDek()
+  const createdAt = new Date('2026-11-24T10:00:00.000Z')
+  const sealedWithOtherKey = encryptWithAesGcm('Sealed during the outage', otherKey).value
+  const sealedWithCurrentKey = encryptWithAesGcm('Sealed after recovery', currentKey).value
+  const unopenable = encryptWithAesGcm('Sealed with a lost key', generateDek()).value
+  const changesJson = JSON.stringify({ 'entity.label': { from: sealedWithCurrentKey, to: sealedWithOtherKey } })
+  const snapshotAfter = JSON.stringify({ entity: { label: sealedWithOtherKey, lost: unopenable } })
+  const encryption = {
+    isEnabled: jest.fn().mockReturnValue(true),
+    getReadDeks: jest.fn().mockResolvedValue([{ key: currentKey }, { key: otherKey }]),
+    decryptEntityPayload: jest.fn().mockResolvedValue({ changesJson, snapshotAfter }),
+  }
+  const { service, executeQuery } = fixture(encryption as unknown as TenantDataEncryptionService)
+  executeQuery.mockResolvedValue({
+    rows: [{
+      id: rowId,
+      tenant_id: tenantId,
+      organization_id: organizationId,
+      actor_user_id: actorUserId,
+      created_at: createdAt,
+      changes_json: changesJson,
+      snapshot_after: snapshotAfter,
+      snapshot_before: null,
+    }],
+  })
+
+  const history = await service.findLatestResourceHistory(exact)
+
+  expect(history?.changesJson).toEqual({
+    'entity.label': { from: 'Sealed after recovery', to: 'Sealed during the outage' },
+  })
+  expect(history?.snapshotAfter).toEqual({ entity: { label: 'Sealed during the outage', lost: unopenable } })
+})
+
 test('propagates a lookup failure and retains safe metadata after a payload decryption failure', async () => {
   const encryption = {
     isEnabled: jest.fn().mockReturnValue(true),
