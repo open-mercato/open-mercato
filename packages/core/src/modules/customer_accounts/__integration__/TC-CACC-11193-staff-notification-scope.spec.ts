@@ -89,9 +89,13 @@ test('TC-CACC-11193: persists signup and domain notifications only for authorize
         importFromAppRuntime<typeof import('../subscribers/notifyDomainTlsFailed')>('@open-mercato/core/modules/customer_accounts/subscribers/notifyDomainTlsFailed'),
       ])
       const container = await createRequestContainer()
+      const subscriberContainer = container.createScope()
       try {
-        container.register({ eventBus: asValue({ emit: async () => undefined }) })
-        const bus = createEventBus({ resolve: container.resolve.bind(container), container })
+        const bus = createEventBus({ resolve: subscriberContainer.resolve.bind(subscriberContainer), container: subscriberContainer })
+        if (!bus.dispatchQueued) throw new Error('[internal] Queued event delivery is unavailable')
+        subscriberContainer.register({
+          eventBus: asValue({ ...bus, emit: async () => undefined, emitEvent: async () => undefined }),
+        })
         bus.registerModuleSubscribers(subscribers.map(({ metadata, default: handler }) => ({ ...metadata, handler })))
         for (const delivery of deliveries) {
           const subscriberId = subscribers.find(({ metadata }) => metadata.event === delivery.event)?.metadata.id
@@ -105,7 +109,11 @@ test('TC-CACC-11193: persists signup and domain notifications only for authorize
           }, scope)).toEqual([{ subscriberId, ok: true }])
         }
       } finally {
-        await container.dispose()
+        try {
+          await subscriberContainer.dispose()
+        } finally {
+          await container.dispose()
+        }
       }
     })
 
