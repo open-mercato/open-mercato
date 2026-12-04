@@ -28,6 +28,7 @@ const mockSchedule = {
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => mockLocale,
   useOptionalLocale: () => mockLocale,
   useT: () => mockTranslate,
 }))
