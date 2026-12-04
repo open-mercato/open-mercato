@@ -1,4 +1,6 @@
-import { registerAppDictionaryLoader } from '@open-mercato/shared/lib/i18n/server'
+import { registerAppDictionaryLoader, restrictLocales } from '@open-mercato/shared/lib/i18n/server'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import type { Locale } from '@open-mercato/shared/lib/i18n/config'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import type { Module } from '@open-mercato/shared/modules/registry'
@@ -49,4 +51,18 @@ export function createAppDictionaryLoader({
   }
 }
 
+/**
+ * Integration-test hook: a dedicated app instance started with `OM_INTEGRATION_TEST=true` and
+ * `OM_INTEGRATION_RESTRICT_LOCALES=en,pl` narrows the served locale set exactly as an app's own
+ * `restrictLocales` call here would. Inert outside the integration runtime.
+ */
+export function resolveIntegrationLocaleAllowList(env: NodeJS.ProcessEnv): string[] | null {
+  if (!parseBooleanWithDefault(env.OM_INTEGRATION_TEST, false)) return null
+  const codes = parseCommaSeparatedList(env.OM_INTEGRATION_RESTRICT_LOCALES)
+  return codes.length > 0 ? codes : null
+}
+
 registerAppDictionaryLoader(createAppDictionaryLoader())
+
+const integrationLocaleAllowList = resolveIntegrationLocaleAllowList(process.env)
+if (integrationLocaleAllowList) restrictLocales(integrationLocaleAllowList)
