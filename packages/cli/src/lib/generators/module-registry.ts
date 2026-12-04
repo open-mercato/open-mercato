@@ -2873,13 +2873,6 @@ function buildLegacyModuleSetupValue(importName: string): WriterFunction {
   ])
 }
 
-function buildLegacyModuleRuntimeValue(importName: string): WriterFunction {
-  return logicalOr([
-    legacyNamespaceMemberFallback(importName, ['default', 'runtime']),
-    identifier('undefined'),
-  ])
-}
-
 function buildLegacyIntegrationListValue(
   importName: string,
   pluralMember: string,
@@ -3720,6 +3713,38 @@ function resolveConventionFile(
   return { importName, importPath, fromApp: resolved.fromApp }
 }
 
+type RuntimeRegistryImports =
+  | [target: 'main', main: string[], runtime: string[]]
+  | [target: 'app', app: string[], bootstrap: string[]]
+  | [target: 'cli', cli: string[]]
+
+function resolveModuleRuntimeEntry(
+  discovered: ModuleRegistryDiscoveryEntry,
+  importIdRef: { value: number },
+  ...[target, imports, companionImports]: RuntimeRegistryImports
+): GeneratedObjectEntry | null {
+  const resolved = resolveConventionFile(
+    discovered.resolve('runtime.ts'), 'RUNTIME', discovered.modId, importIdRef, imports, companionImports,
+  )
+  if (!resolved) return null
+
+  const { importName } = resolved
+  const members = ['default', 'runtime']
+  const fallback = identifier('undefined')
+  const castType = "Module['runtime']"
+  if (target === 'main') {
+    const namespace = asExpression(identifier(importName), `typeof ${importName} & Record<string, undefined>`)
+    return {
+      name: 'runtime',
+      value: logicalOr([
+        parenthesized(nullishCoalesce(members.map((member) => elementAccess(namespace, member)))),
+        fallback,
+      ]),
+    }
+  }
+  return { name: 'runtime', value: namespaceFallback({ importName, members, fallback, castType }) }
+}
+
 function resolveUpgradeActionsFile(
   resolved: ResolvedFile | null,
   modId: string,
@@ -3880,7 +3905,6 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     let customFieldSetsExpr: string = '[]'
     const dashboardWidgets: string[] = []
     let setupImportName: string | null = null
-    let moduleRuntimeImportName: string | null = null
     let encryptionImportName: string | null = null
     let integrationImportName: string | null = null
 
@@ -4017,11 +4041,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
       }
     }
 
-    // 11c. Module runtime: runtime.ts (SPEC-072)
-    {
-      const moduleRuntime = resolveConventionFile(discovered.resolve('runtime.ts'), 'RUNTIME', modId, importIdRef, imports, runtimeImports)
-      if (moduleRuntime) moduleRuntimeImportName = moduleRuntime.importName
-    }
+    const runtimeEntry = resolveModuleRuntimeEntry(discovered, importIdRef, 'main', imports, runtimeImports)
 
     // 12. Custom fields: data/fields.ts
     {
@@ -4210,9 +4230,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     if (setupImportName) {
       setupAndBeyondEntries.push({ name: 'setup', value: buildLegacyModuleSetupValue(setupImportName) })
     }
-    if (moduleRuntimeImportName) {
-      setupAndBeyondEntries.push({ name: 'runtime', value: buildLegacyModuleRuntimeValue(moduleRuntimeImportName) })
-    }
+    if (runtimeEntry) setupAndBeyondEntries.push(runtimeEntry)
     if (encryptionImportName) {
       setupAndBeyondEntries.push({
         name: 'defaultEncryptionMaps',
@@ -4588,7 +4606,6 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
     let customEntitiesImportName: string | null = null
     let dashboardWidgetsValue: WriterFunction = emptyArray()
     let setupImportName: string | null = null
-    let moduleRuntimeImportName: string | null = null
     let encryptionImportName: string | null = null
     let integrationImportName: string | null = null
 
@@ -4607,12 +4624,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       if (setup) setupImportName = setup.importName
     }
 
-    // Module runtime: runtime.ts (SPEC-072)
-    {
-      const moduleRuntime = resolveConventionFile(discovered.resolve('runtime.ts'), 'RUNTIME', modId, importIdRef, imports)
-      if (moduleRuntime) bootstrapImports.push(buildImportStatement(`* as ${moduleRuntime.importName}`, moduleRuntime.importPath))
-      if (moduleRuntime) moduleRuntimeImportName = moduleRuntime.importName
-    }
+    const runtimeEntry = resolveModuleRuntimeEntry(discovered, importIdRef, 'app', imports, bootstrapImports)
 
     {
       const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports)
@@ -4809,17 +4821,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
         }),
       })
     }
-    if (moduleRuntimeImportName) {
-      moduleEntries.push({
-        name: 'runtime',
-        value: namespaceFallback({
-          importName: moduleRuntimeImportName,
-          members: ['default', 'runtime'],
-          fallback: identifier('undefined'),
-          castType: "Module['runtime']",
-        }),
-      })
-    }
+    if (runtimeEntry) moduleEntries.push(runtimeEntry)
     if (encryptionImportName) {
       moduleEntries.push({
         name: 'defaultEncryptionMaps',
@@ -5007,7 +5009,6 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     let vectorImportName: string | null = null
     let dashboardWidgetsValue: WriterFunction = emptyArray()
     let setupImportName: string | null = null
-    let moduleRuntimeImportName: string | null = null
     let encryptionImportName: string | null = null
     let integrationImportName: string | null = null
 
@@ -5026,11 +5027,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
       if (setup) setupImportName = setup.importName
     }
 
-    // Module runtime: runtime.ts (SPEC-072)
-    {
-      const moduleRuntime = resolveConventionFile(discovered.resolve('runtime.ts'), 'RUNTIME', modId, importIdRef, imports)
-      if (moduleRuntime) moduleRuntimeImportName = moduleRuntime.importName
-    }
+    const runtimeEntry = resolveModuleRuntimeEntry(discovered, importIdRef, 'cli', imports)
 
     // Module encryption defaults: encryption.ts
     {
@@ -5205,17 +5202,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
         }),
       })
     }
-    if (moduleRuntimeImportName) {
-      moduleEntries.push({
-        name: 'runtime',
-        value: namespaceFallback({
-          importName: moduleRuntimeImportName,
-          members: ['default', 'runtime'],
-          fallback: identifier('undefined'),
-          castType: "Module['runtime']",
-        }),
-      })
-    }
+    if (runtimeEntry) moduleEntries.push(runtimeEntry)
     if (encryptionImportName) {
       moduleEntries.push({
         name: 'defaultEncryptionMaps',
