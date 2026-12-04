@@ -122,7 +122,7 @@ for (const filename of productionFiles) {
     assert.notEqual(preflight(rendered(filename, { ...settings, LOOKUP_HASH_PEPPER: '' })).status, 0)
   })
 
-  test(`${filename}: an empty driver selector fails the preflight like the application does`, { skip: !dockerAvailable }, () => {
+  test(`${filename}: an empty driver selector fails the preflight instead of counting as unset`, { skip: !dockerAvailable }, () => {
     const keys = { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: randomBytes(32).toString('hex'), LOOKUP_HASH_PEPPER: randomBytes(32).toString('hex') }
     assert.equal(preflight(rendered(filename, keys)).status, 0)
     for (const blank of ['', '  ', "''"]) {
