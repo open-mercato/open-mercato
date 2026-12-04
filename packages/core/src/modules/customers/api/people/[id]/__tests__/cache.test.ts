@@ -37,7 +37,7 @@ const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
     if (token === 'cache') return cache
-    if (token === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures, userHasAllFeatures: mockUserHasAllFeatures }
+    if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
     if (token === 'queryEngine') return { query: jest.fn(async () => ({ items: [] })) }
     return null
   }),
@@ -190,11 +190,7 @@ describe('GET /api/customers/people/[id] — caching (issue #3663)', () => {
 
     const [getKey] = cache.get.mock.calls[0]
     expect(getKey).toBe(
-<<<<<<< HEAD
-      `customers:person-detail:${PERSON_ID}:tenant=${TENANT_ID}:org=${ORG_ID}:caller=${USER_ID}:selOrg=${ORG_ID}:scope=${ORG_ID}:mode=legacy:include=comments`,
-=======
-      `customers:person-detail:v2:${PERSON_ID}:tenant=${TENANT_ID}:org=${ORG_ID}:caller=${USER_ID}:selOrg=${ORG_ID}:scope=${ORG_ID}:mode=legacy:include=comments:view=activities,deals,interactions,people:companies=true`,
->>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
+      `customers:person-detail:${PERSON_ID}:tenant=${TENANT_ID}:org=${ORG_ID}:caller=${USER_ID}:selOrg=${ORG_ID}:scope=${ORG_ID}:mode=legacy:include=comments:companies=true`,
     )
 
     const [setKey, setValue, setOpts] = cache.set.mock.calls[0]

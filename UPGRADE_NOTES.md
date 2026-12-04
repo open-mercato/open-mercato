@@ -1,5 +1,18 @@
 # Upgrade Notes
 
+## Notification mark-all-read follows the bell scope (#9244)
+
+`PUT /api/notifications/mark-all-read` now marks exactly the unread in-app
+notifications visible to the authenticated recipient in the selected tenant.
+With an organization selected, this includes its visible child organizations and
+tenant-wide notifications. With no organization selected and restricted organization
+access, notifications outside the visible organizations stay unread. The returned
+`count` and `notifications.read` events follow that same set. Direct
+`NotificationService.markAllAsRead` callers supplying only `organizationId` retain
+their existing behavior. No request or response fields change; no data migration
+is required. Integrations that expected a different bulk scope should use explicit
+per-notification actions for their intended set.
+
 ## Cart quantities must fit the existing storage precision (#10339)
 
 Send a positive decimal no greater than `999999999999.9999`, with at most four fractional places after removing trailing zeros. The cart request schemas continue to reject values outside storage precision. Direct command calls and computed writes now check the same limit before saving. An invalid command quantity or an unrepresentable final cap can return HTTP 400 with `cart_quantity_invalid`.

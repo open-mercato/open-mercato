@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -85,11 +86,7 @@ function buildPersonDetailCacheKey(params: {
   scopedOrganizationIds: string[]
   interactionMode: 'canonical' | 'legacy'
   includeTokens: string[]
-<<<<<<< HEAD
-=======
-  cacheAccess: string
   canViewCompanies: boolean
->>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
 }): string {
   const include = [...params.includeTokens].sort((a, b) => a.localeCompare(b)).join('|') || 'none'
   const scoped = [...params.scopedOrganizationIds].sort((a, b) => a.localeCompare(b)).join('|') || 'null'
@@ -103,11 +100,7 @@ function buildPersonDetailCacheKey(params: {
     `scope=${scoped}`,
     `mode=${params.interactionMode}`,
     `include=${include}`,
-<<<<<<< HEAD
-=======
-    `view=${params.cacheAccess}`,
     `companies=${params.canViewCompanies}`,
->>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
   ].join(':')
 }
 
@@ -568,8 +561,6 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     // expensive sweeps below so a hit returns without touching the DB.
     const personDetailTenantId = person.tenantId ?? auth.tenantId ?? null
     const personDetailOrganizationId = person.organizationId ?? null
-<<<<<<< HEAD
-=======
     const rbac = container.resolve<RbacService>('rbacService')
     const personDetailScope = { tenantId: personDetailTenantId, organizationId: personDetailOrganizationId }
     const canViewCompanies = await rbac.userHasAllFeatures(
@@ -577,18 +568,6 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       ['customers.companies.view'],
       personDetailScope,
     )
-    const { view, include, cacheAccess } = await resolveCustomerDetailView(
-      rbac, auth.sub, personDetailScope, _req,
-    )
-    profiler.mark('includes_parsed', { include: Array.from(include) })
-    const includeActivities = include.has('activities')
-    const includeAddresses = include.has('addresses')
-    const includeComments = include.has('comments')
-    const includeDeals = include.has('deals')
-    const includeInteractions = include.has('interactions')
-    const includeTodos = include.has('todos')
-    const plannedPreviewLimit = 5
->>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
     const personDetailCache = isCrudCacheEnabled() ? resolveCrudCache(container) : null
     const personDetailCacheKey = personDetailCache
       ? buildPersonDetailCacheKey({
@@ -599,13 +578,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           selectedOrganizationId: (scope?.selectedId ?? auth.orgId) ?? null,
           scopedOrganizationIds: Array.isArray(scope?.filterIds) ? scope.filterIds : [],
           interactionMode,
-<<<<<<< HEAD
           includeTokens: Array.from(includeTokens),
-=======
-          includeTokens: Array.from(include),
-          cacheAccess,
           canViewCompanies,
->>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
         })
       : null
     const personDetailCacheTags = personDetailCache
@@ -1387,11 +1361,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Fetch person with related data',
-<<<<<<< HEAD
-      description: 'Returns a person customer record with optional related resources such as addresses, comments, activities, interactions, deals, and todos.',
-=======
-      description: 'Returns a person customer record with optional related resources such as addresses, comments, activities, interactions, deals, and todos. Related data, including linked company fields, is subject to the caller’s view permissions in the person’s organization.',
->>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
+      description: 'Returns a person customer record with optional related resources such as addresses, comments, activities, interactions, deals, and todos. Linked-company fields require company view access in the person’s organization.',
       query: personDetailQuerySchema,
       responses: [
         { status: 200, description: 'Person detail payload', schema: personDetailResponseSchema },

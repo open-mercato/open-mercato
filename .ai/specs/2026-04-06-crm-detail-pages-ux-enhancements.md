@@ -1354,38 +1354,12 @@ Pin an activity:
 
 This section satisfies the root `BACKWARD_COMPATIBILITY.md` deprecation-protocol requirement for every PR that touches contract surfaces. The feat/crm-details-screens branch introduces:
 
-<<<<<<< HEAD
-=======
 ### Linked company view permissions on person details (#9350)
 
 The person detail response adds `canViewCompanies`, evaluated in the person’s organization. The Companies tab and header company link are visible only with `customers.companies.view`. A restricted person response keeps the existing keys and returns empty `companies`, null `company` and `profile.companyEntityId`, zero `counts.companies`, and false `isPrimary`. Its cache key includes the evaluated company permission so a permission change takes effect even when an earlier response is cached.
 
 Both linked-company GET endpoints return 403 when the caller lacks company view access. On the enriched endpoint, `activeDeal` and `clv` are null without `customers.deals.view`. Existing routes, authorized response fields, and the database schema are preserved. `TC-CRM-9350-person-company-permissions.spec.ts` covers authorized access, deal redaction, and company access revocation for the person detail and linked-company APIs.
 
-### Related-data permissions on customer detail (2026-11-21, #9149)
-
-Person and company details use the record’s organization when evaluating view permissions for related data. `customers.activities.view` covers addresses, comments (including `notes`), and activities. `customers.interactions.view` covers interactions, tasks (including `todos`), and planned interaction summaries. `customers.deals.view` covers deal rows and metrics. `customers.people.view` covers linked people in company detail.
-
-Existing relation arrays remain present and return empty arrays when the caller lacks their view permission. Restricted counts return zero, next-interaction fields return null, and the planned preview and restricted KPI entries are omitted. Clients can continue to use the existing detail endpoints, with view access granted through their role or API key. The authorization behavior applies to cached and uncached responses. Regression coverage includes `TC-CRM-9149-detail-view-permissions.spec.ts` and both route cache suites.
-
-The company detail page uses the presence of the server-authorized Active deals count to render the Active deals and Customer value cards and the completed-deals caption. The component's `canViewDeals` prop is optional and defaults to `true` for existing consumers; the company page always passes the server-authorized value explicitly. `TC-CRM-9335-company-kpi-permissions.spec.ts` covers card visibility for users with and without deal access, including a company with zero deals.
-
-### Deprecated deal header inputs (2026-11-10, #8552)
-
-The decluttered deal header (Enhancement 4 revisited) moved stage changes to clickable `PipelineStepper` segments and the Won / Lost buttons to a "Close deal" menu in `DealDetailHeader.secondaryActions`. The component inputs that drove the previous presentation remain accepted and `@deprecated`, with a functional bridge where the input carried behavior:
-
-| Surface | Bridge | Removal |
-| ------- | ------ | ------- |
-| `DealDetailHeader.stageOptions` / `currentStageId` / `onStageChange` / `isStageSaving` | Rendered as a `StageSelectMenu` in the action cluster when `stageOptions` and `onStageChange` are both passed for an open deal; disabled while dirty, saving or a stage change is in flight | Not before one minor release after 0.10.0 |
-| `PipelineStepper.footer` | Rendered under the strip, separated by a rule, with and without stages | Same |
-| `DealClosureActionBar.embedded` | Accepted, no effect (popover trigger, no card) | Same |
-| `CollapsibleGroupProps.fieldCount` (`packages/ui`) | Accepted, no effect | Same |
-
-`DealCreateSidebar` itself was removed on `main` by the create-deal rebuild (#8650), so its `customCount` input needs no bridge here.
-
-`StageSelectMenu` is also what `PipelineStepper` renders below `sm`, so narrow screens keep a quick stage change with the same callback and dirty/saving guards as the desktop strip. Consumer-side regressions: `components/detail/__tests__/{DealDetailHeader,PipelineStepper,DealClosureActionBar,StageSelectMenu}.test.tsx`; browser coverage in `TC-CRM-8552-deal-header-write-paths.spec.ts` (desktop strip and phone-width menu). Release note: `UPGRADE_NOTES.md`.
-
->>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
 ### New contract surfaces (purely additive — no deprecation bridge required)
 
 | Surface | Addition | Notes |

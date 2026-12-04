@@ -62,10 +62,6 @@ jest.mock('../../../../../../lib/personCompanyLinkTable', () => ({
   filterActivePersonCompanyLinks: jest.fn((links: unknown[]) => links),
 }))
 
-jest.mock('@open-mercato/shared/lib/logger', () => ({
-  createLogger: jest.fn(() => ({ error: jest.fn() })),
-}))
-
 import { GET } from '../route'
 import { CustomerDealCompanyLink } from '../../../../../../data/entities'
 

@@ -81,17 +81,13 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
   const formSchema = React.useMemo(() => createPersonEditSchema(), [])
   const fields = React.useMemo(() => createPersonEditFields(t), [t])
 
-<<<<<<< HEAD
   const [data, setData] = React.useState<PersonOverview | null>(null)
-=======
-  const [data, setData] = React.useState<PersonDetailOverview | null>(null)
   const canViewCompanies = data?.canViewCompanies === true
   const hideActivities = Boolean(chrome) && !canViewInteractions
   const hiddenTabIds = React.useMemo(() => [
     ...(hideActivities ? ['activities'] : []),
     ...(canViewCompanies ? [] : ['companies']),
   ], [hideActivities, canViewCompanies])
->>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
   // Mirror the latest `data` into a ref so save handlers always read the current
   // optimistic-lock token (`person.updatedAt`) instead of the value captured in
   // their `useCallback` closure. Without this, a header-field save issued after a
