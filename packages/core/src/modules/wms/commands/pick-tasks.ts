@@ -32,6 +32,7 @@ import {
   type PickTaskStartInput,
 } from '../data/validators'
 import { emitWmsEvent } from '../events'
+import { resolveLocationByCode, resolveLotByNumber } from '../lib/scanResolve'
 import {
   bucketLedgerState,
   recomputeAllocationState,
@@ -167,6 +168,56 @@ async function lockTask(em: EntityManager, ctx: CommandRuntimeContext, taskId: s
   ensureTenantScope(ctx, task.tenantId)
   ensureOrganizationScope(ctx, task.organizationId)
   return task
+}
+
+function mismatch(error: unknown, code: 'location_mismatch' | 'lot_mismatch'): never {
+  if (error instanceof CrudHttpError && error.status === 409 && (error.body as { error?: string }).error === code) {
+    throw error
+  }
+  if (error instanceof CrudHttpError && error.status === 404) {
+    throw new CrudHttpError(409, { error: code })
+  }
+  throw error
+}
+
+async function assertTaskScan(
+  em: EntityManager,
+  scope: Scope,
+  task: PickTask,
+  input: { locationCode?: string; lotNumber?: string },
+) {
+  const warehouseId = relationId(task.warehouse)
+  if (input.locationCode) {
+    if (!warehouseId) throw new CrudHttpError(409, { error: 'location_mismatch' })
+    try {
+      const location = await resolveLocationByCode(em, {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        warehouseId,
+        code: input.locationCode,
+      })
+      if (location.locationId !== task.sourceLocationId) {
+        throw new CrudHttpError(409, { error: 'location_mismatch' })
+      }
+    } catch (error) {
+      mismatch(error, 'location_mismatch')
+    }
+  }
+  if (input.lotNumber) {
+    try {
+      const lot = await resolveLotByNumber(em, {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        catalogVariantId: task.catalogVariantId,
+        lotNumber: input.lotNumber,
+      })
+      if (!task.lotId || lot.lotId !== task.lotId) {
+        throw new CrudHttpError(409, { error: 'lot_mismatch' })
+      }
+    } catch (error) {
+      mismatch(error, 'lot_mismatch')
+    }
+  }
 }
 
 async function requirePackLocation(
@@ -745,6 +796,7 @@ const confirmPickTaskCommand: CommandHandler<PickTaskConfirmInput, ConfirmRespon
       if (task.status !== 'open' && task.status !== 'in_progress') {
         throw new CrudHttpError(409, { error: 'pick_not_actionable' })
       }
+      await assertTaskScan(trx, scope, task, parsed)
       const warehouseId = relationId(task.warehouse)
       if (!warehouseId) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
       const packLocation = await requirePackLocation(trx, ctx, warehouseId, scope)
@@ -888,6 +940,7 @@ const shortPickTaskCommand: CommandHandler<PickTaskShortInput, ShortResponse> = 
       if (task.status !== 'open' && task.status !== 'in_progress') {
         throw new CrudHttpError(409, { error: 'pick_not_actionable' })
       }
+      await assertTaskScan(trx, scope, task, parsed)
       const warehouseId = relationId(task.warehouse)
       if (!warehouseId) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
       const packLocation = await requirePackLocation(trx, ctx, warehouseId, scope)

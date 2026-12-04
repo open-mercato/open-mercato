@@ -63,7 +63,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Short pick task',
-      description: 'Relocates the picked quantity onto the pack location. The remainder returns to reserved unless the reservation is order-cancelled, in which case that remainder is released. A picked quantity of 0 writes no movement. A repeat of the same attempt and quantity returns the original movement id. Allowed for wms.manage_pick_waves, or for wms.execute_picks when the caller is the assignee.',
+      description: 'Relocates the picked quantity onto the pack location. The remainder returns to reserved unless the reservation is order-cancelled, in which case that remainder is released. Optional locationCode and lotNumber must match the task source. A picked quantity of 0 writes no movement. A repeat of the same attempt and quantity returns the original movement id. Allowed for wms.manage_pick_waves, or for wms.execute_picks when the caller is the assignee.',
       requestBody: { contentType: 'application/json', schema: bodySchema },
       responses: [{ status: 200, description: 'Pick shorted', schema: successSchema }],
       errors: [

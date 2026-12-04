@@ -61,7 +61,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Confirm pick task',
-      description: 'Relocates the full requested quantity onto the pack location. On-hand is unchanged in total. A repeat of the same attempt returns the original movement id. Allowed for wms.manage_pick_waves, or for wms.execute_picks when the caller is the assignee.',
+      description: 'Relocates the full requested quantity onto the pack location. On-hand is unchanged in total. Optional locationCode and lotNumber must match the task source. A repeat of the same attempt returns the original movement id. Allowed for wms.manage_pick_waves, or for wms.execute_picks when the caller is the assignee.',
       requestBody: { contentType: 'application/json', schema: bodySchema },
       responses: [{ status: 200, description: 'Pick confirmed', schema: successSchema }],
       errors: [

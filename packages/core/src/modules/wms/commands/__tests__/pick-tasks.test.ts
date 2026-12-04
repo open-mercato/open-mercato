@@ -4,6 +4,7 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   InventoryBalance,
+  InventoryLot,
   InventoryMovement,
   InventoryReservation,
   PickTask,
@@ -49,6 +50,7 @@ const RESERVATION_ID = '77777777-7777-4777-8777-777777777777'
 const BALANCE_ID = '88888888-8888-4888-8888-888888888888'
 const VARIANT_ID = '99999999-9999-4999-8999-999999999999'
 const LOCATION_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+const LOT_ID = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1'
 const TASK_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1'
 const USER_ID = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1'
 const OTHER_USER = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2'
@@ -77,7 +79,27 @@ function createStore(overrides: {
     deletedAt: null,
     type: 'staging',
     isActive: true,
+    code: 'PACK',
     warehouse: { id: WAREHOUSE_ID },
+  }
+  const sourceLocation = {
+    id: LOCATION_A,
+    tenantId: TENANT,
+    organizationId: ORG,
+    deletedAt: null,
+    type: 'bin',
+    isActive: true,
+    code: 'A-01',
+    warehouse: { id: WAREHOUSE_ID },
+  }
+  const lot = {
+    id: LOT_ID,
+    tenantId: TENANT,
+    organizationId: ORG,
+    deletedAt: null,
+    catalogVariantId: VARIANT_ID,
+    lotNumber: 'LOT-1',
+    expiresAt: null,
   }
   const source = {
     id: BALANCE_ID,
@@ -176,6 +198,9 @@ function createStore(overrides: {
     if (entity === PickTask && where.id === TASK_ID) return task
     if (entity === Warehouse && where.id === WAREHOUSE_ID) return warehouse
     if (entity === WarehouseLocation && where.id === PACK_LOCATION_ID) return location
+    if (entity === WarehouseLocation && where.code === 'A-01') return sourceLocation
+    if (entity === WarehouseLocation && where.code === 'PACK') return location
+    if (entity === InventoryLot && where.lotNumber === 'LOT-1') return lot
     if (entity === InventoryReservation && where.id === RESERVATION_ID) return reservation
     if (entity === InventoryBalance && typeof where.id === 'string') return balances.get(where.id) ?? null
     if (entity === InventoryBalance && where.location) {
@@ -412,6 +437,42 @@ describe('pick task assign, start, confirm, and short', () => {
     ).rejects.toMatchObject({ status: 409, body: { error: 'pack_location_missing' } })
     expect(store.source.quantityOnHand).toBe('5')
     expect(store.task.status).toBe('open')
+  })
+
+  it('rejects a scan that does not match the task source and writes nothing', async () => {
+    const wrongLocation = createStore()
+    await expect(
+      commandRegistry.get('wms.pick-tasks.confirm')!.execute(
+        scoped({ locationCode: 'NO-SUCH' }),
+        createCtx(wrongLocation.em, wrongLocation.grants) as never,
+      ),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'location_mismatch' } })
+    expect(wrongLocation.task.status).toBe('open')
+    expect(wrongLocation.movements).toHaveLength(0)
+    expect(wrongLocation.source.quantityOnHand).toBe('5')
+
+    const wrongLot = createStore()
+    wrongLot.task.lotId = LOT_ID
+    await expect(
+      commandRegistry.get('wms.pick-tasks.short')!.execute(
+        scoped({ quantityPicked: 1, lotNumber: 'OTHER-LOT' }),
+        createCtx(wrongLot.em, wrongLot.grants) as never,
+      ),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'lot_mismatch' } })
+    expect(wrongLot.task.status).toBe('open')
+    expect(wrongLot.movements).toHaveLength(0)
+  })
+
+  it('accepts a location and lot scan that resolve to the task source', async () => {
+    const store = createStore()
+    store.task.lotId = LOT_ID
+    const result = await commandRegistry.get('wms.pick-tasks.confirm')!.execute(
+      scoped({ locationCode: 'A-01', lotNumber: 'LOT-1' }),
+      createCtx(store.em, store.grants) as never,
+    ) as { status: string }
+    expect(result.status).toBe('done')
+    expect(store.task.status).toBe('done')
+    expect(store.movements).toHaveLength(1)
   })
 
   it('rejects confirm when the source bucket cannot cover the allocated quantity', async () => {
