@@ -143,6 +143,41 @@ describe('hot-path indexes (#2966)', () => {
     })
   })
 
+  /**
+   * customer_interactions (deal_id) and located customer_addresses (#11485, #10945).
+   *
+   * The deal pipeline-state enricher counts open interactions per deal and the
+   * deal activity list filters by deal_id on every deals list, summary and
+   * kanban request; the deals map joins deal contacts to addresses that have
+   * coordinates. Without these partial indexes both ran sequential scans.
+   */
+  describe('customer_interactions deal and customer_addresses located indexes', () => {
+    it('declares both partial indexes on the customers entities', () => {
+      const source = readEntities('customers')
+      expect(source).toContain(
+        'create index "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deleted_at" is null',
+      )
+      expect(source).toContain(
+        'create index "customer_addresses_located_idx" on "customer_addresses" ("tenant_id", "organization_id", "entity_id") where "latitude" is not null and "longitude" is not null',
+      )
+    })
+
+    it('creates both indexes concurrently in a customers migration', () => {
+      const sql = readAllMigrationSql('customers')
+      expect(sql).toContain(
+        'create index concurrently "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deleted_at" is null',
+      )
+      expect(sql).toContain(
+        'create index concurrently "customer_addresses_located_idx" on "customer_addresses" ("tenant_id", "organization_id", "entity_id") where "latitude" is not null and "longitude" is not null',
+      )
+    })
+
+    it('records both indexes in the customers schema snapshot', () => {
+      expect(readSnapshotIndexNames('customers', 'customer_interactions')).toContain('customer_interactions_deal_idx')
+      expect(readSnapshotIndexNames('customers', 'customer_addresses')).toContain('customer_addresses_located_idx')
+    })
+  })
+
   describe('catalog_product_variant_prices row narrowing (pricing-engine Phase 2b)', () => {
     const indexNames = [
       'catalog_product_variant_prices_customer_idx',
