@@ -6,6 +6,40 @@ function normalizeDecryptedValue(value: unknown): unknown {
   return value
 }
 
+function findKey(target: Record<string, unknown>, field: string): string | null {
+  for (const candidate of fieldNameCandidates(field)) {
+    if (Object.prototype.hasOwnProperty.call(target, candidate)) return candidate
+  }
+  return null
+}
+
+/**
+ * Applies the declared fields to one response item, matching each field on the item and record independently.
+ *
+ * @deprecated Use `createDecryptedFieldsOverlay` for pages with uniform response keys
+ * and matching record keys. Target removal: 0.12.0 at the earliest.
+ */
+export function applyDecryptedFields<T extends Record<string, unknown>>(
+  item: T,
+  decryptedRecord: object | undefined,
+  encryptedFields: readonly string[],
+): T {
+  if (!decryptedRecord || encryptedFields.length === 0) return item
+  const source = decryptedRecord as Record<string, unknown>
+  let patched: T | null = null
+  for (const field of encryptedFields) {
+    const responseKey = findKey(item, field)
+    const recordKey = findKey(source, field)
+    if (!responseKey || !recordKey) continue
+    const value = normalizeDecryptedValue(source[recordKey])
+    if (value === item[responseKey]) continue
+    patched = patched ?? { ...item }
+    const writable = patched as Record<string, unknown>
+    writable[responseKey] = value
+  }
+  return patched ?? item
+}
+
 /**
  * Each item on the page has the same response keys. Encrypted columns use the
  * same camelCase key in the response and on the ORM entity (`recurrenceRule`
