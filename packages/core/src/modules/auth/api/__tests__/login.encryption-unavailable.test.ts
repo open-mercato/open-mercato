@@ -96,6 +96,28 @@ describe('POST /api/auth/login — no tenant encryption key (D28)', () => {
     expect(reportErrorMock).toHaveBeenCalledWith(cause, expect.objectContaining({ module: 'auth', code: 'auth.encryption_unavailable' }))
   })
 
+  test('an unknown account still gets the generic 401 (D43)', async () => {
+    createRequestContainerMock.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'authService') {
+          return {
+            findUsersByEmail: async () => [],
+            verifyPassword: async () => false,
+          }
+        }
+        if (name === 'eventBus') return { emitEvent: async () => undefined }
+        if (name === 'em') return {}
+        return null
+      },
+    })
+
+    const response = await POST(loginRequest('unknown@example.com'))
+
+    expect(response.status).toBe(401)
+    expect(await response.json()).toEqual({ ok: false, error: 'Invalid email or password' })
+    expect(reportErrorMock).not.toHaveBeenCalled()
+  })
+
   test('reports any other unhandled failure under the generic route code', async () => {
     const cause = new Error('connect ECONNREFUSED')
     createRequestContainerMock.mockResolvedValue(containerWhoseAccountLookupThrows(cause))

@@ -18,6 +18,8 @@ import { mapSecurityEmailUrlError, toSecurityEmailUrl } from '@open-mercato/shar
 import { withTenantHintUrl } from '@open-mercato/core/modules/auth/lib/tenantHint'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
+import { handleAuthRouteError } from '@open-mercato/core/modules/auth/api/routeError'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 const logger = createLogger('auth').child({ component: 'reset' })
 
@@ -57,7 +59,17 @@ export async function POST(req: Request) {
   }
   const c = await createRequestContainer()
   const auth = c.resolve<AuthService>('authService')
-  const resReq = await auth.requestPasswordReset(parsed.data.email)
+  let resReq: Awaited<ReturnType<AuthService['requestPasswordReset']>>
+  try {
+    resReq = await auth.requestPasswordReset(parsed.data.email)
+  } catch (error) {
+    if (!isEncryptionUnavailableError(error)) throw error
+    const { translate } = await resolveTranslations()
+    return handleAuthRouteError(error, {
+      scope: 'auth.reset',
+      message: translate('auth.login.errors.generic', 'An error occurred. Please try again.'),
+    })
+  }
   if (!resReq) return NextResponse.json({ ok: true })
   const { user, token } = resReq
   const resetUrl = withTenantHintUrl(resetUrlTemplate.replace('__token__', token), user.tenantId)
@@ -124,6 +136,7 @@ const passwordResetResponseSchema = z.object({
 })
 
 const passwordResetErrorSchema = z.object({
+  ok: z.literal(false).optional(),
   error: z.string(),
 })
 
@@ -144,7 +157,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid request origin', schema: passwordResetErrorSchema },
         { status: 429, description: 'Too many password reset requests', schema: rateLimitErrorSchema },
-        { status: 500, description: 'Password reset email origin is not configured', schema: passwordResetErrorSchema },
+        { status: 500, description: 'Password reset email origin is not configured, or the tenant encryption key is unavailable', schema: passwordResetErrorSchema },
       ],
     },
   },

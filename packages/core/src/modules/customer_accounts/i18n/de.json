@@ -374,7 +374,6 @@
   "customer_accounts.signup.existing.preview": "A sign-up attempt was made for an email that already has a portal account.",
   "customer_accounts.signup.existing.subject": "You already have a portal account",
   "customer_accounts.signup.existing.title": "You already have a portal account",
-  "customer_accounts.signup.failed": "Die Registrierung konnte nicht abgeschlossen werden. Bitte versuchen Sie es später erneut.",
   "customer_accounts.widgets.accountStatus": "Kontostatus",
   "customer_accounts.widgets.accountStatus.description": "Zeigt den Status des Kundenportal-Kontos in der CRM-Personendetailansicht",
   "customer_accounts.widgets.emailVerified": "E-Mail verifiziert",

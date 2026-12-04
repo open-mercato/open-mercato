@@ -374,7 +374,6 @@
   "customer_accounts.signup.existing.preview": "이미 포털 계정이 있는 이메일로 가입 시도가 있었습니다.",
   "customer_accounts.signup.existing.subject": "이미 포털 계정이 있습니다",
   "customer_accounts.signup.existing.title": "이미 포털 계정이 있습니다",
-  "customer_accounts.signup.failed": "가입을 완료할 수 없습니다. 나중에 다시 시도해 주세요.",
   "customer_accounts.widgets.accountStatus": "계정 상태",
   "customer_accounts.widgets.accountStatus.description": "CRM 담당자 세부정보에 고객 포털 계정 상태 표시",
   "customer_accounts.widgets.emailVerified": "이메일 확인됨",
