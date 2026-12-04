@@ -13,6 +13,8 @@ const allowlist = new Map<string, string>([
   ['packages/core/src/modules/customer_accounts/lib/customerAuth.ts', NOT_A_COMMAND_CONTEXT],
   ['packages/core/src/modules/customer_accounts/lib/customerAuthServer.ts', NOT_A_COMMAND_CONTEXT],
   ['packages/enterprise/src/modules/database_usage/lib/toolAuthorization.ts', NOT_A_COMMAND_CONTEXT],
+  ['apps/mercato/src/app/api/[...slug]/route.ts', NOT_A_COMMAND_CONTEXT],
+  ['packages/create-app/template/src/app/api/[...slug]/route.ts', NOT_A_COMMAND_CONTEXT],
 ])
 
 const allowlistedSuffixes = ['/frontend/middleware.ts']
