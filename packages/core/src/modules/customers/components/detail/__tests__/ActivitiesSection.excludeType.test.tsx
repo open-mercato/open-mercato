@@ -16,6 +16,7 @@ jest.mock('../hooks/useActivityDeleteAccess', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => 'en',
   useT: () => (key: string, fallback?: string) => fallback ?? key,
 }))
 

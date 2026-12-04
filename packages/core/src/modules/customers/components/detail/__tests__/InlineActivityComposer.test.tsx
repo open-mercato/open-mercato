@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import plDict from '../../../i18n/pl.json'
 import { InlineActivityComposer } from '../InlineActivityComposer'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -40,6 +41,19 @@ describe('InlineActivityComposer', () => {
     expect(textarea.rows).toBe(3)
     expect(textarea.className).toEqual(expect.stringContaining('min-h-[72px]'))
     expect(textarea.className).toEqual(expect.stringContaining('resize-none'))
+  })
+
+  it('formats the selected date in the composer using the app locale', () => {
+    renderWithProviders(
+      <InlineActivityComposer entityType="person" entityId="person-1" />,
+      { locale: 'pl', dict: plDict },
+    )
+
+    fireEvent.change(screen.getByLabelText(/\d{2}:\d{2}/), {
+      target: { value: '2036-11-10T16:05' },
+    })
+
+    expect(screen.getByText('10 lis, 16:05')).toBeInTheDocument()
   })
 
   it('shows the MiniWeekCalendar by default (hideWeekPreview=false)', () => {

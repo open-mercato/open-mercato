@@ -46,6 +46,15 @@ function createActivity(overrides: Partial<InteractionSummary> = {}): Interactio
   }
 }
 
+it('formats the card date and time using the app locale', () => {
+  const localTimestamp = new Date(2036, 10, 10, 16, 5).toISOString()
+  const activity = createActivity({ occurredAt: localTimestamp })
+  renderWithProviders(<ActivityCard activity={activity} />, { locale: 'pl', dict: plDict })
+
+  expect(screen.getByText('10 lis')).toBeInTheDocument()
+  expect(screen.getByText('16:05')).toBeInTheDocument()
+})
+
 describe('ActivityCard', () => {
   it('renders call details, AI actions, and participant direction', () => {
     renderWithProviders(<ActivityCard activity={createActivity()} />)
