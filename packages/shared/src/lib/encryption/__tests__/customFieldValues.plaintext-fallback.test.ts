@@ -1,3 +1,4 @@
+import { decryptWithAesGcm } from '../aes'
 import { isCrudHttpError } from '../../crud/errors'
 import type { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 import {
@@ -139,9 +140,11 @@ describe('encryptCustomFieldValue with an unavailable tenant key', () => {
     expect((error as { headers?: Record<string, string> }).headers).toBeUndefined()
   })
 
-  it('fails with an internal error naming the method when a replacement service lacks requireWriteDek', async () => {
+  it('seals through the bridge when a replacement service lacks requireWriteDek (D42)', async () => {
     const legacy = { isEnabled: () => true, getWriteDek: async () => ({ key: fixedKey }) } as unknown as TenantDataEncryptionService
-    await expect(encryptCustomFieldValue('protected', 'tenant-1', legacy)).rejects.toThrow(/\[internal\].*requireWriteDek/)
+    const sealed = await encryptCustomFieldValue('protected', 'tenant-1', legacy)
+    expect(sealed).not.toBe('protected')
+    expect(decryptWithAesGcm(String(sealed), fixedKey)).toBe('protected')
   })
 
   it.each(['getWriteDek', 'createDek'])('maps a failing %s call to an unavailable-key error', async (method) => {

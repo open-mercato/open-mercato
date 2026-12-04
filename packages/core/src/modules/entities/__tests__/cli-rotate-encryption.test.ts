@@ -231,14 +231,31 @@ describe('entities rotate-encryption-key CLI', () => {
     expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(true)
     expect(previous.createTenantDek).not.toHaveBeenCalled()
     expect(target.createTenantDek).not.toHaveBeenCalled()
-    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kms: target, pinnedProvider: true }))
+    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kms: target, strictProvider: true }))
   })
 
-  it('leaves the unprotected rotation on the configured provider, not a pinned one', async () => {
+  it('builds a strictProvider service on the configured provider for an unprotected rotation (D41)', async () => {
     singleMapFixture()
     execute.mockResolvedValueOnce([]).mockResolvedValueOnce([])
     await cli.find(command => command.command === 'rotate-encryption-key')!.run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1'])
-    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ pinnedProvider: false }))
+    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ strictProvider: true, isolatedKeyCache: false }))
+  })
+
+  it('aborts without overwriting a sealed row when the key is lost mid-run under plaintext (D41)', async () => {
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    try {
+      singleMapFixture()
+      const previous = { isHealthy: () => true, getTenantDek: jest.fn(async (tenantId: string) => ({ tenantId, key: 'vault-source-fixture-key', fetchedAt: 0 })), createTenantDek: jest.fn() }
+      const target = { isHealthy: () => true, getTenantDek: jest.fn(async (tenantId: string) => ({ tenantId, key: 'target-fixture-key', fetchedAt: 0 })), createTenantDek: jest.fn() }
+      mockProtectionService = { protect: async (_context, operation) => { await operation({ kms: target, previousKms: previous }) } }
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'row-1', resource_id: shapeValidCiphertext('old'), context_json: null }])
+      ;(decryptWithAesGcm as jest.Mock).mockReturnValueOnce('retained logical value')
+      encryptEntityPayload.mockRejectedValueOnce(Object.assign(new Error('[internal] encryption unavailable'), { status: 503 }))
+      await expect(cli.find(command => command.command === 'rotate-encryption-key')!.run(['--tenant', 'tenant-1', '--org', 'org-1'])).rejects.toBeDefined()
+      expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(false)
+    } finally {
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    }
   })
 
   it.each([

@@ -1,6 +1,7 @@
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
 import { decryptCustomFieldValue, decryptWithOtherReadKeys, encryptCustomFieldValue, seedWriteKeyCache } from './customFieldValues'
-import { assertEncryptionServiceMethod, type TenantDataEncryptionService } from './tenantDataEncryptionService'
+import type { TenantDataEncryptionService } from './tenantDataEncryptionService'
+import { requireServiceWriteDek } from './serviceKeys'
 import { EncryptionUnavailableError } from './encryptionUnavailableError'
 import { resolveEncryptionRetryAfterSeconds } from './kms'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from './toggles'
@@ -35,8 +36,7 @@ export async function encryptCustomEntityDocument(
     if (resolveEncryptionUnavailablePolicy() === 'plaintext') return doc
     throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
   }
-  assertEncryptionServiceMethod(service, 'requireWriteDek')
-  const dek = await service.requireWriteDek(tenantId)
+  const dek = await requireServiceWriteDek(service, tenantId)
   if (!dek) return doc
   const cache = new Map<string | null, string | null>()
   seedWriteKeyCache(cache, tenantId, dek.key)

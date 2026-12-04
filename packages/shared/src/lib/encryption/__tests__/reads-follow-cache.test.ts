@@ -201,7 +201,7 @@ describe('reads under a KMS whose lookup throws (D32, D37)', () => {
       },
       createTenantDek: async () => null,
     }
-    const service = new TenantDataEncryptionService(buildEm() as never, { kms, isolatedKeyCache: true, pinnedProvider: true })
+    const service = new TenantDataEncryptionService(buildEm() as never, { kms, isolatedKeyCache: true, strictProvider: true })
 
     await expect(service.decryptEntityPayload(entityId, { secret: seal('secret', keyA) }, tenantA)).rejects.toBe(driverError)
   })

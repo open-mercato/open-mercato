@@ -42,15 +42,15 @@ import {
   isTenantDataEncryptionEnabled,
   resolveEncryptionUnavailablePolicy,
 } from '@open-mercato/shared/lib/encryption/toggles'
-import { resolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
+import {
+  requireServiceWriteDek,
+  resolveServiceReadDeks,
+  type WriteKeyService,
+} from '@open-mercato/shared/lib/encryption/serviceKeys'
 
 /** The subset of `TenantDataEncryptionService` this needs. */
-type EncryptionServiceLike = TenantKeyService & {
+type EncryptionServiceLike = WriteKeyService & {
   isEnabled(): boolean
-  requireWriteDek?(
-    keyId: string | null | undefined,
-    options?: { createIfMissing?: boolean },
-  ): Promise<{ key: string } | null>
 }
 
 export type AdapterSecretField = { name: string; secret?: boolean }
@@ -87,8 +87,8 @@ function resolveEncryptionService(container: AwilixContainer): EncryptionService
  * stored as is and reported `encrypted: false`. A missing tenant id keeps today's result (`null`).
  *
  * The pre-save preview never provisions and never throws: creating key material is a KMS state
- * change, not a lookup (#5950). A registered service that lacks `requireWriteDek()` is a wiring
- * error: the save throws instead of degrading to plaintext, and the preview answers "not encrypted".
+ * change, not a lookup (#5950). A replacement service without `requireWriteDek()` goes through the
+ * `serviceKeys.ts` bridge with the same rules (D42).
  */
 async function resolveDek(
   container: AwilixContainer,
@@ -98,9 +98,9 @@ async function resolveDek(
   if (!tenantId) return null
   const service = resolveEncryptionService(container)
   if (!options.createIfMissing) {
-    if (!service || typeof service.requireWriteDek !== 'function') return null
+    if (!service) return null
     try {
-      return (await service.requireWriteDek(tenantId, { createIfMissing: false }))?.key ?? null
+      return (await requireServiceWriteDek(service, tenantId, { createIfMissing: false }))?.key ?? null
     } catch {
       return null
     }
@@ -109,12 +109,7 @@ async function resolveDek(
     if (!isTenantDataEncryptionEnabled() || resolveEncryptionUnavailablePolicy() === 'plaintext') return null
     throw new EncryptionUnavailableError()
   }
-  if (typeof service.requireWriteDek !== 'function') {
-    throw new Error(
-      '[internal] tenantEncryptionService has no requireWriteDek(); refusing to store web-search adapter secrets in plaintext',
-    )
-  }
-  return (await service.requireWriteDek(tenantId))?.key ?? null
+  return (await requireServiceWriteDek(service, tenantId))?.key ?? null
 }
 
 /**
