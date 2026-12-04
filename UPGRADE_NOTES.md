@@ -45,6 +45,39 @@ Phase 1 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. N
 
 **Deprecated key getters (module authors).** `TenantDataEncryptionService.getDek()` and `createDek()` are `@deprecated`; the `KmsService.getTenantDek()`/`createTenantDek()` members are marked "do not call directly". All keep today's results until at least 0.14.0. Decrypt with `getReadDeks(keyId)` (or `resolveReadDeks(kms, keyId)`), trying each key in order; choose the key a write seals under with `getWriteDek(keyId)` (or `resolveWriteDek(kms, keyId, { createIfMissing })`). A custom `KmsService` may add the optional `getTenantReadDeks(tenantId)` to offer more read keys; without it only `getTenantDek` is used. A KMS that adds it should also implement `getCachedTenantDek(tenantId)`: integration credentials report a blob no key opens as `undecryptable` (re-enter in the form) only when that method returns the current key, and as `no-dek` (503) otherwise. `resolveTenantWriteDek` is consulted only by the `resolveWriteDek(kms, …)` helper in this release; `getWriteDek` keeps the legacy selection until the strict write resolver ships. New additive members: `TenantDataEncryptionService.getCurrentReadDek(keyId)` (the first read key, without listing the others), the `DecryptStatus` type and optional `status` arguments on `decryptEntityPayload`, `decryptIndexDocForSearch`, `decryptIndexDocCustomFields` and `DecryptCustomFieldOptions`. A replacement encryption service registered in DI must implement `getReadDeks` and `getWriteDek`: custom-field and audit-log reads call them instead of `getDek`. Custom-field reads use `getCurrentReadDek` when present and otherwise the first key of `getReadDeks`. A replacement that only implements the deprecated `getDek()` makes custom-entity queries holding encrypted values fail with an `[internal]` error (code `query_index.custom_entity_document_service_incompatible`) instead of returning them still encrypted. Saving web-search adapter settings fails when the enabled service has no `getWriteDek` (the secret was stored in plaintext before). A subclass that overrides `getDek()` is still used by entity-field encryption and decryption and by `getReadDeks()`; `getWriteDek()` and `getCurrentReadDek()` do not call it, so override those two as well.
 
+<a id="fail-closed-read-scope-audit-logs"></a>
+
+## Audit-log reads take a required `ReadScope`; `list` / `count` deprecated
+
+The audit-log services gain scoped read methods that require a branded `ReadScope` (`@open-mercato/shared/lib/auth/readScope`). A missing or empty scope can no longer read as "no restriction". Spec: `.ai/specs/2026-11-23-fail-closed-service-read-scope.md`. No database migration or configuration change is required.
+
+- **New methods.** `ActionLogService.listScoped(scope, filters)`, `ActionLogService.countScoped(scope, filters)` and `AccessLogService.listScoped(scope, filters)`. The filter types `ActionLogScopedFilters` and `AccessLogScopedFilters` (exported from `@open-mercato/core/modules/audit_logs/data/validators`, together with `actionLogListQuerySchema`) no longer accept `tenantId`, `organizationId` or `organizationIds`. A `none` scope returns an empty page (or `0`) without querying.
+- **Deprecated.** `ActionLogService.list` / `count` and `AccessLogService.list` keep their signature and behavior; they are removed no earlier than 0.13.0.
+
+  ```ts
+  // Before
+  await actionLogService.list({ tenantId, organizationId, resourceKind: 'sales.order', resourceId })
+
+  // After: request handlers
+  import { resolveReadScope } from '@open-mercato/core/modules/directory/utils/readScope'
+  const { scope } = await resolveReadScope({ container, auth, request: req, requestedOrganizationId })
+  await actionLogService.listScoped(scope, { resourceKind: 'sales.order', resourceId })
+
+  // After: a read that follows a record you already authorized
+  import { recordReadScope } from '@open-mercato/shared/lib/auth/readScope'
+  await actionLogService.listScoped(recordReadScope({ tenantId: order.tenantId, organizationId: order.organizationId }), { resourceKind: 'sales.order', resourceId: order.id })
+
+  // After: workers and CLI (no request principal)
+  import { systemScope } from '@open-mercato/shared/lib/auth/readScope'
+  await actionLogService.listScoped(systemScope({ tenantId }), { resourceKind: 'sales.order' })
+  ```
+
+- **Access log, explicitly empty organization scope (D2).** `GET /api/audit_logs/audit-logs/access` now answers `200` with an empty page (`items: []`, `total: 0`) for an unrestricted caller whose organization scope is explicitly empty: a user whose home organization no longer exists (it used to see rows of that organization, or of any organization named in `?organizationId=`), or a user with no home organization and a malformed organization cookie (it used to see rows of every organization of the tenant). `actions` and `actions/export` already answer `403` for both.
+  - Action for operators: give users whose home organization was deleted a live home organization (or repair the user record) so their audit reads work again.
+  - Action for integrators: an empty `access` page for such a principal is expected; do not treat it as an outage. Status codes, parameters and response fields are unchanged.
+- **Apps that replace the services in DI.** The three audit-log routes, the customers deal stage fallback and the warranty replacement-order undo check read through a bridge (`@open-mercato/core/modules/audit_logs/lib/readScopeBridge`). A registered `actionLogService` / `accessLogService` without `listScoped` keeps working: the bridge maps the scope onto the deprecated `list` (an empty page for `none`) and logs one warning per process. Add `listScoped` / `countScoped` before `list` is removed. Sales document history still calls the deprecated `list`.
+- **Apps that subclass the services.** A subclass that overrides `list` without overriding `listScoped` keeps its override: the bridge detects it, calls `list` and logs one warning per process. The same holds for an `ActionLogService` subclass that overrides only `count`: the deprecated `list` still takes its total from `this.count(...)`. `ActionLogService.listByCorrelationKeys` keeps calling `list` when `list` or `count` is overridden. Move that logic to `listScoped` / `countScoped` before the removal.
+
 ## Message attachment participant access control (#11545)
 
 Attachments owned by or assigned to `messages:message` now enforce the `messages.message-attachments` owner access resolver across all attachment routes (`/api/attachments/file/:id`, `/api/attachments/image/:id/...`, `/api/attachments`, `/api/attachments/library`, `/api/attachments/library/:id`, `/api/attachments/transfer`, `/api/attachments/structure/:id`) and direct readers (`ai_assistant`, `messages` link helpers). Previously, any authenticated same-organization user with an attachment UUID could download or inspect another user's private internal message attachment.

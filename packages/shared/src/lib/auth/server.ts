@@ -11,6 +11,9 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { isKmsDriverError } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { isSuperAdminAuth } from './superAdmin'
+
+export { isSuperAdminAuth }
 
 function readRequestPathname(req: Request): string | null {
   try {
@@ -176,11 +179,6 @@ function resolveOrganizationOverride(raw: string | undefined): CookieOverride {
     return { applied: true, value: null }
   }
   return { applied: true, value: trimmed }
-}
-
-function isSuperAdminAuth(auth: AuthContext | null | undefined): boolean {
-  if (!auth) return false
-  return (auth as Record<string, unknown>).isSuperAdmin === true
 }
 
 function applySuperAdminScope(
