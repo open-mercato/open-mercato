@@ -276,7 +276,7 @@ describe('credentials read keys (KMS-unavailable spec Phase 1)', () => {
   })
 })
 
-describe('credentials under an explicit KMS driver with read keys and no key cache (spec D22)', () => {
+describe('credentials under an explicit KMS driver with read keys and no key cache (credentials rule 6)', () => {
   const driverId = 'example/read-keys'
   const savedEnv = { ...process.env }
 
@@ -340,6 +340,14 @@ describe('credentials under an explicit KMS driver with read keys and no key cac
     storedRow(sealedBothLayers({ apiKey: 'x' }, generateDek()))
     await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms, validate }))
       .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'row-1' })
+  })
+
+  it('an empty listing from the driver stays no-dek', async () => {
+    const kms = await selectDriver(async () => [])
+    storedRow(sealedEnvelope({ apiKey: 'x' }, generateDek()))
+
+    expect(kms.readKeyListingIsComplete).toBe(true)
+    await expectReason(createCredentialsService(createEm().em as never, null, { kms }).getRaw('gateway_test', scope), 'no-dek')
   })
 
   it.each(wrappers)('a throwing listing stays no-dek through %s', async (_label, wrap) => {
