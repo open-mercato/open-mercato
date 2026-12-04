@@ -59,32 +59,32 @@ Phase 2 of the spec, Steps 1–13 including 10a. The spec's Phase 2 section is a
 
 ### Phase 1: Foundations
 
-- [ ] 1.1 Characterization tests for today's plaintext-on-no-key behaviour
-- [ ] 1.2 Unavailable policy resolver and jest test key — baaff20f99 (resolver; jest key pending)
+- [x] 1.1 Characterization tests for today's plaintext-on-no-key behaviour — 99d0f5b362
+- [x] 1.2 Unavailable policy resolver and jest test key — baaff20f99, 20d792bc07
 - [x] 1.3 EncryptionUnavailableError and CrudHttpError headers — baaff20f99, d7b91357fc
 
 ### Phase 2: Write enforcement
 
-- [ ] 2.1 requireWriteDek and encryptEntityPayload write path
-- [ ] 2.2 Subscriber write decision
-- [ ] 2.3 Remaining write paths, route mapping and isEnabled gate
-- [ ] 2.4 Write-key pin for commands and access-log pre-check
+- [x] 2.1 requireWriteDek and encryptEntityPayload write path — 2e5708f850, 38e3c9a8cd
+- [x] 2.2 Subscriber write decision — 4af90406a2
+- [x] 2.3 Remaining write paths, route mapping and isEnabled gate — 61a3c3c8a3, 5ed0950b1b, a0c6a5adcf
+- [x] 2.4 Write-key pin for commands and access-log pre-check — df5242d2d9
 
 ### Phase 3: Reads follow the cache
 
-- [ ] 3.1 Cache-only read keys and moved decrypt gates
+- [x] 3.1 Cache-only read keys and moved decrypt gates — 821cbc7ab6
 
 ### Phase 4: Integration coverage
 
-- [ ] 4.1 Fake-Vault pg integration tests
+- [x] 4.1 Fake-Vault pg integration tests — 0167c91474
 
 ### Phase 5: Boot, init and fresh install
 
 - [x] 5.1 Boot banner — 24fbb89c48
-- [ ] 5.2 mercato init preflight and DEK-first tenant setup — 3a40429400 (CLI part; setupInitialTenant pending)
+- [x] 5.2 mercato init preflight and DEK-first tenant setup — 3a40429400, cb9b452df3, 0b6ae20674
 - [x] 5.3 Fresh-install key fill — 2993098769
 - [x] 5.4 Compose env mapping — 545535d0ed
 
 ### Phase 6: Docs and agent rules
 
-- [ ] 6.1 Docs, upgrade notes, BC entry and shared agent rules
+- [x] 6.1 Docs, upgrade notes, BC entry and shared agent rules — f1172bc4f5, 9070ae77c3
