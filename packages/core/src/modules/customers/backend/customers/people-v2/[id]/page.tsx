@@ -39,6 +39,7 @@ import { DealsSection } from '../../../../components/detail/DealsSection'
 import { TasksSection } from '../../../../components/detail/TasksSection'
 import type { TagSummary } from '../../../../components/detail/types'
 import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../../components/detail/ScheduleActivityDialog'
+import { resolveActivityStartOnDay } from '../../../../components/detail/schedule/useScheduleFormState'
 import { PersonDetailHeader } from '../../../../components/detail/PersonDetailHeader'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
 import { PersonDetailTabs, PERSON_DETAIL_TAB_IDS, resolveLegacyTab, type PersonTabId } from '../../../../components/detail/PersonDetailTabs'
@@ -60,7 +61,6 @@ import { isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
-const HIDDEN_INTERACTION_TABS = ['activities']
 
 type PersonDetailOverview = PersonOverview & {
   person: PersonOverview['person'] & { createdByUserId?: string | null }
@@ -76,6 +76,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
   const { payload: chrome } = useBackendChrome()
   const grantedFeatures = chrome?.grantedFeatures ?? []
   const canViewInteractions = hasFeature(grantedFeatures, 'customers.interactions.view')
+  const canManageInteractions = hasFeature(grantedFeatures, 'customers.interactions.manage')
   const canViewRoles = hasFeature(grantedFeatures, 'customers.roles.view')
   const isMobile = useIsMobile()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -87,6 +88,12 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
   const fields = React.useMemo(() => createPersonEditFields(t), [t])
 
   const [data, setData] = React.useState<PersonDetailOverview | null>(null)
+  const canViewCompanies = data?.canViewCompanies === true
+  const hideActivities = Boolean(chrome) && !canViewInteractions
+  const hiddenTabIds = React.useMemo(() => [
+    ...(hideActivities ? ['activities'] : []),
+    ...(canViewCompanies ? [] : ['companies']),
+  ], [hideActivities, canViewCompanies])
   // Mirror the latest `data` into a ref so save handlers always read the current
   // optimistic-lock token (`person.updatedAt`) instead of the value captured in
   // their `useCallback` closure. Without this, a header-field save issued after a
@@ -260,8 +267,11 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     }),
   )
 
-  const openNewScheduleDialog = React.useCallback(() => {
-    setScheduleEditData(null)
+  const openNewScheduleDialog = React.useCallback((selectedDate?: unknown) => {
+    setScheduleEditData(selectedDate instanceof Date ? {
+      id: '',
+      scheduledAt: resolveActivityStartOnDay('meeting', selectedDate).toISOString(),
+    } : null)
     setScheduleDialogOpen(true)
   }, [])
 
@@ -531,7 +541,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
             onDelete={handleFormDelete}
             isDirty={isDirty}
             isSaving={isSaving}
-            onOpenCompaniesTab={() => handleTabChange('companies')}
+            onOpenCompaniesTab={canViewCompanies ? () => handleTabChange('companies') : undefined}
             onDataReload={() => { loadData().catch((err) => logger.warn('onDataReload failed', { component: 'people-v2', err })) }}
             onFocusField={(fieldName) => {
               const selectorMap: Record<string, string> = {
@@ -580,14 +590,14 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                 activeTab={activeTab}
                 onTabChange={handleTabChange}
                 isLoadingInjectedTabs={injectedTabsLoading}
-                hiddenTabIds={chrome && !canViewInteractions ? HIDDEN_INTERACTION_TABS : undefined}
+                hiddenTabIds={hiddenTabIds}
                 injectedTabs={injectedTabs.map((tab) => ({ id: tab.id, label: tab.label, icon: tab.icon, priority: tab.priority }))}
                 activitiesCount={interactionCount}
                 dealsCount={dealCount}
                 companiesCount={companyCount}
                 addressesCount={data?.counts?.addresses ?? 0}
                 tasksCount={todoCount}
-                sectionAction={sectionAction}
+                sectionAction={activeTab === 'tasks' && !canManageInteractions ? null : sectionAction}
               >
                 <div className="min-w-0">
                 {(() => {
@@ -647,7 +657,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                     )
                   }
 
-                  if (activeTab === 'companies') {
+                  if (activeTab === 'companies' && canViewCompanies) {
                     return (
                       <PersonCompaniesSection
                         personId={personId}
@@ -681,6 +691,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                       <TasksSection
                         entityId={personId}
                         initialTasks={[]}
+                        readOnly={!canManageInteractions}
                         useCanonicalInteractions={useCanonicalInteractions}
                         runGuardedMutation={runMutationWithContext}
                         onDataRefresh={loadData}

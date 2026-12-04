@@ -755,6 +755,7 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
     const conversation = seedConversation(store)
     store.table(ChannelThreadMapping).push({
       id: randomUUID(),
+      channelId: CHANNEL_ID,
       externalConversationId: conversation.id,
       messageThreadId: randomUUID(),
       tenantId: TENANT_ID,

@@ -3,6 +3,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ t: (_key: string, fallback: string) => fallback }),
+}))
+
 jest.mock('../mutation-guards', () => {
   class ChannelMutationBlockedError extends Error {
     errors: Record<string, string> = {}
@@ -23,6 +27,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { sendAsUser } from '../send-as-user'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { composeMessageSchema } from '@open-mercato/core/modules/messages/data/validators'
 import {
   ChannelThreadMapping,
   CommunicationChannel,
@@ -36,6 +41,7 @@ const TENANT = '550e8400-e29b-41d4-a716-446655440020'
 const ORG = '550e8400-e29b-41d4-a716-446655440030'
 const CHANNEL = '550e8400-e29b-41d4-a716-446655440060'
 const USER = '550e8400-e29b-41d4-a716-446655440070'
+const COLLEAGUE = '550e8400-e29b-41d4-a716-446655440071'
 const THREAD = '550e8400-e29b-41d4-a716-446655440080'
 const PARENT = '550e8400-e29b-41d4-a716-446655440090'
 const OTHER_THREAD = '550e8400-e29b-41d4-a716-446655440081'
@@ -144,6 +150,66 @@ const actor = { userId: USER, tenantId: TENANT, organizationId: ORG }
 function createdLink(created: Created[]): Row | undefined {
   return created.find((row) => row.entity === MessageChannelLink)?.data
 }
+
+describe('sendAsUser: authorizing a different mailbox owner', () => {
+  const colleague = { ...actor, userId: COLLEAGUE }
+
+  beforeEach(() => {
+    mockFindOne.mockReset()
+    enqueue.mockClear()
+  })
+
+  it('requires a policy and records the authorized employee as the message author', async () => {
+    const { container, commandBus, created } = makeContainer()
+    primeStore({ channels: [channel], conversations: [], mappings: [], links: [] })
+    const sendInput = { ...input, channelMetadata: { fromName: 'Chris at Orders' } }
+    const deniedPolicy = jest.fn(async () => false)
+
+    await expect(sendAsUser(container, colleague, sendInput)).resolves.toMatchObject({ ok: false, status: 403 })
+    await expect(sendAsUser(container, colleague, sendInput, { authorizeNonOwner: deniedPolicy }))
+      .resolves.toMatchObject({ ok: false, status: 403 })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+
+    const authorizeNonOwner = jest.fn(async () => true)
+    const result = await sendAsUser(container, colleague, sendInput, { authorizeNonOwner })
+
+    expect(result).toMatchObject({ ok: true, channelId: CHANNEL })
+    expect(authorizeNonOwner).toHaveBeenCalledWith({ id: CHANNEL, userId: USER, providerKey: 'gmail', channelType: 'email' }, colleague)
+    expect(commandBus.execute).toHaveBeenCalledWith('messages.messages.compose', expect.objectContaining({
+      input: expect.objectContaining({ userId: COLLEAGUE, sourceEntityId: CHANNEL }),
+    }))
+    expect(channel.userId).toBe(USER)
+    expect(createdLink(created)?.channelMetadata).toMatchObject({ fromName: 'Chris at Orders' })
+    expect(enqueue).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { channelFields: { userId: null }, status: 403 },
+    { channelFields: { tenantId: 'other-tenant' }, status: 404 },
+    { channelFields: { organizationId: 'other-organization' }, status: 404 },
+  ])('refuses an ineligible mailbox with $status before calling the policy', async ({ channelFields, status }) => {
+    const { container, commandBus } = makeContainer()
+    primeStore({ channels: [{ ...channel, ...channelFields }], conversations: [], mappings: [], links: [] })
+    const authorizeNonOwner = jest.fn(async () => true)
+
+    await expect(sendAsUser(container, colleague, input, { authorizeNonOwner }))
+      .resolves.toMatchObject({ ok: false, status })
+    expect(authorizeNonOwner).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('keeps the active and connected checks for an authorized non-owner', async () => {
+    const { container, commandBus } = makeContainer()
+    primeStore({ channels: [{ ...channel, isActive: false }], conversations: [], mappings: [], links: [] })
+
+    await expect(sendAsUser(container, colleague, input, { authorizeNonOwner: () => true }))
+      .resolves.toMatchObject({ ok: false, status: 409 })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+})
 
 describe('sendAsUser: conversation of a follow-up send', () => {
   beforeEach(() => {
@@ -259,6 +325,48 @@ describe('sendAsUser external email admission', () => {
   beforeEach(() => {
     mockFindOne.mockReset()
     enqueue.mockClear()
+  })
+
+  it('refuses a connected chat channel before composing or enqueuing email', async () => {
+    const { container, commandBus, created } = makeContainer()
+    primeStore({
+      channels: [{ ...channel, providerKey: 'discord', channelType: 'chat' }],
+      conversations: [],
+      mappings: [],
+      links: [],
+    })
+
+    const result = await sendAsUser(container, actor, input)
+
+    expect(result).toEqual({
+      ok: false,
+      status: 422,
+      error: 'Select an email channel to send this message.',
+      fieldErrors: { userChannelId: 'Select an email channel to send this message.' },
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(created).toHaveLength(0)
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it.each([256, 500])('preserves a %i-character subject through compose validation without inventing a recipient name', async (length) => {
+    const { container, commandBus, created } = makeContainer()
+    primeStore({ channels: [channel], conversations: [], mappings: [], links: [] })
+    const subject = 'S'.repeat(length)
+    commandBus.execute.mockImplementationOnce(async (...args: unknown[]) => {
+      const execution = args[1] as { input: unknown }
+      const parsed = composeMessageSchema.parse(execution.input)
+      expect(parsed.subject).toBe(subject)
+      expect(parsed.externalName).toBeUndefined()
+      return { result: { id: 'msg-reply', threadId: THREAD } }
+    })
+
+    const result = await sendAsUser(container, actor, { ...input, subject })
+
+    expect(result).toMatchObject({ ok: true, messageId: 'msg-reply' })
+    expect(created.find((row) => row.entity === ExternalConversation)?.data.subject).toBe(subject)
+    expect(createdLink(created)?.channelMetadata).toMatchObject({ subject })
+    expect(enqueue).toHaveBeenCalledTimes(1)
   })
 
   it('carries all to/cc/bcc recipients into the existing compose boundary', async () => {

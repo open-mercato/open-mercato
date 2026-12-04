@@ -3,10 +3,10 @@
   "budgetBytes": 32768,
   "rootMaxBytes": 31232,
   "chains": {
-    "packages/ai-assistant": 104156,
-    "packages/core": 41412,
-    "packages/core/src/modules/sales": 45874,
+    "packages/ai-assistant": 103382,
+    "packages/core": 40109,
+    "packages/core/src/modules/sales": 44571,
     "packages/shared": 34496,
-    "packages/ui": 35352
+    "packages/ui": 35206
   }
 }
