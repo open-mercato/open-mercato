@@ -1,4 +1,5 @@
 import { registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { SearchIndexer } from '../indexer/search-indexer'
 import { SearchService } from '../service'
 import { SearchStrategy, SearchResult, IndexableRecord, SearchModuleConfig } from '../types'
@@ -408,6 +409,30 @@ describe('SearchService', () => {
       expect(results[0].links).toEqual([
         { href: '/backend/test/rec-123/edit', label: 'Edit', kind: 'secondary' },
       ])
+    })
+
+    it('rethrows an encryption-unavailable error from the presenter enricher so the route answers 503', async () => {
+      const strategy = createMockStrategy({ id: 'test', search: jest.fn().mockResolvedValue([createMockResult()]) })
+      const unavailable = new EncryptionUnavailableError()
+      const service = new SearchService({
+        strategies: [strategy],
+        defaultStrategies: ['test'],
+        presenterEnricher: jest.fn().mockRejectedValue(unavailable),
+      })
+
+      await expect(service.search('test', { tenantId: 'tenant-123' })).rejects.toBe(unavailable)
+    })
+
+    it('keeps the unenriched results when the presenter enricher fails for another reason', async () => {
+      const strategy = createMockStrategy({ id: 'test', search: jest.fn().mockResolvedValue([createMockResult()]) })
+      const service = new SearchService({
+        strategies: [strategy],
+        defaultStrategies: ['test'],
+        presenterEnricher: jest.fn().mockRejectedValue(new Error('boom')),
+      })
+
+      const results = await service.search('test', { tenantId: 'tenant-123' })
+      expect(results.map((result) => result.recordId)).toEqual(['rec-123'])
     })
   })
 

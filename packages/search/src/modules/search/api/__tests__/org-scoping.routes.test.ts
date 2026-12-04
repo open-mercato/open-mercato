@@ -37,6 +37,7 @@ jest.mock('@open-mercato/core/modules/query_index/lib/coverage', () => ({
   writeCoverageCounts: (...args: unknown[]) => mockWriteCoverageCounts(...args),
 }))
 
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { GET as hybridSearchGet } from '../search/route'
 import { GET as globalSearchGet } from '../search/global/route'
 import { GET as indexGet, DELETE as indexDelete } from '../index/route'
@@ -300,5 +301,32 @@ describe('Search API DELETE /api/search/index organizationId scoping (issue #293
     expect(searchIndexer.purgeEntity).toHaveBeenCalledTimes(1)
     const arg = (searchIndexer.purgeEntity as jest.Mock).mock.calls[0][0] as { organizationId?: string | null }
     expect(arg.organizationId).toBeUndefined()
+  })
+})
+
+describe('Search API during a tenant key outage', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 't1', orgId: 'org-A', sub: 'user-1', isSuperAdmin: false })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: 'org-A',
+      filterIds: ['org-A'],
+      allowedIds: ['org-A'],
+      tenantId: 't1',
+    } satisfies MockOrganizationScope)
+  })
+
+  test.each([
+    ['/api/search/search', hybridSearchGet, 'http://localhost/api/search/search?q=test'],
+    ['/api/search/search/global', globalSearchGet, 'http://localhost/api/search/search/global?q=test'],
+  ])('%s answers 503 ENCRYPTION_UNAVAILABLE instead of a generic 500', async (_route, handler, url) => {
+    const searchService = { search: jest.fn().mockRejectedValue(new EncryptionUnavailableError()) }
+    mockCreateRequestContainer.mockResolvedValue(createSearchContainer(searchService))
+
+    const res = await handler(new Request(url))
+
+    expect(res.status).toBe(503)
+    const body = await res.json()
+    expect(body.code).toBe('ENCRYPTION_UNAVAILABLE')
   })
 })

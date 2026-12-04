@@ -11,6 +11,7 @@ import type {
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { mergeAndRankResults } from './lib/merger'
 import { searchError } from './lib/debug'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 /**
  * Default merge configuration.
@@ -294,8 +295,8 @@ export class SearchService {
 
     try {
       return await this.presenterEnricher(results, tenantId, organizationId)
-    } catch {
-      // Enrichment failed, return results as-is
+    } catch (error) {
+      if (isEncryptionUnavailableError(error)) throw error
       return results
     }
   }
