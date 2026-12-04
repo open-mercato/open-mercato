@@ -214,6 +214,24 @@ describe('SearchService', () => {
       expect(results[0].source).toBe('working')
     })
 
+    it('fails the whole search when one strategy throws an encryption-unavailable error (D48)', async () => {
+      const unavailable = new EncryptionUnavailableError()
+      const failingStrategy = createMockStrategy({ id: 'failing', search: jest.fn().mockRejectedValue(unavailable) })
+      const workingStrategy = createMockStrategy({
+        id: 'working',
+        search: jest.fn().mockResolvedValue([createMockResult({ source: 'working' })]),
+      })
+      const presenterEnricher = jest.fn()
+      const service = new SearchService({
+        strategies: [workingStrategy, failingStrategy],
+        defaultStrategies: ['working', 'failing'],
+        presenterEnricher,
+      })
+
+      await expect(service.search('test', { tenantId: 'tenant-123' })).rejects.toBe(unavailable)
+      expect(presenterEnricher).not.toHaveBeenCalled()
+    })
+
     it('should use fallback strategy when no default strategies available', async () => {
       const fallbackStrategy = createMockStrategy({
         id: 'fallback',
@@ -986,6 +1004,14 @@ describe('result visibility filter', () => {
     })
     const results = await createService(filterResults).search('q', { tenantId: 'tenant-123', viewer })
     expect(recordIds(results)).toEqual(['open-1'])
+  })
+
+  it('rethrows an encryption-unavailable error from the hook instead of dropping the hits (D48)', async () => {
+    const unavailable = new EncryptionUnavailableError()
+    const filterResults = jest.fn(async () => {
+      throw unavailable
+    })
+    await expect(createService(filterResults).search('q', { tenantId: 'tenant-123', viewer })).rejects.toBe(unavailable)
   })
 
   it('drops every result of a gated entity when the search has no viewer', async () => {
