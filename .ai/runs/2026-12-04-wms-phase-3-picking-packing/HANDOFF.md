@@ -1,21 +1,22 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-04T14:55:42Z
+**Last updated:** 2026-12-04T15:05:00Z
 **Branch:** feat/wms-phase-3-picking-packing
-**PR:** not yet opened
+**PR:** https://github.com/open-mercato/open-mercato/pull/11674
 **Current phase/step:** Phase 1 Step 1.1
-**Last commit:** 738c4db75b — feat(security): fail-closed ReadScope and audit_logs pilot (spec #10631) (#11603)
+**Last commit:** e6475d8165 — docs(runs): add execution plan for wms-phase-3-picking-packing
 
 ## What just happened
 - Resolved `.ai/specs/2026-04-15-wms-phase-3-picking-packing.md`. No open implementation PR and no Delta section.
 - Routed to `om-auto-create-pr-loop` because the drafted plan has 21 Steps (threshold 20).
-- Cut `feat/wms-phase-3-picking-packing` from `upstream/main` in an isolated worktree.
+- Opened draft PR #11674 from the fork. Implementation has not started.
+- Atomic claim failed: `POST repos/open-mercato/open-mercato/git/commits` returns 404. `mkadziolka` has pull and not push on that repo, so `refs/om-locks/pr-11674` cannot be created. No assignee, label, or claim comment was written.
 
 ## Next concrete action
-- Open the draft PR, then implement Step 1.1: Add pack_location_id to warehouse validators, CRUD, and the warehouse form.
+- Wait for write access on `open-mercato/open-mercato`, then acquire the lock and implement Step 1.1.
 
 ## Blockers / open questions
-- none
+- Claim lock cannot be acquired. The run is stopped before Step 1.1.
 
 ## Environment caveats
 - Dev runtime runnable: unknown
