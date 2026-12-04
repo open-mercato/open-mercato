@@ -853,3 +853,7 @@ STABLE: message attachments require participant access. A bridge leaks private f
 ## 2026-12-03 — #11582
 
 STABLE credentials service throws for a blob no key opens, not `{}`; a bridge would keep callers overwriting unreadable secrets. A replacement `tenantEncryptionService` needs `getReadDeks`, `getWriteDek`. Steps 1–3 [waived by @kmrosiek (PR author)](https://github.com/open-mercato/open-mercato/pull/11582#issuecomment-7384840166). [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).
+
+## 2026-12-03 — #11603
+
+STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
