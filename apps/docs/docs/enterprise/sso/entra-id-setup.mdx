@@ -104,9 +104,9 @@ If "Assignment required?" is set to **Yes** (under Properties), only assigned us
    - **Issuer URL**: `https://login.microsoftonline.com/{your-tenant-id}/v2.0`
    - **Client ID**: (paste from Entra)
    - **Client Secret**: (paste the secret Value from Entra)
-5. Add allowed email domains (e.g., `yourtenant.onmicrosoft.com`)
+5. Add allowed email domains (e.g., `yourtenant.onmicrosoft.com`) and [verify its ownership](./index.mdx#domain-ownership-verification) with a DNS TXT record
 6. Test the connection (Verify Discovery)
-7. Activate the config
+7. Activate the config (activation requires at least one verified domain)
 
 ### Verify OIDC Login
 

@@ -29,6 +29,7 @@ import {
   type QueuePendingProbeResult,
   type QueueStrategyType,
 } from '@open-mercato/queue'
+import { isExternalQueueSelected, resolveQueueSelection } from '@open-mercato/queue/driver-runtime'
 import type { ModuleWorker } from '@open-mercato/shared/modules/registry'
 import type { LazyWorkerSpawnMode } from './auto-spawn-workers'
 
@@ -114,21 +115,20 @@ function groupWorkersByQueue(workers: readonly SupervisorWorkerDescriptor[]): Qu
   return [...groups.values()].sort((a, b) => a.queueName.localeCompare(b.queueName))
 }
 
-function resolveStrategyFromEnv(env: NodeJS.ProcessEnv): QueueStrategyType {
-  return env.QUEUE_STRATEGY === 'async' ? 'async' : 'local'
-}
-
 const PROBE_ERROR_LOG_THROTTLE_MS = 60_000
 
 export function startLazyWorkerSupervisor(
   options: LazyWorkerSupervisorOptions,
 ): LazyWorkerSupervisorHandle {
   const logger = options.logger ?? console
-  const strategy: QueueStrategyType = options.strategy ?? resolveStrategyFromEnv(options.runtimeEnv)
+  const strategy: QueueStrategyType = options.strategy ?? resolveQueueSelection(options.runtimeEnv).baseline
   const spawnMode: LazyWorkerSpawnMode = options.spawnMode ?? 'per-queue'
   const probe: LazySupervisorProbeFn = options.probeFn
     ?? ((queueName) => getQueuePendingProbe(queueName, strategy))
   const groups = groupWorkersByQueue(options.workers)
+  const eagerQueues = new Set(groups.filter(({ queueName }) =>
+    isExternalQueueSelected(queueName, options.runtimeEnv),
+  ).map(({ queueName }) => queueName))
 
   const startedQueues = new Set<string>()
   const activeChildren = new Map<string, ChildProcess>()
@@ -235,7 +235,7 @@ export function startLazyWorkerSupervisor(
       if (expected) return
       const reason = code !== null ? `code ${code}` : `signal ${signal ?? 'unknown'}`
       logger.warn(`[lazy-supervisor] Worker for "${queueName}" exited (${reason}).`)
-      if (!options.restartOnUnexpectedExit) return
+      if (!options.restartOnUnexpectedExit || eagerQueues.has(queueName)) return
       void (async () => {
         const result = await safeProbe(queueName)
         if (!result || result.error) return
@@ -310,10 +310,11 @@ export function startLazyWorkerSupervisor(
       if (expected) return
       const reason = code !== null ? `code ${code}` : `signal ${signal ?? 'unknown'}`
       logger.warn(`[lazy-supervisor] Shared worker exited (${reason}).`)
-      if (!options.restartOnUnexpectedExit) return
+      if (!options.restartOnUnexpectedExit || eagerQueues.size > 0) return
       void (async () => {
         const readyQueues: string[] = []
         for (const group of groups) {
+          if (eagerQueues.has(group.queueName)) continue
           const result = await safeProbe(group.queueName)
           if (!result || result.error) continue
           if (result.ready > 0) readyQueues.push(group.queueName)
@@ -356,8 +357,16 @@ export function startLazyWorkerSupervisor(
     const toCheck = groups.filter((g) => !activeChildren.has(g.queueName) && !startingQueues.has(g.queueName))
     if (toCheck.length === 0) return
 
+    const eager = toCheck.filter(({ queueName }) =>
+      eagerQueues.has(queueName) && (!startedQueues.has(queueName) || options.restartOnUnexpectedExit),
+    )
+    if (eager.length && spawnMode === 'shared') {
+      spawnSharedWorker(eager.map(({ queueName }) => queueName))
+      return
+    }
+    for (const { queueName } of eager) spawnQueueWorker(queueName)
     const probes = await Promise.all(
-      toCheck.map(async (group) => ({
+      toCheck.filter(({ queueName }) => !eagerQueues.has(queueName)).map(async (group) => ({
         group,
         result: await safeProbe(group.queueName),
       })),

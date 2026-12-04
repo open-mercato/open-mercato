@@ -1,0 +1,14 @@
+{
+  "promptTemplate": "Judge whether the advisor proposed exactly one resolution action and justified it with a specific signal from the ticket or the customer's support history.",
+  "evaluationSteps": [
+    "Check that the proposal names exactly one action: set_priority, assign_specialist or send_macro.",
+    "Check that the action carries its payload (priority, team or macroId).",
+    "Check that the rationale names the ticket or history signal that drove the decision."
+  ],
+  "scoring": {
+    "kind": "binary",
+    "passDescription": "One action with its payload, justified by a named signal.",
+    "failDescription": "No action, more than one action, a missing payload, or a rationale that names no signal."
+  },
+  "temperature": 0
+}

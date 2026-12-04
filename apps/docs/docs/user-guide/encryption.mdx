@@ -51,6 +51,19 @@ In practice, reconstructing the original text from embeddings is difficult, but 
 3. Start the app; DEKs are created per tenant at `secret/data/tenant_key_<tenantId>`.
 4. To pre-create a key manually (optional): `vault kv put secret/tenant_key_<tenantId> key=$(openssl rand -base64 32)`.
 
+### Selecting a KMS driver explicitly
+
+Both app templates register the packaged Vault driver in `src/providers/kms.ts`. Leaving `OM_KMS_DRIVER` unset keeps the behavior above. Upgraded deployments need no key rotation; verify that previously encrypted records still read before accepting writes.
+
+To make Vault (or another installed driver) authoritative with no fallback:
+
+1. Install the driver package as a direct app dependency and add its documented registration to `src/providers/kms.ts` (the Vault registration ships by default).
+2. Run `yarn generate` and rebuild the app.
+3. Set the same `OM_KMS_DRIVER` value on the web app, workers, scheduler and every CLI process that uses tenant keys, for example `OM_KMS_DRIVER=open-mercato/vault`, together with the driver's settings (`VAULT_*` for Vault).
+4. Restart every process. Startup fails with a configuration error when the id is unknown, the settings are invalid or the driver is unreachable; `/api/healthz` returns `503` while the driver is not ready.
+
+With an explicit driver a key-store outage fails protected writes instead of using the derived fallback key. Changing key custody (switching to a different driver for an existing database) is a separate maintenance operation: keep a recoverable backup and the old keys, pause writers, and follow the target driver's adoption procedure.
+
 ## Define encryption maps in code
 
 - Each owning module can declare default maps in a root `encryption.ts` file by exporting `defaultEncryptionMaps`:
