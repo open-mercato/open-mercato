@@ -18,6 +18,7 @@ type ConflictBody = {
 const ROUTE = '/api/search/settings/global-search'
 const LOCK_HEADER = 'x-om-ext-optimistic-lock-expected-updated-at'
 const DEFAULT_STRATEGIES = ['fulltext', 'vector', 'tokens']
+const NOT_YET_SAVED_VERSION = new Date(0).toISOString()
 
 async function readSettings(request: APIRequestContext, token: string): Promise<GlobalSearchSettings> {
   const response = await apiRequest(request, 'GET', ROUTE, { token })
@@ -44,7 +45,9 @@ function sorted(values: string[] | undefined): string[] {
  * wins; the second, sent with the now-stale version, gets 409
  * `optimistic_lock_conflict` and does not overwrite the first admin's change. A save
  * without the version header keeps last-write-wins. Self-contained: the tenant's
- * original strategies are restored in `finally`.
+ * original strategies are restored in `finally`. A save sent with the not-yet-saved
+ * version (what the page sends before the tenant row exists) also gets 409 once the
+ * row exists.
  */
 test.describe('TC-SEARCH-021: Global Search strategy settings reject stale saves', () => {
   test('second save with a stale version answers 409 and keeps the first save', async ({ request }) => {
@@ -65,6 +68,12 @@ test.describe('TC-SEARCH-021: Global Search strategy settings reject stale saves
       expect(shared.source).toBe('tenant')
       expect(typeof shared.updatedAt, 'GET exposes the stored version').toBe('string')
       const sharedVersion = shared.updatedAt as string
+
+      const staleFirstSave = await saveSettings(request, token, ['vector'], NOT_YET_SAVED_VERSION)
+      expect(staleFirstSave.status(), 'a page loaded before the tenant row existed gets 409 once it exists').toBe(409)
+      const unchanged = await readSettings(request, token)
+      expect(sorted(unchanged.enabledStrategies)).toEqual(['fulltext', 'tokens'])
+      expect(unchanged.updatedAt).toBe(sharedVersion)
 
       const adminB = await saveSettings(request, token, ['tokens'], sharedVersion)
       expect(adminB.status(), 'first save with the current version succeeds').toBe(200)

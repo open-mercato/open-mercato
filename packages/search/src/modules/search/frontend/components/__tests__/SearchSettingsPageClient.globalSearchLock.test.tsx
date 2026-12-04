@@ -60,6 +60,7 @@ jest.mock('../sections/FulltextSearchSection', () => ({ FulltextSearchSection: (
 jest.mock('../sections/VectorSearchSection', () => ({ VectorSearchSection: () => null }))
 
 import { SearchSettingsPageClient } from '../SearchSettingsPageClient'
+import { GLOBAL_SEARCH_NOT_YET_SAVED_VERSION } from '../../../lib/global-search-config'
 
 const LOCK_HEADER = 'x-om-ext-optimistic-lock-expected-updated-at'
 const VERSION_1 = '2026-12-01T10:00:00.000Z'
@@ -112,6 +113,20 @@ describe('SearchSettingsPageClient Global Search optimistic locking (#11622)', (
 
     expect(mockScopedHeaders[0]).toEqual({ [LOCK_HEADER]: VERSION_1 })
     expect(mockScopedHeaders[1]).toEqual({ [LOCK_HEADER]: VERSION_2 })
+  })
+
+  it('sends the not-yet-saved version while the tenant has no stored row', async () => {
+    respondTo({
+      getVersion: () => null,
+      post: () => ({ ok: true, status: 200, result: { ok: true, enabledStrategies: [], updatedAt: VERSION_1 } }),
+    })
+    renderPage()
+    await waitForLoadedStrategies()
+
+    await act(async () => { fireEvent.click(screen.getByText('toggle-vector')) })
+    await waitFor(() => expect(mockScopedHeaders).toHaveLength(1))
+
+    expect(mockScopedHeaders[0]).toEqual({ [LOCK_HEADER]: GLOBAL_SEARCH_NOT_YET_SAVED_VERSION })
   })
 
   it('reverts the checkboxes and surfaces the conflict bar with a refresh handler on 409', async () => {

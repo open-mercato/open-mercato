@@ -3,6 +3,13 @@ import type { SearchStrategyId } from '@open-mercato/shared/modules/search'
 
 export const GLOBAL_SEARCH_STRATEGIES_KEY = 'global_search_strategies'
 
+/**
+ * Optimistic-lock version a page sends while the tenant has no stored strategies
+ * row yet. Once another admin saves, the row's real `updatedAt` no longer matches
+ * it, so a save from the stale page answers 409 instead of overwriting.
+ */
+export const GLOBAL_SEARCH_NOT_YET_SAVED_VERSION = new Date(0).toISOString()
+
 /** Default strategies when none are configured */
 export const DEFAULT_GLOBAL_SEARCH_STRATEGIES: SearchStrategyId[] = ['fulltext', 'vector', 'tokens']
 
