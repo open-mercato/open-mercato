@@ -1,7 +1,9 @@
 import { expect, test as base, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
-import type { CalendarEventTypeBehavior } from '../calendar-event-types'
+import { randomUUID } from 'node:crypto'
+import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { ACTIVITY_TYPE_DEFAULTS } from '../lib/dictionaryDefaults'
 import type { ScopedCalendarEventType } from '../lib/calendar/eventTypeResolver'
 
 const CATALOG_PATH = '/api/customers/activity-types'
@@ -12,51 +14,70 @@ const TYPE_KEY = 'note'
 const FIRST_LABEL = 'Note (first tab)'
 const STALE_LABEL = 'Note (stale tab)'
 
-type DictionaryRow = {
-  id: string
-  value: string
-  label: string
-  behavior: CalendarEventTypeBehavior | null
-  isInherited: boolean
-  updatedAt: string
+type NoteFixture = {
+  path: string
+  token: string
+  tenantId: string
+  organizationId: string
+  version: string
 }
 
-const test = base.extend<{ note: { path: string; token: string; version: string } }>({
-  note: async ({ request }, runTest) => {
-    const token = await getAuthToken(request, 'admin')
-    const original = await readNoteRow(request, token)
-    expect(original.updatedAt).toBeTruthy()
-    expect(await readNoteType(request, token)).toMatchObject({ updatedAt: null })
+function scopeHeaders(tenantId: string, organizationId: string) {
+  return { Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${organizationId}` }
+}
 
-    const path = `${DICTIONARY_PATH}/${original.id}`
+const test = base.extend<{ note: NoteFixture }>({
+  note: async ({ request }, runTest) => {
+    const token = await getAuthToken(request, 'superadmin')
+    const { tenantId } = getTokenContext(await getAuthToken(request, 'admin'))
+    const defaults = ACTIVITY_TYPE_DEFAULTS.find((entry) => entry.value === TYPE_KEY)
+    if (!defaults) throw new Error('The built-in Note activity type is missing')
+    const organization = await apiRequest(request, 'POST', '/api/directory/organizations', {
+      token,
+      data: { tenantId, name: `QA Note optimistic locking ${randomUUID()}` },
+    })
+    expect(organization.status(), await organization.text()).toBe(201)
+    const { id: organizationId } = await organization.json() as { id: string }
+    const headers = scopeHeaders(tenantId, organizationId)
+    let entryId: string | undefined
+
     try {
-      await runTest({ path, token, version: original.updatedAt })
+      const created = await apiRequest(request, 'POST', DICTIONARY_PATH, {
+        token, headers, data: { ...defaults, behavior: null },
+      })
+      expect(created.status(), await created.text()).toBe(201)
+      const entry = await created.json() as { id: string; updatedAt: string; organizationId: string }
+      entryId = entry.id
+      expect(entry.organizationId).toBe(organizationId)
+      expect(entry.updatedAt).toBeTruthy()
+      const fixture = { path: `${DICTIONARY_PATH}/${entryId}`, token, tenantId, organizationId, version: entry.updatedAt }
+      expect(await readNoteType(request, fixture)).toMatchObject({ updatedAt: null })
+      await runTest(fixture)
     } finally {
-      const current = await readNoteRow(request, token)
-      if (current.label === FIRST_LABEL || current.label === STALE_LABEL) {
-        const restored = await apiRequest(request, 'PATCH', path, {
-          token,
-          headers: { [LOCK_HEADER]: current.updatedAt },
-          data: { label: original.label, behavior: original.behavior },
-        })
-        expect(restored.status()).toBe(200)
-        expect(await readNoteType(request, token)).toMatchObject({ updatedAt: null })
+      try {
+        if (entryId) {
+          const current = await apiRequest(request, 'GET', DICTIONARY_PATH, { token, headers })
+          expect(current.status(), await current.text()).toBe(200)
+          const { items } = await current.json() as { items: Array<{ id: string; updatedAt: string }> }
+          const owned = items.find((item) => item.id === entryId)
+          if (!owned?.updatedAt) throw new Error('Could not find the test-owned Note version for cleanup')
+          const deleted = await apiRequest(request, 'DELETE', `${DICTIONARY_PATH}/${entryId}`, {
+            token, headers: { ...headers, [LOCK_HEADER]: owned.updatedAt },
+          })
+          expect(deleted.status(), await deleted.text()).toBe(200)
+        }
+      } finally {
+        const deleted = await apiRequest(request, 'DELETE', `/api/directory/organizations?id=${organizationId}`, { token })
+        expect(deleted.ok(), await deleted.text()).toBe(true)
       }
     }
   },
 })
 
-async function readNoteRow(request: APIRequestContext, token: string): Promise<DictionaryRow> {
-  const response = await apiRequest(request, 'GET', DICTIONARY_PATH, { token })
-  expect(response.status()).toBe(200)
-  const { items } = await response.json() as { items: DictionaryRow[] }
-  const row = items.find((item) => item.value === TYPE_KEY && !item.isInherited)
-  if (!row) throw new Error('[internal] Expected a seeded local Note activity type row')
-  return row
-}
-
-async function readNoteType(request: APIRequestContext, token: string) {
-  const response = await apiRequest(request, 'GET', CATALOG_PATH, { token })
+async function readNoteType(request: APIRequestContext, { token, tenantId, organizationId }: NoteFixture) {
+  const response = await apiRequest(request, 'GET', `${CATALOG_PATH}?organizationId=${organizationId}`, {
+    token, headers: scopeHeaders(tenantId, organizationId),
+  })
   expect(response.status()).toBe(200)
   const { items } = await response.json() as { items: ScopedCalendarEventType[] }
   return items.find((item) => item.key === TYPE_KEY)
@@ -78,7 +99,12 @@ async function saveNote(page: Page, dialog: Locator, path: string) {
 }
 
 test('TC-CRM-096: first edit of a built-in activity type rejects a stale second save', async ({ page, context, request, note }) => {
-  await login(page, 'admin')
+  await login(page, 'superadmin')
+  const url = process.env.BASE_URL || 'http://localhost:3000'
+  await context.addCookies([
+    { name: 'om_selected_tenant', value: note.tenantId, url, sameSite: 'Lax' },
+    { name: 'om_selected_org', value: note.organizationId, url, sameSite: 'Lax' },
+  ])
   const stalePage = await context.newPage()
   await Promise.all([page.goto(SETTINGS_PATH), stalePage.goto(SETTINGS_PATH)])
   const firstDialog = await openNoteEditor(page)
@@ -96,7 +122,7 @@ test('TC-CRM-096: first edit of a built-in activity type rejects a stale second 
   expect(stale.response?.status()).toBe(409)
   await expect(stalePage.getByTestId('record-conflict-banner')).toBeVisible()
 
-  expect(await readNoteType(request, note.token)).toMatchObject({
+  expect(await readNoteType(request, note)).toMatchObject({
     label: FIRST_LABEL,
     behavior: { fields: { priority: true } },
   })
