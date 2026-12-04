@@ -122,6 +122,16 @@ for (const filename of productionFiles) {
     assert.notEqual(preflight(rendered(filename, { ...settings, LOOKUP_HASH_PEPPER: '' })).status, 0)
   })
 
+  test(`${filename}: an empty driver selector fails the preflight instead of counting as unset`, { skip: !dockerAvailable }, () => {
+    const keys = { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: randomBytes(32).toString('hex'), LOOKUP_HASH_PEPPER: randomBytes(32).toString('hex') }
+    assert.equal(preflight(rendered(filename, keys)).status, 0)
+    for (const blank of ['', '  ', "''"]) {
+      const result = preflight(rendered(filename, { ...keys, OM_KMS_DRIVER: blank }))
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /OM_KMS_DRIVER is set but empty\. Remove it or name a registered driver id/)
+    }
+  })
+
   test(`${filename}: configured Vault works without injecting credentials into a derived key`, { skip: !dockerAvailable }, () => {
     const settings = { VAULT_ADDR: 'https://vault.example.test', VAULT_TOKEN: randomBytes(32).toString('hex'),
       VAULT_KV_PATH: 'tenant-keys/data', VAULT_REQUEST_TIMEOUT_MS: '2500', VAULT_RECOVERY_COOLDOWN_MS: '5000',

@@ -20,6 +20,7 @@ import { readCoverageSnapshot, refreshCoverageSnapshot } from './coverage'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { decryptIndexDocCustomFields } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { canResolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { decryptCustomEntityDocument, isCustomEntityDocumentCiphertext } from '@open-mercato/shared/lib/encryption/customEntityDoc'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
@@ -98,15 +99,16 @@ function customDocumentValue(row: Record<string, unknown>, field: string): unkno
 const SEALED_DOCUMENT_SERVICE_ERROR_CODE = 'query_index.custom_entity_document_service_incompatible'
 
 /**
- * A custom-entity document is opened with the tenant's read keys (`getReadDeks`), so an encryption
- * service that cannot list them leaves every protected value sealed. Returning those values would
+ * A custom-entity document is opened with the tenant's read keys (`getReadDeks`, or the single
+ * `getDek` key of an older replacement), so an encryption
+ * service that offers neither leaves every protected value sealed. Returning those values would
  * hand ciphertext to the caller as if it were the field's content, so the query fails instead. A
  * service that reports encryption as switched off is exempt: sealed values are that state's
  * expected reading.
  */
 function createSealedDocumentServiceError(entity: string): Error {
-  const error = new Error('[internal] QueryEngine: tenantEncryptionService cannot open custom entity documents because it does not implement getReadDeks() and isEnabled()')
-  logger.error('Custom entity documents stay sealed: the registered tenantEncryptionService does not implement getReadDeks() and isEnabled()', { entity })
+  const error = new Error('[internal] QueryEngine: tenantEncryptionService cannot open custom entity documents because it does not implement isEnabled() and either getReadDeks() or getDek()')
+  logger.error('Custom entity documents stay sealed: the registered tenantEncryptionService does not implement isEnabled() and either getReadDeks() or getDek()', { entity })
   try {
     getTelemetryRuntime()?.reportError(error, { module: 'query_index', code: SEALED_DOCUMENT_SERVICE_ERROR_CODE, attributes: { entity } })
   } catch (telemetryError) {
@@ -2475,8 +2477,8 @@ export class HybridQueryEngine implements QueryEngine {
 
     const normalizedFilters = normalizeFilters(opts.filters)
     const encryptionService = resolveDecryptEnabled(opts) ? this.getEncryptionService() : null
-    const documentEncryptionService = encryptionService && 'getReadDeks' in encryptionService
-      && typeof encryptionService.getReadDeks === 'function' && typeof encryptionService.isEnabled === 'function'
+    const documentEncryptionService = encryptionService && typeof encryptionService.isEnabled === 'function'
+      && canResolveServiceReadDeks(encryptionService as TenantKeyService)
       ? encryptionService as TenantDataEncryptionService
       : null
     const definitions = encryptionService ? await this.resolveCustomFieldDefs([entity], opts.tenantId, true) : []

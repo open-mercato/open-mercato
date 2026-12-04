@@ -42,16 +42,15 @@ import {
   isTenantDataEncryptionEnabled,
   resolveEncryptionUnavailablePolicy,
 } from '@open-mercato/shared/lib/encryption/toggles'
+import { resolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 
 /** The subset of `TenantDataEncryptionService` this needs. */
-type EncryptionServiceLike = {
+type EncryptionServiceLike = TenantKeyService & {
   isEnabled(): boolean
   requireWriteDek?(
     keyId: string | null | undefined,
     options?: { createIfMissing?: boolean },
   ): Promise<{ key: string } | null>
-  /** Current key first, then any key still accepted for reads (mid-rotation or fallback-sealed). */
-  getReadDeks(keyId: string | null | undefined): Promise<Array<{ key: string }>>
 }
 
 export type AdapterSecretField = { name: string; secret?: boolean }
@@ -127,7 +126,7 @@ async function resolveReadDeks(container: AwilixContainer, tenantId: string | nu
   const service = resolveEncryptionService(container)
   if (!service || !isEncryptedReadEnabled(service) || !tenantId) return []
   try {
-    return (await service.getReadDeks(tenantId)).map((dek) => dek.key).filter((key) => !!key)
+    return (await resolveServiceReadDeks(service, tenantId)).map((dek) => dek.key).filter((key) => !!key)
   } catch (err) {
     if (isEncryptionUnavailableError(err)) throw err
     return []

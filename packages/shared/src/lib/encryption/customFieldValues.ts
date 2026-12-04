@@ -10,6 +10,7 @@ import {
 import { EncryptionUnavailableError, isEncryptionUnavailableError } from './encryptionUnavailableError'
 import { resolveEncryptionRetryAfterSeconds } from './kms'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from './toggles'
+import { resolveServiceCurrentReadDek } from './serviceKeys'
 
 const logger = createLogger('shared').child({ component: 'encryption' })
 
@@ -80,9 +81,7 @@ async function resolveReadDekKey(
   const scopedTenantId = tenantId ?? null
   if (!service || !isEncryptedReadEnabled(service) || !scopedTenantId) return null
   if (cache?.has(scopedTenantId)) return cache.get(scopedTenantId) ?? null
-  const current = typeof service.getCurrentReadDek === 'function'
-    ? await service.getCurrentReadDek(scopedTenantId)
-    : (await service.getReadDeks(scopedTenantId))[0]
+  const current = await resolveServiceCurrentReadDek(service, scopedTenantId)
   const key = current?.key ?? null
   cache?.set(scopedTenantId, key)
   return key

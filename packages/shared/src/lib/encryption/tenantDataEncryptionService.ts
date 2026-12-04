@@ -451,9 +451,9 @@ export class TenantDataEncryptionService {
   /**
    * @deprecated Use `getReadDeks(keyId)` to decrypt and `getWriteDek(keyId)` to choose the key a
    * write seals under. Kept with today's results (the legacy key selection and cache); removal no
-   * earlier than 0.14.0. Entity-field encrypt/decrypt and `getReadDeks` still resolve the current key
-   * through this method, so a subclass override keeps applying to them; `getWriteDek` and
-   * `getCurrentReadDek` do not call it and must be overridden separately.
+   * earlier than 0.14.0. Entity-field encrypt/decrypt, `getReadDeks`, `getWriteDek` and
+   * `getCurrentReadDek` all resolve the current key through this method, so a subclass override
+   * keeps applying to them.
    */
   async getDek(tenantId: string | null | undefined): Promise<TenantDek | null> {
     return this.getLegacyDek(tenantId)

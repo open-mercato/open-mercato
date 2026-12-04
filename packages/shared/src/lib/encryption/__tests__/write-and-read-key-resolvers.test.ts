@@ -264,6 +264,14 @@ describe('a subclass that overrides the deprecated getDek', () => {
     expect(kms.getTenantDek).not.toHaveBeenCalled()
   })
 
+  it('selects the override key for writes and for the current read key', async () => {
+    const kms = singleKeyKms()
+    const service = buildService(kms)
+    expect((await service.getWriteDek('tenant-a'))?.key).toBe(overrideKey)
+    expect((await service.getCurrentReadDek('tenant-a'))?.key).toBe(overrideKey)
+    expect(kms.getTenantDek).not.toHaveBeenCalled()
+  })
+
   it('never provisions a key on a read when the override has none', async () => {
     const kms = singleKeyKms()
     const service = buildService(kms)
