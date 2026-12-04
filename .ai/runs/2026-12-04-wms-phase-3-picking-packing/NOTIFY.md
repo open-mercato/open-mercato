@@ -29,3 +29,9 @@
 - Commit `03ed26f` makes ASN receive return `409 pack_location_not_inbound` when the target is the warehouse pack location. No stock is written.
 - Targeted tests: asn-receive-serial and asn-receive-putaway-lock passed (13).
 - Next: step 1.3, pick wave and pick task entities with draft CRUD.
+
+## 2026-12-04T16:00:00Z — step 1.3 landed
+- Commit `be159a7` adds `PickWave` and `PickTask`, draft-only wave CRUD, list/detail routes, and ACL `wms.manage_pick_waves` / `wms.execute_picks`.
+- Targeted tests: pick-waves.draft, featureGuard, setup, validators — 67 passed.
+- `yarn db:generate` also emitted an unrelated forms drop and pre-existing idempotency columns. Those were discarded. The snapshot gained only the two new tables.
+- Next: step 1.4, wave release and cancel, and the allocate bucket filter.
