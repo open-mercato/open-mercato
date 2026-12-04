@@ -13,6 +13,9 @@ import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { defaultEncryptionMaps } from '../../encryption'
 import { startFakeVault, type FakeVault } from '../../../../__tests__/support/fake-vault'
+import { verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { resolveCanonicalStaffAuthContext } from '@open-mercato/core/modules/auth/lib/sessionIntegrity'
 
 type RequestContainer = { resolve: (name: string) => unknown }
 
@@ -172,5 +175,25 @@ describeWithPostgres('staff login on a Vault-only instance during a Vault outage
     expect(row.email).not.toBe(EMAIL)
     expect(row.last_login_at).toBeTruthy()
     vault?.setMode('up')
+  }, 60_000)
+
+  it('keeps a session signed in during the outage valid after Vault recovers', async () => {
+    const sharedKeyCaches = TenantDataEncryptionService as unknown as Record<string, Map<string, unknown>>
+    for (const name of ['globalDekCache', 'globalInflightDeks', 'globalReadDekLists', 'globalInflightReadDekLists']) {
+      sharedKeyCaches[name]?.clear()
+    }
+    vault?.setMode('hang')
+    await startAppProcess()
+    const response = await POST(loginRequest({ email: EMAIL, password: PASSWORD, tenantId }))
+    expect(response.status).toBe(200)
+    const cookie = response.headers.getSetCookie().find((entry) => entry.startsWith('auth_token='))
+    const claims = verifyJwt(decodeURIComponent(cookie!.split(';')[0].slice('auth_token='.length))) as AuthContext
+    expect(claims?.email).not.toBe(EMAIL)
+
+    vault?.setMode('up')
+    const recovered = await startAppProcess()
+    const canonical = await resolveCanonicalStaffAuthContext(recovered.orm.em.fork(), claims)
+
+    expect(canonical).toMatchObject({ sub: userId, tenantId, email: EMAIL })
   }, 60_000)
 })

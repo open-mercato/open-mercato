@@ -101,13 +101,19 @@ export async function resolveCanonicalStaffAuthContext(
   }
 
   if (!user || user.isConfirmed === false) return null
+  let canonicalEmail = auth.email
   if (typeof auth.email === 'string' && auth.email !== user.email) {
-    const emailHash = user.emailHash
-    if (
-      !looksLikeEncryptedPayload(user.email)
-      || !emailHash
-      || !emailHashLookupValues(auth.email).includes(emailHash)
-    ) return null
+    if (looksLikeEncryptedPayload(auth.email)) {
+      if (!(await storedEmailMatches(em, user.id, auth.email))) return null
+      if (!looksLikeEncryptedPayload(user.email)) canonicalEmail = user.email
+    } else {
+      const emailHash = user.emailHash
+      if (
+        !looksLikeEncryptedPayload(user.email)
+        || !emailHash
+        || !emailHashLookupValues(auth.email).includes(emailHash)
+      ) return null
+    }
   }
 
   const currentTenantId = normalizeScopeId(user.tenantId ?? null)
@@ -163,12 +169,34 @@ export async function resolveCanonicalStaffAuthContext(
 
   return {
     ...auth,
+    ...(canonicalEmail !== auth.email ? { email: canonicalEmail } : {}),
     sub: user.id,
     tenantId: currentTenantId,
     orgId: currentOrganizationId,
     roles,
     isSuperAdmin,
   }
+}
+
+type StoredUserEmailDatabase = {
+  users: { id: string; email: string | null; deleted_at: Date | null }
+}
+
+/**
+ * A credential minted while the tenant key was unavailable carries the stored ciphertext as its
+ * e-mail claim. Once the key is back the decrypted e-mail no longer equals it, so the claim is
+ * checked against the stored column instead: the ciphertext has a random IV, so only a credential
+ * minted for the current stored value matches.
+ */
+async function storedEmailMatches(em: EntityManager, userId: string, claim: string): Promise<boolean> {
+  const row = await em
+    .getKysely<StoredUserEmailDatabase>()
+    .selectFrom('users')
+    .select('email')
+    .where('id', '=', userId)
+    .where('deleted_at', 'is', null)
+    .executeTakeFirst()
+  return typeof row?.email === 'string' && row.email === claim
 }
 
 function resolveSessionUserId(session: Session): string | null {
