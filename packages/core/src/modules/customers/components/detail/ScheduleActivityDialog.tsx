@@ -260,6 +260,10 @@ export function ScheduleActivityDialog({
     state.recurrenceCount, state.recurrenceEndDate, state.guestPermissions,
   ])
   const initialSnapshotRef = React.useRef<string | null>(null)
+  const editedNullableFields = React.useRef(new Set<'allDay' | 'reminderMinutes' | 'visibility'>())
+  React.useEffect(() => {
+    editedNullableFields.current.clear()
+  }, [open, editData])
   const snapshotOpenKeyRef = React.useRef<string | null>(null)
   const snapshotSettleCountRef = React.useRef(0)
   const closeConfirmPendingRef = React.useRef(false)
@@ -482,7 +486,8 @@ export function ScheduleActivityDialog({
       const preservesNoteDetails = isSaveEdit && isNote && interactionType === editData?.interactionType
       const hiddenFieldValue = isSaveEdit && (keepsCustomType || preservesNoteDetails) ? undefined : null
       const preservesSchedule = isSaveEdit && (keepsCustomType || preservesNoteDetails) && !visibleFields.has('date')
-      const preservesNoteVisibility = preservesNoteDetails && state.visibility === (editData?.visibility ?? 'team')
+      const preservesNoteVisibility = preservesNoteDetails && editData?.visibility !== null
+        && state.visibility === (editData?.visibility ?? 'team')
       const body = state.description.trim() || null
       const bodyChanged = !isSaveEdit || state.description !== (editData?.body ?? '')
       const linkedEntities = state.linkedEntities.map(({ id, type, label }) => ({ id, type, label }))
@@ -492,6 +497,8 @@ export function ScheduleActivityDialog({
           const existing = existingLinks[index]
           return link.id === existing.id && link.type === existing.type && link.label === existing.label
         })
+      const preserveNullableField = (field: 'allDay' | 'reminderMinutes' | 'visibility') =>
+        isSaveEdit && editData?.[field] === null && !editedNullableFields.current.has(field)
       const payload = {
         ...(isSaveEdit ? { id: editData!.id } : {}),
         entityId: payloadEntityId,
@@ -512,7 +519,7 @@ export function ScheduleActivityDialog({
         scheduledAt: preservesSchedule ? undefined : scheduledAt,
         durationMinutes: visibleFields.has('duration') ? (state.allDay ? null : state.duration) : hiddenFieldValue,
         location: visibleFields.has('location') ? (state.location.trim() || null) : hiddenFieldValue,
-        allDay: visibleFields.has('allDay') ? state.allDay : hiddenFieldValue,
+        allDay: preserveNullableField('allDay') ? undefined : visibleFields.has('allDay') ? state.allDay : hiddenFieldValue,
         recurrenceRule: visibleFields.has('recurrence') ? recurrenceRule : hiddenFieldValue,
         recurrenceEnd: visibleFields.has('recurrence') && state.recurrenceEndType === 'date' && state.recurrenceEndDate
           ? new Date(state.recurrenceEndDate).toISOString()
@@ -524,8 +531,10 @@ export function ScheduleActivityDialog({
           : hiddenFieldValue,
         guestPermissions: visibleFields.has('participants') ? (state.participants.length > 0 ? state.guestPermissions : null) : hiddenFieldValue,
         linkedEntities: preservesNoteLinks ? undefined : linkedEntities.length > 0 ? linkedEntities : null,
-        reminderMinutes: visibleFields.has('reminder') ? state.reminderMinutes : hiddenFieldValue,
-        visibility: preservesNoteVisibility ? undefined : visibleFields.has('visibility') ? state.visibility : hiddenFieldValue,
+        reminderMinutes: preserveNullableField('reminderMinutes') ? undefined : visibleFields.has('reminder') ? state.reminderMinutes : hiddenFieldValue,
+        visibility: preservesNoteVisibility || preserveNullableField('visibility')
+          ? undefined
+          : visibleFields.has('visibility') ? state.visibility : hiddenFieldValue,
         ...(Object.keys(customValues).length > 0 ? { customValues } : {}),
       }
       await runGuardedMutation(
@@ -699,7 +708,7 @@ export function ScheduleActivityDialog({
           duration={state.duration}
           setDuration={state.setDuration}
           allDay={state.allDay}
-          setAllDay={state.setAllDay}
+          setAllDay={(value) => { editedNullableFields.current.add('allDay'); state.setAllDay(value) }}
           recurrenceEnabled={state.recurrenceEnabled}
           setRecurrenceEnabled={state.setRecurrenceEnabled}
           recurrenceDays={state.recurrenceDays}
@@ -853,9 +862,9 @@ export function ScheduleActivityDialog({
           visible={visibleFields}
           activityType={presentationType}
           reminderMinutes={state.reminderMinutes}
-          setReminderMinutes={state.setReminderMinutes}
+          setReminderMinutes={(value) => { editedNullableFields.current.add('reminderMinutes'); state.setReminderMinutes(value) }}
           visibility={state.visibility}
-          setVisibility={state.setVisibility}
+          setVisibility={(value) => { editedNullableFields.current.add('visibility'); state.setVisibility(value) }}
         />
         </>}
 
