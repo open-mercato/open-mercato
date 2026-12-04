@@ -20,7 +20,7 @@ export const metadata: ModuleInfo = {
    */
   requires: ['customers', 'customer_accounts', 'business_rules'],
   /**
-   * SOFT: declared now so a CRM-only installation can enable the module; no reader exists in phase 1a.
+   * SOFT: sales/catalog readers arrive later; scheduler registration is already guarded and best-effort.
    *
    * Phase 1a adds the package, the schema and the vocabulary — nothing reads `sales` or `catalog` yet, so this
    * declaration only records the intended optionality. The guarded readers (a capability probe plus the tests
@@ -28,5 +28,5 @@ export const metadata: ModuleInfo = {
    * stack. Until then it does not claim that the later raw-SQL reads already degrade when `sales` or `catalog`
    * is absent.
    */
-  optionalRequires: ['sales', 'catalog'],
+  optionalRequires: ['sales', 'catalog', 'scheduler'],
 }
