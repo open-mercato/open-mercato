@@ -90,7 +90,7 @@ async function withCalendar(
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
     }))
     await openActivityTab(page, kind)
-    const card = page.getByRole('heading', { name: 'Log activity', level: 3, exact: true }).locator('../..')
+    const card = page.getByRole('heading', { name: 'Add activity', level: 3, exact: true }).locator('../..')
     const showPreview = card.getByRole('button', { name: 'Show week preview', exact: true })
     if (await showPreview.isVisible()) await showPreview.click()
     const dates = card.getByRole('group', { name: /November 2026$/ })

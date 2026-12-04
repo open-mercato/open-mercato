@@ -59,7 +59,7 @@ jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () 
   parseDecryptedFieldValue: jest.requireActual('@open-mercato/shared/lib/encryption/tenantDataEncryptionService').parseDecryptedFieldValue,
   TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
     isEnabled: () => true,
-    getDek: (...args: unknown[]) => getDek(...args),
+    getWriteDek: (...args: unknown[]) => getDek(...args),
     encryptEntityPayload: (...args: unknown[]) => encryptEntityPayload(...args),
   })),
   resolveEncryptionKeyId: (entityId: string, keyScope: string | undefined, tenantId: string | null | undefined) =>

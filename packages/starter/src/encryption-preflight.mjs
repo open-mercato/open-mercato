@@ -112,13 +112,20 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
     if (typeof value === 'string') {
       if (ENVELOPE_CANDIDATE.test(value)) {
         if (!encryptionEnabled || !keyId) throw new Error(FAILURE)
-        let dek = keys.get(keyId)
-        if (!dek) {
-          dek = await kms.getTenantDek(keyId)
-          if (!dek) throw new Error(FAILURE)
-          keys.set(keyId, dek)
+        let deks = keys.get(keyId)
+        if (!deks) {
+          const found = typeof kms.getTenantReadDeks === 'function'
+            ? await kms.getTenantReadDeks(keyId)
+            : [await kms.getTenantDek(keyId)]
+          deks = (found ?? []).filter(dek => dek?.key)
+          if (!deks.length) throw new Error(FAILURE)
+          keys.set(keyId, deks)
         }
-        const plaintext = decrypt(value, dek.key)
+        let plaintext = null
+        for (const dek of deks) {
+          plaintext = decrypt(value, dek.key)
+          if (plaintext !== null) break
+        }
         if (plaintext === null) throw new Error(FAILURE)
         ciphertexts += 1
         await inspectValue(plaintext, keyId, depth + 1)
