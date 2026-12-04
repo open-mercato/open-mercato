@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { EnforcementAudience, UserMfaMethod } from '../../data/entities'
+import { EnforcementAudience, MfaEnforcementPolicy, UserMfaMethod } from '../../data/entities'
 import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitSecurityEvent } from '../../events'
@@ -213,7 +213,7 @@ describe('MfaService', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockedFindOneWithDecryption.mockImplementation(async (em, entity, query, options) => {
-      if (entity === UserMfaMethod) return em.findOne(entity, query, options) as never
+      if (entity === UserMfaMethod || entity === MfaEnforcementPolicy) return em.findOne(entity, query, options) as never
       return {
         id: 'user-1',
         tenantId: 'tenant-1',
