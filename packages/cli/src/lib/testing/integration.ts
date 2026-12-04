@@ -530,6 +530,7 @@ function resolveYarnBinary(): string {
 function buildEnvironment(overrides: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return {
     ...process.env,
+    ENABLE_CRUD_API_CACHE: process.env.ENABLE_CRUD_API_CACHE ?? 'true',
     ...overrides,
   }
 }
@@ -2654,7 +2655,6 @@ function buildReusableEnvironment(
     // delivery so event side effects are deterministic for assertions. See the
     // matching OM_EVENTS_SINGLE_DELIVERY note on the app server environment below.
     OM_EVENTS_SINGLE_DELIVERY: process.env.OM_EVENTS_SINGLE_DELIVERY ?? 'false',
-    ENABLE_CRUD_API_CACHE: 'true',
     MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
     MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
     MOCK_INBOUND_WEBHOOK_SECRET: 'open-mercato-mock-dev-inbound-webhook-secret',
@@ -4281,7 +4281,6 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       // the app build and `yarn start` both run with this environment. See the
       // matching note on the Playwright-process env block above.
       SELF_SERVICE_ONBOARDING_ENABLED: process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? 'true',
-      ENABLE_CRUD_API_CACHE: 'true',
       MOCK_GATEWAY_WEBHOOK_SECRET: 'open-mercato-mock-dev-webhook-secret',
       MOCK_CARRIER_WEBHOOK_SECRET: 'open-mercato-mock-dev-carrier-webhook-secret',
       // The mock inbound adapter refuses the dev-secret fallback under

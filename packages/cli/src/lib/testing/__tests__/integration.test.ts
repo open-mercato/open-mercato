@@ -156,7 +156,10 @@ describe('integration cache and options', () => {
     await restoreEphemeralStateFiles(originalEphemeralEnvState, originalEphemeralLegacyEnvState)
   })
 
-  it('reuses an existing reachable ephemeral environment state', async () => {
+  it.each([undefined, 'false', 'true'])('reuses a reachable environment with CRUD cache setting %s', async (cacheSetting) => {
+    const previousCacheSetting = process.env.ENABLE_CRUD_API_CACHE
+    if (cacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+    else process.env.ENABLE_CRUD_API_CACHE = cacheSetting
     const baseUrl = 'http://127.0.0.1:5001'
     delete process.env[CHECKOUT_TEST_INJECTION_FLAG]
     const fetchSpy = mockHealthyReadinessFetch()
@@ -187,6 +190,7 @@ describe('integration cache and options', () => {
         forceRebuild: false,
       })
 
+      expect(environment?.commandEnvironment.ENABLE_CRUD_API_CACHE).toBe(cacheSetting ?? 'true')
       expect(environment).not.toBeNull()
       expect(environment).toMatchObject({
         baseUrl,
@@ -206,6 +210,8 @@ describe('integration cache and options', () => {
       )
       expect(environment?.commandEnvironment.NEXT_PUBLIC_OM_EXAMPLE_CHECKOUT_TEST_INJECTIONS_ENABLED).toBeUndefined()
     } finally {
+      if (previousCacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+      else process.env.ENABLE_CRUD_API_CACHE = previousCacheSetting
       fetchSpy.mockRestore()
     }
   }, REUSE_ENV_TEST_TIMEOUT_MS)
