@@ -104,6 +104,7 @@ function createCtx(em: unknown) {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'dataEngine') return {}
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         return null
       },
     } as unknown as AwilixContainer,

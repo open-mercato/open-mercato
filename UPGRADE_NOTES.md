@@ -10,6 +10,19 @@ Attachments owned by or assigned to `messages:message` now enforce the `messages
 
 See [Message Attachment Participant Access Control](.ai/specs/2026-12-02-messages-attachment-access-control.md#migration--backward-compatibility).
 
+## Staff message leave decisions enforce native permissions (#8884)
+
+Approving or rejecting leave through message actions now requires the same
+`staff.leave_requests.manage` permission as the native staff API. Having
+`messages.actions` alone no longer permits a leave decision. Clients should handle
+the existing 403 response and leave decisions to authorized managers. Operators
+should review scoped role/user grants and grant the existing staff feature only to
+intended decision makers. Custom roles and wildcard managers retain native RBAC
+semantics; API keys use their own effective permissions rather than their owner’s
+identity. No wire shape, schema or credential migration is required. Prior
+unauthorized decisions are not undone automatically; audit historical approvals
+and rejections as appropriate. See the [compatibility spec](.ai/specs/2026-11-06-staff-message-decision-authorization-8884.md).
+
 <a id="ai-grounded-answer-sources"></a>
 
 ## AI chat sources are grounded in what the answer presents
