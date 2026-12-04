@@ -113,6 +113,7 @@ function mockLookups(options: { existingMovement: boolean }) {
     }
     return null
   })
+  return balance
 }
 
 const baseInput = {
@@ -125,8 +126,8 @@ const baseInput = {
   performedBy: USER_ID,
 }
 
-async function run(commandId: string, input: Record<string, unknown>) {
-  return commandRegistry.get(commandId)!.execute({ ...baseInput, ...input }, createCtx(createEm()) as never)
+async function run(commandId: string, input: Record<string, unknown>, em = createEm()) {
+  return commandRegistry.get(commandId)!.execute({ ...baseInput, ...input }, createCtx(em) as never)
 }
 
 const intoInactive = { locationId: INACTIVE_LOCATION_ID }
@@ -150,8 +151,11 @@ describe('wms inventory writes into an inactive location', () => {
     ['rejects a positive adjustment on an inactive location', 'wms.inventory.adjust', { ...intoInactive, delta: 2, reason: 'found' }],
     ['rejects a cycle count that raises stock on an inactive location', 'wms.inventory.cycleCount', { ...count, countedQuantity: 8 }],
   ])('%s', async (_title, commandId, input) => {
-    mockLookups({ existingMovement: false })
-    await expect(run(commandId, input)).rejects.toMatchObject(INACTIVE_LOCATION_ERROR)
+    const balance = mockLookups({ existingMovement: false })
+    const em = createEm()
+    await expect(run(commandId, input, em)).rejects.toMatchObject(INACTIVE_LOCATION_ERROR)
+    expect(em.create).not.toHaveBeenCalledWith(InventoryMovement, expect.anything())
+    expect(balance.quantityOnHand).toBe('5')
   })
 
   it.each([
