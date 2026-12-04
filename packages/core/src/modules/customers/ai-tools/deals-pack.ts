@@ -33,6 +33,14 @@ import {
 } from '../lib/closureStage'
 import { canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
 import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
+import { buildDealCitationLabel } from '../lib/recordLinks'
+import {
+  loadCustomerProfileIds,
+  registerCitations,
+  toCustomerCitation,
+  toDealCitation,
+} from './_citations'
+import type { AiCitationCandidate } from '@open-mercato/shared/lib/ai/citations'
 import {
   assertTenantScope,
   type CustomersAiToolDefinition,
@@ -92,7 +100,7 @@ type ListDealsOutput = {
   offset: number
 }
 
-const listDealsTool = defineApiBackedAiTool<ListDealsInput, ListDealsApiResponse, ListDealsOutput>({
+const listDealsTool = Object.assign(defineApiBackedAiTool<ListDealsInput, ListDealsApiResponse, ListDealsOutput>({
   name: 'customers.list_deals',
   displayName: 'List deals',
   description:
@@ -122,11 +130,17 @@ const listDealsTool = defineApiBackedAiTool<ListDealsInput, ListDealsApiResponse
     }
     return operation
   },
-  mapResponse: (response, input) => {
+  mapResponse: (response, input, ctx) => {
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     const data = (response.data ?? {}) as ListDealsApiResponse
     const rawItems: ListDealsApiItem[] = Array.isArray(data.items) ? data.items : []
+    registerCitations(
+      ctx,
+      rawItems
+        .filter((row): row is ListDealsApiItem & { id: string } => typeof row.id === 'string' && row.id.length > 0)
+        .map((row) => toDealCitation({ dealId: row.id, label: buildDealCitationLabel(row) })),
+    )
     return {
       items: rawItems.map((row) => {
         const expectedCloseRaw = row.expected_close_at ?? row.expectedCloseAt ?? null
@@ -159,7 +173,7 @@ const listDealsTool = defineApiBackedAiTool<ListDealsInput, ListDealsApiResponse
       offset,
     }
   },
-}) as unknown as CustomersAiToolDefinition
+}), { tags: ['read', 'customers', 'citations'] }) as unknown as CustomersAiToolDefinition
 
 const getDealInput = z.object({
   dealId: z.string().uuid().describe('Deal id (UUID).'),
@@ -178,6 +192,45 @@ function toIsoDeal(value: unknown): string | null {
   return dt.toISOString()
 }
 
+function readAssociation(row: Record<string, unknown> | null | undefined): { id: string; label: string | null } | null {
+  if (!row || typeof row !== 'object' || typeof row.id !== 'string' || !row.id) return null
+  const label = typeof row.label === 'string' ? row.label.trim() : ''
+  return { id: row.id, label: label.length > 0 && label !== row.id ? label : null }
+}
+
+function isAssociation(row: { id: string; label: string | null } | null): row is { id: string; label: string | null } {
+  return row !== null
+}
+
+async function registerDealDetailCitations(
+  ctx: Parameters<CustomersAiToolDefinition['handler']>[1],
+  input: {
+    dealId: string
+    label: string | null
+    people: Array<Record<string, unknown>>
+    companies: Array<Record<string, unknown>>
+  },
+): Promise<void> {
+  const candidates: AiCitationCandidate[] = [toDealCitation({ dealId: input.dealId, label: input.label })]
+  const groups = [
+    { kind: 'person' as const, rows: input.people.map(readAssociation).filter(isAssociation) },
+    { kind: 'company' as const, rows: input.companies.map(readAssociation).filter(isAssociation) },
+  ]
+  for (const group of groups) {
+    if (group.rows.length === 0) continue
+    const profileIds = await loadCustomerProfileIds(
+      ctx,
+      group.kind,
+      group.rows.map((row) => row.id),
+    )
+    for (const row of group.rows) {
+      const profileId = profileIds.get(row.id)
+      if (profileId) candidates.push(toCustomerCitation(group.kind, { customerId: row.id, profileId, label: row.label }))
+    }
+  }
+  registerCitations(ctx, candidates)
+}
+
 const getDealTool: CustomersAiToolDefinition = {
   name: 'customers.get_deal',
   displayName: 'Get deal',
@@ -185,7 +238,7 @@ const getDealTool: CustomersAiToolDefinition = {
     'Fetch a deal by id with fields and (optionally) notes, activities, linked people, and linked companies. Returns { found: false } when outside tenant/org scope.',
   inputSchema: getDealInput,
   requiredFeatures: ['customers.deals.view'],
-  tags: ['read', 'customers'],
+  tags: ['read', 'customers', 'citations'],
   handler: async (rawInput, ctx) => {
     const { tenantId: _tenantId } = assertTenantScope(ctx)
     void _tenantId
@@ -312,6 +365,13 @@ const getDealTool: CustomersAiToolDefinition = {
           ),
       }
     }
+
+    await registerDealDetailCitations(ctx, {
+      dealId: typeof dealRow.id === 'string' ? dealRow.id : input.dealId,
+      label: buildDealCitationLabel(dealRow),
+      people: includeRelated ? peopleRows : [],
+      companies: includeRelated ? companiesRows : [],
+    })
 
     return {
       found: true as const,

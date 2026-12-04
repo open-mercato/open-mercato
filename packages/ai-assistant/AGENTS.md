@@ -11,6 +11,7 @@
 - Route mutation-capable AI tools through the mutation approval path before execution.
 - Bind MCP and session keys with `sessionUserId`; RBAC intersects their role grants with the owner's effective ACL. Unbound machine keys retain independent role grants.
 - In delegated-key tests, check organization isolation on business records. The UserAcl API clears an empty feature list; retain an unrelated feature when testing revocation.
+- After changing MCP mutation modes, pending actions, agent runtime or model resolution, run the gated specs: `.ai/qa/gated-integration-tests.md`.
 
 ## Ask First
 
@@ -50,8 +51,6 @@ Before editing this module — and especially before writing or reviewing a new 
 | Overrides/extensions — replace, disable, append, or delete tools/prompts/suggestions across modules | [`apps/docs/docs/framework/ai-assistant/overrides.mdx`](../../apps/docs/docs/framework/ai-assistant/overrides.mdx) | "How to Override or Extend Another Module's Agent or Tool" below |
 | Tenant prompt + policy overrides | [`apps/docs/docs/framework/ai-assistant/settings.mdx`](../../apps/docs/docs/framework/ai-assistant/settings.mdx) | — |
 | Operator-facing user guide | [`apps/docs/docs/user-guide/ai-assistant.mdx`](../../apps/docs/docs/user-guide/ai-assistant.mdx) | — |
-
-If a section in this AGENTS.md disagrees with one of those public docs, treat the public doc as authoritative and open a follow-up to update this file.
 
 ## Use This Module To...
 
@@ -211,7 +210,7 @@ MUST rules for UI parts:
 - MUST keep props serializable (the SSE encoder drops functions, class instances, circular refs).
 - MUST gate any privileged action inside the part behind the same ACL features as the originating tool.
 - MUST keep prompt instructions in sync with the tool, or the model paraphrases instead of emitting the part.
-- Cite sources via `emitCitations(ctx, [...])`: validates, drops unsafe hrefs, dedupes, caps 20/call and 50/run (`citations.mdx`).
+- Sources: `emitCitations(ctx, [...], { candidatesOnly: true })` + tag `citations`; model declares via `meta.cite_sources` (`citations.mdx`).
 
 Full reference: `apps/docs/docs/framework/ai-assistant/ui-parts.mdx`.
 

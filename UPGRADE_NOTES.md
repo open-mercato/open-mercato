@@ -1,5 +1,152 @@
 # Upgrade Notes
 
+<a id="ai-grounded-answer-sources"></a>
+
+## AI chat sources are grounded in what the answer presents
+
+The in-app AI chat now shows under an answer only the records the model declared with the new `meta.cite_sources` tool that a tool returned in the same turn (**Sources**), plus a collapsed **Records read (N)** list of everything read, which is also the fallback when nothing is declared. Spec: `.ai/specs/2026-12-03-ai-answer-sources-from-record-reads.md`. No database migration.
+
+- **Opting in.** An agent gets grounded sources when its `allowedTools` lists `meta.cite_sources` and at least one tool tagged `citations`. The first-party customers and catalog agents (plus the warranty, inbox, staff and EUDR tools) are opted in. `AiAgentDefinition.citations?: { enabled?, stopAfterDeclaration? }` is a new optional field; `enabled: false` keeps the previous behaviour.
+- **`emitCitations` callers.** Signature and return value are unchanged. In an opted-in chat turn, a tool tagged `citations` now registers candidates instead of enqueueing a Sources part, so its records move from "always shown" to "Records read unless declared". Tools that are not tagged, and every non-chat surface (MCP, `/tools/execute`), keep enqueueing the per-call part. The new `{ candidatesOnly: true }` option skips that legacy part entirely.
+- **Payloads.** `AiCitationsPartPayload` gains optional `read` and `readTotal`; run citations may carry a boolean `cited`; `McpToolContext` gains optional `citationCandidates`. The SSE stream gains one `data-ai-citations` chunk per turn; older clients ignore it. The component id `ai_assistant:citations` is unchanged.
+- **UI.** `mergeConsecutiveCitationParts` is deprecated in favour of `collectMessageCitations`; the alias now merges every citations part of a message (not only consecutive ones) and moves the block after the other parts.
+- **Prompts.** Remove "sources are shown / cite with [1]" sentences from custom agent prompts that allow `meta.cite_sources`; the runtime injects that guidance.
+- **Rollback.** After reverting, stored turns with declared sources show only those; fallback-only turns show no Sources block (the data is still stored).
+
+## CRM company hierarchy (#7700)
+
+Run `yarn db:migrate`. The customers migration adds a nullable `customer_companies.parent_company_id` (foreign key to `customer_entities`, `ON DELETE RESTRICT`) and an index on `(parent_company_id, tenant_id, organization_id)`. Existing companies start as roots.
+
+- The companies API accepts an optional `parentCompanyId` on create and update (`null` clears it). The parent must be a company in the same organization. Self-parenting and more than 32 ancestors return 400, an unknown parent returns 404, and a cycle returns 409 with code `company_hierarchy_conflict`, all with `fieldErrors.parentCompanyId`.
+- Hierarchy writes and company deletes in one organization are serialized. A request that waits more than 5 seconds for that lock returns 409 `company_hierarchy_conflict` and can be retried.
+- List items gain `parent_company_id` and `is_active`, and the list accepts `?parentCompanyId=` to return direct children. Company detail responses gain `profile.parentCompanyId`, `parentCompanyId` and `parentCompany`.
+- New endpoint `GET /api/customers/companies/{id}/hierarchy` returns the ancestors and a page of direct children.
+- Deleting a company that still has child companies returns the existing 422 `COMPANY_HAS_DEPENDENTS`, now listing the child companies.
+- The exported `COMPANY_DETAIL_TAB_IDS` and `CompanyTabId` gain `'hierarchy'`; code that switches exhaustively over company tab ids needs the new case.
+
+To roll back, redeploy the previous version and keep the migration; older versions ignore the new column.
+
+<a id="security-scope-precedence-10604"></a>
+
+## MFA enforcement and sudo precedence: narrower scopes can only tighten (#10604)
+
+Enterprise `security` changes who may write tenant-wide settings and how overlapping scopes combine. No database migration is required.
+
+- **Tenant-wide writes need tenant-wide authority.** Creating, updating, moving to, or deleting a `tenant`-scope MFA enforcement policy (`/api/security/enforcement`) now requires a super admin or an administrator whose ACL is not restricted to a subset of organizations (`organizations: null` or `__all__`); otherwise the route returns `403`. The same rule applies to sudo configurations with no `organizationId` (`/api/security/sudo/configs`): an organization-restricted administrator can only create, edit or delete configurations for organizations in its ACL. `SudoAuthScope` gains an optional `allowedOrganizationIds`; the sudo config commands fill it from `rbacService.loadAcl`, so command containers must resolve `rbacService`.
+- **MFA enforcement combines scopes instead of taking the first match.** MFA is enforced when any applicable platform, tenant or organisation policy enforces it, so an organisation policy with `isEnforced: false` no longer exempts an organisation from a tenant mandate, and a tenant policy no longer opts out of a platform mandate. Allowed methods narrow from the broadest enforced list (a narrower list that shares no method with it is ignored), and the strictest deadline wins, where an enforced policy without a deadline means "enforce now". `getEffectivePolicyForUser`, `isEnforced` and `checkUserCompliance` all follow this rule. Tenants that relied on an organisation-level exemption will see MFA enforced for that organisation after upgrading; remove or relax the broader policy instead.
+- **Sudo protection.** A disabled organisation or tenant sudo configuration no longer turns off step-up when a broader, administrator-created configuration for the same target is enabled, and an enabled narrower configuration can no longer weaken it: the strongest challenge method (`mfa` > `auto` > `password`) and the shortest TTL across every applicable enabled administrator configuration apply. `SudoProtectionResolution` gains an optional `ttlSeconds` (the effective TTL). Disabling or relaxing a developer-default target at tenant or organisation level still works as before.
+- **MFA compliance listing follows organization scope.** `GET /api/security/users/mfa/compliance` lists only users of the organizations in an organization-restricted administrator's ACL. `MfaAdminAuthScope` gains an optional `allowedOrganizationIds`.
+
+<a id="sso-domain-ownership-10684"></a>
+
+## Enterprise SSO email domains require DNS ownership proof (#10684)
+
+**Security behavior change, enforced by default.** An SSO email domain now routes users to an identity provider only after the configuration's organization proves control of it with a DNS TXT record. Previously any tenant administrator could list `victimcorp.com`, activate a configuration pointing at their own IdP, and capture the login page for every `@victimcorp.com` user (and block the real owner's activation with `409`). Spec: `.ai/specs/enterprise/2026-11-26-sso-verified-email-domains.md`.
+
+What changes with enforcement on (the default, `OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION` empty):
+
+- New table `sso_domain_proofs` (migration `Migration20261202110000_sso_domain_proofs`). Existing domains start **unverified**; nothing is auto-verified.
+- `POST /api/sso/config/:id/activate` refuses a configuration without at least one verified domain (`400`, `sso.errors.noVerifiedDomainForActivation`). Already active configurations stay active but do not route until a domain is verified.
+- Adding a domain no longer fails with `409 sso.errors.domainClaimed` when another active configuration lists it; exclusivity moved to the verified claim (one per domain per deployment, enforced by a partial unique index). Deactivation keeps verified claims; removing a domain or deleting the configuration releases them.
+- `POST /api/sso/hrd` accepts the optional `tenantId` the login page already sends, answers `hasSso: true` only for an active configuration that owns the verified claim (and belongs to the selected tenant), and adds a short-lived signed `handoff`. The response shape is otherwise unchanged; an email whose domain is unverified or claimed by another tenant now gets `hasSso: false`.
+- `GET /api/sso/initiate` requires `handoff` (the bundled login widget sends it). The OIDC callback rechecks that the bound domain is still verified and the configuration active. Direct links to `/api/sso/initiate?configId=...` stop working; same-origin browser clients that call HRD first can set `OM_SSO_LEGACY_INITIATION=true` temporarily (HRD then sets an HttpOnly binding cookie). The bridge is default-off and is planned for removal one minor release after this change.
+- The login page no longer hides the password, remember-me and forgot-password controls when SSO is available; SSO is offered as a separate **Continue with SSO** action. `POST /api/auth/login` is unchanged (the stored `ssoRequired` flag is still not enforced by the built-in password handler).
+- New admin APIs: `GET /api/sso/config/:id/domains` now also returns `verification` and `ownershipEnforced`; `POST /api/sso/config/:id/domains/challenge`, `POST /api/sso/config/:id/domains/verify`, and super-admin-only `POST /api/sso/domains/release` (`{ domain, reason }`). New events: `sso.domain.challenge_issued`, `sso.domain.verified`, `sso.domain.released`.
+
+**Before upgrading an installation that uses SSO:**
+
+1. Inventory active SSO configurations and their domains, and name an operator who can reach **Settings -> Single Sign-On** without SSO (a local password account, or another tested recovery route). Do not upgrade an SSO-only installation without one.
+2. Either upgrade with `OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION=true` set on **every** app instance (pre-cutover behavior, proof management available), verify each domain on the Domains tab, then clear the variable everywhere and restart; or accept that unverified domains stop routing at upgrade and verify them right after.
+3. Migrate any client that links straight to `/api/sso/initiate?configId=...`, or set `OM_SSO_LEGACY_INITIATION=true` for the transition.
+
+Compatibility mode (`true`) re-opens the domain-squatting exposure; keep it only for the verification window. Release owners must confirm the same steps separately for the `release/v0.9.x` and `release/v0.10.x` backports.
+
+<a id="sso-local-mfa-7530"></a>
+
+## Enterprise SSO logins now complete local MFA (#7530)
+
+With the Enterprise `security` module enabled, an OIDC SSO login for an account that has an enrolled local MFA factor no longer receives a full staff session at the callback. The callback sets only a 10-minute MFA-pending `auth_token`, clears `session_token`, and redirects to `/login?mfa=sso&challengeId=<id>`; the login page shows the existing challenge panel and `POST /api/security/mfa/verify` finalizes the session, exactly as for password login. Accounts without a local factor, and deployments without the `security` module, keep the previous behavior. The callback path and its normal success redirect are unchanged.
+
+New, additive surfaces:
+
+- `GET /api/security/mfa/challenge?challengeId=` (MFA-pending token only) returns the methods of an outstanding login challenge.
+- `MfaVerificationService.describeChallenge(challengeId, { userId })` and the DI service `loginMfaAdmissionService` (`admit(identity, { source })`), the single MFA admission decision now shared by the `auth/login` interceptor and the SSO callback.
+- `SsoConfig.mfaAssuranceAcrValues` / `mfaAssuranceAmrValues` (migration `Migration20261202100000_sso_mfa_assurance`, default empty). When set, the local challenge is skipped only if the verified ID token's `acr` is one of the accepted values and its `amr` contains every required value. Configure them in the SSO config **General** tab if your IdP already enforces MFA and you do not want a second local factor.
+- `SsoService.handleOidcCallback` accepts an optional fourth `options` argument (`{ mfaAdmission }`) and may return `mfaChallenge: { challengeId }`; in that case `token` is the pending token and `sessionToken` is empty.
+
+<a id="profile-email-change-notice-8678"></a>
+
+## Profile email changes notify the previous address (#8678)
+
+`PUT /api/auth/profile` already requires the current password for a real email change and revokes every session (#10543). It now also sends a notice to the previous address after the change commits, through the existing outbound email transport (`sendStaffCredentialEmail`, so superadmins use the instance provider). A delivery failure is logged and reported to telemetry with a sanitized error; the committed change still returns 200.
+
+Accounts without a local password (SSO-provisioned users) now receive 403 with a message pointing them to their identity provider or administrator when they try to change their email or set a password from the profile form, instead of 400 "Current password is incorrect". Clients that branched on the 400 for such users should handle 403. Administrator edits through `auth.users.update` are unchanged. No database migration or configuration change is required; keep an outbound email transport configured to deliver the notice.
+
+<a id="instigator-audit-10599"></a>
+
+## Instigator audit chain is self-only without `audit_logs.view_tenant` (#10599)
+
+`GET /api/agent_orchestrator/audit/by-instigator/:humanUserId` now returns 403 when the caller asks for another user's chain without `audit_logs.view_tenant` in every organization the read covers (wildcard grants count; a tenant-wide read needs a grant that is not organization-restricted). Reading your own chain still needs only `agent_orchestrator.identity.read`. This is the rule the audit_logs module already applies to other actors' entries. The default `employee` role holds only `audit_logs.view_self`, so it can no longer read other users' trails. No database migration is required.
+
+<a id="agent-auto-approval-risk-10605"></a>
+
+## Agent auto-approval reads action risk from the server, not the agent (#10605)
+
+The agent auto-approval risk ceiling no longer trusts the `risk` an agent writes into its own proposal. Each action now counts at the higher of the agent's value and a server-side tier, read from the new optional `risk` field (`'low' | 'medium' | 'high'`) on `WorkflowSafeCommandDefinition` (`@open-mercato/shared/modules/workflows/safe-commands`) for the command the action type names. An action type no module declares counts as `high`. `AutoApprovalInput` gains an optional `trustedActionRisk` resolver; omitted, every action is server-undeclared. An explicit `actionRisk` now only raises the tier.
+
+The platform's own workflow-safe commands (`catalog.products.update`, `customers.deals.update`, `customers.people.update`, `customers.companies.update`, `sales.orders.update`) declare `risk: 'medium'`, so proposals acting through them still auto-approve under the default ceiling. A caller that maps action types to commands passes the same `actionCommandMap` to `DispositionCtx` as to `executeProposal`, and the tier is read from the mapped command. Proposals whose actions have no server-side tier stop auto-approving under the default ceiling (`medium`) and go to a person. To keep unattended approval, declare `risk` on the workflow-safe commands your module registers, or raise the tenant ceiling to `high` at **Settings → Auto-approval** if that is an informed decision. No database migration is required.
+
+## File-download routes keep their sandbox CSP; agent artifacts always download (#10615)
+
+The app-wide `Content-Security-Policy` in `next.config.ts` replaces a CSP set by a route handler, so file routes that answer with `default-src 'none'; sandbox` lost it. `apps/mercato/next.config.ts` and the create-app template now re-declare that sandbox policy (with `nosniff`) for every shipped route that streams stored or user/agent-authored bytes, listed in `SANDBOXED_FILE_ROUTE_SOURCES`: attachments, agent artifacts, document attachments, forms submission attachments and public PDF, staff and warranty portal attachments, and the S3 download route. `GET /api/agent_orchestrator/artifacts/file/:id` now always answers with `Content-Disposition: attachment`; `?download=1` is still accepted and no longer changes anything.
+
+Standalone apps should copy the `SANDBOXED_FILE_ROUTE_SOURCES` block into their own `next.config.ts`, and add any custom route that serves untrusted file bytes to that list. No database migration is required.
+
+## Agent results: failures go to review, not-applicable can be routed (#9648)
+
+`abstain_or_review` integrity rules no longer treat a failure as "not applicable". If a rule's `notApplicable` lists `tool_returned_empty` or `retrieval_empty`, a run where that tool call failed, or where the agent's context could not be assembled, is now recorded as needs review: the check is `warn`, auto-approval is held for proposal agents, and the run appears under **Needs review** in Traces. Runs whose tools genuinely returned nothing stay not applicable. Review the agents that declare these signals; no configuration change is required.
+
+New, all additive: an optional `route: 'review'` on `notApplicable` notifies reviewers about abstentions without relabelling them; a Traces **Not applicable** tab (`filter=not-applicable`); the event `agent_orchestrator.run.failure_detected`; and two in-app notification types, `agent_orchestrator.run.not_applicable` and `agent_orchestrator.run.failure_detected`, on by default. Users who muted `agent_orchestrator.run.review_requested` receive the new types until they mute them too. Consumers of `agent_orchestrator.run.review_requested` should check `payload.kind` for `not_applicable`. An omitted `kind` still means needs review.
+
+Review notifications for unattended runs now go only to users who hold both `agent_orchestrator.guardrail.manage` and `agent_orchestrator.trace.view`, so nobody is notified about a trace they cannot open. The default roles hold both. The notifications service's `createForFeature` accepts an optional `additionalRequiredFeatures` for this (organization-restricted fan-out only). No database migration.
+
+## Message audit history visibility
+
+Message action history and CSV exports now apply Messages visibility to saved snapshots and change values. Select the message's organization when reading its history. Audit rows remain visible according to audit permissions, with null snapshots and changes whenever access to the content cannot be established. The change applies to existing rows without a database migration.
+
+## Reference resolvers receive the run principal (#11420)
+
+`ReferenceResolverScope` (`@open-mercato/shared/lib/ai/referenceResolver`) gains an optional `principal: { userId: string | null; apiKeyId?: string | null }`: the identity the agent run's tools read as. The agent orchestrator passes it to every `agentReferenceResolver:*` it calls for the `reference_exists` integrity rule. Existing resolvers keep compiling and working unchanged.
+
+If your resolver checks records that have per-user access rules, evaluate them for `scope.principal` and return `not_found`, with no version, for a record the principal cannot read. Otherwise the rule can tell an agent that a restricted record exists, and its version. When `principal` is absent, treat the lookup as a service call with no user. The shipped `attachments.document_section` resolver now does this: it applies the same attachment read check as the document-structure read path. No database migration or configuration change is required.
+
+## Opt-in enterprise tenant RLS (#9424)
+
+Enterprise `tenant_boundaries` adds an optional database boundary. Existing installations
+remain unchanged with `OM_TENANT_RLS` absent or off. Before enabling it, follow the
+[operator rollout and rollback guide](packages/enterprise/README.md#tenant-rls-operations).
+The initial enforced table is `customer_entities`; other declared tables retain their
+existing application scoping. This is not automatic protection for every tenant table.
+
+Generate registries with enterprise modules enabled, provision distinct restricted runtime
+and reviewed maintenance logins, and run the existing migration workflow before starting
+protected traffic. Runtime connections must use PostgreSQL 16–18 with direct or session
+pooling; transaction pooling is unsupported. PUBLIC TEMP and schema CREATE grants can
+make an otherwise restricted login unsafe. Activation rejects unsafe grants, missing
+policies and unclassified tenant tables. Configuration changes require draining work,
+closing pools and restarting every app/worker process. Do not disable the adapter while
+FORCE policies remain installed: roll back the exact policy migration under maintenance
+authority first, after draining traffic. See the guide for the security tradeoff.
+
+The pool-40 before/after acceptance comparison passed isolation but measured a slowdown;
+review [the analysis](packages/enterprise/tests/rls/pool40-analysis.md) before rollout.
+
+## Re-seeding sales status dictionaries keeps tenant-set colors and icons
+
+`mercato seed:defaults`, `mercato sales seed-statuses` and the sales `seedDefaults` setup hook no longer reset the color and icon of existing order, order-line, shipment and payment status entries to the built-in defaults. On an existing entry the seed only fills a color or icon that is empty, the same rule the customers deal-loss-reason seed uses. New entries are created with the defaults as before.
+
+Styling an admin changed before this release and that a later `seed:defaults` reverted is not restored; set it again in the status settings. No database migration, API or event change is involved.
+
 ## Inbound ingest duplicates identify the stored message (#11164)
 
 `communication_channels.message.ingest_inbound` now fills `messageId` and `channelLinkId` on `status: 'duplicate'`, taken from the stored hub link (for the user's own sent copy, from the matched outbound link). Two optional fields are new, both set only on `duplicate`: `conversationId`, the `ExternalConversation` row id of the stored message, with the same meaning as in the `communication_channels.message.received` payload; and `existingDirection` (`'inbound' | 'outbound'`). The `created` result is unchanged. `externalConversationId` and `externalMessageId` keep their previous values in every branch. When the stored rows belong to another organization, the new ids are left out. A caller that took a present `messageId` to mean "created" must read `status` instead.
@@ -182,7 +329,8 @@ request saves one full auth pass.
   dispatcher's result, not a fresh one. Resolve the new state from the database directly,
   or pass a new `Request`.
 - **Kill switch:** set `OM_DISPATCHER_TRUSTED_AUTH=off` to re-resolve auth on every call, as
-  before. App code: `shareDispatcherAuthResolution` from
+  before, when tenant RLS is off. With tenant RLS enabled, the dispatcher keeps the authenticated result
+  for the selected database scope. App code: `shareDispatcherAuthResolution` from
   `@open-mercato/shared/lib/auth/server`. Standalone apps keep their own copy of the
   dispatcher, so copy the one-line call from the template to get the saving.
 
@@ -365,6 +513,7 @@ These changes close row-level leaks and wrong results in the shared CRUD factory
 
 - **Full exports keep row scope (#9015).** `?format=…&exportScope=full` now always runs the route's `buildFilters` (with an empty query, or with the before-interceptor's rewritten query when one rewrote it). Rows a caller cannot see in the list (own records only, project membership, deny-all) are no longer exported. **Action:** none; a route whose `buildFilters` needs query params to be correct should handle an empty query.
 - **Advanced filters cannot override route scope (#9016, #9896).** Client `filter[conditions]` are AND-combined with `buildFilters` output (`$and`) instead of spread over it.
+- **Non-indexed multi-value custom-field negation (#10168).** On lists served by `BasicQueryEngine` (no query-index coverage), `cf:` `$ne` and non-empty `$nin` now exclude a record when any of its stored values equals an excluded value, in both the page and the total count. Records with the field unset still never match, `$ne: null` still means "is set", and an empty `$nin` still matches every record. A `null` inside a non-empty `cf:` `$nin` list is ignored on both engines: `$nin: [null, 'a']` means "is set and holds no `a`", and `$nin: [null]` means "is set" (like `$ne: null`). Previously the query-index SQL paths matched no record at all when the list held a `null`. Custom-entity lists served from the query index apply the same membership rule to `cf:` `$ne` and `$nin`: a multi-value field holding an excluded value is excluded, where it used to pass because its serialized array was compared to the scalar. **Action:** none, unless a caller relied on the previous results.
 - **CRUD lists apply v2 advanced filters (#10701).** When a list route passes advanced filter parameters through its query schema, the factory now applies `filter[v]=2&filter[root][...]` alongside the route's own predicates. Legacy v1 filters still work, and a valid v2 tree takes precedence when both formats are present. If a custom route already merges v2 filters, delegate that merge to the factory or use `consumeAdvancedFilterState` with `mergeAdvancedFilterTree` at the route boundary. Keep the original filter state available to hooks that use it for aggregates. Cached advanced-filter responses are recomputed on the first request after upgrading.
 - **List cache partitions (#7579, #7529).** With `ENABLE_CRUD_API_CACHE=true`, the list cache key now includes the resolved translation-overlay locale (or a `none` sentinel), a before-interceptor query rewrite, and an optional route-owned scope. Translation writes and undos drop cached localized lists of the entity. New additive `list.cacheScope(query, ctx)` option on `makeCrudRoute`: return a string to partition the cache, `null` to bypass it for the request, `undefined` for the default key. Staff time-projects uses it to partition by the caller's resolved project access. Existing cache entries simply miss once after the upgrade.
 - **Customers write commands load targets in scope (#7598).** Update/delete commands for people, companies, deals, addresses, comments, tags, pipelines, interactions and todo links look up the target inside the caller's tenant and allowed organizations. An out-of-scope id now answers 404 instead of 403.
@@ -825,6 +974,40 @@ relied on `sync_akeneo` to force `sales` (and its `customers` chain) on. No API,
 or configuration change. See
 [module dependencies](apps/docs/docs/architecture/module-dependencies.mdx).
 
+## MFA removal audit history (#9144)
+
+**Users and clients:** removing an MFA method can no longer be undone through
+audit history, including entries created before this upgrade. Enroll a new factor
+to replace a removed one. Audit snapshots no longer expose `secret` or
+`providerMetadata`; consumers must not depend on these fields or undo payloads.
+The removal endpoint and its success response are unchanged.
+
+**Operators:** stop old application and worker writers and deploy the fixed code
+to every replica. Apply `Migration20261115120000_mfa_removal_audit_redaction`
+through the normal upgrade process before restoring audit access. It scrubs
+credential snapshots, nested undo payloads and recorded credential changes from
+`security.mfa.method.remove` history, drops stored replay input, and clears undo
+tokens across all tenants, including deleted logs and undo traces. No schema
+change is required. Encrypted command IDs are located using the dedicated
+unencrypted MFA resource kind. Encrypted snapshot, payload and change columns
+are erased completely, including their non-sensitive contents; audit resource
+identifiers remain available. Redaction is irreversible; rollback cannot recover secrets.
+Secure or expire historical exports, replicas and backups separately, and rerun
+redaction before exposing a restored backup. Treat any previously exposed MFA
+credentials as compromised and have affected users remove/re-enroll factors;
+log cleanup does not revoke factors already restored through the old undo path.
+
+The security exception to the compatibility bridge requires named human
+maintainer approval acknowledging the waiver before merge.
+
+The encrypted-history selector assumes the default audit map leaves
+`resource_kind` plaintext and that only MFA removal uses
+`security.mfa_method`. Before upgrading a customized installation, review its
+maps and audit producers: encrypting that resource kind prevents selection,
+while another encrypted command sharing it has its JSONB/undo data scrubbed.
+Such deployments need an adapted, key-aware cleanup before audit access resumes.
+See the [migration specification](.ai/specs/enterprise/implemented/SPEC-ENT-001-2026-02-17-security-module-enterprise-mfa.md#mfa-removal-audit-hardening-9144).
+
 ## Deal detail header inputs and `CollapsibleGroup.fieldCount` deprecated (#8552)
 
 The deal detail page moved stage changes from a header dropdown to the clickable stage strip in
@@ -1119,6 +1302,44 @@ No API, schema, configuration, or client migration is required. Restart all work
 when deploying. Poll-success concurrency protection is tracked separately in #8711;
 this fix does not replace it. Already ingested messages remain idempotent on replay.
 
+## Catalog services and sales service lines
+
+Catalog gains a Services surface (`/backend/catalog/services`, `/api/catalog/services`) guarded by
+the new `catalog.services.view` and `catalog.services.manage` features. New tenants receive them
+through the catalog role defaults (`employee` gets both; `admin` keeps `catalog.*`). **Existing
+tenants must run `yarn mercato auth sync-role-acls`** so their roles pick up the features; until
+then the Services page is hidden and the sales line dialog's Service lookup returns no results.
+The service work-requirements editor only lists staff and resources the user may read
+(`staff.view`, `resources.view`).
+
+Sales quote, order, invoice and credit memo lines accept an optional `serviceId` (credit memo
+lines also gain `kind`, default `product`). Apply the catalog and sales migrations. Writes now
+reject a line that carries a `serviceId` without `kind: 'service'`, or a `serviceId` together with
+a `productId`/`productVariantId` (400); `kind: 'service'` lines without a catalog `serviceId`
+behave as before, including when edited in the line dialog. A new or changed `serviceId` must reference
+a service in the caller's organization (quotes/orders: not archived; invoices/credit memos may keep a
+service archived since the order). Shipments reject order lines that reference a catalog service, and a line with
+shipped quantity can no longer change its kind or catalog references. Products navigation and
+page titles now read "Products" instead of "Products & services". Line upserts accept an explicit
+`null` to clear a line's unit, product, variant or catalog snapshot. Every quote/order line input
+shape shares one line schema, so the change reaches `OrderLineCreateInput`, `OrderLineUpdateInput`,
+`QuoteLineCreateInput`, `QuoteLineUpdateInput`, the `lines` items of `OrderCreateInput`,
+`OrderUpdateInput`, `QuoteCreateInput` and `QuoteUpdateInput`, and the `lines` entries of
+`OrderLineBulkUpsertInput` (with the matching
+`POST /api/sales/orders`, `POST /api/sales/quotes`, line and bulk line request bodies): `quantityUnit`,
+`productId` and `productVariantId` are now `string | null | undefined`, `catalogSnapshot` is
+`Record<string, unknown> | null | undefined`, and each gains `serviceId?: string | null`. The `lines`
+items of `InvoiceCreateInput`/`CreditMemoCreateInput` gain `serviceId` (credit memo lines also `kind`).
+Code that reads these fields as non-nullable needs a type update. Editing a line without a product recomputes
+its normalized quantity, unit and unit snapshot from the quantity and unit, replacing any values an API
+caller supplied when creating the line.
+When an update changes a line's product without naming a unit, the stored unit is kept if the new
+product can resolve it and otherwise falls back to the new product's default unit, or to no unit when
+the new product has none (previously this returned `uom.conversion_not_found` or
+`uom.default_unit_missing`). Warranty replacement orders skip claim lines
+whose catalog service has been archived and list them in the new additive `unavailableServiceLines`
+field of the replacement-order response.
+
 ## Starter reuse and optional AI
 
 `yarn setup` can continue with pre-existing services after an explicit interactive confirmation. It shows port owners and restart/health states and then leaves those containers untouched, using the URLs already configured in `.env`. Declining shows `yarn om stop` guidance for the original checkout. Non-interactive users must explicitly pass `--no-infra` to use external services.
@@ -1149,6 +1370,28 @@ columns and row actions.
 Move any custom text out of the section, for example into `header`.
 
 Both stay for at least one minor release. No database migration is required.
+
+## Private attachment reads require the read capability (#8760)
+
+Private original files, forced downloads, inline content and derived images now
+require current `attachments.view` permission. Successful private byte responses
+use `Cache-Control: private, no-store`, including cached thumbnails.
+Same-scope authentication or knowing an attachment ID no longer suffices;
+`attachments.manage` alone does not grant read access. Existing covering wildcards
+and live superadmin grants follow the consolidated feature policy. Owner-policy
+denials still apply, and public partition behavior and tenant/org isolation remain.
+
+**Clients:** use an authenticated principal with the intended read grant and handle
+403 responses. **Operators:** audit role, user and API-key ACLs before rollout,
+grant read only to intended readers, deploy all byte-serving instances together,
+and purge affected previously cached private responses where possible. No database
+migration or stored-file rewrite is required. Previously downloaded content cannot
+be recalled. A binary rollback reopens the bypass; block private byte routes at the
+deployment boundary before an unavoidable rollback.
+
+This intentional security tightening requires named human maintainer approval of
+the Emergency Security Exception before merge; automated review cannot grant it.
+[Policy and migration specification](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 
 ## Search writes honor entity strategy pins (#5930)
 
@@ -7406,6 +7649,14 @@ the same PR. The `auto-upgrade-...` skill for the window picks up entries from t
 keep the headings stable (exactly `#### \`<package>\` \`^<from>\` → \`^<to>\``) so the
 skill can parse them.
 
+## Credential policy enforcement (#3821)
+
+Supplied plaintext setup passwords, explicit derived-account environment overrides, and customer password creation/reset/change now follow the configured shared password policy. Production `auth setup` no longer honors weak-password skip aliases; provide a compliant password instead. Existing hashes and login inputs are unchanged. Explicit development-only demo/skip flows and trusted prehashed imports remain supported.
+
+The isolated integration runner retains its historical disposable fixture credentials. It uses an explicit fixture password policy only in its database-initialization subprocess; the app and test subprocesses retain the configured runtime policy. This does not relax production credential validation or change existing hashes/login behavior.
+
+Client applications must send compliant passwords for customer signup, invitation acceptance, reset confirmation, password change, administrator creation and administrator reset, and handle validation failures without retrying the rejected value. Operators and direct setup-service callers must supply policy-compliant plaintext passwords and explicit derived-account overrides; production bootstrap scripts must stop relying on all four skip aliases and handle primary validation exit code 2. Review credentials created under the former bypass and rotate them through authorized flows when appropriate; this update does not rotate stored credentials. Piotr Karwatka (@pkarw) approved the scoped direct-setup/customer security exception on 2026-11-13; see [migration and compatibility scope](.ai/specs/2026-11-12-credential-policy-enforcement.md#migration--backward-compatibility).
+
 ### Access-log overload admission
 
 The new access-log backlog cap reserves capacity across tenants: one tenant can occupy at most half of `AUDIT_LOGS_MAX_PENDING` (rounded down), shared across its organizations. Values below 2 fall back to 256. Global saturation can still drop best-effort audit writes. Existing retention sweeps no longer hold unrelated writers open; `flushAccessLog()` still drains rotation during shutdown.
@@ -7526,6 +7777,22 @@ Staff and portal task completion (`POST /api/workflows/tasks/:id/complete`, `POS
 Integrations that call these endpoints must send only fields declared in the task's `formSchema` (either the JSON Schema `properties` shape or the Studio `fields` shape) and submit a decision through `decisionId`, never `formData.__decision`. To pass a value into the run, declare it as a form field on the USER_TASK step. This includes steps rendered by a custom `registerTaskFormRenderer` renderer (`userTaskConfig.formKey`): every key the renderer emits must be declared in the step's `formSchema`, and a renderer step with no `formSchema` now accepts only empty `formData`. A task copies its schema when it is created, so editing a definition does not change tasks that are already pending; review pending tasks before rollout. No database migration, environment variable or configuration change is required. Existing run context is not rewritten; review suspicious past completions separately.
 
 **Compatibility:** this change invokes the emergency security exception (deprecation steps 1–3 waived); named maintainer approval is pending on the PR. See [the spec](.ai/specs/2026-11-26-issue-9142-task-completion-field-allowlist.md).
+
+## Signal payloads (#10609)
+
+The HTTP signal routes (`POST /api/workflows/instances/:id/signal`, `POST /api/workflows/signals`) now refuse, with HTTP 400 and a `code`, a signal that could rewrite engine-owned run state: a payload carrying an engine-reserved key (`__`-prefixed keys such as `__agentOutcome`, `__guardrailBlock`, `__result`, `__park`, `__error`, plus `_pendingAsyncActivities` — `RESERVED_SIGNAL_PAYLOAD_KEY`, with the refused keys in `reservedKeys`); an engine-internal signal name (`agent_orchestrator.proposal.ready`, `workflows.sub_workflow.completed` — `RESERVED_SIGNAL_NAME`); and a signal to a run parked on an INVOKE_AGENT or SUB_WORKFLOW step, whatever signal name the step declares (`RESERVED_SIGNAL_TARGET`; the correlation fan-out reports it per instance in `failures`). Previously a caller holding only signal rights could fake an agent disposition or resume a parent before its child finished. The context PATCH and advance routes now also refuse `__agentOutcome` and `__guardrailBlock` as reserved context keys.
+
+Integrations must send ordinary business keys only. Agent dispositions go through the agent_orchestrator proposal dispose API, and sub-workflow parents resume when the child completes. In-process callers of `sendSignal` are unaffected; the new optional `origin: 'external'` option opts a caller into these checks. No database migration, environment variable or configuration change is required.
+
+**Compatibility:** this narrows STABLE API behaviour and invokes the emergency security exception (deprecation steps 1–3 waived); named maintainer approval is pending on the PR. See [the spec](.ai/specs/2026-12-02-issue-10609-signal-reserved-keys.md).
+
+## Bounded Work Inbox pagination (#8165)
+
+`GET /api/workflows/work-inbox` (and claim-next) now select one globally ordered page of candidate keys inside PostgreSQL and load only that page, so a deep `offset` no longer materializes every skipped row from every source. Order is priority (extreme, high, medium/unset, low), then due date ascending with undated last, then creation ascending, then id, module and kind in byte order — previously undated ties could fall back to registry order. `pagination.total` stays the exact candidate count; `hasMore` now counts the candidates a page consumed (entity-hidden ones included). The response adds optional `meta.sourceIssues` (`{ moduleId, kind, code }`, codes `bounded-pagination-unsupported` / `source-failed`) and `diagnostics.scope: 'page'` plus `diagnostics.candidateCount`: entity-hidden diagnostics now cover the returned page only.
+
+Third-party Work Inbox sources should implement the new optional `bounded` capability on `WorkInboxSourceProvider` (`prepare(query, context)` returning a key relation — entity, scoped `where`, and the `id`/`priority`/`dueAt`/`createdAt` properties — plus `hydrate(ids, context)` loading only those ids). A source that still only implements `list` is reported in `meta.degradedKinds` and `meta.sourceIssues` as `bounded-pagination-unsupported`; for one minor release it is still read through `list` (asked for the `offset + limit` prefix, as before) and merged into the page, after which list-only sources stop being queried. While such a source is admitted, the bounded sources are read as the same prefix, so deep pages lose the bounded cost guarantee until every source implements `bounded`. `list` remains part of the type and is `@deprecated`. No database migration, environment variable or configuration change is required.
+
+**Compatibility:** response changes are additive; excluding list-only providers and page-scoped diagnostics are behaviour changes recorded in [the spec](.ai/specs/2026-11-22-bounded-work-inbox-pagination.md) and pending maintainer confirmation.
 
 ## Vector-index entity authorization (#10693)
 

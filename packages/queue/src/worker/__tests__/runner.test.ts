@@ -1,10 +1,18 @@
 import { createQueue } from '../../factory'
+import { closeQueueProviders, isExternalQueueSelected, startExternalQueueWorker } from '../../driver-runtime'
 import type { Queue } from '../../types'
 import { registerWorkerShutdownHook, runWorker } from '../runner'
 import { registerWorkerGate, unregisterWorkerGate } from '@open-mercato/shared/lib/runtime/worker-gate'
 
 jest.mock('../../factory', () => ({
   createQueue: jest.fn(),
+  resolveQueueStrategy: () => process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local',
+}))
+
+jest.mock('../../driver-runtime', () => ({
+  closeQueueProviders: jest.fn(async () => undefined),
+  isExternalQueueSelected: jest.fn(() => false),
+  startExternalQueueWorker: jest.fn(),
 }))
 
 function buildFakeQueue(name: string): Queue<unknown> {
@@ -125,5 +133,35 @@ describe('runWorker', () => {
     } finally {
       unregisterWorkerGate('runner-start-gate')
     }
+  })
+  it('reports a broker consumer that stops without being closed to the worker supervisor', async () => {
+    const stopped = Promise.withResolvers<void>()
+    const close = jest.fn(async () => undefined)
+    jest.mocked(isExternalQueueSelected).mockReturnValueOnce(true)
+    jest.mocked(startExternalQueueWorker).mockResolvedValueOnce({ close, stopped: stopped.promise })
+    const onUnexpectedStop = jest.fn()
+
+    await runWorker({
+      queueName: 'external',
+      handler: jest.fn(),
+      background: true,
+      gracefulShutdown: false,
+      onUnexpectedStop,
+    })
+    stopped.resolve()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(onUnexpectedStop).toHaveBeenCalledWith(expect.objectContaining({ code: 'unavailable' }))
+    expect(createQueueMock).not.toHaveBeenCalled()
+  })
+
+  it('fails a foreground worker and closes the driver after an unexpected disconnect', async () => {
+    const close = jest.fn(async () => undefined)
+    jest.mocked(isExternalQueueSelected).mockReturnValueOnce(true)
+    jest.mocked(startExternalQueueWorker).mockResolvedValueOnce({ close, stopped: Promise.resolve() })
+
+    await expect(runWorker({ queueName: 'external', handler: jest.fn(), gracefulShutdown: false }))
+      .rejects.toMatchObject({ code: 'unavailable' })
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(closeQueueProviders).toHaveBeenCalledTimes(1)
   })
 })
