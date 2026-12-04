@@ -51,3 +51,10 @@
 - Commit `50b948b` rejects a confirm or short scan that does not match the task source location or lot. Nothing is written.
 - Targeted tests: pick-tasks — 13 passed.
 - Next: step 2.3, create the packing task when this wave's picks for the order finish.
+
+## 2026-12-04T18:00:00Z — step 2.3 landed
+- Commit `f144d86` creates one packing task for the wave and order when confirm, short, or cancel makes those picks terminal and the picked quantity is positive.
+- Lines reference only that wave's picks with a positive picked quantity. A second live task for the same wave and order is not inserted.
+- Wave cancel is blocked while a packing task exists.
+- Targeted tests: pick-tasks, pick-wave-release, invalidate-enricher-cache-coverage — 28 passed.
+- Next: step 2.4, undo confirm, short, and cancel while packing is still open.

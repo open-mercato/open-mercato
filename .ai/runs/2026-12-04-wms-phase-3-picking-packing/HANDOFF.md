@@ -1,26 +1,26 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-04T17:40:00Z
+**Last updated:** 2026-12-04T18:00:00Z
 **Branch:** feat/wms-phase-3-picking-packing
 **PR:** https://github.com/open-mercato/open-mercato/pull/11674
-**Current phase/step:** Phase 2 Step 2.3 (next)
-**Last commit:** 50b948b — feat(wms): reject pick scans that miss the task source
+**Current phase/step:** Phase 2 Step 2.4 (next)
+**Last commit:** f144d86 — feat(wms): create a packing task when a wave's order picks finish
 
 ## What just happened
-- Step 2.1 `ef0ff46` assigns, starts, confirms, and shorts. Confirm relocates onto the pack location. Replay returns the original movement id. A zero short writes no movement.
-- Step 2.2 `50b948b` rejects a location or lot scan that does not resolve to the task source with `409 location_mismatch` or `409 lot_mismatch` and writes nothing. Omitted scans are still accepted.
-- Packing-task creation is not in these commands yet.
+- Step 2.3 `f144d86` inserts one `PackingTask` and lines for this wave and order inside the confirm, short, or cancel that makes those picks terminal, and only when picked quantity is positive.
+- A live packing task for the same wave and order is left in place. An open pick on another wave or another order does not delay it. A zero short writes no packing task.
+- Wave cancel returns `409 wave_cancel_blocked` when a packing task exists. Pick cancel of an `in_progress` task returns `409 pick_cancel_requires_open` and writes nothing.
 
 ## Next concrete action
-- Step 2.3: create this wave's packing task in the same transaction as the confirm, short, or cancel that makes every pick for that order terminal, and only when picked quantity is positive.
+- Step 2.4: undo confirm, short, and cancel while this wave's packing task is still `open` or `in_progress`. Soft-delete that task, write the compensating pick movement, and increment `movement_attempt`. `409 pick_undo_blocked` when packing is `done` or `shipped`, or when the reserved remainder is no longer on the source.
 
 ## Blockers / open questions
-- Wave cancel does not query packing tasks yet. Add that `409 wave_cancel_blocked` guard when `PackingTask` lands in step 3.1. No packing table exists before then.
+- None for 2.3. Ship is still the only on-hand decrement. Packing list, start, and complete are step 3.1.
 
 ## Environment caveats
 - Dev runtime runnable: unknown
 - Browser / UI checks: pack-location field and wave pages are not yet exercised in a browser. Wave UI is a later step.
-- Database/migration state: `Migration20261204160000`, `Migration20261204170000`, and `Migration20261204180000` are committed and not applied locally
+- Database/migration state: `Migration20261204160000` through `Migration20261204190000` are committed and not applied locally
 - `yarn generate` created `apps/mercato/.env` from the example in this worktree. It is gitignored.
 
 ## Worktree
