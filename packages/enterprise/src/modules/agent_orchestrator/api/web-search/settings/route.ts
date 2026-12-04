@@ -290,7 +290,7 @@ export async function PUT(req: Request) {
     guardrails: settings.guardrails,
     source: settings.source,
     installed,
-    secretsEncrypted: encrypted,
+    secretsEncrypted: encrypted && (await canEncryptSecrets(container, auth.tenantId ?? null)),
   })
 }
 

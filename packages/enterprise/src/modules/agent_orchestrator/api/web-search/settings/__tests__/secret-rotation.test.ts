@@ -173,5 +173,13 @@ describe('web-search settings without a tenant key (D8, D16)', () => {
     deks.delete(TENANT)
     const response = await saveSettings({ adapterOptions: {} })
     expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual(expect.objectContaining({ secretsEncrypted: false }))
+  })
+
+  it('reports secretsEncrypted on a save that carries no secret value when a key exists', async () => {
+    makeFixture()
+    const response = await saveSettings({ adapterOptions: {} })
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual(expect.objectContaining({ secretsEncrypted: true }))
   })
 })
