@@ -82,3 +82,59 @@ test('without --module the report covers both scopes, each locale only for its o
   assert.equal(report.modulesByLocale.xh, 2)
   assert.equal(report.modulesByLocale.pl, 1)
 })
+
+function baselineCli(root, ...args) {
+  return spawnSync(process.execPath, ['scripts/i18n-check-values.mjs', ...args], { cwd: root, encoding: 'utf8' })
+}
+
+function ratchetFixture() {
+  const root = makeFixtureRepo()
+  const report = JSON.parse(baselineCli(root, '--json').stdout)
+  const budget = {}
+  for (const { locale, perModule } of report.locales) {
+    budget[locale] = Object.fromEntries(perModule.map((entry) => [entry.module, {
+      count: entry.identicalSignificant, identical: entry.identicalKeys, empty: [],
+    }]))
+  }
+  writeFile(root, 'scripts/i18n-baseline.json', JSON.stringify(budget))
+  return root
+}
+
+const plDictionary = 'packages/core/src/modules/auth/i18n/pl.json'
+
+test('checks committed debt, requires lowering on improvement, and refuses to trade or create debt', () => {
+  const root = ratchetFixture()
+  assert.equal(baselineCli(root, '--baseline').status, 0)
+  writeFile(root, plDictionary, '{}')
+  assert.match(baselineCli(root, '--baseline').stderr, /Missing 1 translations in pl\/auth/)
+  writeFile(root, plDictionary, JSON.stringify({ 'auth.title': '  ' }))
+  assert.match(baselineCli(root, '--baseline').stderr, /New empty translations in pl\/auth: auth.title/)
+  // All four dictionaries remain complete, with the same number of identical keys.
+  for (const locale of ['en', 'pl', 'es', 'de', 'ko']) {
+    writeFile(root, plDictionary.replace('/pl.json', `/${locale}.json`), JSON.stringify({
+      'auth.title': locale === 'pl' ? 'Zaloguj się' : 'Sign in',
+      'auth.other': ['en', 'pl'].includes(locale) ? 'New button' : 'Autre',
+    }))
+  }
+  assert.match(baselineCli(root, '--update-baseline').stderr, /New identical translations in pl\/auth: auth.other/)
+  writeFile(root, plDictionary, JSON.stringify({ 'auth.title': 'Zaloguj się', 'auth.other': 'Nowy przycisk' }))
+  assert.match(baselineCli(root, '--baseline').stderr, /baseline is stale/)
+  assert.equal(baselineCli(root, '--update-baseline').status, 0)
+  assert.equal(baselineCli(root, '--baseline').status, 0)
+})
+
+test('CI catches an increased committed baseline against the Git base revision', () => {
+  const root = ratchetFixture()
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+  }
+  git('init', '-q')
+  const file = 'scripts/i18n-baseline.json'
+  const inflated = fs.readFileSync(path.join(root, file), 'utf8')
+  writeFile(root, file, '{}')
+  git('add', file)
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'base')
+  writeFile(root, file, inflated)
+  assert.match(baselineCli(root, '--baseline', '--base-ref', 'HEAD').stderr, /New identical translations/)
+})

@@ -71,3 +71,37 @@ test('the sync checker keeps checking an app variant locale such as ca-valencia'
   assert.match(result.stdout, /apps\/mercato: en, ca-valencia, xh\b/)
   assert.match(result.stdout, /\[app\/records\] MISSING FILES: ca-valencia\.json/)
 })
+
+test('pre-commit rejects a staged English key and leaves the other locales and index untouched', () => {
+  const root = makeFixtureRepo()
+  const en = 'packages/core/src/modules/auth/i18n/en.json'
+  const pl = 'packages/core/src/modules/auth/i18n/pl.json'
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout
+  }
+  git('init', '-q')
+  git('add', 'packages', 'apps')
+  const before = fs.readFileSync(path.join(root, pl), 'utf8')
+  writeFile(root, en, JSON.stringify({ 'records.new': 'New entry', 'records.title': 'Records' }, null, 2) + '\n')
+  git('add', en)
+  const indexBefore = git('ls-files', '--stage')
+  // Dispatch Yarn's sync commands to the same installed tsx binary in the fixture.
+  writeFile(root, 'bin/yarn', [
+    '#!/bin/sh',
+    'case "$1" in',
+    '  i18n:check-sync) shift; exec node_modules/.bin/tsx scripts/i18n-check-sync.ts "$@" ;;',
+    '  tsx) shift; exec node_modules/.bin/tsx "$@" ;;',
+    '  *) exit 2 ;;',
+    'esac',
+  ].join('\n'))
+  fs.chmodSync(path.join(root, 'bin/yarn'), 0o755)
+  const result = spawnSync('sh', [path.join(REPO_ROOT, '.husky/pre-commit')], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, PATH: path.join(root, 'bin') + path.delimiter + process.env.PATH },
+  })
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.match(result.stdout, /records\.new/)
+  assert.equal(fs.readFileSync(path.join(root, pl), 'utf8'), before)
+  assert.equal(git('ls-files', '--stage'), indexBefore)
+})

@@ -106,6 +106,38 @@ beforeEach(() => {
 })
 
 describe('TranslationManager guarded mutations (#3316)', () => {
+  it.each([
+    [{ en: { name: 'Original' }, de: { name: 'Schuh' } }, false, 'PUT', { de: { name: 'Schuh' } }],
+    [{ en: { name: 'Original' } }, false, 'DELETE', undefined],
+    [{ en: { name: 'Original' } }, true, 'PUT', {}],
+  ] as const)('clears persisted fields with an editor precondition', async (translations, hasHiddenFields, method, body) => {
+    const defaultImpl = apiCallMock.getMockImplementation()
+    apiCallMock.mockImplementation(async (url, init) => {
+      if (!init?.method && url.startsWith('/api/translations/catalog')) {
+        return { ok: true, result: { translations, editorVersion: 'original-version', hasHiddenFields } }
+      }
+      return defaultImpl?.(url, init)
+    })
+    renderWithProviders(<TranslationManager mode="embedded" entityType="catalog:product" recordId="rec-1"
+      baseValues={{ name: 'Name' }} translatableFields={['name']} />)
+    const input = await screen.findByDisplayValue('Original')
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.click(screen.getByTestId('translations-save'))
+    await waitFor(() => expect(flashMock).toHaveBeenCalledWith('Translations removed', 'success'))
+    const write = apiCallMock.mock.calls.find(([, init]) => init?.method === method)?.[1]
+    expect(write.headers['x-om-translation-editor-version']).toBe('original-version')
+    expect(write.body).toBe(body === undefined ? undefined : JSON.stringify(body))
+  })
+
+  it('keeps an untouched empty form from writing', async () => {
+    renderWithProviders(<TranslationManager mode="embedded" entityType="catalog:product" recordId="rec-1"
+      baseValues={{ name: 'Name' }} translatableFields={['name']} />)
+    await screen.findByRole('textbox')
+    expect(screen.getByTestId('translations-save')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('translations-save'))
+    expect(runMutationMock).not.toHaveBeenCalled()
+  })
+
   it('routes the entity-translation save through useGuardedMutation, not a raw mutation', async () => {
     renderWithProviders(
       <TranslationManager

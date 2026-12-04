@@ -55,6 +55,52 @@ async function waitForTranslationField(root: Locator, preferredPlaceholder?: str
  * Verifies undo for save (create & update) translation commands via UI.
  */
 test.describe('TC-TRANS-009: Translation Command Undo', () => {
+  for (const keepOtherLocale of [true, false]) {
+    test(`clearing a saved title ${keepOtherLocale ? 'preserves the other locale' : 'deletes the last locale'} and can be undone (#7581)`, async ({ page, request }) => {
+      const token = await getAuthToken(request, 'superadmin')
+      const [locale] = await getLocales(request, token)
+      expect(locale).toBeTruthy()
+      const otherLocale = locale === 'de' ? 'fr' : 'de'
+      const productTitle = `QA translation removal ${Date.now()}`
+      const productId = await createProductFixture(request, token, { title: productTitle, sku: `QA-7581-${Date.now()}` })
+      const path = `/api/translations/${ENTITY_TYPE}/${productId}`
+      const otherValues = keepOtherLocale ? { [otherLocale]: { title: 'Other saved title' } } : {}
+      const original = { [locale]: { title: 'Saved title' }, ...otherValues }
+      try {
+        expect((await apiRequest(request, 'PUT', path, { token, data: original })).status()).toBe(200)
+        await login(page, 'superadmin')
+        await page.goto('/backend/config/translations')
+        await selectTranslationRecord(page, ENTITY_TYPE, productId)
+        const input = page.getByPlaceholder(productTitle, { exact: true })
+        await expect(input).toHaveValue('Saved title')
+        const save = page.getByTestId('translations-save')
+        await expect(save).toBeDisabled()
+        await input.fill('')
+        const write = page.waitForResponse((response) =>
+          decodeURIComponent(new URL(response.url()).pathname) === path &&
+          response.request().method() === (keepOtherLocale ? 'PUT' : 'DELETE'))
+        await save.click()
+        expect((await write).status()).toBe(keepOtherLocale ? 200 : 204)
+        await expect(page.getByText('Translations removed', { exact: true }).first()).toBeVisible()
+        const after = await apiRequest(request, 'GET', path, { token })
+        if (keepOtherLocale) {
+          expect(after.status()).toBe(200)
+          expect((await after.json()).translations).toEqual(otherValues)
+        } else {
+          expect(after.status()).toBe(404)
+        }
+        await page.getByRole('button', { name: /^Undo(?: last action)?$/ }).click()
+        await expect.poll(async () => {
+          const response = await apiRequest(request, 'GET', path, { token })
+          return response.ok() ? (await response.json()).translations : null
+        }).toEqual(original)
+      } finally {
+        await deleteTranslationIfExists(request, token, ENTITY_TYPE, productId)
+        await deleteCatalogProductIfExists(request, token, productId)
+      }
+    })
+  }
+
   test('undo save (create) should remove the translation', async ({ page, request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const saToken = await getAuthToken(request, 'superadmin')

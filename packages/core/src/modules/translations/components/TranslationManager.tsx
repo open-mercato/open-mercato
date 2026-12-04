@@ -27,9 +27,7 @@ import { ISO_639_1, isValidIso639, getIso639Label } from '@open-mercato/shared/l
 import { formatEntityLabel, buildEntityListUrl, getRecordLabel, resolveBaseValue } from '../lib/helpers'
 import { resolveFieldList } from '../lib/resolve-field-list'
 import type { ResolvedField } from '../lib/resolve-field-list'
-import { createLogger } from '@open-mercato/shared/lib/logger'
 
-const logger = createLogger('translations').child({ component: 'TranslationManager' })
 
 const TRANSLATION_MUTATION_CONTEXT_ID = 'translations.entity-translations'
 const SUPPORTED_LOCALES_MUTATION_CONTEXT_ID = 'translations.supported-locales'
@@ -49,6 +47,8 @@ type TranslationsResponse = {
   entityType: string
   entityId: string
   translations: Record<string, Record<string, unknown>>
+  editorVersion?: string
+  hasHiddenFields?: boolean
   createdAt?: string
   updatedAt?: string
 }
@@ -254,10 +254,9 @@ export function TranslationManager({
   // optimistic-lock reader, so the route enforces against the translation row's
   // own `updated_at`. `null` for a brand-new translation (no existing row → the
   // header is omitted and the route enforces nothing on insert).
-  const translationRowUpdatedAt = React.useMemo(() => {
-    const value = translationData?.updatedAt
-    return typeof value === 'string' && value.trim().length > 0 ? value : null
-  }, [translationData])
+  // Keep the server version that populated this draft, even if a background
+  // refetch observes another editor's changes.
+  const persistedRef = React.useRef<TranslationsResponse | null>(null)
 
   const translationSignature = React.useMemo(() => JSON.stringify(translationData ?? null), [translationData])
   const lastTranslationSignatureRef = React.useRef<string | null>(null)
@@ -267,6 +266,7 @@ export function TranslationManager({
     if (sig === lastTranslationSignatureRef.current && hasUserEditedRef.current) return
     lastTranslationSignatureRef.current = sig
 
+    if (!hasUserEditedRef.current) persistedRef.current = translationData ?? null
     if (!translationData?.translations) {
       if (!hasUserEditedRef.current) {
         editedTranslationsRef.current = {}
@@ -313,35 +313,46 @@ export function TranslationManager({
       if (!entityType || !recordId) {
         throw new Error(t('translations.manager.errors.selectRecord', 'Select an entity and record before saving'))
       }
+      const persisted = persistedRef.current
       const body: Record<string, Record<string, string | null>> = {}
+      let removed = false
+      let changed = false
       for (const [locale, fields] of Object.entries(editedTranslationsRef.current)) {
         const localeFields: Record<string, string | null> = {}
-        let hasValues = false
         for (const [key, val] of Object.entries(fields)) {
-          if (val && val.trim().length > 0) {
+          const original = persisted?.translations?.[locale]?.[key]
+          if (val === (original ?? '')) {
+            if (typeof original === 'string' || original === null) localeFields[key] = original
+          } else if (val.trim()) {
             localeFields[key] = val.trim()
-            hasValues = true
+            changed ||= val.trim() !== original
+          } else if (typeof original === 'string' && original.length > 0) {
+            removed = true
+            changed = true
           }
         }
-        if (hasValues) body[locale] = localeFields
+        if (Object.keys(localeFields).length > 0) body[locale] = localeFields
       }
-      if (Object.keys(body).length === 0) {
-        logger.warn('Save skipped: payload is empty — no locale contains any non-empty field')
+      if (!changed) {
         throw new Error(t('translations.manager.errors.nothingToSave', 'Nothing to save — enter a translation first'))
       }
+      const deleteRecord = removed && Object.keys(body).length === 0 && !persisted?.hasHiddenFields
       assertEditorScope()
-      return runMutation({
+      const succeeded = await runMutation({
         operation: async () => {
           const res = await withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(translationRowUpdatedAt),
+            buildOptimisticLockHeader(persisted?.updatedAt),
             () => {
               assertEditorScope()
               return apiCall(
                 `/api/translations/${encodeURIComponent(entityType)}/${encodeURIComponent(recordId)}`,
                 {
-                  method: 'PUT',
-                  headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify(body),
+                  method: deleteRecord ? 'DELETE' : 'PUT',
+                  headers: {
+                    'content-type': 'application/json',
+                    'x-om-translation-editor-version': persisted?.editorVersion ?? 'absent',
+                  },
+                  ...(deleteRecord ? {} : { body: JSON.stringify(body) }),
                 },
               )
             },
@@ -362,9 +373,13 @@ export function TranslationManager({
         },
         mutationPayload: body,
       })
+      return { succeeded, removed }
     },
-    onSuccess: async () => {
-      flash(t('translations.manager.flash.saved', 'Translations saved'), 'success')
+    onSuccess: async ({ succeeded, removed }) => {
+      if (!succeeded) return
+      flash(removed
+        ? t('translations.manager.flash.removed', 'Translations removed')
+        : t('translations.manager.flash.saved', 'Translations saved'), 'success')
       hasUserEditedRef.current = false
       setHasUserEdited(false)
       await refetchTranslation()
@@ -530,6 +545,7 @@ export function TranslationManager({
                       <Textarea
                         aria-label={inputLabel}
                         rows={3}
+                        disabled={mutation.isPending}
                         value={translatedVal}
                         onChange={(e) => updateFieldValue(activeLocale, field.key, e.target.value)}
                         placeholder={baseVal || field.label}
@@ -537,6 +553,7 @@ export function TranslationManager({
                     ) : (
                       <Input
                         aria-label={inputLabel}
+                        disabled={mutation.isPending}
                         value={translatedVal}
                         onChange={(e) => updateFieldValue(activeLocale, field.key, e.target.value)}
                         placeholder={baseVal || field.label}

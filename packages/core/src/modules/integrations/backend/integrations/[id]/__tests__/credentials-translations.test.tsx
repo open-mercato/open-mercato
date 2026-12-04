@@ -87,6 +87,13 @@ import { integration as sync_akeneo } from '../../../../../../../../sync-akeneo/
 import sync_akeneoPl from '../../../../../../../../sync-akeneo/src/modules/sync_akeneo/i18n/pl.json'
 import sync_akeneoEn from '../../../../../../../../sync-akeneo/src/modules/sync_akeneo/i18n/en.json'
 
+import { integration as smtp } from '../../../../../../../../channel-smtp/src/modules/channel_smtp/integration'
+import smtpDe from '../../../../../../../../channel-smtp/src/modules/channel_smtp/i18n/de.json'
+import smtpEn from '../../../../../../../../channel-smtp/src/modules/channel_smtp/i18n/en.json'
+import smtpEs from '../../../../../../../../channel-smtp/src/modules/channel_smtp/i18n/es.json'
+import smtpKo from '../../../../../../../../channel-smtp/src/modules/channel_smtp/i18n/ko.json'
+import smtpPl from '../../../../../../../../channel-smtp/src/modules/channel_smtp/i18n/pl.json'
+
 const dict = { ...integrationPl, ...gateway_tpayPl, ...gateway_stripePl, ...sync_akeneoPl, 'ui.webhookGuide.showDetails': 'Pokaż szczegóły' }
 const version = '2026-11-19T10:00:00.000Z'
 
@@ -206,4 +213,36 @@ it.each([gateway_tpay, gateway_stripe, sync_akeneo])('preserves $id schema and E
       expect(field.helpDetails.localDevelopment!.publicUrlExample).toBe(original.helpDetails!.localDevelopment!.publicUrlExample)
     }
   }
+})
+
+it('uses explicit keys for secret placeholders and field names throughout the form', async () => {
+  const provider: IntegrationDefinition = {
+    ...gateway_stripe,
+    credentials: {
+      fields: [
+        { key: 'example', type: 'secret', label: 'Example', labelKey: 'example.label', placeholderKey: 'example.placeholder' },
+      ],
+    },
+  }
+  mockProvider(provider)
+  const { container } = renderWithProviders(<IntegrationDetailPage params={{ id: provider.id }} />, {
+    dict: { ...dict, 'example.label': 'Klucz testowy', 'example.placeholder': 'Wpisz klucz' },
+    locale: 'pl',
+  })
+  await waitFor(() => expect(container.querySelector('[data-crud-field-id="example"] input')).toHaveAttribute('placeholder', 'Wpisz klucz'))
+  expect(container.querySelector('[data-crud-field-id="example"]')).toHaveTextContent('Klucz testowy')
+})
+
+const smtpDictionaries = { de: smtpDe, en: smtpEn, es: smtpEs, ko: smtpKo, pl: smtpPl }
+
+it.each(['de', 'en', 'es', 'ko', 'pl'] as const)('renders SMTP credential controls in %s with original option values', async (locale) => {
+  const messages = smtpDictionaries[locale]
+  mockProvider(smtp)
+  const { container } = renderWithProviders(<IntegrationDetailPage params={{ id: smtp.id }} />, { dict: messages, locale })
+  const field = (key: string) => container.querySelector(`[data-crud-field-id="${key}"]`)
+  await waitFor(() => expect(field('host')).toHaveTextContent(messages['channel_smtp.credentials.host.label']))
+  expect(field('host')).toHaveTextContent(messages['channel_smtp.credentials.host.helpText'])
+  expect(field('host')?.querySelector('input')).toHaveAttribute('placeholder', 'smtp.example.com')
+  expect(field('tls')?.querySelector('option[value="starttls"]')).toHaveTextContent(messages['channel_smtp.credentials.tls.options.starttls'])
+  expect(field('password')?.querySelector('input')).toHaveValue('')
 })

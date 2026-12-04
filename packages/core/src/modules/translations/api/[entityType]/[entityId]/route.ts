@@ -1,3 +1,5 @@
+import { translationEditorVersion, TRANSLATION_EDITOR_VERSION_HEADER } from '../../../lib/editor-version'
+import { isDeepStrictEqual } from 'node:util'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { sql } from 'kysely'
@@ -88,10 +90,13 @@ export async function GET(req: Request, ctx: { params?: { entityType?: string; e
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
 
+    const visible = filterTargetTranslations(row.translations, allowedFields)
     return NextResponse.json({
       entityType: row.entity_type,
       entityId: row.entity_id,
-      translations: filterTargetTranslations(row.translations, allowedFields),
+      translations: visible,
+      editorVersion: translationEditorVersion({ id: row.id, updated_at: row.updated_at, translations: row.translations }),
+      hasHiddenFields: !isDeepStrictEqual(visible, row.translations),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     })
@@ -177,10 +182,14 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
 
     const commandBus = context.container.resolve('commandBus') as CommandBus
     const { result, logEntry } = await commandBus.execute<
-      { entityType: string; entityId: string; translations: typeof translations; organizationId: string | null; tenantId: string },
+      { editorVersion?: string; editableFields?: string[]; entityType: string; entityId: string; translations: typeof translations; organizationId: string | null; tenantId: string },
       { rowId: string }
     >('translations.translation.save', {
       input: {
+        ...(req.headers.has(TRANSLATION_EDITOR_VERSION_HEADER) ? {
+          editorVersion: req.headers.get(TRANSLATION_EDITOR_VERSION_HEADER)!,
+          editableFields: [...allowedFields],
+        } : {}),
         entityType,
         entityId,
         translations,
@@ -201,7 +210,7 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
     const response = NextResponse.json({
       entityType: row.entity_type,
       entityId: row.entity_id,
-      translations: row.translations,
+      translations: filterTargetTranslations(row.translations, allowedFields),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     })
@@ -251,7 +260,7 @@ export async function DELETE(req: Request, ctx: { params?: { entityType?: string
       entityId: ctx.params?.entityId,
     })
 
-    await resolveTranslationTargetFields(context, entityType, entityId, 'manage')
+    const allowedFields = await resolveTranslationTargetFields(context, entityType, entityId, 'manage')
     const guardUserId = resolveTranslationsActorId(context.auth)
     const guardResult = await runRouteMutationGuards({
       container: context.container,
@@ -292,10 +301,14 @@ export async function DELETE(req: Request, ctx: { params?: { entityType?: string
 
     const commandBus = context.container.resolve('commandBus') as CommandBus
     const { logEntry } = await commandBus.execute<
-      { entityType: string; entityId: string; organizationId: string | null; tenantId: string },
+      { editorVersion?: string; editableFields?: string[]; entityType: string; entityId: string; organizationId: string | null; tenantId: string },
       { deleted: boolean }
     >('translations.translation.delete', {
       input: {
+        ...(req.headers.has(TRANSLATION_EDITOR_VERSION_HEADER) ? {
+          editorVersion: req.headers.get(TRANSLATION_EDITOR_VERSION_HEADER)!,
+          editableFields: [...allowedFields],
+        } : {}),
         entityType,
         entityId,
         organizationId: context.organizationId,

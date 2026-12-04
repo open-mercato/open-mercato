@@ -1,3 +1,4 @@
+import { translationEditorVersion } from '../../lib/editor-version'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 
 const registerCommand = jest.fn()
@@ -129,8 +130,9 @@ class FakeDb {
   }
 }
 
-type SaveHandler = CommandHandler<typeof KEY & { translations: Translations }, { rowId: string }>
-type DeleteHandler = CommandHandler<typeof KEY, { deleted: boolean }>
+type EditorInput = { editorVersion?: string; editableFields?: string[] }
+type SaveHandler = CommandHandler<typeof KEY & EditorInput & { translations: Translations }, { rowId: string }>
+type DeleteHandler = CommandHandler<typeof KEY & EditorInput, { deleted: boolean }>
 type LogEntry = Record<string, unknown>
 
 function loadHandlers(): { save: SaveHandler; remove: DeleteHandler } {
@@ -217,6 +219,20 @@ describe('translations undo refuses to overwrite later changes', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     jest.resetModules()
+  })
+
+  it('preserves hidden fields when all visible fields are removed and refuses stale saves and deletes', async () => {
+    const { save, remove } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    insertRow(db, { en: { title: 'Original', hidden: 'Preserved' }, de: { title: 'Schuh' } })
+    const editor = { ...KEY, editorVersion: translationEditorVersion(db.rows[0]), editableFields: ['title'] }
+    await expect(remove.execute(editor, ctx)).rejects.toMatchObject({ status: 409 })
+    await save.execute({ ...editor, translations: {} }, ctx)
+    expect(db.rows[0].translations).toEqual({ en: { hidden: 'Preserved' } })
+    await expect(save.execute({ ...editor, translations: { en: { title: 'Stale' } } }, ctx)).rejects.toMatchObject({ status: 409 })
+    await expect(remove.execute(editor, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(db.rows[0].translations).toEqual({ en: { hidden: 'Preserved' } })
   })
 
   it('restores the previous translations when nothing changed after the save', async () => {

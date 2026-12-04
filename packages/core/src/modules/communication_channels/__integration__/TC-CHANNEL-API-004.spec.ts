@@ -3,6 +3,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   deleteChannelIfExists,
+  disconnectSeededChannel,
   isChannelSeedingAvailable,
   seedConnectedChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
@@ -19,6 +20,23 @@ import {
  * skips when the gate is off.
  */
 test.describe('TC-CHANNEL-API-004: poll-now enqueues a poll', () => {
+  test('returns the German disabled-channel refusal after disconnection', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    test.skip(!(await isChannelSeedingAvailable(request, token)), 'The synthetic channel fixture is disabled.')
+    const channelId = await seedConnectedChannel(request, token)
+    try {
+      await disconnectSeededChannel(request, token, channelId)
+      const response = await apiRequest(request, 'POST', `/api/communication_channels/channels/${channelId}/poll-now`, {
+        token,
+        headers: { Cookie: 'locale=de' },
+      })
+      expect(response.status()).toBe(409)
+      expect(await response.json()).toMatchObject({ code: 'channel_disabled', error: 'Der Kanal ist deaktiviert.' })
+    } finally {
+      await deleteChannelIfExists(request, token, channelId)
+    }
+  })
+
   test('accepts a manual poll for a connected channel (202)', async ({ request }) => {
     let token: string | null = null
     let channelId: string | null = null
