@@ -595,7 +595,12 @@ export type WorkInboxListBody = {
     degradedKinds?: string[];
     sourceIssues?: Array<{ moduleId?: string; kind?: string; code?: string }>;
   };
-  diagnostics?: { scope?: string; candidateCount?: number; entityHiddenCount?: number };
+  diagnostics?: {
+    entityHidden?: Array<{ id?: string; reason?: string; entityType?: string | null }>;
+    entityHiddenCount?: number;
+    scope?: string;
+    candidateCount?: number;
+  };
 };
 
 export async function listWorkInbox(

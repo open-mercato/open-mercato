@@ -122,10 +122,11 @@ function makeRow(overrides: Partial<WorkInboxRow> = {}): WorkInboxRow {
 function makeQueueSource(
   administrativeQueueFeature: string | undefined,
   seen: WorkInboxSourceContext[],
+  row: WorkInboxRow = makeRow(),
 ): WorkInboxSourceProvider {
   return {
-    kind: 'agent_disposition',
-    moduleId: 'agent_orchestrator',
+    kind: row.kind,
+    moduleId: row.moduleId,
     ...(administrativeQueueFeature ? { administrativeQueueFeature } : {}),
     list: async () => {
       throw new Error('[internal] the bounded coordinator must not call list()')
@@ -133,7 +134,6 @@ function makeQueueSource(
     bounded: {
       prepare: async (_query, context) => {
         seen.push(context)
-        const row = makeRow()
         return {
           keys: {
             entity: { memoryRows: [{ id: row.id, createdAt: row.createdAt }] } as never,
@@ -290,12 +290,13 @@ describe('the merged inbox', () => {
       { moduleId: 'agent_orchestrator', sources: [makeQueueSource(QUEUE_FEATURE, declaring)] },
       {
         moduleId: 'other',
-        sources: [{ ...makeQueueSource(undefined, plain), kind: 'other_kind', moduleId: 'other' }],
+        sources: [makeQueueSource(undefined, plain, makeRow({ kind: 'other_kind', moduleId: 'other' }))],
       },
     ])
 
-    await listWorkInbox(makeQuery(), makeContext(makeScope([QUEUE_FEATURE])))
+    const result = await listWorkInbox(makeQuery(), makeContext(makeScope([QUEUE_FEATURE])))
 
+    expect(result.degradedKinds).toEqual([])
     expect(declaring[0]?.administrativeQueueFeature).toBe(QUEUE_FEATURE)
     // Not the neighbour's — a leaked declaration would widen an unrelated kind.
     expect(plain[0]?.administrativeQueueFeature).toBeNull()
