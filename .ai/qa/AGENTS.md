@@ -16,7 +16,7 @@
 
 ## Never
 
-- Never put executable `.spec.ts` files under `.ai/qa/tests`; that directory is for shared Playwright config.
+- Never put executable `.spec.ts` files under `.ai/qa/tests` (except the `__no_tests__/` sentinel `playwright.config.ts` matches when no specs are selected); that directory is for shared Playwright config.
 - Never rely on seeded/demo data being present.
 - Never leave broken tests; fix them or use `test.skip()` with a clear reason.
 - Never use loose `testIgnore` globs that can match parent workspace paths.

@@ -49,6 +49,7 @@ Specs awaiting implementation or partially complete. Focus here for actionable w
 
 | SPEC | Date | Title | Description |
 | --- | --- | --- | --- |
+| [Bundled Traefik hybrid TLS](2026-12-03-post-quantum-traefik-tls.md) | 2026-12-03 | Hybrid post-quantum TLS for the bundled Traefik edge | Hybrid TLS 1.3, classical fallback and certificate rollout for the optional Docker Compose overlay |
 | [Customers CrudForm Persistence](2026-11-27-customers-crudform-persistence.md) | 2026-11-27 | Customers CrudForm persistence coverage | Playwright create and update round trips for people, companies, and deals |
 | [Row-Aware Search Authorization](2026-11-21-row-aware-search-authorization.md) | 2026-11-21 | Row-Aware Search Authorization | Adds additive `SearchEntityConfig.aclFeaturesMode` (`'all' \| 'any'`), wires `SearchEntityConfig.filterResults` row-level visibility checks for `messages:message`, `sales:sales_note`, and `sales:sales_document_address`, documents the search extension contracts in `BACKWARD_COMPATIBILITY.md`, and re-enables all three entities with unit and integration coverage (#5183) |
 | [Structured Catalog Module Installation](2026-11-05-structured-catalog-module-installation.md) | 2026-11-05 | Structured Catalog Module Installation | Proposal: searchable terminal module picker and additive typed recipes that preserve catalog eligibility, dependency rules, and manual installation |
@@ -91,6 +92,7 @@ Specs awaiting implementation or partially complete. Focus here for actionable w
 | [SPEC-067](implemented/SPEC-067-2026-03-17-cli-standalone-app-support.md) | 2026-03-17 | CLI Standalone App Support | CLI tooling support for standalone app development |
 | [SPEC-068](SPEC-068-2026-03-02-use-case-examples-framework.md) | 2026-03-02 | Use-Case Examples Framework | `create-mercato-app --example` pattern for bootstrapping use-case solutions |
 | [SPEC-069](implemented/2026-02-23-core-timesheets.md) | 2026-02-23 | Core Timesheets Functionality | Core timesheets functionality in the `staff` module with My Timesheets, Projects, and phase-based approvals/policies |
+| [Write Payload Guard](2026-08-26-write-payload-silent-field-drop.md) | 2026-08-26 | CRUD Write Payloads: Stop Accepting Fields and Discarding Them (partial) | Write payloads are aliased, reported or rejected, so a `200` no longer hides a discarded field. Partial: 6 bespoke customers handlers have yet to adopt the guard |
 | [Checkout](2026-03-19-checkout-simple-checkout.md) | 2026-03-19 | Simple Checkout | Checkout flow specification for Phase B |
 | [Checkout Wireframes](2026-03-19-checkout-simple-checkout-wireframes.md) | 2026-03-19 | Simple Checkout Wireframes | Companion wireframes for the Simple Checkout spec |
 | [Registry](implemented/2026-03-20-decentralize-module-registry-generator.md) | 2026-03-20 | Decentralize Module Registry Generator | CLI refactoring for decentralized module registry generation |
