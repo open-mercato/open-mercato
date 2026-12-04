@@ -11,6 +11,8 @@ export const features = [
   { id: 'wms.manage_putaway', title: 'Manage putaway tasks', module: 'wms' },
   { id: 'wms.cycle_count', title: 'Run cycle counts', module: 'wms' },
   { id: 'wms.import', title: 'Import inventory from CSV', module: 'wms' },
+  { id: 'wms.manage_pick_waves', title: 'Manage pick waves', module: 'wms' },
+  { id: 'wms.execute_picks', title: 'Execute assigned picks', module: 'wms' },
 ]
 
 export default features

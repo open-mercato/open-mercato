@@ -742,3 +742,51 @@ export const operationalDashboardResponseSchema = z.object({
 
 export type OperationalDashboardQueryInput = z.infer<typeof operationalDashboardQuerySchema>
 export type OperationalDashboardResponse = z.infer<typeof operationalDashboardResponseSchema>
+
+const pickWaveStatusSchema = z.enum(['draft', 'released', 'in_progress', 'completed', 'cancelled'])
+
+export const pickWaveCreateSchema = scopedSchema.extend({
+  warehouseId: uuid(),
+  name: z.string().trim().min(1).max(200),
+  priority: z.coerce.number().int().optional(),
+  status: pickWaveStatusSchema.optional(),
+  metadata: metadataSchema,
+})
+
+export const pickWaveUpdateSchema = z.object({
+  id: uuid(),
+  name: z.string().trim().min(1).max(200).optional(),
+  priority: z.coerce.number().int().optional(),
+  status: pickWaveStatusSchema.optional(),
+  metadata: metadataSchema,
+})
+
+export const pickWaveListQuerySchema = z.object({
+  page: z.coerce.number().min(1).default(1),
+  pageSize: z.coerce.number().min(1).max(100).default(25),
+  search: z.string().optional(),
+  warehouseId: uuid().optional(),
+  status: pickWaveStatusSchema.optional(),
+  ids: z.string().optional(),
+  sortField: z.string().optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
+}).passthrough()
+
+const pickTaskStatusSchema = z.enum(['open', 'in_progress', 'done', 'short', 'cancelled'])
+
+export const pickTaskListQuerySchema = z.object({
+  page: z.coerce.number().min(1).default(1),
+  pageSize: z.coerce.number().min(1).max(100).default(25),
+  search: z.string().optional(),
+  warehouseId: uuid().optional(),
+  pickWaveId: uuid().optional(),
+  salesOrderId: uuid().optional(),
+  assignedTo: uuid().optional(),
+  status: pickTaskStatusSchema.optional(),
+  ids: z.string().optional(),
+  sortField: z.string().optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
+}).passthrough()
+
+export type PickWaveCreateInput = z.infer<typeof pickWaveCreateSchema>
+export type PickWaveUpdateInput = z.infer<typeof pickWaveUpdateSchema>

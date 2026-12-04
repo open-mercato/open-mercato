@@ -12,6 +12,7 @@ export const WMS_OPERATOR_FEATURES = [
   'wms.adjust_inventory',
   'wms.receive_inventory',
   'wms.cycle_count',
+  'wms.execute_picks',
 ] as const
 
 export const WMS_MANAGE_FEATURES = [
@@ -22,6 +23,7 @@ export const WMS_MANAGE_FEATURES = [
   'wms.manage_reservations',
   'wms.manage_asn',
   'wms.manage_putaway',
+  'wms.manage_pick_waves',
 ] as const
 
 export const WMS_SUPERVISOR_FEATURES = [

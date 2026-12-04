@@ -140,6 +140,8 @@ describe('wms setup role mappings', () => {
       'wms.manage_putaway',
       'wms.cycle_count',
       'wms.import',
+      'wms.manage_pick_waves',
+      'wms.execute_picks',
     ])
   })
 
@@ -169,6 +171,7 @@ describe('wms setup role mappings', () => {
       'wms.adjust_inventory',
       'wms.receive_inventory',
       'wms.cycle_count',
+      'wms.execute_picks',
     ])
     expect(operatorFeatures).not.toContain('wms.manage_warehouses')
     expect(operatorFeatures).not.toContain('wms.manage_locations')
