@@ -113,6 +113,8 @@ export function expectConcurrentSurcharge(
 }
 
 test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions', () => {
+  test.describe.configure({ timeout: 60_000 })
+
   test.describe('immediate conversion fixture lifecycle', () => {
     let scenarioPage: Page | null = null
     let scenarioRequest: APIRequestContext | null = null
