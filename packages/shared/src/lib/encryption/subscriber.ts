@@ -145,6 +145,26 @@ function isInTransaction(em: unknown): boolean {
   return false
 }
 
+const ENCRYPTION_MAP_TABLE = 'encryption_maps'
+
+type FlushedChangeSet = { meta?: { tableName?: string; collection?: string } }
+
+/**
+ * Whether a flush wrote an encryption map, the only write that can change an encryption policy.
+ * Every other flush keeps the policies already read in this unit of work, instead of reading them
+ * again after each write. Map writers that bypass the unit of work (`upsertCanonicalEncryptionMap`,
+ * `invalidateMap`) drop the memos themselves. When the change sets cannot be read, assume a map
+ * was written.
+ */
+function flushWroteEncryptionMap(args: FlushEventArgs): boolean {
+  const uow = (args as { uow?: { getChangeSets?: () => FlushedChangeSet[] } }).uow
+  if (typeof uow?.getChangeSets !== 'function') return true
+  return uow.getChangeSets().some((changeSet) => {
+    const table = changeSet.meta?.tableName ?? changeSet.meta?.collection
+    return typeof table !== 'string' || table.split('.').pop() === ENCRYPTION_MAP_TABLE
+  })
+}
+
 export class TenantEncryptionSubscriber implements EventSubscriber<any> {
   constructor(private readonly service: TenantDataEncryptionService) {}
 
@@ -573,7 +593,7 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
   }
 
   afterFlush(args: FlushEventArgs) {
-    forgetEncryptionPolicyMemo(args.em as unknown as EntityManager)
+    if (flushWroteEncryptionMap(args)) forgetEncryptionPolicyMemo(args.em as unknown as EntityManager)
   }
 
   async afterFind(args: EventArgs<any> & { entities?: unknown[] }) {

@@ -11,6 +11,7 @@ import {
   parseDecryptedFieldValue,
 } from '../tenantDataEncryptionService'
 import { forgetEncryptionPolicyMemo } from '../policyMemo'
+import { TenantEncryptionSubscriber } from '../subscriber'
 import { runInOwnedRequestScope } from '../../di/request-scope'
 
 const fixedKey = Buffer.alloc(32, 1).toString('base64')
@@ -1378,3 +1379,72 @@ describe('TenantDataEncryptionService request-scoped policy memo (#8990)', () =>
     expect(execute).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('TenantEncryptionSubscriber flush hook keeps policies a flush cannot change', () => {
+  const originalToggle = process.env.TENANT_DATA_ENCRYPTION
+  const tenantId = 'tenant-flush-hook'
+  const organizationId = 'org-flush-hook'
+
+  beforeEach(() => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+  })
+
+  afterEach(() => {
+    if (originalToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = originalToggle
+  })
+
+  function setup(entityId: string) {
+    const table = { rows: [{ entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] }] as PolicyRow[] }
+    const { execute } = makePolicyEm(() => table.rows)
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: {
+        getTenantDek: jest.fn(async (keyId: string) => ({ tenantId: keyId, key: fixedKey, fetchedAt: Date.now() })),
+        createTenantDek: jest.fn(async () => null),
+        isHealthy: () => true,
+      },
+    } as never)
+    const subscriber = new TenantEncryptionSubscriber(service)
+    const em = { execute } as never
+    const flush = (changeSets?: Array<{ meta?: { tableName?: string } }>) =>
+      subscriber.afterFlush({ em, uow: changeSets ? { getChangeSets: () => changeSets } : undefined } as never)
+    const read = () => service.getEncryptedFieldNames(entityId, tenantId, organizationId, { em })
+    return { table, execute, flush, read }
+  }
+
+  it('keeps the request memo across flushes that write other entities', async () => {
+    const { execute, flush, read } = setup('test:flush_hook_other_tables')
+    await runInOwnedRequestScope(async () => {
+      await read()
+      flush([{ meta: { tableName: 'customer_entities' } }, { meta: { tableName: 'action_logs' } }])
+      flush([])
+      await read()
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the per-EntityManager memo across flushes that write other entities', async () => {
+    const { execute, flush, read } = setup('test:flush_hook_em_memo')
+    await read()
+    flush([{ meta: { tableName: 'search_tokens' } }])
+    await read()
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['writes an encryption map', [{ meta: { tableName: 'customer_entities' } }, { meta: { tableName: 'encryption_maps' } }]],
+    ['writes a schema-qualified encryption map', [{ meta: { tableName: 'public.encryption_maps' } }]],
+    ['has a change set without table metadata', [{}]],
+    ['cannot report its change sets', undefined],
+  ])('re-reads the policy after a flush that %s', async (_label, changeSets) => {
+    const { table, execute, flush, read } = setup('test:flush_hook_map_write')
+    await runInOwnedRequestScope(async () => {
+      await expect(read()).resolves.toEqual(['secret'])
+      table.rows[0].fields_json = [{ field: 'secret' }, { field: 'added' }]
+      flush(changeSets as Array<{ meta?: { tableName?: string } }> | undefined)
+      await expect(read()).resolves.toEqual(['secret', 'added'])
+    })
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+})
+

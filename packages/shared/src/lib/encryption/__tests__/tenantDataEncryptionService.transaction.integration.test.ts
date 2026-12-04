@@ -6,6 +6,7 @@ import { registerEntityIds } from '../entityIds'
 import type { StartedTestContainer } from 'testcontainers'
 import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 import { runInOwnedRequestScope } from '../../di/request-scope'
+import { registerTenantEncryptionSubscriber } from '../subscriber'
 
 const describePostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -183,5 +184,86 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
     await runInOwnedRequestScope(async () => {
       await expect(readFields(rootEm)).resolves.toEqual(['uncommitted'])
     })
+  }, 30_000)
+
+  it('re-reads a request policy after a real flush writes its map, and only then (#8990)', async () => {
+    if (!postgres) throw new Error('[internal] PostgreSQL container was not started')
+    const flushEntityId = `test:flush_${randomUUID().replaceAll('-', '')}`
+    const flushOrm = await MikroORM.init({
+      host: postgres.getHost(),
+      port: postgres.getMappedPort(5432),
+      dbName: 'encryption_policy_test',
+      user: 'postgres',
+      password: 'test',
+      entities: [
+        new EntitySchema({ name: 'FlushDiagnosticRecord', tableName: 'diagnostic_records', properties: { id: { type: 'uuid', primary: true } } }),
+        new EntitySchema({
+          name: 'FlushEncryptionMap',
+          tableName: 'encryption_maps',
+          properties: {
+            id: { type: 'uuid', primary: true },
+            entityId: { type: 'text' },
+            tenantId: { type: 'uuid', nullable: true },
+            organizationId: { type: 'uuid', nullable: true },
+            fieldsJson: { type: 'json' },
+            isActive: { type: 'boolean' },
+            deletedAt: { type: 'datetime', nullable: true },
+            createdAt: { type: 'datetime' },
+          },
+        }),
+      ],
+      discovery: { warnWhenNoEntities: false },
+    })
+    const mapRow = (organization: string | null, field: string) => ({
+      id: randomUUID(),
+      entityId: flushEntityId,
+      tenantId,
+      organizationId: organization,
+      fieldsJson: [{ field }],
+      isActive: true,
+      deletedAt: null,
+      createdAt: new Date(),
+    })
+    try {
+      const seedEm = flushOrm.em.fork({ clear: true, disableContextResolution: true })
+      seedEm.create('FlushEncryptionMap', mapRow(null, 'before'))
+      await seedEm.flush()
+
+      await runInOwnedRequestScope(async () => {
+        const em = flushOrm.em.fork({ clear: true, disableContextResolution: true })
+        const requestService = service(em)
+        registerTenantEncryptionSubscriber(em, requestService)
+        const readPolicy = () => requestService.getEncryptedFieldNames(flushEntityId, tenantId, organizationId)
+        const execute = jest.spyOn(em, 'execute')
+        const mapReads = () => execute.mock.calls.filter(([query, parameters]) =>
+          typeof query === 'string' && query.includes('from encryption_maps') && Array.isArray(parameters) && parameters.includes(flushEntityId)).length
+        try {
+          await expect(readPolicy()).resolves.toEqual(['before'])
+          expect(mapReads()).toBe(1)
+
+          em.create('FlushDiagnosticRecord', { id: randomUUID() })
+          await em.flush()
+          await expect(readPolicy()).resolves.toEqual(['before'])
+          expect(mapReads()).toBe(1)
+
+          const tenantMap = await em.findOneOrFail('FlushEncryptionMap', { entityId: flushEntityId })
+          em.assign(tenantMap, { fieldsJson: [{ field: 'after' }] })
+          await em.flush()
+          await expect(readPolicy()).resolves.toEqual(['after'])
+          expect(mapReads()).toBe(2)
+
+          em.create('FlushEncryptionMap', mapRow(organizationId, 'organization'))
+          await em.flush()
+          await expect(readPolicy()).resolves.toEqual(['organization'])
+          expect(mapReads()).toBe(3)
+        } finally {
+          execute.mockRestore()
+        }
+      })
+    } finally {
+      await flushOrm.em.getConnection().execute('delete from encryption_maps where entity_id = ?', [flushEntityId])
+      await flushOrm.em.getConnection().execute('delete from diagnostic_records')
+      await flushOrm.close(true)
+    }
   }, 30_000)
 })
