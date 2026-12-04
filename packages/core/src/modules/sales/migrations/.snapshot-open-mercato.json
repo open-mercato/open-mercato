@@ -554,6 +554,7 @@
           "scale": null,
           "default": "'product'",
           "comment": null,
+          "collation": null,
           "enumItems": [],
           "mappedType": "text"
         },
@@ -723,6 +724,7 @@
           "scale": null,
           "default": null,
           "comment": null,
+          "collation": null,
           "enumItems": [],
           "mappedType": "uuid"
         },
@@ -3100,6 +3102,7 @@
           "scale": null,
           "default": null,
           "comment": null,
+          "collation": null,
           "enumItems": [],
           "mappedType": "uuid"
         },
@@ -4526,6 +4529,7 @@
           "scale": null,
           "default": "'computed'",
           "comment": null,
+          "collation": null,
           "enumItems": [],
           "mappedType": "text"
         },
@@ -5035,6 +5039,7 @@
           "scale": null,
           "default": null,
           "comment": null,
+          "collation": null,
           "enumItems": [],
           "mappedType": "uuid"
         },
@@ -6329,6 +6334,7 @@
           "scale": null,
           "default": "'computed'",
           "comment": null,
+          "collation": null,
           "enumItems": [],
           "mappedType": "text"
         },
@@ -6379,6 +6385,17 @@
           "keyName": "sales_orders_customer_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [
+            "external_reference"
+          ],
+          "composite": false,
+          "constraint": false,
+          "keyName": "sales_orders_external_reference_hash_idx",
+          "primary": false,
+          "unique": false,
+          "type": "hash"
         },
         {
           "columnNames": [
@@ -6448,17 +6465,6 @@
           "keyName": "sales_orders_status_idx",
           "primary": false,
           "unique": false
-        },
-        {
-          "columnNames": [
-            "external_reference"
-          ],
-          "composite": false,
-          "constraint": false,
-          "keyName": "sales_orders_external_reference_hash_idx",
-          "primary": false,
-          "unique": false,
-          "type": "hash"
         }
       ],
       "checks": [],
@@ -8258,6 +8264,7 @@
           "scale": null,
           "default": null,
           "comment": null,
+          "collation": null,
           "enumItems": [],
           "mappedType": "uuid"
         },
@@ -9400,6 +9407,17 @@
         },
         {
           "columnNames": [
+            "external_reference"
+          ],
+          "composite": false,
+          "constraint": false,
+          "keyName": "sales_quotes_external_reference_hash_idx",
+          "primary": false,
+          "unique": false,
+          "type": "hash"
+        },
+        {
+          "columnNames": [
             "organization_id",
             "tenant_id",
             "quote_number"
@@ -9442,17 +9460,6 @@
           "keyName": "sales_quotes_status_idx",
           "primary": false,
           "unique": false
-        },
-        {
-          "columnNames": [
-            "external_reference"
-          ],
-          "composite": false,
-          "constraint": false,
-          "keyName": "sales_quotes_external_reference_hash_idx",
-          "primary": false,
-          "unique": false,
-          "type": "hash"
         }
       ],
       "checks": [],
@@ -10880,9 +10887,35 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "decimal"
+        },
+        "wms_packing_task_id": {
+          "name": "wms_packing_task_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
         }
       },
       "indexes": [
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "sales_shipments_org_packing_task_unique_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create unique index \"sales_shipments_org_packing_task_unique_idx\" on \"sales_shipments\" (\"organization_id\", \"wms_packing_task_id\") where deleted_at is null and wms_packing_task_id is not null"
+        },
         {
           "columnNames": [
             "id"

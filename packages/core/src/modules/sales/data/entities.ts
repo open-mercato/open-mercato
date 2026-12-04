@@ -1220,6 +1220,11 @@ export class SalesQuoteAdjustment {
 @Entity({ tableName: 'sales_shipments' })
 @Index({ name: 'sales_shipments_scope_idx', properties: ['order', 'organizationId', 'tenantId'] })
 @Index({ name: 'sales_shipments_status_idx', properties: ['organizationId', 'tenantId', 'status'] })
+@Index({
+  name: 'sales_shipments_org_packing_task_unique_idx',
+  expression:
+    'create unique index "sales_shipments_org_packing_task_unique_idx" on "sales_shipments" ("organization_id", "wms_packing_task_id") where deleted_at is null and wms_packing_task_id is not null',
+})
 export class SalesShipment {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -1277,6 +1282,9 @@ export class SalesShipment {
 
   @Property({ name: 'metadata', type: 'jsonb', nullable: true })
   metadata?: Record<string, unknown> | null
+
+  @Property({ name: 'wms_packing_task_id', type: 'uuid', nullable: true })
+  wmsPackingTaskId?: string | null
 
   @Property({ name: 'items_snapshot', type: 'jsonb', nullable: true })
   itemsSnapshot?: ShipmentItemSnapshot[] | null

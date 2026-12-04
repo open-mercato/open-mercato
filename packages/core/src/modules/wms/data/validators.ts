@@ -871,5 +871,22 @@ export const packingTaskCompleteSchema = scopedSchema.extend({
   quantityPacked: z.unknown().optional(),
 })
 
+export const packingTaskLinkShipmentSchema = scopedSchema.extend({
+  id: uuid(),
+  salesShipmentId: uuid(),
+})
+
+export const packingTaskShipmentLinksSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
+export const packingTaskRecordLinkBlockSchema = scopedSchema.extend({
+  id: uuid(),
+  reason: z.enum(['quantity_exceeds_remaining', 'ambiguous_shipment']).nullable(),
+})
+
 export type PackingTaskStartInput = z.infer<typeof packingTaskStartSchema>
 export type PackingTaskCompleteInput = z.infer<typeof packingTaskCompleteSchema>
+export type PackingTaskLinkShipmentInput = z.infer<typeof packingTaskLinkShipmentSchema>
+export type PackingTaskShipmentLinksInput = z.infer<typeof packingTaskShipmentLinksSchema>
+export type PackingTaskRecordLinkBlockInput = z.infer<typeof packingTaskRecordLinkBlockSchema>

@@ -55,6 +55,8 @@ describe('sales command registration', () => {
         'sales.shipments.create',
         'sales.shipments.update',
         'sales.shipments.delete',
+        'sales.shipments.create-for-packing',
+        'sales.shipments.claim-for-packing',
         'sales.payments.create',
         'sales.payments.update',
         'sales.payments.delete',
@@ -97,7 +99,13 @@ describe('sales command registration', () => {
     {
       label: '../shipments',
       path: '../shipments',
-      expected: ['sales.shipments.create', 'sales.shipments.update', 'sales.shipments.delete'],
+      expected: [
+        'sales.shipments.create',
+        'sales.shipments.update',
+        'sales.shipments.delete',
+        'sales.shipments.create-for-packing',
+        'sales.shipments.claim-for-packing',
+      ],
     },
     {
       label: '../returns',
