@@ -846,7 +846,6 @@ STABLE HTTP private bytes require `attachments.view`; a bridge preserves the byp
 [Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
 
-## 2026-12-02 — Message attachment participant access (#11545)
+## 2026-12-02 — #11545
 
-STABLE attachment endpoints and direct readers now enforce `messages.message-attachments` participant/channel-thread visibility for `messages:message` rows (sender-only for delete/reassign); a bridge retains same-org disclosure of private internal message attachments.
-[Migration/spec](.ai/specs/2026-12-02-messages-attachment-access-control.md) · [Upgrade](UPGRADE_NOTES.md#message-attachment-participant-access-control-11545). Named waiver pending.
+STABLE: message attachments require participant access. A bridge leaks private files. [Migration][up]. Named waiver pending.
