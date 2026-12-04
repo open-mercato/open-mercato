@@ -700,9 +700,9 @@ STABLE: omit encrypted custom fields. Missing/failing resolver excludes all. A b
 STABLE: unsafe keys/HTTP Vault rejected; bridges retain exposure. [Migration][up].
 Named human waiver of steps 1–3 required.
 
-## Date & Locale Settings (2026-11-03)
+## Date and locale
 
-Conflicts API `startTime`/`endTime` use the caller offset (ISO `startsAt`/`endsAt` added); default date rendering changed. See [contract](.ai/specs/2026-05-18-date-locale-settings.md#migration--backward-compatibility).
+Conflicts use caller offsets for `startTime`/`endTime` and add ISO `startsAt`/`endsAt`. Default date display changed. [Notes][up]
 
 ## Encryption maintenance (2026-11-02 #6767; 2026-11-12)
 
