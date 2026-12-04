@@ -5,8 +5,8 @@ import type { ResolvedDateLocaleSettings } from './types'
 
 /**
  * Resolves the effective settings for the current request (tenant + signed-in user), or `null`
- * when there is no tenant context. Registered by the `configs` module; `@open-mercato/shared`
- * cannot read tenant configuration itself.
+ * when there is no tenant context. The app supplies the default resolver at the render boundary;
+ * modules can register a custom resolver.
  */
 export type DateLocaleSettingsResolver = () => Promise<ResolvedDateLocaleSettings | null>
 
@@ -38,11 +38,13 @@ export function registerDateLocaleSettingsResolver(resolver: DateLocaleSettingsR
 
 /**
  * The settings for the current request. Never throws — this runs in the root layout, where a
- * failure would take down every page — and falls back to env defaults when nothing is
- * registered, there is no tenant, or the resolver fails.
+ * failure would take down every page. A registered resolver takes precedence over the app
+ * fallback. Missing settings and resolver failures fall back to env defaults.
  */
-export async function resolveDateLocaleSettingsForRequest(): Promise<ResolvedDateLocaleSettings> {
-  const resolver = (globalThis as ResolverGlobalScope)[RESOLVER_GLOBAL_KEY]
+export async function resolveDateLocaleSettingsForRequest(
+  resolveAtBoundary?: DateLocaleSettingsResolver,
+): Promise<ResolvedDateLocaleSettings> {
+  const resolver = (globalThis as ResolverGlobalScope)[RESOLVER_GLOBAL_KEY] ?? resolveAtBoundary
   if (resolver) {
     try {
       const resolved = await resolver()

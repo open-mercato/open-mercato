@@ -16,10 +16,6 @@ jest.mock('next/headers', () => ({
   headers: jest.fn(async () => headerStore),
 }))
 
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromCookies: jest.fn(async () => ({ sub: 'user-1', tenantId: 'tenant-1', features: [] })),
-}))
-
 jest.mock('@open-mercato/ui/backend/AppShell', () => ({
   AppShell: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
 }))
@@ -63,10 +59,13 @@ jest.mock('@open-mercato/ui/backend/injection/PageInjectionBoundary', () => ({
 }))
 
 const backendDateLocaleSettings = { locale: 'pl-PL', timeZone: 'Europe/Warsaw' }
-const resolveDateLocaleSettingsForRequest = jest.fn(async () => backendDateLocaleSettings)
+const resolveStaffRenderSettings = jest.fn(async () => ({
+  auth: { sub: 'user-1', tenantId: 'tenant-1' },
+  dateLocaleSettings: backendDateLocaleSettings,
+}))
 
-jest.mock('@open-mercato/shared/lib/date-locale/registry', () => ({
-  resolveDateLocaleSettingsForRequest: () => resolveDateLocaleSettingsForRequest(),
+jest.mock('@/app/staff-render-settings', () => ({
+  resolveStaffRenderSettings: () => resolveStaffRenderSettings(),
 }))
 
 const DateLocaleSettingsProvider = ({ children }: { children: React.ReactNode }) =>
@@ -112,11 +111,11 @@ describe('Backend layout served locale set', () => {
   })
 
   it('mounts its own date/locale settings provider so a login redirect picks up the signed-in settings', async () => {
-    resolveDateLocaleSettingsForRequest.mockClear()
+    resolveStaffRenderSettings.mockClear()
     const layout = await import('../layout')
     const tree = await layout.default({ children: null, params: Promise.resolve({}) })
 
-    expect(resolveDateLocaleSettingsForRequest).toHaveBeenCalledTimes(1)
+    expect(resolveStaffRenderSettings).toHaveBeenCalledTimes(1)
     const nested = tree.props.children
     expect(nested.props.value).toBe(backendDateLocaleSettings)
   })

@@ -1,16 +1,16 @@
 # Backward Compatibility Contract
 
-Every listed surface is a **public contract**. Changes MUST follow the deprecation protocol or block merge as **breaking changes**.
+Listed surfaces are public contracts. Breaking changes require deprecation before merge.
 
 [up]: UPGRADE_NOTES.md
 
 ## Deprecation Protocol
 
-1. **Never remove or rename** a public contract surface in a single release.
-2. **Deprecate first**: add `@deprecated` JSDoc with migration guidance and the target removal version.
-3. **Provide a bridge**: re-export the old name/path, accept the old signature, or keep the old behavior alongside the new one for at least one minor version.
-4. **Document in UPGRADE_NOTES.md**: every deprecation and every removal must be listed with migration instructions.
-5. **Spec requirement**: any PR that modifies a contract surface MUST reference a spec (in `.ai/specs/`) that includes a "Migration & Backward Compatibility" section.
+1. **Never remove or rename** a contract in one release.
+2. **Deprecate first**: use `@deprecated` JSDoc with migration guidance and the removal version.
+3. **Bridge for at least one minor version**: re-export the old name/path, accept the old signature, or retain the old behavior.
+4. **Document every deprecation and removal** with migration instructions in UPGRADE_NOTES.md.
+5. **Spec**: link a spec under `.ai/specs/` with a "Migration & Backward Compatibility" section.
 
 ### Emergency Security Exception
 

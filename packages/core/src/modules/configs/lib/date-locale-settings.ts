@@ -1,7 +1,4 @@
-import { cache } from 'react'
 import { runWithCacheTenant } from '@open-mercato/cache'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/resolve'
@@ -115,30 +112,3 @@ export async function resolveDateLocaleSettingsForScopeWithReporting(
     throw err
   }
 }
-
-/**
- * Request resolver registered into `@open-mercato/shared/lib/date-locale/registry`. Never throws:
- * anonymous requests or a container that cannot be built yet return `null`, and the caller falls
- * back to env defaults. Memoized per server render (React `cache`), so the root and backend
- * layouts share one tenant read and one primary-key user lookup per request.
- */
-export const resolveDateLocaleSettingsFromCookies = cache(async (): Promise<ResolvedDateLocaleSettings | null> => {
-  let auth: Awaited<ReturnType<typeof getAuthFromCookies>>
-  try {
-    auth = await getAuthFromCookies()
-  } catch (err) {
-    // No request scope (static rendering, build) or an unreadable cookie: an expected anonymous render.
-    logger.debug('No session to resolve date/locale settings for', { err })
-    return null
-  }
-  if (!auth?.tenantId) return null
-  try {
-    const container = await createRequestContainer()
-    const userId = typeof auth.sub === 'string' && !auth.isApiKey ? auth.sub : null
-    return await resolveDateLocaleSettingsForScope(container, { tenantId: auth.tenantId, userId })
-  } catch (err) {
-    logger.warn('Could not resolve tenant date/locale settings; using env defaults', { err })
-    reportDateLocaleError(err, 'configs.date_locale.resolve_failed')
-    return null
-  }
-})

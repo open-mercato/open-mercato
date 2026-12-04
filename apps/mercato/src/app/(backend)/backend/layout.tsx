@@ -2,12 +2,11 @@ import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scop
 import { cookies, headers } from 'next/headers'
 import { backendRouteMetadata } from '@/.mercato/generated/backend-route-metadata.generated'
 import { findRouteManifestMatch } from '@open-mercato/shared/modules/registry'
-import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
 import { AppShell } from '@open-mercato/ui/backend/AppShell'
 import { resolveSupportedLocalesForRequest, resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
-import { resolveDateLocaleSettingsForRequest } from '@open-mercato/shared/lib/date-locale/registry'
+import { resolveStaffRenderSettings } from '@/app/staff-render-settings'
 import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
 import { profilePathPrefixes } from '@open-mercato/core/modules/auth/lib/profile-sections'
 import { APP_VERSION } from '@open-mercato/shared/lib/version'
@@ -44,7 +43,6 @@ export default async function BackendLayout(props: BackendLayoutProps) {
 }
 
 async function renderBackendLayout({ children, params }: BackendLayoutProps) {
-  const auth = await getAuthFromCookies()
   const cookieStore = await cookies()
   const headerStore = await headers()
 
@@ -68,7 +66,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
   const { translate, locale, dict } = await resolveTranslations({ supportedLocales })
   // The root layout's settings are not re-rendered by a client-side navigation, so a login
   // redirect into the backend would keep the anonymous defaults without this nested provider.
-  const dateLocaleSettings = await resolveDateLocaleSettingsForRequest()
+  const { auth, dateLocaleSettings } = await resolveStaffRenderSettings()
   const embeddingConfigured = Boolean(
     process.env.OPENAI_API_KEY ||
     process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
