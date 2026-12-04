@@ -53,3 +53,4 @@ PR: #11618
 ### Phase 3: Review fixes
 
 - [x] 3.1 Use the full organization scope (selected plus descendants) for the document lookup — 87fbf73691
+- [x] 3.2 Read notes in the document's organization for callers with an organization filter — 715da07cd1
