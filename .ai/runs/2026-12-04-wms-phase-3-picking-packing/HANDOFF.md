@@ -1,21 +1,21 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-04T18:00:00Z
+**Last updated:** 2026-12-04T17:10:00Z
 **Branch:** feat/wms-phase-3-picking-packing
 **PR:** https://github.com/open-mercato/open-mercato/pull/11674
-**Current phase/step:** Phase 2 Step 2.4 (next)
-**Last commit:** f144d86 — feat(wms): create a packing task when a wave's order picks finish
+**Current phase/step:** Phase 2 Step 2.5 (next)
+**Last commit:** 3cac3fe — feat(wms): undo confirm, short, and cancel while packing is open
 
 ## What just happened
-- Step 2.3 `f144d86` inserts one `PackingTask` and lines for this wave and order inside the confirm, short, or cancel that makes those picks terminal, and only when picked quantity is positive.
-- A live packing task for the same wave and order is left in place. An open pick on another wave or another order does not delay it. A zero short writes no packing task.
-- Wave cancel returns `409 wave_cancel_blocked` when a packing task exists. Pick cancel of an `in_progress` task returns `409 pick_cancel_requires_open` and writes nothing.
+- Step 2.4 `3cac3fe` undoes confirm, short, and cancel while this wave's packing task for the order is absent or still `open` / `in_progress`.
+- Confirm and short undo write a compensating `pick` movement, return the pick to `open` with `quantity_picked` 0, and increment `movement_attempt`. A zero short writes no movement. Cancel undo reallocates the reserved quantity and does not increment the attempt.
+- The same transaction soft-deletes that packing task and its lines. `409 pick_undo_blocked` when packing is `done` or `shipped`, when `order_cancelled_at` is set, or when the short remainder or cancelled quantity is no longer reserved on the source. Nothing is written in those cases.
 
 ## Next concrete action
-- Step 2.4: undo confirm, short, and cancel while this wave's packing task is still `open` or `in_progress`. Soft-delete that task, write the compensating pick movement, and increment `movement_attempt`. `409 pick_undo_blocked` when packing is `done` or `shipped`, or when the reserved remainder is no longer on the source.
+- Step 2.5: apply `sales.order.cancelled` to open picks and picked stock. Cancel open picks, release only reserved buckets, and create one packing task for quantity already picked. A reservation with a non-cancelled pick returns `409 release_blocked_by_wave`.
 
 ## Blockers / open questions
-- None for 2.3. Ship is still the only on-hand decrement. Packing list, start, and complete are step 3.1.
+- None for 2.4. Ship is still the only on-hand decrement. Packing list, start, and complete are step 3.1.
 
 ## Environment caveats
 - Dev runtime runnable: unknown

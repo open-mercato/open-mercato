@@ -17,7 +17,7 @@
 | 2 | 2.1 | Assign, start, confirm, and short with the ledger, locks, and idempotency keys | dispatch:capable | done | ef0ff46 |
 | 2 | 2.2 | Require scan codes to match the task source | dispatch | done | 50b948b |
 | 2 | 2.3 | Create the packing task when this wave's picks for the order finish | dispatch:capable | done | f144d86 |
-| 2 | 2.4 | Undo confirm, short, and cancel while packing is still open | dispatch:capable | todo | — |
+| 2 | 2.4 | Undo confirm, short, and cancel while packing is still open | dispatch:capable | done | 3cac3fe |
 | 2 | 2.5 | Apply order cancellation to open picks and picked stock | dispatch:capable | todo | — |
 | 3 | 3.1 | Packing list, detail, start, and complete without moving stock | dispatch | todo | — |
 | 3 | 3.2 | Sales subscriber creates or claims a shipment and links it | dispatch:capable | todo | — |

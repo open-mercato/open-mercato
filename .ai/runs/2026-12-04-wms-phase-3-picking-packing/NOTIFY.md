@@ -58,3 +58,9 @@
 - Wave cancel is blocked while a packing task exists.
 - Targeted tests: pick-tasks, pick-wave-release, invalidate-enricher-cache-coverage — 28 passed.
 - Next: step 2.4, undo confirm, short, and cancel while packing is still open.
+
+## 2026-12-04T17:10:00Z — step 2.4 landed
+- Commit `3cac3fe` undoes confirm, short, and cancel while this wave's packing task is still open or in progress.
+- Compensating pick movement keeps the original row. `movement_attempt` increments on confirm and short undo. Packing task and lines are soft-deleted. `409 pick_undo_blocked` when packing is done or shipped, the order is cancelled, or the reserved quantity is gone.
+- Targeted tests: pick-tasks and featureGuard — 64 passed.
+- Next: step 2.5, apply order cancellation to open picks and picked stock.
