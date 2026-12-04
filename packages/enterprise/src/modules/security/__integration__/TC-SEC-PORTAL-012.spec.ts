@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { expect, test, type APIRequestContext, type APIResponse, type Page } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { portalLogin } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { generateSecureToken, hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createPasskeyAuthenticator } from './helpers/securityFixtures'
 import {
@@ -17,6 +19,8 @@ import {
   type PortalMfaPendingSignIn,
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
+
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
 
 type PreparedPasskeyChallenge = {
   ok?: boolean
@@ -193,6 +197,46 @@ test.describe('TC-SEC-PORTAL-012: portal passkey enrolment and sign-in', () => {
       await page.waitForURL(new RegExp(`/${orgSlug}/portal/dashboard`), { timeout: 15_000 })
       await expect(page.getByTestId('portal-nav-ready')).toHaveAttribute('data-ready', 'true', { timeout: 15_000 })
       await expect(page.getByRole('link', { name: 'Log In' })).toHaveCount(0)
+    } finally {
+      await removeAuthenticator?.().catch(() => undefined)
+      await deletePortalMfaUserFixture(request, adminToken, fixture)
+    }
+  })
+
+  test('a passwordless user can regenerate recovery codes with a fresh passkey assertion', async ({ page, request, browserName }) => {
+    test.skip(browserName !== 'chromium', 'Passkey coverage relies on the Chromium CDP virtual authenticator.')
+    test.slow()
+    const adminToken = await getAuthToken(request, 'admin')
+    const baseUrl = resolveWebAuthnBaseUrl()
+    const orgSlug = await fetchAdminOrganizationSlug(request, adminToken)
+    const fixture = await createPortalMfaUserFixture(request, adminToken)
+    let removeAuthenticator: (() => Promise<void>) | undefined
+
+    try {
+      await page.goto(absolute(baseUrl, `/${orgSlug}/portal/login`), { waitUntil: 'domcontentloaded' })
+      removeAuthenticator = await createPasskeyAuthenticator(page)
+      await enrolPasskeyThroughSecurityPage(page, request, baseUrl, orgSlug, fixture)
+
+      const token = generateSecureToken()
+      await withClient(async (client) => {
+        await client.query('update customer_users set password_hash = null where id = $1', [fixture.user.id])
+        await client.query(
+          `insert into customer_user_email_verifications (id, user_id, token, purpose, expires_at, created_at)
+           values (gen_random_uuid(), $1, $2, 'magic_link', now() + interval '15 minutes', now())`,
+          [fixture.user.id, hashToken(token)],
+        )
+      })
+      await page.context().clearCookies()
+      const magicLink = await postJson(page.request, absolute(baseUrl, '/api/customer_accounts/magic-link/verify'), { token })
+      await expectPortalMfaChallenge(magicLink, 'POST /magic-link/verify (passwordless passkey user)')
+      await page.goto(absolute(baseUrl, `/${orgSlug}/portal/mfa/challenge`))
+      await page.getByRole('button', { name: 'Verify with passkey', exact: true }).click()
+      await page.waitForURL(new RegExp(`/${orgSlug}/portal/dashboard`), { timeout: 15_000 })
+
+      await page.goto(absolute(baseUrl, `/${orgSlug}/portal/security`))
+      await page.getByRole('button', { name: 'Regenerate', exact: true }).click()
+      await page.getByRole('dialog').getByRole('button', { name: 'Verify with passkey', exact: true }).click()
+      await expect(page.getByText('New recovery codes generated. Your old codes no longer work.')).toBeVisible({ timeout: 15_000 })
     } finally {
       await removeAuthenticator?.().catch(() => undefined)
       await deletePortalMfaUserFixture(request, adminToken, fixture)

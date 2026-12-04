@@ -13,6 +13,8 @@ import {
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 test.describe('TC-SEC-PORTAL-002: password login of an enrolled portal user is challenged', () => {
   test('login returns mfa_required with a pending cookie and no session; the pending cookie alone cannot reach the portal', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')

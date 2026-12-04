@@ -9,6 +9,8 @@ import {
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 async function signInToChallenge(page: Page, orgSlug: string, fixture: PortalMfaUserFixture): Promise<void> {
   await page.context().clearCookies()
   await page.goto(`/${orgSlug}/portal/login`, { waitUntil: 'domcontentloaded' })

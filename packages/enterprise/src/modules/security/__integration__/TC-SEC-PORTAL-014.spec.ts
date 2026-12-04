@@ -22,6 +22,8 @@ import {
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 async function readDisplayedRecoveryCodes(page: Page): Promise<string[]> {
   const codesCard = page.getByTestId('portal-mfa-recovery-codes')
   await expect(codesCard).toBeVisible({ timeout: 15_000 })

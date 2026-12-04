@@ -18,6 +18,8 @@ import {
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 type PortalUserMfaStatus = { enrolled?: boolean; methods?: unknown[] }
 type PolicyListBody = {
   items?: Array<{ id?: string; audience?: string; scope?: string; organizationId?: string | null; isEnforced?: boolean }>

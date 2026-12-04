@@ -13,6 +13,8 @@ import {
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 /**
  * TC-SEC-PORTAL-017 (UI): with an enforced portal policy and no deadline, password sign-in lands on the
  * forced-enrolment stepper; after confirming an authenticator the recovery codes are shown and Continue

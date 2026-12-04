@@ -42,6 +42,11 @@ export const portalMfaReauthSchema = z.union([
     methodType: z.enum(PORTAL_MFA_REAUTH_METHOD_TYPES),
     payload: z.record(z.string(), z.unknown()),
   }),
+  z.object({
+    methodType: z.literal('passkey'),
+    challengeToken: z.string().min(1).max(2048),
+    payload: z.record(z.string(), z.unknown()),
+  }),
 ])
 
 export const portalMfaSetupRequestSchema = z.object({

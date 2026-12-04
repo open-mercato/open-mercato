@@ -382,6 +382,8 @@
   "security.notifications.mfaVerificationLocked.title": "MFA-Verifizierung vorübergehend gesperrt",
   "security.notifications.passwordChanged.body": "Das Passwort für dieses Konto wurde aktualisiert.",
   "security.notifications.passwordChanged.title": "Passwort geändert",
+  "security.optionalRequires.customer_accounts": "Mehr-Faktor-Authentifizierung für Kundenkonten",
+  "security.optionalRequires.portal": "Mehr-Faktor-Authentifizierung im Kundenportal",
   "security.portal.actions.back": "Zurück",
   "security.portal.actions.backToSignIn": "Zurück zur Anmeldung",
   "security.portal.actions.cancel": "Abbrechen",

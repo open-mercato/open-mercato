@@ -20,6 +20,8 @@ import {
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 const STAFF_REJECTION_STATUSES = [401, 403]
 
 test.describe('TC-SEC-PORTAL-016: staff and portal MFA audiences are isolated', () => {

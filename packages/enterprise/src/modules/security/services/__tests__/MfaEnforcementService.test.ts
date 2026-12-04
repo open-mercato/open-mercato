@@ -1349,14 +1349,15 @@ describe('MfaEnforcementService', () => {
 
     test('checkUserCompliance restricts the statement to user principals and backoffice policies', async () => {
       const { service, em } = createContext()
-      em.execute.mockResolvedValueOnce([{ compliant: true, enforced: false, deadline_ms: null }])
+      em.execute.mockResolvedValueOnce([{ policies: [], method_types: [] }])
 
       await service.checkUserCompliance('user-1')
 
       const [sql, params] = em.execute.mock.calls[0] as [string, unknown[]]
       expect(sql).toContain('method.principal_type = ?')
       expect(sql).toContain('audience = ?')
-      expect(params.slice(0, 2)).toEqual(['user', EnforcementAudience.BACKOFFICE])
+      expect(params[0]).toBe(EnforcementAudience.BACKOFFICE)
+      expect(params.at(-2)).toBe('user')
     })
 
     test('getComplianceReport only counts user-principal methods', async () => {
@@ -1375,7 +1376,7 @@ describe('MfaEnforcementService', () => {
 
     test('delegates user principals to checkUserCompliance', async () => {
       const { service, em } = createContext()
-      em.execute.mockResolvedValueOnce([{ compliant: true, enforced: false, deadline_ms: null }])
+      em.execute.mockResolvedValueOnce([{ policies: [], method_types: [] }])
 
       await expect(service.checkPrincipalCompliance('user-1')).resolves.toEqual({ compliant: true, enforced: false })
       expect(em.execute).toHaveBeenCalledTimes(1)

@@ -86,7 +86,13 @@ registerCommand({
 
     const mfaService = ctx.container.resolve<MfaService>('mfaService')
     try {
-      await mfaService.removeMethod(principal, parsed.data.id)
+      if (isCustomerPrincipal(principal)) {
+        const { tenantId, orgId } = ctx.auth ?? {}
+        if (!tenantId || !orgId) throw new CrudHttpError(401, { error: 'Unauthorized' })
+        await mfaService.removeMethod(principal, parsed.data.id, { tenantId, organizationId: orgId })
+      } else {
+        await mfaService.removeMethod(principal, parsed.data.id)
+      }
       return { ok: true as const }
     } catch (error) {
       if (isMfaServiceError(error)) {

@@ -24,6 +24,8 @@ import {
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 /**
  * TC-SEC-PORTAL-010: an organization portal policy takes precedence over the tenant portal policy.
  * Restricting the organization to `passkey` does not let a TOTP-only customer user skip the factor it

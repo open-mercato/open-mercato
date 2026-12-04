@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asClass, asFunction } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -42,11 +43,14 @@ export function register(container: AppContainer) {
     mfaEnforcementService: asClass(MfaEnforcementService).scoped(),
     mfaAdminService: asClass(MfaAdminService).scoped(),
     sudoChallengeService: asClass(SudoChallengeService).scoped(),
-    [CUSTOMER_AUTH_SECOND_FACTOR_GATE_DI_KEY]: asClass(PortalMfaGate).scoped(),
     loginMfaAdmissionService: asFunction((cradle: Record<string, unknown>) =>
       createLoginMfaAdmissionService({ resolve: (name: string) => cradle[name] }),
     ).proxy().scoped(),
   })
+
+  if (!hasEnabledModulesRegistry() || isModuleEnabled('customer_accounts')) {
+    container.register({ [CUSTOMER_AUTH_SECOND_FACTOR_GATE_DI_KEY]: asClass(PortalMfaGate).scoped() })
+  }
 }
 
 defineProcessDiRegistrar(register)

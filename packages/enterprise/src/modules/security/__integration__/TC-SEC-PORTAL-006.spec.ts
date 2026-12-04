@@ -18,6 +18,8 @@ import {
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 test.describe('TC-SEC-PORTAL-006: magic-link sign-in of an enrolled portal user is challenged', () => {
   test('verifying a seeded magic link returns mfa_required without a session and TOTP completes it', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')

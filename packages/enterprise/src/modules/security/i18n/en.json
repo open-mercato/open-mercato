@@ -382,6 +382,8 @@
   "security.notifications.mfaVerificationLocked.title": "MFA verification temporarily locked",
   "security.notifications.passwordChanged.body": "Your password for this account was updated.",
   "security.notifications.passwordChanged.title": "Password changed",
+  "security.optionalRequires.customer_accounts": "Multi-factor authentication for customer accounts",
+  "security.optionalRequires.portal": "Multi-factor authentication in the customer portal",
   "security.portal.actions.back": "Back",
   "security.portal.actions.backToSignIn": "Back to sign in",
   "security.portal.actions.cancel": "Cancel",

@@ -382,6 +382,8 @@
   "security.notifications.mfaVerificationLocked.title": "Weryfikacja MFA tymczasowo zablokowana",
   "security.notifications.passwordChanged.body": "Hasło do tego konta zostało zaktualizowane.",
   "security.notifications.passwordChanged.title": "Hasło zostało zmienione",
+  "security.optionalRequires.customer_accounts": "Uwierzytelnianie wieloskładnikowe kont klientów",
+  "security.optionalRequires.portal": "Uwierzytelnianie wieloskładnikowe w portalu klienta",
   "security.portal.actions.back": "Wstecz",
   "security.portal.actions.backToSignIn": "Wróć do logowania",
   "security.portal.actions.cancel": "Anuluj",

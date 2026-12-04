@@ -199,7 +199,7 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     POST: {
       summary: 'Begin portal MFA provider setup',
-      description: 'Customer-authenticated with portal.security.mfa.manage; the body must carry `reauth` — `{ currentPassword }` for the first method, or `{ currentPassword }` / `{ methodType: "totp", payload: { code } }` once the customer user has an active MFA method. During forced enrolment the route is pending-authenticated instead (`step: "enroll"` customer_mfa_pending cookie) and requires neither the feature nor `reauth`. In both modes the provider must be allowed by the effective portal enforcement policy (403 otherwise). A customer user without a password and without an active method gets 403 with `code: "password_required"` for password re-authentication.',
+      description: 'Customer-authenticated with portal.security.mfa.manage; the body must carry `reauth` — `{ currentPassword }` for the first method, or a password, fresh TOTP or a passkey assertion prepared by POST /portal/mfa/reauth/prepare once the customer user has an active MFA method. During forced enrolment the route is pending-authenticated instead (`step: "enroll"` customer_mfa_pending cookie) and requires neither the feature nor `reauth`. In both modes the provider must be allowed by the effective portal enforcement policy (403 otherwise). A customer user without a password and without an active method gets 403 with `code: "password_required"` for password re-authentication.',
       pathParams: paramsSchema,
       requestBody: {
         contentType: 'application/json',

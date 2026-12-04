@@ -1,6 +1,8 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { NextResponse } from 'next/server'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { signAudienceJwt, verifyAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import {
@@ -38,7 +40,6 @@ export const PORTAL_MFA_REAUTH_FAILED_MESSAGE = 'Re-authentication failed.'
 export const PORTAL_MFA_REAUTH_PASSWORD_REQUIRED_MESSAGE = 'Set a password for your account before adding a sign-in method.'
 export const PORTAL_MFA_REAUTH_PASSWORD_REQUIRED_CODE = 'password_required'
 export const PORTAL_MFA_TOO_MANY_FAILURES_MESSAGE = 'Too many failed attempts. Try again later.'
-export const PORTAL_MFA_LAST_METHOD_ENFORCED_MESSAGE = 'Cannot remove the last MFA method while MFA is enforced.'
 
 type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
 
@@ -96,6 +97,10 @@ export async function resolvePortalMfaBaseContext(
 ): Promise<PortalMfaBaseContext | NextResponse> {
   if (mutation && isCrossSiteBrowserRequest(req)) {
     return securityApiError(403, 'Forbidden')
+  }
+
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) {
+    return securityApiError(404, PORTAL_MFA_UNAVAILABLE_MESSAGE)
   }
 
   const container = await createRequestContainer()
@@ -197,24 +202,77 @@ function failurePrincipal(context: PortalMfaCustomerContext) {
   return { tenantId: context.tenantId, customerUserId: context.auth.sub }
 }
 
+const PORTAL_MFA_REAUTH_AUDIENCE = 'customer_mfa_reauth'
+
+function reauthChallengeScope(context: PortalMfaCustomerContext) {
+  return {
+    step: MfaChallengeStep.CHALLENGE,
+    tenantId: context.tenantId,
+    organizationId: context.organizationId,
+    audience: EnforcementAudience.PORTAL,
+  }
+}
+
+function reauthVerificationScope(context: PortalMfaCustomerContext) {
+  return { userId: context.auth.sub, principalType: PrincipalType.CUSTOMER_USER }
+}
+
+export async function preparePortalPasskeyReauth(context: PortalMfaCustomerContext, req: Request) {
+  if (await context.failureLimiter.isExhausted(failurePrincipal(context))) {
+    return securityApiError(429, PORTAL_MFA_TOO_MANY_FAILURES_MESSAGE)
+  }
+
+  const sessionId = await resolveCurrentSessionId(context, req)
+  if (!sessionId) return securityApiError(403, PORTAL_MFA_REAUTH_FAILED_MESSAGE)
+
+  const { challengeId } = await context.mfaVerificationService.createChallenge(context.principal, reauthChallengeScope(context))
+  const { clientData } = await context.mfaVerificationService.prepareChallenge(
+    challengeId,
+    'passkey',
+    await buildPortalMfaRuntimeContext(context, req),
+    reauthVerificationScope(context),
+  )
+  const challengeToken = signAudienceJwt(PORTAL_MFA_REAUTH_AUDIENCE, {
+    challengeId,
+    sub: context.auth.sub,
+    tenantId: context.tenantId,
+    organizationId: context.organizationId,
+    sessionId,
+  }, 120)
+
+  return NextResponse.json({ clientData, challengeToken })
+}
+
+async function resolvePasskeyReauthChallenge(
+  context: PortalMfaCustomerContext,
+  req: Request,
+  token: string,
+): Promise<string | null> {
+  const claims = verifyAudienceJwt(PORTAL_MFA_REAUTH_AUDIENCE, token)
+  if (!claims || claims.sub !== context.auth.sub || claims.tenantId !== context.tenantId ||
+      claims.organizationId !== context.organizationId || typeof claims.challengeId !== 'string') return null
+
+  const sessionId = await resolveCurrentSessionId(context, req)
+  return sessionId && sessionId === claims.sessionId ? claims.challengeId : null
+}
+
 async function verifyReauthFactor(
   context: PortalMfaCustomerContext,
   reauth: Extract<PortalMfaReauthInput, { methodType: string }>,
   req: Request,
 ): Promise<boolean> {
   try {
-    const challenge = await context.mfaVerificationService.createChallenge(context.principal, {
-      step: MfaChallengeStep.CHALLENGE,
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      audience: EnforcementAudience.PORTAL,
-    })
+    const challengeId = reauth.methodType === 'passkey'
+      ? await resolvePasskeyReauthChallenge(context, req, reauth.challengeToken)
+      : (await context.mfaVerificationService.createChallenge(context.principal, reauthChallengeScope(context))).challengeId
+    if (!challengeId) return false
+
     return await context.mfaVerificationService.verifyChallenge(
-      challenge.challengeId,
+      challengeId,
       reauth.methodType,
       reauth.payload,
       await buildPortalMfaRuntimeContext(context, req),
-      { userId: context.auth.sub, principalType: PrincipalType.CUSTOMER_USER },
+      reauthVerificationScope(context),
     )
   } catch (error) {
     if (error instanceof Error && error.name === 'MfaVerificationServiceError') return false

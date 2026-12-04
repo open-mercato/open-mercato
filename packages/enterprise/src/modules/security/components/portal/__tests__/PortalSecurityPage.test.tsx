@@ -10,6 +10,7 @@ import PortalSecurityPage from '../PortalSecurityPage'
 const mockApiCall = jest.fn()
 const mockReadApiResultOrThrow = jest.fn()
 const mockReplace = jest.fn()
+const mockStartAuthentication = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
@@ -23,6 +24,7 @@ jest.mock('@open-mercato/shared/lib/navigation/pageReload', () => ({
 
 jest.mock('@simplewebauthn/browser', () => ({
   startRegistration: jest.fn(),
+  startAuthentication: (...args: unknown[]) => mockStartAuthentication(...args),
 }))
 
 jest.mock('next/link', () => ({
@@ -81,6 +83,7 @@ beforeEach(() => {
   mockApiCall.mockReset()
   mockReadApiResultOrThrow.mockReset()
   mockReplace.mockReset()
+  mockStartAuthentication.mockReset()
 })
 
 describe('PortalSecurityPage', () => {
@@ -95,6 +98,36 @@ describe('PortalSecurityPage', () => {
     expect(within(rows[0]).getByText(/Never used/)).toBeInTheDocument()
     expect(screen.getByTestId('portal-mfa-recovery-remaining')).toHaveTextContent('8 remaining')
     expect(screen.queryByTestId('portal-mfa-grace-notice')).not.toBeInTheDocument()
+  })
+
+  it('collects a fresh passkey assertion when the only enrolled factor is a passkey', async () => {
+    mockSecurityData({ methods: [{ ...totpMethod, type: 'passkey' }] })
+    const assertion = { id: 'test-credential' }
+    mockStartAuthentication.mockResolvedValue(assertion)
+    mockReadApiResultOrThrow
+      .mockResolvedValueOnce({ challengeToken: 'test-challenge-token', clientData: { challenge: 'test-challenge' } })
+      .mockResolvedValueOnce({ recoveryCodes: ['test-recovery-code'] })
+
+    renderPage()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Regenerate' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Verify with passkey' }))
+
+    await screen.findByText('New recovery codes generated. Your old codes no longer work.')
+    expect(mockReadApiResultOrThrow).toHaveBeenNthCalledWith(
+      1, '/api/security/portal/mfa/reauth/prepare', { method: 'POST' },
+    )
+    expect(mockStartAuthentication).toHaveBeenCalledWith({ optionsJSON: { challenge: 'test-challenge' } })
+    expect(mockReadApiResultOrThrow).toHaveBeenNthCalledWith(
+      2,
+      '/api/security/portal/mfa/recovery-codes/regenerate',
+      expect.objectContaining({
+        body: JSON.stringify({ reauth: {
+          methodType: 'passkey', challengeToken: 'test-challenge-token', payload: { response: assertion },
+        } }),
+      }),
+    )
   })
 
   it('opens the re-auth dialog when adding a method answers 403 and retries with the re-auth body', async () => {

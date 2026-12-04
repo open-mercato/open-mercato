@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { NextResponse } from 'next/server'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
@@ -101,6 +102,7 @@ export async function buildPortalMfaPendingContext(
   options: PortalMfaPendingContextOptions,
   base: PortalMfaBaseContext,
 ): Promise<PortalMfaPendingContext | NextResponse> {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) return portalMfaSignInExpired()
   const claims = readPortalMfaPendingFromRequest(req)
   if (!claims) return portalMfaSignInExpired()
   if (options.step && claims.step !== options.step) return portalMfaSignInExpired()

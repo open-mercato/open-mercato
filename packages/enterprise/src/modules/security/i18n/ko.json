@@ -382,6 +382,8 @@
   "security.notifications.mfaVerificationLocked.title": "MFA 인증이 일시적으로 잠겼습니다",
   "security.notifications.passwordChanged.body": "이 계정의 비밀번호가 업데이트되었습니다.",
   "security.notifications.passwordChanged.title": "비밀번호가 변경되었습니다",
+  "security.optionalRequires.customer_accounts": "고객 계정의 다중 인증",
+  "security.optionalRequires.portal": "고객 포털의 다중 인증",
   "security.portal.actions.back": "뒤로",
   "security.portal.actions.backToSignIn": "로그인으로 돌아가기",
   "security.portal.actions.cancel": "취소",

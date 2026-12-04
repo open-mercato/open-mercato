@@ -168,7 +168,8 @@ export class MfaVerificationService {
 
   async describeChallenge(challengeId: string, scope: MfaVerificationAuthScope): Promise<ChallengeCreationResult> {
     const challenge = await this.getValidChallenge(challengeId, scope)
-    const availableMethods = this.toAvailableMethods(await this.getActiveMethods(scope.userId), toMfaPrincipal(scope.userId))
+    const principal = this.challengePrincipal(challenge)
+    const availableMethods = this.toAvailableMethods(await this.getActiveMethods(principal), principal)
     if (availableMethods.length === 0) {
       throw new MfaVerificationServiceError('No MFA methods configured', 400, MFA_NO_METHODS_CONFIGURED_CODE)
     }

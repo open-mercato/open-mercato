@@ -20,6 +20,8 @@ import {
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 type VerifyFailureBody = {
   ok?: boolean
   attemptsRemaining?: number

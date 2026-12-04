@@ -19,6 +19,8 @@ import {
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 type StaffMfaStatus = { enrolled?: boolean; compliant?: boolean }
 type LoginBody = { ok?: boolean; mfa_required?: boolean; mfa_step?: string }
 

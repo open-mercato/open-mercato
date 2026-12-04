@@ -1,14 +1,11 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
-import { EnforcementAudience } from '../../../../../data/constants'
 import { portalMfaRemoveMethodRequestSchema } from '../../../../../data/validators'
-import { filterMethodsByPolicy } from '../../../../../services/PortalMfaGate'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../../openapi'
 import { securityApiError } from '../../../../i18n'
 import { mapMfaError, readJsonRecord, readUuidParam } from '../../../../mfa/_shared'
 import {
-  PORTAL_MFA_LAST_METHOD_ENFORCED_MESSAGE,
   PORTAL_MFA_REAUTH_REQUIRED_MESSAGE,
   buildPortalCommandContext,
   enforcePortalReauth,
@@ -50,16 +47,6 @@ export async function DELETE(req: Request, routeContext: { params: Promise<{ id:
     const reauthError = await enforcePortalReauth(context, parsed.data.reauth, req)
     if (reauthError) return reauthError
 
-    const policy = await context.mfaEnforcementService.resolveEffectivePolicy(
-      context.tenantId,
-      context.organizationId,
-      EnforcementAudience.PORTAL,
-    )
-    if (policy?.isEnforced) {
-      const remaining = filterMethodsByPolicy(methods.filter((method) => method.id !== methodId), policy)
-      if (remaining.length === 0) return securityApiError(409, PORTAL_MFA_LAST_METHOD_ENFORCED_MESSAGE)
-    }
-
     const commandBus = context.container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute('security.mfa.method.remove', {
       input: { id: methodId },
@@ -76,7 +63,7 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     DELETE: {
       summary: 'Remove a portal MFA method',
-      description: 'Customer-authenticated. Requires portal.security.mfa.manage and `reauth` (`{ currentPassword }` or `{ methodType: "totp", payload: { code } }`). Returns 409 when removing the last method while the portal policy is enforced.',
+      description: 'Customer-authenticated. Requires portal.security.mfa.manage and `reauth` (current password, fresh TOTP or a passkey assertion prepared by POST /portal/mfa/reauth/prepare). Returns 409 when removing the last method while the portal policy is enforced.',
       pathParams: paramsSchema,
       requestBody: {
         contentType: 'application/json',

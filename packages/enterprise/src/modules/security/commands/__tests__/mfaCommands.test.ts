@@ -265,6 +265,7 @@ describe('security MFA commands', () => {
     expect(mfaService.removeMethod).toHaveBeenCalledWith(
       { type: 'customer_user', id: 'customer-1' },
       '5f9be724-3382-4e44-9039-54fb5b3a0d00',
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
 

@@ -18,6 +18,8 @@ import {
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 test.describe('TC-SEC-PORTAL-007: password reset keeps the portal second factor', () => {
   test('reset-confirm mints no session, keeps the MFA method, and the next login is challenged', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')

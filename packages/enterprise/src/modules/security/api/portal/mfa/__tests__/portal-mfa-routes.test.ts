@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { MfaServiceError } from '../../../../services/MfaService'
 import { GET as getProviders, metadata as providersMetadata } from '../providers/route'
@@ -8,6 +9,7 @@ import { GET as getMethods } from '../methods/route'
 import { GET as getStatus } from '../status/route'
 import { POST as setupProvider, PUT as confirmProvider, metadata as providerMetadata } from '../provider/[providername]/route'
 import { DELETE as removeMethod } from '../methods/[id]/route'
+import { POST as preparePasskeyReauth } from '../reauth/prepare/route'
 import { POST as regenerateRecoveryCodes } from '../recovery-codes/regenerate/route'
 
 const mockFailureLimiter = {
@@ -130,6 +132,7 @@ function createHarness(options: HarnessOptions = {}) {
   }
   const mfaVerificationService = {
     createChallenge: jest.fn(async () => ({ challengeId: 'challenge-1', availableMethods: [] })),
+    prepareChallenge: jest.fn(async () => ({ clientData: { challenge: 'test-challenge' } })),
     verifyChallenge: jest.fn(async (_id: string, _type: string, payload: Record<string, unknown>) => payload.code === '123456'),
   }
   const mfaEnforcementService = {
@@ -748,10 +751,10 @@ describe('DELETE /portal/mfa/methods/[id]', () => {
   })
 
   test('returns 409 when removing the last method while the portal policy is enforced', async () => {
-    const harness = createHarness({
-      methods: [buildMethod(METHOD_ID)],
-      policy: { isEnforced: true, allowedMethods: null, enforcementDeadline: null },
-    })
+    const harness = createHarness({ methods: [buildMethod(METHOD_ID)] })
+    harness.commandBus.execute.mockRejectedValueOnce(new CrudHttpError(409, {
+      error: 'Cannot remove the last MFA method while MFA is enforced.',
+    }))
 
     const response = await removeMethod(
       buildRequest(`/methods/${METHOD_ID}`, 'DELETE', { reauth: { currentPassword: 'correct-password' } }),
@@ -759,7 +762,7 @@ describe('DELETE /portal/mfa/methods/[id]', () => {
     )
 
     expect(response.status).toBe(409)
-    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+    expect(harness.commandBus.execute).toHaveBeenCalledTimes(1)
   })
 
   test('removes a method through the command with the customer principal', async () => {
@@ -803,6 +806,42 @@ describe('DELETE /portal/mfa/methods/[id]', () => {
     )
 
     expect(response.status).toBe(403)
+  })
+})
+
+describe('POST /portal/mfa/reauth/prepare', () => {
+  beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      JWT_SECRET: 'test-only-portal-passkey-reauth-signing-secret',
+    })
+  })
+
+  afterEach(() => jest.restoreAllMocks())
+
+  test('prepares passkey proof for a passwordless user and binds it to the current session', async () => {
+    const harness = createHarness({ passwordless: true, methods: [buildMethod(METHOD_ID, { type: 'passkey' })] })
+    const prepare = await preparePasskeyReauth(buildRequest('/reauth/prepare', 'POST'))
+    expect(prepare.status).toBe(200)
+    const { challengeToken } = await readBody(prepare)
+    const assertion = {
+      reauth: { methodType: 'passkey', challengeToken, payload: { response: { id: 'test-credential' } } },
+    }
+    const originalAuth = await getCustomerAuthFromRequest(buildRequest('/status', 'GET'))
+    if (!originalAuth) throw new Error('[internal] Missing test auth')
+    jest.mocked(getCustomerAuthFromRequest).mockResolvedValueOnce({ ...originalAuth, sid: FOREIGN_METHOD_ID })
+    const wrongSession = await regenerateRecoveryCodes(buildRequest('/recovery-codes/regenerate', 'POST', assertion))
+    expect(wrongSession.status).toBe(403)
+    expect(harness.mfaVerificationService.verifyChallenge).not.toHaveBeenCalled()
+
+    harness.mfaVerificationService.verifyChallenge.mockResolvedValueOnce(true)
+    const refreshed = await regenerateRecoveryCodes(buildRequest('/recovery-codes/regenerate', 'POST', assertion))
+    expect(refreshed.status).toBe(200)
+    expect(harness.mfaVerificationService.verifyChallenge).toHaveBeenCalledWith(
+      'challenge-1', 'passkey', assertion.reauth.payload, expect.objectContaining({ audience: 'portal' }),
+      { userId: CUSTOMER_ID, principalType: 'customer_user' },
+    )
+    expect(harness.userService.verifyPassword).not.toHaveBeenCalled()
   })
 })
 

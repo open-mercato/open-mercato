@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { z } from 'zod'
 import { signAudienceJwt, verifyAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { readCookieFromHeader } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
@@ -50,6 +51,7 @@ export function verifyPortalMfaPendingToken(token: string | null | undefined): P
 }
 
 export function readPortalMfaPendingFromRequest(req: Request): PortalMfaPendingClaims | null {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) return null
   const token = readCookieFromHeader(req.headers.get('cookie'), PORTAL_MFA_PENDING_COOKIE)
   return verifyPortalMfaPendingToken(token)
 }

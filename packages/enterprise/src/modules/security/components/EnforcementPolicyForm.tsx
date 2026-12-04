@@ -54,9 +54,9 @@ type MethodOption = {
   label: string
 }
 
-type EnforcementMethodsResponse = {
-  methods?: Array<{ type?: unknown; label?: unknown }>
-}
+const enforcementMethodsResponseSchema = z.object({
+  methods: z.array(z.object({ type: z.string().min(1), label: z.unknown().optional() })),
+})
 
 function resolveAudience(value: unknown): EnforcementAudience {
   return value === 'portal' ? 'portal' : 'backoffice'
@@ -68,23 +68,22 @@ function useEnforcementMethodOptions(audience: EnforcementAudience): MethodOptio
   React.useEffect(() => {
     let cancelled = false
     setOptions(null)
-    void apiCall<EnforcementMethodsResponse>(
+    const fallback = audience === 'backoffice' ? DEFAULT_METHOD_OPTIONS.map((type) => ({ type, label: type })) : []
+    void apiCall(
       `/api/security/enforcement/methods?audience=${encodeURIComponent(audience)}`,
     ).then((response) => {
       if (cancelled) return
-      const methods = response.ok && Array.isArray(response.result?.methods) ? response.result.methods : null
-      if (!methods) {
-        setOptions(audience === 'backoffice'
-          ? DEFAULT_METHOD_OPTIONS.map((type) => ({ type, label: type }))
-          : [])
+      const parsed = enforcementMethodsResponseSchema.safeParse(response.ok ? response.result : null)
+      if (!parsed.success) {
+        setOptions(fallback)
         return
       }
-      setOptions(methods
-        .filter((method): method is { type: string; label: unknown } => typeof method.type === 'string' && method.type.length > 0)
-        .map((method) => ({
-          type: method.type,
-          label: typeof method.label === 'string' && method.label.length > 0 ? method.label : method.type,
-        })))
+      setOptions(parsed.data.methods.map(({ type, label }) => ({
+        type,
+        label: typeof label === 'string' && label.length > 0 ? label : type,
+      })))
+    }, () => {
+      if (!cancelled) setOptions(fallback)
     })
     return () => {
       cancelled = true
@@ -200,27 +199,22 @@ function AllowedMethodsField({ value, setValue, values, disabled }: CrudCustomFi
   const t = useT()
   const audience = resolveAudience(values?.audience)
   const methodOptions = useEnforcementMethodOptions(audience)
-  const rawSelectedMethods = React.useMemo(() => {
+  const selectedMethods = React.useMemo(() => {
     if (!Array.isArray(value)) return []
     return value.filter((item): item is string => typeof item === 'string' && item.length > 0)
   }, [value])
-  const selectedMethods = React.useMemo(() => {
-    if (!methodOptions) return rawSelectedMethods
-    const availableTypes = new Set(methodOptions.map((option) => option.type))
-    return rawSelectedMethods.filter((method) => availableTypes.has(method))
-  }, [methodOptions, rawSelectedMethods])
+  const availableTypes = new Set(methodOptions?.map((option) => option.type))
+  const displayedMethods = [
+    ...(methodOptions ?? []),
+    ...selectedMethods
+      .filter((method) => !availableTypes.has(method))
+      .map((method) => ({ type: method, label: method })),
+  ]
   const [mode, setMode] = React.useState<'all' | 'restricted'>(() => (selectedMethods.length > 0 ? 'restricted' : 'all'))
 
   React.useEffect(() => {
     setMode(selectedMethods.length > 0 ? 'restricted' : 'all')
   }, [selectedMethods.length])
-
-  React.useEffect(() => {
-    if (!methodOptions) return
-    if (selectedMethods.length !== rawSelectedMethods.length) {
-      setValue(selectedMethods)
-    }
-  }, [methodOptions, rawSelectedMethods.length, selectedMethods, setValue])
 
   const setAllMethods = React.useCallback(() => {
     if (disabled) return
@@ -274,7 +268,7 @@ function AllowedMethodsField({ value, setValue, values, disabled }: CrudCustomFi
 
       {mode === 'restricted' ? (
         <div className="space-y-2">
-          {(methodOptions ?? []).map(({ type: method, label }) => {
+          {displayedMethods.map(({ type: method, label }) => {
             const description = METHOD_DESCRIPTION_KEYS[method]
             const isChecked = selectedMethods.includes(method)
             const isLastSelected = isChecked && selectedMethods.length === 1

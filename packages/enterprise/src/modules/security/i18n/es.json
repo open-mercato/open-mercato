@@ -382,6 +382,8 @@
   "security.notifications.mfaVerificationLocked.title": "Verificación MFA bloqueada temporalmente",
   "security.notifications.passwordChanged.body": "La contraseña de esta cuenta se ha actualizado.",
   "security.notifications.passwordChanged.title": "Contraseña cambiada",
+  "security.optionalRequires.customer_accounts": "Autenticación multifactor para cuentas de clientes",
+  "security.optionalRequires.portal": "Autenticación multifactor en el portal de clientes",
   "security.portal.actions.back": "Atrás",
   "security.portal.actions.backToSignIn": "Volver a iniciar sesión",
   "security.portal.actions.cancel": "Cancelar",

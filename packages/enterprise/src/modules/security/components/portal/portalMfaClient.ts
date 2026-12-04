@@ -1,6 +1,7 @@
 'use client'
 
-import { startRegistration } from '@simplewebauthn/browser'
+import { startAuthentication, startRegistration, type PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser'
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { isSafeRelativePortalPath } from '@open-mercato/core/modules/portal/lib/mfaRedirect'
 import { buildMfaApiPath } from '../mfa-api-context'
@@ -14,6 +15,16 @@ export const PORTAL_SUPPORTED_PROVIDER_TYPES: readonly string[] = [PORTAL_TOTP_P
 export type PortalMfaReauth =
   | { currentPassword: string }
   | { methodType: 'totp'; payload: { code: string } }
+  | { methodType: 'passkey'; challengeToken: string; payload: Record<string, unknown> }
+
+export async function collectPortalPasskeyReauth(): Promise<PortalMfaReauth> {
+  const { challengeToken, clientData } = await readApiResultOrThrow<{
+    challengeToken: string
+    clientData: PublicKeyCredentialRequestOptionsJSON
+  }>(portalMfaPath('reauth', 'prepare'), { method: 'POST' })
+  const response = await startAuthentication({ optionsJSON: clientData })
+  return { methodType: 'passkey', challengeToken, payload: { response } }
+}
 
 export type PortalMfaStatus = {
   enrolled: boolean
@@ -103,6 +114,7 @@ export function isPortalMfaGraceActive(status: PortalMfaStatus | null, now: numb
 }
 
 export function resolvePortalRedirect(value: unknown, fallback: string, orgSlug?: string | null): string {
+  if (isClientModuleEnabled('portal') === false) return fallback
   return isSafeRelativePortalPath(value, orgSlug) ? value : fallback
 }
 

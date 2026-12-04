@@ -22,6 +22,8 @@ import {
   type DedicatedPortalOrganization,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 /**
  * TC-SEC-PORTAL-008: accepting a portal invitation while a portal MFA policy is enforced without a
  * deadline does not issue a session; it starts forced enrolment, and enrolling through the pending

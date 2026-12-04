@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -30,6 +31,7 @@ export class CustomerMfaPrincipalResolver implements CustomerMfaPrincipalResolve
   }
 
   getUserService(): CustomerUserService | null {
+    if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) return null
     return tryResolve<CustomerUserService>(this.container, CUSTOMER_USER_SERVICE_DI_KEY) ?? null
   }
 

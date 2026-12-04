@@ -440,6 +440,7 @@ export default function PortalSecurityPage({ orgSlug }: PortalSecurityPageProps)
         open={reauthAction !== null}
         description={reauthDescription}
         allowTotp={hasTotpMethod}
+        allowPasskey={methods.some((method) => method.type === PORTAL_PASSKEY_PROVIDER)}
         onSubmit={submitReauth}
         onClose={() => setReauthAction(null)}
       />

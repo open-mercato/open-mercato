@@ -21,11 +21,14 @@ import {
 } from '../lib/mfa-principal'
 import type { SecurityModuleConfig } from '../lib/security-config'
 import { readSecurityModuleConfig } from '../lib/security-config'
+import { MfaEnforcementService } from './MfaEnforcementService'
 
 type SetupResult = {
   setupId: string
   clientData: Record<string, unknown>
 }
+
+type PortalMfaRemovalScope = { tenantId: string; organizationId: string }
 
 type ProviderDisplay = {
   type: string
@@ -259,24 +262,60 @@ export class MfaService {
   }
 
   async removeMethod(userId: string, methodId: string): Promise<void>
-  async removeMethod(principal: MfaPrincipal, methodId: string): Promise<void>
-  async removeMethod(principalInput: string | MfaPrincipal, methodId: string): Promise<void> {
+  async removeMethod(principal: MfaPrincipal, methodId: string, scope?: PortalMfaRemovalScope): Promise<void>
+  async removeMethod(
+    principalInput: string | MfaPrincipal,
+    methodId: string,
+    scope?: PortalMfaRemovalScope,
+  ): Promise<void> {
     const principal = toMfaPrincipal(principalInput)
     const userId = principal.id
-    const method = await this.em.findOne(UserMfaMethod, {
-      id: methodId,
-      ...principalFilter(principal),
-      isActive: true,
-      deletedAt: null,
-    })
-    if (!method) {
-      throw new MfaServiceError('MFA method not found', 404)
+    const remove = async (em: EntityManager) => {
+      const method = await em.findOne(UserMfaMethod, {
+        ...principalFilter(principal),
+        isActive: true,
+        deletedAt: null,
+        id: methodId,
+        ...(scope ? { tenantId: scope.tenantId } : {}),
+      }, { refresh: true })
+      if (!method) {
+        throw new MfaServiceError('MFA method not found', 404)
+      }
+
+      if (isCustomerPrincipal(principal)) {
+        const policy = await new MfaEnforcementService(em).resolveEffectivePolicy(
+          method.tenantId,
+          scope?.organizationId ?? method.organizationId,
+          EnforcementAudience.PORTAL,
+        )
+        if (policy?.isEnforced) {
+          const remaining = await em.count(UserMfaMethod, {
+            ...principalFilter(principal),
+            isActive: true,
+            deletedAt: null,
+            tenantId: method.tenantId,
+            id: { $ne: methodId },
+            ...(policy.allowedMethods?.length ? { type: { $in: policy.allowedMethods } } : {}),
+          })
+          if (remaining === 0) {
+            throw new MfaServiceError('Cannot remove the last MFA method while MFA is enforced.', 409)
+          }
+        }
+      }
+
+      method.isActive = false
+      method.deletedAt = new Date()
+      method.updatedAt = new Date()
+      await em.flush()
+      return method
     }
 
-    method.isActive = false
-    method.deletedAt = new Date()
-    method.updatedAt = new Date()
-    await this.em.flush()
+    const method = isCustomerPrincipal(principal)
+      ? await this.em.transactional(async (em) => {
+          await em.execute('select pg_advisory_xact_lock(hashtextextended(?::text, 0))', [enrollmentLockKey(principal)])
+          return remove(em)
+        })
+      : await remove(this.em)
 
     await emitSecurityEvent('security.mfa.removed', {
       userId,

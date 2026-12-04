@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type {
   CustomerAuthFlow,
   CustomerAuthSecondFactorGate,
@@ -99,6 +100,9 @@ export class PortalMfaGate implements CustomerAuthSecondFactorGate {
     input: CustomerSecondFactorGateInput,
     options: PortalMfaGateEvaluationOptions = {},
   ): Promise<CustomerSecondFactorGateDecision> {
+    if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) {
+      throw new Error('[internal] portal MFA requires customer accounts')
+    }
     const { user, tenantId, organizationId } = input
     if (this.securityConfig.mfa.emergencyBypass) {
       if (options.factorVerified) return { action: 'pass' }

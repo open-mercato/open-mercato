@@ -13,6 +13,8 @@ import {
 } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { generateTotpCode } from './helpers/securityFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 const PORTAL_MFA_MANAGE_FEATURE = 'portal.security.mfa.manage'
 const PORTAL_PROFILE_PATH = '/api/customer_accounts/portal/profile'
 const PORTAL_MFA_BASE_PATH = '/api/security/portal/mfa'

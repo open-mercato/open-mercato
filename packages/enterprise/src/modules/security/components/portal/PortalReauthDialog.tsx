@@ -16,7 +16,7 @@ import {
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { PasswordInput } from '@open-mercato/ui/primitives/password-input'
-import type { PortalMfaReauth } from './portalMfaClient'
+import { collectPortalPasskeyReauth, readErrorMessage, type PortalMfaReauth } from './portalMfaClient'
 
 type ReauthMode = 'totp' | 'password'
 
@@ -24,11 +24,12 @@ type PortalReauthDialogProps = {
   open: boolean
   description: string
   allowTotp: boolean
+  allowPasskey: boolean
   onSubmit: (reauth: PortalMfaReauth) => Promise<string | null>
   onClose: () => void
 }
 
-export default function PortalReauthDialog({ open, description, allowTotp, onSubmit, onClose }: PortalReauthDialogProps) {
+export default function PortalReauthDialog({ open, description, allowTotp, allowPasskey, onSubmit, onClose }: PortalReauthDialogProps) {
   const t = useT()
   const [mode, setMode] = React.useState<ReauthMode>(allowTotp ? 'totp' : 'password')
   const [password, setPassword] = React.useState('')
@@ -53,17 +54,21 @@ export default function PortalReauthDialog({ open, description, allowTotp, onSub
     return trimmed.length >= 6 ? { methodType: 'totp', payload: { code: trimmed } } : null
   }, [code, mode, password])
 
-  const submit = React.useCallback(async () => {
-    if (!reauth || submitting) return
+  const submit = React.useCallback(async (usePasskey = false) => {
+    if ((!reauth && !usePasskey) || submitting) return
     setSubmitting(true)
     setError(null)
     try {
-      const failure = await onSubmit(reauth)
+      const proof = usePasskey ? await collectPortalPasskeyReauth() : reauth
+      if (!proof) return
+      const failure = await onSubmit(proof)
       if (failure) setError(failure)
+    } catch (failure) {
+      setError(readErrorMessage(failure, t('security.api.errors.reauthFailed', 'Re-authentication failed.')))
     } finally {
       setSubmitting(false)
     }
-  }, [onSubmit, reauth, submitting])
+  }, [onSubmit, reauth, submitting, t])
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen && !submitting) onClose() }}>
@@ -128,6 +133,12 @@ export default function PortalReauthDialog({ open, description, allowTotp, onSub
               {mode === 'totp'
                 ? t('security.portal.reauth.usePassword', 'Use my password instead')
                 : t('security.portal.reauth.useCode', 'Use a code from my authenticator app instead')}
+            </Button>
+          ) : null}
+
+          {allowPasskey ? (
+            <Button type="button" variant="outline" disabled={submitting} onClick={() => void submit(true)}>
+              {t('security.login.mfaChallenge.passkey.action', 'Verify with passkey')}
             </Button>
           ) : null}
 

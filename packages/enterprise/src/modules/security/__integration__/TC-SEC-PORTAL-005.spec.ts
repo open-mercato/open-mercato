@@ -17,6 +17,8 @@ import {
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customer_accounts', 'portal'] }
+
 test.describe('TC-SEC-PORTAL-005: portal recovery code completes the MFA sign-in once', () => {
   test('a recovery code issues the session, is consumed, and cannot be reused', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
