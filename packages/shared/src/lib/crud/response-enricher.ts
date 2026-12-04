@@ -14,13 +14,10 @@
  * The EntityManager is read-only — enrichers MUST NOT perform writes.
  */
 export interface EnricherContext {
-<<<<<<< HEAD
-  organizationId: string
-=======
   /**
    * Organization that owns the records being enriched.
    *
-   * On `makeCrudRoute` reads with automatic tenant and organization scoping this is the
+   * On `makeCrudRoute` list reads with automatic tenant and organization scoping this is the
    * record's own organization, not the organization selected in the UI. A list is split
    * into one batch per authorized record organization, so `enrichMany` may run once per
    * organization within a single request, and `userFeatures` are resolved for that
@@ -43,7 +40,6 @@ export interface EnricherContext {
    * as `organizationId`. Record-scoped CRUD reads skip enrichment entirely for a
    * tenant-less caller instead of passing `''` (fail closed).
    */
->>>>>>> 1b6d34f5d8 (fix(crud): scope response enrichment to record organizations (#11046) (#11067))
   tenantId: string
   userId: string
   /** Concrete entity currently being enriched, including for wildcard enrichers. */

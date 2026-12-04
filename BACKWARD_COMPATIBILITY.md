@@ -308,7 +308,6 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 
 `.ai/specs/2026-05-21-email-integration-foundation.md` adds optional per-user scoping to integration credentials so two users on the same tenant can connect their own mailbox (Gmail / IMAP) without sharing one row. **All changes are additive** and pass the contract-surface checks above:
 
-<<<<<<< HEAD
 |Surface|Change|Classification|
 |---|---|---|
 |Type interface (`IntegrationScope`)|New **optional** field `userId?: string \|null`|✓ ADDITIVE (Type interface, optional field)|
@@ -316,27 +315,6 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 |`createCredentialsService` API|`getRaw` / `resolve` / `save` / `saveField` signatures unchanged; when `scope.userId` is falsy the lookup filter pins `user_id = NULL`, reproducing the prior tenant-wide behaviour exactly|✓ Behaviour-preserving for existing callers|
 
 **Migration path for existing tenants**: no action required. Existing integrations keep their single `user_id IS NULL` row and resolve exactly as before; only callers that pass `scope.userId` (the new per-user channels) read or write user-scoped rows.
-=======
-- [Per-User Integration Credentials (2026-05-26)](UPGRADE_NOTES.md#per-user-integration-credentials-2026-05-26)
-- [Spec C — Provider Push Delivery (2026-05-27)](UPGRADE_NOTES.md#spec-c--provider-push-delivery-2026-05-27)
-- [Command Interceptor HTTP Status (2026-08-06)](UPGRADE_NOTES.md#command-interceptor-http-status-2026-08-06)
-- [Canonical API Interceptor Route Identity (2026-10-04)](UPGRADE_NOTES.md#canonical-api-interceptor-route-identity-2026-10-04)
-- [CRUD Foreign-Key Violations Answer 409 (2026-09-07)](UPGRADE_NOTES.md#crud-foreign-key-violations-answer-409-2026-09-07)
-- [CRUD Unique-Constraint Violations Answer 409 (2026-09-26)](UPGRADE_NOTES.md#crud-unique-constraint-violations-answer-409-2026-09-26)
-- [Encrypt Path Rejects Wrong-Key Ciphertext (2026-09-11)](UPGRADE_NOTES.md#encrypt-path-rejects-wrong-key-ciphertext-2026-09-11)
-- [Module Registry Registration Listeners (2026-08-12)](UPGRADE_NOTES.md#module-registry-registration-listeners-2026-08-12)
-- [Data Sync Start Control Applicability (2026-09-02)](UPGRADE_NOTES.md#data-sync-start-control-applicability-2026-09-02)
-- [Error Reporting Policy (2026-09-08)](UPGRADE_NOTES.md#error-reporting-policy-2026-09-08)
-- [Data Sync Retry, Resume and Run Again (2026-09-16)](UPGRADE_NOTES.md#data-sync-retry-resume-and-run-again-2026-09-16)
-- [Customers Quick-Create Injection Spot Bridge (2026-09-16)](UPGRADE_NOTES.md#customers-quick-create-injection-spot-bridge-2026-09-16)
-- [Atomic Auth Command Replay (2026-10-04)](UPGRADE_NOTES.md#atomic-auth-command-replay-2026-10-04)
-- [Organization Update Preserves Omitted Hierarchy Fields (2026-10-01)](UPGRADE_NOTES.md#organization-update-preserves-omitted-hierarchy-fields-2026-10-01)
-- [Arbitrary-Precision Money and FX Rates (2026-10-08)](UPGRADE_NOTES.md#arbitrary-precision-money-and-fx-rates-2026-10-08)
-- [Staff Logout Runs Without A Valid Access Token (2026-10-13)](UPGRADE_NOTES.md#staff-logout-runs-without-a-valid-access-token-2026-10-13)
-- [OAuth2 Grant Lifecycle Core (2026-10-12)](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)
-- [Staff Logout Uses Post/Redirect/Get (2026-11-05)](UPGRADE_NOTES.md#staff-logout-uses-postredirectget-2026-11-05)
-- [CRUD Enrichers Receive the Record Organization (2026-12-04)](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04)
->>>>>>> 1b6d34f5d8 (fix(crud): scope response enrichment to record organizations (#11046) (#11067))
 
 ---
 
@@ -755,3 +733,7 @@ STABLE `GET /api/search/index` enforces entity view and org scope. A bridge leak
 ## 2026-11-27 — Staff and organization boundaries (#10503, #10543)
 
 STABLE APIs §7 require organization grants and return `403` for explicitly empty scope. Grant scope and handle `403`. `PUT /api/auth/profile` requires current-password proof for email changes. Send proof and reauthenticate. ADDITIVE-ONLY schema §8 uses owner-unique partition codes. Rehome incompatible references. Bridging prior behavior retains unscoped access or unverified changes. [Migration and specs](UPGRADE_NOTES.md). Named waiver pending.
+
+## CRUD Enrichers Receive the Record Organization (2026-12-04)
+
+On v0.10, record-scoped CRUD GET requests, including ID-filtered lists, resolve enrichment against the verified record organization. See [the upgrade note](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04).

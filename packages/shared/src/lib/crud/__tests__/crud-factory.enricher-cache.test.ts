@@ -157,10 +157,10 @@ const routeOptions = {
     entityId: 'example.todo',
     fields: ['id', 'title'],
     sortFieldMap: { id: 'id', title: 'title' },
-    buildFilters: () => ({} as any),
+    buildFilters: ({ id }: z.infer<typeof querySchema>) => id ? { id } : {},
     transformItem: (i: any) => ({ id: i.id, title: i.title }),
   },
-  enrichers: { entityId: 'example.todo', detailRequest: (query: z.infer<typeof querySchema>) => Boolean(query.id) },
+  enrichers: { entityId: 'example.todo' },
 }
 
 const route = makeCrudRoute(routeOptions)
@@ -324,7 +324,7 @@ describe('CRUD Factory — record organization enrichment', () => {
     expect(enrichMany).toHaveBeenCalledTimes(4)
   })
 
-  it('uses the detail contributor and feature grant for the record organization', async () => {
+  it('uses the record organization and its feature grant for an ID-filtered list', async () => {
     queryEngine.query.mockResolvedValueOnce({ items: [makeRow('child', childOrganizationId)], total: 1 })
     rbacService.getGrantedFeatures.mockImplementation(async (_userId, scope) =>
       scope.organizationId === childOrganizationId ? ['example.*'] : [],
@@ -332,11 +332,15 @@ describe('CRUD Factory — record organization enrichment', () => {
     try {
       const response = await route.GET(new Request(`${url}&id=child`))
       expect(response.status).toBe(200)
-      expect((await response.json()).items).toEqual([{
-        id: 'child', title: 'child', _example: childOrganizationId, _meta: { enrichedBy: ['example.org-context'] },
-      }])
-      expect(enrichOne).toHaveBeenCalledTimes(1)
-      expect(enrichMany).not.toHaveBeenCalled()
+      expect(await response.json()).toMatchObject({
+        items: [{ id: 'child', title: 'child', _example: childOrganizationId }],
+        _meta: { enrichedBy: ['example.org-context'] },
+      })
+      expect(queryEngine.query).toHaveBeenCalledWith('example.todo', expect.objectContaining({
+        filters: expect.objectContaining({ id: 'child' }),
+      }))
+      expect(enrichMany).toHaveBeenCalledTimes(1)
+      expect(enrichOne).not.toHaveBeenCalled()
       expect(rbacService.getGrantedFeatures).toHaveBeenCalledWith('u1', { tenantId: defaultTenantId, organizationId: childOrganizationId })
     } finally {
       rbacService.getGrantedFeatures.mockImplementation(async () => mockUserFeatures)
@@ -362,12 +366,15 @@ describe('CRUD Factory — record organization enrichment', () => {
 
     const list = await projectedRoute.GET(new Request(url))
     const hit = await projectedRoute.GET(new Request(url))
-    const detail = await projectedRoute.GET(new Request(`${url}&id=child`))
+    const filteredList = await projectedRoute.GET(new Request(`${url}&id=child`))
     expect(hit.headers.get('x-om-cache')).toBe('hit')
     const enriched = { label: 'CHILD', _example: childOrganizationId }
     expect((await list.json()).items).toEqual([enriched])
     expect((await hit.json()).items).toEqual([enriched])
-    expect((await detail.json()).items).toEqual([{ ...enriched, _meta: { enrichedBy: ['example.org-context'] } }])
+    expect(await filteredList.json()).toMatchObject({
+      items: [enriched],
+      _meta: { enrichedBy: ['example.org-context'] },
+    })
     expect(queryEngine.query).toHaveBeenCalledWith('example.todo', expect.objectContaining({
       fields: ['title', 'id', 'organization_id', 'tenant_id'],
     }))

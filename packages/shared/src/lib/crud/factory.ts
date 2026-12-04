@@ -62,6 +62,7 @@ import {
   pickFirstIdentifier,
   resolveCrudCache,
 } from './cache'
+import { isRecord } from '../utils'
 import { deriveCrudSegmentTag } from './cache-stats'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
@@ -1065,59 +1066,13 @@ function serializeSearchParams(params: URLSearchParams): string {
   return JSON.stringify(normalized)
 }
 
-<<<<<<< HEAD
-=======
-function resolveOverlayLocale(request: Request): string | null {
-  try {
-    const { overlay, resolveLocale } = getTranslationOverlayPlugin()
-    if (!overlay || !resolveLocale) return null
-    return resolveLocale(request) ?? null
-  } catch {
-    return null
-  }
-}
-
-function toCacheSearchParams(query: Record<string, unknown>): URLSearchParams {
-  const params = new URLSearchParams()
-  for (const [key, value] of Object.entries(query)) {
-    if (value === undefined || value === null) continue
-    const values = Array.isArray(value) ? value : [value]
-    for (const entry of values) {
-      params.append(key, typeof entry === 'object' ? JSON.stringify(entry) : String(entry))
-    }
-  }
-  return params
-}
-
-type CrudCacheKeyOptions = {
-  enricherSignature?: string
-  recordScopedEnrichment?: 'bounded' | 'all'
-  allowWithDeleted?: boolean
-  localizesEntities?: boolean
-  locale?: string | null
-  interceptorQuery?: Record<string, unknown> | null
-  routeScope?: string
-}
-
->>>>>>> 1b6d34f5d8 (fix(crud): scope response enrichment to record organizations (#11046) (#11067))
 function buildCrudCacheKey(
   resource: string,
   request: Request,
   ctx: CrudCtx,
   enricherSignature = '',
+  recordScopedEnrichment?: 'bounded' | 'all',
 ): string {
-<<<<<<< HEAD
-=======
-  const {
-    enricherSignature = '',
-    recordScopedEnrichment,
-    allowWithDeleted = false,
-    localizesEntities = false,
-    locale = null,
-    interceptorQuery = null,
-    routeScope = '',
-  } = options
->>>>>>> 1b6d34f5d8 (fix(crud): scope response enrichment to record organizations (#11046) (#11067))
   const url = new URL(request.url)
   const scopeIds = collectScopeOrganizationIds(ctx)
   const scopeSegment = scopeIds.length
@@ -1152,18 +1107,7 @@ function buildCrudCacheKey(
   if (enricherSignature) {
     segments.push(`enrichers:${normalizeTagSegment(enricherSignature)}`)
   }
-<<<<<<< HEAD
-=======
   if (recordScopedEnrichment) segments.push(`enricherScope:record-v1:${recordScopedEnrichment}`)
-  if (localizesEntities) {
-    segments.push('localization:registered-fields-v1')
-    segments.push(`locale:${locale ? normalizeTagSegment(locale) : 'none'}`)
-  }
-  if (interceptorQuery) {
-    segments.push(`interceptorQuery:${serializeSearchParams(toCacheSearchParams(interceptorQuery))}`)
-  }
-  if (routeScope) segments.push(`routeScope:${createHash('sha256').update(routeScope).digest('hex').slice(0, 32)}`)
->>>>>>> 1b6d34f5d8 (fix(crud): scope response enrichment to record organizations (#11046) (#11067))
   return segments.join('|')
 }
 
@@ -1437,13 +1381,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     const userFeatures = await resolveUserFeaturesOnce(ctx, organizationId)
 
     return {
-<<<<<<< HEAD
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? '',
-      tenantId: ctx.auth.tenantId ?? '',
-=======
-      ...resolveExtensionContextScope(ctx, ctx.auth),
       organizationId: organizationId ?? '',
->>>>>>> 1b6d34f5d8 (fix(crud): scope response enrichment to record organizations (#11046) (#11067))
+      tenantId: ctx.auth.tenantId ?? '',
       userId: ctx.auth.sub,
       em: ctx.container.resolve('em') as EntityManager,
       container: ctx.container,
@@ -1629,12 +1568,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   async function enrichSingleRecord<T extends Record<string, unknown>>(
     record: T,
     ctx: CrudCtx,
-    recordScope?: ReturnType<typeof createEnricherRecordScope> | null,
   ): Promise<T> {
     if (!opts.enrichers?.entityId) return record
-    const organizationId = recordScope?.organizationFor(record)
-    if (recordScope && organizationId === undefined) return record
-    const enricherCtx = await buildEnricherContext(ctx, organizationId === '' ? null : organizationId)
+    const enricherCtx = await buildEnricherContext(ctx)
     if (!enricherCtx) return record
     const result = await applyResponseEnricherToRecord(record, opts.enrichers.entityId, enricherCtx)
     if (result._meta.enrichedBy.length > 0 || result._meta.enricherErrors?.length) {
@@ -1852,42 +1788,20 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         return {} as Where<Record<string, unknown>>
       }
 
-<<<<<<< HEAD
+      const enricherRecordScope = exportRequested ? null : buildListEnricherRecordScope(ctx)
       const cacheEnabled =
         isCrudCacheEnabled() && !exportRequested && !opts.list?.disableListCache
-=======
-      const singleDetail = !exportRequested && opts.enrichers?.detailRequest?.(validated) === true
-      const enricherRecordScope = exportRequested ? null : buildListEnricherRecordScope(ctx)
-      const cacheCandidate =
-        isCrudCacheEnabled() && !exportRequested && !singleDetail && !opts.list?.disableListCache
-      const routeCacheScope = cacheCandidate && opts.list.cacheScope
-        ? await opts.list.cacheScope(validated as TList, ctx)
-        : undefined
-      const cacheEnabled = cacheCandidate && routeCacheScope !== null
->>>>>>> 1b6d34f5d8 (fix(crud): scope response enrichment to record organizations (#11046) (#11067))
       const cacheTimerStart = cacheEnabled && isCrudCacheDebugEnabled()
         ? process.hrtime.bigint()
         : null
       const cache = cacheEnabled ? resolveCrudCache(ctx.container) : null
-<<<<<<< HEAD
-      const enricherCachePlan = cacheEnabled ? await resolveListCachePlan(ctx) : NO_ENRICHER_CACHE_PLAN
-      const cacheKey = cacheEnabled ? buildCrudCacheKey(resourceKind, request, ctx, enricherCachePlan.signature) : null
-=======
       const enricherCachePlan = cacheEnabled ? await resolveListCachePlan(ctx, Boolean(enricherRecordScope)) : NO_ENRICHER_CACHE_PLAN
+      const enrichmentScope = enricherRecordScope
+        ? enricherRecordScope.allOrganizations ? 'all' : 'bounded'
+        : undefined
       const cacheKey = cacheEnabled
-        ? buildCrudCacheKey(resourceKind, request, ctx, {
-          enricherSignature: enricherCachePlan.signature,
-          recordScopedEnrichment: enricherRecordScope
-            ? enricherRecordScope.allOrganizations ? 'all' : 'bounded'
-            : undefined,
-          allowWithDeleted: opts.list.allowWithDeleted === true,
-          localizesEntities: Boolean(opts.list?.entityId),
-          locale: opts.list?.entityId ? resolveOverlayLocale(request) : null,
-          interceptorQuery: interceptorRewroteQuery ? interceptorRequest.query ?? null : null,
-          routeScope: routeCacheScope ?? '',
-        })
+        ? buildCrudCacheKey(resourceKind, request, ctx, enricherCachePlan.signature, enrichmentScope)
         : null
->>>>>>> 1b6d34f5d8 (fix(crud): scope response enrichment to record organizations (#11046) (#11067))
       let cacheStatus: 'hit' | 'miss' = 'miss'
       let cachedValue: CrudCacheStoredValue | null = null
 
@@ -1956,13 +1870,6 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       //   enrichment is ever embedded in the shared cache entry (avoids stale
       //   cross-module output and cross-cohort ACL leaks).
       const enrichAndStorePayload = async (payload: any) => {
-<<<<<<< HEAD
-=======
-        if (singleDetail && Array.isArray(payload.items) && payload.items.length === 1) {
-          payload.items = [await enrichSingleRecord(payload.items[0], ctx, enricherRecordScope)]
-          return
-        }
->>>>>>> 1b6d34f5d8 (fix(crud): scope response enrichment to record organizations (#11046) (#11067))
         if (enricherCachePlan.skipEnrichersOnCacheHit) {
           await enrichListPayload(payload, ctx, profiler, enricherRecordScope)
           await maybeStoreCrudCache(payload)
