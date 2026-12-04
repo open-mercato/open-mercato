@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { openActivityTab } from './helpers/openActivityTab'
+import { activityComposerHeading, openActivityTab } from './helpers/openActivityTab'
 import {
   createCompanyFixture,
   createDealFixture,
@@ -72,8 +72,7 @@ test.describe('TC-CRM-7478: schedule activities on the selected local day', () =
         await openActivityTab(page, section)
 
         const [firstDay, secondDay] = await selectedDays(page)
-        await expect(page.getByRole('heading', { name: 'Log activity', exact: true })).toBeVisible()
-        const composer = page.getByRole('heading', { name: 'Log activity', exact: true }).locator('../..')
+        const composer = activityComposerHeading(page).locator('../..')
         for (const width of [390, 1440]) {
           await page.setViewportSize({ width, height: 900 })
           await openActivityTab(page, section)
