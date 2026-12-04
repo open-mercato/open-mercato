@@ -7896,6 +7896,22 @@ required. These checks also apply to self-edits of user ACL overrides.
 See the [grant ceiling specification](.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
 and [@kmrosiek’s waiver decision](https://github.com/open-mercato/open-mercato/pull/10828#issuecomment-7258656190).
 
+## Apps can narrow the shipped locale set (#10954)
+
+`@open-mercato/shared/lib/i18n/server` (and `/locale-registry`) exports `restrictLocales(codes)`, the counterpart of `registerLocales`. It sets an app-level allow-list that `getSupportedLocales()` intersects with the shipped and registered locales, always keeping `defaultLocale` and the shipped order:
+
+```ts
+import { restrictLocales } from '@open-mercato/shared/lib/i18n/server'
+
+restrictLocales(['en', 'pl'])
+```
+
+Every consumer of the supported set follows it: `detectLocale()` and `resolveTranslations()` in pages and API handlers, `OM_FORCE_LOCALE`, the tenant locale resolver, `/api/auth/locale`, the language switcher, onboarding emails and the translations locale settings. An app that wrapped its layouts or proxy with its own locale allow-list to hide `es`/`de`/`ko` can replace that wrapper with one `restrictLocales` call at server bootstrap.
+
+Without a `restrictLocales` call nothing changes. Two related call sites now read the runtime set instead of the raw `locales` constant: onboarding (start route and ready email), which accepts a locale only when it is both shipped and served, and `GET /api/translations/locales`, whose default selection is the shipped locales the app still serves. The promotions benefit labels editor now reads the served set from the i18n context (`useSupportedLocales()`), so a tenant's locale selection narrows its locale picker too.
+
+See [Narrow the Supported Locale Set](.ai/specs/2026-11-30-narrow-supported-locales.md).
+
 ## API-key cost 12 and verification throttling (#3811, carry-forward of #8376)
 
 New API-key hashes use bcrypt cost 12; existing keys remain valid without rotation or migration. Application/MCP API-key verification and public agent OAuth verification now run in isolated per-process admission lanes with fixed-size per-key/per-client buckets and bounded per-lane work budgets (with no comparison-result cache), so public OAuth dummy checks or single-key brute-force traffic cannot starve unrelated API-key or MCP clients. Clients can receive 429 with Retry-After when verification capacity is exhausted and should retry accordingly. Internal consumers must propagate ApiKeyVerificationRateLimitError as temporary overload, never treat it as a bad credential or rotate keys because of it. The standard request-authentication cache remains compatible but is not the DoS protection. Deploy every app/MCP process; retain ingress rate limiting for distributed traffic and database/connection pressure. See `.ai/specs/2026-11-06-api-key-bcrypt12-rate-limiting.md` for capacity and residual-risk details.

@@ -63,7 +63,7 @@ describe('ActivitiesDayStrip — configured display zone differs from the browse
 
     const card = screen.getByRole('button', { pressed: true })
     expect(card.textContent).toContain('1 event')
-    const slots = Array.from(card.querySelectorAll('div[aria-hidden="true"].shrink-0'))
+    const slots = Array.from(card.querySelectorAll('div[aria-hidden="true"].rounded-sm'))
     expect(slots).toHaveLength(10)
     expect(slots.map((slot) => slot.classList.contains('h-3.5'))).toEqual([
       false, true, false, false, false, false, false, false, false, false,

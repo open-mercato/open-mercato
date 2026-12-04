@@ -17,6 +17,7 @@ const em = {
 const container = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return em
+    if (token === 'rbacService') return { getGrantedFeatures: async () => ['customers.companies.view', 'customers.deals.view'] }
     throw new Error(`[internal] Unexpected container token: ${token}`)
   }),
 }

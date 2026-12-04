@@ -8,6 +8,7 @@ import { getSslConfig } from './ssl'
 import { buildPgSessionOptions, resolveDbSessionTimeZone } from './session'
 import { beginDatabaseInitialization, configureDatabasePool, currentDatabaseExecutionContext, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle, type DatabaseTableMetadata } from './runtime'
 import { transactionCommitSubscriber } from './afterCommit'
+import { countPoolStatementsPerRequest } from './requestCost'
 import { createLogger } from '../logger'
 import {
   getTelemetryRuntime,
@@ -481,6 +482,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
         attachPoolErrorHandlers(pool)
         attachPrimaryPoolClientRecovery(pool)
         disposePoolInstrumentation = purpose === 'runtime' ? instrumentPrimaryPool(pool) : undefined
+        if (purpose === 'runtime') countPoolStatementsPerRequest(pool)
         databasePoolLifecycle = configureDatabasePool(pool, {
           id: purpose === 'runtime' ? 'primary' : 'primary-maintenance', purpose, tables: 'primary',
           metadata: () => runtimeTables,
