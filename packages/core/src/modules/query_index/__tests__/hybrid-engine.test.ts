@@ -414,6 +414,27 @@ describe('HybridQueryEngine', () => {
     })
   })
 
+  test('joins an in-flight coverage refresh for every concurrent reader', async () => {
+    process.env.QUERY_INDEX_COVERAGE_CACHE_MS = '1000'
+    process.env.OPTIMIZE_INDEX_COVERAGE_STATS = 'true'
+    const db = createFakeKysely({ baseTable: 'todos', hasIndexAny: true, baseCount: 10, indexCount: 4, coverageRefreshedAt: new Date(0) })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const emitEvent = jest.fn(async () => { await gate })
+    const engine = new HybridQueryEngine(buildEm(db), { query: jest.fn() } as never, () => ({ emitEvent }))
+    const reader = engine as unknown as { getStoredCoverageSnapshot: (entity: string, tenant: string, org: string, deleted: boolean) => Promise<unknown> }
+    let settled = 0
+    const read = () => reader.getStoredCoverageSnapshot('example:todo', 't1', 'org1', false).then(() => { settled += 1 })
+    const first = read()
+    const second = read()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(emitEvent).toHaveBeenCalledTimes(1)
+    expect(settled).toBe(0)
+    release()
+    await Promise.all([first, second])
+    expect(settled).toBe(2)
+  })
+
   test('falls back when wantsCf but no index rows exist', async () => {
     const db = createFakeKysely({ baseTable: 'todos', hasIndexAny: false, baseCount: 5, indexCount: 0 })
     const em = buildEm(db)
@@ -2386,6 +2407,55 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
 })
 
 describe('HybridQueryEngine encrypted-search response diagnostics', () => {
+  test('warns about encrypted base and joined equality filters while retaining SQL filtering', async () => {
+    mockLogger.warn.mockClear()
+    const db = createFakeKysely({
+      baseTable: 'todos', hasIndexAny: true, baseCount: 0, indexCount: 0, customFieldKeys: {},
+      columns: [
+        { table_name: 'todos', column_name: 'id' },
+        { table_name: 'todos', column_name: 'tenant_id' },
+        { table_name: 'todos', column_name: 'notes' },
+        { table_name: 'users', column_name: 'id' },
+        { table_name: 'users', column_name: 'email' },
+      ],
+    })
+    const em = buildEm(db)
+    const service = {
+      getEncryptedFieldNames: async (entity: string) => entity === 'example:todo' ? ['notes'] : ['email'],
+      getEncryptedFieldNamesBatch: jest.fn(async (entities: readonly string[]) => new Map(
+        entities.map((entity) => [entity, entity === 'example:todo' ? ['notes'] : ['email']] as const),
+      )),
+    }
+    const fallback = new BasicQueryEngine(em)
+    const fallbackQuery = jest.spyOn(fallback, 'query')
+    const engine = new HybridQueryEngine(
+      em, fallback, undefined, undefined, () => service as unknown as TenantDataEncryptionService,
+    )
+    const result = await engine.query('example:todo', {
+      tenantId: 'synthetic-equality-tenant', fields: ['id'],
+      joins: [{
+        alias: 'assignee', table: 'users', entityId: 'auth:user',
+        from: { field: 'id' }, to: { field: 'id' },
+      }],
+      filters: { notes: { $nin: ['synthetic-note'] }, 'assignee.email': { $eq: 'synthetic-email' } },
+    })
+
+    expect(fallbackQuery).not.toHaveBeenCalled()
+    expect(service.getEncryptedFieldNamesBatch).toHaveBeenCalledTimes(1)
+    expect(service.getEncryptedFieldNamesBatch).toHaveBeenCalledWith(['example:todo', 'auth:user'], 'synthetic-equality-tenant', null, { ignoreRuntimeHealth: true })
+    expect(db._chains.filter(({ table }) => table === 'todos').flatMap(({ wheres }) => wheres))
+      .toContainEqual(['b.notes', 'not in', ['synthetic-note']])
+    expect(db._chains.some(({ table }) => table === 'search_tokens')).toBe(false)
+    expect(result.meta?.ciphertextSearchWarnings).toBeUndefined()
+    const warnings = mockLogger.warn.mock.calls
+      .map(([, details]) => details)
+      .filter((details) => details?.reason === 'equality-on-ciphertext')
+    expect(warnings).toEqual([
+      { entity: 'example:todo', field: 'notes', reason: 'equality-on-ciphertext', hint: expect.any(String) },
+      { entity: 'auth:user', field: 'email', reason: 'equality-on-ciphertext', hint: expect.any(String) },
+    ])
+  })
+
   test.each([
     ['missing-base', 'development'],
     ['omit-automatic-scope', 'development'],

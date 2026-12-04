@@ -1,5 +1,8 @@
 /** @jest-environment node */
-const mockCanSeeRates = { value: true }
+const mockRbac = {
+  userHasAllFeatures: jest.fn(),
+  getGrantedFeatures: jest.fn(async () => []),
+}
 
 const mockProjectRow = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -9,8 +12,8 @@ const mockProjectRow = {
   customerSnapshot: null,
   hourlyRate: '1234567890123456789.1200',
   currencyCode: 'KWD',
-  budgetKind: 'none',
-  budgetValue: null,
+  budgetKind: 'amount',
+  budgetValue: '5000',
   budgetWarnAtPercent: null,
 }
 
@@ -25,7 +28,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'rbacService') {
-          return { userHasAllFeatures: async () => mockCanSeeRates.value }
+          return mockRbac
         }
         throw new Error(`[internal] ${name} is not registered`)
       },
@@ -76,7 +79,12 @@ jest.mock('../../../../lib/timesheets-projects/computeProjectFinancials', () => 
 
 import { GET } from '../route'
 
-type MyWorkProject = { hourlyRate?: number | null; hourlyRateExact?: string | null; currencyCode?: string | null }
+type MyWorkProject = {
+  hourlyRate?: number | null
+  hourlyRateExact?: string | null
+  currencyCode?: string | null
+  budget: { kind: string } | null
+}
 
 async function loadProject(): Promise<MyWorkProject> {
   const response = await GET(new Request('http://localhost/api/staff/timesheets/my-work'))
@@ -87,8 +95,12 @@ async function loadProject(): Promise<MyWorkProject> {
 }
 
 describe('GET /api/staff/timesheets/my-work project money', () => {
+  beforeEach(() => {
+    mockRbac.userHasAllFeatures.mockReset()
+  })
+
   it('publishes the exact hourly rate beside the float for a holder of the rates feature', async () => {
-    mockCanSeeRates.value = true
+    mockRbac.userHasAllFeatures.mockResolvedValue(true)
     const project = await loadProject()
     expect(project).toMatchObject({
       hourlyRate: 1234567890123456789.12,
@@ -98,10 +110,21 @@ describe('GET /api/staff/timesheets/my-work project money', () => {
   })
 
   it('omits the exact hourly rate with the float for a caller without the rates feature', async () => {
-    mockCanSeeRates.value = false
+    mockRbac.userHasAllFeatures.mockResolvedValue(false)
     const project = await loadProject()
     expect(project).not.toHaveProperty('hourlyRate')
     expect(project).not.toHaveProperty('hourlyRateExact')
     expect(project).not.toHaveProperty('currencyCode')
+  })
+
+  it('returns the project with money hidden when the rates feature check fails', async () => {
+    mockRbac.userHasAllFeatures.mockRejectedValue(new Error('[internal] RBAC unavailable'))
+
+    const project = await loadProject()
+
+    expect(project).not.toHaveProperty('hourlyRate')
+    expect(project).not.toHaveProperty('hourlyRateExact')
+    expect(project).not.toHaveProperty('currencyCode')
+    expect(project.budget).toBeNull()
   })
 })
