@@ -2,7 +2,14 @@
 
 import { decryptWithAesGcm, encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import {
+  defineKmsDriver,
+  defineKmsDriverRegistration,
+  prepareKmsDriver,
+  resetKmsDriverStateForTests,
+  setKmsDriverRegistrations,
+} from '@open-mercato/shared/lib/encryption/kms-driver'
 import {
   createCredentialsService,
   CredentialsEncryptionUnavailableError,
@@ -10,6 +17,7 @@ import {
   isCredentialsUndecryptableError,
   readCredentialRowLayered,
 } from '../credentials-service'
+import { pinTenantDek } from '../oauth/pin-tenant-dek'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
@@ -264,6 +272,84 @@ describe('credentials read keys (KMS-unavailable spec Phase 1)', () => {
       .resolves.toEqual({ kind: 'field_ciphertext', rowId: 'row-1' })
     storedRow(sealedEnvelope({ apiKey: 'vault-grant' }, vault))
     await expect(readCredentialRowLayered({} as never, 'grant', scope, { kms: outage, validate }))
+      .resolves.toEqual({ kind: 'no_dek', rowId: 'row-1', reason: 'no-dek' })
+  })
+})
+
+describe('credentials under an explicit KMS driver with read keys and no key cache (spec D22)', () => {
+  const driverId = 'example/read-keys'
+  const savedEnv = { ...process.env }
+
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    mockFind.mockResolvedValue([])
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.OM_KMS_DRIVER = driverId
+    await resetKmsDriverStateForTests()
+  })
+
+  afterAll(async () => {
+    process.env = savedEnv
+    await resetKmsDriverStateForTests()
+  })
+
+  async function selectDriver(getTenantReadDeks: () => Promise<TenantDek[]>): Promise<KmsService> {
+    const current = dek(generateDek())
+    setKmsDriverRegistrations([
+      defineKmsDriverRegistration({
+        packageMetadata: {
+          name: '@example/kms-driver',
+          version: '1.0.0',
+          openMercato: { kmsDriver: { contractVersion: 1, id: driverId, edition: 'oss' } },
+        },
+        load: async () => defineKmsDriver({
+          contractVersion: 1,
+          id: driverId,
+          edition: 'oss',
+          settingsSchema: { safeParse: () => ({ success: true as const, data: {} }) },
+          create: async () => ({
+            service: {
+              isHealthy: () => true,
+              getTenantDek: async () => current,
+              createTenantDek: async () => current,
+              getTenantReadDeks,
+            },
+            probe: async () => undefined,
+            close: async () => undefined,
+          }),
+        }),
+        settings: () => ({}),
+      }),
+    ])
+    await prepareKmsDriver()
+    return createKmsService()
+  }
+
+  const wrappers: Array<[string, (kms: KmsService) => KmsService]> = [
+    ['the driver host', (kms) => kms],
+    ['the OAuth pin wrapper', (kms) => pinTenantDek(kms)],
+  ]
+
+  it.each(wrappers)('a blob no listed key opens is undecryptable through %s', async (_label, wrap) => {
+    const kms = wrap(await selectDriver(async () => [dek(generateDek())]))
+    storedRow(sealedEnvelope({ apiKey: 'x' }, generateDek()))
+
+    await expectReason(createCredentialsService(createEm().em as never, null, { kms }).getRaw('gateway_test', scope), 'undecryptable')
+    await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms, validate }))
+      .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'row-1' })
+    storedRow(sealedBothLayers({ apiKey: 'x' }, generateDek()))
+    await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms, validate }))
+      .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'row-1' })
+  })
+
+  it.each(wrappers)('a throwing listing stays no-dek through %s', async (_label, wrap) => {
+    const kms = wrap(await selectDriver(async () => {
+      throw new Error('[internal] key store down')
+    }))
+    storedRow(sealedEnvelope({ apiKey: 'x' }, generateDek()))
+
+    await expectReason(createCredentialsService(createEm().em as never, null, { kms }).getRaw('gateway_test', scope), 'no-dek')
+    await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms, validate }))
       .resolves.toEqual({ kind: 'no_dek', rowId: 'row-1', reason: 'no-dek' })
   })
 })

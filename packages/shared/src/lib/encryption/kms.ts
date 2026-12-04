@@ -60,6 +60,12 @@ export interface KmsService {
    */
   getTenantReadDeks?(tenantId: string): Promise<TenantDek[]>
   /**
+   * Set when `getTenantReadDeks` either returns every read key, the current one included, or throws.
+   * A value no listed key opens is then known to be unreadable rather than waiting for a key store.
+   * A wrapper that forwards `getTenantReadDeks` must forward this too.
+   */
+  readonly readKeyListingIsComplete?: boolean
+  /**
    * The one key a write may use for this tenant, provisioning one when `createIfMissing` is set.
    * Optional: without it {@link resolveWriteDek} keeps the legacy selection. Only `resolveWriteDek`
    * consults it today; `TenantDataEncryptionService.getWriteDek` starts using it with the strict

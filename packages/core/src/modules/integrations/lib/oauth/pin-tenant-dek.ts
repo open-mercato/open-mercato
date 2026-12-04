@@ -26,8 +26,8 @@ type PinnedEntry = { dek: TenantDek | null; error: unknown }
  * `createTenantDek` answer from that memo. After a failed resolution the pin answers `null` with no
  * further KMS call. `kms.isHealthy()` decides nothing: only the encryption toggle is checked first.
  * `getTenantReadDeks` (memoized key first, then the wrapped KMS's other read keys, listed once per
- * tenant) and `getCachedTenantDek` (forwarded) exist only when the wrapped KMS defines them, so a
- * single-key KMS stays single-key behind the pin.
+ * tenant), `getCachedTenantDek` and `readKeyListingIsComplete` (forwarded) exist only when the
+ * wrapped KMS defines them, so a single-key KMS stays single-key behind the pin.
  */
 export function pinTenantDek(kms: KmsService): TenantDekPin {
   const pinned = new Map<string, Promise<PinnedEntry>>()
@@ -71,7 +71,12 @@ export function pinTenantDek(kms: KmsService): TenantDekPin {
     return deks
   }
 
-  const readMembers: Pick<KmsService, 'getTenantReadDeks' | 'getCachedTenantDek'> = {}
+  const readMembers: Pick<
+    KmsService,
+    'getTenantReadDeks' | 'getCachedTenantDek' | 'readKeyListingIsComplete'
+  > = {
+    ...(kms.readKeyListingIsComplete === undefined ? {} : { readKeyListingIsComplete: kms.readKeyListingIsComplete }),
+  }
   const wrappedGetTenantReadDeks = kms.getTenantReadDeks?.bind(kms)
   if (wrappedGetTenantReadDeks) {
     readMembers.getTenantReadDeks = async (tenantId: string): Promise<TenantDek[]> => {
