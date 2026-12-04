@@ -158,6 +158,15 @@ test.describe('TC-CAT-UNDO-002 product delete undo restores the product children
         'variant price',
       )
 
+      const translations = [
+        { path: `/api/translations/catalog:catalog_product/${productId}`, values: { pl: { title: 'Przykładowy produkt' } } },
+        { path: `/api/translations/catalog:catalog_product_variant/${variantId}`, values: { de: { name: 'Beispielvariante' } } },
+      ]
+      for (const { path, values } of translations) {
+        const saved = await apiRequest(request, 'PUT', path, { token, data: values })
+        expect(saved.ok(), 'save translations before deleting product').toBeTruthy()
+      }
+
       const deleteResponse = await apiRequest(
         request,
         'DELETE',
@@ -167,7 +176,18 @@ test.describe('TC-CAT-UNDO-002 product delete undo restores the product children
       expect(deleteResponse.ok(), `product delete failed: ${deleteResponse.status()}`).toBeTruthy()
       const deleteOperation = expectOperation(deleteResponse, 'catalog.products.delete')
 
+      const remainingTranslations = await withClient(async (client) => client.query(
+        'select id from entity_translations where (entity_type = $1 and entity_id = $2) or (entity_type = $3 and entity_id = $4)',
+        ['catalog:catalog_product', productId, VARIANT_ENTITY_ID, variantId],
+      ))
+      expect(remainingTranslations.rows).toEqual([])
+
       await undoOk(request, token, deleteOperation.undoToken, 'catalog.products.delete undo')
+      for (const { path, values } of translations) {
+        const response = await apiRequest(request, 'GET', path, { token })
+        expect(response.ok()).toBeTruthy()
+        expect((await response.json()).translations).toEqual(values)
+      }
       const afterUndo = await readProductChildren(request, token, productId)
       expect(afterUndo.product.map((item) => item.id), 'undo restores the product').toEqual([productId])
       expect(afterUndo.variants.map((item) => item.id), 'undo restores the variant').toEqual([variantId])

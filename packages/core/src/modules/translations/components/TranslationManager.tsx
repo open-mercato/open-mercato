@@ -248,46 +248,29 @@ export function TranslationManager({
     },
   })
 
-  // Optimistic lock keys off the TRANSLATION ROW'S OWN version (`updatedAt` from
-  // the GET response), not the host entity's: the host's EAV `entityType`
-  // (`module:entity`) has no reliable server-side mapping to a registered
-  // optimistic-lock reader, so the route enforces against the translation row's
-  // own `updated_at`. `null` for a brand-new translation (no existing row → the
-  // header is omitted and the route enforces nothing on insert).
-  // Keep the server version that populated this draft, even if a background
-  // refetch observes another editor's changes.
+  // Freeze the version and values together while a draft is dirty. Background
+  // refetches may observe a newer row before the operator clicks Save.
   const persistedRef = React.useRef<TranslationsResponse | null>(null)
-
-  const translationSignature = React.useMemo(() => JSON.stringify(translationData ?? null), [translationData])
-  const lastTranslationSignatureRef = React.useRef<string | null>(null)
+  const draftKey = JSON.stringify([entityType, recordId, scopeVersion])
+  const draftKeyRef = React.useRef(draftKey)
 
   React.useEffect(() => {
-    const sig = translationSignature
-    if (sig === lastTranslationSignatureRef.current && hasUserEditedRef.current) return
-    lastTranslationSignatureRef.current = sig
-
-    if (!hasUserEditedRef.current) persistedRef.current = translationData ?? null
-    if (!translationData?.translations) {
-      if (!hasUserEditedRef.current) {
-        editedTranslationsRef.current = {}
-        setEditedTranslations({})
-      }
-      return
+    if (draftKeyRef.current !== draftKey) {
+      draftKeyRef.current = draftKey
+      hasUserEditedRef.current = false
+      setHasUserEdited(false)
     }
-
+    if (hasUserEditedRef.current) return
+    persistedRef.current = translationData ?? null
     const parsed: Record<string, Record<string, string>> = {}
-    for (const [locale, fields] of Object.entries(translationData.translations)) {
-      if (!fields || typeof fields !== 'object') continue
-      parsed[locale] = {}
-      for (const [key, val] of Object.entries(fields)) {
-        parsed[locale][key] = typeof val === 'string' ? val : ''
-      }
+    for (const [locale, fields] of Object.entries(translationData?.translations ?? {})) {
+      parsed[locale] = Object.fromEntries(Object.entries(fields).map(([key, val]) =>
+        [key, typeof val === 'string' ? val : ''],
+      ))
     }
-    if (!hasUserEditedRef.current) {
-      editedTranslationsRef.current = parsed
-      setEditedTranslations(parsed)
-    }
-  }, [translationSignature, translationData])
+    editedTranslationsRef.current = parsed
+    setEditedTranslations(parsed)
+  }, [draftKey, translationData, hasUserEdited])
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -404,8 +387,6 @@ export function TranslationManager({
   }, [entityType, recordId, loadingTranslation, translationError, mutation])
 
   const updateFieldValue = (locale: string, fieldKey: string, value: string) => {
-    hasUserEditedRef.current = true
-    setHasUserEdited(true)
     const next = {
       ...editedTranslationsRef.current,
       [locale]: {
@@ -413,6 +394,14 @@ export function TranslationManager({
         [fieldKey]: value,
       },
     }
+    const hasChanges = Object.entries(next).some(([lang, fields]) =>
+      Object.entries(fields).some(([key, draft]) => {
+        const stored = persistedRef.current?.translations?.[lang]?.[key]
+        return draft !== (stored ?? '') && draft.trim() !== (stored ?? '')
+      }),
+    )
+    hasUserEditedRef.current = hasChanges
+    setHasUserEdited(hasChanges)
     editedTranslationsRef.current = next
     setEditedTranslations(next)
   }

@@ -149,7 +149,7 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
         .forUpdate()
         .executeTakeFirst()
 
-      if (input.editorVersion && input.editorVersion !== translationEditorVersion(existing)) await editorConflict()
+      if (input.editorVersion !== undefined && input.editorVersion !== translationEditorVersion(existing)) await editorConflict()
       const translations = { ...input.translations }
       if (existing && input.editableFields) {
         for (const [locale, hidden] of Object.entries(hiddenFields(existing.translations, input.editableFields))) {
@@ -292,7 +292,7 @@ const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean; 
         .where(sql<boolean>`tenant_id is not distinct from ${input.tenantId}`)
         .where(sql<boolean>`organization_id is not distinct from ${input.organizationId}`)
       const row = await scoped.forUpdate().executeTakeFirst()
-      if (input.editorVersion && input.editorVersion !== translationEditorVersion(row)) await editorConflict()
+      if (input.editorVersion !== undefined && input.editorVersion !== translationEditorVersion(row)) await editorConflict()
       if (!row) return undefined
       if (input.editableFields && Object.keys(hiddenFields(row.translations, input.editableFields)).length) {
         await editorConflict()

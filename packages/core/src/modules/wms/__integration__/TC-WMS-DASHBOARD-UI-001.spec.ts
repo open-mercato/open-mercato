@@ -69,7 +69,7 @@ test.describe('TC-WMS-DASHBOARD-UI-001: Operational dashboard UI', () => {
   test('shows count-neutral Polish badges for singular and plural quantities', async ({ page }) => {
     await login(page, 'admin')
     await page.context().addCookies([{ name: 'locale', value: 'pl', url: new URL(page.url()).origin }])
-    await page.route('**/api/wms/dashboard/operational?**', async route => {
+    await page.route(url => url.pathname === '/api/wms/dashboard/operational', async route => {
       const response = await route.fetch()
       expect(response.ok()).toBeTruthy()
       const dashboard = await response.json()

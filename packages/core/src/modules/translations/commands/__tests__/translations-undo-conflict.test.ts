@@ -221,18 +221,28 @@ describe('translations undo refuses to overwrite later changes', () => {
     jest.resetModules()
   })
 
+  it('returns an editor conflict if another first save wins the scoped unique constraint race', async () => {
+    const { save } = loadHandlers()
+    const db = new FakeDb()
+    db.failNextInsertWithUniqueViolation = true
+    await expect(save.execute({ ...KEY, translations: { en: { title: 'Draft' } },
+      editorVersion: 'absent', editableFields: ['title'] }, makeCtx(db))).rejects.toMatchObject({
+      status: 409, body: { code: 'translation_editor_conflict' },
+    })
+  })
+
   it('preserves hidden fields when all visible fields are removed and refuses stale saves and deletes', async () => {
     const { save, remove } = loadHandlers()
     const db = new FakeDb()
     const ctx = makeCtx(db)
-    insertRow(db, { en: { title: 'Original', hidden: 'Preserved' }, de: { title: 'Schuh' } })
+    insertRow(db, { en: { title: 'Original', hidden: null }, de: { title: 'Schuh' } })
     const editor = { ...KEY, editorVersion: translationEditorVersion(db.rows[0]), editableFields: ['title'] }
     await expect(remove.execute(editor, ctx)).rejects.toMatchObject({ status: 409 })
     await save.execute({ ...editor, translations: {} }, ctx)
-    expect(db.rows[0].translations).toEqual({ en: { hidden: 'Preserved' } })
+    expect(db.rows[0].translations).toEqual({ en: { hidden: null } })
     await expect(save.execute({ ...editor, translations: { en: { title: 'Stale' } } }, ctx)).rejects.toMatchObject({ status: 409 })
     await expect(remove.execute(editor, ctx)).rejects.toMatchObject({ status: 409 })
-    expect(db.rows[0].translations).toEqual({ en: { hidden: 'Preserved' } })
+    expect(db.rows[0].translations).toEqual({ en: { hidden: null } })
   })
 
   it('restores the previous translations when nothing changed after the save', async () => {

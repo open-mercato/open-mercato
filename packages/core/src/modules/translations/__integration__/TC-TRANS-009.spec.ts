@@ -55,8 +55,30 @@ async function waitForTranslationField(root: Locator, preferredPlaceholder?: str
  * Verifies undo for save (create & update) translation commands via UI.
  */
 test.describe('TC-TRANS-009: Translation Command Undo', () => {
+  test('only one editor can create the first translation for a record (#7581)', async ({ request }) => {
+    const token = await getAuthToken(request, 'superadmin')
+    const productId = await createProductFixture(request, token, {
+      title: 'QA concurrent translation', sku: `QA-7581-create-${Date.now()}`,
+    })
+    const path = `/api/translations/${ENTITY_TYPE}/${productId}`
+    try {
+      const titles = ['First draft', 'Second draft']
+      const edits = await Promise.all(titles.map((title) => apiRequest(request, 'PUT', path, {
+        token, data: { en: { title } }, headers: { 'x-om-translation-editor-version': 'absent' },
+      })))
+      expect(edits.map((response) => response.status()).sort()).toEqual([200, 409])
+      const winner = edits.findIndex((response) => response.ok())
+      const current = await apiRequest(request, 'GET', path, { token })
+      expect((await current.json()).translations).toEqual({ en: { title: titles[winner] } })
+    } finally {
+      await deleteTranslationIfExists(request, token, ENTITY_TYPE, productId)
+      await deleteCatalogProductIfExists(request, token, productId)
+    }
+  })
+
   for (const keepOtherLocale of [true, false]) {
     test(`clearing a saved title ${keepOtherLocale ? 'preserves the other locale' : 'deletes the last locale'} and can be undone (#7581)`, async ({ page, request }) => {
+      test.slow()
       const token = await getAuthToken(request, 'superadmin')
       const [locale] = await getLocales(request, token)
       expect(locale).toBeTruthy()

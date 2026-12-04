@@ -253,6 +253,20 @@ describeWithPostgres('translations undo against concurrent saves on real Postgre
     await sql`delete from entity_translations`.execute(db())
   })
 
+  it('keeps the winning editor draft when two first saves both see no translation row', async () => {
+    const editor = { ...KEY, editorVersion: 'absent', editableFields: ['name'] }
+    gate.arm()
+    const delayed = settle(save.execute({ ...editor, translations: { en: { name: 'Delayed draft' } } }, ctx()))
+    await gate.reached.promise
+    try {
+      await save.execute({ ...editor, translations: { en: { name: 'Committed draft' } } }, ctx())
+    } finally {
+      gate.release.resolve()
+    }
+    expect(await delayed).toEqual({ ok: false, status: 409, code: 'translation_editor_conflict' })
+    expect(await current()).toEqual({ en: { name: 'Committed draft' } })
+  })
+
   it('keeps a save that commits while the undo is checking the row', async () => {
     await runSave({ en: { name: 'Shoe' } })
     const log = await runSave({ en: { name: 'Sneaker' } })

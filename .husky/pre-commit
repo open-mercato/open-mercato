@@ -1,4 +1,3 @@
-yarn i18n:check-sync || exit 1
-yarn i18n:check-values --baseline --base-ref HEAD || exit 1
+node scripts/i18n-check-staged.mjs || exit 1
 yarn template:sync:fix
 git add packages/create-app/template/src/app packages/create-app/template/src/modules

@@ -107,7 +107,7 @@ beforeEach(() => {
 
 describe('TranslationManager guarded mutations (#3316)', () => {
   it.each([
-    [{ en: { name: 'Original' }, de: { name: 'Schuh' } }, false, 'PUT', { de: { name: 'Schuh' } }],
+    [{ en: { name: 'Original' }, de: { name: 'Schuh' }, it: { hidden: null } }, false, 'PUT', { de: { name: 'Schuh' }, it: { hidden: null } }],
     [{ en: { name: 'Original' } }, false, 'DELETE', undefined],
     [{ en: { name: 'Original' } }, true, 'PUT', {}],
   ] as const)('clears persisted fields with an editor precondition', async (translations, hasHiddenFields, method, body) => {
@@ -127,6 +127,30 @@ describe('TranslationManager guarded mutations (#3316)', () => {
     const write = apiCallMock.mock.calls.find(([, init]) => init?.method === method)?.[1]
     expect(write.headers['x-om-translation-editor-version']).toBe('original-version')
     expect(write.body).toBe(body === undefined ? undefined : JSON.stringify(body))
+  })
+
+  it('keeps the original version when a background refetch observes a new revision while editing', async () => {
+    let version = 'initial'
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const fallback = apiCallMock.getMockImplementation()
+    apiCallMock.mockImplementation(async (url, init) => {
+      if (!init?.method && url.startsWith('/api/translations/catalog')) {
+        return { ok: true, result: { translations: { en: { name: version } }, editorVersion: version } }
+      }
+      return fallback?.(url, init)
+    })
+    renderWithProviders(<TranslationManager mode="embedded" entityType="catalog:product" recordId="rec-1"
+      baseValues={{ name: 'Name' }} translatableFields={['name']} />, { queryClient })
+    const input = await screen.findByDisplayValue('initial')
+    fireEvent.change(input, { target: { value: '' } })
+    version = 'later'
+    await act(() => queryClient.refetchQueries({ queryKey: ['entity-translation'] }))
+    expect(input).toHaveValue('')
+    fireEvent.click(screen.getByTestId('translations-save'))
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith('/api/translations/catalog%3Aproduct/rec-1',
+      expect.objectContaining({ method: 'DELETE', headers: expect.objectContaining({
+        'x-om-translation-editor-version': 'initial',
+      }) })))
   })
 
   it('keeps an untouched empty form from writing', async () => {

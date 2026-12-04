@@ -1,7 +1,7 @@
-import { translationEditorVersion, TRANSLATION_EDITOR_VERSION_HEADER } from '../../../lib/editor-version'
 import { isDeepStrictEqual } from 'node:util'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { translationEditorVersion, TRANSLATION_EDITOR_VERSION_HEADER } from '@open-mercato/core/modules/translations/lib/editor-version'
 import { sql } from 'kysely'
 import { resolveTranslationsRouteContext, requireTranslationFeatures, resolveTranslationsActorId } from '@open-mercato/core/modules/translations/api/context'
 import { translationBodySchema, entityTypeParamSchema, entityIdParamSchema } from '@open-mercato/core/modules/translations/data/validators'
@@ -54,6 +54,11 @@ async function loadTranslationRowVersion(
     .executeTakeFirst() as { id: string; updated_at: Date | string | null } | undefined
   if (!row) return null
   return { id: row.id, updatedAt: row.updated_at ?? null }
+}
+
+function editorPrecondition(req: Request, allowedFields: ReadonlySet<string>) {
+  const editorVersion = req.headers.get(TRANSLATION_EDITOR_VERSION_HEADER)
+  return editorVersion === null ? {} : { editorVersion, editableFields: [...allowedFields] }
 }
 
 const paramsSchema = z.object({
@@ -186,10 +191,7 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
       { rowId: string }
     >('translations.translation.save', {
       input: {
-        ...(req.headers.has(TRANSLATION_EDITOR_VERSION_HEADER) ? {
-          editorVersion: req.headers.get(TRANSLATION_EDITOR_VERSION_HEADER)!,
-          editableFields: [...allowedFields],
-        } : {}),
+        ...editorPrecondition(req, allowedFields),
         entityType,
         entityId,
         translations,
@@ -305,10 +307,7 @@ export async function DELETE(req: Request, ctx: { params?: { entityType?: string
       { deleted: boolean }
     >('translations.translation.delete', {
       input: {
-        ...(req.headers.has(TRANSLATION_EDITOR_VERSION_HEADER) ? {
-          editorVersion: req.headers.get(TRANSLATION_EDITOR_VERSION_HEADER)!,
-          editableFields: [...allowedFields],
-        } : {}),
+        ...editorPrecondition(req, allowedFields),
         entityType,
         entityId,
         organizationId: context.organizationId,
@@ -361,7 +360,7 @@ const translationsTag = 'Translations'
 
 const getDoc: OpenApiMethodDoc = {
   summary: 'Get entity translations',
-  description: 'Returns registered translations for a record accessible to the caller.',
+  description: 'Returns registered translations and an opaque editorVersion for conditional changes. hasHiddenFields indicates that a full deletion would also remove fields outside this view.',
   tags: [translationsTag],
   responses: [
     { status: 200, description: 'Translation record found.' },
@@ -374,14 +373,18 @@ const getDoc: OpenApiMethodDoc = {
   ],
 }
 
+const editorHeaders = z.object({ [TRANSLATION_EDITOR_VERSION_HEADER]: z.string().optional() })
+
 const putDoc: OpenApiMethodDoc = {
+  headers: editorHeaders,
   summary: 'Create or update entity translations',
-  description: 'Replaces translations for registered fields on a record the caller can manage.',
+  description: 'Replaces translations for a record the caller can manage. Supplying x-om-translation-editor-version preserves hidden fields and rejects a stale draft with HTTP 409. Use absent for a new record.',
   tags: [translationsTag],
   responses: [
     { status: 200, description: 'Translations saved.' },
   ],
   errors: [
+    { status: 409, description: 'Editor version or field visibility changed' },
     { status: 400, description: 'Invalid payload, unregistered type, or unregistered field' },
     { status: 401, description: 'Authentication required' },
     { status: 403, description: 'Target record manage feature required' },
@@ -390,13 +393,15 @@ const putDoc: OpenApiMethodDoc = {
 }
 
 const deleteDoc: OpenApiMethodDoc = {
+  headers: editorHeaders,
   summary: 'Delete entity translations',
-  description: 'Removes all translations for an entity.',
+  description: 'Removes all translations for an entity. With x-om-translation-editor-version, stale drafts and deletes that include hidden fields return HTTP 409.',
   tags: [translationsTag],
   responses: [
     { status: 204, description: 'Translations deleted.' },
   ],
   errors: [
+    { status: 409, description: 'Editor version changed or full deletion would remove hidden fields' },
     { status: 400, description: 'Entity type is not registered for translation' },
     { status: 401, description: 'Authentication required' },
     { status: 403, description: 'Target record manage feature required' },

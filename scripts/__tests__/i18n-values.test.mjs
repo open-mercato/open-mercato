@@ -88,3 +88,9 @@ test('locale-specific equivalents require the reviewed English value and never e
   assert.deepEqual(result.identicalKeys, ['brand'])
   assert.deepEqual(result.emptyKeys, ['greeting'])
 })
+
+test('strict mode flags short English UI labels while preserving recognized acronyms and exact equivalents', () => {
+  const source = { save: 'Save', undo: 'Undo', name: 'Name', edit: 'Edit', allCaps: 'SAVE', api: 'API', brand: 'Acme' }
+  const report = compareLocale(source, source, { strict: true, equivalents: { brand: 'Acme' } })
+  assert.deepEqual(report.shortKeys, ['save', 'undo', 'name', 'edit', 'allCaps'])
+})

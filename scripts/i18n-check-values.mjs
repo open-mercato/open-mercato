@@ -34,13 +34,16 @@ import fs from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
+import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { globSync } from 'glob'
 import { compareLocale, flattenDictionary } from './i18n-values-scanner.mjs'
 import { createTargetLocaleResolver } from './lib/i18n-locale-set.mjs'
 
 const __filename_ = typeof __filename !== 'undefined' ? __filename : fileURLToPath(import.meta.url)
-const ROOT = path.resolve(path.dirname(__filename_), '..')
+const ROOT = process.argv.includes('--print-baseline') && process.env.OM_I18N_SNAPSHOT_ROOT
+  ? process.env.OM_I18N_SNAPSHOT_ROOT
+  : path.resolve(path.dirname(__filename_), '..')
 
 const REFERENCE_LOCALE = 'en'
 const ALLOWLIST_PATH = path.join(ROOT, 'scripts', 'i18n-values-allowlist.json')
@@ -55,7 +58,8 @@ function parseArgs(argv) {
   const opts = { json: false, localesFilter: null, moduleFilter: null, samples: 0 }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
-    if (arg === '--baseline') opts.baseline = true
+    if (arg === '--print-baseline') opts.printBaseline = true
+    else if (arg === '--baseline') opts.baseline = true
     else if (arg === '--update-baseline') opts.update = true
     else if (arg === '--base-ref' && argv[i + 1]) opts.baseRef = argv[++i]
     else if (arg === '--json') opts.json = true
@@ -109,33 +113,74 @@ function formatPercent(num, denom) {
 
 const baselineFile = 'scripts/i18n-baseline.json'
 
-function checkBaseline(perLocale, opts) {
+function collectBudget(perLocale) {
   const current = {}
   for (const [locale, { perModule }] of perLocale) {
     for (const entry of perModule) {
       if (entry.missing) throw new Error(`Missing ${entry.missing} translations in ${locale}/${entry.module}`)
       const identical = entry.identicalKeys.sort()
+      const short = entry.shortKeys.sort()
       const empty = entry.emptyKeys.sort()
-      if (!identical.length && !empty.length) continue
+      if (!identical.length && !short.length && !empty.length) continue
       current[locale] ??= {}
-      current[locale][entry.module] = { count: identical.length, identical, empty }
+      current[locale][entry.module] = { count: identical.length + short.length, identical, short, empty }
     }
   }
 
+  return current
+}
+
+// During the initial rollout (or the upgrade from the advisory short-word
+// heuristic), establish the new category from the base dictionaries themselves.
+function historicalBudget(ref) {
+  const snapshot = fs.mkdtempSync(path.join(os.tmpdir(), 'om-i18n-base-'))
+  try {
+    const tar = path.join(snapshot, 'base.tar')
+    execFileSync('git', ['archive', '--format=tar', '-o', tar, ref, '--', ':(glob)**/i18n/*.json',
+      ':(exclude,glob)**/create-app/template/**', 'packages/shared/src/lib/i18n/config.ts',
+      'packages/shared/src/lib/i18n/iso639.ts'])
+    execFileSync('tar', ['-xf', tar, '-C', snapshot])
+    return JSON.parse(execFileSync(process.execPath, [__filename_, '--print-baseline'], {
+      env: { ...process.env, OM_I18N_SNAPSHOT_ROOT: snapshot }, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+    })).locales
+  } finally {
+    fs.rmSync(snapshot, { recursive: true, force: true })
+  }
+}
+
+function checkBaseline(perLocale, opts) {
+  const current = collectBudget(perLocale)
+  const document = { version: 2, locales: current }
+  if (opts.printBaseline) {
+    process.stdout.write(JSON.stringify(document, null, 2) + '\n')
+    return
+  }
   const file = path.join(ROOT, baselineFile)
   const recorded = JSON.parse(fs.readFileSync(file, 'utf8'))
-  // Refuse to grant new debt when refreshing after a translation fix.
-  const budgets = [recorded]
+  if (recorded.version !== 2) throw new Error('Invalid translation baseline version')
+  const budgets = [recorded.locales]
   if (opts.baseRef) {
-    const git = (...args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' })
-    // The rollout PR introduces the file. A missing Git revision is an error.
-    if (git('ls-tree', opts.baseRef, '--', baselineFile).trim()) {
-      budgets.push(JSON.parse(git('show', `${opts.baseRef}:${baselineFile}`)))
+    const git = (...args) => execFileSync('git', args, { encoding: 'utf8' })
+    const prior = git('ls-tree', opts.baseRef, '--', baselineFile).trim()
+      ? JSON.parse(git('show', `${opts.baseRef}:${baselineFile}`))
+      : null
+    if (prior?.version === 2) budgets.push(prior.locales)
+    else {
+      const historical = historicalBudget(opts.baseRef)
+      if (prior) {
+        for (const [locale, modules] of Object.entries(historical)) {
+          for (const [module, debt] of Object.entries(modules)) {
+            debt.identical = prior[locale]?.[module]?.identical ?? []
+            debt.empty = prior[locale]?.[module]?.empty ?? []
+          }
+        }
+      }
+      budgets.push(historical)
     }
   }
   for (const [locale, modules] of Object.entries(current)) {
     for (const [module, debt] of Object.entries(modules)) {
-      for (const kind of ['identical', 'empty']) {
+      for (const kind of ['identical', 'short', 'empty']) {
         for (const budget of budgets) {
           const allowed = new Set(budget[locale]?.[module]?.[kind] ?? [])
           const added = debt[kind].filter((key) => !allowed.has(key))
@@ -144,8 +189,8 @@ function checkBaseline(perLocale, opts) {
       }
     }
   }
-  if (opts.update) fs.writeFileSync(file, JSON.stringify(current, null, 2) + '\n')
-  else if (!isDeepStrictEqual(current, recorded)) {
+  if (opts.update) fs.writeFileSync(file, JSON.stringify(document, null, 2) + '\n')
+  else if (!isDeepStrictEqual(document, recorded)) {
     throw new Error('Translation debt fell or the baseline is stale. Run yarn i18n:check-values --update-baseline')
   }
 }
@@ -215,6 +260,7 @@ function main() {
           translated: 0,
           samples: [],
           identicalKeys: [],
+          shortKeys: [],
           emptyKeys: [],
         })
         continue
@@ -222,6 +268,7 @@ function main() {
       const localeFlat = loadJsonFlat(localePath)
 
       const result = compareLocale(enFlat, localeFlat, {
+        strict: Boolean(opts.baseline || opts.update || opts.printBaseline),
         allowlist: allowlist.keys,
         equivalents: { ...allowlist.values, ...allowlist.locales[locale] },
       })
@@ -237,7 +284,8 @@ function main() {
 
   const elapsedMs = Date.now() - startedAt
 
-  if (opts.baseline || opts.update) checkBaseline(perLocale, opts)
+  if (opts.baseline || opts.update || opts.printBaseline) checkBaseline(perLocale, opts)
+  if (opts.printBaseline) return
 
   if (opts.json) {
     const payload = {

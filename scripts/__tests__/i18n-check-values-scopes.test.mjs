@@ -89,14 +89,9 @@ function baselineCli(root, ...args) {
 
 function ratchetFixture() {
   const root = makeFixtureRepo()
-  const report = JSON.parse(baselineCli(root, '--json').stdout)
-  const budget = {}
-  for (const { locale, perModule } of report.locales) {
-    budget[locale] = Object.fromEntries(perModule.map((entry) => [entry.module, {
-      count: entry.identicalSignificant, identical: entry.identicalKeys, empty: [],
-    }]))
-  }
-  writeFile(root, 'scripts/i18n-baseline.json', JSON.stringify(budget))
+  const report = baselineCli(root, '--print-baseline')
+  assert.equal(report.status, 0, report.stderr)
+  writeFile(root, 'scripts/i18n-baseline.json', report.stdout)
   return root
 }
 
@@ -132,9 +127,37 @@ test('CI catches an increased committed baseline against the Git base revision',
   git('init', '-q')
   const file = 'scripts/i18n-baseline.json'
   const inflated = fs.readFileSync(path.join(root, file), 'utf8')
-  writeFile(root, file, '{}')
+  writeFile(root, file, JSON.stringify({ version: 2, locales: {} }))
   git('add', file)
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'base')
   writeFile(root, file, inflated)
   assert.match(baselineCli(root, '--baseline', '--base-ref', 'HEAD').stderr, /New identical translations/)
+})
+
+test('first rollout and legacy baseline upgrades consult released short-word translations', () => {
+  const root = ratchetFixture()
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+  }
+  git('init', '-q')
+  git('add', 'packages', 'apps')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'without baseline')
+  const old = JSON.parse(fs.readFileSync(path.join(root, 'scripts/i18n-baseline.json'), 'utf8')).locales
+  writeFile(root, 'scripts/i18n-baseline.json', JSON.stringify(old))
+  git('add', 'scripts/i18n-baseline.json')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'old baseline')
+  for (const locale of ['en', 'pl', 'de', 'es', 'ko']) {
+    writeFile(root, plDictionary.replace('/pl.json', `/${locale}.json`), JSON.stringify({
+      'auth.title': 'Sign in', 'auth.action': ['en', 'pl'].includes(locale) ? 'Undo' : 'Translated',
+    }))
+  }
+  const proposed = baselineCli(root, '--print-baseline')
+  assert.equal(proposed.status, 0, proposed.stderr)
+  writeFile(root, 'scripts/i18n-baseline.json', proposed.stdout)
+  for (const base of ['HEAD', 'HEAD^']) {
+    const check = baselineCli(root, '--baseline', '--base-ref', base)
+    assert.notEqual(check.status, 0)
+    assert.match(check.stderr, /New short translations in pl\/auth: auth.action/)
+  }
 })
