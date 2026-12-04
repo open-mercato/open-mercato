@@ -42,7 +42,7 @@ the action log with the previous values and can be undone.
 
 **Deprecated:** `USER_TIMEZONE` from `customers/lib/localDay` is read once at import, before the
 configured zone is known. Call `getUserTimeZone()` instead; the constant is removed in 0.12.0.
-/^>>>>>>> origin/main$/d
+
 ## Message attachment participant access control (#11545)
 
 Attachments owned by or assigned to `messages:message` now enforce the `messages.message-attachments` owner access resolver across all attachment routes (`/api/attachments/file/:id`, `/api/attachments/image/:id/...`, `/api/attachments`, `/api/attachments/library`, `/api/attachments/library/:id`, `/api/attachments/transfer`, `/api/attachments/structure/:id`) and direct readers (`ai_assistant`, `messages` link helpers). Previously, any authenticated same-organization user with an attachment UUID could download or inspect another user's private internal message attachment.
@@ -52,7 +52,6 @@ Attachments owned by or assigned to `messages:message` now enforce the `messages
 - **Client & operator action:** Run database migrations (`yarn db:migrate`) so `Migration20261202120000_attachments` backfills durable `access_resolver_requirements` on existing partitions holding message attachments, and regenerate registrations (`yarn build:packages && yarn generate`). Clients that pre-upload files before calling `POST /api/messages` should upload under `entityId: "attachments:library"` (matching the message composer) rather than a synthetic nonexistent `messages:message` record ID.
 
 See [Message Attachment Participant Access Control](.ai/specs/2026-12-02-messages-attachment-access-control.md#migration--backward-compatibility).
->>>>>>> origin/main
 
 <a id="ai-grounded-answer-sources"></a>
 
