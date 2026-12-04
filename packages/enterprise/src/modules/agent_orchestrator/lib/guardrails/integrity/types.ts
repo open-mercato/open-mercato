@@ -1,4 +1,5 @@
 import type { AwilixContainer } from 'awilix'
+import type { ReferenceResolverPrincipal } from '@open-mercato/shared/lib/ai/referenceResolver'
 import type { CitableSource, GuardrailCheck, IntegrityRule } from '../../../data/validators'
 
 /**
@@ -17,6 +18,8 @@ export type IntegrityToolCall = {
 export type IntegrityRuleScope = {
   tenantId: string
   organizationId: string | null
+  /** The identity the run's tools act as; forwarded to reference resolvers for per-record access checks. */
+  principal?: ReferenceResolverPrincipal
 }
 
 export type IntegrityRuleContext = {
@@ -33,6 +36,8 @@ export type IntegrityRuleContext = {
   subRunToolCalls?: readonly IntegrityToolCall[]
   /** Citable sources assembled for the run's context bundle (handed to custom checkers). */
   citableSources?: readonly CitableSource[]
+  /** Context assembly threw, so an empty `citableSources` is a failure, not "nothing found". */
+  retrievalFailed?: boolean
   /** Version of the integrity rule set the check rows pin. */
   guardrailSetVersion: string
   scope?: IntegrityRuleScope
@@ -53,11 +58,29 @@ export const MAX_EVIDENCE_VIOLATIONS = 20
 
 export const INTEGRITY_REPAIR_INVALID = 'integrity_repair_invalid'
 
-/** Asked by an `abstain_or_review` rule whose `needsReview` outcome fired (never in shadow mode). */
+export type IntegrityReviewKind = 'needs_review' | 'not_applicable'
+
+/**
+ * Asked by an `abstain_or_review` rule whose `needsReview` outcome fired, or whose
+ * `notApplicable` outcome opted into `route: 'review'` (never in shadow mode).
+ * A missing `kind` means `needs_review`.
+ */
 export type IntegrityReviewRequest = {
   ruleId: string
   route: 'flag' | 'review'
   reasons: string[]
+  kind?: IntegrityReviewKind
+}
+
+/** Stable codes for a signal that fired because something failed rather than came back empty. */
+export const INTEGRITY_FAILURE_TOOL = 'tool_failed'
+export const INTEGRITY_FAILURE_RETRIEVAL = 'retrieval_failed'
+export type IntegrityFailureCode = typeof INTEGRITY_FAILURE_TOOL | typeof INTEGRITY_FAILURE_RETRIEVAL
+
+/** Reported by an `abstain_or_review` rule when a fired signal came from a failure (never in shadow mode). */
+export type IntegrityFailureReport = {
+  ruleId: string
+  failures: IntegrityFailureCode[]
 }
 
 export type IntegrityRuleOutcome = {
@@ -66,6 +89,7 @@ export type IntegrityRuleOutcome = {
   changed: boolean
   blocked: boolean
   reviewRequest?: IntegrityReviewRequest
+  failureReport?: IntegrityFailureReport
 }
 
 /**

@@ -18,20 +18,22 @@
  * and output shape are unchanged.
  */
 import { z } from 'zod'
-import { defineApiBackedAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/api-backed-tool'
+import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
 import {
   createAiApiOperationRunner,
   type AiApiOperationRequest,
   type AiToolExecutionContext,
-} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+} from '@open-mercato/shared/lib/ai/api-operation-runner'
+import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   CustomerPersonProfile,
 } from '../data/entities'
-import { assertTenantScope, type CustomersAiToolDefinition, type CustomersToolContext } from './types'
+import { assertTenantScope, type CustomersAiToolDefinition } from './types'
+import { buildPersonCitationLabel } from '../lib/recordLinks'
+import { registerCitations, registerCustomerListCitations, toCustomerCitation } from './_citations'
 import {
   buildRelatedRecords,
-  buildScope,
   resolveEm,
   toCustomerListSummary,
   toIso,
@@ -86,7 +88,7 @@ type ListPeopleOutput = {
   offset: number
 }
 
-const listPeopleTool = defineApiBackedAiTool<ListPeopleInput, ListPeopleApiResponse, ListPeopleOutput>({
+const listPeopleTool = Object.assign(defineApiBackedAiTool<ListPeopleInput, ListPeopleApiResponse, ListPeopleOutput>({
   name: 'customers.list_people',
   displayName: 'List people',
   description:
@@ -94,7 +96,7 @@ const listPeopleTool = defineApiBackedAiTool<ListPeopleInput, ListPeopleApiRespo
   inputSchema: listPeopleInput,
   requiredFeatures: ['customers.people.view'],
   toOperation: async (input, ctx) => {
-    const { tenantId } = assertTenantScope(ctx as unknown as CustomersToolContext)
+    assertTenantScope(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     const page = Math.floor(offset / limit) + 1
@@ -107,15 +109,19 @@ const listPeopleTool = defineApiBackedAiTool<ListPeopleInput, ListPeopleApiRespo
     if (input.tags && input.tags.length > 0) query.tagIds = input.tags.join(',')
 
     if (input.companyId) {
+      const scope = await resolveAiToolScope(ctx)
       const em = resolveEm(ctx)
-      const profiles = await findWithDecryption<CustomerPersonProfile>(
-        em,
-        CustomerPersonProfile,
-        { tenantId, company: input.companyId } as never,
-        undefined,
-        buildScope(ctx, tenantId),
-      )
+      const profiles = scope.denyAll
+        ? []
+        : await findWithDecryption(
+            em,
+            CustomerPersonProfile,
+            { ...scope.where, company: input.companyId },
+            undefined,
+            scope,
+          )
       const ids = profiles
+        .filter((profile) => isInAiToolScope(profile, scope))
         .map((profile) => {
           const entity = (profile as { entity?: unknown }).entity
           if (!entity) return null
@@ -136,11 +142,16 @@ const listPeopleTool = defineApiBackedAiTool<ListPeopleInput, ListPeopleApiRespo
     }
     return operation
   },
-  mapResponse: (response, input) => {
+  mapResponse: async (response, input, ctx) => {
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     const data = (response.data ?? {}) as ListPeopleApiResponse
     const rawItems: ListPeopleApiItem[] = Array.isArray(data.items) ? data.items : []
+    await registerCustomerListCitations(
+      ctx,
+      'person',
+      rawItems.map((row) => ({ id: row.id ?? null, label: buildPersonCitationLabel(row) })),
+    )
     return {
       items: rawItems.map((row) => toCustomerListSummary(row)),
       total: typeof data.total === 'number' ? data.total : 0,
@@ -151,7 +162,7 @@ const listPeopleTool = defineApiBackedAiTool<ListPeopleInput, ListPeopleApiRespo
       offset,
     }
   },
-}) as unknown as CustomersAiToolDefinition
+}), { tags: ['read', 'customers', 'citations'] }) as unknown as CustomersAiToolDefinition
 
 const getPersonInput = z.object({
   personId: z.string().uuid().describe('Person entity id (UUID).'),
@@ -172,7 +183,7 @@ const getPersonTool: CustomersAiToolDefinition = {
     'Fetch a person customer record by id with profile fields and (optionally) notes, activities, deals, addresses, tasks, tags, and custom fields. Returns { found: false } when the record is outside tenant/org scope or missing.',
   inputSchema: getPersonInput,
   requiredFeatures: ['customers.people.view'],
-  tags: ['read', 'customers'],
+  tags: ['read', 'customers', 'citations'],
   handler: async (rawInput, ctx) => {
     const { tenantId } = assertTenantScope(ctx)
     const input: GetPersonInput = getPersonInput.parse(rawInput)
@@ -205,6 +216,18 @@ const getPersonTool: CustomersAiToolDefinition = {
     let related: CustomerRelatedRecords | null = null
     if (includeRelated) {
       related = buildRelatedRecords(data)
+    }
+
+    const customerId = typeof personRow.id === 'string' ? personRow.id : null
+    const profileId = typeof profileRow?.id === 'string' ? profileRow.id : null
+    if (customerId && profileId) {
+      registerCitations(ctx, [
+        toCustomerCitation('person', {
+          customerId,
+          profileId,
+          label: buildPersonCitationLabel({ ...profileRow, displayName: personRow.displayName }),
+        }),
+      ])
     }
 
     return {

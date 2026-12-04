@@ -7,6 +7,10 @@ import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/di
 import { z } from 'zod'
 import { sendSignal } from '../../../../lib/signal-handler'
 import {
+  resolveExternalSignalErrorRefusal,
+  resolveExternalSignalInputRefusal,
+} from '../../../../lib/signal-refusal'
+import {
   workflowsTag,
   sendSignalRequestSchema,
   sendSignalResponseSchema,
@@ -84,6 +88,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const input = sendSignalSchema.parse(body)
 
+    const refusal = await resolveExternalSignalInputRefusal(input.signalName, input.payload)
+    if (refusal) return NextResponse.json(refusal, { status: 400 })
+
     await sendSignal(em, container, {
       instanceId: params.id,
       signalName: input.signalName,
@@ -91,6 +98,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       userId: auth.sub,
       tenantId,
       organizationId,
+      origin: 'external',
     })
 
     return NextResponse.json({
@@ -99,6 +107,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
     })
   } catch (error: any) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const refusal = await resolveExternalSignalErrorRefusal(error)
+    if (refusal) return NextResponse.json(refusal, { status: 400 })
     logger.error('Signal request failed', { component: 'signal', err: error })
 
     // Handle Zod validation errors
@@ -152,7 +162,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Signal sent successfully', schema: sendSignalResponseSchema },
       ],
       errors: [
-        { status: 400, description: 'Invalid request body or signal name mismatch', schema: workflowErrorSchema },
+        { status: 400, description: 'Invalid request body, signal name mismatch, an engine-internal signal name (`RESERVED_SIGNAL_NAME`), a payload carrying reserved workflow context keys (`RESERVED_SIGNAL_PAYLOAD_KEY`, `reservedKeys`), or a step only the engine may resume (`RESERVED_SIGNAL_TARGET`: INVOKE_AGENT / SUB_WORKFLOW)', schema: workflowErrorSchema },
         { status: 401, description: 'Unauthorized', schema: workflowErrorSchema },
         { status: 403, description: 'Insufficient permissions', schema: workflowErrorSchema },
         { status: 404, description: 'Instance or definition not found', schema: workflowErrorSchema },

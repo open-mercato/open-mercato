@@ -47,7 +47,6 @@ import {
   readSynthesizedResultMetadata,
   type ModelCallObserverHooks,
 } from './agent-call-observer'
-import { resolveAllowlistedBaseurl } from './baseurl-allowlist'
 import { reportAiAssistantError } from './report-ai-assistant-error'
 import { computeEndUserIdentifier } from '@open-mercato/shared/lib/ai/safety-identifier'
 import { llmProviderRegistry } from './llm-registry'
@@ -107,6 +106,7 @@ import type { AiAgentMutationPolicy } from './ai-agent-definition'
 import { recordTokenUsage } from './token-usage-recorder'
 import { injectTaskPlanIntoStream } from './task-plan-stream'
 import { TASK_PLAN_RUNTIME_PROMPT_SECTION } from './task-plan-labels'
+import { CITATION_RUNTIME_PROMPT_SECTION, citationDeclarationStopCondition } from './citation-prompt'
 
 const logger = createLogger('ai_assistant').child({ component: 'agent-runtime' })
 
@@ -1418,7 +1418,7 @@ async function resolveTenantAllowlistSnapshot(
 /**
  * Composes the effective system prompt for a run. When the agent declares a
  * `resolvePageContext` callback AND the incoming request carries both
- * `entityType` and `recordId`, the callback is invoked and its return value
+ * `entityType` (or its `recordType` alias) and `recordId`, the callback is invoked and its return value
  * is appended to `agent.systemPrompt`. Throwing callbacks are caught and
  * logged without failing the request — the spec allows hydration to be
  * best-effort until Step 5.2 wires a stricter contract.
@@ -1503,7 +1503,10 @@ export async function composeSystemPromptWithMeta(
   }
   const resolve = agent.resolvePageContext
   if (!resolve) return unhydrated
-  const entityType = pageContext?.entityType
+  const canonicalEntityType = pageContext?.entityType
+  const recordType = pageContext?.recordType
+  const alias = typeof recordType === 'string' && recordType.trim().length > 0 ? recordType : null
+  const entityType = canonicalEntityType || alias
   const recordId = pageContext?.recordId
   if (typeof entityType !== 'string' || entityType.length === 0) return unhydrated
   if (typeof recordId !== 'string' || recordId.length === 0) return unhydrated
@@ -1646,18 +1649,10 @@ async function resolveRuntimeModelOverride(
       agentId,
     })
     if (!row) return null
-    const baseURL = resolveAllowlistedBaseurl(row.baseUrl)
-    if (!baseURL && row.baseUrl?.trim()) {
-      logger.warn('Stored AI runtime baseURL is not allowed by AI_RUNTIME_BASEURL_ALLOWLIST; ignoring it', {
-        agentId,
-        tenantId,
-        organizationId,
-      })
-    }
     return {
       providerId: row.providerId ?? null,
       modelId: row.modelId ?? null,
-      baseURL,
+      baseURL: row.baseUrl ?? null,
     }
   } catch (error) {
     logger.warn('Runtime model override lookup failed; falling back to lower-priority sources', { agentId, err: error })
@@ -1908,6 +1903,19 @@ function appendRuntimeMutationPolicy(
   return `${systemPrompt}\n\n${block}`
 }
 
+function appendRuntimeCitationPrompt(systemPrompt: string, citationsEnabled: boolean): string {
+  if (!citationsEnabled) return systemPrompt
+  return `${systemPrompt}\n\n${CITATION_RUNTIME_PROMPT_SECTION}`
+}
+
+function withCitationStopCondition(
+  conditions: StopCondition<ToolSet>[],
+  enabled: boolean,
+): StopCondition<ToolSet>[] {
+  if (!enabled) return conditions
+  return [citationDeclarationStopCondition as StopCondition<ToolSet>, ...conditions]
+}
+
 function appendRuntimeTaskPlanPrompt(systemPrompt: string, agent: Pick<AiAgentDefinition, 'taskPlan'>): string {
   if (!isAgentTaskPlanEnabled(agent)) return systemPrompt
   return `${systemPrompt}\n\n${TASK_PLAN_RUNTIME_PROMPT_SECTION}`
@@ -1954,7 +1962,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
   // idempotency hashes are always correlated within the same session.
   const effectiveSessionId = (input.sessionId ?? input.conversationId) || randomUUID()
 
-  const { agent, tools, toolCallTimings } = await resolveAiAgentTools({
+  const { agent, tools, toolCallTimings, citationLedger, citationsEnabled } = await resolveAiAgentTools({
     agentId: input.agentId,
     authContext: input.authContext,
     pageContext: input.pageContext,
@@ -1962,6 +1970,8 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     mutationPolicyOverride,
     container: input.container,
     conversationId: effectiveSessionId,
+    citations: true,
+    resolveCitationActiveTools: (agent) => resolveEffectiveLoopConfig(agent, input.loop).activeTools,
   })
   assertCallSettingsOverrideAllowed(agent, input.callSettings)
 
@@ -1981,7 +1991,10 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     input.authContext.userId,
   )
   const systemPrompt = appendRuntimeMutationPolicy(
-    appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, resolvedAttachments), agent),
+    appendRuntimeCitationPrompt(
+      appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, resolvedAttachments), agent),
+      citationsEnabled,
+    ),
     agent,
     mutationPolicyOverride,
   )
@@ -2019,6 +2032,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     baseUrl: resolvedModel.baseURL,
     systemPrompt,
     promptOverride: composedPrompt.promptOverride,
+    citationLedger,
   })
   const observe = composeCallObservers(input.observe, runCapture?.observer)
   const runPromptContext: AgentRunPromptContext = {
@@ -2091,7 +2105,10 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
   const modelMessages = await convertToModelMessages(hydratedMessages)
 
   const effectiveLoop = resolveEffectiveLoopConfig(agent, input.loop, WRAPPER_DEFAULT_LOOP_CHAT)
-  const stopConditions = translateStopConditions(effectiveLoop, sanitizeToolNameForModel)
+  const stopConditions = withCitationStopCondition(
+    translateStopConditions(effectiveLoop, sanitizeToolNameForModel),
+    citationsEnabled && agent.citations?.stopAfterDeclaration !== false,
+  )
   const wrapperPrepareStep = buildWrapperPrepareStep(agent, effectiveLoop, tools)
   const sdkActiveTools = mapActiveToolsForModel(effectiveLoop.activeTools, tools)
   const sdkToolChoice = mapToolChoiceForModel(effectiveLoop.toolChoice)
@@ -2257,7 +2274,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
             Connection: 'keep-alive',
           },
         })
-        return injectTaskPlanIntoStream(baseResponse, taskPlanId)
+        return injectTaskPlanIntoStream(baseResponse, taskPlanId, { citationLedger })
       } finally {
         if (wallClockTimer !== undefined) clearTimeout(wallClockTimer)
       }
@@ -2285,7 +2302,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
           Connection: 'keep-alive',
         },
       })
-      return injectTaskPlanIntoStream(baseResponse, taskPlanId)
+      return injectTaskPlanIntoStream(baseResponse, taskPlanId, { citationLedger })
     }
 
     // Default stream-text path (executionEngine === 'stream-text' or unset).
@@ -2320,7 +2337,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
         Connection: 'keep-alive',
       },
     })
-    return injectTaskPlanIntoStream(baseResponse, taskPlanId)
+    return injectTaskPlanIntoStream(baseResponse, taskPlanId, { citationLedger })
   }
 
   let streamResponse: Response

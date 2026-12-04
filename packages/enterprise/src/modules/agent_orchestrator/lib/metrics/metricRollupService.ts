@@ -20,6 +20,58 @@ export const ROLLUP_WINDOW_MS: Record<string, number> = {
  */
 export const ROLLUP_BUCKET_MS = 5 * 60 * 1000
 
+const PRODUCTION_RUN_FILTER = { source: 'runtime', deletedAt: null } as const
+const ROLLUP_FRESHNESS_MS = 2 * ROLLUP_BUCKET_MS
+
+export function productionRunWindow(scope: MetricScope, since: Date) {
+  return { ...scope, ...PRODUCTION_RUN_FILTER, createdAt: { $gte: since } }
+}
+
+export async function readProductionP95LatencyMs(
+  em: EntityManager,
+  runWindow: ReturnType<typeof productionRunWindow>,
+): Promise<number | null> {
+  try {
+    const rows = (await em.getConnection().execute(
+      `select percentile_cont(0.95) within group (order by latency_ms) as p95
+         from agent_runs
+        where tenant_id = ? and organization_id = ? and created_at >= ?
+          and source = ? and deleted_at is null and latency_ms is not null`,
+      [runWindow.tenantId, runWindow.organizationId, runWindow.createdAt.$gte, runWindow.source],
+    )) as Array<{ p95: unknown }>
+    const value = rows?.[0]?.p95
+    const parsed = typeof value === 'string' ? Number(value) : value
+    return typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+export async function readFreshRollupsByAgent(
+  em: EntityManager,
+  scope: MetricScope,
+  windowSpanMs: number,
+  agentIds?: string[],
+): Promise<Map<string, AgentMetricRollup>> {
+  const rollups = await em.find(
+    AgentMetricRollup,
+    {
+      ...scope,
+      ...(agentIds ? { agentId: { $in: agentIds } } : {}),
+      computedAt: { $gte: new Date(Date.now() - ROLLUP_FRESHNESS_MS) },
+    },
+    { orderBy: { computedAt: 'desc' } },
+  )
+  const freshByAgent = new Map<string, AgentMetricRollup>()
+  for (const rollup of rollups) {
+    const spanMs = rollup.windowEnd.getTime() - rollup.windowStart.getTime()
+    if (Math.abs(spanMs - windowSpanMs) < ROLLUP_BUCKET_MS && !freshByAgent.has(rollup.agentId)) {
+      freshByAgent.set(rollup.agentId, rollup)
+    }
+  }
+  return freshByAgent
+}
+
 /** Floor a timestamp to the rollup bucket boundary. */
 function floorToBucket(ms: number): number {
   return Math.floor(ms / ROLLUP_BUCKET_MS) * ROLLUP_BUCKET_MS
@@ -36,15 +88,16 @@ export async function computeAgentMetrics(
   scope: MetricScope,
   options: { agentId: string; since: Date; until?: Date },
 ): Promise<AgentMetricRollupMetrics> {
-  const { agentId, since } = options
-  const createdAt = options.until ? { $gte: since, $lt: options.until } : { $gte: since }
+  const { agentId, since, until } = options
+  const runWindow = productionRunWindow(scope, since)
+  const createdAt = until ? { ...runWindow.createdAt, $lt: until } : runWindow.createdAt
 
   // Eval replays write real AgentRun rows with real latency and cost. Counting
   // them here would let a 500-case suite skew the very dashboards used to judge
   // the agent, so production metrics measure production traffic only.
   const runs = await em.find(
     AgentRun,
-    { ...scope, agentId, createdAt, deletedAt: null, source: 'runtime' },
+    { ...runWindow, agentId, createdAt },
     { orderBy: { createdAt: 'desc' } },
   )
 
@@ -125,7 +178,7 @@ export async function writeRollupsForOrg(em: EntityManager, scope: MetricScope):
 
   const runs = await em.find(
     AgentRun,
-    { ...scope, deletedAt: null, source: 'runtime' },
+    { ...scope, ...PRODUCTION_RUN_FILTER },
     { fields: ['agentId'], orderBy: { agentId: 'asc' } },
   )
   const agentIds = Array.from(new Set(runs.map((run) => run.agentId)))

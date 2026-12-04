@@ -8,9 +8,8 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => undefined),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => undefined),
+jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
+  resolveCrudMutationGuardService: () => null,
 }))
 
 jest.mock('../lib/identity/agentTokenService', () => ({
@@ -259,6 +258,19 @@ describe('POST /agent-api/agents/:id/run', () => {
     const res = await POST(makeRequest(undefined, { input: {}, callSettings: { seed: 1 } }), { params: params() })
     expect(res.status).toBe(422)
     expect(await res.json()).toEqual({ error: expect.any(String), code: 'agent_call_settings_unsupported' })
+  })
+
+  it('maps runtime_override_disabled from the runtime to 400, matched by name and code', async () => {
+    setupContainer(async () => {
+      const error = new Error('runtime override disabled')
+      error.name = 'AgentPolicyError'
+      Object.assign(error, { code: 'runtime_override_disabled' })
+      throw error
+    })
+    verifyMock.mockResolvedValue(verified('agent_orchestrator.agents.run'))
+    const res = await POST(makeRequest(undefined, { input: {}, callSettings: { seed: 1 } }), { params: params() })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: expect.any(String), code: 'runtime_override_disabled' })
   })
 
   it('accepts a per-agent scope and generates a correlation id when none is sent', async () => {
