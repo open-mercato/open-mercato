@@ -41,8 +41,7 @@ describe('flashMutationError', () => {
   it.each([
     ['lot_required', 'wms.backend.inventory.receive.errors.lotRequired'],
     ['serial_required', 'wms.backend.inventory.receive.errors.serialRequired'],
-    ['inactive_location', 'wms.errors.codes.inactiveLocation'],
-  ])('maps the %s code to its translated message', (code, key) => {
+  ])('maps the %s tracking code to its translated message', (code, key) => {
     const error = Object.assign(new Error(code), { status: 422 })
     const translate = jest.fn((translationKey: string) => `translated:${translationKey}`)
 
@@ -50,6 +49,16 @@ describe('flashMutationError', () => {
 
     expect(translate).toHaveBeenCalledWith(key, expect.any(String))
     expect(flash).toHaveBeenCalledWith(`translated:${key}`, 'error')
+  })
+
+  it('maps the inactive_location code to its translated message', () => {
+    const error = Object.assign(new Error('inactive_location'), { status: 422 })
+    const translate = jest.fn((translationKey: string) => `translated:${translationKey}`)
+
+    flashMutationError(error, 'Failed to move inventory.', translate)
+
+    expect(translate).toHaveBeenCalledWith('wms.errors.codes.inactiveLocation', expect.any(String))
+    expect(flash).toHaveBeenCalledWith('translated:wms.errors.codes.inactiveLocation', 'error')
   })
 
   it('keeps an unmapped server message as-is', () => {
