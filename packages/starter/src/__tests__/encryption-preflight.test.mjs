@@ -41,6 +41,47 @@ test('symlinked helper entrypoints reject incompatible configuration instead of 
   } finally { fs.rmSync(directory, { recursive: true, force: true }) }
 })
 
+test('a new database still requires a ready explicit driver and the probe waits for driver close', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-preflight-kms-lifecycle-'))
+  const modules = path.join(dir, 'node_modules')
+  function writeModule(name, source) {
+    const file = path.join(modules, name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, source)
+  }
+  const marker = path.join(dir, 'closed')
+  try {
+    writeModule('@open-mercato/cli/index.js', '')
+    writeModule('pg/index.js', `
+      exports.Client = class {
+        on() {}
+        async connect() { throw Object.assign(new Error('fixture database missing'), { code: '3D000' }) }
+        async end() {}
+      }
+    `)
+    writeModule('@open-mercato/shared/lib/bootstrap/dynamicLoader.js', `
+      exports.prepareKmsDriverFromAppRoot = async () => {
+        if (process.env.OM_KMS_DRIVER !== 'fixture/ready') throw new Error('fixture driver unavailable')
+      }
+    `)
+    writeModule('@open-mercato/shared/lib/encryption/kms-driver.js', `
+      exports.closeKmsDriver = async () => {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        require('node:fs').writeFileSync(process.env.FIXTURE_CLOSE_MARKER, 'closed')
+      }
+    `)
+    const run = driver => assertEncryptionCompatible({
+      projectDir: dir,
+      env: { ...process.env, DATABASE_URL: 'postgres://localhost/fixture', OM_KMS_DRIVER: driver, FIXTURE_CLOSE_MARKER: marker },
+    })
+    assert.equal((await run('fixture/ready')).status, 'empty')
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'closed')
+    await assert.rejects(run('fixture/offline'), /writes are blocked/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 function fixture(records, options = {}) {
   const queries = []
   let fetched = false
@@ -271,6 +312,8 @@ test('supplied root, ambient and company key/KMS settings survive missing app en
   const { ensureEnvFiles } = await import('../env-setup.mjs')
   const { parseEnv } = await import('node:util')
   const cases = [
+    { root: 'OM_KMS_DRIVER=open-mercato/vault\n', env: {}, extraDefaults: {}, expected: ['OM_KMS_DRIVER', 'open-mercato/vault'] },
+    { env: { OM_KMS_DRIVER: 'fixture/selected' }, extraDefaults: {}, expected: ['OM_KMS_DRIVER', 'fixture/selected'] },
     { root: 'TENANT_DATA_ENCRYPTION=off\n', env: {}, extraDefaults: {}, expected: ['TENANT_DATA_ENCRYPTION', 'off'] },
     { root: 'TENANT_DATA_ENCRYPTION_KEY=root-fixture-key\n', env: {}, extraDefaults: {}, expected: ['TENANT_DATA_ENCRYPTION_KEY', 'root-fixture-key'] },
     { root: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=user-original\n', env: {}, extraDefaults: { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'company-default' }, expected: ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'user-original'] },

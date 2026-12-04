@@ -1,7 +1,7 @@
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
@@ -787,21 +787,21 @@ async function workerCommand(rest: string[]): Promise<void> {
   }
 
   // Check if Redis is configured for async queue
-  const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+  const queueStrategy = resolveQueueStrategySetting()
   if (queueStrategy !== 'async') {
     console.error('\nError: Queue workers require QUEUE_STRATEGY=async')
     console.error('Set QUEUE_STRATEGY=async and configure REDIS_URL in your environment.\n')
     return
   }
 
-  const redisUrl = getRedisUrlOrThrow('QUEUE')
+  const connection = getQueueRedisConnectionOptions()
 
   // Dynamically import runWorker to avoid loading BullMQ unless needed
   const { runWorker } = await import('@open-mercato/queue/worker')
 
   console.log(`\nStarting ${queueName} worker...`)
   console.log(`  Concurrency: ${concurrency}`)
-  console.log(`  Redis: ${redisUrl.replace(/\/\/[^:]+:[^@]+@/, '//<credentials>@')}`)
+  console.log('  Redis connection configured')
   console.log('')
 
   if (queueName === VECTOR_INDEXING_QUEUE_NAME) {
@@ -809,7 +809,7 @@ async function workerCommand(rest: string[]): Promise<void> {
     await runWorker<VectorIndexJobPayload>({
       queueName: VECTOR_INDEXING_QUEUE_NAME,
       handler: createSearchWorkerHandler(handleVectorIndexJob),
-      connection: { url: redisUrl },
+      connection,
       concurrency,
     })
   } else if (queueName === FULLTEXT_INDEXING_QUEUE_NAME) {
@@ -817,7 +817,7 @@ async function workerCommand(rest: string[]): Promise<void> {
     await runWorker<FulltextIndexJobPayload>({
       queueName: FULLTEXT_INDEXING_QUEUE_NAME,
       handler: createSearchWorkerHandler(handleFulltextIndexJob),
-      connection: { url: redisUrl },
+      connection,
       concurrency,
     })
   }

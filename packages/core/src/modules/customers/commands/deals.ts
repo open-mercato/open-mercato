@@ -14,12 +14,15 @@ import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { runCrudCommandWrite } from '@open-mercato/shared/lib/commands/runCrudCommandWrite'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   CustomerDeal,
   CustomerDealPersonLink,
   CustomerDealCompanyLink,
   CustomerDealStageTransition,
+  CustomerDictionaryEntry,
+  type CustomerEntity,
   CustomerPipeline,
   CustomerPipelineStage,
 } from '../data/entities'
@@ -62,6 +65,7 @@ import {
   type PipelineStageSnapshot,
 } from '../lib/closureStage'
 import { canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
+import { findDefaultPipelineStage } from '../lib/dictionaryDefaults'
 import { dealReopenFeatures, isDealClosedForReopen } from '../lib/dealReopen'
 import { resolveEffectivePipelineStage } from '../lib/effectiveDealPipelineStage'
 import { isTerminalPipelineOutcomeLabel } from '../components/detail/pipelineStageUtils'
@@ -165,20 +169,35 @@ function resolveRequestedClosureOutcome(input: DealUpdateInput): DealClosureOutc
 
 async function resolvePipelineStageValue(
   em: EntityManager,
-  pipelineStageId: string,
-  tenantId: string,
-  organizationId: string,
-  createdDictionaryKinds?: Set<string>,
-): Promise<string | null> {
-  const stage = await loadPipelineStageSnapshot(em, pipelineStageId, tenantId, organizationId)
-  if (!stage) return null
+  label: string,
+  scope: { tenantId: string; organizationId: string },
+  createdDictionaryKinds: Set<string>,
+): Promise<string> {
+  const defaultStage = findDefaultPipelineStage(label)
+  const value = defaultStage?.value ?? label
   const entry = await ensureDictionaryEntry(em, {
-    tenantId,
-    organizationId,
+    ...scope,
     kind: 'pipeline_stage',
-    value: stage.label,
+    value,
+    label: defaultStage?.label ?? label,
   }, createdDictionaryKinds)
-  return entry?.value ?? stage.label
+  return entry?.value ?? value
+}
+
+async function resolveLegacyPipelineStageValue(
+  em: EntityManager,
+  stage: string | null | undefined,
+  { tenantId, organizationId }: { tenantId: string; organizationId: string },
+): Promise<string | null> {
+  const defaultStage = stage == null ? undefined : findDefaultPipelineStage(stage)
+  if (!defaultStage) return stage ?? null
+  const scope = { tenantId, organizationId }
+  const entry = await findOneWithDecryption(em, CustomerDictionaryEntry, {
+    ...scope,
+    kind: 'pipeline_stage',
+    normalizedValue: defaultStage.value,
+  }, undefined, scope)
+  return entry?.value ?? defaultStage.value
 }
 
 async function resolvePipelineAssignment(em: EntityManager, input: {
@@ -475,6 +494,18 @@ function touchDealLockToken(deal: CustomerDeal): void {
   deal.updatedAt = new Date()
 }
 
+async function lockDealForLinkUpdate(em: EntityManager, deal: CustomerDeal): Promise<void> {
+  const scope = { tenantId: deal.tenantId, organizationId: deal.organizationId }
+  const lockedDeal = await findOneWithDecryption(
+    em,
+    CustomerDeal,
+    { id: deal.id, deletedAt: null, ...scope },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    scope,
+  )
+  if (!lockedDeal) throw notFound()
+}
+
 async function syncDealPeople(
   em: EntityManager,
   deal: CustomerDeal,
@@ -485,10 +516,11 @@ async function syncDealPeople(
   // A freshly created deal has no other session holding a token to invalidate, and stamping
   // there would only make `updated_at` overtake `created_at` on every new deal with links.
   const stampLockToken = options?.stampLockToken !== false
+  const requestedPrimaryId = primaryPersonEntityId?.toLowerCase() ?? primaryPersonEntityId
   if (personIds === undefined) {
-    if (primaryPersonEntityId === undefined) return
+    if (requestedPrimaryId === undefined) return
     const links = await em.find(CustomerDealPersonLink, { deal })
-    if (primaryPersonEntityId !== null && !links.some((link) => link.person.id === primaryPersonEntityId)) {
+    if (requestedPrimaryId !== null && !links.some((link) => link.person.id === requestedPrimaryId)) {
       const { translate } = await resolveTranslations()
       throw new CrudHttpError(400, {
         error: translate(
@@ -503,7 +535,7 @@ async function syncDealPeople(
     // row it was already on, and would briefly leave the deal with no primary at all inside
     // the transaction. Only one row can carry the flag (partial unique index on
     // `deal_id where is_primary`), so there is no second stale flag left to clean up here.
-    if (currentPrimaryId === primaryPersonEntityId) return
+    if (currentPrimaryId === requestedPrimaryId) return
     // Safe here: only assignments and the explicit flush below follow — no query runs
     // between this touch and the flush that persists it.
     if (stampLockToken) {
@@ -513,14 +545,14 @@ async function syncDealPeople(
       link.isPrimary = false
     }
     await em.flush()
-    if (primaryPersonEntityId !== null) {
-      const primaryLink = links.find((link) => link.person.id === primaryPersonEntityId)
+    if (requestedPrimaryId !== null) {
+      const primaryLink = links.find((link) => link.person.id === requestedPrimaryId)
       if (primaryLink) primaryLink.isPrimary = true
     }
     return
   }
-  const unique = Array.from(new Set(personIds ?? []))
-  if (primaryPersonEntityId !== undefined && primaryPersonEntityId !== null && !unique.includes(primaryPersonEntityId)) {
+  const nextPersonIds = new Set((personIds ?? []).map((personId) => personId.toLowerCase()))
+  if (requestedPrimaryId !== undefined && requestedPrimaryId !== null && !nextPersonIds.has(requestedPrimaryId)) {
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(400, {
       error: translate(
@@ -529,37 +561,38 @@ async function syncDealPeople(
       ),
     })
   }
-  // Read the current links once: this both resolves the inherited primary (as the previous
-  // `findOne(..., { isPrimary: true })` did) and lets us tell a real change from a no-op save,
-  // which the lock stamp below depends on.
   const existingLinks = await em.find(CustomerDealPersonLink, { deal })
   const currentPersonIds = new Set(existingLinks.map((link) => link.person.id))
-  const currentPrimaryId = existingLinks.find((link) => link.isPrimary)?.person?.id ?? null
+  const currentPrimary = existingLinks.find((link) => link.isPrimary)
+  const currentPrimaryId = currentPrimary?.person.id ?? null
+  const retainedPrimaryId = currentPrimaryId && nextPersonIds.has(currentPrimaryId) ? currentPrimaryId : null
+  const nextPrimaryId = requestedPrimaryId === undefined ? retainedPrimaryId : requestedPrimaryId
+  const linksToRemove = existingLinks.filter((link) => !nextPersonIds.has(link.person.id))
+  const personIdsToAdd = Array.from(nextPersonIds).filter((personId) => !currentPersonIds.has(personId))
+  if (linksToRemove.length === 0 && personIdsToAdd.length === 0 && nextPrimaryId === currentPrimaryId) return
 
-  let effectivePrimaryId = primaryPersonEntityId
-  if (effectivePrimaryId === undefined) {
-    effectivePrimaryId = currentPrimaryId
-  }
-  const linksChanged =
-    !sameLinkIdSet(new Set(unique), currentPersonIds) || effectivePrimaryId !== currentPrimaryId
-  // Nothing to do. Returning here also stops a no-op save from deleting and recreating every
-  // row, which would otherwise discard `participant_role`, `created_at` and the link ids while
-  // this function reports the write as a no-op to every other session.
-  //
-  // NOTE: this only covers the pure no-op. A genuine change below still deletes and recreates
-  // every row, so surviving participants do lose those columns — pre-existing behaviour that
-  // the set-diff in PR 3 of the linked-people parity spec removes. It is out of scope here
-  // because the linked date it corrupts is not rendered until that PR.
-  if (!linksChanged) return
-
-  await em.nativeDelete(CustomerDealPersonLink, { deal })
-  for (const personId of unique) {
+  const peopleToAdd: CustomerEntity[] = []
+  for (const personId of personIdsToAdd) {
     const person = await requireCustomerEntity(em, personId, { tenantId: deal.tenantId, organizationId: deal.organizationId }, 'person', 'Person not found')
     ensureSameScope(person, deal.organizationId, deal.tenantId)
+    peopleToAdd.push(person)
+  }
+
+  for (const link of linksToRemove) em.remove(link)
+  if (currentPrimary && currentPrimaryId !== nextPrimaryId) {
+    if (retainedPrimaryId !== null) currentPrimary.isPrimary = false
+    if (nextPrimaryId !== null) await em.flush()
+  }
+
+  if (nextPrimaryId !== null && nextPrimaryId !== currentPrimaryId) {
+    const nextPrimaryLink = existingLinks.find((link) => link.person.id === nextPrimaryId)
+    if (nextPrimaryLink) nextPrimaryLink.isPrimary = true
+  }
+  for (const person of peopleToAdd) {
     const link = em.create(CustomerDealPersonLink, {
       deal,
       person,
-      isPrimary: personId === effectivePrimaryId,
+      isPrimary: person.id === nextPrimaryId,
     })
     em.persist(link)
   }
@@ -612,7 +645,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
       pipelineId: null,
       pipelineStageId: null,
     }
-    let resolvedPipelineStageLabel: string | null = null
+    let pipelineStageValue: string | null = null
     let stageDefaultProbability: number | null = null
     const createdDictionaryKinds = new Set<string>()
     const de = ctx.container.resolve<DataEngine>('dataEngine')
@@ -628,14 +661,12 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
           pipelineStageId: parsed.pipelineStageId,
           stageSnapshot,
         })
-        resolvedPipelineStageLabel = stageSnapshot
-          ? (await ensureDictionaryEntry(em, {
+        pipelineStageValue = stageSnapshot
+          ? await resolvePipelineStageValue(em, stageSnapshot.label, {
             tenantId: parsed.tenantId,
             organizationId: parsed.organizationId,
-            kind: 'pipeline_stage',
-            value: stageSnapshot.label,
-          }, createdDictionaryKinds))?.value ?? stageSnapshot.label
-          : parsed.pipelineStage ?? null
+          }, createdDictionaryKinds)
+          : await resolveLegacyPipelineStageValue(em, parsed.pipelineStage, parsed)
         stageDefaultProbability = pipelineAssignment.pipelineStageId && parsed.probability === undefined
           ? await resolveStageDefaultProbability(em, {
             stageId: pipelineAssignment.pipelineStageId,
@@ -651,7 +682,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
           title: parsed.title,
           description: parsed.description ?? null,
           status: parsed.status ?? 'open',
-          pipelineStage: resolvedPipelineStageLabel,
+          pipelineStage: pipelineStageValue,
           pipelineId: pipelineAssignment.pipelineId,
           pipelineStageId: pipelineAssignment.pipelineStageId,
           valueAmount: toNumericString(parsed.valueAmountExact ?? parsed.valueAmount),
@@ -751,6 +782,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let deal = await findOneWithDecryption(em, CustomerDeal, { id: after.deal.id })
+    const isNewDeal = deal === null
     if (!deal) {
       deal = em.create(CustomerDeal, {
         id: after.deal.id,
@@ -759,7 +791,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
         title: after.deal.title,
         description: after.deal.description,
         status: after.deal.status,
-        pipelineStage: after.deal.pipelineStage,
+        pipelineStage: await resolveLegacyPipelineStageValue(em, after.deal.pipelineStage, after.deal),
         pipelineId: after.deal.pipelineId,
         pipelineStageId: await resolveRestorablePipelineStageId(
           em,
@@ -782,7 +814,10 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     }
     const restoredDeal = deal
     await withAtomicFlush(em, [
-      () => syncDealPeople(em, restoredDeal, after.people, after.primaryPersonEntityId),
+      async () => {
+        if (!isNewDeal) await lockDealForLinkUpdate(em, restoredDeal)
+        await syncDealPeople(em, restoredDeal, after.people, after.primaryPersonEntityId)
+      },
       () => syncDealCompanies(em, restoredDeal, after.companies),
       () => deleteDealStageTransitions(em, restoredDeal),
       () => restoreDealStageTransitions(em, restoredDeal, after.transitions),
@@ -859,8 +894,8 @@ const updateDealCommand = {
       pipelineId: record.pipelineId ?? null,
       pipelineStageId: record.pipelineStageId ?? null,
     }
-    let nextPipelineStageLabel: string | null = null
-    let resolvedCurrentPipelineStageLabel: string | null = null
+    let nextPipelineStageValue: string | null = null
+    let requestedPipelineStageValue: string | null | undefined
     let pipelineStageAssignmentChanged = false
     let stageDefaultProbability: number | null = null
     let requestedClosureOutcome: DealClosureOutcome | null = null
@@ -957,18 +992,15 @@ const updateDealCommand = {
               stageSnapshot: nextStageSnapshot,
             })
           }
-          nextPipelineStageLabel = nextStageSnapshot
-            ? (await ensureDictionaryEntry(em, {
+          nextPipelineStageValue = nextStageSnapshot
+            ? await resolvePipelineStageValue(em, nextStageSnapshot.label, {
               tenantId: record.tenantId,
               organizationId: record.organizationId,
-              kind: 'pipeline_stage',
-              value: nextStageSnapshot.label,
-            }, createdDictionaryKinds))?.value ?? nextStageSnapshot.label
+            }, createdDictionaryKinds)
             : null
-          resolvedCurrentPipelineStageLabel =
-            !reopen && !nextStageSnapshot && record.pipelineStageId && (parsed.pipelineStageId !== undefined || !record.pipelineStage)
-              ? await resolvePipelineStageValue(em, record.pipelineStageId, record.tenantId, record.organizationId, createdDictionaryKinds)
-              : null
+          if (parsed.pipelineStage !== undefined) {
+            requestedPipelineStageValue = await resolveLegacyPipelineStageValue(em, parsed.pipelineStage, record)
+          }
           const enteredStageId =
             pipelineStageAssignmentChanged && nextPipelineAssignment.pipelineStageId !== previousPipelineStageId
               ? nextPipelineAssignment.pipelineStageId
@@ -985,16 +1017,14 @@ const updateDealCommand = {
           if (parsed.title !== undefined) record.title = parsed.title
           if (parsed.description !== undefined) record.description = parsed.description ?? null
           if (parsed.status !== undefined) record.status = parsed.status ?? record.status
-          if (parsed.pipelineStage !== undefined) record.pipelineStage = parsed.pipelineStage ?? null
+          if (requestedPipelineStageValue !== undefined) record.pipelineStage = requestedPipelineStageValue
           if (reopen || parsed.pipelineId !== undefined || (pipelineStageAssignmentChanged && nextStageSnapshot)) {
             record.pipelineId = nextPipelineAssignment.pipelineId
           }
           if (pipelineStageAssignmentChanged) record.pipelineStageId = nextPipelineAssignment.pipelineStageId
 
-          if (nextPipelineStageLabel && (pipelineStageAssignmentChanged || !record.pipelineStage)) {
-            record.pipelineStage = nextPipelineStageLabel
-          } else if (resolvedCurrentPipelineStageLabel && (pipelineStageAssignmentChanged || !record.pipelineStage)) {
-            record.pipelineStage = resolvedCurrentPipelineStageLabel
+          if (nextPipelineStageValue && (pipelineStageAssignmentChanged || !record.pipelineStage)) {
+            record.pipelineStage = nextPipelineStageValue
           }
 
           if (parsed.valueAmount !== undefined) record.valueAmount = toNumericString(parsed.valueAmountExact ?? parsed.valueAmount)
@@ -1058,12 +1088,17 @@ const updateDealCommand = {
             deal: record,
             pipelineId: snapshot.pipelineId,
             stageId: snapshot.id,
-            stageLabel: nextPipelineStageLabel ?? snapshot.label,
+            stageLabel: snapshot.label,
             stageOrder: snapshot.order,
             transitionedByUserId: normalizedTransitionAuthorUserId,
           })
         },
-        () => syncDealPeople(em, record, parsed.personIds, parsed.primaryPersonEntityId),
+        async () => {
+          if (parsed.personIds !== undefined || parsed.primaryPersonEntityId !== undefined || parsed.companyIds !== undefined) {
+            await lockDealForLinkUpdate(em, record)
+          }
+          await syncDealPeople(em, record, parsed.personIds, parsed.primaryPersonEntityId)
+        },
         () => syncDealCompanies(em, record, parsed.companyIds),
         () => setCustomFieldsIfAny({
           dataEngine: de,
@@ -1153,7 +1188,9 @@ const updateDealCommand = {
       ? await loadPipelineStageSnapshot(em, before.deal.pipelineStageId, before.deal.tenantId, before.deal.organizationId)
       : null
     const restoredPipelineStageId = revertedStageSnapshot ? before.deal.pipelineStageId : null
+    const restoredPipelineStageValue = await resolveLegacyPipelineStageValue(em, before.deal.pipelineStage, before.deal)
     let deal = await findOneWithDecryption(em, CustomerDeal, { id: before.deal.id })
+    const isNewDeal = deal === null
     if (!deal) {
       deal = em.create(CustomerDeal, {
         id: before.deal.id,
@@ -1162,7 +1199,7 @@ const updateDealCommand = {
         title: before.deal.title,
         description: before.deal.description,
         status: before.deal.status,
-        pipelineStage: before.deal.pipelineStage,
+        pipelineStage: restoredPipelineStageValue,
         pipelineId: before.deal.pipelineId,
         pipelineStageId: restoredPipelineStageId,
         valueAmount: before.deal.valueAmount,
@@ -1192,7 +1229,7 @@ const updateDealCommand = {
         deal.title = before.deal.title
         deal.description = before.deal.description
         deal.status = before.deal.status
-        deal.pipelineStage = before.deal.pipelineStage
+        deal.pipelineStage = restoredPipelineStageValue
         deal.pipelineId = before.deal.pipelineId
         deal.pipelineStageId = restoredPipelineStageId
         deal.valueAmount = before.deal.valueAmount
@@ -1227,7 +1264,10 @@ const updateDealCommand = {
           transitionedByUserId: normalizedTransitionAuthorUserId,
         })
       },
-      () => syncDealPeople(em, deal, before.people, before.primaryPersonEntityId),
+      async () => {
+        if (!isNewDeal) await lockDealForLinkUpdate(em, deal)
+        await syncDealPeople(em, deal, before.people, before.primaryPersonEntityId)
+      },
       () => syncDealCompanies(em, deal, before.companies),
     ], { transaction: true })
 
@@ -1338,6 +1378,7 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       if (!before) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       let deal = await findOneWithDecryption(em, CustomerDeal, { id: before.deal.id })
+      const isNewDeal = deal === null
       if (!deal) {
         deal = em.create(CustomerDeal, {
           id: before.deal.id,
@@ -1346,7 +1387,7 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           title: before.deal.title,
           description: before.deal.description,
           status: before.deal.status,
-          pipelineStage: before.deal.pipelineStage,
+          pipelineStage: await resolveLegacyPipelineStageValue(em, before.deal.pipelineStage, before.deal),
           pipelineId: before.deal.pipelineId,
           pipelineStageId: await resolveRestorablePipelineStageId(
             em,
@@ -1368,7 +1409,10 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
         em.persist(deal)
       }
       await withAtomicFlush(em, [
-        () => syncDealPeople(em, deal, before.people, before.primaryPersonEntityId),
+        async () => {
+          if (!isNewDeal) await lockDealForLinkUpdate(em, deal)
+          await syncDealPeople(em, deal, before.people, before.primaryPersonEntityId)
+        },
         () => syncDealCompanies(em, deal, before.companies),
         () => deleteDealStageTransitions(em, deal),
         () => restoreDealStageTransitions(em, deal, before.transitions),

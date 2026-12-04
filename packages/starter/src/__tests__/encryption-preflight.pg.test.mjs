@@ -8,14 +8,63 @@ import { createServer } from 'node:http'
 import { spawnSync } from 'node:child_process'
 import { GenericContainer, Wait } from 'testcontainers'
 import pg from 'pg'
-import { assertEncryptionCompatible } from '../encryption-preflight.mjs'
+import { assertEncryptionCompatible, inspectEncryptionCompatibility } from '../encryption-preflight.mjs'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
-import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { EnvMasterKeyKmsAdapter, FormsEncryptionService } from '@open-mercato/core/modules/forms/services/encryption-service'
 
 const repository = fileURLToPath(new URL('../../../..', import.meta.url))
 const tenant = '00000000-0000-4000-8000-000000000001'
 const organization = '00000000-0000-4000-8000-000000000002'
+
+test('disposable PostgreSQL: preflight reads the whole row when a column is named source', {
+  skip: process.env.GITHUB_ACTIONS !== 'true' && process.env.OM_PG_INTEGRATION !== '1',
+  timeout: 90_000,
+}, async () => {
+  const container = await new GenericContainer('postgres:16-alpine')
+    .withEnvironment({ POSTGRES_PASSWORD: 'disposable-fixture', POSTGRES_DB: 'fixture' })
+    .withExposedPorts(5432)
+    .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
+    .withStartupTimeout(60_000).start()
+  const client = new pg.Client({
+    host: container.getHost(),
+    port: container.getMappedPort(5432),
+    user: 'postgres',
+    password: 'disposable-fixture',
+    database: 'fixture',
+  })
+  try {
+    await client.connect()
+    const correctKey = Buffer.alloc(32, 1).toString('base64')
+    const wrongKey = Buffer.alloc(32, 2).toString('base64')
+    const envelope = encryptWithAesGcm('consent-fixture', correctKey).raw
+    const inspect = (key) => inspectEncryptionCompatibility({
+      client,
+      kms: {
+        async getTenantDek(scope) {
+          assert.equal(scope, tenant)
+          return { key }
+        },
+      },
+      decrypt: decryptWithAesGcm,
+    })
+
+    await client.query('CREATE TABLE user_consents (tenant_id uuid, source text, ip_address text)')
+    await client.query('INSERT INTO user_consents VALUES ($1, $2, NULL)', [tenant, envelope])
+    assert.equal(await inspect(correctKey), 'verified')
+    await assert.rejects(inspect(wrongKey), /writes are blocked/)
+
+    await client.query('UPDATE user_consents SET source = $1, ip_address = $2', ['fixture-source', envelope])
+    assert.equal(await inspect(correctKey), 'verified')
+    await assert.rejects(inspect(wrongKey), /writes are blocked/)
+  } finally {
+    try {
+      await client.end()
+    } finally {
+      await container.stop()
+    }
+  }
+})
 
 test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reuse never changes stored bytes', { skip: process.env.OM_PG_INTEGRATION !== '1', timeout: 180_000 }, async () => {
   const container = await new GenericContainer('postgres:16-alpine')
