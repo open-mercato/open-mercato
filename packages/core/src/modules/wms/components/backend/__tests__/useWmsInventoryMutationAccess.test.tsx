@@ -103,4 +103,30 @@ describe('useWmsInventoryMutationAccess', () => {
     expect(result.current.canManageAsn).toBe(true)
     expect(result.current.canManagePutaway).toBe(true)
   })
+
+  it('requests pick and pack features for the fulfillment queues', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        granted: ['wms.execute_picks', 'wms.manage_packing', 'wms.print_labels', 'wms.manage_pick_waves'],
+        userId: 'user-1',
+      },
+    })
+    const { result } = renderHook(() => useWmsInventoryMutationAccess())
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    const [, options] = mockApiCall.mock.calls[0]
+    const body = JSON.parse(options.body)
+    expect(body.features).toEqual(expect.arrayContaining([
+      'wms.manage_pick_waves',
+      'wms.execute_picks',
+      'wms.manage_packing',
+      'wms.print_labels',
+    ]))
+    expect(result.current.canExecutePicks).toBe(true)
+    expect(result.current.canManagePacking).toBe(true)
+    expect(result.current.canPrintLabels).toBe(true)
+    expect(result.current.canManagePickWaves).toBe(true)
+  })
 })

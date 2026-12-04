@@ -6,6 +6,7 @@ import { PickTask } from '../../data/entities'
 import { pickTaskListQuerySchema } from '../../data/validators'
 import { createPagedListResponseSchema } from '../openapi'
 import { attachWarehouseLabelsToListItems } from '../listEnrichers'
+import { PICK_TASK_STATUSES, buildListedStatusFilter } from '../../lib/queueStatusFilter'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['wms.view'] },
@@ -57,7 +58,8 @@ const crud = makeCrudRoute({
       if (query.pickWaveId) filters.pick_wave_id = { $eq: query.pickWaveId }
       if (query.salesOrderId) filters.sales_order_id = { $eq: query.salesOrderId }
       if (query.assignedTo) filters.assigned_to = { $eq: query.assignedTo }
-      if (query.status) filters.status = { $eq: query.status }
+      const statusFilter = buildListedStatusFilter(query.status, PICK_TASK_STATUSES)
+      if (statusFilter) filters.status = statusFilter
       if (typeof query.ids === 'string' && query.ids.trim().length > 0) {
         filters.id = {
           $in: query.ids.split(',').map((value) => value.trim()).filter((value) => value.length > 0),

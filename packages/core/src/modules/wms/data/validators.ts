@@ -796,7 +796,20 @@ export const pickTaskListQuerySchema = z.object({
   pickWaveId: uuid().optional(),
   salesOrderId: uuid().optional(),
   assignedTo: uuid().optional(),
-  status: pickTaskStatusSchema.optional(),
+  status: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(
+      (value) =>
+        value
+          .split(',')
+          .map((part) => part.trim())
+          .filter((part) => part.length > 0)
+          .every((part) => pickTaskStatusSchema.safeParse(part).success),
+      { message: 'invalid_status' },
+    )
+    .optional(),
   ids: z.string().optional(),
   sortField: z.string().optional(),
   sortDir: z.enum(['asc', 'desc']).optional(),
@@ -856,7 +869,20 @@ export const packingTaskListQuerySchema = z.object({
   warehouseId: uuid().optional(),
   pickWaveId: uuid().optional(),
   salesOrderId: uuid().optional(),
-  status: packingTaskStatusSchema.optional(),
+  status: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(
+      (value) =>
+        value
+          .split(',')
+          .map((part) => part.trim())
+          .filter((part) => part.length > 0)
+          .every((part) => packingTaskStatusSchema.safeParse(part).success),
+      { message: 'invalid_status' },
+    )
+    .optional(),
   ids: z.string().optional(),
   sortField: z.string().optional(),
   sortDir: z.enum(['asc', 'desc']).optional(),

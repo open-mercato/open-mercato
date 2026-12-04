@@ -6,6 +6,7 @@ import { PackingTask } from '../../data/entities'
 import { packingTaskListQuerySchema } from '../../data/validators'
 import { createPagedListResponseSchema } from '../openapi'
 import { attachWarehouseLabelsToListItems } from '../listEnrichers'
+import { PACKING_TASK_STATUSES, buildListedStatusFilter } from '../../lib/queueStatusFilter'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['wms.view'] },
@@ -49,7 +50,8 @@ const crud = makeCrudRoute({
       if (query.warehouseId) filters.warehouse_id = { $eq: query.warehouseId }
       if (query.pickWaveId) filters.pick_wave_id = { $eq: query.pickWaveId }
       if (query.salesOrderId) filters.sales_order_id = { $eq: query.salesOrderId }
-      if (query.status) filters.status = { $eq: query.status }
+      const statusFilter = buildListedStatusFilter(query.status, PACKING_TASK_STATUSES)
+      if (statusFilter) filters.status = statusFilter
       if (typeof query.ids === 'string' && query.ids.trim().length > 0) {
         filters.id = {
           $in: query.ids.split(',').map((value) => value.trim()).filter((value) => value.length > 0),

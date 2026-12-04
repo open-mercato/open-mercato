@@ -23,6 +23,12 @@ describe('WMS inventory enrichers — read-through cache declaration', () => {
     expect(enricher.cache?.tags).toContain(WMS_INVENTORY_CACHE_TAG)
   })
 
+  it('keeps the fulfillment projection off the read-through cache', () => {
+    const enricher = byId('wms.sales-order-fulfillment')
+    expect(enricher.cache).toBeUndefined()
+    expect(enricher.cacheableOnListHit).toBe(false)
+  })
+
   it('tags the sales-order enricher with the warehouse tag it also depends on', () => {
     expect(byId('wms.sales-order-inventory').cache?.tags).toEqual(
       expect.arrayContaining([WMS_INVENTORY_CACHE_TAG, WMS_WAREHOUSE_CACHE_TAG]),

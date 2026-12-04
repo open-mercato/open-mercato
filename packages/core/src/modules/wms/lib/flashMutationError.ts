@@ -18,6 +18,10 @@ const FORBIDDEN_FEATURE_MESSAGE_KEYS: Record<string, string> = {
   'wms.manage_putaway': 'wms.errors.forbidden.managePutaway',
   'wms.cycle_count': 'wms.errors.forbidden.cycleCount',
   'wms.import': 'wms.errors.forbidden.import',
+  'wms.manage_pick_waves': 'wms.errors.forbidden.managePickWaves',
+  'wms.execute_picks': 'wms.errors.forbidden.executePicks',
+  'wms.manage_packing': 'wms.errors.forbidden.managePacking',
+  'wms.print_labels': 'wms.errors.forbidden.printLabels',
 }
 
 const FORBIDDEN_FEATURE_MESSAGE_FALLBACKS: Record<string, string> = {
@@ -32,6 +36,10 @@ const FORBIDDEN_FEATURE_MESSAGE_FALLBACKS: Record<string, string> = {
   'wms.manage_putaway': "You don't have permission to manage putaway tasks.",
   'wms.cycle_count': "You don't have permission to run cycle counts.",
   'wms.import': "You don't have permission to import inventory.",
+  'wms.manage_pick_waves': "You don't have permission to manage pick waves.",
+  'wms.execute_picks': "You don't have permission to execute picks.",
+  'wms.manage_packing': "You don't have permission to manage packing.",
+  'wms.print_labels': "You don't have permission to request shipping labels.",
 }
 
 const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
