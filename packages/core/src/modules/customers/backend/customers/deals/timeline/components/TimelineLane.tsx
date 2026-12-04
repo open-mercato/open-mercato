@@ -13,6 +13,7 @@ import type {
   DealTimelineItem,
   DealTimelineLane,
 } from '../../../../../lib/dealsTimelineTypes'
+import type { DealStatusVocabulary } from '../../../../../lib/dealStatus'
 import { TimelineDealCard, isTimelineDealOverdue } from './TimelineDealCard'
 import { TimelineAmounts } from './TimelineAmounts'
 import { pluralCategory } from '../../../../../lib/calendar/labels'
@@ -85,6 +86,7 @@ export type TimelineLaneProps = {
   gridTemplate: string
   perCell: number
   todayKey: string
+  vocabulary?: DealStatusVocabulary
   collapsed: boolean
   showWonAmounts?: boolean
   amountsCapped?: boolean
@@ -106,6 +108,7 @@ type TimelineCellProps = {
   column: DealTimelineColumnResponse
   perCell: number
   todayKey: string
+  vocabulary?: DealStatusVocabulary
   activeDrag: TimelineLaneProps['activeDrag']
   canDragItem: TimelineLaneProps['canDragItem']
   dragDisabledHint: TimelineLaneProps['dragDisabledHint']
@@ -122,6 +125,7 @@ function TimelineCell({
   column,
   perCell,
   todayKey,
+  vocabulary,
   activeDrag,
   canDragItem,
   dragDisabledHint,
@@ -161,6 +165,7 @@ function TimelineCell({
           laneKey={lane.key}
           column={column.index}
           todayKey={todayKey}
+          vocabulary={vocabulary}
           accentClass={accentClassForItem(item)}
           ownerLabel={ownerLabelForItem(item)}
           canDrag={canDragItem(item)}
@@ -183,6 +188,7 @@ export function TimelineLane({
   gridTemplate,
   perCell,
   todayKey,
+  vocabulary,
   collapsed,
   showWonAmounts = false,
   amountsCapped = false,
@@ -247,7 +253,7 @@ export function TimelineLane({
       {columns.map((column) => {
         const cell = cellByColumn.get(column.index) ?? { column: column.index, total: 0, partial: false, items: [] }
         if (collapsed) {
-          const overdue = cell.items.some((item) => isTimelineDealOverdue(item, todayKey))
+          const overdue = cell.items.some((item) => isTimelineDealOverdue(item, todayKey, vocabulary))
           return (
             <div
               key={column.index}
@@ -270,6 +276,7 @@ export function TimelineLane({
               column={column}
               perCell={perCell}
               todayKey={todayKey}
+              vocabulary={vocabulary}
               activeDrag={activeDrag}
               canDragItem={canDragItem}
               dragDisabledHint={dragDisabledHint}

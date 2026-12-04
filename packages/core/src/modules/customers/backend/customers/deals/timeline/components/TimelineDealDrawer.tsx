@@ -22,7 +22,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { isLostDealStatus, isOpenDealStatus, isWonDealStatus } from '../../../../../lib/dealStatus'
+import { isLostDealStatus, isOpenDealStatus, isWonDealStatus, type DealStatusVocabulary } from '../../../../../lib/dealStatus'
 import { compareDateKeys, toUtcDateKey } from '../../../../../lib/dealsTimeline'
 import type { DealTimelineItem } from '../../../../../lib/dealsTimelineTypes'
 import { formatCurrency } from '../../../../../components/detail/utils'
@@ -46,6 +46,7 @@ export type TimelineDealDrawerProps = {
   onRescheduled: (result: { dealId: string; expectedCloseAt: string }) => void
   onWriteStarted?: (dealId: string) => void
   canManage: boolean
+  vocabulary?: DealStatusVocabulary
   returnFocusRef?: React.RefObject<HTMLElement | null>
   initialItem?: DealTimelineItem | null
   refreshToken?: number
@@ -65,11 +66,10 @@ const MUTATION_CONTEXT_ID = 'customers-deals-timeline:drawer'
 
 export type DealStatusKind = 'open' | 'won' | 'lost' | 'closed'
 
-export function resolveDealStatusKind(status: string | null | undefined): DealStatusKind {
-  const normalized = status?.toLowerCase()
-  if (isWonDealStatus(normalized)) return 'won'
-  if (isLostDealStatus(normalized)) return 'lost'
-  if (!isOpenDealStatus(normalized)) return 'closed'
+export function resolveDealStatusKind(status: string | null | undefined, vocabulary?: DealStatusVocabulary): DealStatusKind {
+  if (isWonDealStatus(status, vocabulary)) return 'won'
+  if (isLostDealStatus(status, vocabulary)) return 'lost'
+  if (!isOpenDealStatus(status, vocabulary)) return 'closed'
   return 'open'
 }
 
@@ -84,8 +84,9 @@ export function isDealOverdue(
   status: string | null | undefined,
   expectedCloseAt: string | null | undefined,
   today: Date = new Date(),
+  vocabulary?: DealStatusVocabulary,
 ): boolean {
-  if (!isOpenDealStatus(status?.toLowerCase())) return false
+  if (!isOpenDealStatus(status, vocabulary)) return false
   const closeKey = toUtcDateKey(expectedCloseAt ?? null)
   const todayKey = toUtcDateKey(today)
   if (!closeKey || !todayKey) return false
@@ -155,6 +156,7 @@ export function TimelineDealDrawer({
   onRescheduled,
   onWriteStarted,
   canManage,
+  vocabulary,
   returnFocusRef,
   initialItem,
   refreshToken,
@@ -248,6 +250,7 @@ export function TimelineDealDrawer({
   }, [reload, scopeVersion])
 
   const closure = useDealClosure({
+    vocabulary,
     currentDealId,
     dealUpdatedAt: deal?.updatedAt ?? null,
     runMutationWithContext,
@@ -328,10 +331,10 @@ export function TimelineDealDrawer({
   )
 
   const untitled = t('customers.deals.detail.untitled', 'Untitled deal')
-  const statusKind = resolveDealStatusKind(deal?.status)
+  const statusKind = resolveDealStatusKind(deal?.status, vocabulary)
   const isClosed = statusKind !== 'open'
   const canWrite = canManage && !isClosed
-  const overdue = deal ? isDealOverdue(deal.status, deal.expectedCloseAt) : false
+  const overdue = deal ? isDealOverdue(deal.status, deal.expectedCloseAt, undefined, vocabulary) : false
   const followUpEntity = deal?.primaryPerson
     ? { ...deal.primaryPerson, kind: 'person' as const }
     : deal?.primaryCompany

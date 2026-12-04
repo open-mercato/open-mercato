@@ -645,9 +645,15 @@ describe('DealDetailPage', () => {
   ])('shows the closed deal reopen action only with both permissions for a $role', async ({ canManage, canReopen, showsReopen }) => {
     grantedFeatures = canManage ? ['customers.deals.view', 'customers.deals.manage'] : ['customers.deals.view']
     const closedDeal = createDealPayload('won')
-    readApiResultOrThrowMock.mockResolvedValueOnce({
-      ...closedDeal,
-      viewer: { ...closedDeal.viewer, canReopenDeal: canReopen },
+    const readDefaultResponse = readApiResultOrThrowMock.getMockImplementation()
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/customers/deals/deal-123')) {
+        return {
+          ...closedDeal,
+          viewer: { ...closedDeal.viewer, canReopenDeal: canReopen },
+        }
+      }
+      return readDefaultResponse?.(url)
     })
 
     renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)

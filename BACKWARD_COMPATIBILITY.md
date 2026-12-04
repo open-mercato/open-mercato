@@ -27,7 +27,6 @@ All conditions below MUST hold; otherwise use the ordinary protocol. Authors or 
 `UPGRADE_NOTES.md` MUST plainly state what stops working, for whom, and how to migrate, including stored credentials or data becoming unusable or newly suspect. Disclosure compensates downstream authors for the absent bridge.
 
 ---
-
 ## Contract Surface Categories
 
 ### 1. Auto-Discovery File Conventions (FROZEN)
@@ -304,7 +303,6 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 - Generated `.ai/guides/framework-extension-points.md` is a sibling framework-owned catalog, not a synthetic module-facts key. Existing module Markdown headings, including `Host extension points`, MUST remain available; additive `UMES hosts`/`UMES contributions` sections may not redefine existing IDs.
 
 ---
-
 ## Allowed vs Breaking Changes — Quick Reference
 
 |Surface|Add new|Add optional field|Remove field|Rename|Change type|
@@ -326,7 +324,6 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 \* Feature ID removal requires a data migration.
 
 ---
-
 ## Per-User Integration Credentials (2026-05-26)
 
 `.ai/specs/2026-05-21-email-integration-foundation.md` adds optional per-user credential rows for separate Gmail/IMAP mailboxes in one tenant. All changes are additive and pass contract checks above:
@@ -340,7 +337,6 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 **Migration path for existing tenants**: no action required. Existing integrations keep their single `user_id IS NULL` row and resolve exactly as before; only callers that pass `scope.userId` (the new per-user channels) read or write user-scoped rows.
 
 ---
-
 ## Spec C — Provider Push Delivery (2026-05-27)
 
 `.ai/specs/implemented/2026-05-27-email-integration-inbound-reliability-and-threading.md` adds provider push delivery to communication channels. All changes are additive and pass contract checks above:
@@ -362,7 +358,6 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 **Migration path for existing tenants**: no action required. Push is opt-in per channel — until an operator explicitly registers (via connect flow or `POST /push/register`), Gmail channels keep polling on the Spec B baseline. The new ACL feature `communication_channels.channel.push.manage` must be granted via `yarn mercato auth sync-role-acls` post-deploy for the "Re-register push" button to appear.
 
 ---
-
 ## Command Interceptor HTTP Status (2026-08-06)
 
 [Command interceptor HTTP status](.ai/specs/2026-08-06-command-interceptor-http-status.md) lets a deliberate rejection carry its HTTP status and body.
@@ -375,7 +370,6 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 Existing clients require no migration. Interceptors opt in by adding `status` and optional `body` to the `{ ok: false, message }` verdict. Third-party transports call `getCommandInterceptorHttpRejection(err)` after the `isCrudHttpError` branch, or first in a catch without that branch. The helper accepts integer statuses from 400 to 599.
 
 ---
-
 ## Canonical API Interceptor Route Identity (2026-10-04)
 
 API dispatch and API-interceptor selection now share the same matched-route identity.
@@ -398,7 +392,6 @@ Request wrappers should retain headers when reconstructing the request, or pass 
 authored route constant directly to the interceptor runner.
 
 ---
-
 ## CRUD Foreign-Key Violations Answer 409 (2026-09-07)
 
 Deleting a user who had customised their sidebar failed on the `user_sidebar_preferences` / `sidebar_variants` foreign keys and surfaced as a generic `500`. The fix clears those rows in `auth.users.delete`, gives both FKs `ON DELETE CASCADE`, and teaches `makeCrudRoute` to recognise a Postgres foreign-key violation (SQLSTATE 23503). **All changes are additive** and pass the contract-surface checks above:
@@ -444,7 +437,6 @@ Relinking an email interaction (`PUT /api/customers/interactions`) onto a CRM re
 **Migration**: no action required. Operationally, a write touching a record whose encrypted field is sealed under a stale key now fails loudly until the rotation is finished (`mercato entities rotate-encryption-key --old-key …`) or the sealing DEK is restored — a deliberate trade of availability for integrity, since the previous outcome was silent, undetectable corruption. This change does not repair envelopes that were already nested before the upgrade.
 
 ---
-
 ## Module Registry Registration Listeners (2026-08-12)
 
 [Registry listener spec](.ai/specs/2026-08-12-module-registry-registration-listeners.md) adds a public subscription to the module registry so a cache derived from the module list can drop what it built from an incomplete one ([#5103](https://github.com/open-mercato/open-mercato/issues/5103)). **All changes are additive** and pass the contract-surface checks above:
@@ -580,7 +572,6 @@ Clients use WebAuthn; operators audit key provenance, re-enroll with recovery. [
 **Migration**: none. Third-party commands remain on the established replay lifecycle unless they explicitly set `atomicReplay: true`. An opting-in handler must perform all replay database work through `ctx.transactionalEm`; when authorization depends on mutable domain rows it may add `stabilizeReplay` to acquire its complete footprint before guards and interceptors. The command bus supplies and owns the transaction by default. A caller deliberately composing replay inside an already-active `ctx.transactionalEm` must open that outer transaction with `withAtomicFlush(..., { transaction: true })`, obtain its exact `TransactionLifetime` inside the phase, and pass it as `ctx.transactionLifetime`; otherwise replay fails before mutation. Commit-only hooks and redo-finalization reporting follow the true outer completion. The capability does not claim that legacy non-opted-in action-log and domain writes are transactionally atomic.
 
 ---
-
 ## Organization Update Preserves Omitted Hierarchy Fields (2026-10-01)
 
 `directory.organizations.update` treated an omitted `parentId` as `null` and an omitted `childIds` as `[]`, so a partial update — notably `PUT /api/directory/organization-branding`, which sends only logo fields — detached the organization from its parent and orphaned its children. Omitted hierarchy fields are now preserved:
@@ -635,8 +626,9 @@ Clients use WebAuthn; operators audit key provenance, re-enroll with recovery. [
 
 [Waiver](UPGRADE_NOTES.md#discord-proposals)
 
----
+[Deal vocabulary](UPGRADE_NOTES.md#5546)
 
+---
 ## OAuth2 Grant Lifecycle Core (2026-10-12)
 
 [OAuth2 core spec](.ai/specs/2026-10-01-oauth2-grant-lifecycle-core.md) (parent: [OAuth2 app spec](.ai/specs/2026-09-27-app-spec-oauth2-grant-lifecycle.md) §10.1) adds a tenant-level OAuth2 grant core to `integrations` that no existing integration uses yet. **All changes are additive** except the reserved `__oauth_grant` suffix, an intentional security narrowing that no first-party integration or bundle id hits. Developer guide: `apps/docs/docs/framework/modules/integrations-oauth-grants.mdx`.
@@ -662,7 +654,6 @@ Clients use WebAuthn; operators audit key provenance, re-enroll with recovery. [
 **Migration**: none for first-party code. Third-party modules must not register an integration or bundle id that ends in `__oauth_grant` (see `UPGRADE_NOTES.md`).
 
 ---
-
 ## Attachment owner access (2026-10-01, #6726)
 
 STABLE HTTP/service BREAK (403/404/504), Documents only: org-wide files bypass sharing; bridging would retain disclosure. Discovery/schema additive. [Migration](UPGRADE_NOTES.md#documents-attachments-enforce-owner-permissions-at-host-urls-6726); [spec](.ai/specs/2026-10-01-attachment-access-resolvers.md). [@haxiorz: steps 1–3 waived; migration acknowledged](https://github.com/open-mercato/open-mercato/pull/6829#issuecomment-6505350022).
@@ -672,7 +663,6 @@ STABLE HTTP/service BREAK (403/404/504), Documents only: org-wide files bypass s
 [Cache fix][up]
 
 ---
-
 ## Public pay links (2026-10-27, #7823)
 
 STABLE API §7: `GET /api/checkout/pay/:slug` omits admin fields; retaining them preserves disclosure. Client/operator migration: [notes][up]. @haxiorz [approved](https://github.com/open-mercato/open-mercato/pull/8087#issuecomment-6505348826) on 2026-10-29: steps 1–3 waived for all 18 admin fields; client/operator migration acknowledged.
