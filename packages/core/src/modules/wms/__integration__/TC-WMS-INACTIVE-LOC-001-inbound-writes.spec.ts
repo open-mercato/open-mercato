@@ -117,26 +117,26 @@ async function onHandAt(request: APIRequestContext, fixture: Fixture, locationId
 
 async function cleanupFixture(request: APIRequestContext, fixture: Fixture) {
   try {
-    for (const locationId of [fixture.activeLocationId, fixture.inactiveLocationId]) {
-      if (!locationId || !fixture.variantId) continue
-      const onHand = await onHandAt(request, fixture, locationId).catch(() => 0)
-      if (onHand <= 0) continue
-      await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
-        token: fixture.token,
-        data: {
+    try {
+      for (const locationId of [fixture.activeLocationId, fixture.inactiveLocationId]) {
+        if (!locationId || !fixture.variantId) continue
+        const onHand = await onHandAt(request, fixture, locationId)
+        if (onHand <= 0) continue
+        await postAction(request, fixture.token, '/api/wms/inventory/adjust', {
           ...scoped(fixture),
           locationId,
           delta: -onHand,
           reason: 'TC-WMS-INACTIVE-LOC cleanup',
           referenceType: 'manual',
           referenceId: randomUUID(),
-        },
-      }).catch(() => undefined)
+        })
+      }
+    } finally {
+      await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/locations', fixture.inactiveLocationId)
+      await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/locations', fixture.activeLocationId)
+      await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/warehouses', fixture.warehouseId)
+      await deleteCatalogProductIfExists(request, fixture.token, fixture.productId)
     }
-    await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/locations', fixture.inactiveLocationId)
-    await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/locations', fixture.activeLocationId)
-    await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/warehouses', fixture.warehouseId)
-    await deleteCatalogProductIfExists(request, fixture.token, fixture.productId)
   } finally {
     await fixture.restoreAcl()
   }
