@@ -1576,7 +1576,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
           const record = await findOneWithDecryption(
             em,
             WarehouseLocation,
-            { id: after.id },
+            { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId },
             undefined,
             resolveScope(ctx, { tenantId: after.tenantId, organizationId: after.organizationId }),
           )

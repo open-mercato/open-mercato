@@ -29,8 +29,8 @@ function createStore(stockedBalance: { id: string } | null, movedToWarehouseId?:
   const reads: string[] = []
   const balanceQueries: Array<Record<string, unknown>> = []
   const em = {
-    findOne: jest.fn(async (entity: unknown, filters: Record<string, unknown>, options?: { lockMode?: LockMode }) => {
-      const lock = options?.lockMode === LockMode.PESSIMISTIC_WRITE ? ':lock' : ''
+    findOne: jest.fn(async (entity: unknown, filters: Record<string, unknown>, options?: { lockMode?: LockMode; refresh?: boolean }) => {
+      const lock = `${options?.lockMode === LockMode.PESSIMISTIC_WRITE ? ':lock' : ''}${options?.refresh ? ':refresh' : ''}`
       if (entity === WarehouseLocation) {
         reads.push(`location${lock}`)
         if (lock && movedToWarehouseId) location.warehouse = movedToWarehouseId
@@ -78,6 +78,7 @@ function expectRefused(store: ReturnType<typeof createStore>, failure: unknown, 
   expect((failure as CrudHttpError).body).toMatchObject({ code })
   expect(store.location.deletedAt).toBeNull()
   expect(store.em.flush).not.toHaveBeenCalled()
+  expect(store.em.rollback).toHaveBeenCalled()
 }
 
 describe('wms.locations.delete stock guard', () => {
@@ -94,7 +95,7 @@ describe('wms.locations.delete stock guard', () => {
     expect(store.reads).toEqual([
       'location',
       `warehouse:${JSON.stringify({ id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG })}:lock`,
-      'location:lock',
+      'location:lock:refresh',
     ])
     expect(store.balanceQueries).toEqual([
       {
@@ -122,6 +123,6 @@ describe('wms.locations.delete stock guard', () => {
   it('refuses to undo the creation of a location that has received stock since', async () => {
     const store = createStore(STOCKED_BALANCE)
     expectRefused(store, await undoCreate(store), 'location_has_stock')
-    expect(store.reads).toContain('location:lock')
+    expect(store.reads).toContain('location:lock:refresh')
   })
 })
