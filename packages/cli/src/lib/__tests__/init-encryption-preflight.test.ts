@@ -1,4 +1,8 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { runInitEncryptionPreflight, type InitVaultPreflightResult } from '../init-encryption-preflight'
+import { fillFreshInstallEncryptionKey } from '../fresh-install-encryption-key'
 
 const VAULT_ENV = { VAULT_ADDR: 'http://vault.test', VAULT_TOKEN: 'token', NODE_ENV: 'development' }
 
@@ -88,5 +92,32 @@ describe('runInitEncryptionPreflight', () => {
     const result = await runInitEncryptionPreflight({ env: { OM_KMS_DRIVER: 'open-mercato/vault' }, policy: 'plaintext', prepareDriver: failing, createVaultClient: vault({ ok: true }) })
     expect(result).toMatchObject({ status: 'abort', exitCode: 78 })
     expect(result.lines.join('\n')).toContain('probe_failed')
+  })
+
+  it('a quoted empty key line gets nothing written and init exits 78 with the remedy', async () => {
+    const envPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'init-quoted-key-')), '.env')
+    const content = 'DATABASE_URL=postgres://x\nTENANT_DATA_ENCRYPTION_FALLBACK_KEY=""\n'
+    fs.writeFileSync(envPath, content)
+    const env = { NODE_ENV: 'development', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' }
+    const fill = await fillFreshInstallEncryptionKey({ envPath, env, inspectDatabase: async () => 'empty', log: () => {} })
+    expect(fill).toEqual({ status: 'skipped', reason: 'no-key-line' })
+    expect(fs.readFileSync(envPath, 'utf8')).toBe(content)
+    const result = await runInitEncryptionPreflight({ env, policy: 'reject', envPath, fill, prepareDriver: noDriver, createVaultClient: vault({ ok: true }) })
+    expect(result).toMatchObject({ status: 'abort', exitCode: 78 })
+    expect(result.lines.join('\n')).toContain('unquoted empty TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
+  })
+
+  it('a blank OM_KMS_DRIVER gets no key filled and init exits 78 with the driver configuration error', async () => {
+    const envPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'init-blank-driver-')), '.env')
+    const content = 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=\n'
+    fs.writeFileSync(envPath, content)
+    const env = { NODE_ENV: 'development', OM_KMS_DRIVER: ' ' }
+    const fill = await fillFreshInstallEncryptionKey({ envPath, env, inspectDatabase: async () => 'empty', log: () => {} })
+    expect(fill).toEqual({ status: 'skipped', reason: 'kms-driver' })
+    expect(fs.readFileSync(envPath, 'utf8')).toBe(content)
+    const blankDriver = async () => { throw Object.assign(new Error('[internal] OM_KMS_DRIVER is blank'), { code: 'invalid_config' }) }
+    const result = await runInitEncryptionPreflight({ env, policy: 'reject', envPath, fill, prepareDriver: blankDriver, createVaultClient: vault({ ok: true }) })
+    expect(result).toMatchObject({ status: 'abort', exitCode: 78 })
+    expect(result.lines.join('\n')).toContain('invalid_config')
   })
 })

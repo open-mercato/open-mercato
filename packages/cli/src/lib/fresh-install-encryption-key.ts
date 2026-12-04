@@ -130,7 +130,7 @@ export async function fillFreshInstallEncryptionKey(options: {
   try {
     return await fillKeyLine(options, log)
   } catch (error) {
-    log(`⚠️  Could not fill ${FRESH_INSTALL_KEY_NAME} in ${options.envPath}: ${error instanceof Error ? error.message : String(error)}`)
+    log(`❗ Could not fill ${FRESH_INSTALL_KEY_NAME} in ${options.envPath}: ${error instanceof Error ? error.message : String(error)}`)
     return { status: 'skipped', reason: 'error' }
   }
 }

@@ -111,7 +111,7 @@ export async function fillFreshInstallEncryptionKey({
   try {
     return await fillKeyLine({ envPath, env, databaseUrl, projectDir, reinstall, inspectDatabase, randomSource, log })
   } catch (error) {
-    log(`⚠️  Could not fill ${FRESH_INSTALL_KEY_NAME} in ${envPath}: ${error instanceof Error ? error.message : String(error)}`)
+    log(`❗ Could not fill ${FRESH_INSTALL_KEY_NAME} in ${envPath}: ${error instanceof Error ? error.message : String(error)}`)
     return { status: 'skipped', reason: 'error' }
   }
 }

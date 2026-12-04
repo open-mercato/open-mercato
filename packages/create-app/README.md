@@ -260,6 +260,7 @@ The standalone dev splash also exposes a GitHub publishing panel after `yarn dev
    yarn setup --no-infra
    ```
    `--no-infra` makes no Docker calls and keeps the URLs from your `.env`. It also works with `setup:classic`, `setup:reinstall` and `setup:reinstall:classic`.
+   `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copied `.env`: on a fresh, empty database `yarn setup` (or `yarn initialize`) generates a key into `.env`. Keep that key — data encrypted with it is unreadable without it.
 
 4. Local infrastructure on its own:
    ```bash
@@ -298,6 +299,7 @@ The standalone dev splash also exposes a GitHub publishing panel after `yarn dev
    yarn install
    docker compose -f docker-compose.fullapp.yml up --build
    ```
+   The production-style stack never generates a key: set `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (for example `openssl rand -hex 32`) or `VAULT_ADDR` and `VAULT_TOKEN` in `.env` first.
    Run `cp .env.example .env` and `yarn install` before either Docker command. Skipping those preparation steps can cause the stack to fail during startup.
 
 ## After Importing A Ready App
