@@ -110,7 +110,8 @@ test('TC-CRM-7498: the create selector shows currency codes once and saves USD',
     await expect(createCurrency).toBeEnabled()
     await createCurrency.click()
     await expect(page.getByRole('option')).toHaveText(currencyLabels)
-    await page.screenshot({ path: testInfo.outputPath('currency-create-options.png'), fullPage: true })
+    // A full-page capture can resize the viewport and dismiss the open menu.
+    await page.getByRole('listbox').screenshot({ path: testInfo.outputPath('currency-create-options.png') })
     await page.getByRole('option', { name: 'USD – US Dollar', exact: true }).press('Enter')
     await expect(createCurrency).toHaveText('USD – US Dollar')
     await page.screenshot({ path: testInfo.outputPath('currency-create-usd.png'), fullPage: true })
