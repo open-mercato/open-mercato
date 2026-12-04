@@ -9,6 +9,7 @@ const linkId = '77777777-7777-4777-8777-777777777777'
 
 const mockFindWithDecryption = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
+const mockGetGrantedFeatures = jest.fn()
 
 const em = {
   fork: jest.fn(),
@@ -17,6 +18,7 @@ const em = {
 const container = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return em
+    if (token === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures }
     throw new Error(`[internal] Unexpected container token: ${token}`)
   }),
 }
@@ -120,6 +122,7 @@ describe('GET /api/customers/people/[id]/companies/enriched profile company fall
   beforeEach(() => {
     jest.clearAllMocks()
     em.fork.mockReturnValue(em)
+    mockGetGrantedFeatures.mockResolvedValue(['customers.companies.view', 'customers.deals.view'])
   })
 
   it('lists the profile company as the primary row when the person has no link rows', async () => {
