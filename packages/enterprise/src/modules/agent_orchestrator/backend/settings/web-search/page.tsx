@@ -125,6 +125,17 @@ function isSettings(value: unknown): value is SettingsResponse {
   return typeof value === 'object' && value !== null && 'policy' in value
 }
 
+/**
+ * What the server will accept. `allowPrivateHosts` is instance-only and the PUT
+ * schema is strict, so echoing back the value the GET returned would 400 the
+ * whole save — the field is displayed, never submitted. The dirty-check baseline
+ * goes through the same function, or the two sides never compare equal.
+ */
+function toWritableGuardrails(guardrails: Guardrails): Omit<Guardrails, 'allowPrivateHosts'> {
+  const { allowPrivateHosts: _instanceOnly, ...writable } = guardrails
+  return writable
+}
+
 /** Installed adapters not yet in the policy appear immediately, disabled. */
 function mergeAdapters(policy: Policy, installed: InstalledAdapter[]): AdapterEntry[] {
   const byId = new Map(policy.adapters.map((entry) => [entry.id, entry]))
@@ -315,16 +326,10 @@ export default function WebSearchSettingsPage() {
   const [guardrails, setGuardrails] = React.useState<Guardrails | null>(null)
   const [secretsEncrypted, setSecretsEncrypted] = React.useState(true)
 
-  /**
-   * What the server will accept. `allowPrivateHosts` is instance-only and the
-   * PUT schema is strict, so echoing back the value the GET returned would 400
-   * the whole save — the field is displayed, never submitted.
-   */
-  const writableGuardrails = React.useMemo(() => {
-    if (!guardrails) return null
-    const { allowPrivateHosts: _instanceOnly, ...writable } = guardrails
-    return writable
-  }, [guardrails])
+  const writableGuardrails = React.useMemo(
+    () => (guardrails ? toWritableGuardrails(guardrails) : null),
+    [guardrails],
+  )
   const [source, setSource] = React.useState<'tenant' | 'instance'>('instance')
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -367,7 +372,7 @@ export default function WebSearchSettingsPage() {
         cacheTtlMs: next.policy.cacheTtlMs,
         escalateToBrowser: next.policy.escalateToBrowser,
         content: next.policy.content,
-        guardrails: next.guardrails,
+        guardrails: toWritableGuardrails(next.guardrails),
         adapterOptions: Object.fromEntries(adapters.map((adapter) => [adapter.id, { ...adapter.options }])),
       })
       setLoadError(null)
