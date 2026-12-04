@@ -1,3 +1,4 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { AwilixContainer } from 'awilix'
 import { asValue } from 'awilix'
 import { getDefaultEncryptionMaps, type ModuleSubscriber } from '@open-mercato/shared/modules/registry'
@@ -13,6 +14,7 @@ import {
 } from '@open-mercato/cache/provider'
 import { runDeferredOAuthStateCacheWarningCheck } from './modules/communication_channels/lib/oauth-state-cache-warning'
 import { createKmsService, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { closeKmsDriver, getSelectedKmsDriverService, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
@@ -162,7 +164,7 @@ export async function bootstrap(container: AwilixContainer) {
   }
   let definitions: EventBus
   try {
-    const strategyEnv = process.env.QUEUE_STRATEGY || process.env.EVENTS_STRATEGY
+    const strategyEnv = process.env.QUEUE_STRATEGY ? resolveQueueStrategySetting() : process.env.EVENTS_STRATEGY
     definitions = registerEventBus(strategyEnv === 'async' || strategyEnv === 'redis' ? 'async' : 'local')
   } catch (error) {
     logger.warn('Event bus initialization failed; falling back to local strategy', { err: error })
@@ -235,6 +237,7 @@ export async function bootstrap(container: AwilixContainer) {
   }
 
   // KMS + tenant encryption
+  await prepareSelectedKmsDriver()
   const kmsService = createKmsService()
   container.register({ kmsService: asValue(kmsService) })
   let defaultEncryptionMaps: ModuleEncryptionMap[] = []
@@ -337,7 +340,35 @@ export async function finalizeProcessRoot(root: AwilixContainer): Promise<void> 
   await runProcessEventSetups(root, definitions)
 }
 
+const KMS_DRIVER_SHUTDOWN_KEY = Symbol.for('@open-mercato/core/kms-driver-shutdown')
+
+/**
+ * Start the driver selected with OM_KMS_DRIVER once per process before any KMS consumer is built.
+ * A no-op for the legacy selection; a failure propagates so protected work never starts on a
+ * substitute key.
+ */
+async function prepareSelectedKmsDriver(): Promise<void> {
+  const prepared = await prepareKmsDriver()
+  if (prepared.kind !== 'driver') return
+  const state = globalThis as typeof globalThis & { [KMS_DRIVER_SHUTDOWN_KEY]?: boolean }
+  if (state[KMS_DRIVER_SHUTDOWN_KEY]) return
+  state[KMS_DRIVER_SHUTDOWN_KEY] = true
+  process.once('beforeExit', () => { void closeKmsDriver() })
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.prependOnceListener(signal, () => {
+      // A signal listener suppresses Node's default termination. Preserve it when this is
+      // the sole listener, and leave graceful shutdown to the process owner otherwise.
+      const useDefaultTermination = process.listenerCount(signal) === 0
+      void closeKmsDriver().finally(() => {
+        if (useDefaultTermination) process.kill(process.pid, signal)
+      })
+    })
+  }
+}
+
 function getProcessKmsService(): KmsService {
+  const selected = getSelectedKmsDriverService()
+  if (selected) return selected
   const state = globalThis as typeof globalThis & { [KMS_GLOBAL_KEY]?: KmsService }
   if (!state[KMS_GLOBAL_KEY]) state[KMS_GLOBAL_KEY] = createKmsService()
   return state[KMS_GLOBAL_KEY]
@@ -348,13 +379,14 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
   runDeferredOAuthStateCacheWarningCheck()
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
+  await prepareSelectedKmsDriver()
   const kmsService = getProcessKmsService()
   const rateLimiterService = getCachedRateLimiterService()
   const searchModuleConfigs = getSearchModuleConfigs()
   const modules = getModules()
   const defaultEncryptionMaps = isTenantDataEncryptionEnabled() ? getDefaultEncryptionMaps(modules) : []
   warnUnresolvedEncryptionMapEntityIds(defaultEncryptionMaps)
-  const strategy = process.env.QUEUE_STRATEGY || process.env.EVENTS_STRATEGY
+  const strategy = process.env.QUEUE_STRATEGY ? resolveQueueStrategySetting() : process.env.EVENTS_STRATEGY
   const createScopedBus = createScopedEventBusFactory({
     queueStrategy: strategy === 'async' || strategy === 'redis' ? 'async' : 'local',
   })

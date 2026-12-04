@@ -59,6 +59,7 @@
     "@open-mercato/cache": "{{PACKAGE_VERSION}}",
     "@open-mercato/channel-gmail": "{{PACKAGE_VERSION}}",
     "@open-mercato/channel-imap": "{{PACKAGE_VERSION}}",
+    "@open-mercato/channel-ms365": "{{PACKAGE_VERSION}}",
     "@open-mercato/channel-apns": "{{PACKAGE_VERSION}}",
     "@open-mercato/channel-expo": "{{PACKAGE_VERSION}}",
     "@open-mercato/channel-fcm": "{{PACKAGE_VERSION}}",
@@ -72,9 +73,12 @@
     "@open-mercato/documents": "{{PACKAGE_VERSION}}",
     "@open-mercato/enterprise": "{{PACKAGE_VERSION}}",
     "@open-mercato/events": "{{PACKAGE_VERSION}}",
+    "@open-mercato/kms-driver-vault": "{{PACKAGE_VERSION}}",
     "@open-mercato/marketing-automation": "{{PACKAGE_VERSION}}",
     "@open-mercato/onboarding": "{{PACKAGE_VERSION}}",
     "@open-mercato/queue": "{{PACKAGE_VERSION}}",
+    "@open-mercato/queue-provider-bullmq": "{{PACKAGE_VERSION}}",
+    "@open-mercato/queue-provider-local": "{{PACKAGE_VERSION}}",
     "@open-mercato/scheduler": "{{PACKAGE_VERSION}}",
     "@open-mercato/search": "{{PACKAGE_VERSION}}",
     "@open-mercato/shared": "{{PACKAGE_VERSION}}",
@@ -139,6 +143,7 @@
     "@open-mercato/gateway-stripe": "{{PACKAGE_VERSION}}",
     "@open-mercato/gateway-autopay": "{{PACKAGE_VERSION}}",
     "@open-mercato/gateway-tpay": "{{PACKAGE_VERSION}}",
+    "@open-mercato/gus-regon": "{{PACKAGE_VERSION}}",
     "@open-mercato/sync-akeneo": "{{PACKAGE_VERSION}}"
   },
   "devDependencies": {
