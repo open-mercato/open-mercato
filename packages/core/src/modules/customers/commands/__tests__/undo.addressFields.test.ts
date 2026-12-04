@@ -1,3 +1,7 @@
+jest.mock('../../lib/companyHierarchy', () => ({
+  ...jest.requireActual('../../lib/companyHierarchy'),
+  lockCompanyHierarchy: jest.fn(async () => undefined),
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
