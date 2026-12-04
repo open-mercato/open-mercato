@@ -89,7 +89,7 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - `InjectionWidgetMetadata`: `id`, `title` — MUST NOT remove
 - `InjectionWidgetComponentProps`: `context`, `data`, `onDataChange`, `disabled` — MUST NOT remove
 - `WidgetInjectionEventHandlers`: all existing handler names (`onLoad`, `onBeforeSave`, `onSave`, `onAfterSave`, `onBeforeDelete`, `onDelete`, `onAfterDelete`, `onDeleteError`) — MUST NOT remove or change signatures
-- `SearchModuleConfig`: `entities` — MUST NOT remove; `SearchEntityConfig.entityId` — MUST NOT remove
+- `SearchModuleConfig.entities` and `SearchEntityConfig.entityId` stay required. Optional, fail-closed `filterResults`, `SearchOptions.viewer`, and `aclFeaturesMode` (`all` default, `any` requires `filterResults`) are additive.
 - `NotificationTypeDefinition`: `type`, `module`, `titleKey`, `icon`, `severity`, `actions` — MUST NOT remove
 - `DashboardWidgetMetadata`: `id`, `title` — MUST NOT remove
 - `DashboardWidgetComponentProps`: `mode`, `layout`, `settings`, `context`, `onSettingsChange`, `refreshToken` — MUST NOT remove
@@ -784,6 +784,34 @@ STABLE `execute`: set direct or use typed tools. A bridge preserves implicit wri
 
 STABLE task fields. A bridge retains bypass. Waiver due. [Guide](UPGRADE_NOTES.md#task-fields-9142).
 
+## #8165 (2026-12-02)
+
+STABLE `GET /api/workflows/work-inbox` adds optional `meta.sourceIssues` and page-scoped diagnostics; ADDITIVE-ONLY `WorkInboxSourceProvider.bounded`. List-only providers are reported and bridged through `list` for one minor; `list` is `@deprecated`. [Guide](UPGRADE_NOTES.md#bounded-work-inbox-pagination-8165).
+
+## #10684 (2026-12-02)
+
+STABLE SSO: initiate needs HRD `handoff`, HRD and activation need a verified domain, `SsoService.initiateLogin` needs a binding. Bridge: `OM_SSO_LEGACY_INITIATION` (off, one minor). Named waiver pending. [Guide](UPGRADE_NOTES.md#sso-domain-ownership-10684).
+
+## #10599 (2026-12-02)
+
+STABLE instigator audit route: 403 for others' chains without `audit_logs.view_tenant`. Bridge leaks. Named waiver pending. [Guide](UPGRADE_NOTES.md#instigator-audit-10599).
+
+## #10604 (2026-12-02)
+
+STABLE security: tenant-wide enforcement/sudo writes 403 for org-restricted admins; narrower scopes only tighten; ADDITIVE-ONLY scope fields. Bridge escalates. Named waiver pending. [Guide](UPGRADE_NOTES.md#security-scope-precedence-10604).
+
+## #10605 (2026-12-02)
+
+STABLE `actionRisk` only raises; ADDITIVE-ONLY server `risk` tiers, undeclared = `high`. Bridge trusts agents. Named waiver pending. [Guide](UPGRADE_NOTES.md#agent-auto-approval-risk-10605).
+
+## #7530 (2026-12-02)
+
+ADDITIVE-ONLY `handleOidcCallback` `options` and `mfaChallenge` result; STABLE callback sends enrolled users to MFA. No bridge. Named waiver pending. [Guide](UPGRADE_NOTES.md#sso-local-mfa-7530).
+
+## #10609 (2026-12-02)
+
+STABLE signal routes refuse reserved keys, internal names and engine-owned waits. A bridge retains forgery. Waiver due. [Guide](UPGRADE_NOTES.md#signal-payloads-10609).
+
 ## 2026-11-26 — Vector-index entity authorization (#10693)
 
 STABLE `GET /api/search/index` needs entity view and org scope. A bridge leaks rows. [Migration](UPGRADE_NOTES.md#vector-index-entity-authorization-10693) · [Spec](.ai/specs/2026-11-26-vector-index-entity-authorization.md). Named waiver pending.
@@ -808,8 +836,16 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 
 STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
 
+## Profile email change notice and passwordless policy (2026-12-02, #8678)
+
+STABLE `PUT /api/auth/profile`: a sensitive change (real email change or new password) by an account without a local password returns 403 with an identity-provider/administrator message instead of 400 "Current password is incorrect". A committed email change also sends a best-effort notice to the previous address. Request/response shapes and URLs are unchanged. [Migration](UPGRADE_NOTES.md#profile-email-change-notice-8678) · [Spec](.ai/specs/2026-11-04-profile-email-step-up.md#migration--backward-compatibility). Named waiver pending.
+
 ## 2026-11-05 — #8760
 
 STABLE HTTP private bytes require `attachments.view`; a bridge preserves the bypass.
 [Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
+
+## 2026-12-02 — #11545
+
+STABLE: message attachments require participant access. A bridge leaks private files. [Migration][up]. Named waiver pending.
