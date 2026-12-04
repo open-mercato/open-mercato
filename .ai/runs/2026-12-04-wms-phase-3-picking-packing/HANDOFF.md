@@ -1,21 +1,22 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-04T17:10:00Z
+**Last updated:** 2026-12-04T17:40:00Z
 **Branch:** feat/wms-phase-3-picking-packing
 **PR:** https://github.com/open-mercato/open-mercato/pull/11674
-**Current phase/step:** Phase 2 Step 2.5 (next)
-**Last commit:** 3cac3fe — feat(wms): undo confirm, short, and cancel while packing is open
+**Current phase/step:** Phase 3 Step 3.1 (next)
+**Last commit:** f6b90fd — feat(wms): cancel open picks when the sales order is cancelled
 
 ## What just happened
-- Step 2.4 `3cac3fe` undoes confirm, short, and cancel while this wave's packing task for the order is absent or still `open` / `in_progress`.
-- Confirm and short undo write a compensating `pick` movement, return the pick to `open` with `quantity_picked` 0, and increment `movement_attempt`. A zero short writes no movement. Cancel undo reallocates the reserved quantity and does not increment the attempt.
-- The same transaction soft-deletes that packing task and its lines. `409 pick_undo_blocked` when packing is `done` or `shipped`, when `order_cancelled_at` is set, or when the short remainder or cancelled quantity is no longer reserved on the source. Nothing is written in those cases.
+- Step 2.5 applies `sales.order.cancelled` to open picks and picked stock.
+- Open picks are cancelled, deallocated back to reserved, then that reserved quantity is released. On-hand stays put. Already picked stock stays allocated on the pack location.
+- One packing task is created for picked quantity once every pick of that wave for the order is terminal. A replay does not insert a second task.
+- `wms.inventory.release` returns `409 release_blocked_by_wave` and writes nothing while a non-cancelled pick exists. A reservation with no live pick still uses today's release and stamps `order_cancelled_at`.
 
 ## Next concrete action
-- Step 2.5: apply `sales.order.cancelled` to open picks and picked stock. Cancel open picks, release only reserved buckets, and create one packing task for quantity already picked. A reservation with a non-cancelled pick returns `409 release_blocked_by_wave`.
+- Step 3.1: packing list, detail, start, and complete without moving stock. Complete sets `quantity_packed` equal to `quantity_picked`, status `done`, and emits `wms.packing.completed` with lines. Complete is not undoable.
 
 ## Blockers / open questions
-- None for 2.4. Ship is still the only on-hand decrement. Packing list, start, and complete are step 3.1.
+- None for 2.5. Ship is still the only on-hand decrement. Sales shipment link is step 3.2.
 
 ## Environment caveats
 - Dev runtime runnable: unknown
