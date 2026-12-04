@@ -219,6 +219,7 @@ const sidebars: SidebarsConfig = {
         "enterprise/overview",
         "enterprise/record-locks",
         "enterprise/maintenance-mode",
+        "enterprise/database-usage",
         {
           type: "category",
           label: "Security",
@@ -454,7 +455,9 @@ const sidebars: SidebarsConfig = {
             "framework/ai-assistant/developer-guide",
             "framework/ai-assistant/agents",
             "framework/ai-assistant/ui-parts",
+            "framework/ai-assistant/output-integrity",
             "framework/ai-assistant/citations",
+            "framework/ai-assistant/reference-checks",
             "framework/ai-assistant/attachments",
             "framework/ai-assistant/web-research",
             "framework/ai-assistant/agent-trace-capture",
@@ -508,6 +511,7 @@ const sidebars: SidebarsConfig = {
             "framework/api/crud-factory",
             "framework/api/building-api-modules",
             "framework/api/extending-api",
+            "framework/api/read-scope",
           ],
         },
         {

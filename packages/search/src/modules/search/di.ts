@@ -1,10 +1,10 @@
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
 import { Pool } from 'pg'
 import { resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import type { VectorDriver } from '../../vector/types'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import { EmbeddingService, createPgVectorDriver, createChromaDbDriver, createQdrantDriver } from '../../vector'
 import { resolvePgVectorStorage } from '../../vector/drivers/pgvector/storage'
 import { reportSearchError } from '../../lib/debug'
@@ -12,7 +12,7 @@ import type { PgPool } from '../../vector/drivers/pgvector'
 import { createVectorIndexingQueue, type VectorIndexJobPayload } from '../../queue/vector-indexing'
 import { createFulltextIndexingQueue, type FulltextIndexJobPayload } from '../../queue/fulltext-indexing'
 import { createEmbeddingProviderProbe } from './lib/provider-probe'
-import type { Queue } from '@open-mercato/queue'
+import type { AsyncQueueOptions, Queue } from '@open-mercato/queue'
 
 const EMBEDDING_SERVICE_KEY = '__omSearchEmbeddingService__'
 const VECTOR_DRIVERS_KEY = '__omSearchVectorDrivers__'
@@ -43,11 +43,11 @@ function isSingletonCacheEnabled(): boolean {
 
 function buildQueueOptions(): {
   queueStrategy: 'local' | 'async'
-  queueConnection: { connection: { url: string } } | undefined
+  queueConnection: Pick<AsyncQueueOptions, 'connection'> | undefined
 } {
-  const queueStrategy = (process.env.QUEUE_STRATEGY || 'local') as 'local' | 'async'
+  const queueStrategy = (resolveQueueStrategySetting()) as 'local' | 'async'
   const queueConnection = queueStrategy === 'async'
-    ? { connection: { url: getRedisUrlOrThrow('QUEUE') } }
+    ? { connection: getQueueRedisConnectionOptions() }
     : undefined
   return { queueStrategy, queueConnection }
 }
