@@ -3,6 +3,7 @@
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { APP_VERSION } from '@open-mercato/shared/lib/version'
+import { Badge } from '@open-mercato/ui/primitives/badge'
 
 type AdminPageContext = {
   path?: string
@@ -27,9 +28,9 @@ export default function EnterpriseVersionWidget(
             )}
           </p>
         </div>
-        <span className="inline-flex items-center rounded-full border border-blue-300 bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700">
+        <Badge variant="info">
           {t('system_status_overlays.enterpriseInfo.editionBadge', 'Enterprise')}
-        </span>
+        </Badge>
       </div>
       <dl className="mt-4 grid gap-3 sm:grid-cols-2">
         <div className="space-y-1">

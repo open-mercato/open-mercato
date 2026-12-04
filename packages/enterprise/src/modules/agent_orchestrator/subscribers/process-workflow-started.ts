@@ -1,13 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { recomputeFromEvent } from '../lib/processes/processProjection'
 
-/**
- * Process projection Phase B (spec 2026-06-25): `workflows.instance.started`
- * re-fires on every step advance carrying `stepId`, which keeps `currentStage`
- * honest across NON-agent steps too. Update-only (`createIfMissing: false`) — a
- * process row exists only once an INVOKE_AGENT step produced agent activity, so
- * plain non-agent workflows never grow projection rows.
- */
 export const metadata = {
   event: 'workflows.instance.started',
   persistent: true,
@@ -18,8 +11,11 @@ export default async function handle(
   payload: unknown,
   ctx: { resolve: <T = unknown>(name: string) => T },
 ): Promise<void> {
-  const em = (ctx.resolve('em') as EntityManager).fork()
   const record = (payload ?? {}) as Record<string, unknown>
+  // The process starter saves the initial stage when it links the workflow.
+  // A delayed initial event must not overwrite progress already projected.
+  if (typeof record.fromStepId !== 'string') return
+  const em = (ctx.resolve('em') as EntityManager).fork()
   await recomputeFromEvent(
     em,
     { ...record, workflowInstanceId: record.id },
