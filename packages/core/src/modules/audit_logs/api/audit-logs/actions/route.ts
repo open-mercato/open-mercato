@@ -8,7 +8,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { loadAuditLogDisplayMaps } from '../display'
-import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../readScope'
+import { canViewTenantAuditLogs, requireResolvedTenantScope, validateAuditLogOrganizationId } from '../readScope'
 import { listActionLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -262,6 +262,7 @@ export async function GET(req: Request) {
   void includeTotal
   let list: Awaited<ReturnType<ActionLogService['listScoped']>>
   try {
+    validateAuditLogOrganizationId(organizationId)
     list = await listActionLogsWithReadScope(actionLogs, readScope, listFilters)
   } catch (err) {
     if (err instanceof z.ZodError) {

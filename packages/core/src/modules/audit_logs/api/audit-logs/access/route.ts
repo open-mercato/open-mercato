@@ -6,7 +6,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { AccessLogService } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { loadAuditLogDisplayMaps } from '../display'
-import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../readScope'
+import { canViewTenantAuditLogs, requireResolvedTenantScope, validateAuditLogOrganizationId } from '../readScope'
 import { listAccessLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
@@ -118,6 +118,7 @@ export async function GET(req: Request) {
 
   let list: Awaited<ReturnType<AccessLogService['listScoped']>>
   try {
+    validateAuditLogOrganizationId(organizationId)
     list = await listAccessLogsWithReadScope(accessLogs, readScope, {
       actorUserId,
       resourceKind: resourceKind ?? undefined,

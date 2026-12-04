@@ -123,6 +123,16 @@ export const READ_SCOPE_CASES: ReadScopeCase[] = [
     ...same(read(TENANT, [ORG_B])),
   },
   {
+    rule: 'an honored organization ID with surrounding whitespace returns a validation error',
+    auth: tenantAuth(ORG_A),
+    featureContext: featureContext({ organizationId: ORG_A, allowedIds: null, filterIds: null }),
+    requestedOrganizationId: ` ${ORG_B} `,
+    effectiveOrganizationId: ` ${ORG_B} `,
+    actionRoutes: { status: 400, read: NONE },
+    accessSelf: { status: 400, read: NONE },
+    accessAllActors: { status: 400, read: NONE },
+  },
+  {
     rule: 'Step 1 / R8: a requested organization inside the visibility set is honored',
     auth: tenantAuth(ORG_A),
     featureContext: featureContext({ organizationId: ORG_A, allowedIds: [ORG_A, ORG_B] }),

@@ -20,7 +20,7 @@ import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { loadAuditLogDisplayMaps } from '../../display'
-import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../../readScope'
+import { canViewTenantAuditLogs, requireResolvedTenantScope, validateAuditLogOrganizationId } from '../../readScope'
 import { listActionLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
@@ -173,6 +173,7 @@ export async function GET(req: Request) {
 
   let entriesResult: Awaited<ReturnType<ActionLogService['listScoped']>>
   try {
+    validateAuditLogOrganizationId(organizationId)
     entriesResult = await listActionLogsWithReadScope(actionLogs, readScope, {
       actorSubject,
       actorUserId,

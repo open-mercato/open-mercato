@@ -25,6 +25,11 @@ export function requireResolvedTenantScope(auth: ResolvedAuth): NextResponse | n
 
 const VIEW_TENANT_FEATURES = ['audit_logs.view_tenant'] as const
 const organizationIdSchema = z.string().uuid()
+const auditLogOrganizationSchema = z.object({ organizationId: organizationIdSchema.nullable() })
+
+export function validateAuditLogOrganizationId(organizationId: string | null): void {
+  auditLogOrganizationSchema.parse({ organizationId })
+}
 
 /**
  * Decide whether the caller may read other actors' audit-log rows.
