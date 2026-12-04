@@ -1,4 +1,4 @@
-import { resolveVaultRecoveryCooldownMs, type TenantDek } from '../encryption/kms'
+import { resolveEncryptionRetryAfterSeconds, type TenantDek } from '../encryption/kms'
 import type { RequireWriteDekOptions, TenantDataEncryptionService } from '../encryption/tenantDataEncryptionService'
 import { EncryptionUnavailableError } from '../encryption/encryptionUnavailableError'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from '../encryption/toggles'
@@ -46,7 +46,7 @@ export function requireWriteDekFromStubs(
     if (dek) return { tenantId: keyId, fetchedAt: Date.now(), ...dek }
     if (preview) return null
     if (options?.secret || resolveEncryptionUnavailablePolicy() === 'reject') {
-      throw new EncryptionUnavailableError({ cause, retryAfterSeconds: Math.max(1, Math.ceil(resolveVaultRecoveryCooldownMs() / 1000)) })
+      throw new EncryptionUnavailableError({ cause, retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
     }
     return null
   }

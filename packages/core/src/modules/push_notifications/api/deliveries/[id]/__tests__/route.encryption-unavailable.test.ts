@@ -52,7 +52,12 @@ function read() {
 
 describe('push delivery detail read with no tenant key (D2)', () => {
   beforeEach(() => {
-    process.env = { ...originalEnv, TENANT_DATA_ENCRYPTION: 'yes', OM_CRUD_ACCESS_LOG_BLOCKING: '1' }
+    process.env = {
+      ...originalEnv,
+      TENANT_DATA_ENCRYPTION: 'yes',
+      OM_CRUD_ACCESS_LOG_BLOCKING: '1',
+      VAULT_ADDR: 'http://127.0.0.1:8200',
+    }
     delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
     delete process.env.OM_KMS_DRIVER
   })

@@ -123,9 +123,20 @@ describe('encryptCustomFieldValue with an unavailable tenant key', () => {
     }
   })
 
-  it('adds Retry-After to the 503', async () => {
+  it('adds Retry-After to the 503 while Vault is configured', async () => {
+    process.env.VAULT_ADDR = 'http://127.0.0.1:8200'
+    try {
+      const error = await encryptCustomFieldValue('protected', 'tenant-1', unresolvableDekService()).catch((err: unknown) => err)
+      expect((error as { headers?: Record<string, string> }).headers?.['Retry-After']).toMatch(/^\d+$/)
+    } finally {
+      delete process.env.VAULT_ADDR
+    }
+  })
+
+  it('omits Retry-After when no remote key store is configured', async () => {
+    delete process.env.VAULT_ADDR
     const error = await encryptCustomFieldValue('protected', 'tenant-1', unresolvableDekService()).catch((err: unknown) => err)
-    expect((error as { headers?: Record<string, string> }).headers?.['Retry-After']).toMatch(/^\d+$/)
+    expect((error as { headers?: Record<string, string> }).headers).toBeUndefined()
   })
 
   it('fails with an internal error naming the method when a replacement service lacks requireWriteDek', async () => {
