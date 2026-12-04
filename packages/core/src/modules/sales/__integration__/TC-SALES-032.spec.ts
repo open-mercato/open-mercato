@@ -1,6 +1,7 @@
 import { expect, test, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
+import { deserializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 
 /**
  * TC-SALES-032: Invoice create / read / update / delete and totals verification via API.
@@ -84,7 +85,6 @@ test.describe('TC-SALES-032 invoice create/read/update/delete + totals', () => {
       expect((created.invoice_number as string).length).toBeGreaterThan(0)
       // The invoice preserves the totals it was created with (matching the order).
       expect(num(created.grand_total_gross_amount)).toBe(orderGross)
-      // The invoice keeps the order it was created from.
       expect(created.order_id).toBe(orderId)
 
       const updatedDueDate = '2030-06-15T00:00:00.000Z'
@@ -114,7 +114,20 @@ test.describe('TC-SALES-032 invoice create/read/update/delete + totals', () => {
         await readJson(await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })),
       )
       expect(afterDelete.some((row) => row.id === invoiceId)).toBeFalsy()
-      invoiceId = null
+      const operation = deserializeOperationMetadata(deleteResponse.headers()['x-om-operation'])
+      expect(operation?.commandId).toBe('sales.invoices.delete')
+      expect(operation?.undoToken, 'DELETE must return an undo token').toBeTruthy()
+
+      const undo = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+        token,
+        data: { undoToken: operation?.undoToken },
+      })
+      expect(undo.status(), await undo.text()).toBe(200)
+      const restored = await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
+      expect(restored.status()).toBe(200)
+      expect(listItems(await readJson(restored))).toEqual([
+        expect.objectContaining({ id: invoiceId, order_id: orderId, created_at: created.created_at }),
+      ])
     } finally {
       await deleteSalesEntityIfExists(request, token, '/api/sales/invoices', invoiceId)
       await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)

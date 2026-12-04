@@ -10234,66 +10234,27 @@ const deleteInvoiceCommand: CommandHandler<
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     ensureOrganizationScope(ctx, before.invoice.organizationId);
     ensureTenantScope(ctx, before.invoice.tenantId);
-    const restored = em.create(SalesInvoice, {
+    const identifiers = {
       id: before.invoice.id,
       organizationId: before.invoice.organizationId,
       tenantId: before.invoice.tenantId,
-      invoiceNumber: before.invoice.invoiceNumber,
-      order: before.invoice.orderId
-        ? em.getReference(SalesOrder, before.invoice.orderId)
-        : null,
-      statusEntryId: before.invoice.statusEntryId,
-      status: before.invoice.status,
-      issueDate: before.invoice.issueDate ? new Date(before.invoice.issueDate as string) : new Date(),
-      dueDate: before.invoice.dueDate ? new Date(before.invoice.dueDate as string) : null,
-      currencyCode: before.invoice.currencyCode,
-      subtotalNetAmount: before.invoice.subtotalNetAmount,
-      subtotalGrossAmount: before.invoice.subtotalGrossAmount,
-      discountTotalAmount: before.invoice.discountTotalAmount,
-      taxTotalAmount: before.invoice.taxTotalAmount,
-      grandTotalNetAmount: before.invoice.grandTotalNetAmount,
-      grandTotalGrossAmount: before.invoice.grandTotalGrossAmount,
-      paidTotalAmount: before.invoice.paidTotalAmount,
-      outstandingAmount: before.invoice.outstandingAmount,
-      metadata: before.invoice.metadata,
-      customFieldSetId: before.invoice.customFieldSetId,
-      deletedAt: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+    };
+    // Delete leaves the invoice graph in place; restore visibility without reinserting its rows.
+    const restored = await em.findOneOrFail(SalesInvoice, {
+      ...identifiers,
+      deletedAt: { $ne: null },
     });
-    em.persist(restored);
-    for (const line of before.lines) {
-      em.persist(em.create(SalesInvoiceLine, {
-        id: line.id,
-        invoice: restored,
-        orderLineId: line.orderLineId,
-        organizationId: before.invoice.organizationId,
-        tenantId: before.invoice.tenantId,
-        lineNumber: line.lineNumber,
-        kind: line.kind,
-        name: line.name,
-        sku: line.sku,
-        description: line.description,
-        quantity: line.quantity,
-        quantityUnit: line.quantityUnit,
-        normalizedQuantity: line.normalizedQuantity,
-        normalizedUnit: line.normalizedUnit,
-        uomSnapshot: line.uomSnapshot,
-        currencyCode: line.currencyCode,
-        unitPriceNet: line.unitPriceNet,
-        unitPriceGross: line.unitPriceGross,
-        discountAmount: line.discountAmount,
-        discountPercent: line.discountPercent,
-        taxRate: line.taxRate,
-        taxAmount: line.taxAmount,
-        totalNetAmount: toNumericString(
-          deriveLineNetFromGross(line.totalNetAmount, line.totalGrossAmount, line.taxRate),
-        ),
-        totalGrossAmount: line.totalGrossAmount,
-        metadata: line.metadata,
-      }));
-    }
+    restored.deletedAt = null;
+    restored.updatedAt = new Date();
     await em.flush();
+
+    await emitCrudUndoSideEffects({
+      dataEngine: ctx.container.resolve("dataEngine") as DataEngine,
+      action: "updated",
+      entity: restored,
+      identifiers,
+      indexer: { entityType: E.sales.sales_invoice },
+    });
   },
 };
 

@@ -182,44 +182,44 @@ describe('sales.invoices — order relation link (relation-vs-scalar mismatch)',
     expect((snapshot as { invoice: { orderId: string | null } } | null)?.invoice.orderId).toBe(TEST_ORDER_ID)
   })
 
-  it('undoing a delete restores the order relation via a reference, not a plain orderId key', async () => {
+  it('undoing a delete restores the existing scoped invoice without reinserting its graph', async () => {
     const { em, persisted, ctx } = buildHarness()
-    const handler = getDeleteHandler()
+    const deletedAt = new Date('2026-10-01T00:00:00Z')
+    const invoice = {
+      id: TEST_INVOICE_ID,
+      organizationId: TEST_ORG_ID,
+      tenantId: TEST_TENANT_ID,
+      order: { id: TEST_ORDER_ID },
+      deletedAt,
+      updatedAt: deletedAt,
+    }
+    const find = jest.fn(async () => invoice)
+    em.findOneOrFail = find
     const before = {
       invoice: {
-        id: TEST_INVOICE_ID,
-        organizationId: TEST_ORG_ID,
-        tenantId: TEST_TENANT_ID,
-        invoiceNumber: 'INV-1',
+        id: invoice.id,
+        organizationId: invoice.organizationId,
+        tenantId: invoice.tenantId,
         orderId: TEST_ORDER_ID,
-        statusEntryId: null,
-        status: null,
-        issueDate: null,
-        dueDate: null,
-        currencyCode: 'USD',
-        subtotalNetAmount: '0',
-        subtotalGrossAmount: '0',
-        discountTotalAmount: '0',
-        taxTotalAmount: '0',
-        grandTotalNetAmount: '0',
-        grandTotalGrossAmount: '0',
-        paidTotalAmount: '0',
-        outstandingAmount: '0',
-        metadata: null,
-        customFieldSetId: null,
       },
-      lines: [],
+      lines: [{ id: 'retained-invoice-line' }],
     }
 
-    await handler.undo?.({
+    await getDeleteHandler().undo?.({
       logEntry: { payload: { undo: { before } } } as never,
       ctx,
     } as never)
 
-    expect(persisted).toHaveLength(1)
-    const restored = persisted[0] as unknown as SalesInvoice
-    expect(restored.order).toEqual({ id: TEST_ORDER_ID })
-    expect(restored).not.toHaveProperty('orderId')
+    expect(find).toHaveBeenCalledWith(SalesInvoice, {
+      id: TEST_INVOICE_ID,
+      organizationId: TEST_ORG_ID,
+      tenantId: TEST_TENANT_ID,
+      deletedAt: { $ne: null },
+    })
+    expect(persisted).toHaveLength(0)
+    expect(invoice.deletedAt).toBeNull()
+    expect(invoice.updatedAt.getTime()).toBeGreaterThan(deletedAt.getTime())
+    expect(invoice.order).toEqual({ id: TEST_ORDER_ID })
   })
 
   it('undoing an update restores the order relation via a reference, not a plain orderId key', async () => {
