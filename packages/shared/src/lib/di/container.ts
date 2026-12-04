@@ -1,6 +1,7 @@
 import { asFunction, createContainer, asValue, AwilixContainer, InjectionMode, type Resolver, Lifetime } from 'awilix'
 import { RequestContext } from '@mikro-orm/core'
 import { getOrm } from '@open-mercato/shared/lib/db/mikro'
+import { recordRequestContainer } from '../db/requestCost'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -590,6 +591,7 @@ async function disposeFailedContainer(
 }
 
 export function createRequestContainer(): Promise<AppContainer> {
+  recordRequestContainer()
   return runWithRequestScopeAcquisition(buildRequestContainer)
 }
 

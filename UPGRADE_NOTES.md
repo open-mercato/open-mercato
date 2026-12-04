@@ -29,6 +29,19 @@ Attachments owned by or assigned to `messages:message` now enforce the `messages
 
 See [Message Attachment Participant Access Control](.ai/specs/2026-12-02-messages-attachment-access-control.md#migration--backward-compatibility).
 
+## Staff message leave decisions enforce native permissions (#8884)
+
+Approving or rejecting leave through message actions now requires the same
+`staff.leave_requests.manage` permission as the native staff API. Having
+`messages.actions` alone no longer permits a leave decision. Clients should handle
+the existing 403 response and leave decisions to authorized managers. Operators
+should review scoped role/user grants and grant the existing staff feature only to
+intended decision makers. Custom roles and wildcard managers retain native RBAC
+semantics; API keys use their own effective permissions rather than their owner’s
+identity. No wire shape, schema or credential migration is required. Prior
+unauthorized decisions are not undone automatically; audit historical approvals
+and rejections as appropriate. See the [compatibility spec](.ai/specs/2026-11-06-staff-message-decision-authorization-8884.md).
+
 <a id="ai-grounded-answer-sources"></a>
 
 ## AI chat sources are grounded in what the answer presents
@@ -7859,8 +7872,30 @@ required. These checks also apply to self-edits of user ACL overrides.
 See the [grant ceiling specification](.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
 and [@kmrosiek’s waiver decision](https://github.com/open-mercato/open-mercato/pull/10828#issuecomment-7258656190).
 
+## Apps can narrow the shipped locale set (#10954)
+
+`@open-mercato/shared/lib/i18n/server` (and `/locale-registry`) exports `restrictLocales(codes)`, the counterpart of `registerLocales`. It sets an app-level allow-list that `getSupportedLocales()` intersects with the shipped and registered locales, always keeping `defaultLocale` and the shipped order:
+
+```ts
+import { restrictLocales } from '@open-mercato/shared/lib/i18n/server'
+
+restrictLocales(['en', 'pl'])
+```
+
+Every consumer of the supported set follows it: `detectLocale()` and `resolveTranslations()` in pages and API handlers, `OM_FORCE_LOCALE`, the tenant locale resolver, `/api/auth/locale`, the language switcher, onboarding emails and the translations locale settings. An app that wrapped its layouts or proxy with its own locale allow-list to hide `es`/`de`/`ko` can replace that wrapper with one `restrictLocales` call at server bootstrap.
+
+Without a `restrictLocales` call nothing changes. Two related call sites now read the runtime set instead of the raw `locales` constant: onboarding (start route and ready email), which accepts a locale only when it is both shipped and served, and `GET /api/translations/locales`, whose default selection is the shipped locales the app still serves. The promotions benefit labels editor now reads the served set from the i18n context (`useSupportedLocales()`), so a tenant's locale selection narrows its locale picker too.
+
+See [Narrow the Supported Locale Set](.ai/specs/2026-11-30-narrow-supported-locales.md).
+
 ## API-key cost 12 and verification throttling (#3811, carry-forward of #8376)
 
 New API-key hashes use bcrypt cost 12; existing keys remain valid without rotation or migration. Application/MCP API-key verification and public agent OAuth verification now run in isolated per-process admission lanes with fixed-size per-key/per-client buckets and bounded per-lane work budgets (with no comparison-result cache), so public OAuth dummy checks or single-key brute-force traffic cannot starve unrelated API-key or MCP clients. Clients can receive 429 with Retry-After when verification capacity is exhausted and should retry accordingly. Internal consumers must propagate ApiKeyVerificationRateLimitError as temporary overload, never treat it as a bad credential or rotate keys because of it. The standard request-authentication cache remains compatible but is not the DoS protection. Deploy every app/MCP process; retain ingress rate limiting for distributed traffic and database/connection pressure. See `.ai/specs/2026-11-06-api-key-bcrypt12-rate-limiting.md` for capacity and residual-risk details.
 
 Internal business-rule/workflow calls now honor explicitly marked API-key authentication-capacity rejections with bounded retries and the same temporary key. Generic handler 429s, authorization errors and network failures receive no additional transport retries. Workflow redirect guards remain; CALL_OPEN_MERCATO now refuses redirect responses to preserve the retry marker's origin. Existing caller timeouts still apply.
+
+## Standalone app Jest config transforms `kysely` and skips `__integration__` (#7621)
+
+New apps scaffolded with `create-mercato-app` get a `jest.config.cjs` that transforms `kysely` and ignores `__integration__/` specs. `kysely` ships as ESM only and is imported by `@mikro-orm/sql` and by framework modules such as notifications, so unit tests that load `@mikro-orm/postgresql` or those modules failed with `Must use import to load ES Module`. The Playwright specs under `__integration__/` were collected by Jest and failed.
+
+Existing apps own their copy of `jest.config.cjs`. To pick up the fix, add `kysely` next to `@mikro-orm` in `transformIgnorePatterns` and add `'/__integration__/'` to `testPathIgnorePatterns`. No database migration or runtime change is involved.

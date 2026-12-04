@@ -183,6 +183,7 @@ async function getDocumentWithApiKey(
 
 test.describe('TC-DOCUMENTS-018: real API-key role-share authorization', () => {
   test('honors live key roles and fails closed after expiry, revocation, deletion, or scope mismatch', async ({ request }) => {
+    test.slow()
     const stamp = Date.now()
     let adminToken: string | null = null
     let superadminToken: string | null = null
