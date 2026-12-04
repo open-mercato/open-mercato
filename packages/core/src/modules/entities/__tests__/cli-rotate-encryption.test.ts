@@ -668,6 +668,28 @@ describe('entities rotate-encryption-key CLI', () => {
     expect(update[1]).toContain(JSON.stringify(`enc:${plaintext}`))
     expect(update[1]).toContain(hashForLookup('{"n":1}'))
   })
+  it('preserves the writer’s cleared digest during protected rotation', async () => {
+    const ciphertext = shapeValidCiphertext('old-address')
+    const field = { name: 'resourceHash', fieldNames: ['resource_hash'], columnTypes: ['text'], type: 'text' }
+    getAllMetadata.mockReturnValue([{ ...accessLogMetadata, properties: { ...accessLogMetadata.properties, resourceHash: field } }])
+    find.mockImplementation(async (entity: unknown) => entity === EncryptionMap ? [{
+      id: 'keyed-map', entityId: 'audit_logs:access_log', tenantId: 'tenant-1', organizationId: 'org-1',
+      fieldsJson: [{ field: 'resourceId', hashField: 'resourceHash' }], deletedAt: null,
+    }] : [])
+    const kms = { isHealthy: () => true, getTenantDek: defaultGetDek, createTenantDek: async () => null }
+    mockProtectionService = { protect: async (_context, operation) => operation({ kms, previousKms: kms }) }
+    execute.mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'row-1', resource_id: ciphertext, resource_hash: 'previous-hash' }])
+      .mockResolvedValueOnce([{ id: 'row-1' }]).mockResolvedValueOnce([{ verified: '1' }])
+    jest.mocked(decryptWithAesGcm).mockReturnValueOnce('user@example.com')
+    encryptEntityPayload.mockResolvedValueOnce({ resourceId: 'encrypted-value', resourceHash: null })
+
+    await cli.find((entry) => entry.command === 'rotate-encryption-key')!.run(['--tenant', 'tenant-1', '--org', 'org-1'])
+
+    const update = execute.mock.calls.find(([sql]) => String(sql).startsWith('UPDATE'))
+    expect(update?.[1]).toContain(null)
+    expect(update?.[1]).not.toContain(hashForLookup('user@example.com'))
+  })
   it.each(['{hello','[Street]foo','1.0',''])('protected mapped TEXT %s retains the existing plaintext heuristic',async plaintext=>{
     const ciphertext=plaintext === '' ? `${Buffer.alloc(12).toString('base64')}::${Buffer.alloc(16).toString('base64')}:v1` : shapeValidCiphertext('old-text')
     find.mockImplementation(async(entity:unknown)=>entity===EncryptionMap?[{id:'text-map',entityId:'audit_logs:access_log',tenantId:'tenant-1',organizationId:'org-1',fieldsJson:[{field:'resourceId'}],deletedAt:null}]:[])
