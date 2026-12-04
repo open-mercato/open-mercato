@@ -73,6 +73,7 @@ export default function SalesChannelsPage() {
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [sorting, setSorting] = React.useState<SortingState>([])
   const [search, setSearch] = useUrlSearchState()
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [isLoading, setLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
 
@@ -121,7 +122,7 @@ export default function SalesChannelsPage() {
     },
   ], [t])
 
-  const loadChannels = React.useCallback(async () => {
+  const loadChannels = React.useCallback(async (signal: AbortSignal) => {
     setLoading(true)
     try {
       const params = new URLSearchParams({
@@ -138,24 +139,29 @@ export default function SalesChannelsPage() {
       }
       const payload = await readApiResultOrThrow<ChannelsResponse>(
         `/api/sales/channels?${params.toString()}`,
-        undefined,
+        { signal },
         { errorMessage: t('sales.channels.table.errors.load', 'Failed to load channels.') },
       )
+      if (signal.aborted) return
+      setLoadError(null)
       const items = Array.isArray(payload.items) ? payload.items : []
       setRows(items.map(mapApiChannel))
       setTotal(typeof payload.total === 'number' ? payload.total : items.length)
       setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : Math.max(1, Math.ceil(items.length / PAGE_SIZE)))
       setTotalIsCapped(payload?.totalIsCapped === true)
     } catch (err) {
+      if (signal.aborted) return
       logger.error('sales.channels.list', { err })
-      flash(t('sales.channels.table.errors.load', 'Failed to load channels.'), 'error')
+      setLoadError(t('sales.channels.table.errors.load', 'Failed to load channels.'))
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
   }, [page, search, sorting, t])
 
   React.useEffect(() => {
-    void loadChannels()
+    const controller = new AbortController()
+    void loadChannels(controller.signal)
+    return () => controller.abort()
   }, [loadChannels, scopeVersion, reloadToken])
 
   const handleSearchChange = React.useCallback((value: string) => {
@@ -227,6 +233,7 @@ export default function SalesChannelsPage() {
           sorting={sorting}
           onSortingChange={setSorting}
           isLoading={isLoading}
+          error={loadError}
           searchValue={search}
           onSearchChange={handleSearchChange}
           searchPlaceholder={t('sales.channels.table.search', 'Search channels…')}

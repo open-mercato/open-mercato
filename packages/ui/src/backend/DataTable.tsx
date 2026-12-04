@@ -3140,7 +3140,26 @@ function DataTableImpl<T extends RowData>({
   }, [])
 
   const paginationNode = React.useMemo(() => {
-    if (!pagination || pagination.total === 0) return null
+    if (!pagination) return null
+    if (error) {
+      if (pagination.page <= 1) return null
+      return (
+        <nav aria-label={t('ui.dataTable.pagination.navAriaLabel', 'Table pagination')} className="border-t px-4 py-3">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              pagination.onPageChange(pagination.page - 1)
+              scrollTableIntoView()
+            }}
+          >
+            {t('ui.pagination.previous.ariaLabel', 'Previous page')}
+          </Button>
+        </nav>
+      )
+    }
+    if (pagination.total === 0) return null
 
     const { page, totalPages, onPageChange, durationMs, cacheStatus } = pagination
     const totalIsCapped = pagination.totalIsCapped === true
@@ -3225,7 +3244,7 @@ function DataTableImpl<T extends RowData>({
         />
       </div>
     )
-  }, [pagination, data, showQueryTime, measuredDurationMs, scrollTableIntoView, t])
+  }, [pagination, error, data, showQueryTime, measuredDurationMs, scrollTableIntoView, t])
 
   // Auto filters: fetch custom field defs when requested
   const resolvedEntityIds = React.useMemo(() => {
@@ -4445,7 +4464,7 @@ function DataTableImpl<T extends RowData>({
           <InjectionSpot spotId={footerInjectionSpotId} context={resolvedInjectionContext} />
         </div>
       ) : null}
-      {!error && paginationNode}
+      {paginationNode}
       {ConfirmDialogElement}
       {canUsePerspectives ? (
         <PerspectiveSidebar
