@@ -35,20 +35,20 @@ const credentials = {
 }
 
 function createMailbox() {
-  const mailbox = { uidValidity: 7, uids: [] as number[] }
-  const deliver = () => mailbox.uids.push((mailbox.uids.at(-1) ?? 0) + 1)
+  const mailbox = { uidValidity: 7, uidNext: 1, uids: [] as number[] }
+  const deliver = () => mailbox.uids.push(mailbox.uidNext++)
   setImapClient({
     connectAndValidate: async () => ({ capabilities: [] }),
-    selectInbox: async () => ({ uidValidity: mailbox.uidValidity, uidNext: (mailbox.uids.at(-1) ?? 0) + 1 }),
-    fetchUidRange: async (_connection, range) =>
-      mailbox.uids
-        .filter((uid) => uid >= Number(range.split(':')[0]))
-        .map((uid) => ({
+    selectInbox: async () => ({ uidValidity: mailbox.uidValidity, uidNext: mailbox.uidNext }),
+    fetchUidRange: async (_connection, range) => {
+      const inRange = mailbox.uids.filter((uid) => uid >= Number(range.split(':')[0]))
+      return (inRange.length > 0 ? inRange : mailbox.uids.slice(-1)).map((uid) => ({
           uid,
           rawBody: Buffer.from(
             `From: bob@example.com\r\nTo: alice@example.com\r\nMessage-ID: <m${uid}@example.com>\r\nSubject: Mail ${uid}\r\n\r\nHello`,
           ),
-        })),
+      }))
+    },
     appendSent: async () => undefined,
   })
   setSmtpClient({
@@ -95,6 +95,7 @@ async function poll(adapter: ImapChannelAdapter, channel: Partial<CommunicationC
     channelState: channel.channelState ?? undefined,
     scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
   })
+  if (page.nextCursor) channel.channelState = JSON.parse(Buffer.from(page.nextCursor, 'base64').toString('utf8'))
   return page.messages.map((message) => message.externalMessageId)
 }
 
@@ -145,6 +146,19 @@ describe('IMAP connect then first poll', () => {
     const channel = await connect(adapter)
     deliver()
     mailbox.uidValidity = 8
+
+    await expect(poll(adapter, channel)).resolves.toEqual([])
+    expect(channel.channelState).toMatchObject({ uidValidity: 8 })
+    deliver()
+    await expect(poll(adapter, channel)).resolves.toHaveLength(1)
+  })
+
+  it('does not import an older mail when the new one is removed before the first poll', async () => {
+    const { mailbox, deliver } = createMailbox()
+    deliver()
+    const channel = await connect(adapter)
+    deliver()
+    mailbox.uids.pop()
 
     await expect(poll(adapter, channel)).resolves.toEqual([])
   })
