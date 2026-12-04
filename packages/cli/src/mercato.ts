@@ -1,17 +1,43 @@
 // Note: Generated files and DI container are imported statically to avoid ESM/CJS interop issues.
 // Commands that need to run before generation (e.g., `init`) handle missing modules gracefully.
 
-import { registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
+import { getQueueProviderManifestPaths } from './lib/generators/queue-providers'
+import { resolveQueueStrategySetting } from '@open-mercato/queue'
+import {
+  closeQueueProviders,
+  describeQueueRouting,
+  getExternalQueueStatus,
+  isExternalQueueSelected,
+  redriveExternalQueue,
+  resolveQueueSelection,
+} from '@open-mercato/queue/driver-runtime'
+import { QueueDriverError } from '@open-mercato/queue/driver'
+import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { createCliMaintenanceClient } from './lib/db/maintenance-client'
+import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
+import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
+import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
+import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
-import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { formatInitSummary } from './lib/init-summary'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
-import { decideExistingDatabase, formatSkipIfInitializedMessage } from './lib/init-existing-database'
+import { createInitTranslator } from './lib/init-i18n'
+import {
+  decideExistingDatabase,
+  formatIncompleteInitializationMessage,
+  formatSkipIfInitializedMessage,
+  hasIncompleteInitialization,
+  openInitializationSession,
+  withInitializationClient,
+  type InitializationSession,
+} from './lib/init-existing-database'
+import { assertEphemeralDatabaseConnection, assertEphemeralDatabaseOwnership, readEphemeralDatabaseGuard } from './lib/testing/ephemeral-database-guard'
 import {
   resolveAutoSpawnWorkersMode,
   resolveLazySpawnMode,
@@ -111,6 +137,26 @@ export function resolveQueueAbandonHook(
     )
   }
   return declaring[0]?.onJobAbandoned
+}
+
+async function stopFailedWorkerGroup(): Promise<void> {
+  const { setTimeout } = await import('node:timers/promises')
+  const timer = new AbortController()
+  const close = (async () => {
+    try {
+      await closeManagedQueueWorkers()
+    } finally {
+      await closeQueueProviders()
+    }
+  })()
+  try {
+    await Promise.race([
+      close.catch(() => undefined),
+      setTimeout(12_000, undefined, { signal: timer.signal }),
+    ])
+  } finally {
+    timer.abort()
+  }
 }
 
 function shouldEmbedLocalSchedulerInSharedWorker(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -222,6 +268,9 @@ function detectDatabaseConnectionIssue(
 
 function formatCliFailureMessage(modName: string, cmdName: string, error: unknown): string {
   const fallbackMessage = getFallbackErrorMessage(error)
+  if (modName === 'entities' && cmdName === 'rotate-encryption-key' && process.env.OM_ROTATION_PROGRESS !== 'json') {
+    return fallbackMessage.replace(/^\[internal\] /, '')
+  }
   const databaseIssue = detectDatabaseConnectionIssue(error)
 
   const isDatabaseCommand = modName === 'db' && ['migrate', 'generate', 'greenfield'].includes(cmdName)
@@ -286,6 +335,7 @@ function formatInitFailureMessage(error: unknown): string {
 }
 
 async function ensureDatabaseExists(dbUrl: string): Promise<boolean> {
+  if (isDatabaseRuntimeEnabled()) return true
   let parsed: URL
   try {
     parsed = new URL(dbUrl)
@@ -810,7 +860,7 @@ async function runModuleCommand(
     }
   }
 
-  await resolved.command.run(args)
+  await runDatabaseCliCommand(resolved.command, args, `${moduleName}:${commandName}`)
   return true
 }
 
@@ -898,6 +948,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getOpenApiWatchInputs },
     { getWebResearchAdapterWatchInputs },
     { getCacheProviderManifestPaths },
+    { getKmsDriverManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -907,6 +958,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/openapi'),
     import('./lib/generators/web-research-adapters'),
     import('./lib/generators/cache-providers'),
+    import('./lib/generators/kms-drivers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -952,6 +1004,8 @@ async function createGenerateWatchRuntime(quiet = false) {
       webResearchAdapterInputs: adapterInputs.manifestPaths,
       webResearchAdapterFullReasons: adapterInputs.fullReasons,
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
+      kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
+      queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1076,9 +1130,22 @@ export async function run(argv = process.argv) {
 
     console.log('🚀 Initializing Open Mercato app...\n')
 
+    let initializationSession: InitializationSession | undefined
     try {
       const initArgs = parts.slice(1).filter(Boolean)
       const reinstall = initArgs.includes('--reinstall') || initArgs.includes('-r')
+      const ephemeralDatabaseGuard = readEphemeralDatabaseGuard(initArgs)
+      if (ephemeralDatabaseGuard) {
+        assertEphemeralDatabaseConnection(ephemeralDatabaseGuard, process.env.DATABASE_URL)
+        const { Client } = await import('pg')
+        const verificationClient = new Client({ connectionString: process.env.DATABASE_URL, ssl: getSslConfig(), connectionTimeoutMillis: 5000 })
+        try {
+          await verificationClient.connect()
+          await assertEphemeralDatabaseOwnership(ephemeralDatabaseGuard, verificationClient)
+        } finally {
+          await verificationClient.end()
+        }
+      }
       process.env.OM_INIT_FLOW = 'true'
       if (reinstall) {
         process.env.OM_INIT_REINSTALL = 'true'
@@ -1141,18 +1208,25 @@ export async function run(argv = process.argv) {
       if (reinstall) {
         // Load env variables so DATABASE_URL is available
         await ensureEnvLoaded()
+        const selection = resolveQueueSelection()
+        if (selection.mode === 'npm') {
+          throw new Error('[internal] Database reinstall is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
+        }
         console.log('♻️  Reinstall mode enabled: dropping all database tables...')
-        const { Client } = await import('pg')
         const dbUrl = process.env.DATABASE_URL
         if (!dbUrl) {
           console.error('DATABASE_URL is not set. Aborting reinstall.')
           return 1
         }
-        const dbExists = await ensureDatabaseExists(dbUrl)
+        const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
         if (!dbExists) return 1
-        const client = new Client({ connectionString: dbUrl, ssl: getSslConfig() })
+        const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()
+          if (ephemeralDatabaseGuard) {
+            assertEphemeralDatabaseConnection(ephemeralDatabaseGuard, dbUrl)
+            await assertEphemeralDatabaseOwnership(ephemeralDatabaseGuard, client)
+          }
           // Collect all user tables in the configured schema (uses search_path from DATABASE_URL)
           const res = await client.query(`SELECT tablename FROM pg_tables WHERE schemaname = current_schema()`)
           const dropTargets = new Set<string>((res.rows || []).map((r: any) => String(r.tablename)))
@@ -1190,7 +1264,7 @@ export async function run(argv = process.argv) {
         // a stray ioredis client with auto-reconnect would otherwise spam
         // ETIMEDOUT errors for the rest of the process lifetime.
         const redisUrl = getRedisUrl()
-        if (redisUrl) {
+        if (redisUrl && !ephemeralDatabaseGuard) {
           const Redis = (await import('ioredis')).default
           const redis = new Redis({
             ...parseRedisUrl(redisUrl),
@@ -1211,6 +1285,8 @@ export async function run(argv = process.argv) {
           } finally {
             try { redis.disconnect() } catch {}
           }
+        } else if (ephemeralDatabaseGuard) {
+          console.log('[internal] Redis flush skipped: ephemeral database initialization does not own Redis.')
         } else {
           console.log('   Redis flush skipped (REDIS_URL not configured).')
         }
@@ -1225,37 +1301,37 @@ export async function run(argv = process.argv) {
           return 1
         }
 
-        const { Client } = await import('pg')
-        const dbExists = await ensureDatabaseExists(dbUrl)
+        const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
         if (!dbExists) return 1
-        const client = new Client({ connectionString: dbUrl, ssl: getSslConfig() })
+        const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()
           const tableCheck = await client.query<{ regclass: string | null }>(
-            `SELECT to_regclass('public.users') AS regclass`,
+            `SELECT to_regclass('users') AS regclass`,
           )
-          const hasUsersTable = Boolean(tableCheck.rows?.[0]?.regclass)
-          if (hasUsersTable) {
-            const countResult = await client.query<{ count: string }>(
-              'SELECT COUNT(*)::text AS count FROM users',
+          const countResult = tableCheck.rows[0]?.regclass
+            ? await client.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users')
+            : null
+          const existingUsersCount = Number.parseInt(countResult?.rows[0]?.count ?? '0', 10)
+          if (existingUsersCount > 0 && await hasIncompleteInitialization(client)) {
+            console.error(formatIncompleteInitializationMessage(dbUrl))
+            return 1
+          }
+          const existingDatabase = decideExistingDatabase(existingUsersCount, skipIfInitialized)
+          if (existingDatabase === 'skip') {
+            for (const line of formatSkipIfInitializedMessage(existingUsersCount, dbUrl)) console.log(line)
+            return 0
+          }
+          if (existingDatabase === 'abort') {
+            console.error(
+              `❌ Initialization aborted: found ${existingUsersCount} existing user(s) in the database.`,
             )
-            const existingUsersCount = Number.parseInt(countResult.rows?.[0]?.count ?? '0', 10)
-            const existingDatabase = decideExistingDatabase(existingUsersCount, skipIfInitialized)
-            if (existingDatabase === 'skip') {
-              for (const line of formatSkipIfInitializedMessage(existingUsersCount, dbUrl)) console.log(line)
-              return 0
-            }
-            if (existingDatabase === 'abort') {
-              console.error(
-                `❌ Initialization aborted: found ${existingUsersCount} existing user(s) in the database.`,
-              )
-              console.error(
-                '   To reset and initialize from scratch, run: yarn mercato init --reinstall',
-              )
-              console.error('   Standalone shortcut: yarn setup --reinstall')
-              console.error('   Shortcut script: yarn reinstall')
-              return 1
-            }
+            console.error(
+              '   To reset and initialize from scratch, run: yarn mercato init --reinstall',
+            )
+            console.error('   Standalone shortcut: yarn setup --reinstall')
+            console.error('   Shortcut script: yarn reinstall')
+            return 1
           }
         } finally {
           try {
@@ -1269,7 +1345,7 @@ export async function run(argv = process.argv) {
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1278,6 +1354,8 @@ export async function run(argv = process.argv) {
       await generateModulePackageSources({ resolver, quiet: true })
       await generateWebResearchAdapters({ resolver, quiet: true })
       await generateCacheProviders({ resolver, quiet: true })
+      await generateKmsDrivers({ resolver, quiet: true })
+      await generateQueueProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -1299,10 +1377,26 @@ export async function run(argv = process.argv) {
       // Step 5: Build all modules for CLI commands
       const allModules = await buildAllModules()
 
+      const dbUrl = process.env.DATABASE_URL
+      if (!dbUrl) throw new Error('[internal] DATABASE_URL is missing after initialization preflight')
+      const session = await openInitializationSession(dbUrl)
+      initializationSession = session
+      if (session.clearedInterruptedAttempt) {
+        console.log(createInitTranslator(process.env)('cli.init.messages.interruptedAttemptCleared'))
+      }
+      const runBeforeUsersExist = async (action: () => Promise<unknown>) => {
+        try {
+          await action()
+        } catch (error) {
+          await session.cancelWithoutUsers()
+          throw error
+        }
+      }
+
       // Step 6: Restore configuration defaults
       if (allModules.some((module) => module.id === 'configs')) {
         console.log('⚙️  Restoring module defaults...')
-        await runModuleCommand(allModules, 'configs', 'restore-defaults', [])
+        await runBeforeUsersExist(() => runModuleCommand(allModules, 'configs', 'restore-defaults', []))
         console.log('✅ Module defaults restored\n')
       }
 
@@ -1319,12 +1413,13 @@ export async function run(argv = process.argv) {
       }
       const orgName = findArgValue(['--org=', '--orgName='], 'Acme Corp')
       const derivedSecrets = resolveInitDerivedSecrets({ email, env: process.env })
+      const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
       const adminEmailDerived = derivedSecrets.adminEmail
       const employeeEmailDerived = derivedSecrets.employeeEmail
-      if (!skipDemoUsers && adminEmailDerived && derivedSecrets.adminPassword) {
+      if (!skipDemoUsers && isProduction && adminEmailDerived && derivedSecrets.adminPassword) {
         process.env.OM_INIT_ADMIN_PASSWORD = derivedSecrets.adminPassword
       }
-      if (!skipDemoUsers && employeeEmailDerived && derivedSecrets.employeePassword) {
+      if (!skipDemoUsers && isProduction && employeeEmailDerived && derivedSecrets.employeePassword) {
         process.env.OM_INIT_EMPLOYEE_PASSWORD = derivedSecrets.employeePassword
       }
       // Symmetrical with the passwords above: setupInitialTenant derives admin/employee
@@ -1370,20 +1465,17 @@ export async function run(argv = process.argv) {
       if (skipPasswordPolicy) {
         setupArgs.push('--skip-password-policy')
       }
-      await runModuleCommand(allModules, 'auth', 'setup', setupArgs)
-      // Query DB to get tenant/org IDs using pg directly
-      const { Client } = await import('pg')
-      const dbUrl = process.env.DATABASE_URL
-      const pgClient = new Client({ connectionString: dbUrl, ssl: getSslConfig() })
-      await pgClient.connect()
-      const orgResult = await pgClient.query(
-        `SELECT o.id as org_id, o.tenant_id FROM organizations o
-         JOIN users u ON u.organization_id = o.id
-         LIMIT 1`
-      )
-      await pgClient.end()
-      const tenantId = orgResult?.rows?.[0]?.tenant_id ?? null
-      const orgId = orgResult?.rows?.[0]?.org_id ?? null
+      await runBeforeUsersExist(() => runModuleCommand(allModules, 'auth', 'setup', setupArgs))
+      const initializedOrganization = await withInitializationClient(dbUrl, async (client) => {
+        const orgResult = await client.query<{ tenant_id: string; org_id: string }>(
+          `SELECT o.id AS org_id, o.tenant_id FROM organizations o
+           JOIN users u ON u.organization_id = o.id
+           LIMIT 1`,
+        )
+        return orgResult.rows[0]
+      })
+      const tenantId = initializedOrganization?.tenant_id
+      const orgId = initializedOrganization?.org_id
       if (!tenantId || !orgId) {
         throw new Error('Auth setup failed to create a tenant/org. Aborting init.')
       }
@@ -1424,13 +1516,13 @@ export async function run(argv = process.argv) {
         // Seed module defaults (structural data: dictionaries, tax rates, units, etc.)
         console.log('📚 Seeding module defaults...')
         const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-        const seedContainer = await createRequestContainer()
+        const seedContainer = await runWithFreshDatabaseExecutionContext({ kind: 'maintenance', tenantId: null, source: 'cli', operation: 'seed-bootstrap' }, () => createRequestContainer())
         const seedEm = seedContainer.resolve('em') as any
         const seedCtx = { em: seedEm, tenantId, organizationId: orgId, container: seedContainer }
         for (const mod of allModules) {
           if (mod.setup?.seedDefaults) {
             console.log(`  📦 ${mod.id}...`)
-            await mod.setup.seedDefaults(seedCtx)
+            await runDatabaseTenantSetup(seedCtx, (context) => mod.setup!.seedDefaults!(context))
           }
         }
         console.log('✅ Module defaults seeded\n')
@@ -1439,7 +1531,7 @@ export async function run(argv = process.argv) {
         // ensureDefaultRoleAcls runs before seedDefaults (in setupTenantAndPrimaryUser),
         // so custom roles don't exist yet at that point. This second pass picks them up.
         const { ensureCustomRoleAcls } = await import('@open-mercato/core/modules/auth/lib/setup-app')
-        await ensureCustomRoleAcls(seedEm, tenantId, allModules)
+        await runDatabaseTenantSetup({ em: seedEm, tenantId, organizationId: orgId }, (context) => ensureCustomRoleAcls(context.em, tenantId, allModules))
 
         if (skipExamples) {
           console.log('🚫 Example data seeding skipped (--no-examples)\n')
@@ -1449,7 +1541,7 @@ export async function run(argv = process.argv) {
           for (const mod of allModules) {
             if (mod.setup?.seedExamples) {
               console.log(`  📦 ${mod.id}...`)
-              await mod.setup.seedExamples(seedCtx)
+              await runDatabaseTenantSetup(seedCtx, (context) => mod.setup!.seedExamples!(context))
             }
           }
           console.log('✅ Example data seeded\n')
@@ -1509,6 +1601,8 @@ export async function run(argv = process.argv) {
         console.log('')
       }
 
+      await session.complete()
+
       const adminPasswordOverride = derivedSecrets.adminPassword
       const employeePasswordOverride = derivedSecrets.employeePassword
       const createdUsers: Array<{ label: string; icon: string; email: string }> = []
@@ -1541,6 +1635,8 @@ export async function run(argv = process.argv) {
     } catch (error: unknown) {
       console.error('❌ Initialization failed:', formatInitFailureMessage(error))
       return 1
+    } finally {
+      await initializationSession?.close().catch(() => undefined)
     }
   }
 
@@ -1571,14 +1667,21 @@ export async function run(argv = process.argv) {
       const commandArgs = remaining.filter(Boolean)
 
       if (!subcommand || subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
-        console.log('Usage: yarn mercato module <add|enable|eject|search|info|scaffold> ...')
+        console.log('Usage: yarn mercato module <add|enable|eject|search|info|list|doctor|scaffold> ...')
         console.log('  yarn mercato module add <packageSpec> [--module <moduleId>] [--eject] [--allow-third-party]')
         console.log('  yarn mercato module enable <packageName> [--module <moduleId>] [--eject] [--allow-third-party]')
         console.log('  yarn mercato module eject <moduleId>')
         console.log('  yarn mercato module search [<query>] [--category <id>] [--kind <kind>] [--all-lines] [--limit <n>] [--json]')
         console.log('  yarn mercato module info <package-or-module-id> [--json]')
+        console.log('  yarn mercato module list [--all] [--json]')
+        console.log('  yarn mercato module doctor [--strict] [--json]')
         console.log('  yarn mercato module scaffold <moduleId> --entity <entity> --fields "<fields>" [--with-ui] [--target app|packages/core] [--features-prefix <prefix>] [--dry-run]')
         return 0
+      }
+
+      if (subcommand === 'list' || subcommand === 'doctor') {
+        const { runModuleDiagnostics } = await import('./lib/module-diagnostics')
+        return runModuleDiagnostics(subcommand, commandArgs)
       }
 
       if (subcommand === 'search' || subcommand === 'info') {
@@ -1693,11 +1796,14 @@ export async function run(argv = process.argv) {
       }
 
       const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-      const seedContainer = await createRequestContainer()
+      const seedContainer = await runWithFreshDatabaseExecutionContext({ kind: 'maintenance', tenantId: null, source: 'cli', operation: 'seed-bootstrap' }, () => createRequestContainer())
       const seedEm = seedContainer.resolve('em') as any
 
       const { Organization } = await import('@open-mercato/core/modules/directory/data/entities')
-      const orgs = await seedEm.find(Organization, { deletedAt: null }, { populate: ['tenant'] as const })
+      const orgs = !isDatabaseRuntimeEnabled() ? await seedEm.find(Organization, { deletedAt: null }, { populate: ['tenant'] as const }) : await runWithFreshDatabaseExecutionContext({ kind: 'maintenance', tenantId: null, source: 'cli', operation: 'seed-discovery' }, async () => {
+        const discovery = await createRequestContainer()
+        try { return await discovery.resolve<import('@mikro-orm/postgresql').EntityManager>('em').find(Organization, { deletedAt: null }, { populate: ['tenant'] as const }) } finally { await discovery.dispose() }
+      })
 
       if (orgs.length === 0) {
         console.error('❌ No organizations found. Run yarn initialize first.')
@@ -1714,12 +1820,12 @@ export async function run(argv = process.argv) {
         for (const mod of modulesToSeed) {
           if (mod.setup?.seedDefaults) {
             console.log(`    📦 ${mod.id}...`)
-            await mod.setup.seedDefaults(seedCtx)
+            await runDatabaseTenantSetup(seedCtx, (context) => mod.setup!.seedDefaults!(context))
           }
         }
 
         const { ensureCustomRoleAcls } = await import('@open-mercato/core/modules/auth/lib/setup-app')
-        await ensureCustomRoleAcls(seedEm, tenantId, allModules)
+        await runDatabaseTenantSetup({ em: seedEm, tenantId, organizationId }, (context) => ensureCustomRoleAcls(context.em, tenantId, allModules))
       }
 
       console.log('\n✅ seed:defaults complete.')
@@ -1891,7 +1997,10 @@ export async function run(argv = process.argv) {
 
             console.log(`[worker] Starting workers for all queues: ${discoveredQueues.join(', ')}`)
 
-            // Start all queue workers in background mode
+            // An external consumer can exit independently of the shared worker process.
+            // Forward that exit so the supervisor can restart the entire cohort.
+            const unexpectedStop = Promise.withResolvers<never>()
+            void unexpectedStop.promise.catch(() => undefined)
             const workerPromises = discoveredQueues.map(async (queue) => {
               const queueWorkers = allWorkers.filter((w) => w.queue === queue)
               const concurrency =
@@ -1904,23 +2013,27 @@ export async function run(argv = process.argv) {
 
               console.log(`[worker] Starting "${queue}" with ${queueWorkers.length} handler(s), concurrency: ${concurrency}`)
 
-              const queueRedisUrl = getRedisUrl('QUEUE')
               await runWorker({
                 queueName: queue,
-                connection: queueRedisUrl ? { url: queueRedisUrl } : undefined,
                 concurrency,
                 lockDuration,
                 maxStalledCount,
                 onJobAbandoned,
                 background: true,
+                onUnexpectedStop: unexpectedStop.reject,
                 handler: createPerJobWorkerHandler(queueWorkers, createRequestContainer),
               })
             })
 
-            await Promise.all(workerPromises)
+            try {
+              await Promise.race([Promise.all(workerPromises), unexpectedStop.promise])
+            } catch (error) {
+              await stopFailedWorkerGroup()
+              throw error
+            }
 
             if (runSchedulerInWorker) {
-              const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+              const queueStrategy = resolveQueueStrategySetting()
               if (queueStrategy !== 'local') {
                 throw new Error('[worker] --with-scheduler is supported only with QUEUE_STRATEGY=local.')
               }
@@ -1960,8 +2073,11 @@ export async function run(argv = process.argv) {
 
             console.log('[worker] All workers started. Press Ctrl+C to stop')
 
-            // Keep the process alive
-            await new Promise(() => {})
+            try {
+              await unexpectedStop.promise
+            } finally {
+              await stopFailedWorkerGroup()
+            }
           } else {
             // Find workers for this specific queue
             const queueWorkers = allWorkers.filter((w) => w.queue === queueName)
@@ -1980,10 +2096,8 @@ export async function run(argv = process.argv) {
 
               console.log(`[worker] Found ${queueWorkers.length} worker(s) for queue "${queueName}"`)
 
-              const queueRedisUrl = getRedisUrl('QUEUE')
               await runWorker({
                 queueName: queueName!,
-                connection: queueRedisUrl ? { url: queueRedisUrl } : undefined,
                 concurrency,
                 lockDuration,
                 maxStalledCount,
@@ -2008,14 +2122,12 @@ export async function run(argv = process.argv) {
             return
           }
 
-          const strategyEnv = process.env.QUEUE_STRATEGY || 'local'
-          const { createQueue } = await import('@open-mercato/queue')
-
-          const queue = strategyEnv === 'async'
-            ? createQueue(queueName, 'async', {
-                connection: { url: getRedisUrlOrThrow('QUEUE') },
-              })
-            : createQueue(queueName, 'local')
+          if (isExternalQueueSelected(queueName)) {
+            await closeQueueProviders()
+            throw new QueueDriverError('unsupported_operation', { queueName })
+          }
+          const { createQueue, resolveQueueStrategy } = await import('@open-mercato/queue')
+          const queue = createQueue(queueName, resolveQueueStrategy())
 
           const res = await queue.clear()
           await queue.close()
@@ -2031,14 +2143,22 @@ export async function run(argv = process.argv) {
             return
           }
 
-          const strategyEnv = process.env.QUEUE_STRATEGY || 'local'
-          const { createQueue } = await import('@open-mercato/queue')
-
-          const queue = strategyEnv === 'async'
-            ? createQueue(queueName, 'async', {
-                connection: { url: getRedisUrlOrThrow('QUEUE') },
-              })
-            : createQueue(queueName, 'local')
+          if (isExternalQueueSelected(queueName)) {
+            try {
+              const status = await getExternalQueueStatus(queueName)
+              if (!status) throw new QueueDriverError('not_ready', { queueName })
+              console.log(`Queue "${status.queueName}" status (${status.packageName}):`)
+              if (!Object.keys(status.metrics).length) console.log('  Metrics: unavailable')
+              for (const [metric, value] of Object.entries(status.metrics)) {
+                console.log(`  ${metric}: ${value ?? 'unavailable'}`)
+              }
+              return
+            } finally {
+              await closeQueueProviders()
+            }
+          }
+          const { createQueue, resolveQueueStrategy } = await import('@open-mercato/queue')
+          const queue = createQueue(queueName, resolveQueueStrategy())
 
           const counts = await queue.getJobCounts()
           console.log(`Queue "${queueName}" status:`)
@@ -2047,6 +2167,33 @@ export async function run(argv = process.argv) {
           console.log(`  Completed: ${counts.completed}`)
           console.log(`  Failed:    ${counts.failed}`)
           await queue.close()
+        },
+      },
+      {
+        command: 'routing',
+        run: async () => {
+          try {
+            const queues = [...new Set(getRegisteredCliWorkers().map((worker) => worker.queue))]
+            console.log(JSON.stringify(await describeQueueRouting(queues), null, 2))
+          } finally {
+            await closeQueueProviders()
+          }
+        },
+      },
+      {
+        command: 'redrive',
+        run: async (args: string[]) => {
+          const [queueName, limitText = '10'] = args
+          const limit = Number(limitText)
+          if (!queueName || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+            throw new Error('[internal] Usage: mercato queue redrive <queueName> [limit 1–100]')
+          }
+          try {
+            const moved = await redriveExternalQueue(queueName, limit)
+            console.log(`Redrove ${moved} jobs for queue "${queueName}"`)
+          } finally {
+            await closeQueueProviders()
+          }
         },
       },
     ],
@@ -2105,7 +2252,16 @@ export async function run(argv = process.argv) {
             watchRequest?.logCascade
               ? (reason) => console.log(`[generate:watch] Cascading; groups=openapi; reason=${reason}`)
               : undefined)
-          if (!quiet) console.log('All generators completed.')
+          if (!quiet) {
+            try {
+              const { buildModuleIndex, inactiveModuleDependencies } = await import('./lib/module-index')
+              const inactive = inactiveModuleDependencies(buildModuleIndex(undefined, false)).length
+              if (inactive > 0) console.log(`[generate] ${inactive} inactive optional module capabilities. Run yarn mercato module doctor.`)
+            } catch {
+              // Module diagnostics are informational and must not make generate fail.
+            }
+            console.log('All generators completed.')
+          }
         },
       },
       {
@@ -2210,8 +2366,12 @@ export async function run(argv = process.argv) {
       },
       {
         command: 'migrate',
-        help: 'Applies every pending migration to the database DATABASE_URL points at.\nThis mutates the database — check .env before running it.',
+        databaseAccess: 'maintenance',
+        help: 'Applies every pending migration using the configured database connection.\nTenant boundaries use the maintenance login. This mutates the database — check .env before running it.',
         run: async () => {
+          if (requiresDatabaseRuntimeForMigration() && !isDatabaseRuntimeEnabled()) {
+            throw new Error('[internal] Tenant boundaries were requested but are not registered. Enable the tenant_boundaries module and run yarn generate before migrating.')
+          }
           const { createResolver } = await import('./lib/resolver')
           const { dbMigrate } = await import('./lib/db')
           const resolver = createResolver()
@@ -2469,7 +2629,7 @@ export async function run(argv = process.argv) {
               // they agree.
               applyEventsSingleDeliveryGuard({ processEnv: process.env, runtimeEnv, autoSpawnWorkersMode })
               const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
-              const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+              const queueStrategy = resolveQueueStrategySetting()
               const schedulerStartStatus = devSupervisorManifest?.schedulerStartStatus
                 ?? lookupModuleCommand(getCliModules(), 'scheduler', 'start').status
               const embedSchedulerInSharedWorker =
@@ -2652,7 +2812,7 @@ export async function run(argv = process.argv) {
           const processes: ChildProcess[] = []
           const autoSpawnWorkersMode = resolveAutoSpawnWorkersMode(process.env)
           const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
-          const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+          const queueStrategy = resolveQueueStrategySetting()
           const runtimeEnv = buildServerProcessEnvironment(process.env)
           // Guard the default-on events single-delivery (see the dev `server`
           // command): fall back to safe inline dual-dispatch when this process
@@ -2848,6 +3008,12 @@ export async function run(argv = process.argv) {
           await (await lazyIntegration()).runIntegrationSpecCoverageReport(args)
         },
       },
+      {
+        command: 'record-build-env',
+        run: async (args: string[]) => {
+          await (await lazyIntegration()).runRecordPrebuiltBuildEnvironment(args)
+        },
+      },
     ],
   } as any)
 
@@ -2881,6 +3047,10 @@ export async function run(argv = process.argv) {
 
   const mod = all.find((m) => m.id === modName)
   if (!mod) {
+    if (modName === 'maintenance') {
+      console.error('Maintenance mode requires the Enterprise maintenance module. Set OM_ENABLE_ENTERPRISE_MODULES=true and regenerate the app after enabling Enterprise.')
+      return 1
+    }
     console.error(`❌ Module not found: "${modName}"`)
     return 1
   }
@@ -2928,7 +3098,7 @@ export async function run(argv = process.argv) {
   }
   try {
     const commandExitCode = await runWithCapturedExitCode(async () => {
-      await cmd.run(rest)
+      await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
     })
     if (!quietGeneration && (modName !== 'deploy' || cmdName !== 'railway')) {
       const ms = Date.now() - started
