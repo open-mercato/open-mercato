@@ -85,6 +85,11 @@ function buildPersonDetailCacheKey(params: {
   scopedOrganizationIds: string[]
   interactionMode: 'canonical' | 'legacy'
   includeTokens: string[]
+<<<<<<< HEAD
+=======
+  cacheAccess: string
+  canViewCompanies: boolean
+>>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
 }): string {
   const include = [...params.includeTokens].sort((a, b) => a.localeCompare(b)).join('|') || 'none'
   const scoped = [...params.scopedOrganizationIds].sort((a, b) => a.localeCompare(b)).join('|') || 'null'
@@ -98,6 +103,11 @@ function buildPersonDetailCacheKey(params: {
     `scope=${scoped}`,
     `mode=${params.interactionMode}`,
     `include=${include}`,
+<<<<<<< HEAD
+=======
+    `view=${params.cacheAccess}`,
+    `companies=${params.canViewCompanies}`,
+>>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
   ].join(':')
 }
 
@@ -558,6 +568,27 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     // expensive sweeps below so a hit returns without touching the DB.
     const personDetailTenantId = person.tenantId ?? auth.tenantId ?? null
     const personDetailOrganizationId = person.organizationId ?? null
+<<<<<<< HEAD
+=======
+    const rbac = container.resolve<RbacService>('rbacService')
+    const personDetailScope = { tenantId: personDetailTenantId, organizationId: personDetailOrganizationId }
+    const canViewCompanies = await rbac.userHasAllFeatures(
+      auth.sub,
+      ['customers.companies.view'],
+      personDetailScope,
+    )
+    const { view, include, cacheAccess } = await resolveCustomerDetailView(
+      rbac, auth.sub, personDetailScope, _req,
+    )
+    profiler.mark('includes_parsed', { include: Array.from(include) })
+    const includeActivities = include.has('activities')
+    const includeAddresses = include.has('addresses')
+    const includeComments = include.has('comments')
+    const includeDeals = include.has('deals')
+    const includeInteractions = include.has('interactions')
+    const includeTodos = include.has('todos')
+    const plannedPreviewLimit = 5
+>>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
     const personDetailCache = isCrudCacheEnabled() ? resolveCrudCache(container) : null
     const personDetailCacheKey = personDetailCache
       ? buildPersonDetailCacheKey({
@@ -568,7 +599,13 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           selectedOrganizationId: (scope?.selectedId ?? auth.orgId) ?? null,
           scopedOrganizationIds: Array.isArray(scope?.filterIds) ? scope.filterIds : [],
           interactionMode,
+<<<<<<< HEAD
           includeTokens: Array.from(includeTokens),
+=======
+          includeTokens: Array.from(include),
+          cacheAccess,
+          canViewCompanies,
+>>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
         })
       : null
     const personDetailCacheTags = personDetailCache
@@ -586,12 +623,18 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     }
 
     const [profileResult, personCompanyLinks] = await Promise.all([
-      findOneWithDecryption(em, CustomerPersonProfile, { entity: person }, { populate: ['company'] }, { tenantId: person.tenantId ?? auth.tenantId ?? null, organizationId: person.organizationId ?? auth.orgId ?? null }),
-      loadPersonCompanyLinks(em, person),
+      findOneWithDecryption(
+        em,
+        CustomerPersonProfile,
+        { entity: person },
+        canViewCompanies ? { populate: ['company'] } : {},
+        { tenantId: personDetailTenantId, organizationId: person.organizationId ?? auth.orgId ?? null },
+      ),
+      canViewCompanies ? loadPersonCompanyLinks(em, person) : [],
     ])
     profile = profileResult
     profiler.mark('profile_loaded', { found: !!profile })
-    companies = summarizePersonCompanies(profile, personCompanyLinks)
+    companies = canViewCompanies ? summarizePersonCompanies(profile, personCompanyLinks) : []
 
     // Per-user email privacy (CRM email integration spec, "Layer 1 — DB filter"):
     // exclude private email interactions owned by other users from every read
@@ -910,6 +953,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
 
     const payload = {
       interactionMode,
+      canViewCompanies,
       person: {
         id: person.id,
         displayName: person.displayName,
@@ -945,7 +989,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             timezone: profile.timezone,
             linkedInUrl: profile.linkedInUrl,
             twitterUrl: profile.twitterUrl,
-            companyEntityId: profile.company ? (typeof profile.company === 'string' ? profile.company : profile.company.id) : null,
+            companyEntityId: canViewCompanies && profile.company
+              ? (typeof profile.company === 'string' ? profile.company : profile.company.id)
+              : null,
             updatedAt: profile.updatedAt.toISOString(),
           }
         : null,
@@ -1316,6 +1362,7 @@ const personDetailResponseSchema = z.object({
     }),
   ),
   isPrimary: z.boolean(),
+  canViewCompanies: z.boolean().optional(),
   companies: z.array(
     z.object({
       id: z.string().uuid(),
@@ -1340,7 +1387,11 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Fetch person with related data',
+<<<<<<< HEAD
       description: 'Returns a person customer record with optional related resources such as addresses, comments, activities, interactions, deals, and todos.',
+=======
+      description: 'Returns a person customer record with optional related resources such as addresses, comments, activities, interactions, deals, and todos. Related data, including linked company fields, is subject to the caller’s view permissions in the person’s organization.',
+>>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
       query: personDetailQuerySchema,
       responses: [
         { status: 200, description: 'Person detail payload', schema: personDetailResponseSchema },

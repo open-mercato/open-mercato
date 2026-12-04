@@ -36,6 +36,13 @@ const mockEm = {
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
+<<<<<<< HEAD
+=======
+    if (token === 'rbacService') return {
+      getGrantedFeatures: async () => ['customers.*'],
+      userHasAllFeatures: async () => true,
+    }
+>>>>>>> 9b2a635ba1 (fix(customers): enforce person linked-company permissions (#9350) (#10251))
     if (token === 'queryEngine') return { query: jest.fn(async () => ({ items: [] })) }
     return null
   }),
