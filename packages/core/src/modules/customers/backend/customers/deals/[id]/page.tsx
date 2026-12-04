@@ -174,6 +174,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
     [data],
   )
   const [selectedActivityEntityId, setSelectedActivityEntityId] = React.useState<string | null>(null)
+  const [selectedActivityDay, setSelectedActivityDay] = React.useState<Date | null>(null)
 
   React.useEffect(() => {
     setSelectedActivityEntityId((current) => {
@@ -528,8 +529,8 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                   dealId={data.deal.id}
                   onActivityCreated={() => { void handleActivityCreated() }}
                   runGuardedMutation={runMutationWithContext}
-                  onScheduleRequested={openSchedule}
                   refreshKey={activityRefreshKey}
+                  onSelectedDayChange={setSelectedActivityDay}
                 />
               ) : (
                 <EmptyState
@@ -547,7 +548,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                 loadFailed={plannedLoadFailed}
                 onRetryLoad={() => { void loadPlannedActivities() }}
                 onComplete={canManageActivities ? (interactionId) => { void handleMarkDone(interactionId) } : undefined}
-                onSchedule={canManageActivities && selectedActivityEntity ? () => openSchedule() : undefined}
+                onSchedule={canManageActivities && selectedActivityEntity ? () => openSchedule(selectedActivityDay ?? undefined) : undefined}
                 onEdit={canManageActivities ? handleEditActivity : undefined}
                 onCancel={canManageActivities ? (interactionId) => { void handleCancelActivity(interactionId) } : undefined}
               />

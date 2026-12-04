@@ -1,11 +1,8 @@
 import { expect, type Locator } from '@playwright/test'
 import { notificationMessages, openKeyboardNotification, test } from './helpers/keyboardFixtures'
 
-<<<<<<< HEAD
 export const integrationMeta = { dependsOnModules: ['dashboards'] }
 
-=======
->>>>>>> 192b883839 (fix(release): restore v0.10 scope and integration checks (#11600))
 async function expectWithinViewport(control: Locator, width: number) {
   await expect(control).toBeVisible()
   await expect.poll(async () => {
