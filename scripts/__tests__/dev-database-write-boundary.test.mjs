@@ -123,6 +123,23 @@ for (const file of devFiles) {
     assert.equal(childEnv.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, 'generated-key')
   })
 
+  for (const [label, commandArgs, expected] of [
+    ['greenfield --reinstall', ['initialize', '--', '--reinstall'], true],
+    ['setup --reinstall', ['initialize', '--reinstall'], true],
+    ['plain initialize', ['initialize', '--skip-if-initialized'], false],
+    ['migrations', ['db:migrate'], false],
+  ]) {
+    test(`${file}: the fresh-install key fill gets reinstall=${expected} for ${label}`, async () => {
+      let fillRequest
+      const context = testContext(source, {
+        async assertDatabaseWriteAllowed() { return { remote: false } },
+        async fillFreshInstallEncryptionKey(options) { fillRequest = options; return { status: 'skipped', reason: 'key-configured' } },
+      })
+      await context.guardDatabaseMutation(commandArgs, {})
+      assert.equal(fillRequest.reinstall, expected)
+    })
+  }
+
   test(`${file}: ordinary builds and disabled automatic migrations need no write acknowledgment`, async () => {
     let checked = false
     const context = testContext(source, {

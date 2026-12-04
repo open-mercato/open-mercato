@@ -1017,6 +1017,7 @@ async function guardDatabaseMutation(commandArgs, env = {}) {
     envPath: path.join(projectDir, '.env'),
     env: compatibility.settings,
     projectDir,
+    reinstall: commandArgs[0] === 'initialize' && commandArgs.includes('--reinstall'),
   })
   Object.assign(process.env, compatibility.settings)
   Object.assign(env, compatibility.settings)
