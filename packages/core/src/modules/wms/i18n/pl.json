@@ -59,6 +59,7 @@
   "wms.audit.pickTask.cancel": "Anuluj zadanie kompletacji",
   "wms.audit.packingTask.start": "Rozpocznij zadanie pakowania",
   "wms.audit.packingTask.complete": "Zakończ zadanie pakowania",
+  "wms.audit.packingTask.ship": "Wyślij zadanie pakowania",
   "wms.backend.asns.actions.create": "Utwórz ASN",
   "wms.backend.asns.actions.open": "Otwórz przyjęcie",
   "wms.backend.asns.actions.putawayQueue": "Kolejka rozlokowania",
