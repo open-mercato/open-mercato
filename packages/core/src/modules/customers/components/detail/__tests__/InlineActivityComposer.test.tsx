@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { InlineActivityComposer } from '../InlineActivityComposer'
@@ -29,67 +29,6 @@ describe('InlineActivityComposer', () => {
     jest.clearAllMocks()
   })
 
-  describe('activity time', () => {
-    const openedAt = new Date('2026-11-14T21:44:00.000Z')
-    const savedAt = new Date('2026-11-14T21:47:32.000Z')
-
-    beforeEach(() => {
-      jest.useFakeTimers({ now: openedAt })
-    })
-
-    afterEach(() => {
-      jest.useRealTimers()
-    })
-
-    it('shows the browser-local time and saves the current instant when the date is untouched', async () => {
-      renderWithProviders(<InlineActivityComposer entityType="deal" entityId="deal-1" />)
-
-      const localTime = openedAt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-      expect(screen.getByText(`Today, ${localTime}`)).toBeInTheDocument()
-
-      fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: 'Called the customer' } })
-      jest.setSystemTime(savedAt)
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
-      })
-
-      expect(apiCallOrThrow).toHaveBeenCalledWith('/api/customers/interactions', expect.objectContaining({
-        method: 'POST',
-        body: expect.stringContaining(`"occurredAt":"${savedAt.toISOString()}"`),
-      }))
-    })
-
-    it('saves an edited wall time in the browser time zone and resets to the default', async () => {
-      renderWithProviders(<InlineActivityComposer entityType="person" entityId="person-1" />)
-
-      const description = screen.getByRole('textbox', { name: 'Description' })
-      const chosenTime = '2026-11-14T12:35'
-      fireEvent.change(screen.getByLabelText(/Today,/), { target: { value: chosenTime } })
-      fireEvent.change(description, { target: { value: 'Earlier call' } })
-      jest.setSystemTime(savedAt)
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
-      })
-
-      expect(apiCallOrThrow).toHaveBeenLastCalledWith('/api/customers/interactions', expect.objectContaining({
-        body: expect.stringContaining(`"occurredAt":"${new Date(2026, 10, 14, 12, 35).toISOString()}"`),
-      }))
-      const localTime = savedAt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-      expect(screen.getByText(`Today, ${localTime}`)).toBeInTheDocument()
-
-      const nextSavedAt = new Date('2026-11-14T21:49:18.000Z')
-      fireEvent.change(description, { target: { value: 'Another call' } })
-      jest.setSystemTime(nextSavedAt)
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
-      })
-
-      expect(apiCallOrThrow).toHaveBeenLastCalledWith('/api/customers/interactions', expect.objectContaining({
-        body: expect.stringContaining(`"occurredAt":"${nextSavedAt.toISOString()}"`),
-      }))
-    })
-  })
-
   it('renders a 3-row autosize description textarea with an explicit label', () => {
     renderWithProviders(
       <InlineActivityComposer entityType="person" entityId="person-1" />,
@@ -100,8 +39,88 @@ describe('InlineActivityComposer', () => {
     }) as HTMLTextAreaElement
     expect(textarea).toBeInTheDocument()
     expect(textarea.rows).toBe(3)
-    expect(textarea.className).toEqual(expect.stringContaining('min-h-[72px]'))
+    expect(textarea.className).toEqual(expect.stringContaining('min-h-18'))
     expect(textarea.className).toEqual(expect.stringContaining('resize-none'))
+  })
+
+  describe('activity timestamps', () => {
+    beforeEach(() => {
+      jest.useFakeTimers()
+      jest.setSystemTime(new Date(2026, 0, 15, 12))
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    it.each([
+      { day: 13, status: 'done', timestampField: 'occurredAt' },
+      { day: 17, status: 'planned', timestampField: 'scheduledAt' },
+    ])('saves the selected date and time as $status on the active customer and deal', async ({ day, status, timestampField }) => {
+      const onActivityCreated = jest.fn()
+      const runGuardedMutation = jest.fn(<Result,>(operation: () => Promise<Result>) => operation())
+      renderWithProviders(
+        <InlineActivityComposer
+          entityType="company"
+          entityId="company-1"
+          dealId="deal-1"
+          onActivityCreated={onActivityCreated}
+          runGuardedMutation={runGuardedMutation}
+        />,
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Date and time' }))
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(`January ${day}`) }))
+      fireEvent.change(screen.getByLabelText('Hour'), { target: { value: '09' } })
+      fireEvent.change(screen.getByLabelText('Minute'), { target: { value: '30' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+      fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: 'Renewal call' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+
+      await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
+      const payload = {
+        entityId: 'company-1',
+        dealId: 'deal-1',
+        interactionType: 'call',
+        body: 'Renewal call',
+        status,
+        occurredAt: null,
+        scheduledAt: null,
+        [timestampField]: new Date(2026, 0, day, 9, 30).toISOString(),
+      }
+      expect(runGuardedMutation).toHaveBeenCalledWith(expect.any(Function), payload)
+      expect(apiCallOrThrow).toHaveBeenCalledWith('/api/customers/interactions', expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }))
+      expect(screen.getByRole('button', { name: 'Date and time' })).toHaveTextContent('Now')
+    })
+
+    it('uses the submit time when no date has been selected', async () => {
+      const onActivityCreated = jest.fn()
+      const runGuardedMutation = jest.fn(<Result,>(operation: () => Promise<Result>) => operation())
+      renderWithProviders(
+        <InlineActivityComposer
+          entityType="person"
+          entityId="person-1"
+          onActivityCreated={onActivityCreated}
+          runGuardedMutation={runGuardedMutation}
+        />,
+      )
+
+      const submitTime = new Date(2026, 0, 15, 12, 15, 24)
+      jest.setSystemTime(submitTime)
+      const description = screen.getByRole('textbox', { name: 'Description' })
+      fireEvent.change(description, { target: { value: 'Spoke to the customer' } })
+      fireEvent.keyDown(description, { key: 'Enter', ctrlKey: true })
+
+      await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
+      expect(runGuardedMutation).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
+        status: 'done',
+        occurredAt: submitTime.toISOString(),
+        scheduledAt: null,
+      }))
+    })
   })
 
   it('shows the MiniWeekCalendar by default (hideWeekPreview=false)', () => {
@@ -166,25 +185,13 @@ describe('InlineActivityComposer', () => {
     expect(screen.getByTestId('mini-week-calendar')).toBeInTheDocument()
   })
 
-  // #8382: at a 390px viewport the header row (title + action buttons) must wrap
-  // instead of forcing the page to scroll horizontally — the Button primitive is
-  // `whitespace-nowrap shrink-0`, so only the row's own layout can resolve this.
-  // jsdom has no layout engine, so this pins intent via the classes rather than
-  // measured overflow (covered by the Playwright spec for #8382 in __integration__).
-  it('allows the header row and its action buttons to wrap at narrow widths', () => {
-    renderWithProviders(
-      <InlineActivityComposer
-        entityType="deal"
-        entityId="deal-1"
-        onScheduleRequested={() => {}}
-      />,
-    )
+  it('lets the heading and save action share a wrapping row at narrow widths (#8382)', () => {
+    renderWithProviders(<InlineActivityComposer entityType="deal" entityId="deal-1" />)
 
     const saveButton = screen.getByRole('button', { name: /Save activity/i })
-    const buttonGroup = saveButton.parentElement as HTMLElement
-    expect(buttonGroup.className).toEqual(expect.stringContaining('flex-wrap'))
+    const headerRow = screen.getByRole('heading', { name: /Add activity/i }).parentElement
 
-    const headerRow = buttonGroup.parentElement as HTMLElement
-    expect(headerRow.className).toEqual(expect.stringContaining('flex-wrap'))
+    expect(headerRow).toContainElement(saveButton)
+    expect(headerRow).toHaveClass('flex-wrap')
   })
 })

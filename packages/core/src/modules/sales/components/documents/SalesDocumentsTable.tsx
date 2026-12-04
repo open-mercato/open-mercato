@@ -11,13 +11,13 @@ import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { formatDisplayDate, formatDisplayDateTime, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { buildCrudExportUrl, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { E } from '#generated/entities.ids.generated'
 import {
@@ -94,6 +94,7 @@ type SalesDocumentRow = {
   totalGrossExact?: string | null
   currency?: string | null
   date?: string | null
+  dateIsPlacedAt: boolean
   updatedAt?: string | null
 }
 
@@ -444,7 +445,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
     if (search.trim()) params.set('search', search.trim())
     const sort = sorting[0]
     if (sort?.id) {
-      params.set('sortField', sort.id)
+      params.set('sortField', sort.id === 'createdAt' ? 'documentDate' : sort.id)
       params.set('sortDir', sort.desc ? 'desc' : 'asc')
     }
     const channelSelection = normalizeChannelSelection(filterValues.channelId)
@@ -547,6 +548,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
         totalGrossExact: doc.grandTotalGrossAmountExact,
         currency: doc.currencyCode ?? null,
         date,
+        dateIsPlacedAt: placedAt !== null,
         updatedAt: doc.updatedAt ?? null,
       }, item)
     },
@@ -756,10 +758,13 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       id: 'createdAt',
       accessorKey: 'date',
       header: t('sales.documents.list.table.date', 'Date'),
-      cell: ({ row }) =>
-        row.original.date
-          ? <span className="text-xs text-muted-foreground">{formatDisplayDateTime(row.original.date, locale) ?? '—'}</span>
-          : <span className="text-xs text-muted-foreground">—</span>,
+      cell: ({ row }) => {
+        const { date, dateIsPlacedAt } = row.original
+        const displayDate = dateIsPlacedAt
+          ? formatDisplayDate(toUtcDateInputValue(date), locale)
+          : date && formatDisplayDateTime(date, locale)
+        return <span className="text-xs text-muted-foreground">{displayDate || '—'}</span>
+      },
     },
   ], [channelsEnabled, kind, locale, statusMap, t])
 

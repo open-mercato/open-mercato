@@ -122,15 +122,15 @@ export function resolveDefaultActivityStart(type: ActivityType, now: Date, timeZ
 }
 
 export function resolveActivityStartOnDay(type: ActivityType, selectedDate: Date, now: Date = new Date()): Date {
-  if (isSameLocalDay(selectedDate, now)) return resolveDefaultActivityStart(type, now)
-  if (selectedDate.getTime() > now.getTime()) {
-    const start = new Date(selectedDate)
-    start.setHours(type === 'task' ? TASK_DEFAULT_HOUR : NEXT_DAY_START_HOUR, 0, 0, 0)
-    return start
-  }
-  const start = resolveDefaultActivityStart(type, now)
-  start.setFullYear(selectedDate.getFullYear(), selectedDate.getMonth(), selectedDate.getDate())
-  return start
+  const timeZone = scheduleTimeZone()
+  const date = `${selectedDate.getFullYear()}-${padDatePart(selectedDate.getMonth() + 1)}-${padDatePart(selectedDate.getDate())}`
+  const today = toScheduleWallTime(now, timeZone).date
+  const defaultStart = resolveDefaultActivityStart(type, now, timeZone)
+  if (date === today) return defaultStart
+  const time = date > today
+    ? wallClock(date, (type === 'task' ? TASK_DEFAULT_HOUR : NEXT_DAY_START_HOUR) * 60).time
+    : toScheduleWallTime(defaultStart, timeZone).time
+  return scheduleWallTimeToInstant(date, time, timeZone) ?? defaultStart
 }
 
 function formatLocalDateInput(date: Date): string {
