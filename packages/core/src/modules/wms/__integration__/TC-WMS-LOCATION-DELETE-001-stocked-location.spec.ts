@@ -123,7 +123,8 @@ async function cleanupFixture(request: APIRequestContext, fixture: Fixture) {
   try {
     for (const [locationId, quantity] of fixture.stocked) {
       const { path, data } = stockRequest(fixture, locationId, 'adjust', quantity)
-      await apiRequest(request, 'POST', path, { token: fixture.token, data }).catch(() => undefined)
+      const response = await apiRequest(request, 'POST', path, { token: fixture.token, data })
+      expect.soft(response.ok(), `cleanup adjust of location ${locationId} failed with ${response.status()}`).toBeTruthy()
     }
     for (const locationId of fixture.locationIds) await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/locations', locationId)
     await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/warehouses', fixture.warehouseId)
