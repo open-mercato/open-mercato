@@ -1,5 +1,6 @@
 # Upgrade Notes
 
+<<<<<<< HEAD
 ## Message attachment participant access control (#11545)
 
 Attachments owned by or assigned to `messages:message` now enforce the `messages.message-attachments` owner access resolver across all attachment routes (`/api/attachments/file/:id`, `/api/attachments/image/:id/...`, `/api/attachments`, `/api/attachments/library`, `/api/attachments/library/:id`, `/api/attachments/transfer`, `/api/attachments/structure/:id`) and direct readers (`ai_assistant`, `messages` link helpers). Previously, any authenticated same-organization user with an attachment UUID could download or inspect another user's private internal message attachment.
@@ -367,6 +368,20 @@ now shares one read per entity and scope.
 - **For module authors:** `getRequestScopeSlot(slot, create)` from
   `@open-mercato/shared/lib/di/request-scope` gives other per-request memos the same
   lifetime. It returns `null` outside an owned request scope.
+=======
+## Notification mark-all-read follows the bell scope (#9244)
+
+`PUT /api/notifications/mark-all-read` now marks exactly the unread in-app
+notifications visible to the authenticated recipient in the selected tenant.
+With an organization selected, this includes its visible child organizations and
+tenant-wide notifications. With no organization selected and restricted organization
+access, notifications outside the visible organizations stay unread. The returned
+`count` and `notifications.read` events follow that same set. Direct
+`NotificationService.markAllAsRead` callers supplying only `organizationId` retain
+their existing behavior. No request or response fields change; no data migration
+is required. Integrations that expected a different bulk scope should use explicit
+per-notification actions for their intended set.
+>>>>>>> 192b883839 (fix(release): restore v0.10 scope and integration checks (#11600))
 
 ## Cart quantities must fit the existing storage precision (#10339)
 
