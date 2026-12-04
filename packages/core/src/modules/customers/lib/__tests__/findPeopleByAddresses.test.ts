@@ -139,11 +139,11 @@ describe('createInboundEmailContactLookup', () => {
     return {
       isEnabled: jest.fn(() => true),
       getEncryptedFieldNames: jest.fn(async () => ['primary_email']),
-      getDek: jest.fn(async (tenantId: string): Promise<TenantDek | null> => ({
+      getReadDeks: jest.fn(async (tenantId: string): Promise<TenantDek[]> => [{
         tenantId,
         key: Buffer.alloc(32).toString('base64'),
         fetchedAt: Date.now(),
-      })),
+      }]),
     }
   }
 
@@ -235,8 +235,8 @@ describe('createInboundEmailContactLookup', () => {
 
     await expect(lookup('alice@example.com', scope)).resolves.toBe('person-3')
     await expect(lookup('unknown@example.com', scope)).resolves.toBeUndefined()
-    expect(encryption.getDek).toHaveBeenCalledTimes(1)
-    expect(encryption.getDek).toHaveBeenCalledWith(scope.tenantId)
+    expect(encryption.getReadDeks).toHaveBeenCalledTimes(1)
+    expect(encryption.getReadDeks).toHaveBeenCalledWith(scope.tenantId)
   })
 
   it('retries the lookup after the tenant key becomes available', async () => {
@@ -244,7 +244,7 @@ describe('createInboundEmailContactLookup', () => {
       .mockResolvedValueOnce([{ id: 'person-1', primaryEmail: unreadableEmail }])
       .mockResolvedValueOnce([{ id: 'person-1', primaryEmail: 'alice@example.com' }])
     const encryption = mockEncryption()
-    encryption.getDek.mockImplementationOnce(async () => null)
+    encryption.getReadDeks.mockImplementationOnce(async () => [])
     const lookup = createInboundEmailContactLookup(em, encryption)
 
     await expect(lookup('alice@example.com', scope)).rejects.toThrow('CRM contact email decryption is unavailable')
@@ -258,6 +258,6 @@ describe('createInboundEmailContactLookup', () => {
     const lookup = createInboundEmailContactLookup(em, encryption)
 
     await expect(lookup('alice@example.com', scope)).rejects.toThrow('CRM contact email decryption is unavailable')
-    expect(encryption.getDek).not.toHaveBeenCalled()
+    expect(encryption.getReadDeks).not.toHaveBeenCalled()
   })
 })

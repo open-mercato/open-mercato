@@ -115,7 +115,7 @@ export async function findPeopleByAddresses(
 const INBOUND_EMAIL_CONTACT_PAGE_SIZE = 100
 const logger = createLogger('customers').child({ component: 'inbound-email-contact-lookup' })
 
-type ContactEmailEncryption = Pick<TenantDataEncryptionService, 'isEnabled' | 'getEncryptedFieldNames' | 'getDek'>
+type ContactEmailEncryption = Pick<TenantDataEncryptionService, 'isEnabled' | 'getEncryptedFieldNames' | 'getReadDeks'>
 
 type ContactScope = { tenantId: string; organizationId: string | null }
 
@@ -175,7 +175,7 @@ async function loadInboundEmailContacts(
             ? await encryption.getEncryptedFieldNames('customers:customer_entity', scope.tenantId, scope.organizationId, { em })
             : []
           const hasEmailPolicy = fields.includes('primary_email') || fields.includes('primaryEmail')
-          if (!hasEmailPolicy || !(await encryption?.getDek(scope.tenantId))) {
+          if (!hasEmailPolicy || !(await encryption?.getReadDeks(scope.tenantId))?.length) {
             throw new Error('[internal] CRM contact email decryption is unavailable')
           }
           firstUnreadablePersonId = person.id
