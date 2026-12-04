@@ -24,4 +24,4 @@ Phase 1: check, rule, CI step and markers.
 
 ### Phase 1: Deprecation removal version
 
-- [ ] 1.1 Add the check, the rule, the CI step and the markers
+- [x] 1.1 Add the check, the rule, the CI step and the markers — 7294c51f5b
