@@ -1,6 +1,5 @@
 import { Pool } from 'pg'
 import { configureDatabasePool, type DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
-import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { provisionDeclaredDatabaseStorage } from '@open-mercato/shared/lib/db/declarations'
 import { resolveTenantMaintenanceUrl, type TenantBoundaryConfiguration } from './config'
@@ -23,8 +22,8 @@ export function createTenantMigrationHooks(
     const runtimeUrl = env.DATABASE_URL!
     const expectedRuntimeRole = decodeURIComponent(new URL(runtimeUrl).username)
     const poolOptions = { max: 1, connectionTimeoutMillis: 5000, statement_timeout: 30000, ssl: getSslConfig() }
-    const maintenancePool = new Pool({ ...poolOptions, connectionString: maintenanceUrl, ...getPgSessionConfig(env) })
-    const runtimePool = new Pool({ ...poolOptions, connectionString: runtimeUrl, ...getPgSessionConfig(env) })
+    const maintenancePool = new Pool({ ...poolOptions, connectionString: maintenanceUrl })
+    const runtimePool = new Pool({ ...poolOptions, connectionString: runtimeUrl })
     let lifecycle: DatabasePoolLifecycle | undefined
     try {
       lifecycle = configureDatabasePool(maintenancePool, { id: 'migration-maintenance', purpose: 'maintenance', tables: [] })

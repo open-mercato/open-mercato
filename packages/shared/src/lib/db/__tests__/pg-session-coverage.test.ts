@@ -7,14 +7,15 @@ import { join, relative, sep } from 'node:path'
  * and its `date_trunc` / `CURRENT_DATE` results disagree with the rest of the app.
  *
  * Scope: package `src/` trees, excluding tests, benchmarks, Playwright helpers and one-off
- * migration scripts, none of which serve application traffic. Backup connections pin UTC
- * independently to produce deterministic database dumps.
+ * migration scripts and tenant boundary migration hooks, none of which serve application
+ * traffic. Backup connections pin UTC independently to produce deterministic database dumps.
  */
 const repoRoot = join(__dirname, '..', '..', '..', '..', '..', '..')
 const packagesRoot = join(repoRoot, 'packages')
 const SOURCE_FILE = /\.(ts|tsx|mts|mjs|js)$/
 const EXCLUDED_SEGMENTS = new Set(['__tests__', '__integration__', '__benchmarks__', 'migrations', 'node_modules', 'dist', 'template'])
 const IMPORTS_PG = /from\s+['"]pg['"]|import\(\s*['"]pg['"]\s*\)|require\(\s*['"]pg['"]\s*\)/
+const TENANT_BOUNDARY_MIGRATION_HOOKS = join(packagesRoot, 'enterprise/src/lib/rls/runtime/migrations.ts')
 const BACKUP_POSTGRES_ENGINE = join(packagesRoot, 'enterprise/src/modules/backups/lib/engine/postgres.ts')
 const CONNECTION = /new\s+(?:pg\.)?(Pool|Client)\s*\(/g
 
@@ -75,7 +76,7 @@ describe('raw pg connections carry the Postgres session time zone', () => {
           return false
         }
       })
-    const files = packageSources.flatMap(listSourceFiles)
+    const files = packageSources.flatMap(listSourceFiles).filter((file) => file !== TENANT_BOUNDARY_MIGRATION_HOOKS)
     const violations = files.flatMap((file) => {
       const source = readFileSync(file, 'utf8')
       const hasFixedBackupTimeZone = file === BACKUP_POSTGRES_ENGINE && /-c timezone=UTC\b/.test(source)
