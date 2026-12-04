@@ -9,7 +9,7 @@ import {
   hashForLookup,
   isEncryptedPayloadShape,
 } from './aes'
-import { createKmsService, resolveVaultRecoveryCooldownMs, type KmsService, type TenantDek } from './kms'
+import { createKmsService, resolveEncryptionRetryAfterSeconds, resolveVaultRecoveryCooldownMs, type KmsService, type TenantDek } from './kms'
 import { isTenantDataEncryptionEnabled, isEncryptionDebugEnabled, resolveEncryptionUnavailablePolicy } from './toggles'
 import { readSelectedKmsDriverId } from './kms-driver'
 import { EncryptionUnavailableError, isEncryptionUnavailableError } from './encryptionUnavailableError'
@@ -335,8 +335,8 @@ function isKmsDriverSelected(): boolean {
   }
 }
 
-function encryptionRetryAfterSeconds(): number {
-  return Math.max(1, Math.ceil(resolveVaultRecoveryCooldownMs() / 1000))
+function encryptionRetryAfterSeconds(): number | null {
+  return resolveEncryptionRetryAfterSeconds()
 }
 
 const PLAINTEXT_WRITE_WARN_CAP = 5000

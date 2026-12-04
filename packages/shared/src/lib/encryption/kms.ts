@@ -31,6 +31,17 @@ export function resolveVaultRecoveryCooldownMs(): number {
   return resolveTimeoutMs(parsed, DEFAULT_VAULT_RECOVERY_COOLDOWN_MS)
 }
 
+/**
+ * `Retry-After` seconds for an `EncryptionUnavailableError`: the Vault recovery cooldown while a
+ * remote key store (Vault or a selected KMS driver) is configured, so clients retry after it may
+ * have recovered; `null` when no key store is configured, where retrying cannot help.
+ */
+export function resolveEncryptionRetryAfterSeconds(): number | null {
+  const remoteKeyStore = Boolean(process.env.VAULT_ADDR?.trim()) || describeKmsDriverSelection().kind === 'driver'
+  if (!remoteKeyStore) return null
+  return Math.max(1, Math.ceil(resolveVaultRecoveryCooldownMs() / 1000))
+}
+
 export type TenantDek = {
   tenantId: string
   key: string // base64

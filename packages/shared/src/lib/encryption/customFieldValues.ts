@@ -8,7 +8,7 @@ import {
   type DecryptStatus,
 } from './tenantDataEncryptionService'
 import { EncryptionUnavailableError, isEncryptionUnavailableError } from './encryptionUnavailableError'
-import { resolveVaultRecoveryCooldownMs } from './kms'
+import { resolveEncryptionRetryAfterSeconds } from './kms'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from './toggles'
 
 const logger = createLogger('shared').child({ component: 'encryption' })
@@ -129,8 +129,8 @@ async function resolveWriteDekKey(
   return key
 }
 
-function retryAfterSeconds(): number {
-  return Math.max(1, Math.ceil(resolveVaultRecoveryCooldownMs() / 1000))
+function retryAfterSeconds(): number | null {
+  return resolveEncryptionRetryAfterSeconds()
 }
 
 /** @internal Seeds a per-call key cache with the write key a caller already resolved. */

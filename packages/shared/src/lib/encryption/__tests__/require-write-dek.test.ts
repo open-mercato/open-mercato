@@ -88,7 +88,8 @@ describe('requireWriteDek', () => {
     expect((await service.requireWriteDek('tenant-a'))?.key).toBe(keyA)
   })
 
-  it('rejects with a 503 and Retry-After under the default reject policy', async () => {
+  it('rejects with a 503 and no Retry-After when no remote key store is configured', async () => {
+    delete process.env.VAULT_ADDR
     const { service } = buildService(stubKms({}))
     const error = await service.requireWriteDek('tenant-x').catch((err: unknown) => err)
     expect(isEncryptionUnavailableError(error)).toBe(true)
@@ -96,7 +97,19 @@ describe('requireWriteDek', () => {
       status: 503,
       body: { error: 'api.errors.serviceUnavailable', code: 'ENCRYPTION_UNAVAILABLE' },
     })
-    expect((error as { headers?: Record<string, string> }).headers?.['Retry-After']).toMatch(/^\d+$/)
+    expect((error as { headers?: Record<string, string> }).headers).toBeUndefined()
+  })
+
+  it('adds Retry-After to the 503 while Vault is configured', async () => {
+    process.env.VAULT_ADDR = 'http://127.0.0.1:8200'
+    try {
+      const { service } = buildService(stubKms({}))
+      const error = await service.requireWriteDek('tenant-x').catch((err: unknown) => err)
+      expect(isEncryptionUnavailableError(error)).toBe(true)
+      expect((error as { headers?: Record<string, string> }).headers?.['Retry-After']).toMatch(/^\d+$/)
+    } finally {
+      delete process.env.VAULT_ADDR
+    }
   })
 
   it('returns null and warns once per key under the plaintext policy', async () => {
