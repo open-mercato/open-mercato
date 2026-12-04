@@ -124,6 +124,27 @@ test('wrong keys, missing keys and unavailable KMS all reject with transaction r
   }
 })
 
+test('a row sealed with the derived read key opens when the KMS lists read keys', async () => {
+  const derived = Buffer.alloc(32, 3).toString('base64')
+  const derivedSealed = encryptWithAesGcm('outage-fixture', derived).raw
+  const input = fixture([{ tenant_id: tenant, value: derivedSealed }, { tenant_id: tenant, value: sealed }])
+  const readKeyLookups = []
+  input.kms.getTenantReadDeks = async (keyId) => { readKeyLookups.push(keyId); return [{ key: correct }, { key: derived }] }
+  assert.equal(await inspectEncryptionCompatibility(input), 'verified')
+  assert.deepEqual(readKeyLookups, [tenant])
+  assert.equal(input.queries.at(-1), 'ROLLBACK')
+})
+
+test('a row no listed read key opens still rejects, and a KMS without read keys stays single-key', async () => {
+  const derivedSealed = encryptWithAesGcm('outage-fixture', Buffer.alloc(32, 3).toString('base64')).raw
+  const listed = fixture([{ tenant_id: tenant, value: derivedSealed }])
+  listed.kms.getTenantReadDeks = async () => [{ key: correct }, { key: wrong }]
+  await assert.rejects(inspectEncryptionCompatibility(listed))
+  const singleKey = fixture([{ tenant_id: tenant, value: derivedSealed }])
+  await assert.rejects(inspectEncryptionCompatibility(singleKey))
+  assert.deepEqual(singleKey.keyReads, [tenant])
+})
+
 test('scalar tables discard non-candidate rows before JSON projection and retain tenant scope discovery', async () => {
   const input = fixture([{ tenant_id: tenant, value: sealed }])
   assert.equal(await inspectEncryptionCompatibility(input), 'verified')
