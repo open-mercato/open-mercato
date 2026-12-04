@@ -19,6 +19,7 @@ import {
   deriveActionLogProjection,
 } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   TenantDataEncryptionService,
@@ -243,13 +244,15 @@ export class ActionLogService {
     try {
       const tenantId = readString(entry, 'tenantId', 'tenant_id')
       const organizationId = readString(entry, 'organizationId', 'organization_id')
-      const dek = await this.tenantEncryptionService.getDek(tenantId)
+      const deks = await resolveServiceReadDeks(this.tenantEncryptionService, tenantId)
       const deepDecrypt = (value: unknown): unknown => {
-        if (!dek) return value
+        if (!deks.length) return value
         if (typeof value === 'string' && value.split(':').length === 4 && value.endsWith(':v1')) {
-          const decrypted = decryptWithAesGcm(value, dek.key)
-          if (decrypted === null) return value
-          return parseDecryptedFieldValue(decrypted)
+          for (const dek of deks) {
+            const decrypted = decryptWithAesGcm(value, dek.key)
+            if (decrypted !== null) return parseDecryptedFieldValue(decrypted)
+          }
+          return value
         }
         if (Array.isArray(value)) return value.map((item) => deepDecrypt(item))
         if (value && typeof value === 'object') {

@@ -36,14 +36,17 @@ import {
   encryptWithAesGcm,
   isEncryptedPayloadShape,
 } from '@open-mercato/shared/lib/encryption/aes'
+import {
+  canResolveServiceWriteDek,
+  resolveServiceReadDeks,
+  resolveServiceWriteDek,
+  type TenantKeyService,
+} from '@open-mercato/shared/lib/encryption/serviceKeys'
 
 /** The subset of `TenantDataEncryptionService` this needs. */
-type EncryptionServiceLike = {
+type EncryptionServiceLike = TenantKeyService & {
   isEnabled(): boolean
-  getDek(tenantId: string | null | undefined): Promise<{ key: string } | null>
   createDek(tenantId: string): Promise<{ key: string } | null>
-  /** Current key first, then any key still accepted for reads (mid-rotation). Optional on older services. */
-  getReadDeks?(keyId: string | null | undefined): Promise<Array<{ key: string }>>
 }
 
 export type AdapterSecretField = { name: string; secret?: boolean }
@@ -77,6 +80,10 @@ function resolveEncryptionService(container: AwilixContainer): EncryptionService
  * write path does (`customEntityDoc`, the entity subscriber). Reads and the
  * pre-save preview never provision: creating key material is a KMS state
  * change, not a lookup (#5950).
+ *
+ * A DI replacement without `getWriteDek()` keeps working through `getDek()`. An
+ * enabled service with neither is a wiring error, not "no key": the save throws
+ * instead of degrading to plaintext, and the preview answers "not encrypted".
  */
 async function resolveDek(
   container: AwilixContainer,
@@ -85,8 +92,14 @@ async function resolveDek(
 ): Promise<string | null> {
   const service = resolveEncryptionService(container)
   if (!service || !service.isEnabled() || !tenantId) return null
+  if (!canResolveServiceWriteDek(service)) {
+    if (!options.createIfMissing) return null
+    throw new Error(
+      '[internal] tenantEncryptionService has neither getWriteDek() nor getDek(); refusing to store web-search adapter secrets in plaintext',
+    )
+  }
   try {
-    const existing = await service.getDek(tenantId)
+    const existing = await resolveServiceWriteDek(service, tenantId)
     if (existing?.key) return existing.key
     if (!options.createIfMissing) return null
     const created = await service.createDek(tenantId)
@@ -105,11 +118,7 @@ async function resolveReadDeks(container: AwilixContainer, tenantId: string | nu
   const service = resolveEncryptionService(container)
   if (!service || !service.isEnabled() || !tenantId) return []
   try {
-    if (typeof service.getReadDeks === 'function') {
-      return (await service.getReadDeks(tenantId)).map((dek) => dek.key).filter((key) => !!key)
-    }
-    const current = await service.getDek(tenantId)
-    return current?.key ? [current.key] : []
+    return (await resolveServiceReadDeks(service, tenantId)).map((dek) => dek.key).filter((key) => !!key)
   } catch {
     return []
   }
