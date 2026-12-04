@@ -123,6 +123,7 @@
   "data_exit.notifications.completed.title": "Exportación de datos finalizada",
   "data_exit.notifications.failed.body": "Su exportación de datos falló ({errorCode}). Las partes selladas se conservan y la ejecución puede reanudarse.",
   "data_exit.notifications.failed.title": "La exportación de datos falló",
+  "data_exit.optionalRequires.scheduler": "Exportaciones de datos programadas y limpieza automática de archivos caducados",
   "data_exit.scope.organization": "Una organización",
   "data_exit.scope.tenant": "Todo el inquilino",
   "data_exit.settings.section": "Datos y cumplimiento",

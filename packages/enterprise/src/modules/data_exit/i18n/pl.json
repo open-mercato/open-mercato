@@ -123,6 +123,7 @@
   "data_exit.notifications.completed.title": "Eksport danych zakończony",
   "data_exit.notifications.failed.body": "Eksport danych nie powiódł się ({errorCode}). Zamknięte części zostają zachowane, a eksport można wznowić.",
   "data_exit.notifications.failed.title": "Eksport danych nie powiódł się",
+  "data_exit.optionalRequires.scheduler": "Zaplanowane eksporty danych i automatyczne usuwanie wygasłych archiwów",
   "data_exit.scope.organization": "Jedna organizacja",
   "data_exit.scope.tenant": "Cały tenant",
   "data_exit.settings.section": "Dane i zgodność",

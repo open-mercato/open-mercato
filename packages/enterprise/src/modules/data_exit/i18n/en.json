@@ -123,6 +123,7 @@
   "data_exit.notifications.completed.title": "Data exit finished",
   "data_exit.notifications.failed.body": "Your data exit failed ({errorCode}). Sealed parts are kept and the run can be resumed.",
   "data_exit.notifications.failed.title": "Data exit failed",
+  "data_exit.optionalRequires.scheduler": "Scheduled data exits and automatic cleanup of expired archives",
   "data_exit.scope.organization": "One organization",
   "data_exit.scope.tenant": "Whole tenant",
   "data_exit.settings.section": "Data & compliance",

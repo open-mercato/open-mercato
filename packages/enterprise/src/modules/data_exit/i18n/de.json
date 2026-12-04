@@ -123,6 +123,7 @@
   "data_exit.notifications.completed.title": "Datenexport abgeschlossen",
   "data_exit.notifications.failed.body": "Ihr Datenexport ist fehlgeschlagen ({errorCode}). Versiegelte Teile bleiben erhalten und der Lauf kann fortgesetzt werden.",
   "data_exit.notifications.failed.title": "Datenexport fehlgeschlagen",
+  "data_exit.optionalRequires.scheduler": "Geplante Datenexporte und automatische Bereinigung abgelaufener Archive",
   "data_exit.scope.organization": "Eine Organisation",
   "data_exit.scope.tenant": "Gesamter Mandant",
   "data_exit.settings.section": "Daten & Compliance",
