@@ -7803,3 +7803,9 @@ grants before delegating these administrative changes. No schema migration is
 required. These checks also apply to self-edits of user ACL overrides.
 See the [grant ceiling specification](.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
 and [@kmrosiek’s waiver decision](https://github.com/open-mercato/open-mercato/pull/10828#issuecomment-7258656190).
+
+## API-key cost 12 and verification throttling (#3811, carry-forward of #8376)
+
+New API-key hashes use bcrypt cost 12; existing keys remain valid without rotation or migration. Application/MCP API-key verification and public agent OAuth verification now run in isolated per-process admission lanes with fixed-size per-key/per-client buckets and bounded per-lane work budgets (with no comparison-result cache), so public OAuth dummy checks or single-key brute-force traffic cannot starve unrelated API-key or MCP clients. Clients can receive 429 with Retry-After when verification capacity is exhausted and should retry accordingly. Internal consumers must propagate ApiKeyVerificationRateLimitError as temporary overload, never treat it as a bad credential or rotate keys because of it. The standard request-authentication cache remains compatible but is not the DoS protection. Deploy every app/MCP process; retain ingress rate limiting for distributed traffic and database/connection pressure. See `.ai/specs/2026-11-06-api-key-bcrypt12-rate-limiting.md` for capacity and residual-risk details.
+
+Internal business-rule/workflow calls now honor explicitly marked API-key authentication-capacity rejections with bounded retries and the same temporary key. Generic handler 429s, authorization errors and network failures receive no additional transport retries. Workflow redirect guards remain; CALL_OPEN_MERCATO now refuses redirect responses to preserve the retry marker's origin. Existing caller timeouts still apply.
