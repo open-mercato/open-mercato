@@ -187,13 +187,16 @@ describe('search_query tool', () => {
       expect(viewer.auth).not.toHaveProperty('userId')
     })
 
-    it('uses the re-validated organization, not the raw context organization', async () => {
+    it('keeps the actor organization separate from the re-validated search allowlist', async () => {
       const orgScope = makeOrgScopeResolver({ aclOrganizations: ['org-2'] })
       const { ctx, mockSearch } = makeCtx({ organizationId: 'org-9', orgScope })
 
       await queryTool.handler({ query: 'widget' }, ctx)
 
-      expect(mockSearch.mock.calls[0][1].viewer.auth.orgId).toBeNull()
+      const options = mockSearch.mock.calls[0][1]
+      expect(options.organizationId).toBeUndefined()
+      expect(options.organizationIds).toEqual(['org-2'])
+      expect(options.viewer.auth.orgId).toBe('org-9')
     })
   })
 })
