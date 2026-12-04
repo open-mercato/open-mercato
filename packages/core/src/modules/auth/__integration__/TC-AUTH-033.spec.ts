@@ -155,6 +155,86 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
     }
   })
 
+  /**
+   * The CLI runs in its own process and writes role_acls directly. The app
+   * keeps per-user ACL entries in the shared cache, so without invalidation a
+   * denied request stays denied after the sync until the entry expires.
+   */
+  test('makes the restored grant effective for the running app without a cache purge', async ({ request }) => {
+    test.setTimeout(150_000)
+    const repairedFeature = 'customers.companies.view'
+    const gatedPath = '/api/customers/companies?pageSize=1'
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const employeeToken = await getAuthToken(request, 'employee')
+    const { tenantId } = getTokenScope(employeeToken)
+    expect(tenantId).toBeTruthy()
+
+    const rolesResponse = await apiRequest(request, 'GET', '/api/auth/roles?pageSize=100&search=employee', {
+      token: superadminToken,
+    })
+    expect(rolesResponse.status()).toBe(200)
+    const rolesBody = await readJsonSafe<{
+      items?: Array<{ id?: string; name?: string; tenantId?: string | null }>
+    }>(rolesResponse)
+    const employeeRole = (rolesBody?.items ?? []).find((r) => r.name === 'employee' && r.tenantId === tenantId)
+    expect(employeeRole?.id, 'employee role not found for this tenant').toBeTruthy()
+    const employeeRoleId = employeeRole!.id!
+
+    const aclPath = `/api/auth/roles/acl?roleId=${encodeURIComponent(employeeRoleId)}&tenantId=${encodeURIComponent(tenantId)}`
+    const beforeResponse = await apiRequest(request, 'GET', aclPath, { token: superadminToken })
+    expect(beforeResponse.status()).toBe(200)
+    const beforeBody = await readJsonSafe<RoleAclResponse>(beforeResponse)
+    const originalFeatures = Array.isArray(beforeBody?.features) ? beforeBody!.features! : []
+    const originalIsSuperAdmin = !!beforeBody?.isSuperAdmin
+    const originalOrganizations = beforeBody?.organizations ?? null
+    expect(originalFeatures, `employee defaults must grant ${repairedFeature}`).toContain(repairedFeature)
+
+    try {
+      const revokeResponse = await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
+        token: superadminToken,
+        data: {
+          roleId: employeeRoleId,
+          tenantId,
+          features: originalFeatures.filter((feature) => feature !== repairedFeature),
+          isSuperAdmin: originalIsSuperAdmin,
+          organizations: originalOrganizations,
+        },
+      })
+      expect(revokeResponse.status(), 'revoking the employee grant must succeed').toBe(200)
+
+      // Warm the shared cache with the denied ACL: two calls, so the second one
+      // is answered from the cached entry.
+      const deniedResponse = await apiRequest(request, 'GET', gatedPath, { token: employeeToken })
+      expect(deniedResponse.status(), 'employee must be denied after the revoke').toBe(403)
+      const cachedDeniedResponse = await apiRequest(request, 'GET', gatedPath, { token: employeeToken })
+      expect(cachedDeniedResponse.status()).toBe(403)
+
+      const output = runMercato(['auth', 'sync-role-acls', '--tenant', tenantId])
+      expect(output).toContain(`Synced role ACLs for tenant ${tenantId}`)
+
+      const restoredAclResponse = await apiRequest(request, 'GET', aclPath, { token: superadminToken })
+      const restoredAcl = await readJsonSafe<RoleAclResponse>(restoredAclResponse)
+      expect(restoredAcl?.features ?? [], 'sync-role-acls must restore the employee default').toContain(repairedFeature)
+
+      const grantedResponse = await apiRequest(request, 'GET', gatedPath, { token: employeeToken })
+      expect(
+        grantedResponse.status(),
+        'the running app must see the restored grant right after the CLI sync, without a cache purge',
+      ).toBe(200)
+    } finally {
+      await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
+        token: superadminToken,
+        data: {
+          roleId: employeeRoleId,
+          tenantId,
+          features: originalFeatures,
+          isSuperAdmin: originalIsSuperAdmin,
+          organizations: originalOrganizations,
+        },
+      }).catch(() => null)
+    }
+  })
+
   test('is idempotent — second run adds no new ACL changes and exits cleanly', async ({ request }) => {
     test.setTimeout(120_000)
     const adminToken = await getAuthToken(request, 'admin')
