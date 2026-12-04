@@ -91,6 +91,73 @@ Once connected the channel shows **Connected**, and new Inbox mail appears withi
 
 ---
 
+## Part 4 — Import Outlook contacts into the CRM (optional)
+
+Users can pick contacts from their own Outlook address book and import them as **People** in the CRM, optionally linked to a matching or new **Company**. The import is selective (nothing is copied until the user chooses contacts) and one-way: Open Mercato only reads contacts and never writes anything back to Outlook.
+
+:::warning Lawful basis
+Importing contacts from a mailbox into a shared CRM is a personal-data processing decision. Enable this feature only once your organization has a lawful basis for it (typically legitimate interest for B2B contacts) and mentions it in its privacy notice.
+:::
+
+### 1. Add the permission in Entra ID
+
+In the app registration from Part 1: **API permissions → Add a permission → Microsoft Graph → Delegated permissions → `Contacts.Read`**. Grant admin consent again if your tenant blocks user consent. Only the read-only `Contacts.Read` permission is requested, never `Contacts.ReadWrite`.
+
+### 2. Enable it in Open Mercato
+
+**Integrations → Microsoft 365 → Credentials** → turn on **Enable Outlook contacts import** and save. With the switch off (the default), the requested permissions stay exactly as in Part 1.
+
+Existing tenants also need the new permission on their default roles:
+
+```bash
+yarn mercato auth sync-role-acls
+```
+
+The permission is **Import contacts from Microsoft 365** (`channel_ms365.contacts.import`). Reviewing contacts also needs `customers.people.view` and `customers.companies.view`; importing needs `customers.people.manage`, and creating companies needs `customers.companies.manage`.
+
+### 3. Users reconnect once
+
+Mailboxes connected before the switch was turned on do not carry `Contacts.Read` yet. The review page shows **Reconnect Microsoft 365**; signing in again grants the permission and keeps the existing channel and its mail sync.
+
+### 4. Review and import
+
+**Customers → People → Import from Outlook** opens the review page. It reads the user's Outlook contacts page by page, straight from Microsoft Graph, and shows for each contact:
+
+- whether it is **new**, already **exists** in the CRM (same email), or was **imported** before;
+- a **company decision**: link to a company whose **Domain** field matches the contact's email domain (the website field is not used), create a new company named after the Outlook company field or the domain, choose another company, or no company.
+
+Personal email domains such as `gmail.com` or `wp.pl` never suggest a company. Administrators adjust that list under **Settings → Module Configs → Customers → Free-mail domains** (exclude a default or add your own). The user's own company domain is never suggested either.
+
+:::tip Encrypted tenants: backfill the lookup hashes
+With tenant data encryption on, matching by email and company domain uses keyed lookup hashes. Records created before those hashes existed are only found by a bounded scan of the newest 500 people or companies, so older matches can be missed until you run `yarn mercato customers lookup-hashes:backfill` for each organization. See [Backfilling CRM email and company domain lookup hashes](/user-guide/encryption#backfilling-crm-email-and-company-domain-lookup-hashes).
+:::
+
+Select contacts (up to 500 per import, across pages), click **Import N contacts** and confirm. The import runs in the background and shows progress in the top bar; it can be cancelled while it runs. When it finishes, the page lists the outcome of every contact with links to the created people and companies, and **Open imported people** opens the People list filtered to them. The page address keeps the import, so going back to it (or reloading) shows the same results. A contact that looks like an earlier, interrupted import of the same person is reported as a possible duplicate; **Import anyway** imports it after confirmation.
+
+Imported people get the source `ms365_contacts` (an entry in the customers *Source* dictionary, created on the first import, which administrators can relabel) and the importing user as owner. As with people created by hand, an imported job title also adds an entry to the *Job title* dictionary.
+
+### What is stored
+
+- Nothing from Outlook is stored until a user imports a contact. The contact list is read live from Graph.
+- While an import runs, the selected items (names and company names the user entered) are stored, encrypted when tenant data encryption is on (`TENANT_DATA_ENCRYPTION`, on by default), and cleared as soon as the job ends. Finished import records keep only outcome codes and record ids. They are deleted after 180 days by a daily retention job that the scheduler runs for each organization; without the scheduler, expired records are deleted the next time someone in the organization imports contacts.
+- For each imported contact, a link between the Outlook contact id and the CRM person prevents importing it twice. Deleting the person deletes the link. Undoing that delete restores the person but not the link: a contact with an email is still recognized by its email, but a contact **without an email** can then be imported a second time.
+
+### Withdrawing the permission
+
+Turning **Enable Outlook contacts import** off stops new and queued imports, but users who connected while it was on keep `Contacts.Read` in their stored grant, and every token refresh requests it again. Withdraw it in this order:
+
+1. Turn **Enable Outlook contacts import** off.
+2. Have every affected user reconnect Microsoft 365, so their new grant no longer includes `Contacts.Read`.
+3. Only then remove `Contacts.Read` from the Entra app registration.
+
+If you revoke the Entra grant first, token refresh fails with a consent error and the user's mail channel switches to **Needs reconnection** until they reconnect.
+
+### Throughput
+
+Imports run on the `channel-ms365-contacts-import` queue, with 4 parallel imports per worker by default. Set `OM_CHANNEL_MS365_CONTACTS_IMPORT_CONCURRENCY` **before** running `yarn generate` (the value is captured into the generated worker registry), or start the worker with `--concurrency=<n>` (for example `yarn mercato queue worker channel-ms365-contacts-import --concurrency=2`). Under `worker --all`, `OM_WORKERS_DB_CONNECTION_BUDGET` may lower it.
+
+---
+
 ## Troubleshooting
 
 ### Channel flips to **Needs reconnection**

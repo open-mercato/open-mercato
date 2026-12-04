@@ -189,6 +189,50 @@ describe('Ms365ChannelAdapter OAuth flow', () => {
     expect(Array.isArray(result.extra?.scopes)).toBe(true)
   })
 
+  it('requests Contacts.Read on the consent path only when the tenant opted into contacts import', async () => {
+    const seen: string[][] = []
+    setMicrosoftOAuthClient(
+      stubOAuth({
+        buildAuthorizeUrl: (input) => {
+          seen.push(input.scopes)
+          return `https://login.microsoftonline.com/${input.tenantId}/oauth2/v2.0/authorize?state=${input.state}`
+        },
+      }),
+    )
+    const build = (credentials: Record<string, unknown>) =>
+      getMs365ChannelAdapter().buildOAuthAuthorizeUrl!({ state: 's', nonce: 'n', redirectUri: 'https://x/cb', credentials, scope })
+    await build(clientCredentials)
+    await build({ ...clientCredentials, contactsImportEnabled: false })
+    await build({ ...clientCredentials, contactsImportEnabled: true })
+    await build({ ...clientCredentials, contactsImportEnabled: 'true' })
+    expect(seen[0]).not.toContain('https://graph.microsoft.com/Contacts.Read')
+    expect(seen[1]).toEqual(seen[0])
+    expect(seen[2]).toEqual([...seen[0], 'https://graph.microsoft.com/Contacts.Read'])
+    expect(seen[3]).toEqual(seen[2])
+  })
+
+  it('falls back to the flagged scopes in the exchange when the state cookie carries none', async () => {
+    const exchanged: string[][] = []
+    setMicrosoftOAuthClient(
+      stubOAuth({
+        exchangeCode: async (input) => {
+          exchanged.push(input.scopes)
+          return { access_token: 'at', token_type: 'Bearer' }
+        },
+        fetchProfile: async () => ({ mail: 'alice@contoso.com' }),
+      }),
+    )
+    const result = await getMs365ChannelAdapter().exchangeOAuthCode!({
+      code: 'code',
+      redirectUri: 'https://x/cb',
+      credentials: { ...clientCredentials, contactsImportEnabled: true },
+      stateExtra: { codeVerifier: 'verifier' },
+      scope,
+    })
+    expect(exchanged[0]).toContain('https://graph.microsoft.com/Contacts.Read')
+    expect(result.credentials.requestedScopes).toEqual(exchanged[0])
+  })
+
   it('rejects a malformed client config with an actionable error', async () => {
     await expect(
       getMs365ChannelAdapter().buildOAuthAuthorizeUrl!({ state: 's', nonce: 'n', redirectUri: 'https://x/cb', credentials: { clientId: '' }, scope }),
@@ -357,6 +401,26 @@ describe('Ms365ChannelAdapter.refreshCredentials', () => {
       }),
     ).toBe(false)
     expect(result.credentials.requestedScopes).toEqual(usScopes)
+  })
+
+  it('never adds Contacts.Read on refresh, even after the tenant enabled contacts import', async () => {
+    const mailScopes = ['offline_access', 'https://graph.microsoft.com/Mail.ReadWrite', 'https://graph.microsoft.com/Mail.Send']
+    const requested: string[][] = []
+    setMicrosoftOAuthClient(
+      stubOAuth({
+        refreshToken: async (input) => {
+          requested.push(input.scopes)
+          return { access_token: 'at2', refresh_token: 'rt2', expires_in: 3600 }
+        },
+      }),
+    )
+    await getMs365ChannelAdapter().refreshCredentials!({
+      channelId: 'c1',
+      credentials: { ...userCredentials, requestedScopes: mailScopes },
+      scope,
+      oauthClient: { clientId: 'cid', clientSecret: 'sec', contactsImportEnabled: true } as never,
+    })
+    expect(requested[0]).toEqual(mailScopes)
   })
 
   it('keeps the previous refresh token when the response omits one', async () => {

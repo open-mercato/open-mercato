@@ -25,8 +25,9 @@ ensureMs365AdapterRegistered()
 
 export const setup: ModuleSetupConfig = {
   defaultRoleFeatures: {
-    superadmin: ['channel_ms365.view', 'channel_ms365.configure'],
-    admin: ['channel_ms365.view', 'channel_ms365.configure'],
+    superadmin: ['channel_ms365.view', 'channel_ms365.configure', 'channel_ms365.contacts.import'],
+    admin: ['channel_ms365.view', 'channel_ms365.configure', 'channel_ms365.contacts.import'],
+    employee: ['channel_ms365.contacts.import'],
   },
   async onTenantCreated() {
     ensureMs365AdapterRegistered()

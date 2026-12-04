@@ -34,6 +34,7 @@ import {
   ms365ChannelStateSchema,
   ms365ClientCredentialsSchema,
   ms365UserCredentialsSchema,
+  isContactsImportEnabled,
   parseScopes,
   type Ms365ChannelState,
   type Ms365ClientCredentials,
@@ -334,7 +335,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
 
   async buildOAuthAuthorizeUrl(input: BuildOAuthAuthorizeUrlInput): Promise<BuildOAuthAuthorizeUrlResult> {
     const client = parseClientCredentialsOrThrow(input.credentials)
-    const scopes = parseScopes(client.scopes)
+    const scopes = parseScopes(client.scopes, { contactsImport: isContactsImportEnabled(client) })
     const pkce = generatePkcePair()
     const url = getMicrosoftOAuthClient().buildAuthorizeUrl({
       clientId: client.clientId,
@@ -359,7 +360,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     }
     const scopes = Array.isArray(extra.scopes)
       ? extra.scopes.filter((value): value is string => typeof value === 'string')
-      : parseScopes(client.scopes)
+      : parseScopes(client.scopes, { contactsImport: isContactsImportEnabled(client) })
     const authorityTenant = typeof extra.tenantId === 'string' && extra.tenantId ? extra.tenantId : client.tenantId
 
     const oauth = getMicrosoftOAuthClient()

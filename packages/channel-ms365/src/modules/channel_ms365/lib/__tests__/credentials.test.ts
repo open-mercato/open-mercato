@@ -1,8 +1,12 @@
 import {
   MS365_DEFAULT_SCOPES,
   MS365_DEFAULT_TENANT,
+  buildContactsReadScope,
   buildGraphScopes,
   defaultScopes,
+  hasContactsReadScope,
+  isContactsImportEnabled,
+  normalizeGraphScopeName,
   ms365ChannelStateSchema,
   ms365ClientCredentialsSchema,
   ms365UserCredentialsSchema,
@@ -94,5 +98,68 @@ describe('ms365ChannelStateSchema', () => {
     })
     expect(state.deltaLink).toContain('$deltatoken')
     expect((state as Record<string, unknown>).pushStatus).toBe('inactive')
+  })
+})
+
+describe('contacts import opt-in', () => {
+  it('accepts the flag as a boolean or a string on the strict client schema', () => {
+    expect(ms365ClientCredentialsSchema.parse({ clientId: 'cid', clientSecret: 'sec', contactsImportEnabled: true }).contactsImportEnabled).toBe(true)
+    expect(ms365ClientCredentialsSchema.parse({ clientId: 'cid', clientSecret: 'sec', contactsImportEnabled: 'false' }).contactsImportEnabled).toBe('false')
+    expect(() => ms365ClientCredentialsSchema.parse({ clientId: 'cid', clientSecret: 'sec', contactsImportEnabled: 1 })).toThrow()
+  })
+
+  it('reads the flag: booleans as is, strings via the boolean parser, anything else off', () => {
+    expect(isContactsImportEnabled({ contactsImportEnabled: true })).toBe(true)
+    expect(isContactsImportEnabled({ contactsImportEnabled: false })).toBe(false)
+    expect(isContactsImportEnabled({ contactsImportEnabled: 'true' })).toBe(true)
+    expect(isContactsImportEnabled({ contactsImportEnabled: ' YES ' })).toBe(true)
+    expect(isContactsImportEnabled({ contactsImportEnabled: 'false' })).toBe(false)
+    expect(isContactsImportEnabled({ contactsImportEnabled: 'garbage' })).toBe(false)
+    expect(isContactsImportEnabled({ contactsImportEnabled: 1 })).toBe(false)
+    expect(isContactsImportEnabled({})).toBe(false)
+    expect(isContactsImportEnabled(null)).toBe(false)
+  })
+
+  it('keeps the default and parsed scopes byte-identical when the flag is off', () => {
+    expect(defaultScopes()).toEqual(MS365_DEFAULT_SCOPES)
+    expect(defaultScopes({ contactsImport: false })).toEqual(MS365_DEFAULT_SCOPES)
+    expect(parseScopes(undefined, { contactsImport: false })).toEqual(MS365_DEFAULT_SCOPES)
+    expect(parseScopes('openid Mail.Send', {})).toEqual(['offline_access', 'openid', 'Mail.Send'])
+  })
+
+  it('appends the resource-qualified Contacts.Read scope when the flag is on', () => {
+    expect(defaultScopes({ contactsImport: true })).toEqual([...MS365_DEFAULT_SCOPES, 'https://graph.microsoft.com/Contacts.Read'])
+    expect(parseScopes('   ', { contactsImport: true })).toEqual(defaultScopes({ contactsImport: true }))
+    expect(parseScopes('openid Mail.Send', { contactsImport: true })).toEqual([
+      'offline_access',
+      'openid',
+      'Mail.Send',
+      'https://graph.microsoft.com/Contacts.Read',
+    ])
+  })
+
+  it('does not duplicate Contacts.Read when the admin override already lists it', () => {
+    expect(parseScopes('openid contacts.read', { contactsImport: true })).toEqual(['offline_access', 'openid', 'contacts.read'])
+    expect(parseScopes('https://graph.microsoft.com/Contacts.Read', { contactsImport: true })).toEqual([
+      'offline_access',
+      'https://graph.microsoft.com/Contacts.Read',
+    ])
+  })
+
+  it('follows the sovereign-cloud Graph host for the contacts scope', () => {
+    process.env.OM_CHANNEL_MS365_GRAPH_BASE_URL = 'https://graph.microsoft.us/v1.0'
+    expect(buildContactsReadScope()).toBe('https://graph.microsoft.us/Contacts.Read')
+    expect(defaultScopes({ contactsImport: true }).at(-1)).toBe('https://graph.microsoft.us/Contacts.Read')
+  })
+
+  it('normalizes granted scopes so the short-name echo and the requested URI list both match', () => {
+    expect(normalizeGraphScopeName('https://graph.microsoft.com/Contacts.Read')).toBe('contacts.read')
+    expect(normalizeGraphScopeName('Contacts.Read')).toBe('contacts.read')
+    expect(hasContactsReadScope(['openid', 'Contacts.Read', 'Mail.Send'])).toBe(true)
+    expect(hasContactsReadScope(['https://graph.microsoft.com/contacts.read'])).toBe(true)
+    expect(hasContactsReadScope(['Contacts.ReadWrite'])).toBe(true)
+    expect(hasContactsReadScope(['https://graph.microsoft.us/Contacts.Read'])).toBe(false)
+    expect(hasContactsReadScope(['Mail.ReadWrite', 'User.Read'])).toBe(false)
+    expect(hasContactsReadScope(undefined)).toBe(false)
   })
 })
