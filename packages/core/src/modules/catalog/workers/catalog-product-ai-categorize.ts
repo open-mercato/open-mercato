@@ -15,6 +15,7 @@ import {
   runOnCreateSuggestion,
   type CatalogProductAiCategorizeOnCreateJobPayload,
 } from '../lib/aiCategorization/onCreateSuggest'
+import { skipJobWithoutProgress } from '../lib/bulkProgress'
 
 const logger = createLogger('catalog')
 
@@ -40,6 +41,7 @@ export default async function handle(
   }
 
   const bulkPayload = job.payload
+  if (skipJobWithoutProgress(container, { worker: metadata.id, progressJobId: bulkPayload.progressJobId })) return
 
   try {
     await categorizeProductsWithProgress({

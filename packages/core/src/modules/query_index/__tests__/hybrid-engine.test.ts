@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { expressionBuilder, type OperationNode } from 'kysely'
 import { HybridQueryEngine, coerceSortDirection, clearBaseColumnsCache, clearBaseTableExistsCache } from '../../query_index/lib/engine'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
 import { SortDir, type Filter } from '@open-mercato/shared/lib/query/types'
@@ -414,6 +415,27 @@ describe('HybridQueryEngine', () => {
     })
   })
 
+  test('joins an in-flight coverage refresh for every concurrent reader', async () => {
+    process.env.QUERY_INDEX_COVERAGE_CACHE_MS = '1000'
+    process.env.OPTIMIZE_INDEX_COVERAGE_STATS = 'true'
+    const db = createFakeKysely({ baseTable: 'todos', hasIndexAny: true, baseCount: 10, indexCount: 4, coverageRefreshedAt: new Date(0) })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const emitEvent = jest.fn(async () => { await gate })
+    const engine = new HybridQueryEngine(buildEm(db), { query: jest.fn() } as never, () => ({ emitEvent }))
+    const reader = engine as unknown as { getStoredCoverageSnapshot: (entity: string, tenant: string, org: string, deleted: boolean) => Promise<unknown> }
+    let settled = 0
+    const read = () => reader.getStoredCoverageSnapshot('example:todo', 't1', 'org1', false).then(() => { settled += 1 })
+    const first = read()
+    const second = read()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(emitEvent).toHaveBeenCalledTimes(1)
+    expect(settled).toBe(0)
+    release()
+    await Promise.all([first, second])
+    expect(settled).toBe(2)
+  })
+
   test('falls back when wantsCf but no index rows exist', async () => {
     const db = createFakeKysely({ baseTable: 'todos', hasIndexAny: false, baseCount: 5, indexCount: 0 })
     const em = buildEm(db)
@@ -468,6 +490,42 @@ describe('HybridQueryEngine', () => {
       entity: 'example:todo', baseCount: 10, indexedCount: 1,
     }))
     expect((mockLogger.warn.mock.calls[0] || [])[0]).toContain('Partial index coverage')
+  })
+
+  test('sorts a base-table page by the first non-null date and breaks ties by id', async () => {
+    const table = 'sales_quotes'
+    const db = createFakeKysely({
+      baseTable: table,
+      hasIndexAny: true,
+      baseCount: 4,
+      indexCount: 4,
+      columns: ['id', 'tenant_id', 'organization_id', 'placed_at', 'valid_until', 'created_at'].map((column_name) => ({
+        table_name: table,
+        column_name,
+      })),
+    })
+    const fallback = { query: jest.fn() }
+    const engine = new HybridQueryEngine(
+      buildEm(db),
+      fallback as unknown as BasicQueryEngine,
+      () => ({ emitEvent: jest.fn().mockResolvedValue(undefined) }),
+    )
+
+    await engine.query('sales:sales_quote', {
+      fields: ['id'],
+      sort: [{ field: 'placed_at', fallbackFields: ['valid_until', 'created_at'], dir: SortDir.Asc }],
+      organizationId: 'org1',
+      tenantId: 't1',
+      page: { page: 2, pageSize: 2 },
+    })
+
+    expect(fallback.query).not.toHaveBeenCalled()
+    const dataQuery = db._chains.find((chain: ChainLog) => chain.table === table && chain.orderBys.length > 0)
+    expect(dataQuery).toBeDefined()
+    const [[expression, direction], tiebreak] = dataQuery!.orderBys
+    expect(JSON.stringify(expression.toOperationNode())).toMatch(/coalesce\(.*placed_at.*valid_until.*created_at/)
+    expect(direction).toBe('asc')
+    expect(tiebreak).toEqual(['b.id', 'asc'])
   })
 
   test('casts a numeric-kind cf sort to numeric instead of ordering it as jsonb text (#5674)', async () => {
@@ -2327,11 +2385,16 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
     else process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = originalFlag
   })
 
-  const buildEngine = () => {
+  const buildEngine = (baseTable = 'todos') => {
+    const fields = baseTable === 'phone_calls'
+      ? ['external_call_id', 'external_conversation_id', 'provider_key']
+      : ['title']
+    const columns = ['id', 'tenant_id', 'organization_id', 'deleted_at', ...fields]
+      .map((columnName) => ({ table_name: baseTable, column_name: columnName }))
     const db = createFakeKysely({
-      baseTable: 'todos', hasIndexAny: true, baseCount: 10, indexCount: 10, customFieldKeys: {},
+      baseTable, hasIndexAny: true, baseCount: 10, indexCount: 10, customFieldKeys: {}, columns,
     })
-    const em = buildEm(db)
+    const em = buildEmWithOrmMetadata(db, { PhoneCall: 'phone_calls', Todo: 'todos' })
     const readEncryptedFieldNames = jest.fn().mockResolvedValue([])
     const engine = new HybridQueryEngine(
       em,
@@ -2345,7 +2408,7 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
       hasTokens: async () => true,
       anySourceHasTokens: async () => true,
     })
-    return { engine, readEncryptedFieldNames }
+    return { db, engine, readEncryptedFieldNames }
   }
 
   // `2026-08` tokenizes to {202, 2026} -- exactly the set `2026-01` produces -- so reaching the
@@ -2382,6 +2445,28 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
     expect(readEncryptedFieldNames).toHaveBeenCalledWith(
       'example:todo', 't1', null, { ignoreRuntimeHealth: true },
     )
+  })
+
+  test('phone list data and count use literal ILIKE for plaintext IDs with the global flag unset', async () => {
+    const { db, engine } = buildEngine('phone_calls')
+    const pattern = '%provider\\_ref%'
+    const fields = ['external_call_id', 'external_conversation_id', 'provider_key']
+
+    await engine.query('phone_calls:phone_call', {
+      fields: ['id'],
+      organizationId: 'org1',
+      tenantId: 't1',
+      filters: { $or: fields.map((field) => ({ [field]: { $ilike: pattern } })) },
+    })
+
+    const builder = expressionBuilder<{ b: Record<string, string> }, 'b'>()
+    const expected = builder.or(fields.map((field) => builder(`b.${field}`, 'ilike', pattern))).toOperationNode()
+    const predicates: OperationNode[] = (db._chains as ChainLog[])
+      .filter((chain) => chain.table === 'phone_calls')
+      .flatMap((chain) => chain.wheres)
+      .flatMap(([predicate]) => typeof predicate === 'function' ? [predicate(builder).toOperationNode()] : [])
+
+    expect(predicates.filter((predicate) => predicate.kind === 'ParensNode')).toEqual([expected, expected])
   })
 })
 

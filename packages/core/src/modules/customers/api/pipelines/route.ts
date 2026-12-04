@@ -19,10 +19,7 @@ import { withScopedPayload } from '../utils'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -103,21 +100,29 @@ export async function POST(req: Request) {
     }
     const body = await req.json().catch(() => ({}))
     const scoped = withScopedPayload(body, ctx, translate)
-    const input = pipelineCreateSchema.parse(scoped)
+    let input = pipelineCreateSchema.parse(scoped)
 
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId,
-      organizationId,
-      userId: ctx.auth!.sub,
-      resourceKind: PIPELINE_RESOURCE_KIND,
-      resourceId: organizationId,
-      operation: 'create',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: input,
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: { tenantId, organizationId, userId: ctx.auth!.sub },
+      input: {
+        resourceKind: PIPELINE_RESOURCE_KIND,
+        resourceId: organizationId,
+        operation: 'create',
+        mutationPayload: input,
+      },
+      legacyOperation: 'create',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      input = pipelineCreateSchema.parse({
+        ...guardResult.modifiedPayload,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      })
     }
 
     const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
@@ -125,19 +130,7 @@ export async function POST(req: Request) {
       'customers.pipelines.create',
       { input, ctx },
     )
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId,
-        organizationId,
-        userId: ctx.auth!.sub,
-        resourceKind: PIPELINE_RESOURCE_KIND,
-        resourceId: result?.pipelineId ?? organizationId,
-        operation: 'create',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess(result?.pipelineId ?? organizationId)
     const response = NextResponse.json({ id: result?.pipelineId ?? null }, { status: 201 })
     if (logEntry?.undoToken && logEntry?.id && logEntry?.commandId) {
       response.headers.set(
@@ -175,21 +168,27 @@ export async function PUT(req: Request) {
     }
     const body = await req.json().catch(() => ({}))
     const scoped = withScopedPayload(body, ctx, translate)
-    const input = pipelineUpdateSchema.parse(scoped)
+    let input = pipelineUpdateSchema.parse(scoped)
 
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId,
-      organizationId,
-      userId: ctx.auth!.sub,
-      resourceKind: PIPELINE_RESOURCE_KIND,
-      resourceId: input.id,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: input,
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: { tenantId, organizationId, userId: ctx.auth!.sub },
+      input: {
+        resourceKind: PIPELINE_RESOURCE_KIND,
+        resourceId: input.id,
+        operation: 'update',
+        mutationPayload: input,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      input = pipelineUpdateSchema.parse({
+        ...guardResult.modifiedPayload,
+        id: input.id,
+      })
     }
 
     const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
@@ -197,19 +196,7 @@ export async function PUT(req: Request) {
       'customers.pipelines.update',
       { input, ctx },
     )
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId,
-        organizationId,
-        userId: ctx.auth!.sub,
-        resourceKind: PIPELINE_RESOURCE_KIND,
-        resourceId: input.id,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
     const response = NextResponse.json({ ok: true })
     if (logEntry?.undoToken && logEntry?.id && logEntry?.commandId) {
       response.headers.set(
@@ -249,19 +236,19 @@ export async function DELETE(req: Request) {
     const scoped = withScopedPayload(body, ctx, translate)
     const input = pipelineDeleteSchema.parse(scoped)
 
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId,
-      organizationId,
-      userId: ctx.auth!.sub,
-      resourceKind: PIPELINE_RESOURCE_KIND,
-      resourceId: input.id,
-      operation: 'delete',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: input,
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: { tenantId, organizationId, userId: ctx.auth!.sub },
+      input: {
+        resourceKind: PIPELINE_RESOURCE_KIND,
+        resourceId: input.id,
+        operation: 'delete',
+        mutationPayload: input,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
     }
 
     const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
@@ -269,19 +256,7 @@ export async function DELETE(req: Request) {
       'customers.pipelines.delete',
       { input, ctx },
     )
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId,
-        organizationId,
-        userId: ctx.auth!.sub,
-        resourceKind: PIPELINE_RESOURCE_KIND,
-        resourceId: input.id,
-        operation: 'delete',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
     return NextResponse.json({ ok: true })
   } catch (err) {
     if (isCrudHttpError(err)) {

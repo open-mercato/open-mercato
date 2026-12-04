@@ -8,7 +8,11 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import type { ProgressService } from '../../../../progress/lib/progressService'
+import {
+  CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS,
+  resolveCatalogProgressService,
+  resolveCatalogProgressUnavailableMessage,
+} from '../../../lib/bulkProgress'
 import { aiCategorizationBulkSchema } from '../../../data/validators'
 import type { CatalogCategorizationService } from '../../../lib/aiCategorization/categorizationService'
 import {
@@ -85,6 +89,11 @@ export async function POST(req: Request) {
       )
     }
 
+    const progressService = resolveCatalogProgressService(container)
+    if (!progressService) {
+      return failure(await resolveCatalogProgressUnavailableMessage(), CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS)
+    }
+
     const guardDecision = await runBulkCreateMutationGuards({
       container,
       auth,
@@ -99,7 +108,6 @@ export async function POST(req: Request) {
       return NextResponse.json(guardDecision.body, { status: guardDecision.status })
     }
 
-    const progressService = container.resolve('progressService') as ProgressService
     const progressJob = await progressService.createJob(
       {
         jobType: CATALOG_PRODUCT_AI_CATEGORIZE_JOB_TYPE,
@@ -188,6 +196,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: responseSchema },
         { status: 409, description: 'AI categorization is disabled or unavailable', schema: unavailableSchema },
         { status: 422, description: 'Blocked by a mutation guard or rejected organization selection' },
+        { status: 503, description: 'The progress module is not enabled', schema: responseSchema },
       ],
     },
   },

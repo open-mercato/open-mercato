@@ -103,6 +103,8 @@
   "search.entityType.staff.staff_team_role": "Teamrolle",
   "search.messages.missingConfig": "Die Suche erfordert die Konfiguration eines Embedding-Anbieters für die semantische Suche.",
   "search.nav.hybridSearch": "Suche",
+  "search.optionalRequires.customers": "Links von Suchergebnissen zu CRM-Datensätzen",
+  "search.optionalRequires.progress": "Fortschrittsanzeige bei der Such-Neuindizierung",
   "search.scopeHint.currentOrg": "Bereich: aktuelle Organisation",
   "search.settings.actions.apply": "Anwenden",
   "search.settings.actions.cancel": "Abbrechen",

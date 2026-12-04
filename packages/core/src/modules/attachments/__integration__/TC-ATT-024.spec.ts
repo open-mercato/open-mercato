@@ -138,7 +138,7 @@ test.describe('TC-ATT-024: Shared stored files survive deleting one referencing 
 
     try {
       const uploaded = await uploadAttachmentFixture(request, adminToken, {
-        entityId: 'messages:message',
+        entityId: 'attachments:library',
         recordId: randomUUID(),
         fileName,
         mimeType: 'text/plain',

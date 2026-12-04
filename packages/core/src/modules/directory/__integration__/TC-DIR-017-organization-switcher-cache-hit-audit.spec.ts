@@ -13,6 +13,8 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures';
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 type SwitcherPayload = {
   items?: Array<{ id?: string }>;
 };
