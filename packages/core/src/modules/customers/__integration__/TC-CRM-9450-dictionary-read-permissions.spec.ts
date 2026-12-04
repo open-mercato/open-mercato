@@ -16,6 +16,14 @@ export const integrationMeta = {
   dependsOnModules: ['customers', 'dictionaries', 'auth', 'directory'],
 }
 
+async function deleteCurrencyDictionaryFixture(dictionaryId: string, tenantId: string, organizationId: string) {
+  await withClient(async (client) => {
+    const scope = [dictionaryId, tenantId, organizationId]
+    await client.query('delete from dictionary_entries where dictionary_id = $1 and tenant_id = $2 and organization_id = $3', scope)
+    await client.query('delete from dictionaries where id = $1 and tenant_id = $2 and organization_id = $3', scope)
+  })
+}
+
 test('TC-CRM-9450: deal-only and company-only roles can read customer dictionaries while writes stay restricted', async ({ request }) => {
   const adminToken = await getAuthToken(request, 'superadmin')
   const tenantId = expectId(getTokenContext(adminToken).tenantId, 'Tenant context is required')
@@ -161,16 +169,16 @@ test('TC-CRM-9450: deal-only and company-only roles can read customer dictionari
         selectedOrgId: organizationId,
       }).catch(() => undefined)
     }
-    if (organizationId && currencyDictionaryId) {
-      await apiRequestWithSelectedOrg(request, 'DELETE', `/api/dictionaries/${currencyDictionaryId}`, {
-        token: adminToken,
-        selectedOrgId: organizationId,
-      }).catch(() => undefined)
+    try {
+      if (organizationId && currencyDictionaryId) {
+        await deleteCurrencyDictionaryFixture(currencyDictionaryId, tenantId, organizationId)
+      }
+    } finally {
+      for (const userId of createdUserIds) {
+        await deleteUserIfExists(request, adminToken, userId)
+      }
+      await deleteOrganizationIfExists(request, adminToken, organizationId)
     }
-    for (const userId of createdUserIds) {
-      await deleteUserIfExists(request, adminToken, userId)
-    }
-    await deleteOrganizationIfExists(request, adminToken, organizationId)
   }
 })
 
@@ -224,7 +232,7 @@ test('TC-CRM-9450: narrow dictionary readers cannot select another organization 
     })
     expect(dictionary.ok()).toBeTruthy()
     const currencyId = expectId((await readJsonSafe<{ id: string }>(dictionary))?.id, 'Currency fixture requires an id')
-    cleanupRecords.push(() => apiRequest(request, 'DELETE', `/api/dictionaries/${currencyId}`, options))
+    cleanupRecords.push(() => deleteCurrencyDictionaryFixture(currencyId, tenantId, organizationId))
     const currencyValue = `qa_${label}_${fixtureId}`
     const currencyLabel = `QA ${label} currency ${fixtureId}`
     const currency = await apiRequest(request, 'POST', `/api/dictionaries/${currencyId}/entries`, {
@@ -233,7 +241,6 @@ test('TC-CRM-9450: narrow dictionary readers cannot select another organization 
     })
     expect(currency.ok()).toBeTruthy()
     const currencyEntryId = expectId((await readJsonSafe<{ id: string }>(currency))?.id, 'Currency entry requires an id')
-    cleanupRecords.push(() => apiRequest(request, 'DELETE', `/api/dictionaries/${currencyId}/entries/${currencyEntryId}`, options))
     const setting = await apiRequest(request, 'PATCH', '/api/customers/dictionaries/kind-settings', {
       ...options,
       data: { kind: 'status', selectionMode: label === 'own' ? 'single' : 'multi', visibleInTags: label === 'own' },
