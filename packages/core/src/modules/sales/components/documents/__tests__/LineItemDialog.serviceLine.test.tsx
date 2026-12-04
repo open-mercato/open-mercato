@@ -62,6 +62,7 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({
 }))
 
 jest.mock('../optimisticLock', () => ({
+  ...jest.requireActual('../optimisticLock'),
   handleSectionMutationError: () => false,
 }))
 

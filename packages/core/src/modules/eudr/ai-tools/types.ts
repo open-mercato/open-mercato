@@ -7,6 +7,7 @@
  */
 import type { AwilixContainer } from 'awilix'
 import type { z } from 'zod'
+import type { AiCitationCandidateCollector } from '@open-mercato/shared/lib/ai/citations'
 
 export interface EudrToolContext {
   tenantId: string | null
@@ -17,6 +18,7 @@ export interface EudrToolContext {
   isSuperAdmin: boolean
   apiKeySecret?: string
   sessionId?: string
+  citationCandidates?: AiCitationCandidateCollector
 }
 
 export interface EudrAiToolDefinition<TInput = unknown, TOutput = unknown> {

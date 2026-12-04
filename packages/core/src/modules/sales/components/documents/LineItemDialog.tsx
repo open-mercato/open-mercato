@@ -14,16 +14,15 @@ import {
 import { collectCustomFieldValues } from "@open-mercato/ui/backend/utils/customFieldValues";
 import {
   apiCall,
-  readScopedApiRequestHeaders,
   withScopedApiRequestHeaders,
 } from "@open-mercato/ui/backend/utils/apiCall";
-import { buildOptimisticLockHeader, extractOptimisticLockConflict } from "@open-mercato/ui/backend/utils/optimisticLock";
+import { buildOptimisticLockHeader } from "@open-mercato/ui/backend/utils/optimisticLock";
 import { createCrud, updateCrud } from "@open-mercato/ui/backend/utils/crud";
 import {
   createCrudFormError,
   normalizeCrudServerError,
 } from "@open-mercato/ui/backend/utils/serverErrors";
-import { handleSectionMutationError } from "./optimisticLock";
+import { handleSectionMutationError, salesDocumentMutationVersion } from "./optimisticLock";
 import {
   Dialog,
   DialogContent,
@@ -1609,12 +1608,6 @@ export function LineItemDialog({
         typeof documentId === "string" && documentId.trim().length
           ? documentId
           : null;
-      const resolutionHeaders = readScopedApiRequestHeaders();
-      const isKeepMine =
-        Boolean(resolvedDocumentId) &&
-        resolutionHeaders["x-om-record-lock-resolution"] === "accept_mine" &&
-        resolutionHeaders["x-om-record-lock-kind"] === `sales.${kind}` &&
-        resolutionHeaders["x-om-record-lock-resource-id"] === resolvedDocumentId;
       const resolvedOrg = resolvedOrganizationId;
       const resolvedTenant = resolvedTenantId;
 
@@ -1971,25 +1964,14 @@ export function LineItemDialog({
         const action = editingId ? updateCrud : createCrud;
         const requestBody = editingId ? { id: editingId, ...submittedPayload } : submittedPayload;
         const errorMessage = t("sales.documents.items.errorSave", "Failed to save line.");
-        const save = (expectedUpdatedAt: string | null | undefined) =>
-          withScopedApiRequestHeaders(
-            {
-              ...(isKeepMine ? resolutionHeaders : {}),
-              ...buildOptimisticLockHeader(expectedUpdatedAt),
-            },
-            () => action(resourcePath, requestBody, { errorMessage }),
-          );
-
-        const result = await save(documentUpdatedAt).catch((err: unknown) => {
-          const conflict = isKeepMine ? extractOptimisticLockConflict(err) : null;
-          if (
-            !conflict ||
-            Date.parse(conflict.expectedUpdatedAt) !== Date.parse(documentUpdatedAt ?? "") ||
-            conflict.currentUpdatedAt === conflict.expectedUpdatedAt ||
-            !Number.isFinite(Date.parse(conflict.currentUpdatedAt))
-          ) throw err;
-          return save(conflict.currentUpdatedAt);
-        });
+        const expectedUpdatedAt = salesDocumentMutationVersion(
+          { kind, id: resolvedDocumentId, updatedAt: documentUpdatedAt },
+          t,
+        );
+        const result = await withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(expectedUpdatedAt),
+          () => action(resourcePath, requestBody, { errorMessage }),
+        );
         if (result.ok) {
           if (onSaved) await onSaved();
           closeDialog();

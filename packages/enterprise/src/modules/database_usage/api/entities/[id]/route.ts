@@ -57,7 +57,7 @@ export async function GET(
 export const openApi: OpenApiRouteDoc = {
   summary: 'Get entity database usage details',
   description:
-    'Returns storage breakdown, row-estimate metadata, and owning-module retention guidance for one opaque entity identifier from the current snapshot.',
+    'Returns storage breakdown, row-estimate metadata, and owning-module retention guidance for one opaque entity identifier from the current snapshot. API keys are accepted only when bound to a live installation superadmin, not organization-restricted, and both the key and its owner hold the route feature plus database_usage.automation.',
   methods: {
     GET: {
       summary: 'Get entity database usage detail',
@@ -67,7 +67,7 @@ export const openApi: OpenApiRouteDoc = {
       ],
       errors: [
         { status: 401, description: 'Authentication required' },
-        { status: 403, description: 'Installation superadmin access required' },
+        { status: 403, description: 'Installation superadmin access required (API keys also need database_usage.automation)' },
         { status: 404, description: 'Entity or module not found' },
         { status: 503, description: 'No usable snapshot available' },
       ],

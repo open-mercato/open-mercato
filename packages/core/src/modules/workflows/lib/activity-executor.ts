@@ -1,3 +1,4 @@
+import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch'
 /**
  * Workflows Module - Activity Executor Service
  *
@@ -35,6 +36,7 @@ import {
 import {
   definitionDeclaresGrant,
   resolveWorkflowDefinitionExecutionUserId,
+  WorkflowExecutionPrincipalMissingError,
 } from './definition-grant'
 import {
   callWebhookConfigSchema,
@@ -634,7 +636,12 @@ export async function executeActivity(
       // it would only re-log the same refusal N times before reaching the same
       // answer.
       if (isDryRunRefusal(error)) break
-      if (error instanceof CallApiRefusalError || error instanceof InvokeAgentTriggerGrantError) break
+      if (
+        error instanceof CallApiRefusalError ||
+        error instanceof InvokeAgentTriggerGrantError ||
+        error instanceof InvokeAgentPrincipalMissingError ||
+        error instanceof WorkflowExecutionPrincipalMissingError
+      ) break
 
       // Log activity retry attempt with context
       if (attempt < retryPolicy.maxAttempts - 1) {
@@ -1689,7 +1696,7 @@ export async function executeInvokeAgent(
     if (context.workflowInstance.metadata?.initiatedBy?.startsWith('trigger:')) {
       throw await createInvokeAgentTriggerGrantError()
     }
-    throw new Error(
+    throw new InvokeAgentPrincipalMissingError(
       `[INVOKE_AGENT] Refusing to execute for workflow instance ${context.workflowInstance.id}: ` +
       `no traceable user (instance initiatedBy or definition author) could be resolved. ` +
       `Agent runs must execute under the identity of the user who triggered them.`
@@ -2119,6 +2126,8 @@ export async function resolveWorkflowPrincipalUserId(
 const CALL_API_MAX_REDIRECTS = 3
 const CALL_API_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
+class InvokeAgentPrincipalMissingError extends Error {}
+
 export class CallApiRefusalError extends Error {}
 
 async function createCallApiError(key: string, fallback: string, params?: TranslateParams): Promise<Error> {
@@ -2201,7 +2210,7 @@ async function fetchCallApiWithGuardedRedirects(
   let { method, headers, body } = init
 
   for (let redirects = 0; ; redirects++) {
-    const response = await fetch(url.href, {
+    const response = await fetchWithApiKeyVerificationRetry(url.href, {
       method,
       headers,
       body,

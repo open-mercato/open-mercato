@@ -89,7 +89,7 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - `InjectionWidgetMetadata`: `id`, `title` — MUST NOT remove
 - `InjectionWidgetComponentProps`: `context`, `data`, `onDataChange`, `disabled` — MUST NOT remove
 - `WidgetInjectionEventHandlers`: all existing handler names (`onLoad`, `onBeforeSave`, `onSave`, `onAfterSave`, `onBeforeDelete`, `onDelete`, `onAfterDelete`, `onDeleteError`) — MUST NOT remove or change signatures
-- `SearchModuleConfig`: `entities` — MUST NOT remove; `SearchEntityConfig.entityId` — MUST NOT remove
+- `SearchModuleConfig.entities` and `SearchEntityConfig.entityId` stay required. Optional, fail-closed `filterResults`, `SearchOptions.viewer`, and `aclFeaturesMode` (`all` default, `any` requires `filterResults`) are additive.
 - `NotificationTypeDefinition`: `type`, `module`, `titleKey`, `icon`, `severity`, `actions` — MUST NOT remove
 - `DashboardWidgetMetadata`: `id`, `title` — MUST NOT remove
 - `DashboardWidgetComponentProps`: `mode`, `layout`, `settings`, `context`, `onSettingsChange`, `refreshToken` — MUST NOT remove
@@ -365,20 +365,14 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 
 ## Command Interceptor HTTP Status (2026-08-06)
 
-`.ai/specs/2026-08-06-command-interceptor-http-status.md` lets a command interceptor's deliberate rejection carry an HTTP status and body, so a business block surfaces as (for example) `422` instead of a generic `500`. **All changes are additive** and pass the contract-surface checks above:
+[Command interceptor HTTP status](.ai/specs/2026-08-06-command-interceptor-http-status.md) lets a deliberate rejection carry its HTTP status and body.
 
-|Surface|Change|Classification|
-|---|---|---|
-|Type interface (`CommandInterceptorBeforeResult`)|Two new **optional** fields: `status?: number`, `body?: Record<string, unknown>`|✓ ADDITIVE (Type interface, optional fields)|
-|Function signature (`CommandInterceptorError` constructor)|New **optional** second parameter `options?: { status?, body?, cause? }`|✓ ADDITIVE (optional parameter appended; every `new CommandInterceptorError(message)` call site compiles and behaves identically)|
-|Function return types (`runCommandInterceptorsBefore`, `runCommandInterceptorsBeforeUndo`)|Returned `error` widens from `{ message: string }` to `{ message: string; status?: number; body?: Record<string, unknown> }`|✓ ADDITIVE (a widened return type is safe for readers; callers reading `.message` are unaffected)|
-|Import path / exports (`@open-mercato/shared/lib/commands`)|New exports: `isCommandInterceptorError`, `getCommandInterceptorHttpRejection`, `CommandInterceptorErrorOptions`, `CommandInterceptorHttpRejection`. `CommandInterceptorError` keeps its existing export|✓ ADDITIVE (new exports, nothing removed or renamed)|
-|HTTP response shapes (`makeCrudRoute` handlers, `POST /api/audit_logs/audit-logs/actions/undo`) — the two transports that shipped with the original spec|A rejection **that sets a status** answers with it; a rejection that sets none keeps the byte-identical generic `500` (CRUD) / `400 Undo failed` (undo)|✓ Behaviour-preserving for existing interceptors (regression-tested in `crud-factory.test.ts` and `undo.route.test.ts`)|
-|HTTP response shapes (direct `commandBus.execute` routes) — the transport rollout in [#5181](https://github.com/open-mercato/open-mercato/pull/5181) (issue [#5097](https://github.com/open-mercato/open-mercato/issues/5097))|The same mapping now reaches every first-party transport that owns its `try/catch`: 80 branches across 67 `packages/core` route files, one inline branch in `packages/enterprise/.../security/api/profile/password`, one inline branch in `packages/channel-discord/.../api/channels/[id]/ai-auto-reply`, and six module-level error mappers (`handleCheckoutRouteError`, `handleDocumentsRouteError`, `mapSudoError`, `mapMfaError`, `mapEnforcementError`, `mapSecurityUsersError`) covering 14 further bus-calling routes in `checkout`, `enterprise`-security and `documents`. A rejection that sets **no** status keeps each route's byte-identical historical answer, as do `CrudHttpError`, `ZodError` and optimistic-lock conflicts|✓ Behaviour-preserving for existing interceptors (pinned per response shape by behavioural tests in each affected package, and held against regression by the static guard `packages/core/src/__tests__/command-interceptor-http-coverage.test.ts`)|
-|HTTP response shapes — deliberately **not** covered|17 routes call the bus where no `catch` can receive the rejection (tracked in [#5435](https://github.com/open-mercato/open-mercato/issues/5435)), and the two `eudr` batch routes (`plots/import`, `product-mappings/suggestions/apply`) keep their published `HTTP 200` + `failed[]` contract because every bus call there sits behind a per-item `catch`|✓ No change (both exemption lists are asserted in both directions by the static guard, so neither can rot silently)|
-|Database schema, event IDs, ACL features, DI names, CLI commands|No change|✓ n/a|
+- `CommandInterceptorBeforeResult` gains optional `status?: number` and `body?: Record<string, unknown>`. The error returned by `runCommandInterceptorsBefore` and `runCommandInterceptorsBeforeUndo` gains the same fields.
+- `CommandInterceptorError` accepts optional `options?: { status?, body?, cause? }`. The existing constructor call stays valid. `@open-mercato/shared/lib/commands` adds `isCommandInterceptorError`, `getCommandInterceptorHttpRejection`, `CommandInterceptorErrorOptions` and `CommandInterceptorHttpRejection`.
+- `makeCrudRoute`, `POST /api/audit_logs/audit-logs/actions/undo` and the first-party direct `commandBus.execute` transports from [#5181](https://github.com/open-mercato/open-mercato/pull/5181) ([#5097](https://github.com/open-mercato/open-mercato/issues/5097)) honor the status. This covers core routes, enterprise profile/password, Discord AI auto-reply and six error mappers (`handleCheckoutRouteError`, `handleDocumentsRouteError`, `mapSudoError`, `mapMfaError`, `mapEnforcementError` and `mapSecurityUsersError`). Rejections without status, `CrudHttpError`, `ZodError` and optimistic-lock conflicts retain their prior responses. Without a status, CRUD keeps its generic `500` and undo its `400 Undo failed`. Tests and `packages/core/src/__tests__/command-interceptor-http-coverage.test.ts` enforce the mapping.
+- [#5435](https://github.com/open-mercato/open-mercato/issues/5435) tracks 17 routes without an applicable catch. The two EUDR batch routes (`plots/import` and `product-mappings/suggestions/apply`) retain HTTP 200 with `failed[]`. The coverage guard checks both exemption lists. Schema, event IDs, ACL, DI and CLI stay unchanged.
 
-**Migration**: no action required. The capability is opt-in per rejection — an interceptor that never sets `status` produces exactly the responses it produced before. Interceptors that want a deliberate status add `status` (and optionally `body`) to the `{ ok: false, message }` verdict they already return. First-party transports that call `commandBus.execute` inside their own `try/catch` **now do** honour the contract as of [#5181](https://github.com/open-mercato/open-mercato/pull/5181): every such route consults `getCommandInterceptorHttpRejection(err)` — directly, or through the module-level error mapper it already delegates to — immediately after its `isCrudHttpError` branch, or first in the `catch` where there is none, and the static coverage guard fails when a new bus-calling route ships without it. Third-party transports honour the same contract in the same two lines via `getCommandInterceptorHttpRejection(err)`, which validates the status is an integer in 400-599 before returning it.
+Existing clients require no migration. Interceptors opt in by adding `status` and optional `body` to the `{ ok: false, message }` verdict. Third-party transports call `getCommandInterceptorHttpRejection(err)` after the `isCrudHttpError` branch, or first in a catch without that branch. The helper accepts integer statuses from 400 to 599.
 
 ---
 
@@ -790,6 +784,34 @@ STABLE `execute`: set direct or use typed tools. A bridge preserves implicit wri
 
 STABLE task fields. A bridge retains bypass. Waiver due. [Guide](UPGRADE_NOTES.md#task-fields-9142).
 
+## #8165 (2026-12-02)
+
+STABLE `GET /api/workflows/work-inbox` adds optional `meta.sourceIssues` and page-scoped diagnostics; ADDITIVE-ONLY `WorkInboxSourceProvider.bounded`. List-only providers are reported and bridged through `list` for one minor; `list` is `@deprecated`. [Guide](UPGRADE_NOTES.md#bounded-work-inbox-pagination-8165).
+
+## #10684 (2026-12-02)
+
+STABLE SSO: initiate needs HRD `handoff`, HRD and activation need a verified domain, `SsoService.initiateLogin` needs a binding. Bridge: `OM_SSO_LEGACY_INITIATION` (off, one minor). Named waiver pending. [Guide](UPGRADE_NOTES.md#sso-domain-ownership-10684).
+
+## #10599 (2026-12-02)
+
+STABLE instigator audit route: 403 for others' chains without `audit_logs.view_tenant`. Bridge leaks. Named waiver pending. [Guide](UPGRADE_NOTES.md#instigator-audit-10599).
+
+## #10604 (2026-12-02)
+
+STABLE security: tenant-wide enforcement/sudo writes 403 for org-restricted admins; narrower scopes only tighten; ADDITIVE-ONLY scope fields. Bridge escalates. Named waiver pending. [Guide](UPGRADE_NOTES.md#security-scope-precedence-10604).
+
+## #10605 (2026-12-02)
+
+STABLE `actionRisk` only raises; ADDITIVE-ONLY server `risk` tiers, undeclared = `high`. Bridge trusts agents. Named waiver pending. [Guide](UPGRADE_NOTES.md#agent-auto-approval-risk-10605).
+
+## #7530 (2026-12-02)
+
+ADDITIVE-ONLY `handleOidcCallback` `options` and `mfaChallenge` result; STABLE callback sends enrolled users to MFA. No bridge. Named waiver pending. [Guide](UPGRADE_NOTES.md#sso-local-mfa-7530).
+
+## #10609 (2026-12-02)
+
+STABLE signal routes refuse reserved keys, internal names and engine-owned waits. A bridge retains forgery. Waiver due. [Guide](UPGRADE_NOTES.md#signal-payloads-10609).
+
 ## 2026-11-26 — Vector-index entity authorization (#10693)
 
 STABLE `GET /api/search/index` needs entity view and org scope. A bridge leaks rows. [Migration](UPGRADE_NOTES.md#vector-index-entity-authorization-10693) · [Spec](.ai/specs/2026-11-26-vector-index-entity-authorization.md). Named waiver pending.
@@ -813,3 +835,17 @@ STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#
 ## Staff/ACL grant ceilings (2026-11-26, #10687, #10598)
 
 STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes. @kmrosiek cleared waiver. [Migration, spec and decision][up].
+
+## Profile email change notice and passwordless policy (2026-12-02, #8678)
+
+STABLE `PUT /api/auth/profile`: a sensitive change (real email change or new password) by an account without a local password returns 403 with an identity-provider/administrator message instead of 400 "Current password is incorrect". A committed email change also sends a best-effort notice to the previous address. Request/response shapes and URLs are unchanged. [Migration](UPGRADE_NOTES.md#profile-email-change-notice-8678) · [Spec](.ai/specs/2026-11-04-profile-email-step-up.md#migration--backward-compatibility). Named waiver pending.
+
+## 2026-11-05 — #8760
+
+STABLE HTTP private bytes require `attachments.view`; a bridge preserves the bypass.
+[Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
+Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
+
+## 2026-12-02 — #11545
+
+STABLE: message attachments require participant access. A bridge leaks private files. [Migration][up]. Named waiver pending.

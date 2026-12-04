@@ -18,8 +18,14 @@ test.describe('TC-LOCK-SALES line draft conflict retry', () => {
   test.describe.configure({ timeout: 120_000 })
 
   for (const kind of ['order', 'quote'] as const) {
-    for (const role of ['admin', 'employee'] as const) {
-      test(`${role} handles a stale ${kind} line draft according to override permission`, async ({ page, request }) => {
+    const cases = [
+      { role: 'admin', changesAfterReview: false },
+      { role: 'employee', changesAfterReview: false },
+      { role: 'admin', changesAfterReview: true },
+    ] as const
+    for (const { role, changesAfterReview } of cases) {
+      const flow = changesAfterReview ? 'refuses a second incoming write while preserving the' : 'handles a stale'
+      test(`${role} ${flow} ${kind} line draft`, async ({ page, request }) => {
         const adminToken = await getAuthToken(request, 'admin')
         const superadminToken = await getAuthToken(request, 'superadmin')
         const organizationScope = buildScopeCookieFromToken(adminToken)
@@ -102,10 +108,33 @@ test.describe('TC-LOCK-SALES line draft conflict retry', () => {
             return
           }
 
+          if (changesAfterReview) {
+            const laterVersion = await getUpdatedAt(request, adminToken, documentId)
+            expect(laterVersion).toBeTruthy()
+            const laterWrite = await apiRequest(request, 'POST', linePath, {
+              token: superadminToken,
+              headers: { cookie: organizationScope ?? '', [OPTIMISTIC_LOCK_HEADER_NAME]: laterVersion ?? '' },
+              data: {
+                [`${kind}Id`]: documentId,
+                name: `Later line ${documentId}`,
+                currencyCode: 'USD',
+                quantity: 1,
+                unitPriceNet: 5,
+                unitPriceGross: 5,
+                metadata: { customLine: true, lineMode: 'custom' },
+              },
+            })
+            expect(laterWrite.status()).toBe(201)
+            await keepMine.click()
+            await expect.poll(() => lineWriteStatuses).toEqual([409])
+            await expect(name).toHaveValue(draft)
+            return
+          }
+
           await keepMine.click()
           await expect(conflict).toHaveCount(0)
           await expect(lineForm).toHaveCount(0)
-          expect(lineWriteStatuses).toEqual([409, 201])
+          expect(lineWriteStatuses).toEqual([201])
 
           await page.reload()
           const main = page.getByRole('main')

@@ -334,8 +334,13 @@ function formatInitFailureMessage(error: unknown): string {
   return fallbackMessage
 }
 
-async function ensureDatabaseExists(dbUrl: string): Promise<boolean> {
+// `create: false` only probes `pg_database` and never issues `CREATE DATABASE` — used by
+// the ordinary (non-reinstall) init flow to decide *whether* a fresh database is about to
+// be created, before credentials are validated. Creating eagerly there would persist a new
+// database for a rejected fresh init with a missing/placeholder production password (#8974).
+async function ensureDatabaseExists(dbUrl: string, options: { create?: boolean } = {}): Promise<boolean> {
   if (isDatabaseRuntimeEnabled()) return true
+  const { create = true } = options
   let parsed: URL
   try {
     parsed = new URL(dbUrl)
@@ -357,6 +362,7 @@ async function ensureDatabaseExists(dbUrl: string): Promise<boolean> {
 
     const result = await adminClient.query('SELECT 1 FROM pg_database WHERE datname = $1', [dbName])
     if (result.rows.length > 0) return true
+    if (!create) return false
 
     console.log(`   Database "${dbName}" does not exist. Attempting to create it...`)
     try {
@@ -948,6 +954,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getOpenApiWatchInputs },
     { getWebResearchAdapterWatchInputs },
     { getCacheProviderManifestPaths },
+    { getKmsDriverManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -957,6 +964,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/openapi'),
     import('./lib/generators/web-research-adapters'),
     import('./lib/generators/cache-providers'),
+    import('./lib/generators/kms-drivers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -1002,6 +1010,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       webResearchAdapterInputs: adapterInputs.manifestPaths,
       webResearchAdapterFullReasons: adapterInputs.fullReasons,
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
+      kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
@@ -1151,7 +1160,15 @@ export async function run(argv = process.argv) {
         delete process.env.OM_INIT_REINSTALL
       }
       const skipIfInitialized = initArgs.includes('--skip-if-initialized')
-      const credentials = skipIfInitialized && !reinstall ? undefined : resolveInitSuperadminCredentials(initArgs)
+      // Only --reinstall needs credentials resolved up front, since it drops every table
+      // before this point is reached. Ordinary init (with or without --skip-if-initialized)
+      // defers credential resolution until after the existing-users check below ONLY when the
+      // target database already exists, so a preserved production database without its init
+      // marker still reaches the recoverable "existing user(s)" abort instead of failing on a
+      // missing/placeholder password first. A genuinely fresh database (one that does not
+      // exist yet) still validates credentials before anything is created — see the
+      // non-creating ensureDatabaseExists probe below.
+      let credentials = reinstall ? resolveInitSuperadminCredentials(initArgs) : undefined
       const skipExamples = initArgs.includes('--no-examples')
       const skipDemoUsers = initArgs.includes('--no-demo-users')
       const stressTestEnabled =
@@ -1299,8 +1316,20 @@ export async function run(argv = process.argv) {
           return 1
         }
 
-        const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
-        if (!dbExists) return 1
+        // Read-only probe first: a database that already exists may hold the preserved
+        // production data this flow needs to recover (the existing-users check below), so
+        // credential validation stays deferred for it. A database that does NOT exist yet is
+        // a genuinely fresh init — validate credentials before creating anything, so a
+        // rejected fresh init (missing/placeholder production password) never leaves a new
+        // empty database behind (#8974).
+        if (!ephemeralDatabaseGuard) {
+          const databaseAlreadyExists = await ensureDatabaseExists(dbUrl, { create: false })
+          if (!databaseAlreadyExists) {
+            credentials = resolveInitSuperadminCredentials(initArgs)
+            const created = await ensureDatabaseExists(dbUrl, { create: true })
+            if (!created) return 1
+          }
+        }
         const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()
@@ -1343,7 +1372,7 @@ export async function run(argv = process.argv) {
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateQueueProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1352,6 +1381,7 @@ export async function run(argv = process.argv) {
       await generateModulePackageSources({ resolver, quiet: true })
       await generateWebResearchAdapters({ resolver, quiet: true })
       await generateCacheProviders({ resolver, quiet: true })
+      await generateKmsDrivers({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')

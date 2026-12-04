@@ -49,6 +49,7 @@ it('loads the RLS opt-in from the CLI environment before bootstrapping and dispa
     const binary = path.join(directory, 'bin.mjs')
     const fixtures: Record<string, string> = {
       '@open-mercato/telemetry': 'export const initTelemetry = async () => {}',
+      '@open-mercato/shared/lib/encryption/kms-driver': 'export const closeKmsDriver = async () => { await new Promise(resolve => setTimeout(resolve, 10)); console.log("closed KMS driver") }',
       '@open-mercato/queue/driver-runtime': 'export const closeQueueProviders = async () => { console.log("closed queue providers") }',
       './lib/queue-provider-manifest.js': 'export const bootstrapQueueProviders = async () => { console.log("registered queue providers") }',
       '@open-mercato/shared/lib/telemetry/runtime': 'export const isTelemetryBackendEnabled = () => false',
@@ -59,7 +60,7 @@ it('loads the RLS opt-in from the CLI environment before bootstrapping and dispa
       './lib/load-env.js': 'export const loadAppEnv = async () => { process.env.OM_TENANT_RLS = process.env.TEST_APP_RLS; console.log("loaded env") }',
       './lib/resolver.js': 'export const createResolver = () => ({ getAppDir: () => "/fixture-app" })',
       './lib/rotation-kms-warning-presentation.js': 'export const runWithRotationKmsWarningPresentation = (argv, main) => main()',
-      './mercato.js': 'export const registerCliModules = () => {}; export const run = async () => { console.log("dispatched"); return 0 }',
+      './mercato.js': 'export const registerCliModules = () => {}; export const run = async () => { console.log("dispatched"); if (process.env.TEST_DISPATCH_ERROR) throw new Error("dispatch failed"); return 0 }',
     }
     await build({
       entryPoints: [path.resolve(__dirname, '../../bin.ts')],
@@ -82,13 +83,21 @@ it('loads the RLS opt-in from the CLI environment before bootstrapping and dispa
     })
 
     const on = spawnSync(process.execPath, [binary, 'db', 'migrate'], {
-      env: { ...process.env, TEST_APP_RLS: 'on' }, encoding: 'utf8', timeout: 5000,
+      env: { ...process.env, TEST_APP_RLS: 'on', OM_KMS_DRIVER: 'fixture/key-store' }, encoding: 'utf8', timeout: 5000,
     })
     expect(on.stderr).toBe('')
     expect(on.status).toBe(0)
     expect(on.stdout.trim().split('\n')).toEqual([
-      'loaded env', 'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers',
+      'loaded env', 'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers', 'closed KMS driver',
     ])
+
+    const failed = spawnSync(process.execPath, [binary, 'db', 'migrate'], {
+      env: { ...process.env, TEST_APP_RLS: 'on', TEST_DISPATCH_ERROR: '1', OM_KMS_DRIVER: 'fixture/key-store' },
+      encoding: 'utf8', timeout: 5000,
+    })
+    expect(failed.status).toBe(1)
+    expect(failed.stderr).toContain('dispatch failed')
+    expect(failed.stdout.trim().split('\n').at(-1)).toBe('closed KMS driver')
 
     const off = spawnSync(process.execPath, [binary, 'db', 'migrate'], {
       env: { ...process.env, TEST_APP_RLS: 'off' }, encoding: 'utf8', timeout: 5000,
