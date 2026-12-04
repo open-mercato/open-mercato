@@ -34,6 +34,8 @@ Index definitions are the ones measured on the tier M dataset in the #11485 comm
 
 ## Progress
 
+PR: #11683
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Indexes
@@ -41,3 +43,7 @@ Index definitions are the ones measured on the tier M dataset in the #11485 comm
 - [x] 1.1 Declare both indexes on the entities — 35e564f465
 - [x] 1.2 Add the concurrent migration and update the customers snapshot — 35e564f465
 - [x] 1.3 Pin the declaration sites in the hot-path index guard test — 35e564f465
+
+### Phase 2: Review follow-up
+
+- [x] 2.1 Exclude deal-less interactions from the deal index and add a PostgreSQL migration test — 6b8e0f53fe
