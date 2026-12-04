@@ -512,6 +512,7 @@ const sidebars: SidebarsConfig = {
             "framework/api/crud-factory",
             "framework/api/building-api-modules",
             "framework/api/extending-api",
+            "framework/api/read-scope",
           ],
         },
         {

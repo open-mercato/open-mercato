@@ -7,6 +7,7 @@ import {
   getEffectiveHealthCheckConfig,
   HEALTH_CHECK_TIMEOUT_MS,
 } from '../health-service'
+import { CredentialsEncryptionUnavailableError } from '../credentials-service'
 import {
   clearRegisteredIntegrations,
   registerBundle,
@@ -59,6 +60,49 @@ describe('health-service', () => {
     const service = createHealthService(container, stateService as never, logService as never)
     const result = await service.runHealthCheck('int_hc', scope)
     expect(result.status).toBe('unconfigured')
+    expect(stateService.upsert).not.toHaveBeenCalled()
+  })
+
+  function buildUnreadableCredentialsService(reason: 'undecryptable' | 'no-dek') {
+    registerIntegration({ id: 'int_hc', title: 'With HC', healthCheck: { service: 'mockHealth' } })
+    const stateService = { upsert: jest.fn() }
+    const warn = jest.fn()
+    const logService = { scoped: () => ({ info: jest.fn(), warn, error: jest.fn() }) }
+    const check = jest.fn()
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'integrationCredentialsService') {
+          return { resolve: jest.fn(async () => { throw new CredentialsEncryptionUnavailableError('tenant-1', reason) }) }
+        }
+        if (name === 'mockHealth') return { check }
+        throw new Error(`unexpected ${name}`)
+      },
+    } as unknown as AwilixContainer
+    const service = createHealthService(container, stateService as never, logService as never)
+    return { service, stateService, warn, check }
+  }
+
+  it('records credentials no key opens as unhealthy instead of probing with empty credentials', async () => {
+    const { service, stateService, warn, check } = buildUnreadableCredentialsService('undecryptable')
+
+    const result = await service.runHealthCheck('int_hc', scope)
+
+    expect(result.status).toBe('unhealthy')
+    expect(result.message).toContain('cannot be opened')
+    expect(check).not.toHaveBeenCalled()
+    expect(stateService.upsert).toHaveBeenCalledWith(
+      'int_hc',
+      expect.objectContaining({ lastHealthStatus: 'unhealthy', lastHealthLatencyMs: null }),
+      scope,
+    )
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('rethrows a key outage without probing or overwriting the last recorded status', async () => {
+    const { service, stateService, check } = buildUnreadableCredentialsService('no-dek')
+
+    await expect(service.runHealthCheck('int_hc', scope)).rejects.toMatchObject({ reason: 'no-dek' })
+    expect(check).not.toHaveBeenCalled()
     expect(stateService.upsert).not.toHaveBeenCalled()
   })
 

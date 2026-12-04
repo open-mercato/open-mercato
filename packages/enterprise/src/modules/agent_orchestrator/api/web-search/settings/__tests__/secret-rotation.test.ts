@@ -57,7 +57,7 @@ function makeFixture() {
     }),
     tenantEncryptionService: asValue({
       isEnabled: () => true,
-      getDek: async (tenantId: string) => ({ key: deks.get(tenantId) }),
+      getWriteDek: async (tenantId: string) => ({ key: deks.get(tenantId) }),
       createDek: async () => null,
       getReadDeks: async (tenantId: string) =>
         [deks.get(tenantId)!, ...(retiredReadKeys.get(tenantId) ?? [])].map((key) => ({ key })),
