@@ -3150,14 +3150,14 @@ describe('HybridQueryEngine custom-document encryption (#7810)', () => {
       expect(reportError).not.toHaveBeenCalled()
     })
 
-    test('returns sealed values as they are when the service reports encryption as off', async () => {
+    test('decrypts through a getDek-only service even when it reports the KMS as unhealthy', async () => {
       const { seal } = fixture([])
       const ciphertext = await seal('123')
       const engine = engineWith({ isEnabled: () => false, getDek: async () => dek }, [row('doc-1', { code: ciphertext })])
 
       const result = await engine.query(entity, { fields: ['id', 'code'], tenantId: tenant, forceCustomEntityStorage: true })
 
-      expect(result.items).toEqual([{ id: 'doc-1', code: ciphertext }])
+      expect(result.items).toEqual([{ id: 'doc-1', code: '123' }])
       expect(reportError).not.toHaveBeenCalled()
     })
 
