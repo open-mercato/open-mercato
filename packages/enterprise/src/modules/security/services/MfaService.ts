@@ -21,7 +21,7 @@ import {
 } from '../lib/mfa-principal'
 import type { SecurityModuleConfig } from '../lib/security-config'
 import { readSecurityModuleConfig } from '../lib/security-config'
-import { MfaEnforcementService } from './MfaEnforcementService'
+import { resolveEffectivePortalPolicy, type MfaEnforcementService } from './MfaEnforcementService'
 
 type SetupResult = {
   setupId: string
@@ -59,6 +59,7 @@ export class MfaService {
     private readonly mfaProviderRegistry: MfaProviderRegistry,
     private readonly securityConfig: SecurityModuleConfig = readSecurityModuleConfig(),
     private readonly customerMfaPrincipalResolver: CustomerMfaPrincipalResolverLike | null = null,
+    private readonly mfaEnforcementService?: Pick<MfaEnforcementService, 'resolveEffectivePolicy'>,
   ) {}
 
   async setupMethod(
@@ -250,8 +251,14 @@ export class MfaService {
     orgId?: string,
     audience: EnforcementAudience = EnforcementAudience.BACKOFFICE,
   ): Promise<ProviderDisplay[]> {
-    const activePolicy = await this.resolveActiveEnforcementPolicy(tenantId, orgId, audience)
-    const providers = this.mfaProviderRegistry.listAvailable(activePolicy?.allowedMethods ?? null, audience)
+    const policy = audience === EnforcementAudience.PORTAL
+      ? await this.resolvePortalPolicy(this.em, tenantId, orgId)
+      : await this.resolveActiveEnforcementPolicy(tenantId, orgId, audience)
+    return this.getProviderDisplays(audience, policy?.isEnforced ? policy.allowedMethods ?? null : null)
+  }
+
+  getProviderDisplays(audience: EnforcementAudience, allowedMethods: string[] | null): ProviderDisplay[] {
+    const providers = this.mfaProviderRegistry.listAvailable(allowedMethods, audience)
     return providers.map((provider) => ({
       type: provider.type,
       label: provider.label,
@@ -283,10 +290,10 @@ export class MfaService {
       }
 
       if (isCustomerPrincipal(principal)) {
-        const policy = await new MfaEnforcementService(em).resolveEffectivePolicy(
+        const policy = await this.resolvePortalPolicy(
+          em,
           method.tenantId,
           scope?.organizationId ?? method.organizationId,
-          EnforcementAudience.PORTAL,
         )
         if (policy?.isEnforced) {
           const remaining = await em.count(UserMfaMethod, {
@@ -482,6 +489,11 @@ export class MfaService {
 
   private async findUserById(userId: string): Promise<User | null> {
     return findOneWithDecryption(this.em, User, { id: userId, deletedAt: null }, undefined, {})
+  }
+
+  private resolvePortalPolicy(em: EntityManager, tenantId: string, orgId?: string | null) {
+    return this.mfaEnforcementService?.resolveEffectivePolicy(tenantId, orgId, EnforcementAudience.PORTAL, em)
+      ?? resolveEffectivePortalPolicy(em, tenantId, orgId)
   }
 
   private async resolveActiveEnforcementPolicy(

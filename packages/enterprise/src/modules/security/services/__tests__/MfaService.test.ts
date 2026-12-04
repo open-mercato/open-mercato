@@ -144,9 +144,9 @@ function createServiceContext(
           (policy) =>
             (policy.audience ?? 'backoffice') === query.audience &&
             policy.scope === query.scope &&
-            policy.tenantId === (query.tenantId as string | null | undefined) &&
-            policy.organizationId === (query.organizationId as string | null | undefined) &&
-            policy.isEnforced === query.isEnforced &&
+            (policy.tenantId ?? null) === (query.tenantId ?? null) &&
+            (policy.organizationId ?? null) === (query.organizationId ?? null) &&
+            (query.isEnforced === undefined || policy.isEnforced === query.isEnforced) &&
             policy.deletedAt === (query.deletedAt as Date | null | undefined),
         ) ?? null
       }
@@ -759,6 +759,19 @@ describe('MfaService', () => {
 
     expect(backoffice.map((provider) => provider.type)).toEqual(['totp', 'passkey'])
     expect(portal.map((provider) => provider.type)).toEqual(['passkey'])
+  })
+
+  test('a disabled portal organization policy overrides tenant provider restrictions', async () => {
+    const { service, registry, enforcementPolicies } = createServiceContext()
+    registry.register(createProvider({ type: 'passkey' }))
+    enforcementPolicies.push(
+      { audience: 'portal', scope: 'tenant', tenantId: 'tenant-1', isEnforced: true, allowedMethods: ['totp'], deletedAt: null },
+      { audience: 'portal', scope: 'organisation', tenantId: 'tenant-1', organizationId: 'org-1', isEnforced: false, allowedMethods: ['totp'], deletedAt: null },
+    )
+
+    const providers = await service.getAvailableProviders('tenant-1', 'org-1', EnforcementAudience.PORTAL)
+
+    expect(providers.map((provider) => provider.type)).toEqual(['totp', 'passkey'])
   })
 
   test('getAvailableProviders hides providers outside the requested audience', async () => {

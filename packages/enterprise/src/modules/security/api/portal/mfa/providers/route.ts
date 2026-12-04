@@ -40,20 +40,19 @@ export async function GET(req: Request) {
       const challenge = await loadPortalPendingChallenge(enrollment.context)
       if (challenge instanceof NextResponse) return challenge
     }
-    const [providers, policy] = await Promise.all([
-      context.mfaService.getAvailableProviders(context.tenantId, organizationId, EnforcementAudience.PORTAL),
-      context.mfaEnforcementService.resolveEffectivePolicy(
-        context.tenantId,
-        organizationId,
-        EnforcementAudience.PORTAL,
-      ),
-    ])
+    const policy = await context.mfaEnforcementService.resolveEffectivePolicy(
+      context.tenantId,
+      organizationId,
+      EnforcementAudience.PORTAL,
+    )
     const enforced = policy?.isEnforced === true
+    const allowedMethods = enforced && policy?.allowedMethods?.length ? policy.allowedMethods : null
+    const providers = context.mfaService.getProviderDisplays(EnforcementAudience.PORTAL, allowedMethods)
     return NextResponse.json({
       providers,
       policy: {
         enforced,
-        allowedMethods: enforced && policy?.allowedMethods?.length ? policy.allowedMethods : null,
+        allowedMethods,
         deadline: enforced && policy?.enforcementDeadline ? new Date(policy.enforcementDeadline).toISOString() : null,
       },
     })

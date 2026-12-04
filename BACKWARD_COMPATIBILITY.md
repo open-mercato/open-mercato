@@ -846,6 +846,6 @@ STABLE HTTP private bytes require `attachments.view`; a bridge preserves the byp
 [Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
 
-## 2026-12-02 — Customer portal second factor
+## Portal MFA (2026-12-02)
 
-ADDITIVE. `POST /api/customer_accounts/login`, `/magic-link/verify` and `/invitations/accept` (§7) gain a second 200 shape, `{ ok, mfa_required: true, mfa_step, challenge_id, available_methods, redirect }`, sent without session cookies and only when enterprise `security` is enabled and the user is enrolled or under enforcement; a registered gate that throws answers 503 (fail closed). With a gate intercepting, `customer_accounts.login.success` (§5) fires at MFA completion. New DI key `customerAuthSecondFactorGate` (§9), exports `customer_accounts/lib/secondFactorGate.ts` and `lib/sessionIssuance.ts` (§4), spot `customer_accounts.portal-user.detail:sections` (§6). `CustomerSessionService.createSession` is `@internal`. [Migration](UPGRADE_NOTES.md#customer-portal-second-factor-sign-in-branch) · [Spec](.ai/specs/enterprise/2026-11-13-customer-portal-mfa.md).
+ADDITIVE sign-in and extension contracts. [Migration](UPGRADE_NOTES.md#customer-portal-second-factor-sign-in-branch).

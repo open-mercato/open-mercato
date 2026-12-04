@@ -47,9 +47,10 @@ type SecurityFixture = {
   methods: Array<{ id: string; type: string; label: string | null; createdAt: string; lastUsedAt: string | null }>
   enforced?: boolean
   deadline?: string | null
+  passkeyAvailable?: boolean
 }
 
-function mockSecurityData({ methods, enforced = false, deadline = null }: SecurityFixture) {
+function mockSecurityData({ methods, enforced = false, deadline = null, passkeyAvailable = false }: SecurityFixture) {
   mockApiCall.mockImplementation(async (url: string) => {
     if (url.endsWith('/methods')) {
       return { ok: true, status: 200, result: { methods, recoveryCodesRemaining: 8 } }
@@ -60,7 +61,13 @@ function mockSecurityData({ methods, enforced = false, deadline = null }: Securi
     return {
       ok: true,
       status: 200,
-      result: { providers: [{ type: 'totp', label: 'Authenticator app', icon: 'Smartphone', allowMultiple: true }] },
+      result: {
+        providers: [
+          { type: 'totp', label: 'Authenticator app', icon: 'Smartphone', allowMultiple: true },
+          ...(passkeyAvailable ? [{ type: 'passkey', label: 'Passkey', icon: 'Fingerprint', allowMultiple: true }] : []),
+        ],
+        policy: { enforced, allowedMethods: null, deadline },
+      },
     }
   })
 }
@@ -98,6 +105,14 @@ describe('PortalSecurityPage', () => {
     expect(within(rows[0]).getByText(/Never used/)).toBeInTheDocument()
     expect(screen.getByTestId('portal-mfa-recovery-remaining')).toHaveTextContent('8 remaining')
     expect(screen.queryByTestId('portal-mfa-grace-notice')).not.toBeInTheDocument()
+  })
+
+  it('offers passkeys when the effective portal policy is disabled and the provider is available', async () => {
+    mockSecurityData({ methods: [], enforced: false, passkeyAvailable: true })
+
+    renderPage()
+
+    expect(await screen.findByRole('button', { name: 'Add passkey' })).toBeEnabled()
   })
 
   it('collects a fresh passkey assertion when the only enrolled factor is a passkey', async () => {

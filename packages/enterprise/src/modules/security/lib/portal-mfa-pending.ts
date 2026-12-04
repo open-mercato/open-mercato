@@ -1,7 +1,7 @@
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { z } from 'zod'
 import { signAudienceJwt, verifyAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
-import { readCookieFromHeader } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import { createCookieReader } from '@open-mercato/shared/lib/runtime/request-gate'
 import type { CustomerSecondFactorGateCookie } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGate'
 import { readSecurityModuleConfig } from './security-config'
 
@@ -52,7 +52,7 @@ export function verifyPortalMfaPendingToken(token: string | null | undefined): P
 
 export function readPortalMfaPendingFromRequest(req: Request): PortalMfaPendingClaims | null {
   if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) return null
-  const token = readCookieFromHeader(req.headers.get('cookie'), PORTAL_MFA_PENDING_COOKIE)
+  const token = createCookieReader(req.headers.get('cookie')).get(PORTAL_MFA_PENDING_COOKIE)
   return verifyPortalMfaPendingToken(token)
 }
 

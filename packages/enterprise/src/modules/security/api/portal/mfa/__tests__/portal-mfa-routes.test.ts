@@ -124,7 +124,10 @@ function createHarness(options: HarnessOptions = {}) {
   }
   const mfaService = {
     getUserMethods: jest.fn(async () => methods),
-    getAvailableProviders: jest.fn(async () => [{ type: 'totp', label: 'Authenticator app', icon: 'smartphone', allowMultiple: false }]),
+    getProviderDisplays: jest.fn((_audience: string, allowedMethods: string[] | null) => [
+      { type: 'totp', label: 'Authenticator app', icon: 'smartphone', allowMultiple: false },
+      { type: 'passkey', label: 'Passkey', icon: 'key', allowMultiple: true },
+    ].filter(({ type }) => allowedMethods === null || allowedMethods.includes(type))),
     countRemainingRecoveryCodes: jest.fn(async () => 8),
     setupMethod: jest.fn(async () => ({ setupId: 'setup-1', clientData: { secret: 'synthetic' } })),
     confirmMethod: jest.fn(async () => ({})),
@@ -227,11 +230,25 @@ describe('GET /portal/mfa/providers', () => {
     const response = await getProviders(buildRequest('/providers', 'GET'))
 
     expect(response.status).toBe(200)
-    expect(harness.mfaService.getAvailableProviders).toHaveBeenCalledWith(TENANT_ID, ORG_ID, 'portal')
+    expect(harness.mfaService.getProviderDisplays).toHaveBeenCalledWith('portal', ['totp'])
     expect(harness.mfaEnforcementService.resolveEffectivePolicy).toHaveBeenCalledWith(TENANT_ID, ORG_ID, 'portal')
     expect(await readBody(response)).toEqual({
       providers: [{ type: 'totp', label: 'Authenticator app', icon: 'smartphone', allowMultiple: false }],
       policy: { enforced: true, allowedMethods: ['totp'], deadline: deadline.toISOString() },
+    })
+  })
+
+  test('returns all portal providers when the effective organization policy disables enforcement', async () => {
+    const harness = createHarness({ policy: { isEnforced: false, allowedMethods: ['totp'], enforcementDeadline: null } })
+
+    const response = await getProviders(buildRequest('/providers', 'GET'))
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaEnforcementService.resolveEffectivePolicy).toHaveBeenCalledTimes(1)
+    expect(harness.mfaService.getProviderDisplays).toHaveBeenCalledWith('portal', null)
+    expect(await readBody(response)).toMatchObject({
+      providers: [{ type: 'totp' }, { type: 'passkey' }],
+      policy: { enforced: false, allowedMethods: null, deadline: null },
     })
   })
 
@@ -246,7 +263,7 @@ describe('GET /portal/mfa/providers', () => {
       ['portal.security.mfa.manage'],
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
-    expect(harness.mfaService.getAvailableProviders).not.toHaveBeenCalled()
+    expect(harness.mfaService.getProviderDisplays).not.toHaveBeenCalled()
   })
 
   test('returns 404 when customer_accounts services are not resolvable', async () => {
@@ -256,7 +273,7 @@ describe('GET /portal/mfa/providers', () => {
 
     expect(response.status).toBe(404)
     expect(getCustomerAuthFromRequest).not.toHaveBeenCalled()
-    expect(harness.mfaService.getAvailableProviders).not.toHaveBeenCalled()
+    expect(harness.mfaService.getProviderDisplays).not.toHaveBeenCalled()
   })
 
   test('returns 404 when the principal resolver itself is not registered', async () => {

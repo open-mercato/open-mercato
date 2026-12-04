@@ -137,6 +137,43 @@ export class MfaEnforcementServiceError extends Error {
   }
 }
 
+function findPolicyByScope(
+  em: EntityManager,
+  scope: EnforcementScope,
+  tenantId: string | undefined,
+  organizationId: string | undefined,
+  audience: EnforcementAudience,
+): Promise<MfaEnforcementPolicy | null> {
+  return em.findOne(
+    MfaEnforcementPolicy,
+    {
+      audience,
+      scope,
+      tenantId: tenantId ?? null,
+      organizationId: organizationId ?? null,
+      deletedAt: null,
+    },
+    {
+      orderBy: { updatedAt: 'desc' },
+    },
+  )
+}
+
+export async function resolveEffectivePortalPolicy(
+  em: EntityManager,
+  tenantId: string,
+  orgId?: string | null,
+): Promise<MfaEnforcementPolicy | null> {
+  const audience = EnforcementAudience.PORTAL
+  if (orgId) {
+    const organizationPolicy = await findPolicyByScope(em, EnforcementScope.ORGANISATION, tenantId, orgId, audience)
+    if (organizationPolicy) return organizationPolicy
+  }
+
+  const tenantPolicy = await findPolicyByScope(em, EnforcementScope.TENANT, tenantId, undefined, audience)
+  return tenantPolicy ?? findPolicyByScope(em, EnforcementScope.PLATFORM, undefined, undefined, audience)
+}
+
 export class MfaEnforcementService {
   constructor(private readonly em: EntityManager) {}
 
@@ -539,28 +576,16 @@ export class MfaEnforcementService {
     tenantId: string,
     orgId?: string | null,
     audience: EnforcementAudience = EnforcementAudience.BACKOFFICE,
+    em: EntityManager = this.em,
   ): Promise<MfaEnforcementPolicy | null> {
     if (audience === EnforcementAudience.PORTAL) {
-      if (orgId) {
-        const organizationPolicy = await this.findPolicyByScope(
-          EnforcementScope.ORGANISATION,
-          tenantId,
-          orgId,
-          audience,
-        )
-        if (organizationPolicy) return organizationPolicy
-      }
-
-      const tenantPolicy = await this.findPolicyByScope(EnforcementScope.TENANT, tenantId, undefined, audience)
-      if (tenantPolicy) return tenantPolicy
-
-      return this.findPolicyByScope(EnforcementScope.PLATFORM, undefined, undefined, audience)
+      return resolveEffectivePortalPolicy(em, tenantId, orgId)
     }
 
     const [organizationPolicy, tenantPolicy, platformPolicy] = await Promise.all([
-      orgId ? this.findPolicyByScope(EnforcementScope.ORGANISATION, tenantId, orgId, audience) : Promise.resolve(null),
-      this.findPolicyByScope(EnforcementScope.TENANT, tenantId, undefined, audience),
-      this.findPolicyByScope(EnforcementScope.PLATFORM, undefined, undefined, audience),
+      orgId ? this.findPolicyByScope(EnforcementScope.ORGANISATION, tenantId, orgId, audience, em) : Promise.resolve(null),
+      this.findPolicyByScope(EnforcementScope.TENANT, tenantId, undefined, audience, em),
+      this.findPolicyByScope(EnforcementScope.PLATFORM, undefined, undefined, audience, em),
     ])
     const effective = resolveEffectiveEnforcement([platformPolicy, tenantPolicy, organizationPolicy])
     const policy = effective.policy
@@ -742,20 +767,9 @@ export class MfaEnforcementService {
     tenantId: string | undefined,
     organizationId: string | undefined,
     audience: EnforcementAudience,
+    em: EntityManager = this.em,
   ): Promise<MfaEnforcementPolicy | null> {
-    return this.em.findOne(
-      MfaEnforcementPolicy,
-      {
-        audience,
-        scope,
-        tenantId: tenantId ?? null,
-        organizationId: organizationId ?? null,
-        deletedAt: null,
-      },
-      {
-        orderBy: { updatedAt: 'desc' },
-      },
-    )
+    return findPolicyByScope(em, scope, tenantId, organizationId, audience)
   }
 
   private assertActorOwnsScopeFilters(

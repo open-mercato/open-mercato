@@ -27,6 +27,7 @@ const config = {
 describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', () => {
   let postgres: StartedTestContainer | undefined
   let orm: MikroORM<PostgreSqlDriver> | undefined
+  const statements: string[] = []
 
   const manager = () => {
     if (!orm) throw new Error('[internal] Test database not initialized')
@@ -72,6 +73,10 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
       dbName: 'mfa_9153', user: 'mfa_test', password: 'mfa_test',
       entities: [MfaChallenge, MfaEnforcementPolicy, MfaRecoveryCode, MfaVerificationState, UserMfaMethod],
       pool: { min: 0, max: 3 },
+      onQuery: (sql) => {
+        statements.push(sql)
+        return sql
+      },
     })
     await orm.schema.create()
   }, 120_000)
@@ -212,16 +217,53 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
     await em.flush()
 
     const registry = new MfaProviderRegistry()
+    statements.length = 0
     const results = await Promise.allSettled(methods.map((method) =>
       new MfaService(manager(), registry).removeMethod(principal, method.id),
     ))
     expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected'])
     const refused = results.find((result) => result.status === 'rejected')
     expect(refused?.reason).toMatchObject({ statusCode: 409 })
+    expect(statements.filter((sql) => sql.includes('pg_advisory_xact_lock'))).toHaveLength(2)
+    expect(statements.filter((sql) => sql.includes('from "mfa_enforcement_policies"'))).toHaveLength(2)
+    expect(statements.filter((sql) => sql.includes('from "user_mfa_methods"'))).toHaveLength(4)
+    expect(statements.filter((sql) => sql.startsWith('update "user_mfa_methods"'))).toHaveLength(1)
     const remaining = await manager().find(UserMfaMethod, { userId: principal.id, isActive: true })
     expect(remaining).toHaveLength(1)
     await expect(new MfaService(manager(), registry).removeMethod(principal, remaining[0].id))
       .rejects.toMatchObject({ statusCode: 409 })
+  })
+
+  test('portal removal uses the configured enforcement override inside the transaction', async () => {
+    const em = manager()
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const principal = { type: PrincipalType.CUSTOMER_USER, id: randomUUID() } as const
+    const method = em.create(UserMfaMethod, {
+      userId: principal.id, principalType: principal.type, tenantId, organizationId, type: 'totp',
+    })
+    em.persist(method)
+    await em.flush()
+
+    const effectivePolicy = new MfaEnforcementPolicy()
+    effectivePolicy.isEnforced = true
+    effectivePolicy.allowedMethods = ['totp']
+    const resolveEffectivePolicy = jest.fn(async (
+      _tenantId: string,
+      _organizationId: string | null | undefined,
+      _audience: EnforcementAudience,
+      transaction?: EntityManager,
+    ) => {
+      expect(transaction?.isInTransaction()).toBe(true)
+      return effectivePolicy
+    })
+    const service = new MfaService(em, new MfaProviderRegistry(), config, null, { resolveEffectivePolicy })
+
+    await expect(service.removeMethod(principal, method.id)).rejects.toMatchObject({ statusCode: 409 })
+    expect(resolveEffectivePolicy).toHaveBeenCalledWith(
+      tenantId, organizationId, EnforcementAudience.PORTAL, expect.anything(),
+    )
+    expect(await manager().count(UserMfaMethod, { id: method.id, isActive: true })).toBe(1)
   })
 
   test('fresh challenges and service instances share the budget; lock expires without extending on blocked calls', async () => {
