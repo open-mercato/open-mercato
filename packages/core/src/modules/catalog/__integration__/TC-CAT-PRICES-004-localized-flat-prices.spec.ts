@@ -23,7 +23,7 @@ type PriceFixtures = {
 }
 
 const test = base.extend<{ priceFixtures: PriceFixtures }>({
-  priceFixtures: async ({ request }, use) => {
+  priceFixtures: async ({ request }, provideFixture) => {
     const token = await getAuthToken(request, 'admin')
     const title = `Decimal${randomUUID().replace(/-/g, '')}`
     let productId: string | null = null
@@ -39,7 +39,7 @@ const test = base.extend<{ priceFixtures: PriceFixtures }>({
       kindId = expectId((await readJsonSafe<{ id?: string }>(kind))?.id, 'price-kind fixture id')
       const currency = await createRandomCurrencyFixture(request, token, { name: title })
       currencyId = currency.id
-      await use({
+      await provideFixture({
         title,
         currencyCode: currency.code,
         rememberPrice: (id) => { priceId = id },

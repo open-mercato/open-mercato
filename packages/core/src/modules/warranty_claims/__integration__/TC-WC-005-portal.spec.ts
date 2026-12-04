@@ -412,7 +412,7 @@ type PortalHeader = {
 const optionsPath = '/api/warranty_claims/portal/options'
 
 const headerTest = test.extend<{ portalHeader: PortalHeader }>({
-  portalHeader: [async ({ request, page, baseURL }, use) => {
+  portalHeader: [async ({ request, page, baseURL }, provideFixture) => {
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId, organizationId } = getTokenContext(adminToken)
     const stamp = uniqueLabel('tc-wc-005-reason-header')
@@ -508,7 +508,7 @@ const headerTest = test.extend<{ portalHeader: PortalHeader }>({
         { name: 'customer_session_token', value: session.sessionToken, url: baseURL!, sameSite: 'Lax' },
         { name: 'locale', value: 'en', url: baseURL!, sameSite: 'Lax' },
       ])
-      await use({
+      await provideFixture({
         code,
         label,
         trackerPath: `/${orgSlug}/portal/claims/${claimId}`,
