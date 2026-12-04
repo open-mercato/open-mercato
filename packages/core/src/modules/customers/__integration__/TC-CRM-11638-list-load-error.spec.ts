@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 
-for (const list of ['people', 'companies']) {
+for (const list of ['people', 'companies', 'deals']) {
   for (const width of [390, 1280]) {
     test(`TC-CRM-11638: ${list} distinguishes an unavailable list from an empty list at ${width}px`, async ({ page }, testInfo) => {
       await page.setViewportSize({ width, height: 850 })

@@ -209,6 +209,12 @@ describe('integration cache and options', () => {
         path.join(projectRootDirectory, '.ai', 'qa', 'email-capture.jsonl'),
       )
       expect(environment?.commandEnvironment.NEXT_PUBLIC_OM_EXAMPLE_CHECKOUT_TEST_INJECTIONS_ENABLED).toBeUndefined()
+      process.env.ENABLE_CRUD_API_CACHE = cacheSetting === 'false' ? ' OFF ' : '1'
+      const equivalent = await tryReuseExistingEnvironment({
+        verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
+      })
+      expect(equivalent?.baseUrl).toBe(baseUrl)
+
       process.env.ENABLE_CRUD_API_CACHE = cacheSetting === 'false' ? 'true' : 'false'
       await expect(tryReuseExistingEnvironment({
         verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,

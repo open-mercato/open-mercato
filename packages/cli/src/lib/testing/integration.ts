@@ -2707,7 +2707,9 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
     return null
   }
 
-  if (state.crudApiCache !== (process.env.ENABLE_CRUD_API_CACHE ?? 'true')) {
+  const serverCacheEnabled = parseBooleanWithDefault(state.crudApiCache, false)
+  const requestedCacheEnabled = parseBooleanWithDefault(process.env.ENABLE_CRUD_API_CACHE ?? 'true', false)
+  if (serverCacheEnabled !== requestedCacheEnabled) {
     throw new Error('The running integration server uses a different ENABLE_CRUD_API_CACHE setting. Stop it before starting a new environment.')
   }
 
