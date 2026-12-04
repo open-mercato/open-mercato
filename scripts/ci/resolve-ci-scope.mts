@@ -51,6 +51,7 @@ export type CiScopeConfig = {
 export type PackageScopedJob = {
   packages: string[]
   paths: string[]
+  modules?: Record<string, string[]>
 }
 
 export type CiScopeInput = {
@@ -158,11 +159,23 @@ function parsePackageScopedJobs(raw: unknown): Record<string, PackageScopedJob> 
     if (!/^[a-z][a-z0-9-]*$/.test(jobId)) throw new CiScopeError(`ci-scope.json: packageScopedJobs key "${jobId}" must be a kebab-case ci.yml job id`)
     if (!isRecord(job)) throw new CiScopeError(`ci-scope.json: packageScopedJobs.${jobId} must be an object`)
     for (const key of Object.keys(job)) {
-      if (key !== 'packages' && key !== 'paths') throw new CiScopeError(`ci-scope.json: packageScopedJobs.${jobId} has unknown key "${key}"`)
+      if (key !== 'packages' && key !== 'paths' && key !== 'modules') throw new CiScopeError(`ci-scope.json: packageScopedJobs.${jobId} has unknown key "${key}"`)
     }
     const packages = stringArray(job.packages, `packageScopedJobs.${jobId}.packages`)
     if (packages.length === 0) throw new CiScopeError(`ci-scope.json: packageScopedJobs.${jobId}.packages must not be empty`)
-    jobs[jobId] = { packages, paths: stringArray(job.paths, `packageScopedJobs.${jobId}.paths`) }
+    const parsed: PackageScopedJob = { packages, paths: stringArray(job.paths, `packageScopedJobs.${jobId}.paths`) }
+    if (job.modules !== undefined) {
+      if (!isRecord(job.modules)) throw new CiScopeError(`ci-scope.json: packageScopedJobs.${jobId}.modules must be an object`)
+      const modules: Record<string, string[]> = {}
+      for (const [packageName, moduleIds] of Object.entries(job.modules)) {
+        if (!packages.includes(packageName)) throw new CiScopeError(`ci-scope.json: packageScopedJobs.${jobId}.modules key "${packageName}" is not in its packages`)
+        const list = stringArray(moduleIds, `packageScopedJobs.${jobId}.modules.${packageName}`)
+        if (list.length === 0) throw new CiScopeError(`ci-scope.json: packageScopedJobs.${jobId}.modules.${packageName} must not be empty`)
+        modules[packageName] = list
+      }
+      parsed.modules = modules
+    }
+    jobs[jobId] = parsed
   }
   return jobs
 }
@@ -329,16 +342,57 @@ export function resolveCiScope(input: CiScopeInput, config: CiScopeConfig): CiSc
   }
 }
 
+export type WorkspaceLocation = {
+  name: string
+  path: string
+}
+
 export type JobScopeInput = {
   level: string
   changedFiles: readonly string[]
   affectedPackages: readonly string[] | null
   areaModules?: readonly string[]
+  workspaces?: readonly WorkspaceLocation[] | null
+  areaPackages?: readonly string[]
 }
 
 export type JobScopeDecision = {
   run: boolean
   reason: string
+  packages?: string[] | null
+}
+
+function isJobSourceFile(file: string, isDocsFile: (file: string) => boolean): boolean {
+  return !isIntegrationSpecPath(file) && !isDocsFile(file) && !/\.mdx?$/i.test(file)
+}
+
+export function changedWorkspaceFiles(
+  changedFiles: readonly string[],
+  workspaces: readonly WorkspaceLocation[],
+  config: CiScopeConfig,
+): Map<string, string[]> {
+  const docsPatterns = config.docsOnly.map(globToRegExp)
+  const isDocsFile = (file: string): boolean => docsPatterns.some((pattern) => pattern.test(file))
+  const touched = new Map<string, string[]>()
+  for (const file of changedFiles) {
+    if (!isJobSourceFile(file, isDocsFile)) continue
+    const owner = workspaces
+      .map((workspace) => ({ ...workspace, path: workspace.path.replace(/\/+$/, '') }))
+      .filter((workspace) => file.startsWith(`${workspace.path}/`))
+      .sort((left, right) => right.path.length - left.path.length)[0]
+    if (!owner) continue
+    const relative = file.slice(owner.path.length + 1)
+    touched.set(owner.name, [...(touched.get(owner.name) ?? []), relative])
+  }
+  return touched
+}
+
+function touchesJobModules(relativeFiles: readonly string[], moduleIds: readonly string[] | undefined): boolean {
+  if (!moduleIds) return relativeFiles.length > 0
+  return relativeFiles.some((file) => {
+    const match = /^src\/modules\/([^/]+)\//.exec(file)
+    return !match || moduleIds.includes(match[1])
+  })
 }
 
 function fullLevelName(config: CiScopeConfig): string {
@@ -358,6 +412,31 @@ export function resolveJobScope(input: JobScopeInput, config: CiScopeConfig): Re
     }
     if (input.affectedPackages === null) {
       decisions[jobId] = { run: true, reason: 'affected packages unknown (turbo did not report them)' }
+      continue
+    }
+    if (Array.isArray(input.workspaces)) {
+      const changedByPackage = changedWorkspaceFiles(input.changedFiles, input.workspaces, config)
+      const areaModules = input.areaModules ?? []
+      const touched = new Set(
+        job.packages.filter((name) => {
+          const moduleIds = job.modules?.[name]
+          if (touchesJobModules(changedByPackage.get(name) ?? [], moduleIds)) return true
+          if (moduleIds) return areaModules.some((moduleId) => moduleIds.includes(moduleId))
+          return (input.areaPackages ?? []).includes(name)
+        }),
+      )
+      const pathPatterns = job.paths.map(globToRegExp)
+      const paths = input.changedFiles.filter((file) => pathPatterns.some((pattern) => pattern.test(file)))
+      if (paths.length > 0) {
+        decisions[jobId] = { run: true, reason: `changed: ${paths.join(', ')}`, packages: null }
+        continue
+      }
+      const packages = job.packages.filter((name) => touched.has(name))
+      if (packages.length > 0) {
+        decisions[jobId] = { run: true, reason: `changed or ci-area labelled: ${packages.join(', ')}`, packages }
+        continue
+      }
+      decisions[jobId] = { run: false, reason: `out of scope · none of ${job.packages.join(', ')} changed`, packages: [] }
       continue
     }
     if (integrationOnlyWithoutAreas) {
@@ -418,9 +497,10 @@ export const ROOT_UNIT_TEST_INFRA_PATHS: readonly (string | RegExp)[] = [
 ]
 const TYPECHECK_FILE_PATTERN =
   /(?:\.(?:[cm]?[tj]sx?|json|css|sql)|(?:^|\/)(?:yarn\.lock|\.yarnrc\.yml))$/i
-const UNIT_TEST_FILE_PATTERN = /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[tj]sx?$/
 const AUTH_RATE_LIMIT_MODULES = new Set(['auth', 'customer_accounts', 'ratelimit_probe'])
 const CONFIGS_OMITTED_MODULES = new Set(['entities', 'configs'])
+const REDIS_TEST_MODULES = new Set(['customer_accounts'])
+const REDIS_TEST_MODULE_PATH_PREFIXES = [...REDIS_TEST_MODULES].map((moduleId) => `packages/core/src/modules/${moduleId}/`)
 
 function isRootUnitTestInfraPath(file: string): boolean {
   return ROOT_UNIT_TEST_INFRA_PATHS.some((entry) => (typeof entry === 'string' ? file === entry : entry.test(file)))
@@ -454,11 +534,13 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
 
   const runRedisTests =
     runFullUnitTests ||
+    input.areaModules.some((moduleId) => REDIS_TEST_MODULES.has(moduleId)) ||
     nonIntegrationFiles.some(
       (file) =>
         file.startsWith('packages/cache/') ||
         file.startsWith('packages/queue/') ||
         file.startsWith('packages/shared/src/lib/crud/') ||
+        REDIS_TEST_MODULE_PATH_PREFIXES.some((prefix) => file.startsWith(prefix)) ||
         file === 'package.json' ||
         file === 'yarn.lock' ||
         file === 'jest.config.base.cjs',
@@ -517,20 +599,21 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
     )
 
   const runDockerBuild =
-    runFullUnitTests ||
+    input.level === fullLevel ||
+    input.changedFiles.length === 0 ||
     input.changedFiles.some(
       (file) =>
+        file.startsWith('apps/docs/') ||
         file === 'Dockerfile' ||
-        file.endsWith('/Dockerfile') ||
+        /(?:^|\/)Dockerfile(?:\.[^/]+)?$/.test(file) ||
         file.startsWith('docker/') ||
+        file === '.dockerignore' ||
+        file === 'turbo.json' ||
+        file === 'tsconfig.json' ||
+        file === 'tsconfig.base.json' ||
         file === 'package.json' ||
         file === 'yarn.lock' ||
-        file === '.yarnrc.yml' ||
-        ((file.startsWith('packages/') || file.startsWith('apps/')) &&
-          !isIntegrationSpecPath(file) &&
-          !isDocsFile(file) &&
-          !UNIT_TEST_FILE_PATTERN.test(file) &&
-          !/\.mdx?$/i.test(file)),
+        file === '.yarnrc.yml',
     )
 
   const allModules = [...input.changedModules, ...input.areaModules]

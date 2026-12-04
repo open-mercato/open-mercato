@@ -149,6 +149,8 @@ function mockDevServerEnvironment() {
     generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
     generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
     generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+    generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+    generateQueueProviders: jest.fn().mockResolvedValue(undefined),
   }))
   jest.doMock('../lib/resolver', () => ({
     resolveEnvironment: () => ({ appDir: '/tmp/test-app', rootDir: '/tmp/test-root' }),
@@ -1074,6 +1076,8 @@ describe('init command failure output', () => {
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1122,6 +1126,8 @@ describe('init command failure output', () => {
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1178,6 +1184,8 @@ describe('init command failure output', () => {
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1285,6 +1293,8 @@ describe('init command failure output', () => {
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1366,6 +1376,8 @@ describe('init command failure output', () => {
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1851,6 +1863,8 @@ describe('init on an already initialized database', () => {
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2020,6 +2034,7 @@ describe('generate post-step structural invalidation', () => {
     const generateModulePackageSources = jest.fn().mockResolvedValue(undefined)
     const generateWebResearchAdapters = jest.fn().mockResolvedValue(undefined)
     const generateCacheProviders = jest.fn().mockResolvedValue(undefined)
+    const generateKmsDrivers = jest.fn().mockResolvedValue(undefined)
     const generateOpenApi = jest.fn().mockResolvedValue(undefined)
     const invalidate = jest.fn().mockResolvedValue({
       cacheEntriesDeleted: 2,
@@ -2036,6 +2051,8 @@ describe('generate post-step structural invalidation', () => {
       generateModulePackageSources,
       generateWebResearchAdapters,
       generateCacheProviders,
+      generateKmsDrivers,
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2080,6 +2097,8 @@ describe('generate post-step structural invalidation', () => {
       generateOpenApi: jest.fn().mockResolvedValue(unchangedResult),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(unchangedResult),
       generateCacheProviders: jest.fn().mockResolvedValue(unchangedResult),
+      generateKmsDrivers: jest.fn().mockResolvedValue(unchangedResult),
+      generateQueueProviders: jest.fn().mockResolvedValue(unchangedResult),
     }
     const invalidate = jest.fn()
 
@@ -2121,6 +2140,7 @@ describe('generate post-step structural invalidation', () => {
     const generateModulePackageSources = jest.fn().mockResolvedValue(undefined)
     const generateWebResearchAdapters = jest.fn().mockResolvedValue(undefined)
     const generateCacheProviders = jest.fn().mockResolvedValue(undefined)
+    const generateKmsDrivers = jest.fn().mockResolvedValue(undefined)
     const generateOpenApi = jest.fn().mockResolvedValue(undefined)
     const invalidate = jest.fn().mockRejectedValue(new Error('cache maintenance unavailable'))
 
@@ -2132,6 +2152,8 @@ describe('generate post-step structural invalidation', () => {
       generateModulePackageSources,
       generateWebResearchAdapters,
       generateCacheProviders,
+      generateKmsDrivers,
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2171,6 +2193,8 @@ describe('generate post-step structural invalidation', () => {
       generateOpenApi: generate,
       generateWebResearchAdapters: generate,
       generateCacheProviders: generate,
+      generateKmsDrivers: generate,
+      generateQueueProviders: generate,
     }))
     jest.doMock('../lib/resolver', () => ({
       createResolver: () => ({
@@ -2278,6 +2302,8 @@ describe('server dev managed process exits', () => {
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2326,6 +2352,8 @@ describe('server dev managed process exits', () => {
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2698,6 +2726,8 @@ describe('server dev managed process exits', () => {
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2854,6 +2884,8 @@ describe('server dev managed process exits', () => {
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3143,6 +3175,8 @@ describe('server start managed process exits', () => {
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
