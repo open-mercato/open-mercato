@@ -26,7 +26,7 @@
 | 4 | 4.1 | Request a label and record printed or failed for that request id | dispatch | done | 210dcf1 |
 | 4 | 4.2 | Project fulfillment summary and the picking and packing queues | dispatch | done | f14c0bd |
 | 5 | 5.1 | Cover release and confirm idempotency (INT-01, INT-02, INT-03, INT-11) | dispatch | done | 349e1d8 |
-| 5 | 5.2 | Cover short, packing complete, and ship (INT-04, INT-05, INT-07, INT-08) | dispatch | todo | — |
+| 5 | 5.2 | Cover short, packing complete, and ship (INT-04, INT-05, INT-07, INT-08) | dispatch | done | dbdfe85 |
 | 5 | 5.3 | Cover the sales shipment link and claim races (INT-06, INT-16, INT-22, INT-23, INT-24, INT-25) | dispatch:capable | todo | — |
 | 5 | 5.4 | Cover pick undo and concurrent packing creation (INT-13 through INT-21, INT-26) | dispatch:capable | todo | — |
 | 5 | 5.5 | Cover order cancellation and label races (INT-09, INT-27 through INT-35) | dispatch:capable | todo | — |

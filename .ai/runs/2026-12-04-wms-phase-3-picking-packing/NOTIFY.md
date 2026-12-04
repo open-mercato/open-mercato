@@ -114,3 +114,10 @@
 - `a7a1a94` unblocks the app typecheck so the ephemeral production build can start.
 - Ephemeral Playwright: `yarn test:integration:ephemeral --filter TC-WMS-P3-INT-01-02-03-11` — 4 passed.
 - Next: step 5.2, cover short, packing complete, and ship (INT-04, INT-05, INT-07, INT-08).
+
+## 2026-12-04T23:20:00Z — step 5.2 landed
+- Commit `dbdfe85` covers INT-04, INT-05, INT-07, and INT-08 in `TC-WMS-P3-INT-04-05-07-08`.
+- A short relocates the picked quantity onto the pack location, reserves the remainder on the source, and leaves a single short task. Packing complete keeps balances unchanged. Ship fulfills the reservation and writes one `ship` movement.
+- A product line shrunk below the packed quantity stays unlinked. Ship returns `409 shipment_link_missing` and leaves balances unchanged.
+- Ephemeral Playwright: `yarn test:integration:ephemeral TC-WMS-P3-INT-04-05-07-08` — 4 passed.
+- Next: step 5.3, cover the sales shipment link and claim races (INT-06, INT-16, INT-22, INT-23, INT-24, INT-25).

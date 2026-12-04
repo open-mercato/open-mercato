@@ -1,19 +1,19 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-04T21:30:00Z
+**Last updated:** 2026-12-04T23:20:00Z
 **Branch:** feat/wms-phase-3-picking-packing
 **PR:** https://github.com/open-mercato/open-mercato/pull/11674
-**Current phase/step:** Phase 5 Step 5.2 (next)
-**Last commit:** 349e1d8 — test(wms): cover release and confirm idempotency
+**Current phase/step:** Phase 5 Step 5.3 (next)
+**Last commit:** dbdfe85 — test(wms): cover short, packing complete, and ship
 
 ## What just happened
-- Step 5.1 adds `TC-WMS-P3-INT-01-02-03-11`. Release of two reserved orders creates one open task per bucket, moves those buckets to allocated, and replays the same idempotency key. A second release without that key is `409 wave_already_released`.
-- An order with no reservation returns `422 order_not_reserved` and writes no tasks. Confirm moves on-hand onto the pack location without changing the total, and a retry returns the original movement id.
-- A caller with only `wms.view` gets 403 for release, confirm, ship, and request-label, and the draft wave stays unchanged.
-- `a7a1a94` fixes the app typecheck that blocked the production build: pack-location relation ids, pick bucket state, CRUD event config, and the entity manager cast.
+- Step 5.2 adds `TC-WMS-P3-INT-04-05-07-08`. A short of 2 from 5 relocates the picked quantity onto the pack location, returns the remainder to reserved on the source, and does not insert another pick.
+- Completing packing sets status `done` and the packed lines, and leaves balances unchanged.
+- Ship drops pack on-hand and allocated, fulfills the reservation, and writes one `ship` movement from the pack location.
+- Shrinking the product line below the packed quantity leaves the packing task unlinked. Ship then returns `409 shipment_link_missing` and writes nothing.
 
 ## Next concrete action
-- Step 5.2: cover short, packing complete, and ship (INT-04, INT-05, INT-07, INT-08).
+- Step 5.3: cover the sales shipment link and claim races (INT-06, INT-16, INT-22, INT-23, INT-24, INT-25).
 
 ## Blockers / open questions
 - WMS inventory reservation and movement `idempotency_key` columns are on the entities and still have no migration. `yarn db:generate` keeps offering that migration plus a warehouse-assignment foreign-key rename. Do not fold it into a later step by accident; add it on its own when the branch is migrated.
