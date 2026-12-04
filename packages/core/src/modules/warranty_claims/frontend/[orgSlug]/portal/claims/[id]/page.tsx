@@ -34,6 +34,7 @@ import { PortalEmptyState } from '@open-mercato/ui/portal/components/PortalEmpty
 import { usePortalAppEvent } from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
 import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { resolveDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
+import { usePortalLiveRefetch } from '@open-mercato/ui/portal/hooks/usePortalLiveRefetch'
 
 type Props = { params: { orgSlug: string; id: string } }
 
@@ -419,10 +420,13 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
     if (user) void loadClaim()
   }, [loadClaim, user])
 
-  usePortalAppEvent('warranty_claims.claim.portal_status_changed', (event) => {
-    if (!user || event.payload.claimId !== params.id) return
-    void loadClaim(false)
-  })
+  usePortalLiveRefetch(
+    'warranty_claims.claim.portal_status_changed',
+    () => {
+      if (user) void loadClaim(false)
+    },
+    { filter: (event) => event.payload.claimId === params.id },
+  )
 
   usePortalAppEvent('warranty_claims.claim.comment_added', (event) => {
     if (!user || event.payload.claimId !== params.id) return
@@ -628,6 +632,7 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
           moduleId: 'warranty_claims',
           entityId: 'warranty_claims.claim',
           operation: action === 'submit' ? 'portal_submit' : 'portal_withdraw',
+          mutationSurface: 'customer_portal',
           claimId: claim.id,
           formId: DETAIL_MUTATION_CONTEXT_ID,
           resourceKind: 'warranty_claims.claim',

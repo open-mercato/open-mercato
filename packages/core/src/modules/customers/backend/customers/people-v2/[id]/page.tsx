@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { useRouter, useSearchParams, usePathname } from 'next/navigation'
 import { User, Hash, Users, Building2 } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
 import { CollapsibleZoneLayout, type ZoneSectionDescriptor } from '@open-mercato/ui/backend/crud/CollapsibleZoneLayout'
 import { useIsMobile } from '@open-mercato/ui/hooks/useIsMobile'
@@ -19,6 +20,7 @@ import { E } from '#generated/entities.ids.generated'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { AttachmentsSection, ErrorMessage, LoadingMessage, RecordNotFoundState, type SectionAction } from '@open-mercato/ui/backend/detail'
@@ -58,6 +60,11 @@ import { isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
+const HIDDEN_INTERACTION_TABS = ['activities']
+
+type PersonDetailOverview = PersonOverview & {
+  person: PersonOverview['person'] & { createdByUserId?: string | null }
+}
 
 export default function PersonDetailV2Page({ params }: { params?: { id?: string } }) {
   const id = params?.id
@@ -66,6 +73,10 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
   const searchParams = useSearchParams()
   const pathname = usePathname()
   const { organizationId } = useOrganizationScopeDetail()
+  const { payload: chrome } = useBackendChrome()
+  const grantedFeatures = chrome?.grantedFeatures ?? []
+  const canViewInteractions = hasFeature(grantedFeatures, 'customers.interactions.view')
+  const canViewRoles = hasFeature(grantedFeatures, 'customers.roles.view')
   const isMobile = useIsMobile()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
@@ -75,7 +86,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
   const formSchema = React.useMemo(() => createPersonEditSchema(), [])
   const fields = React.useMemo(() => createPersonEditFields(t), [t])
 
-  const [data, setData] = React.useState<PersonOverview | null>(null)
+  const [data, setData] = React.useState<PersonDetailOverview | null>(null)
   // Mirror the latest `data` into a ref so save handlers always read the current
   // optimistic-lock token (`person.updatedAt`) instead of the value captured in
   // their `useCallback` closure. Without this, a header-field save issued after a
@@ -129,16 +140,17 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
   )
 
   const groups = React.useMemo(
-    () => createPersonPersonalDataGroups(t, { entityName: personDisplayNameForGroups }),
-    [t, personDisplayNameForGroups],
+    () => createPersonPersonalDataGroups(t, { entityName: personDisplayNameForGroups })
+      .filter((group) => group.id !== 'roles' || canViewRoles),
+    [t, personDisplayNameForGroups, canViewRoles],
   )
 
   const zoneSections = React.useMemo<ZoneSectionDescriptor[]>(() => [
     { id: 'personalData', icon: User, label: t('customers.people.form.groups.personalData', 'Personal data') },
     { id: 'companyRole', icon: Building2, label: t('customers.people.form.groups.companyRole', 'Company & role') },
     { id: 'customFields', icon: Hash, label: t('customers.people.form.groups.customAttributes', 'Custom attributes') },
-    { id: 'roles', icon: Users, label: t('customers.people.form.groups.roles', 'My roles') },
-  ], [t])
+    ...(canViewRoles ? [{ id: 'roles', icon: Users, label: t('customers.people.form.groups.roles', 'My roles') }] : []),
+  ], [t, canViewRoles])
 
   // Data loading
   const initialLoadDoneRef = React.useRef(false)
@@ -154,7 +166,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     setError(null)
     setIsNotFound(false)
     try {
-      const payload = await readApiResultOrThrow<PersonOverview>(
+      const payload = await readApiResultOrThrow<PersonDetailOverview>(
         `/api/customers/people/${encodeURIComponent(id)}`,
         undefined,
         { errorMessage: t('customers.people.detail.error.load', 'Failed to load person.') },
@@ -167,7 +179,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
       const next = lockTokenOverride && payload?.person
         ? { ...payload, person: { ...payload.person, updatedAt: lockTokenOverride, updated_at: lockTokenOverride } }
         : payload
-      setData(next as PersonOverview)
+      setData(next)
     } catch (err) {
       if (isDetailNotFoundStatus((err as { status?: number }).status)) {
         setIsNotFound(true)
@@ -228,7 +240,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     handleMarkDone,
     handleCancelActivity,
   } = usePlannedActivities({
-    scope: { entityId: currentPersonId ?? id ?? '' },
+    scope: { entityId: canViewInteractions ? (currentPersonId ?? id ?? '') : '' },
     runMutationWithContext,
     logContext: 'customers.people-v2',
     onAfterChange: reloadAfterActivityChange,
@@ -270,6 +282,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
       interactionType: typeof activity.interactionType === 'string' ? activity.interactionType : undefined,
       title: typeof activity.title === 'string' ? activity.title : null,
       body: typeof activity.body === 'string' ? activity.body : null,
+      bodyFormat: raw.bodyFormat === 'text' || raw.bodyFormat === 'markdown' ? raw.bodyFormat : null,
       scheduledAt: typeof activity.scheduledAt === 'string' ? activity.scheduledAt : null,
       occurredAt: typeof activity.occurredAt === 'string' ? activity.occurredAt : null,
       durationMinutes: durationValue,
@@ -313,7 +326,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     setActiveTab(initialTab)
   }, [initialTab])
 
-  const isActivityTabActive = activeTab === 'activities'
+  const isActivityTabActive = canViewInteractions && activeTab === 'activities'
   React.useEffect(() => {
     if (!isActivityTabActive) return
     void loadPlannedActivities({ cache: true })
@@ -511,6 +524,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
           <PersonDetailHeader
             actions={<InjectionSpot spotId={extensionPoints.hosts.personHeaderActions.spotId} context={injectionContext} data={data} disabled={isSaving} />}
             data={data}
+            createdByUserId={data.person.createdByUserId}
             onTagsChange={handleTagsChange}
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}
@@ -566,6 +580,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                 activeTab={activeTab}
                 onTabChange={handleTabChange}
                 isLoadingInjectedTabs={injectedTabsLoading}
+                hiddenTabIds={chrome && !canViewInteractions ? HIDDEN_INTERACTION_TABS : undefined}
                 injectedTabs={injectedTabs.map((tab) => ({ id: tab.id, label: tab.label, icon: tab.icon, priority: tab.priority }))}
                 activitiesCount={interactionCount}
                 dealsCount={dealCount}
@@ -578,7 +593,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                 {(() => {
                   // Injected tab content
 
-                  if (activeTab === 'activities') {
+                  if (isActivityTabActive) {
                     return (
                       <ActivityLogTab
                         entityType="person"
@@ -637,6 +652,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                       <PersonCompaniesSection
                         personId={personId}
                         personName={personName}
+                        personOrganizationId={data.person.organizationId ?? null}
                         initialLinkedCompanies={data?.companies ?? []}
                         onChanged={loadData}
                         runGuardedMutation={runMutationWithContext}
@@ -689,7 +705,6 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                         entityId={E.customers.customer_entity}
                         recordId={personId}
                         title={t('customers.people.detail.tabs.files', 'Files')}
-                        description={t('customers.people.detail.files.subtitle', 'Upload and manage files linked to this person.')}
                       />
                     )
                   }

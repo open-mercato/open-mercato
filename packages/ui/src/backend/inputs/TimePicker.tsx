@@ -12,6 +12,7 @@ import {
 import { useTimeDisplayFormat } from '../../primitives/date-locale'
 
 export type TimePickerProps = {
+  id?: string
   value?: string | null
   onChange: (time: string | null) => void
   placeholder?: string
@@ -29,6 +30,8 @@ export type TimePickerProps = {
    * pin one regardless of locale.
    */
   format?: TimeFormat
+  /** Opt in when the picker renders inside a Dialog, so the slot list stays scrollable. */
+  popoverModal?: boolean
 }
 
 function localHHMM(now: Date): string {
@@ -46,6 +49,7 @@ function localHHMM(now: Date): string {
  * `showNowButton` / `showClearButton` render as `legacyFooterActions`.
  */
 export function TimePicker({
+  id,
   value,
   onChange,
   placeholder,
@@ -61,6 +65,7 @@ export function TimePicker({
   // you need an explicit "set value to null" action distinct from "dismiss".
   showClearButton = false,
   format,
+  popoverModal = false,
 }: TimePickerProps) {
   const t = useT()
   const localeFormat = useTimeDisplayFormat()
@@ -84,6 +89,7 @@ export function TimePicker({
   const triggerButton = (
     <button
       type="button"
+      id={id}
       data-crud-focus-target=""
       disabled={disabled}
       aria-haspopup="dialog"
@@ -158,6 +164,7 @@ export function TimePicker({
       open={open}
       onOpenChange={setOpen}
       disabled={disabled}
+      popoverModal={popoverModal}
     />
   )
 }

@@ -49,13 +49,17 @@ import {
 } from '../../../lib/step-presentation'
 import { useAgentLabels } from '../../../components/run/useAgentLabels'
 import { formatElapsedSince, formatRunDuration } from '../../../lib/run-duration'
+import { resolveWorkflowFailureMessage } from '../../../lib/workflow-failure-message'
 import { isRunMilestoneEvent } from '../../../lib/run-event-tone'
 import type { Node } from '@xyflow/react'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { formatDisplayDateTime, formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
+import { isTerminalInstanceStatus } from '../../../lib/business-key'
 
 const logger = createLogger('workflows')
+
+class RetryRefusedError extends Error {}
 
 type RunTab = 'flow' | 'timeline' | 'context' | 'raw'
 
@@ -396,6 +400,10 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
         method: 'POST',
       })
       if (!response.ok) {
+        const body = await readJsonSafe<{ error?: string; code?: string }>(response, null)
+        if (body?.code === 'WORKFLOW_BUSINESS_KEY_HELD' && body.error) {
+          throw new RetryRefusedError(body.error)
+        }
         throw new Error(t('workflows.instances.retryFailed'))
       }
       return response.json()
@@ -406,7 +414,10 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
     },
     onError: (mutationError) => {
       logger.error('Error retrying instance', { err: mutationError })
-      flash(t('workflows.instances.retryFailed'), 'error')
+      flash(
+        mutationError instanceof RetryRefusedError ? mutationError.message : t('workflows.instances.retryFailed'),
+        'error',
+      )
     },
   })
 
@@ -583,6 +594,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
     )
   }
 
+  const failureMessage = resolveWorkflowFailureMessage(instance.errorMessage, instance.errorDetails, t)
   const compensationEvents = events.filter(
     (event) => event.eventType.includes('COMPENSATION') || event.eventType.includes('Compensation')
   )
@@ -686,12 +698,12 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
 
           {/* The headline failure stays above the tabs — it is the reason an
               operator opened the run, not one altitude of it. */}
-          {instance.errorMessage && (
+          {failureMessage && (
             <div className="rounded-lg border border-destructive bg-destructive/5 p-6">
               <h2 className="mb-4 text-lg font-semibold text-destructive">
                 {t('workflows.instances.fields.lastError')}
               </h2>
-              <pre className="whitespace-pre-wrap font-mono text-sm text-destructive">{instance.errorMessage}</pre>
+              <pre className="whitespace-pre-wrap font-mono text-sm text-destructive">{failureMessage}</pre>
               {instance.errorDetails && (
                 <div className="mt-4">
                   <JsonDisplay data={instance.errorDetails} className="border-destructive/20 bg-destructive/5" maxInitialDepth={1} />
@@ -709,7 +721,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
             </Alert>
           )}
 
-          {isStepping && (
+          {isStepping && !isTerminalInstanceStatus(instance.status) && (
             <Alert status="warning" icon={<Footprints aria-hidden="true" />}>
               <AlertTitle>{t('workflows.stepThrough.title')}</AlertTitle>
               <AlertDescription>

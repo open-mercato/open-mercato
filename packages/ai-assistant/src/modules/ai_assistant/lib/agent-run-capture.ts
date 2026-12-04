@@ -1,3 +1,4 @@
+import type { CitationLedger } from './citation-ledger'
 import type { AwilixContainer } from 'awilix'
 import type { AiAgentCallObserver, AiAgentRunTraceOptions } from './agent-call-contract'
 import type { AiAgentDefinition, AiAgentLoopStopCondition, LoopStepRecord } from './ai-agent-definition'
@@ -44,6 +45,11 @@ export type AgentRunCaptureInput = {
   systemPrompt: string
   promptOverride: { id: string; version: number } | null
   env?: Record<string, string | undefined>
+  /**
+   * Per-turn citation ledger. When it holds candidates, run citations come
+   * from it (declared first with `cited: true`); otherwise from tool outputs.
+   */
+  citationLedger?: Pick<CitationLedger, 'hasCandidates' | 'runCitations'> | null
 }
 
 export type AgentRunSettleInput = {
@@ -229,7 +235,9 @@ export function createAgentRunCapture(input: AgentRunCaptureInput): AgentRunCapt
             outputTokens: settleInput.usage.outputTokens ?? 0,
           }
     const lastStep = settleInput.steps[settleInput.steps.length - 1]
-    const citations = collectRunCitations(toolCalls.map((toolCall) => toolCall.result))
+    const citations = input.citationLedger?.hasCandidates()
+      ? input.citationLedger.runCitations()
+      : collectRunCitations(toolCalls.map((toolCall) => toolCall.result))
     const snapshot = recorderObserver.snapshot()
     try {
       return await recordAgentRun(

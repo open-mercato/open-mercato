@@ -162,7 +162,7 @@ function formatBusyLabel(busy: DayBusyness, t: TranslateFn): string {
   const durationLabel = busy.totalMinutes < 60
     ? t('customers.activities.calendar.minutesShort', '{minutes}m', { minutes: Math.max(Math.round(busy.totalMinutes), 1) })
     : t('customers.activities.calendar.hoursShort', '{hours}h', { hours: Math.floor(busy.totalMinutes / 60) })
-  return t('customers.activities.calendar.eventsSummary', '{count} {countLabel} · {duration}', {
+  return t('customers.activities.calendar.eventsSummary', '{count} {countLabel}, {duration}', {
     count: busy.eventCount,
     countLabel: busy.eventCount === 1
       ? t('customers.activities.calendar.eventSingular', 'event')
@@ -350,7 +350,12 @@ function DayCard({ day, isActive, isToday, busyness, label, dayName, onSelect }:
           : 'border-border bg-card hover:border-foreground/40',
       )}
     >
-      <span className="text-[11px] font-medium leading-none tracking-[0.44px] text-muted-foreground">
+      <span
+        className={cn(
+          'text-overline font-medium leading-none tracking-[0.44px]',
+          isActive ? 'text-background/70' : 'text-muted-foreground',
+        )}
+      >
         {dayName}
       </span>
       <div className="flex items-center gap-[5px]">
@@ -374,7 +379,12 @@ function DayCard({ day, isActive, isToday, busyness, label, dayName, onSelect }:
           <BusySlot key={index} state={state} active={isActive} />
         ))}
       </div>
-      <span className="text-[11px] leading-[14px] font-normal whitespace-nowrap text-muted-foreground">
+      <span
+        className={cn(
+          'text-overline leading-tight font-normal whitespace-nowrap',
+          isActive ? 'text-background/70' : 'text-muted-foreground',
+        )}
+      >
         {label}
       </span>
     </button>

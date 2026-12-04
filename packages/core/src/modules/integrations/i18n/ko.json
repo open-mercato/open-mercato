@@ -88,6 +88,8 @@
   "integrations.detail.version.select": "버전 선택",
   "integrations.detail.version.stable": "안정",
   "integrations.detail.version.sunsetAt": "지원 종료: {date}",
+  "integrations.hubs.data_sync": "데이터 동기화",
+  "integrations.hubs.payment_gateways": "결제 게이트웨이",
   "integrations.marketplace.analytics.errorRate": "오류율: {rate}",
   "integrations.marketplace.analytics.events": "로그 이벤트 {count}건 (30일)",
   "integrations.marketplace.categories.all": "전체",
@@ -132,5 +134,7 @@
   "integrations.marketplace.sort.order": "정렬 순서",
   "integrations.marketplace.sort.title": "제목",
   "integrations.marketplace.title": "통합",
-  "integrations.nav.title": "통합"
+  "integrations.nav.title": "통합",
+  "integrations.optionalRequires.data_sync": "데이터 동기화 일정 및 실행 세부정보",
+  "integrations.optionalRequires.scheduler": "예약된 연동 상태 확인 및 발신 작업 재시도"
 }

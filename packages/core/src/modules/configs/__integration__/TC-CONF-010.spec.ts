@@ -1,151 +1,111 @@
-import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken, postForm } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import {
-  createOrganizationFixture,
-  createRoleFixture,
-  createUserFixture,
-  deleteOrganizationIfExists,
-  deleteRoleIfExists,
-  deleteUserIfExists,
-  setRoleAclFeatures,
-} from '@open-mercato/core/helpers/integration/authFixtures'
-import { customerTestPassword } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
-import { expectId, readJsonSafe, deleteGeneralEntityIfExists } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+  QUEUE_STATUS_TEST_QUEUE,
+  cleanupTestJobs,
+  openTestQueue,
+  uniqueMarker,
+} from './helpers/queueStatusFixtures'
 
-export const integrationMeta = { dependsOnModules: ['auth', 'directory', 'configs'] }
-
-const SETTINGS_PATH = '/api/configs/date-locale'
-
-type TenantFixture = {
-  tenantId?: string
-  organizationId?: string
-  roleId?: string
-  userId?: string
-  token?: string
+type Snapshot = {
+  generatedAt: string
+  canInspectPayloads: boolean
+  queues: Array<{
+    queue: string
+    strategy: 'local' | 'async'
+    counts: Record<string, number>
+    error?: string
+    failedJobs?: Array<Record<string, unknown>>
+    inFlight?: Array<Record<string, unknown>>
+    agedWaiting?: Array<{ id: string; type?: string; state: string }>
+  }>
 }
 
-type SettingsResponse = { settings: { timeZone: string | null } }
-
-test.describe('TC-CONF-010: Tenant date settings isolation', () => {
-  test('foreign scope supplied in query, body or cookies cannot read or modify another tenant', async ({ request }) => {
-    const superadminToken = await getAuthToken(request, 'superadmin')
-    const fixtures: TenantFixture[] = []
-
+/**
+ * TC-CONF-010: Queue status snapshot (Tier 1) — GET /api/configs/queues-status
+ * Source: issue #3105
+ *
+ * Covers the dispatcher feature gate, payload-freeness of the broadly granted response, the
+ * payload-free job-type filter and the unknown-queue / invalid-query contracts. The job is created
+ * through the real enqueue path of whichever strategy the harness runs (local or BullMQ).
+ */
+test.describe('TC-CONF-010: Queue status snapshot (Tier 1)', () => {
+  test('requires configs.queues_status.view and never exposes a job payload', async ({ request }) => {
+    const queue = openTestQueue()
+    const secret = uniqueMarker('payload-secret')
+    const jobType = uniqueMarker('qs-type')
+    const tenantId = '00000000-0000-4000-8000-0000000000a1'
     try {
-      for (const timeZone of ['Asia/Tokyo', 'Europe/Warsaw']) {
-        const fixture: TenantFixture = {}
-        fixtures.push(fixture)
-        const suffix = randomUUID()
-        const tenantResponse = await apiRequest(request, 'POST', '/api/directory/tenants', {
-          token: superadminToken,
-          headers: { Cookie: '' },
-          data: { name: `QA CONF 010 ${suffix}` },
-        })
-        expect(tenantResponse.status()).toBe(201)
-        fixture.tenantId = expectId((await readJsonSafe<{ id?: string }>(tenantResponse))?.id, 'tenant fixture id')
-        fixture.organizationId = await createOrganizationFixture(request, superadminToken, {
-          name: `QA CONF 010 Organization ${suffix}`,
-          tenantId: fixture.tenantId,
-        })
-        fixture.roleId = await createRoleFixture(request, superadminToken, {
-          name: `qa-conf-010-${suffix}`,
-          tenantId: fixture.tenantId,
-        })
-        await setRoleAclFeatures(request, superadminToken, {
-          roleId: fixture.roleId,
-          features: ['configs.date_locale.view', 'configs.date_locale.manage'],
-          organizations: [fixture.organizationId],
-        })
-        const email = `qa-conf-010-${suffix}@example.com`
-        const password = customerTestPassword()
-        fixture.userId = await createUserFixture(request, superadminToken, {
-          email,
-          password,
-          organizationId: fixture.organizationId,
-          roles: [fixture.roleId],
-        })
-        const loginResponse = await postForm(request, '/api/auth/login', {
-          email,
-          password,
-          tenantId: fixture.tenantId,
-        }, { headers: { Cookie: '' } })
-        expect(loginResponse.status()).toBe(200)
-        fixture.token = expectId((await readJsonSafe<{ token?: string }>(loginResponse))?.token, 'tenant user token')
-        const saved = await apiRequest(request, 'PUT', SETTINGS_PATH, {
-          token: fixture.token,
-          headers: { Cookie: '' },
-          data: { timeZone },
-        })
-        expect(saved.status()).toBe(200)
-        expect((await readJsonSafe<SettingsResponse>(saved))?.settings.timeZone).toBe(timeZone)
-      }
+      await queue.enqueue({ tenantId, jobType, note: secret })
 
-      const [first, second] = fixtures
-      const firstToken = expectId(first?.token, 'first tenant user token')
-      const secondToken = expectId(second?.token, 'second tenant user token')
-      const secondTenantId = expectId(second?.tenantId, 'second tenant id')
-      const secondOrganizationId = expectId(second?.organizationId, 'second organization id')
-      const foreignScope = new URLSearchParams({ tenantId: secondTenantId, organizationId: secondOrganizationId })
-      const foreignHeaders = { Cookie: `om_selected_tenant=${secondTenantId}; om_selected_org=${secondOrganizationId}` }
+      const anonymous = await request.fetch('/api/configs/queues-status', { method: 'GET' })
+      expect([401, 403], 'anonymous callers must be rejected').toContain(anonymous.status())
 
-      const foreignQueryRead = await apiRequest(request, 'GET', `${SETTINGS_PATH}?${foreignScope}`, {
-        token: firstToken,
-        headers: { Cookie: '' },
+      const employeeToken = await getAuthToken(request, 'employee')
+      const denied = await apiRequest(request, 'GET', '/api/configs/queues-status', { token: employeeToken })
+      expect(denied.status(), 'a role without configs.queues_status.view is denied').toBe(403)
+
+      const adminToken = await getAuthToken(request, 'admin')
+      const response = await apiRequest(request, 'GET', `/api/configs/queues-status?queue=${QUEUE_STATUS_TEST_QUEUE}`, {
+        token: adminToken,
       })
-      expect(foreignQueryRead.status()).toBe(403)
+      expect(response.status()).toBe(200)
+      const body = (await readJsonSafe<Snapshot>(response)) as Snapshot
+      expect(body.canInspectPayloads, 'admin does not hold the Tier 2 feature').toBe(false)
 
-      const cookieRead = await apiRequest(request, 'GET', SETTINGS_PATH, { token: firstToken, headers: foreignHeaders })
-      expect([200, 403]).toContain(cookieRead.status())
-      if (cookieRead.status() === 200) {
-        expect((await readJsonSafe<SettingsResponse>(cookieRead))?.settings.timeZone).toBe('Asia/Tokyo')
-      }
+      const entry = body.queues.find((candidate) => candidate.queue === QUEUE_STATUS_TEST_QUEUE)
+      expect(entry, 'the registered queue is listed').toBeDefined()
+      expect(entry?.error).toBeUndefined()
+      expect(entry!.counts.waiting + (entry!.counts.delayed ?? 0)).toBeGreaterThanOrEqual(1)
 
-      const bodyWrite = await apiRequest(request, 'PUT', SETTINGS_PATH, {
-        token: firstToken,
-        headers: { Cookie: '' },
-        data: { tenantId: secondTenantId, organizationId: secondOrganizationId, timeZone: 'Pacific/Kiritimati' },
-      })
-      expect(bodyWrite.status()).toBe(403)
-      const queryWrite = await apiRequest(request, 'PUT', `${SETTINGS_PATH}?${foreignScope}`, {
-        token: firstToken,
-        headers: { Cookie: '' },
-        data: { timeZone: 'Pacific/Kiritimati' },
-      })
-      expect(queryWrite.status()).toBe(403)
-
-      const cookieWrite = await apiRequest(request, 'PUT', SETTINGS_PATH, {
-        token: firstToken,
-        headers: foreignHeaders,
-        data: { timeZone: 'Pacific/Kiritimati' },
-      })
-      expect([200, 403]).toContain(cookieWrite.status())
-      if (cookieWrite.status() === 200) {
-        expect((await readJsonSafe<SettingsResponse>(cookieWrite))?.settings.timeZone).toBe('Pacific/Kiritimati')
-      }
-
-      const foreignRead = await apiRequest(request, 'GET', SETTINGS_PATH, {
-        token: secondToken,
-        headers: { Cookie: '' },
-      })
-      expect(foreignRead.status()).toBe(200)
-      expect((await readJsonSafe<SettingsResponse>(foreignRead))?.settings.timeZone).toBe('Europe/Warsaw')
-      const ownRead = await apiRequest(request, 'GET', SETTINGS_PATH, { token: firstToken, headers: { Cookie: '' } })
-      expect(ownRead.status()).toBe(200)
-      expect((await readJsonSafe<SettingsResponse>(ownRead))?.settings.timeZone).toBe(cookieWrite.status() === 200 ? 'Pacific/Kiritimati' : 'Asia/Tokyo')
+      const serialized = JSON.stringify(body)
+      expect(serialized, 'the payload must never be part of the Tier 1 response').not.toContain(secret)
+      expect(serialized).not.toContain('"payload"')
+      expect(serialized).not.toContain('"failedReason"')
     } finally {
-      for (const fixture of fixtures.reverse()) {
-        await deleteUserIfExists(request, superadminToken, fixture.userId ?? null)
-        await deleteRoleIfExists(request, superadminToken, fixture.roleId ?? null)
-        await deleteOrganizationIfExists(request, superadminToken, fixture.organizationId ?? null)
-        if (fixture.tenantId) {
-          await withClient(async (client) => {
-            await client.query('delete from module_configs where tenant_id = $1 and module_id = $2 and name = $3', [fixture.tenantId, 'configs', 'date_locale'])
-          })
-        }
-        await deleteGeneralEntityIfExists(request, superadminToken, '/api/directory/tenants', fixture.tenantId ?? null)
-      }
+      await cleanupTestJobs(queue, [tenantId])
     }
+  })
+
+  test('filters the bounded summaries by the payload-free job type', async ({ request }) => {
+    const queue = openTestQueue()
+    const matchingType = uniqueMarker('qs-match')
+    const otherType = uniqueMarker('qs-other')
+    const tenantId = '00000000-0000-4000-8000-0000000000a2'
+    try {
+      const matchingId = await queue.enqueue({ tenantId, jobType: matchingType })
+      await queue.enqueue({ tenantId, jobType: otherType })
+
+      const adminToken = await getAuthToken(request, 'admin')
+      const response = await apiRequest(
+        request,
+        'GET',
+        `/api/configs/queues-status?queue=${QUEUE_STATUS_TEST_QUEUE}&type=${encodeURIComponent(matchingType)}`,
+        { token: adminToken },
+      )
+      expect(response.status()).toBe(200)
+      const body = (await readJsonSafe<Snapshot>(response)) as Snapshot
+      const entry = body.queues.find((candidate) => candidate.queue === QUEUE_STATUS_TEST_QUEUE)
+
+      const queued = entry?.agedWaiting ?? []
+      expect(queued.map((job) => job.id)).toContain(matchingId)
+      expect(queued.every((job) => job.type === matchingType), 'only the requested type is listed').toBe(true)
+      // A pending job is listed once, even on a strategy that cannot tell waiting from delayed.
+      expect(new Set(queued.map((job) => job.id)).size).toBe(queued.length)
+    } finally {
+      await cleanupTestJobs(queue, [tenantId])
+    }
+  })
+
+  test('answers an unknown queue with an empty snapshot and rejects malformed queries with 400', async ({ request }) => {
+    const adminToken = await getAuthToken(request, 'admin')
+
+    const unknown = await apiRequest(request, 'GET', '/api/configs/queues-status?queue=does-not-exist-qs', { token: adminToken })
+    expect(unknown.status()).toBe(200)
+    expect(((await readJsonSafe<Snapshot>(unknown)) as Snapshot).queues).toEqual([])
+
+    const tooLong = await apiRequest(request, 'GET', `/api/configs/queues-status?type=${'x'.repeat(500)}`, { token: adminToken })
+    expect(tooLong.status(), 'validation errors are a 400, never a 500').toBe(400)
   })
 })

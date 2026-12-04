@@ -11,6 +11,8 @@ import { spawn as nodeSpawn } from 'node:child_process'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
+import { configureDatabasePool, isDatabaseRuntimeEnabled, resolveDatabaseConnectionUrl, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import type { DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
 
 export type SchedulerScheduleProbeResult = {
   enabledSchedules: number
@@ -81,16 +83,40 @@ export async function probeEnabledSchedules(env: NodeJS.ProcessEnv = process.env
     }
   }
 
-  const { Client } = await import('pg')
-  const client = new Client({
-    connectionString: databaseUrl,
-    ssl: getSslConfig(),
-    ...getPgSessionConfig(env),
-  })
+  if (isDatabaseRuntimeEnabled()) {
+    return runWithFreshDatabaseExecutionContext({
+      kind: 'maintenance', tenantId: null, source: 'scheduler', operation: 'scheduler.lazy-probe',
+    }, () => probeScheduleConnection(databaseUrl, true, env))
+  }
+  return probeScheduleConnection(databaseUrl, false, env)
+}
 
+async function probeScheduleConnection(databaseUrl: string, maintenance: boolean, env: NodeJS.ProcessEnv): Promise<SchedulerScheduleProbeResult> {
+  let clientEnded = false
+  let lifecycle: DatabasePoolLifecycle | undefined
+  let release: (() => void) | undefined
+  let client: InstanceType<typeof import('pg').Client> | undefined
   try {
+    const { Client } = await import('pg')
+    client = new Client({
+      connectionString: maintenance ? resolveDatabaseConnectionUrl('maintenance', databaseUrl) : databaseUrl,
+      ssl: getSslConfig(),
+      ...getPgSessionConfig(env),
+      ...(maintenance ? { connectionTimeoutMillis: 5000, query_timeout: 5000 } : {}),
+    })
+
     await client.connect()
-    const result = await client.query(`
+    let connection: Pick<InstanceType<typeof Client>, 'query'> = client
+    if (maintenance) {
+      const physical = { query: client.query.bind(client), release: () => undefined }
+      const pool = { connect: async () => physical, get ended() { return clientEnded } }
+      lifecycle = configureDatabasePool(pool, { id: 'scheduler-lazy-probe', purpose: 'maintenance', tables: ['scheduled_jobs'] })
+      await lifecycle.ready()
+      const guarded = await pool.connect()
+      connection = guarded
+      release = guarded.release
+    }
+    const result = await connection.query(`
       select
         count(*)::int as enabled_schedules,
         count(*) filter (where next_run_at <= now())::int as due_schedules
@@ -119,7 +145,14 @@ export async function probeEnabledSchedules(env: NodeJS.ProcessEnv = process.env
       errorMessage: error instanceof Error ? error.message : String(error),
     }
   } finally {
-    await client.end().catch(() => undefined)
+    try { release?.() } finally {
+      try {
+        if (client) {
+          await client.end()
+          clientEnded = true
+        }
+      } finally { lifecycle?.dispose() }
+    }
   }
 }
 

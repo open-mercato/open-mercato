@@ -6,14 +6,16 @@ import { join, relative, sep } from 'node:path'
  * silently keeps the server's default `TimeZone` while the ORM pool uses `OM_DB_DEFAULT_TIMEZONE`,
  * and its `date_trunc` / `CURRENT_DATE` results disagree with the rest of the app.
  *
- * Scope: package `src/` trees, excluding tests, Playwright helpers (`__integration__`) and one-off
- * migration scripts, none of which serve application traffic.
+ * Scope: package `src/` trees, excluding tests, benchmarks, Playwright helpers and one-off
+ * migration scripts, none of which serve application traffic. Backup connections pin UTC
+ * independently to produce deterministic database dumps.
  */
 const repoRoot = join(__dirname, '..', '..', '..', '..', '..', '..')
 const packagesRoot = join(repoRoot, 'packages')
 const SOURCE_FILE = /\.(ts|tsx|mts|mjs|js)$/
-const EXCLUDED_SEGMENTS = new Set(['__tests__', '__integration__', 'migrations', 'node_modules', 'dist', 'template'])
+const EXCLUDED_SEGMENTS = new Set(['__tests__', '__integration__', '__benchmarks__', 'migrations', 'node_modules', 'dist', 'template'])
 const IMPORTS_PG = /from\s+['"]pg['"]|import\(\s*['"]pg['"]\s*\)|require\(\s*['"]pg['"]\s*\)/
+const BACKUP_POSTGRES_ENGINE = join(packagesRoot, 'enterprise/src/modules/backups/lib/engine/postgres.ts')
 const CONNECTION = /new\s+(?:pg\.)?(Pool|Client)\s*\(/g
 
 function listSourceFiles(dir: string): string[] {
@@ -40,12 +42,13 @@ function constructorArguments(source: string, openParenIndex: number): string {
   return source.slice(openParenIndex + 1)
 }
 
-function findUnscopedPgConnections(source: string): number[] {
+function findUnscopedPgConnections(source: string, hasFixedBackupTimeZone = false): number[] {
   if (!IMPORTS_PG.test(source)) return []
   const lines: number[] = []
   for (const match of source.matchAll(CONNECTION)) {
     const openParen = (match.index ?? 0) + match[0].length - 1
-    if (!constructorArguments(source, openParen).includes('getPgSessionConfig(')) {
+    const args = constructorArguments(source, openParen)
+    if (!args.includes('getPgSessionConfig(') && !(hasFixedBackupTimeZone && args.trim() === 'config')) {
       lines.push(source.slice(0, match.index).split('\n').length)
     }
   }
@@ -73,9 +76,11 @@ describe('raw pg connections carry the Postgres session time zone', () => {
         }
       })
     const files = packageSources.flatMap(listSourceFiles)
-    const violations = files.flatMap((file) =>
-      findUnscopedPgConnections(readFileSync(file, 'utf8')).map((line) => `${relative(repoRoot, file).split(sep).join('/')}:${line}`),
-    )
+    const violations = files.flatMap((file) => {
+      const source = readFileSync(file, 'utf8')
+      const hasFixedBackupTimeZone = file === BACKUP_POSTGRES_ENGINE && /-c timezone=UTC\b/.test(source)
+      return findUnscopedPgConnections(source, hasFixedBackupTimeZone).map((line) => `${relative(repoRoot, file).split(sep).join('/')}:${line}`)
+    })
     expect(files.length).toBeGreaterThan(100)
     expect(violations).toEqual([])
   })

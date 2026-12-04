@@ -4,7 +4,6 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
@@ -18,6 +17,10 @@ import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/com
 import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
 import { userTimeZoneSchema } from '@open-mercato/shared/lib/date-locale/validation'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato/core/modules/auth/lib/profilePasswordProof'
+import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { sendStaffCredentialEmail } from '@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail'
 
 const logger = createLogger('auth').child({ component: 'profile' })
 
@@ -33,7 +36,7 @@ const passwordSchema = buildPasswordSchema()
 
 const updateSchemaBase = z.object({
   email: z.string().email().optional(),
-  currentPassword: z.string().trim().min(1).optional(),
+  currentPassword: z.string().min(1).optional(),
   password: passwordSchema.optional(),
   timezone: userTimeZoneSchema,
 })
@@ -60,7 +63,7 @@ function buildUpdateSchema(translate: (key: string, fallback: string) => string)
         path: ['currentPassword'],
       })
     }
-    if (data.currentPassword && !data.password) {
+    if (data.currentPassword && !data.password && !data.email) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: translate(
@@ -145,7 +148,7 @@ export async function PUT(req: Request) {
   if (!auth?.sub) {
     return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
-  if (auth.isApiKey) {
+  if (auth.isApiKey || isCrossSiteBrowserRequest(req)) {
     return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
   try {
@@ -164,12 +167,14 @@ export async function PUT(req: Request) {
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager)
     const authService = container.resolve('authService') as AuthService
+    const actorTenantId = typeof auth.actorTenantId === 'string' ? auth.actorTenantId : auth.tenantId
+    const actorOrganizationId = typeof auth.actorOrgId === 'string' ? auth.actorOrgId : auth.orgId
     const user = await findOneWithDecryption(
       em,
       User,
       { id: auth.sub, deletedAt: null },
       undefined,
-      { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+      { tenantId: actorTenantId ?? null, organizationId: actorOrganizationId ?? null },
     )
     if (!user) {
       return NextResponse.json({ error: translate('auth.users.form.errors.notFound', 'User not found') }, { status: 404 })
@@ -180,13 +185,31 @@ export async function PUT(req: Request) {
       current: user.updatedAt,
       request: req,
     })
-    if (parsed.data.password) {
-      const currentPassword = parsed.data.currentPassword?.trim() ?? ''
-      const isCurrentPasswordValid = await authService.verifyPassword(user, currentPassword)
-      if (!isCurrentPasswordValid) {
-        const message = translate(
+    const emailChanged = parsed.data.email !== undefined && parsed.data.email !== user.email
+    const ctx: CommandRuntimeContext & { [PROFILE_PASSWORD_PROOF]?: ProfilePasswordProof } =
+      buildCommandContext(container, auth, req)
+    const credentialsChanged = Boolean(parsed.data.password || emailChanged)
+    if (credentialsChanged) {
+      if (!user.passwordHash) {
+        return NextResponse.json(
+          {
+            error: translate(
+              'auth.profile.form.errors.managedIdentity',
+              'Manage this account’s email and credentials through your identity provider or administrator.',
+            ),
+          },
+          { status: 403 },
+        )
+      }
+      const currentPassword = parsed.data.currentPassword ?? ''
+      const verified = currentPassword && await authService.verifyPassword(user, currentPassword)
+      if (!verified || !user.passwordHash) {
+        const message = currentPassword ? translate(
           'auth.profile.form.errors.currentPasswordInvalid',
           'Current password is incorrect.',
+        ) : translate(
+          'auth.profile.form.errors.currentPasswordRequired',
+          'Current password is required.',
         )
         return NextResponse.json(
           {
@@ -196,15 +219,27 @@ export async function PUT(req: Request) {
           { status: 400 },
         )
       }
+      ctx[PROFILE_PASSWORD_PROOF] = { userId: auth.sub, passwordHash: user.passwordHash }
+    } else if (parsed.data.timezone === undefined) {
+      return NextResponse.json({
+        ok: true,
+        email: String(user.email),
+        updatedAt: user.updatedAt instanceof Date ? user.updatedAt.toISOString() : null,
+      })
+    }
+    const previousIdentity = {
+      id: String(user.id),
+      email: String(user.email),
+      tenantId: user.tenantId ? String(user.tenantId) : null,
+      organizationId: user.organizationId ? String(user.organizationId) : null,
     }
     const commandBus = (container.resolve('commandBus') as CommandBus)
-    const ctx = buildCommandContext(container, auth, req)
     const { result } = await commandBus.execute<{ id: string; email?: string; password?: string; timezone?: string | null }, User>(
       'auth.users.update',
       {
         input: {
           id: auth.sub,
-          email: parsed.data.email,
+          email: emailChanged ? parsed.data.email : undefined,
           password: parsed.data.password,
           ...(parsed.data.timezone !== undefined ? { timezone: parsed.data.timezone } : {}),
         },
@@ -213,8 +248,8 @@ export async function PUT(req: Request) {
     )
     await decryptEntitiesWithFallbackScope(result, {
       em,
-      tenantId: auth.tenantId ?? null,
-      organizationId: auth.orgId ?? null,
+      tenantId: actorTenantId ?? null,
+      organizationId: actorOrganizationId ?? null,
     })
     const res = NextResponse.json({
       ok: true,
@@ -222,24 +257,19 @@ export async function PUT(req: Request) {
       ...(parsed.data.timezone !== undefined ? { timezone: result.timezone ?? null } : {}),
       updatedAt: result.updatedAt instanceof Date ? result.updatedAt.toISOString() : null,
     })
-    // Only credential changes renew the session token; a preference save must not extend the session.
-    if (parsed.data.email === undefined && !parsed.data.password) return res
-    const roles = await authService.getUserRoles(result, result.tenantId ? String(result.tenantId) : null)
-    const jwt = signJwt({
-      sub: String(result.id),
-      sid: typeof auth.sid === 'string' ? auth.sid : undefined,
-      tenantId: result.tenantId ? String(result.tenantId) : null,
-      orgId: result.organizationId ? String(result.organizationId) : null,
-      email: result.email,
-      roles,
-    })
-    res.cookies.set('auth_token', jwt, {
-      httpOnly: true,
-      path: '/',
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      maxAge: 60 * 60 * 8,
-    })
+    if (!credentialsChanged) return res
+    if (emailChanged) {
+      await notifyPreviousEmailAddress(em, previousIdentity, translate)
+    }
+    for (const cookie of ['auth_token', 'session_token']) {
+      res.cookies.set(cookie, '', {
+        httpOnly: true,
+        path: '/',
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+        maxAge: 0,
+      })
+    }
     return res
   } catch (err) {
     if (isCrudHttpError(err)) {
@@ -251,6 +281,31 @@ export async function PUT(req: Request) {
     }
     logger.error('Profile update failed', { err })
     return NextResponse.json({ error: translate('auth.profile.form.errors.save', 'Failed to update profile.') }, { status: 400 })
+  }
+}
+
+async function notifyPreviousEmailAddress(
+  em: EntityManager,
+  previous: { id: string; email: string; tenantId: string | null; organizationId: string | null },
+  translate: (key: string, fallback: string) => string,
+): Promise<void> {
+  try {
+    await sendStaffCredentialEmail(em, previous.id, {
+      to: previous.email,
+      subject: translate('auth.profile.emailChanged.subject', 'Your account email was changed'),
+      text: translate(
+        'auth.profile.emailChanged.body',
+        'Your account email address was changed and existing sessions were signed out. If you did not make this change, contact your administrator immediately.',
+      ),
+      tenantId: previous.tenantId ?? undefined,
+      organizationId: previous.organizationId,
+    })
+  } catch {
+    logger.error('Profile email change notice failed', { code: 'auth.profile_email_notice_failed' })
+    reportTelemetryError(
+      new Error('[internal] Profile email change notice failed'),
+      { module: 'auth', code: 'auth.profile_email_notice_failed' },
+    )
   }
 }
 
@@ -270,7 +325,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     PUT: {
       summary: 'Update current profile',
-      description: 'Updates the email address, password or personal time zone for the signed-in user. A null time zone returns to the organization default. Send the `updatedAt` from GET as the optimistic-lock header to reject a save over a newer change with 409.',
+      description: 'Updates the personal time zone, sign-in email address or password. A null time zone returns to the organization default. Credential changes require verification of the current password and end existing sessions. An email change notifies the previous address. Accounts without a local password manage credentials through their identity provider or administrator (403). Send the updatedAt from GET as the optimistic-lock header to reject an update over a newer change (409).',
       requestBody: {
         contentType: 'application/json',
         schema: updateSchema,

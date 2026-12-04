@@ -1,101 +1,65 @@
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { restoreDateLocaleSettingsAfterEach } from '@open-mercato/core/helpers/integration/dateLocaleFixtures'
 
 /**
- * TC-CONF-007: Tenant date & locale settings API
- * Source: `.ai/specs/2026-05-18-date-locale-settings.md` (Phase 3)
+ * TC-CONF-007: Readiness and cache admin under the cache provider extension
+ * Source: .ai/specs/2026-11-24-pluggable-cache-providers.md (Verification → Application boundaries)
  *
- * GET/PUT /api/configs/date-locale — read stored + effective settings, update with
- * normalization, reject invalid zones/patterns, detect stale writes, and keep the
- * write behind configs.date_locale.manage. Restores the tenant's original settings.
- *
- * The API has no delete, so a tenant that had no settings row is restored with an all-empty one.
- * That is equivalent: every empty field inherits the env default, exactly as a missing row does
- * (pinned by `configs/lib/__tests__/date-locale-settings.test.ts`).
+ * Whatever cache selection the environment runs with (stock strategy or a registered
+ * CACHE_PROVIDER), readiness stays 200 with the unchanged `{ status, ts }` body and the
+ * cache admin API keeps serving consistent stats and an authorized purge.
  */
-type DateLocaleBody = {
-  settings: Record<string, unknown>
-  effective: Record<string, unknown>
-  sources: Record<string, string>
-  updatedAt: string | null
+type CacheSegment = { segment: string; keyCount: number; keys: string[] }
+type CacheStats = { generatedAt?: string; totalKeys?: number; segments?: CacheSegment[] }
+
+function assertConsistentStats(stats: CacheStats): void {
+  expect(Number.isInteger(stats.totalKeys)).toBe(true)
+  expect((stats.totalKeys as number) >= 0).toBe(true)
+  expect(Array.isArray(stats.segments)).toBe(true)
+  const sum = (stats.segments as CacheSegment[]).reduce((acc, segment) => acc + segment.keyCount, 0)
+  expect(stats.totalKeys, 'totalKeys must equal the sum of per-segment keyCount').toBe(sum)
 }
 
-const PATH = '/api/configs/date-locale'
+test.describe('TC-CONF-007: Readiness and cache admin under the cache provider extension', () => {
+  test('readiness reports ok with the unchanged response body', async ({ request }) => {
+    const response = await request.get('/api/healthz')
+    expect(response.status(), 'readiness should pass for the effective cache selection').toBe(200)
 
-async function readSettings(request: APIRequestContext, token: string): Promise<DateLocaleBody> {
-  const response = await apiRequest(request, 'GET', PATH, { token })
-  expect(response.status()).toBe(200)
-  return (await response.json()) as DateLocaleBody
-}
-
-test.describe('TC-CONF-007: Date & locale settings API', () => {
-  // These tests change tenant-wide date settings; keep them from overlapping anything else that
-  // renders dates if the suite's single worker is ever raised.
-  test.describe.configure({ mode: 'serial' })
-  restoreDateLocaleSettingsAfterEach()
-
-  test('reads, updates and restores tenant settings', async ({ request }) => {
-    const token = await getAuthToken(request, 'admin')
-    const original = await readSettings(request, token)
-
-    try {
-      const putResponse = await apiRequest(request, 'PUT', PATH, {
-        token,
-        data: { dateFormat: 'DD.MM.YYYY', timeZone: 'europe/warsaw', firstDayOfWeek: 1, timeFormat: 'HH:mm' },
-      })
-      expect(putResponse.status()).toBe(200)
-      const saved = (await putResponse.json()) as DateLocaleBody
-      expect(saved.settings).toMatchObject({
-        dateFormat: 'dd.MM.yyyy',
-        timeZone: 'Europe/Warsaw',
-        firstDayOfWeek: 1,
-        timeFormat: 'HH:mm',
-      })
-      expect(saved.effective.dateTimeFormat).toBe('dd.MM.yyyy HH:mm')
-      expect(saved.sources.dateFormat).toBe('tenant')
-      expect(typeof saved.updatedAt).toBe('string')
-
-      const confirmed = await readSettings(request, token)
-      expect(confirmed.settings.timeZone).toBe('Europe/Warsaw')
-    } finally {
-      await apiRequest(request, 'PUT', PATH, { token, data: original.settings }).catch(() => {})
-    }
+    const body = (await response.json()) as Record<string, unknown>
+    expect(Object.keys(body).sort()).toEqual(['status', 'ts'])
+    expect(body.status).toBe('ok')
+    expect(typeof body.ts).toBe('string')
   })
 
-  test('rejects an invalid time zone or pattern with field errors', async ({ request }) => {
+  test('serves cache stats and an authorized purge through the effective cache service', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
-    const response = await apiRequest(request, 'PUT', PATH, {
+
+    const before = await apiRequest(request, 'GET', '/api/configs/cache', { token })
+    expect(before.status(), 'admin should read cache stats').toBe(200)
+    assertConsistentStats((await before.json()) as CacheStats)
+
+    const purge = await apiRequest(request, 'POST', '/api/configs/cache', {
       token,
-      data: { timeZone: 'Mars/Olympus', dateFormat: 'dd<MM' },
+      data: { action: 'purgeAll' },
     })
-    expect(response.status()).toBe(400)
-    const body = (await response.json()) as { fieldErrors?: Record<string, string> }
-    expect(Object.keys(body.fieldErrors ?? {})).toEqual(expect.arrayContaining(['timeZone', 'dateFormat']))
+    expect(purge.status(), 'admin should purge the cache').toBe(200)
+    const purgeBody = (await purge.json()) as { action?: string; stats?: CacheStats }
+    expect(purgeBody.action).toBe('purgeAll')
+    assertConsistentStats(purgeBody.stats as CacheStats)
+
+    const after = await apiRequest(request, 'GET', '/api/configs/cache', { token })
+    expect(after.status()).toBe(200)
+    assertConsistentStats((await after.json()) as CacheStats)
   })
 
-  test('returns 409 for a write based on a stale version', async ({ request }) => {
-    const token = await getAuthToken(request, 'admin')
-    const original = await readSettings(request, token)
-    try {
-      const first = await apiRequest(request, 'PUT', PATH, { token, data: { ...original.settings, firstDayOfWeek: 0 } })
-      expect(first.status()).toBe(200)
-      const stale = await apiRequest(request, 'PUT', PATH, {
-        token,
-        data: { ...original.settings, firstDayOfWeek: 6 },
-        headers: { 'x-om-ext-optimistic-lock-expected-updated-at': '2000-01-01T00:00:00.000Z' },
-      })
-      expect(stale.status()).toBe(409)
-    } finally {
-      await apiRequest(request, 'PUT', PATH, { token, data: original.settings }).catch(() => {})
-    }
-  })
-
-  test('lets employees read but not change the settings', async ({ request }) => {
+  test('denies cache purge to a user without cache management access', async ({ request }) => {
     const token = await getAuthToken(request, 'employee')
-    const read = await apiRequest(request, 'GET', PATH, { token })
-    expect(read.status()).toBe(200)
-    const write = await apiRequest(request, 'PUT', PATH, { token, data: { timeZone: 'UTC' } })
-    expect(write.status()).toBe(403)
+
+    const response = await apiRequest(request, 'POST', '/api/configs/cache', {
+      token,
+      data: { action: 'purgeAll' },
+    })
+    expect(response.ok(), 'employee must not purge the cache').toBe(false)
+    expect([401, 403]).toContain(response.status())
   })
 })

@@ -11,13 +11,14 @@ const SAVED_AT = new Date('2026-07-01T10:05:00.000Z')
 
 const mockGetAuthFromRequest = jest.fn()
 const mockCommandBusExecute = jest.fn()
+const mockVerifyPassword = jest.fn()
 let mockStoredUser: Record<string, unknown> | null = null
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return { find: jest.fn(), findOne: jest.fn(async () => mockStoredUser) }
     if (token === 'commandBus') return { execute: (...args: unknown[]) => mockCommandBusExecute(...args) }
-    if (token === 'authService') return { getUserRoles: jest.fn(async () => ['employee']), verifyPassword: jest.fn() }
+    if (token === 'authService') return { verifyPassword: mockVerifyPassword }
     return null
   }),
 }
@@ -37,8 +38,8 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
-jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({
-  signJwt: jest.fn(() => 'signed-token'),
+jest.mock('@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail', () => ({
+  sendStaffCredentialEmail: jest.fn(async () => undefined),
 }))
 
 function put(body: unknown, headers: Record<string, string> = {}): Request {
@@ -51,10 +52,11 @@ function put(body: unknown, headers: Record<string, string> = {}): Request {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  mockStoredUser = { id: USER_ID, email: 'ada@example.com', tenantId: TENANT_ID, organizationId: ORG_ID, timezone: null, updatedAt: LOADED_AT }
+  mockStoredUser = { id: USER_ID, email: 'ada@example.com', passwordHash: 'stored-hash', tenantId: TENANT_ID, organizationId: ORG_ID, timezone: null, updatedAt: LOADED_AT }
   mockGetAuthFromRequest.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, roles: ['employee'] })
+  mockVerifyPassword.mockResolvedValue(true)
   mockCommandBusExecute.mockImplementation(async (_id: string, { input }: { input: Record<string, unknown> }) => ({
-    result: { id: USER_ID, email: 'ada@example.com', tenantId: TENANT_ID, organizationId: ORG_ID, timezone: input.timezone ?? null, updatedAt: SAVED_AT },
+    result: { id: USER_ID, email: input.email ?? 'ada@example.com', tenantId: TENANT_ID, organizationId: ORG_ID, timezone: input.timezone ?? null, updatedAt: SAVED_AT },
   }))
 })
 
@@ -99,16 +101,34 @@ describe('PUT /api/auth/profile time zone', () => {
     expect(response.headers.get('set-cookie')).toBeNull()
   })
 
-  it('still renews the session cookie when the email changes', async () => {
+  it('ends the session when the time zone save also changes the email with password confirmation', async () => {
+    const response = await PUT(put({
+      email: 'new@example.com',
+      currentPassword: 'current-password',
+      timezone: 'Asia/Tokyo',
+    }))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({ email: 'new@example.com', timezone: 'Asia/Tokyo' })
+    expect(mockVerifyPassword).toHaveBeenCalledWith(expect.objectContaining({ id: USER_ID }), 'current-password')
+    expect(response.headers.getSetCookie()).toEqual([
+      expect.stringMatching(/^auth_token=;.*Max-Age=0/),
+      expect.stringMatching(/^session_token=;.*Max-Age=0/),
+    ])
+  })
+
+  it('does not end the session when the time zone save repeats the current email', async () => {
     const response = await PUT(put({ email: 'ada@example.com', timezone: 'Asia/Tokyo' }))
 
     expect(response.status).toBe(200)
-    expect(response.headers.get('set-cookie')).toContain('auth_token=signed-token')
+    expect(response.headers.getSetCookie()).toEqual([])
+    expect(mockVerifyPassword).not.toHaveBeenCalled()
   })
 
   it('does not send a time zone to the command when the request omits it', async () => {
-    await PUT(put({ email: 'ada@example.com' }))
+    const response = await PUT(put({ email: 'new@example.com', currentPassword: 'current-password' }))
 
+    expect(response.status).toBe(200)
     expect(mockCommandBusExecute.mock.calls[0][1].input).not.toHaveProperty('timezone')
   })
 

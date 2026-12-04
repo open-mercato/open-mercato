@@ -12,6 +12,7 @@ import { resolveDocumentsCollaborationCspOrigins } from '@open-mercato/documents
 import { openMercatoServerExternalPackages } from '@open-mercato/shared/lib/nextjs/server-external-packages'
 
 const isDevelopment = process.env.NODE_ENV !== 'production'
+const isCiGateBuild = process.env.OM_SKIP_NEXT_BUILD_TYPECHECK === '1'
 const allowedDevOrigins = isDevelopment ? resolveAllowedDevOrigins() : []
 
 // Defensive hardening (refs #6132): `transpilePackages` below makes
@@ -29,6 +30,19 @@ const nodeProtocolResolveAlias = Object.fromEntries(
     .filter((name) => !name.startsWith('_') && !name.startsWith('node:'))
     .map((name) => [`node:${name}`, name]),
 )
+
+const SANDBOXED_FILE_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox"
+const SANDBOXED_FILE_ROUTE_SOURCES = [
+  '/api/attachments/file/:path*',
+  '/api/agent_orchestrator/artifacts/file/:path*',
+  '/api/documents/:documentId/attachments/:attachmentId',
+  '/api/forms/submissions/:submissionId/attachments/:attachmentId',
+  '/api/forms/public/submissions/:submissionId/attachments/:attachmentId',
+  '/api/forms/public/submissions/:submissionId/pdf',
+  '/api/staff/portal/support-tickets/:ticketId/attachments',
+  '/api/warranty_claims/portal/attachments',
+  '/api/storage-providers/s3/download',
+]
 
 function buildSecurityHeaders(allowLoopbackFraming: boolean) {
   const originHeaderName = (process.env.CUSTOMER_DOMAIN_ORIGIN_HEADER ?? 'X-Open-Mercato-Origin').trim()
@@ -51,18 +65,19 @@ function buildSecurityHeaders(allowLoopbackFraming: boolean) {
         ...globalFrameOptionsHeaders,
       ],
     },
-    {
-      // Attachment file downloads set their own restrictive CSP (sandbox)
-      // in the route handler — override the global app CSP so it is not
-      // replaced at the Next.js config layer.
-      source: '/api/attachments/file/:path*',
+    // File-serving routes set their own restrictive CSP (sandbox) in the route
+    // handler, but the Next.js config layer replaces a CSP set by a handler, so
+    // re-declare it here. Add every new route that streams stored or
+    // user/agent-authored bytes to SANDBOXED_FILE_ROUTE_SOURCES.
+    ...SANDBOXED_FILE_ROUTE_SOURCES.map((source) => ({
+      source,
       headers: [
-        { key: 'Content-Security-Policy', value: "default-src 'none'; sandbox" },
+        { key: 'Content-Security-Policy', value: SANDBOXED_FILE_CONTENT_SECURITY_POLICY },
         { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
         { key: 'X-Content-Type-Options', value: 'nosniff' },
         { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
       ],
-    },
+    })),
     {
       // The Autopay launch page auto-submits a signed form to Autopay's hosted
       // gateway, which the global form-action 'self' would block. Keep this value
@@ -90,6 +105,11 @@ function buildSecurityHeaders(allowLoopbackFraming: boolean) {
 
 const nextConfig: NextConfig & { agentRules?: boolean } = {
   distDir: '.mercato/next',
+  // `yarn ci` (scripts/ci.mjs) runs `tsc` in its typecheck step and sets this
+  // flag for its build step only: Next's in-build type check would re-run it
+  // while the compiled graph is still in memory, which OOMs a 7 GB CI runner.
+  // A plain `yarn build` still type-checks.
+  typescript: { ignoreBuildErrors: isCiGateBuild },
   // Mirror apps/mercato: scaffolded apps ship their own AGENTS.md/CLAUDE.md
   // from the template, so let Next 16.3+ leave them alone rather than
   // appending its managed agent-rules block on every `next dev`.
@@ -104,6 +124,10 @@ const nextConfig: NextConfig & { agentRules?: boolean } = {
     //   - recharts: pairs with the next/dynamic chart split in @open-mercato/ui.
     //   - date-fns: already deep-imported; listed here as defense-in-depth.
     optimizePackageImports: ['lucide-react', 'recharts', 'date-fns'],
+    // The `yarn ci` build starts cold and its cache is thrown away, but writing
+    // Turbopack's build cache keeps the compiler's memory alive through static
+    // generation, which OOM-kills a 7 GB CI runner.
+    ...(isCiGateBuild ? { turbopackFileSystemCacheForBuild: false } : {}),
     ...(isDevelopment
       ? {
           preloadEntriesOnStart: false,

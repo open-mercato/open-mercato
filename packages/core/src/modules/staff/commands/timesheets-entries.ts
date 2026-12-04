@@ -74,10 +74,11 @@ import {
   staffSnapshotScopeFromSnapshot,
   type StaffSnapshotScope,
 } from './shared'
-import { getStaffMemberByUserId } from '../lib/staffMemberResolver'
+import { getOwnStaffMemberIds } from '../lib/staffMemberResolver'
 import { restoreSegmentsForEntry, softDeleteSegmentsForEntry } from '../lib/timesheets/timeEntrySegmentCascade'
 import { lockStaffMemberTimers } from '../lib/timesheets/staffTimerLock'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveExactDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 
 const logger = createLogger('staff')
 
@@ -122,19 +123,33 @@ async function callerHasManageAll(ctx: {
   }
 }
 
-async function resolveCallerStaffMemberId(
+/**
+ * The caller's own staff members in the organization the entry lives in, the
+ * primary (oldest) first. A user who is staff in several organizations has one
+ * row per organization, so the lookup is bound to the entry's tenant and
+ * organization, not to the caller's home organization. Inside one organization
+ * every row linked to the user is theirs (staff-member create and update allow
+ * several), so ownership checks accept any of them.
+ */
+async function resolveCallerStaffMemberIds(
   em: EntityManager,
-  ctx: { auth?: { sub?: string | null; tenantId?: string | null; orgId?: string | null } | null },
-): Promise<string | null> {
+  ctx: { auth?: { sub?: string | null } | null },
+  scope: { tenantId: string; organizationId: string },
+): Promise<string[]> {
   const userId = ctx.auth?.sub
-  if (!userId) return null
-  const member = await getStaffMemberByUserId(
-    em,
-    userId,
-    ctx.auth?.tenantId ?? null,
-    ctx.auth?.orgId ?? null,
-  )
-  return member?.id ?? null
+  if (!userId) return []
+  return getOwnStaffMemberIds(em, userId, scope.tenantId, scope.organizationId)
+}
+
+/**
+ * The staff member a new entry or timer is attributed to for a caller without
+ * `staff.timesheets.manage_all`: the requested one when it is one of the
+ * caller's own, otherwise the caller's primary member. Null when the caller has
+ * no staff member in the organization.
+ */
+function pickCallerStaffMemberId(ownIds: string[], requestedId: string | null | undefined): string | null {
+  if (requestedId && ownIds.includes(requestedId)) return requestedId
+  return ownIds[0] ?? null
 }
 
 /**
@@ -416,7 +431,8 @@ export function resolveTimeEntryWriteDenial(
     if (!write.access.projectIds.includes(target.projectId)) return 'notAssigned'
     return isProjectAccessibleOnDate(write.access, target.projectId, target.date) ? null : 'outsideAssignmentWindow'
   }
-  if (write.access.staffMemberId && write.access.staffMemberId === target.entryStaffMemberId) return null
+  const ownMemberIds = write.access.staffMemberIds ?? (write.access.staffMemberId ? [write.access.staffMemberId] : [])
+  if (target.entryStaffMemberId && ownMemberIds.includes(target.entryStaffMemberId)) return null
   return 'notOwner'
 }
 
@@ -473,8 +489,11 @@ export function resolveTimeEntryNotesInput(parsed: {
  * the validator accepts a JSON number. One conversion point keeps the two apart,
  * for the grid bulk save as much as for this file.
  */
-export function toStoredTimeEntryRateOverride(amount: number | null | undefined): string | null {
-  return amount === null || amount === undefined ? null : String(amount)
+export function toStoredTimeEntryRateOverride(
+  amount: number | null | undefined,
+  amountExact?: string | null,
+): string | null {
+  return amount === null || amount === undefined ? null : resolveExactDecimal(amountExact, amount)
 }
 
 /**
@@ -931,7 +950,7 @@ function timeEntrySeedFromSnapshot(snapshot: TimeEntrySnapshot): Record<string, 
 const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEntryId: string }> = {
   id: 'staff.timesheets.time_entries.create',
   async execute(rawInput, ctx) {
-    const parsed = staffTimeEntryCreateSchema.parse(rawInput)
+    const parsed = withExactAmounts(staffTimeEntryCreateSchema.parse(rawInput), rawInput, ['rateOverrideAmount'] as const)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     commandInputScope(ctx, parsed.tenantId, parsed.organizationId)
@@ -944,7 +963,10 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
     // can't forge an entry under a colleague's identity.
     let effectiveStaffMemberId = parsed.staffMemberId
     if (!(await callerHasManageAll(ctx))) {
-      const callerStaffMemberId = await resolveCallerStaffMemberId(em, ctx)
+      const callerStaffMemberId = pickCallerStaffMemberId(
+        await resolveCallerStaffMemberIds(em, ctx, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }),
+        parsed.staffMemberId,
+      )
       if (!callerStaffMemberId) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
@@ -992,7 +1014,7 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
         settings,
         scope: { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
       }),
-      rateOverrideAmount: toStoredTimeEntryRateOverride(parsed.rateOverrideAmount),
+      rateOverrideAmount: toStoredTimeEntryRateOverride(parsed.rateOverrideAmount, parsed.rateOverrideAmountExact),
       // Snapshotted rather than joined at read time so a later project currency
       // change cannot re-denominate money that has already been reported (D-3).
       rateCurrencyCode: project?.currencyCode ?? null,
@@ -1140,7 +1162,10 @@ const startTimerCommand: CommandHandler<StaffTimeEntryStartTimerInput, { timeEnt
     // request body's staffMemberId can't start a timer under a colleague's id.
     let effectiveStaffMemberId = parsed.staffMemberId
     if (!(await callerHasManageAll(ctx))) {
-      const callerStaffMemberId = await resolveCallerStaffMemberId(em, ctx)
+      const callerStaffMemberId = pickCallerStaffMemberId(
+        await resolveCallerStaffMemberIds(em, ctx, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }),
+        parsed.staffMemberId,
+      )
       if (!callerStaffMemberId) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
@@ -1383,10 +1408,10 @@ const stopTimerCommand: CommandHandler<StaffTimeEntryStopTimerInput, StopTimerRe
     // new ability — stopping a colleague's running timer — which is an RBAC
     // behavior change, not a refactor. Do not "fix" this inconsistency here.
     const callerUserId = ctx.auth?.sub ?? null
-    const staffMember = callerUserId
-      ? await getStaffMemberByUserId(em, callerUserId, parsed.tenantId, parsed.organizationId)
-      : null
-    if (!staffMember || entry.staffMemberId !== staffMember.id) {
+    const callerStaffMemberIds = callerUserId
+      ? await getOwnStaffMemberIds(em, callerUserId, parsed.tenantId, parsed.organizationId)
+      : []
+    if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
       const { translate } = await resolveTranslations()
       throw new CrudHttpError(403, {
         error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
@@ -1681,10 +1706,10 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
     // startTimerCommand is NOT copied: it would newly permit starting a
     // colleague's timer, which is an RBAC change rather than a refactor.
     const callerUserId = ctx.auth?.sub ?? null
-    const staffMember = callerUserId
-      ? await getStaffMemberByUserId(em, callerUserId, parsed.tenantId, parsed.organizationId)
-      : null
-    if (!staffMember || entry.staffMemberId !== staffMember.id) {
+    const callerStaffMemberIds = callerUserId
+      ? await getOwnStaffMemberIds(em, callerUserId, parsed.tenantId, parsed.organizationId)
+      : []
+    if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
       const { translate } = await resolveTranslations()
       throw new CrudHttpError(403, {
         error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
@@ -1698,7 +1723,7 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
     // timer lock is taken before the row lock, in the order every timer-opening
     // path uses, so that re-check cannot interleave with another start or undo.
     const { startedAt, undoState } = await em.transactional(async (trx) => {
-      await lockStaffMemberTimers(trx, scopeCtx, staffMember.id)
+      await lockStaffMemberTimers(trx, scopeCtx, entry.staffMemberId)
       const lockedEntry = await findOneWithDecryption(
         trx,
         StaffTimeEntry,
@@ -1910,14 +1935,14 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
 const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEntryId: string }> = {
   id: 'staff.timesheets.time_entries.update',
   async prepare(rawInput, ctx) {
-    const parsed = staffTimeEntryUpdateSchema.parse(rawInput)
+    const parsed = withExactAmounts(staffTimeEntryUpdateSchema.parse(rawInput), rawInput, ['rateOverrideAmount'] as const)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadTimeEntrySnapshot(em, parsed.id, staffSnapshotScopeFromContext(ctx))
     if (!snapshot) return {}
     return { before: snapshot }
   },
   async execute(rawInput, ctx) {
-    const parsed = staffTimeEntryUpdateSchema.parse(rawInput)
+    const parsed = withExactAmounts(staffTimeEntryUpdateSchema.parse(rawInput), rawInput, ['rateOverrideAmount'] as const)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
     const entry = await findOneWithDecryption(
@@ -1940,8 +1965,8 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
     // can only update entries they own.
     const hasManageAll = await callerHasManageAll(ctx)
     if (!hasManageAll) {
-      const callerStaffMemberId = await resolveCallerStaffMemberId(em, ctx)
-      if (!callerStaffMemberId || entry.staffMemberId !== callerStaffMemberId) {
+      const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
+      if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
           error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
@@ -2058,7 +2083,7 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
     if (parsed.orderId !== undefined) entry.orderId = parsed.orderId ?? null
     if (parsed.isBillable !== undefined) entry.isBillable = parsed.isBillable
     if (parsed.rateOverrideAmount !== undefined) {
-      entry.rateOverrideAmount = toStoredTimeEntryRateOverride(parsed.rateOverrideAmount)
+      entry.rateOverrideAmount = toStoredTimeEntryRateOverride(parsed.rateOverrideAmount, parsed.rateOverrideAmountExact)
     }
     if (notes !== undefined) entry.notes = notes
     entry.updatedAt = new Date()
@@ -2225,8 +2250,8 @@ const deleteTimeEntryCommand: CommandHandler<{ id?: string }, { timeEntryId: str
     // can only delete entries they own.
     const hasManageAll = await callerHasManageAll(ctx)
     if (!hasManageAll) {
-      const callerStaffMemberId = await resolveCallerStaffMemberId(em, ctx)
-      if (!callerStaffMemberId || entry.staffMemberId !== callerStaffMemberId) {
+      const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
+      if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
           error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
@@ -2484,10 +2509,7 @@ const duplicateTimeEntryCommand: CommandHandler<StaffTimeEntryDuplicateInput, { 
         dealId: source.dealId ?? null,
         orderId: source.orderId ?? null,
         isBillable: source.isBillable,
-        rateOverrideAmount:
-          source.rateOverrideAmount === null || source.rateOverrideAmount === undefined
-            ? null
-            : Number(source.rateOverrideAmount),
+        rateOverrideAmount: source.rateOverrideAmount ?? null,
         description: source.notes ?? null,
         // A copy is typed, not timed: carrying `started_at`/`ended_at` over would
         // manufacture an overlap with the entry it was copied from (US-D7).

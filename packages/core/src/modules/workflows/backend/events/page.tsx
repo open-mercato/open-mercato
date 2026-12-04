@@ -12,6 +12,7 @@ import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar
 import { Button } from '@open-mercato/ui/primitives/button'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { getWorkflowListPageBounds } from '../../data/pagination'
 
 type WorkflowEvent = {
   id: string
@@ -42,7 +43,7 @@ export default function WorkflowEventsPage() {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(50)
   const [total, setTotal] = React.useState(0)
-  const [totalPages, setTotalPages] = React.useState(1)
+  const { lastAccessiblePage, reachableTotal, totalPages } = getWorkflowListPageBounds(total, pageSize)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const t = useT()
   const locale = useLocale()
@@ -74,7 +75,6 @@ export default function WorkflowEventsPage() {
       const response = result.result
       if (response) {
         setTotal(response.total || 0)
-        setTotalPages(response.totalPages || 1)
         setTotalIsCapped(response?.totalIsCapped === true)
       }
 
@@ -290,7 +290,14 @@ export default function WorkflowEventsPage() {
           onFiltersApply={handleFiltersApply}
           onFiltersClear={handleFiltersClear}
           isLoading={isLoading}
-          pagination={{ page, pageSize, total, totalPages, totalIsCapped, onPageChange: setPage }}
+          pagination={{
+            page,
+            pageSize,
+            total: reachableTotal,
+            totalPages,
+            totalIsCapped: totalIsCapped && page < lastAccessiblePage,
+            onPageChange: (nextPage) => setPage(Math.min(nextPage, lastAccessiblePage)),
+          }}
           actions={
             <Button
               variant="outline"
