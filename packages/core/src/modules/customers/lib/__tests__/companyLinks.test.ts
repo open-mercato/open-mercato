@@ -23,6 +23,7 @@ import {
   companyLinkError,
   countActiveLinksByType,
   loadCompanyLinksView,
+  lockCompanyLinkTypes,
   mapCompanyLinkWriteError,
   normalizeCompanyLinkTypeName,
   resolveCompanyLinkOrientation,
@@ -98,6 +99,20 @@ describe('companyLinkError', () => {
     const error = await companyLinkError(code)
     expect(error.status).toBe(status)
     expect((error.body as Record<string, unknown>).code).toBe(code)
+  })
+})
+
+describe('lockCompanyLinkTypes', () => {
+  it('locks the types in id order and re-reads them from the database', async () => {
+    mockFindOneWithDecryption.mockReset()
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: { id: string }) => ({ id: where.id }))
+    const locked = await lockCompanyLinkTypes({} as EntityManager, SCOPE, [HIGHER_ID, LOWER_ID.toUpperCase(), LOWER_ID])
+    expect(Array.from(locked.keys())).toEqual([LOWER_ID, HIGHER_ID])
+    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(2)
+    for (const call of mockFindOneWithDecryption.mock.calls) {
+      expect(call[1]).toBe(CustomerCompanyLinkType)
+      expect(call[3]).toMatchObject({ refresh: true })
+    }
   })
 })
 

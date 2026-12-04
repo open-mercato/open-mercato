@@ -942,6 +942,7 @@
   "customers.companyLinks.emptyNoTypes": "Najpierw dodaj typ relacji w ustawieniach klientów.",
   "customers.companyLinks.emptyTitle": "Brak relacji",
   "customers.companyLinks.errors.cardinalityLimit": "Firma może mieć najwyżej {{limit}} relacji.",
+  "customers.companyLinks.errors.changed": "Ktoś inny zmienił tę relację. Odśwież ją i spróbuj ponownie.",
   "customers.companyLinks.errors.companyNotFound": "Nie znaleziono firmy.",
   "customers.companyLinks.errors.createFailed": "Nie udało się dodać relacji.",
   "customers.companyLinks.errors.createFailedFor": "{{name}}: {{reason}}",

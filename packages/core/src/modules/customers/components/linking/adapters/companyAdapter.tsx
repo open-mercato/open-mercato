@@ -42,13 +42,6 @@ type CompanyAdapterOptions = {
 
 const DEFAULT_PAGE_SIZE = 20
 
-function isInOrganization(candidate: unknown, organizationId: string | null | undefined): boolean {
-  if (!organizationId) return true
-  if (!candidate || typeof candidate !== 'object') return false
-  const record = candidate as Record<string, unknown>
-  const recordOrganizationId = record.organizationId ?? record.organization_id
-  return typeof recordOrganizationId !== 'string' || recordOrganizationId === organizationId
-}
 
 function normalizeCompanyRecord(record: Record<string, unknown>): LinkEntityOption | null {
   const id = typeof record.id === 'string' ? record.id : null
@@ -210,6 +203,9 @@ export function createCompanyLinkAdapter(
     if (options.excludeLinkedPersonId) {
       params.set('excludeLinkedPersonId', options.excludeLinkedPersonId)
     }
+    if (options.organizationId) {
+      params.set('organizationId', options.organizationId)
+    }
     if (filterId && filterId !== 'all') {
       params.set('industry', filterId)
     }
@@ -219,7 +215,6 @@ export function createCompanyLinkAdapter(
     const rawItems = Array.isArray(payload.items) ? payload.items : []
     const exclude = new Set(options.excludeIds ?? [])
     const items = rawItems
-      .filter((candidate) => isInOrganization(candidate, options.organizationId))
       .map((candidate) =>
         candidate && typeof candidate === 'object'
           ? normalizeCompanyRecord(candidate as Record<string, unknown>)

@@ -218,7 +218,7 @@ async function lockCurrentLink(
     current: current.updatedAt,
     request: ctx.request ?? null,
   })
-  if (current.linkTypeId !== expectedTypeId) throw await companyLinkError('company_link_replay_conflict')
+  if (current.linkTypeId !== expectedTypeId) throw await companyLinkError('company_link_changed')
   return current
 }
 

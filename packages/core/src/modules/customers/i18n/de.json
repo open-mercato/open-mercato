@@ -942,6 +942,7 @@
   "customers.companyLinks.emptyNoTypes": "Legen Sie zuerst in den Kundeneinstellungen einen Beziehungstyp an.",
   "customers.companyLinks.emptyTitle": "Noch keine Beziehungen",
   "customers.companyLinks.errors.cardinalityLimit": "Eine Firma kann höchstens {{limit}} Beziehungen haben.",
+  "customers.companyLinks.errors.changed": "Jemand anderes hat diese Beziehung geändert. Laden Sie sie neu und versuchen Sie es erneut.",
   "customers.companyLinks.errors.companyNotFound": "Firma nicht gefunden.",
   "customers.companyLinks.errors.createFailed": "Die Beziehung konnte nicht hinzugefügt werden.",
   "customers.companyLinks.errors.createFailedFor": "{{name}}: {{reason}}",

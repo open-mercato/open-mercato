@@ -40,6 +40,7 @@ export type CompanyLinkErrorCode =
   | 'company_link_pair_changed'
   | 'company_link_not_found'
   | 'company_link_replay_conflict'
+  | 'company_link_changed'
 
 type ErrorDefinition = { status: number; key: string; fallback: string }
 
@@ -119,6 +120,11 @@ const ERRORS: Record<CompanyLinkErrorCode, ErrorDefinition> = {
     key: 'customers.companyLinks.errors.replayConflict',
     fallback: 'This record changed after the action you are undoing. Reload it and try again.',
   },
+  company_link_changed: {
+    status: 409,
+    key: 'customers.companyLinks.errors.changed',
+    fallback: 'Someone else changed this relationship. Reload it and try again.',
+  },
 }
 
 export async function companyLinkError(
@@ -196,7 +202,7 @@ export async function lockCompanyLinkTypes(
       em,
       CustomerCompanyLinkType,
       { id, tenantId: scope.tenantId, organizationId: scope.organizationId },
-      { lockMode: LockMode.PESSIMISTIC_WRITE },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       scope,
     )
     if (row) locked.set(id, row)

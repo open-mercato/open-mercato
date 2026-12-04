@@ -18,8 +18,8 @@ const baseOptions = {
   confirmButtonLabel: 'Link company',
 }
 
-const ORG_A = 'org-a'
-const ORG_B = 'org-b'
+const ORG_A = 'a1111111-1111-4111-8111-111111111111'
+const ORG_B = 'b2222222-2222-4222-8222-222222222222'
 
 beforeEach(() => {
   mockReadApiResultOrThrow.mockReset()
@@ -35,15 +35,20 @@ beforeEach(() => {
 })
 
 describe('createCompanyLinkAdapter organization scope', () => {
-  it('offers only companies from the given organization', async () => {
+  it('asks the server for companies of the given organization', async () => {
     const adapter = createCompanyLinkAdapter({ ...baseOptions, organizationId: ORG_A })
-    const result = await adapter.searchPage!('', 1)
-    expect(result.items.map((item) => item.id)).toEqual(['company-1', 'company-3'])
+    await adapter.searchPage!('acme', 1)
+    const url = new URL(mockReadApiResultOrThrow.mock.calls[0][0], 'http://localhost')
+    expect(url.pathname).toBe('/api/customers/companies')
+    expect(url.searchParams.get('organizationId')).toBe(ORG_A)
+    expect(url.searchParams.get('search')).toBe('acme')
   })
 
-  it('offers every company when no organization is given', async () => {
+  it('leaves the organization to the caller scope when none is given', async () => {
     const adapter = createCompanyLinkAdapter({ ...baseOptions })
     const result = await adapter.searchPage!('', 1)
+    const url = new URL(mockReadApiResultOrThrow.mock.calls[0][0], 'http://localhost')
+    expect(url.searchParams.has('organizationId')).toBe(false)
     expect(result.items.map((item) => item.id)).toEqual(['company-1', 'company-2', 'company-3'])
   })
 })

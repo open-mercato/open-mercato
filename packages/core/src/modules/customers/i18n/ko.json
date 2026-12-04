@@ -942,6 +942,7 @@
   "customers.companyLinks.emptyNoTypes": "먼저 고객 설정에서 관계 유형을 추가하세요.",
   "customers.companyLinks.emptyTitle": "아직 관계가 없습니다",
   "customers.companyLinks.errors.cardinalityLimit": "회사는 최대 {{limit}}개의 관계를 가질 수 있습니다.",
+  "customers.companyLinks.errors.changed": "다른 사용자가 이 관계를 변경했습니다. 새로 고친 후 다시 시도하세요.",
   "customers.companyLinks.errors.companyNotFound": "회사를 찾을 수 없습니다.",
   "customers.companyLinks.errors.createFailed": "관계를 추가하지 못했습니다.",
   "customers.companyLinks.errors.createFailedFor": "{{name}}: {{reason}}",

@@ -259,9 +259,8 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
                   {t('customers.companyLinkTypes.actions.edit', 'Edit')}
                 </Button>
                 <Button
-                  variant="ghost"
+                  variant="destructive-ghost"
                   size="sm"
-                  className="text-destructive hover:text-destructive"
                   onClick={() => void handleDelete(entry)}
                 >
                   {t('customers.companyLinkTypes.actions.delete', 'Delete')}

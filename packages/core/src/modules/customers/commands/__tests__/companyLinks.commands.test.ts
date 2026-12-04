@@ -473,6 +473,22 @@ describe('customers.company_links.create', () => {
 })
 
 describe('customers.company_links.update', () => {
+  it('reports a concurrent type change without a version header as a changed relationship', async () => {
+    const store = makeStore()
+    const partner = addType(store, 'equal')
+    const supplier = addType(store, 'equal', { name: 'Supplier', normalizedName: 'supplier' })
+    const link = addLink(store, partner, COMPANY_A, COMPANY_B)
+    const ctx = makeCtx(store)
+    const em = ctx.container.resolve('em') as { findOne: jest.Mock }
+    const readRow = em.findOne.getMockImplementation()!
+    em.findOne.mockImplementation(async (ctor: unknown, where: Where, options?: { lockMode?: unknown }) => {
+      if (ctor === CustomerCompanyLink && options?.lockMode) link.linkTypeId = supplier.id
+      return readRow(ctor, where, options)
+    })
+    const error = await captureError(updateLink.execute({ id: link.id, linkTypeId: partner.id }, ctx))
+    expect(error).toMatchObject({ status: 409, body: { code: 'company_link_changed' } })
+  })
+
   it('reports a concurrent type change as a stale optimistic-lock version', async () => {
     const store = makeStore()
     const partner = addType(store, 'equal')
