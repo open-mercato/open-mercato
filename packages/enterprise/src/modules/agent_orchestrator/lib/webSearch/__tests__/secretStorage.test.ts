@@ -378,17 +378,41 @@ describe('adapter secret storage key selection', () => {
     expect(createDek).not.toHaveBeenCalled()
   })
 
-  it('fails the save instead of storing plaintext when the service has no requireWriteDek', async () => {
-    const createDek = jest.fn(async () => ({ key: writeKey }))
+  it.each([
+    ['getDek', (key: string | null) => ({ getDek: async () => (key ? { key } : null) })],
+    ['getWriteDek', (key: string | null) => ({ getWriteDek: async () => (key ? { key } : null) })],
+  ])('seals with a %s-only replacement that has no requireWriteDek (D42)', async (_name, accessor) => {
     const container = {
-      resolve: () => ({ isEnabled: () => true, getReadDeks: async () => [{ key: writeKey }], createDek }),
+      resolve: () => ({ isEnabled: () => true, getReadDeks: async () => [{ key: writeKey }], ...accessor(writeKey) }),
+    } as never
+
+    const result = await encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-plain' } }, FIELDS)
+
+    expect(result.encrypted).toBe(true)
+    expect(isEncryptedPayloadShape((result.adapterOptions.serp as Record<string, unknown>).apiKey)).toBe(true)
+    await expect(canEncryptSecrets(container, 'tenant-1')).resolves.toBe(true)
+  })
+
+  it('refuses under reject and stores as is under plaintext when a replacement without requireWriteDek has no key (D42)', async () => {
+    const createDek = jest.fn(async () => null)
+    const container = {
+      resolve: () => ({ isEnabled: () => true, getDek: async () => null, getReadDeks: async () => [], createDek }),
     } as never
 
     await expect(
       encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-plain' } }, FIELDS),
-    ).rejects.toThrow(/requireWriteDek/)
-    expect(createDek).not.toHaveBeenCalled()
+    ).rejects.toMatchObject({ status: 503 })
+    expect(createDek).toHaveBeenCalledTimes(1)
     await expect(canEncryptSecrets(container, 'tenant-1')).resolves.toBe(false)
+
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    try {
+      const result = await encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-plain' } }, FIELDS)
+      expect(result.encrypted).toBe(false)
+      expect((result.adapterOptions.serp as Record<string, unknown>).apiKey).toBe('sk-plain')
+    } finally {
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    }
   })
 
   it('saves with a cached key while the service reports unhealthy (plaintext policy too)', async () => {
