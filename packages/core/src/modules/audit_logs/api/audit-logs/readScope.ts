@@ -27,8 +27,10 @@ const VIEW_TENANT_FEATURES = ['audit_logs.view_tenant'] as const
 const organizationIdSchema = z.string().uuid()
 const auditLogOrganizationSchema = z.object({ organizationId: organizationIdSchema.nullable() })
 
-export function validateAuditLogOrganizationId(organizationId: string | null): void {
-  auditLogOrganizationSchema.parse({ organizationId })
+export function validateAuditLogOrganizationIdBeforeNormalization(organizationId: string | null): void {
+  if (organizationId !== null && organizationId !== organizationId.trim()) {
+    auditLogOrganizationSchema.parse({ organizationId })
+  }
 }
 
 /**
