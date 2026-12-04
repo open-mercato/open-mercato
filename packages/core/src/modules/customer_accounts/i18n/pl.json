@@ -374,7 +374,6 @@
   "customer_accounts.signup.existing.preview": "Podjęto próbę rejestracji na adres, który ma już konto w portalu.",
   "customer_accounts.signup.existing.subject": "Masz już konto w portalu",
   "customer_accounts.signup.existing.title": "Masz już konto w portalu",
-  "customer_accounts.signup.failed": "Nie udało się dokończyć rejestracji. Spróbuj ponownie później.",
   "customer_accounts.widgets.accountStatus": "Status konta",
   "customer_accounts.widgets.accountStatus.description": "Pokazuje status konta w portalu klienta na szczegółach osoby CRM",
   "customer_accounts.widgets.emailVerified": "E-mail zweryfikowany",

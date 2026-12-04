@@ -48,6 +48,18 @@ const mockEm = {
 
 let mockEncryptionService: TenantDataEncryptionService | null = null
 const mockReportError = jest.fn()
+const mockLoggerError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const logger = {
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    warn: jest.fn(),
+    info: jest.fn(),
+    debug: jest.fn(),
+    child: () => logger,
+  }
+  return { createLogger: () => logger }
+})
 
 const mockContainer = {
   dispose: jest.fn(async () => undefined),
@@ -69,6 +81,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/passwordHasher', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/auth/passwordHasher'),
   getPasswordHasher: jest.fn(() => mockPasswordHasher),
 }))
 
@@ -310,7 +323,8 @@ describe('POST /api/customer_accounts/signup', () => {
 
       expect(existing).toEqual(created)
       expect(existing.status).toBe(500)
-      expect(existing.body).toEqual({ ok: false, error: 'Registration could not be completed. Please try again later.' })
+      expect(existing.body).toEqual({ ok: false, error: 'An error occurred. Please try again.' })
+      expect(existing.body).not.toHaveProperty('code')
       expect(JSON.stringify(existing.body)).not.toContain('ENCRYPTION_UNAVAILABLE')
       expect(mockFindByEmail).not.toHaveBeenCalled()
       expect(mockCreateUser).not.toHaveBeenCalled()
@@ -318,7 +332,11 @@ describe('POST /api/customer_accounts/signup', () => {
       expect(mockReportError).toHaveBeenCalledTimes(2)
       expect(mockReportError).toHaveBeenCalledWith(
         expect.objectContaining({ status: 503 }),
-        expect.objectContaining({ code: 'customer_accounts.signup_encryption_unavailable' }),
+        expect.objectContaining({ module: 'auth', code: 'auth.encryption_unavailable', attributes: { scope: 'customer_accounts.signup' } }),
+      )
+      expect(mockLoggerError).toHaveBeenCalledWith(
+        'Unhandled auth route error',
+        expect.objectContaining({ scope: 'customer_accounts.signup', err: expect.objectContaining({ status: 503 }) }),
       )
     })
 

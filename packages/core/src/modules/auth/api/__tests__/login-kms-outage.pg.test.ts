@@ -3,7 +3,16 @@ import { hash as bcryptHash } from 'bcryptjs'
 import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import {
+  defineKmsDriver,
+  defineKmsDriverRegistration,
+  prepareKmsDriver,
+  resetKmsDriverStateForTests,
+  setKmsDriverRegistrations,
+  type KmsDriverDefinition,
+} from '@open-mercato/shared/lib/encryption/kms-driver'
+import { z } from 'zod'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { Role, Session, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
@@ -41,6 +50,43 @@ jest.mock('@open-mercato/core/modules/auth/events', () => ({
 }))
 
 const { POST } = require('@open-mercato/core/modules/auth/api/login') as { POST: (req: Request) => Promise<Response> }
+
+async function selectStubKmsDriver(keyFor: (tenantId: string) => string | null, isDown: () => boolean): Promise<void> {
+  const resolveKey = async (tenantId: string): Promise<TenantDek | null> => {
+    if (isDown()) throw new Error('[internal] stub driver dependency is down')
+    const key = keyFor(tenantId)
+    return key ? { tenantId, key, fetchedAt: Date.now() } : null
+  }
+  const definition = defineKmsDriver({
+    contractVersion: 1,
+    id: 'test/stub',
+    edition: 'oss',
+    settingsSchema: z.object({}).strict(),
+    create: async () => ({
+      service: { isHealthy: () => true, getTenantDek: resolveKey, createTenantDek: resolveKey },
+      probe: async () => undefined,
+      close: async () => undefined,
+    }),
+  })
+  setKmsDriverRegistrations([defineKmsDriverRegistration({
+    packageMetadata: {
+      name: '@open-mercato/test-kms-stub',
+      version: '1.0.0',
+      openMercato: { kmsDriver: { contractVersion: 1, id: 'test/stub', edition: 'oss' } },
+    },
+    load: async () => definition as unknown as KmsDriverDefinition,
+    settings: () => ({}),
+  })])
+  process.env.OM_KMS_DRIVER = 'test/stub'
+  await prepareKmsDriver()
+}
+
+function clearSharedKeyCaches(): void {
+  const sharedKeyCaches = TenantDataEncryptionService as unknown as Record<string, Map<string, unknown>>
+  for (const name of ['globalDekCache', 'globalInflightDeks', 'globalReadDekLists', 'globalInflightReadDekLists']) {
+    sharedKeyCaches[name]?.clear()
+  }
+}
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -195,5 +241,34 @@ describeWithPostgres('staff login on a Vault-only instance during a Vault outage
     const canonical = await resolveCanonicalStaffAuthContext(recovered.orm.em.fork(), claims)
 
     expect(canonical).toMatchObject({ sub: userId, tenantId, email: EMAIL })
+  }, 60_000)
+
+  it('answers the generic error for an existing account and 401 for an unknown one under a failing selected driver (D43, D45)', async () => {
+    let driverDown = false
+    await selectStubKmsDriver((id) => vault?.keyFor(id) ?? null, () => driverDown)
+    try {
+      await startAppProcess()
+      const healthy = await POST(loginRequest({ email: EMAIL, password: PASSWORD, tenantId }))
+      expect(healthy.status).toBe(200)
+
+      driverDown = true
+      clearSharedKeyCaches()
+      await startAppProcess()
+      const existing = await POST(loginRequest({ email: EMAIL, password: PASSWORD, tenantId }))
+      const existingWithoutTenant = await POST(loginRequest({ email: EMAIL, password: PASSWORD }))
+      const unknown = await POST(loginRequest({ email: 'nobody@example.test', password: PASSWORD, tenantId }))
+
+      for (const response of [existing, existingWithoutTenant]) {
+        expect(response.status).toBe(500)
+        const body = await response.json()
+        expect(body).toEqual({ ok: false, error: 'An error occurred. Please try again.' })
+        expect(body).not.toHaveProperty('code')
+      }
+      expect(unknown.status).toBe(401)
+    } finally {
+      delete process.env.OM_KMS_DRIVER
+      await resetKmsDriverStateForTests()
+      clearSharedKeyCaches()
+    }
   }, 60_000)
 })

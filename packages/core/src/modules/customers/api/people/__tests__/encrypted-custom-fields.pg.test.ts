@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
 import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
@@ -7,12 +8,25 @@ import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { decryptCustomFieldValue } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import {
+  defineKmsDriver,
+  defineKmsDriverRegistration,
+  prepareKmsDriver,
+  resetKmsDriverStateForTests,
+  setKmsDriverRegistrations,
+  type KmsDriverDefinition,
+} from '@open-mercato/shared/lib/encryption/kms-driver'
+import type { TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
+import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import * as customerEntities from '../../../data/entities'
 import { CUSTOMER_ENTITY_ID, PERSON_ENTITY_ID } from '../../../lib/customFieldRouting'
 import '../../../commands/people'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import { GET, POST, PUT } from '../route'
+import { GET as GET_DETAIL } from '../[id]/route'
 
 const mockResolve = jest.fn()
 const mockActor = { sub: randomUUID(), tenantId: randomUUID(), orgId: randomUUID(), roles: ['admin'] }
@@ -32,6 +46,15 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     tenantId: mockActor.tenantId,
   }),
 }))
+
+async function answerLikeTheDispatcher(run: () => Promise<Response>): Promise<Response> {
+  try {
+    return await run()
+  } catch (error) {
+    if (isCrudHttpError(error)) return Response.json(error.body, { status: error.status, headers: error.headers })
+    throw error
+  }
+}
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -178,5 +201,100 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
     expect(listed.status).toBe(200)
     const { items } = (await listed.json()) as { items: Array<{ display_name?: string; displayName?: string }> }
     expect(items).toEqual([expect.objectContaining({ display_name: 'Ada Updated' })])
+  })
+  it('answers 503 ENCRYPTION_UNAVAILABLE with no ciphertext for detail and list reads of a cold tenant under a selected driver (D27, D32)', async () => {
+    mockActor.tenantId = randomUUID()
+    mockActor.orgId = randomUUID()
+    const scope = { tenantId: mockActor.tenantId, organizationId: mockActor.orgId }
+    const key = Buffer.alloc(32, 9).toString('base64')
+    let driverDown = false
+    const driverService = {
+      isHealthy: () => true,
+      getTenantDek: async (tenantId: string): Promise<TenantDek | null> => {
+        if (driverDown) throw new Error('[internal] stub driver dependency is down')
+        return { tenantId, key, fetchedAt: Date.now() }
+      },
+      createTenantDek: async (tenantId: string): Promise<TenantDek | null> => {
+        if (driverDown) throw new Error('[internal] stub driver dependency is down')
+        return { tenantId, key, fetchedAt: Date.now() }
+      },
+    }
+    const definition = defineKmsDriver({
+      contractVersion: 1,
+      id: 'test/stub',
+      edition: 'oss',
+      settingsSchema: z.object({}).strict(),
+      create: async () => ({ service: driverService, probe: async () => undefined, close: async () => undefined }),
+    })
+    setKmsDriverRegistrations([defineKmsDriverRegistration({
+      packageMetadata: {
+        name: '@open-mercato/test-kms-stub',
+        version: '1.0.0',
+        openMercato: { kmsDriver: { contractVersion: 1, id: 'test/stub', edition: 'oss' } },
+      },
+      load: async () => definition as unknown as KmsDriverDefinition,
+      settings: () => ({}),
+    })])
+    process.env.OM_KMS_DRIVER = 'test/stub'
+    try {
+      await prepareKmsDriver()
+      registerEntityIds({ customers: { customer_entity: CUSTOMER_ENTITY_ID } } as never)
+      registerTenantEncryptionSubscriber(orm.em, new TenantDataEncryptionService(orm.em))
+      const em = orm.em.fork()
+      em.create(EncryptionMap, { ...scope, entityId: CUSTOMER_ENTITY_ID, fieldsJson: [{ field: 'display_name' }], isActive: true })
+      await em.flush()
+      const encryption = new TenantDataEncryptionService(em)
+      const commandBus = new CommandBus()
+      const dataEngine = new DefaultDataEngine(em, { resolve: mockResolve } as unknown as AwilixContainer)
+      const queryEngine = new BasicQueryEngine(em, () => em.getKysely(), () => encryption)
+      mockResolve.mockImplementation((name: string) => {
+        switch (name) {
+          case 'em': return em
+          case 'dataEngine': return dataEngine
+          case 'tenantEncryptionService': return encryption
+          case 'eventBus': return { emitEvent: async () => undefined }
+          case 'crudMutationGuardService': return null
+          case 'rbacService': return { userHasAllFeatures: async () => true }
+          case 'commandBus': return commandBus
+          case 'queryEngine': return queryEngine
+          default: throw new Error(`[internal] unexpected resolve(${name})`)
+        }
+      })
+
+      const created = await POST(new Request('http://localhost/api/customers/people', {
+        method: 'POST',
+        body: JSON.stringify({ firstName: 'Grace', lastName: 'Driver' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(created.status).toBe(201)
+      const { id } = (await created.json()) as { id: string }
+      const [stored] = await orm.em.getConnection().execute('select display_name from customer_entities where id = ?', [id])
+      expect(stored.display_name).not.toBe('Grace Driver')
+      const ciphertext = String(stored.display_name)
+
+      driverDown = true
+      encryption.invalidateDek(scope.tenantId)
+      em.clear()
+
+      const detail = await answerLikeTheDispatcher(() => GET_DETAIL(
+        new Request(`http://localhost/api/customers/people/${id}`),
+        { params: { id } },
+      ))
+      expect(detail.status).toBe(503)
+      const detailBody = await detail.json()
+      expect(detailBody).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+      expect(JSON.stringify(detailBody)).not.toContain(ciphertext)
+      expect(JSON.stringify(detailBody)).not.toContain(':v1')
+
+      const list = await answerLikeTheDispatcher(() => GET(new Request('http://localhost/api/customers/people?page=1&pageSize=10')))
+      expect(list.status).toBe(503)
+      const listBody = await list.json()
+      expect(listBody).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+      expect(JSON.stringify(listBody)).not.toContain(ciphertext)
+      expect(JSON.stringify(listBody)).not.toContain(':v1')
+    } finally {
+      delete process.env.OM_KMS_DRIVER
+      await resetKmsDriverStateForTests()
+    }
   })
 })

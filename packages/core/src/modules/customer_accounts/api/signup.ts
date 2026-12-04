@@ -32,7 +32,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { pendingSignup, signupExpiryCutoff } from '../lib/pendingSignup'
 import { runWithContainerWritePin } from '@open-mercato/shared/lib/encryption/writeKeyPin'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
-import { reportError } from '@open-mercato/telemetry'
+import { handleAuthRouteError } from '@open-mercato/core/modules/auth/api/routeError'
 
 const logger = createLogger('customer_accounts').child({ component: 'signup' })
 
@@ -49,16 +49,6 @@ function resolvePortalVerifyUrl(baseUrl: string, token: string, organizationSlug
     ? `${baseUrl}/${organizationSlug}/portal/verify`
     : `${baseUrl}/portal/verify`
   return `${route}?token=${encodeURIComponent(token)}`
-}
-
-async function signupUnavailableResponse(error: unknown): Promise<NextResponse> {
-  logger.error('Signup refused: tenant encryption key unavailable', { err: error })
-  reportError(error, { module: 'customer_accounts', code: 'customer_accounts.signup_encryption_unavailable' })
-  const { translate } = await resolveTranslations()
-  return NextResponse.json(
-    { ok: false, error: translate('customer_accounts.signup.failed', 'Registration could not be completed. Please try again later.') },
-    { status: 500 },
-  )
 }
 
 export async function POST(req: Request) {
@@ -245,7 +235,11 @@ export async function POST(req: Request) {
       })
     } catch (error) {
       if (!isEncryptionUnavailableError(error)) throw error
-      return await signupUnavailableResponse(error)
+      const { translate } = await resolveTranslations()
+      return handleAuthRouteError(error, {
+        scope: 'customer_accounts.signup',
+        message: translate('auth.login.errors.generic', 'An error occurred. Please try again.'),
+      })
     } finally {
       await container.dispose()
     }
