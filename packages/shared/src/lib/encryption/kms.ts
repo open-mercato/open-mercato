@@ -33,7 +33,17 @@ export type TenantDek = {
 }
 
 export interface KmsService {
+  /**
+   * The legacy key lookup. Do not call directly: decrypt with {@link resolveReadDeks}, write with
+   * {@link resolveWriteDek}, or use `TenantDataEncryptionService.getReadDeks()`/`getWriteDek()`.
+   * Kept with today's results for out-of-tree callers until at least 0.14.0;
+   * `encryption-key-getter-callers.test.ts` keeps in-repo code off it.
+   */
   getTenantDek(tenantId: string): Promise<TenantDek | null>
+  /**
+   * The legacy key provisioning. Do not call directly: use {@link resolveWriteDek} with
+   * `createIfMissing`. Kept with today's results for out-of-tree callers until at least 0.14.0.
+   */
   createTenantDek(tenantId: string): Promise<TenantDek | null>
   isHealthy(): boolean
   invalidateDek?(tenantId: string): void
@@ -49,6 +59,58 @@ export interface KmsService {
    * outage. Optional: callers that get no list decrypt with `getTenantDek()` alone.
    */
   getTenantReadDeks?(tenantId: string): Promise<TenantDek[]>
+  /**
+   * The one key a write may use for this tenant, provisioning one when `createIfMissing` is set.
+   * Optional: without it {@link resolveWriteDek} keeps the legacy selection. Only `resolveWriteDek`
+   * consults it today; `TenantDataEncryptionService.getWriteDek` starts using it with the strict
+   * write resolver.
+   */
+  resolveTenantWriteDek?(tenantId: string, options?: { createIfMissing?: boolean }): Promise<TenantDek | null>
+}
+
+function dedupeDeks(deks: ReadonlyArray<TenantDek | null | undefined>): TenantDek[] {
+  const result: TenantDek[] = []
+  for (const dek of deks) {
+    if (!dek || result.some((existing) => existing.key === dek.key)) continue
+    result.push(dek)
+  }
+  return result
+}
+
+/**
+ * Every key a decrypt may try for `keyId`, the current key first. Uses
+ * `KmsService.getTenantReadDeks` when the KMS has it, otherwise the single key from
+ * `getTenantDek`. `null` entries are dropped; a throwing lookup propagates. Never provisions a key.
+ */
+export async function resolveReadDeks(
+  kms: KmsService,
+  keyId: string | null | undefined,
+): Promise<TenantDek[]> {
+  if (!keyId) return []
+  if (typeof kms.getTenantReadDeks === 'function') {
+    return dedupeDeks(await kms.getTenantReadDeks(keyId))
+  }
+  return dedupeDeks([await kms.getTenantDek(keyId)])
+}
+
+/**
+ * The one key a write for `keyId` may use. Uses `KmsService.resolveTenantWriteDek` when the KMS
+ * has it; otherwise the legacy selection (`getTenantDek`, then `createTenantDek` when
+ * `createIfMissing` is set). A throwing lookup propagates and provisions nothing.
+ */
+export async function resolveWriteDek(
+  kms: KmsService,
+  keyId: string | null | undefined,
+  options?: { createIfMissing?: boolean },
+): Promise<TenantDek | null> {
+  if (!keyId) return null
+  const createIfMissing = options?.createIfMissing === true
+  if (typeof kms.resolveTenantWriteDek === 'function') {
+    return (await kms.resolveTenantWriteDek(keyId, { createIfMissing })) ?? null
+  }
+  const existing = await kms.getTenantDek(keyId)
+  if (existing || !createIfMissing) return existing ?? null
+  return (await kms.createTenantDek(keyId)) ?? null
 }
 
 class FallbackKmsService implements KmsService {
