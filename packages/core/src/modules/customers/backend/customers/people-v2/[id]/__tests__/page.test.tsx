@@ -13,6 +13,7 @@ const scopedDeleteHeaderCalls: Array<Record<string, string>> = []
 const crudFormPropsCapture: { current: Record<string, unknown> | null } = { current: null }
 const personDetailTabsPropsCapture: {
   current: {
+    activeTab?: string
     injectedTabs?: Array<{ id: string; label: string; priority?: number }>
     hiddenTabIds?: string[]
     sectionAction?: SectionAction | null
@@ -124,6 +125,10 @@ jest.mock('../../../../../components/detail/PersonDetailHeader', () => ({
   PersonDetailHeader: () => <div>header</div>,
 }))
 
+jest.mock('../../../../../components/detail/PersonEmailThreadsTab', () => ({
+  PersonEmailThreadsTab: () => <div>emails</div>,
+}))
+
 jest.mock('../../../../../components/detail/PersonDetailTabs', () => ({
   PERSON_DETAIL_TAB_IDS: jest.requireActual<typeof import('../../../../../components/detail/PersonDetailTabs')>('../../../../../components/detail/PersonDetailTabs').PERSON_DETAIL_TAB_IDS,
   resolveLegacyTab: (tab?: string | null) => {
@@ -133,17 +138,19 @@ jest.mock('../../../../../components/detail/PersonDetailTabs', () => ({
     return 'activities'
   },
   PersonDetailTabs: ({
+    activeTab,
     children,
     injectedTabs,
     hiddenTabIds,
     sectionAction,
   }: {
+    activeTab?: string
     children: React.ReactNode
     injectedTabs?: Array<{ id: string; label: string; priority?: number }>
     hiddenTabIds?: string[]
     sectionAction?: SectionAction | null
   }) => {
-    personDetailTabsPropsCapture.current = { injectedTabs, hiddenTabIds, sectionAction }
+    personDetailTabsPropsCapture.current = { activeTab, injectedTabs, hiddenTabIds, sectionAction }
     return <div>{children}</div>
   },
 }))
@@ -200,7 +207,7 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
 describe('PersonDetailV2Page', () => {
   beforeEach(() => {
     activeTabParam = 'changelog'
-    mockGrantedFeatures = ['customers.interactions.*', 'customers.roles.*']
+    mockGrantedFeatures = ['customers.*', 'audit_logs.view_self']
     injectedTabWidgets = []
     taskActionChange = undefined
     personDetailTabsPropsCapture.current = null
@@ -318,14 +325,27 @@ describe('PersonDetailV2Page', () => {
     expect(crudFormPropsCapture.current?.groups).not.toContainEqual({ id: 'roles' })
   })
 
-  it('hides inaccessible tabs and skips the company panel for a direct companies link', async () => {
-    activeTabParam = 'companies'
+  it.each([
+    ['companies', 'companies'],
+    ['deals', 'deals'],
+    ['addresses', 'addresses-section'],
+    ['tasks', 'tasks'],
+    ['files', 'attachments'],
+    ['changelog', 'changelog'],
+  ])('renders Emails instead of a restricted %s deep link', async (tab, content) => {
+    activeTabParam = tab
     mockGrantedFeatures = ['customers.people.view']
     renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
 
-    await waitFor(() => expect(screen.getByText('form')).toBeInTheDocument())
-    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toEqual(['activities', 'companies'])
-    expect(screen.queryByText('companies')).not.toBeInTheDocument()
+    expect(await screen.findByText('emails')).toBeInTheDocument()
+    expect(screen.queryByText(content)).not.toBeInTheDocument()
+    expect(personDetailTabsPropsCapture.current?.activeTab).toBe('emails')
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain(tab)
+    expect(crudFormPropsCapture.current).toMatchObject({
+      readOnly: true,
+      readOnlyDisplay: 'fields',
+      customFieldsManageMode: 'hidden',
+    })
   })
 
   it('sends no interactions request while a non-activity tab is open (#7494)', async () => {

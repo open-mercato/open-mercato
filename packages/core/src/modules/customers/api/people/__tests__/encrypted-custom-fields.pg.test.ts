@@ -40,7 +40,7 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
   let orm: MikroORM<PostgreSqlDriver>
 
   beforeAll(async () => {
-    jest.replaceProperty(process, 'env', { ...process.env, TENANT_DATA_ENCRYPTION: 'yes' })
+    jest.replaceProperty(process, 'env', { ...process.env, TENANT_DATA_ENCRYPTION: 'yes', VAULT_ADDR: 'http://vault.invalid:8200' })
     const { GenericContainer, Wait } = await import('testcontainers')
     postgres = await new GenericContainer('postgres:16-alpine')
       .withEnvironment({ POSTGRES_DB: 'customer_test', POSTGRES_USER: 'customer_test', POSTGRES_PASSWORD: 'customer_test' })

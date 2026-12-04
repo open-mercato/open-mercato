@@ -14,6 +14,7 @@ import { isTenantDataEncryptionEnabled, isEncryptionDebugEnabled, resolveEncrypt
 import { readSelectedKmsDriverId } from './kms-driver'
 import { EncryptionUnavailableError, isEncryptionUnavailableError } from './encryptionUnavailableError'
 import { createLogger } from '../logger'
+import { tryGetModules } from '../modules/registry'
 import { reportTelemetryError } from '../telemetry/runtime'
 import {
   invalidateEncryptionPolicyMemos,
@@ -56,6 +57,8 @@ type SqlConnection = {
 // up by long-lived processes without a restart (#2746). The service-level cache
 // previously had no TTL and shadowed the KMS's own 15-minute expiry.
 const DEK_CACHE_TTL_MS = 15 * 60 * 1000
+
+let warnedMissingLookupPepper = false
 
 function readScopeId(row: Record<string, unknown>, column: string, property: string): string | null {
   const value = row[column] ?? row[property]
@@ -400,6 +403,7 @@ export class TenantDataEncryptionService {
   private readonly inflightReadDekLists: Map<string, PendingReadDekList>
   private readonly systemDefaultMaps: Map<string, ModuleEncryptionMap>
   private readonly pinnedProvider: boolean
+  private readonly keyedHashFields = new Map<string, Set<string>>()
 
   constructor(
     private em: EntityManager,
@@ -424,6 +428,11 @@ export class TenantDataEncryptionService {
     this.inflightDeks = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalInflightDeks
     this.readDekLists = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalReadDekLists
     this.inflightReadDekLists = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalInflightReadDekLists
+    const declaredMaps = opts?.defaultEncryptionMaps ?? tryGetModules()?.flatMap((module) => module.defaultEncryptionMaps ?? []) ?? []
+    for (const map of declaredMaps) {
+      const keyedFields = map.fields.flatMap((rule) => rule.requireKeyedHash && rule.hashField ? [toSnakeCase(rule.hashField)] : [])
+      if (keyedFields.length) this.keyedHashFields.set(map.entityId, new Set(keyedFields))
+    }
     this.systemDefaultMaps = new Map(
       (opts?.defaultEncryptionMaps ?? [])
         .filter((map) => map.keyScope === 'system')
@@ -954,13 +963,17 @@ export class TenantDataEncryptionService {
   private encryptFields(
     obj: Record<string, unknown>,
     fields: EncryptedFieldRule[],
-    dek: TenantDek
+    dek: TenantDek,
+    keyedHashFields?: ReadonlySet<string>,
   ): Record<string, unknown> {
     const clone: Record<string, unknown> = { ...obj }
     for (const rule of fields) {
       const key = findKey(clone, rule.field)
       if (!key) continue
       const value = clone[key]
+      const hashField = rule.hashField
+      const keyedOnly = !!hashField && keyedHashFields?.has(toSnakeCase(hashField))
+      if (value === null && hashField && keyedOnly) clone[findKey(clone, hashField) ?? hashField] = null
       if (value === null || value === undefined) continue
       // Avoid double-encrypting payloads that genuinely decrypt under this DEK.
       // A forged ciphertext-shaped string fails this check and is encrypted as
@@ -979,9 +992,14 @@ export class TenantDataEncryptionService {
       const serialized = typeof value === 'string' ? value : JSON.stringify(value)
       const payload = encryptWithAesGcm(serialized, dek.key)
       clone[key] = payload.value
-      if (rule.hashField) {
-        const hashKey = findKey(clone, rule.hashField) ?? rule.hashField
-        clone[hashKey] = hashForLookup(serialized)
+      if (hashField) {
+        const hash = hashForLookup(serialized)
+        const missingPepper = keyedOnly && !hash.startsWith('v2:')
+        if (missingPepper && !warnedMissingLookupPepper) {
+          warnedMissingLookupPepper = true
+          logger.warn('Keyed lookup hash unavailable. Configure LOOKUP_HASH_PEPPER.')
+        }
+        clone[findKey(clone, hashField) ?? hashField] = missingPepper ? null : hash
       }
     }
     return clone
@@ -1127,7 +1145,8 @@ export class TenantDataEncryptionService {
     keyId: string | null,
   ): Promise<Record<string, unknown>> {
     debug('🔒 encrypt_entity', { entityId, fields: fields.length })
-    return this.encryptFields(await this.reopenSealedUnderOtherReadKeys(payload, fields, dek, keyId), fields, dek)
+    const reopened = await this.reopenSealedUnderOtherReadKeys(payload, fields, dek, keyId)
+    return this.encryptFields(reopened, fields, dek, this.keyedHashFields.get(entityId))
   }
 
   /**

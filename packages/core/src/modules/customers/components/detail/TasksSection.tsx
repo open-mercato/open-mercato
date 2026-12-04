@@ -51,6 +51,7 @@ type TasksSectionProps = {
   dialogContextFallback?: string
   /** When true, use the canonical interactions API instead of the legacy todos API. */
   useCanonicalInteractions?: boolean
+  useLegacyReadEndpoint?: boolean
   runGuardedMutation?: GuardedMutationRunner
   readOnly?: boolean
 }
@@ -145,6 +146,7 @@ export function TasksSection({
   dialogContextKey,
   dialogContextFallback,
   useCanonicalInteractions = false,
+  useLegacyReadEndpoint,
   runGuardedMutation,
   readOnly = false,
 }: TasksSectionProps) {
@@ -167,7 +169,11 @@ export function TasksSection({
   const statusMap = statusDictionary.data?.map ?? null
 
   // Legacy path: usePersonTasks (default)
-  const legacyResult = usePersonTasks({ entityId, initialTasks })
+  const legacyResult = usePersonTasks({
+    entityId: useCanonicalInteractions ? null : entityId,
+    initialTasks,
+    useLegacyReadEndpoint,
+  })
 
   // Canonical path: useInteractions with planned-status filter
   const canonicalResult = useInteractions({
@@ -288,7 +294,7 @@ export function TasksSection({
 
   React.useEffect(() => {
     if (!onActionChange) return
-    if (!entityId || readOnly) {
+    if (!entityId || readOnly || useLegacyReadEndpoint) {
       onActionChange(null)
       return
     }
@@ -300,7 +306,7 @@ export function TasksSection({
     return () => {
       onActionChange(null)
     }
-  }, [addActionLabel, entityId, isMutating, onActionChange, openCreateDialog, readOnly])
+  }, [addActionLabel, entityId, isMutating, onActionChange, openCreateDialog, readOnly, useLegacyReadEndpoint])
 
   React.useEffect(() => {
     if (!onLoadingChange) return
@@ -500,11 +506,13 @@ export function TasksSection({
 
         {!isInitialLoading && !error && !hasTasks ? (
           <TabEmptyState title={emptyState.title}>
-            <Button asChild variant="outline" size="sm" className="mt-2">
-              <Link href={buildCustomerTasksHref(entityId)}>
-                {t('customers.people.detail.tasks.viewAll', 'View all tasks')}
-              </Link>
-            </Button>
+            {!useLegacyReadEndpoint ? (
+              <Button asChild variant="outline" size="sm" className="mt-2">
+                <Link href={buildCustomerTasksHref(entityId)}>
+                  {t('customers.people.detail.tasks.viewAll', 'View all tasks')}
+                </Link>
+              </Button>
+            ) : null}
           </TabEmptyState>
         ) : null}
 
@@ -529,7 +537,7 @@ export function TasksSection({
                             aria-label={title}
                             checked={isDone}
                             onCheckedChange={(checked) => { void handleToggle(task, checked === true) }}
-                            disabled={readOnly || isMutating || isPendingToggle || isCanceled}
+                            disabled={readOnly || useLegacyReadEndpoint || isMutating || isPendingToggle || isCanceled}
                           />
                           <span
                             className={cn(
@@ -555,7 +563,7 @@ export function TasksSection({
                       timestamp={task.createdAt}
                       fallbackTimestampLabel={createdLabel}
                     />
-                    {!readOnly ? (
+                    {!readOnly && !useLegacyReadEndpoint ? (
                       <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                         <IconButton
                           type="button"
@@ -641,7 +649,7 @@ export function TasksSection({
             ) : null}
           </div>
         ) : null}
-        {!isInitialLoading && hasTasks ? (
+        {!isInitialLoading && hasTasks && !useLegacyReadEndpoint ? (
           <div className="flex justify-center">
             <Button asChild variant="outline" size="sm">
               <Link href={buildCustomerTasksHref(entityId)}>
@@ -652,7 +660,7 @@ export function TasksSection({
         ) : null}
       </div>
 
-      {!readOnly ? (
+      {!readOnly && !useLegacyReadEndpoint ? (
         <>
           <TaskDialog
             open={dialogOpen}

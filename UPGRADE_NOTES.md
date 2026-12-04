@@ -41,6 +41,8 @@ Phase 1 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. N
 
 **Other readers.** API-key session secrets, `mercato entities decrypt-database` (and `--check`) and the encryption preflight script try every read key. `findSessionApiKeyWithSecret` returns `null` instead of throwing when the key lookup throws. In Vault+fallback mode the query-index search guard now skips tokenizing the fields of a row that stay sealed, and the `search_text` aggregate together with any sealed field that feeds it (the tokens of the last healthy write are kept, also for a field no key ever opens, until that field is cleared or re-entered); run `yarn mercato query_index reindex` after an outage to restore search tokens for records written meanwhile.
 
+**Before enabling `OM_KMS_DRIVER` (operators).** Values sealed with the fallback-derived key during a Vault outage are readable only in Vault+fallback mode. The explicit driver (`OM_KMS_DRIVER=open-mercato/vault`) never reads the fallback key, so those values show as ciphertext after the switch. Re-seal them first: back up the database, then, with Vault up and the driver still unset, run `TENANT_DATA_ENCRYPTION_OLD_KEY=<fallback secret> yarn mercato entities rotate-encryption-key --tenant <tenantId>` (dry-run first). Re-enter integration credentials saved during an outage, because rotation leaves their inner blob on the old key. Then reindex and verify before accepting writes. Known gaps in the rotation command: [#11662](https://github.com/open-mercato/open-mercato/issues/11662). Full procedure: `apps/docs/docs/user-guide/encryption.mdx` → "Selecting a KMS driver explicitly".
+
 **Deprecated key getters (module authors).** `TenantDataEncryptionService.getDek()` and `createDek()` are `@deprecated`; the `KmsService.getTenantDek()`/`createTenantDek()` members are marked "do not call directly". All keep today's results until at least 0.14.0. Decrypt with `getReadDeks(keyId)` (or `resolveReadDeks(kms, keyId)`), trying each key in order; choose the key a write seals under with `getWriteDek(keyId)` (or `resolveWriteDek(kms, keyId, { createIfMissing })`). A custom `KmsService` may add the optional `getTenantReadDeks(tenantId)` to offer more read keys; without it only `getTenantDek` is used. A KMS that adds it should also implement `getCachedTenantDek(tenantId)`: integration credentials report a blob no key opens as `undecryptable` (re-enter in the form) only when that method returns the current key, and as `no-dek` (503) otherwise. `resolveTenantWriteDek` is consulted only by the `resolveWriteDek(kms, …)` helper in this release; `getWriteDek` keeps the legacy selection until the strict write resolver ships. New additive members: `TenantDataEncryptionService.getCurrentReadDek(keyId)` (the first read key, without listing the others), the `DecryptStatus` type and optional `status` arguments on `decryptEntityPayload`, `decryptIndexDocForSearch`, `decryptIndexDocCustomFields` and `DecryptCustomFieldOptions`. A replacement encryption service registered in DI must implement `getReadDeks` and `getWriteDek`: custom-field and audit-log reads call them instead of `getDek`. Custom-field reads use `getCurrentReadDek` when present and otherwise the first key of `getReadDeks`. A replacement that only implements the deprecated `getDek()` makes custom-entity queries holding encrypted values fail with an `[internal]` error (code `query_index.custom_entity_document_service_incompatible`) instead of returning them still encrypted. Saving web-search adapter settings fails when the enabled service has no `getWriteDek` (the secret was stored in plaintext before). A subclass that overrides `getDek()` is still used by entity-field encryption and decryption and by `getReadDeks()`; `getWriteDek()` and `getCurrentReadDek()` do not call it, so override those two as well.
 
 ## Message attachment participant access control (#11545)
@@ -52,6 +54,43 @@ Attachments owned by or assigned to `messages:message` now enforce the `messages
 - **Client & operator action:** Run database migrations (`yarn db:migrate`) so `Migration20261202120000_attachments` backfills durable `access_resolver_requirements` on existing partitions holding message attachments, and regenerate registrations (`yarn build:packages && yarn generate`). Clients that pre-upload files before calling `POST /api/messages` should upload under `entityId: "attachments:library"` (matching the message composer) rather than a synthetic nonexistent `messages:message` record ID.
 
 See [Message Attachment Participant Access Control](.ai/specs/2026-12-02-messages-attachment-access-control.md#migration--backward-compatibility).
+
+## Staff message leave decisions enforce native permissions (#8884)
+
+Approving or rejecting leave through message actions now requires the same
+`staff.leave_requests.manage` permission as the native staff API. Having
+`messages.actions` alone no longer permits a leave decision. Clients should handle
+the existing 403 response and leave decisions to authorized managers. Operators
+should review scoped role/user grants and grant the existing staff feature only to
+intended decision makers. Custom roles and wildcard managers retain native RBAC
+semantics; API keys use their own effective permissions rather than their owner’s
+identity. No wire shape, schema or credential migration is required. Prior
+unauthorized decisions are not undone automatically; audit historical approvals
+and rejections as appropriate. See the [compatibility spec](.ai/specs/2026-11-06-staff-message-decision-authorization-8884.md).
+
+## Rate limiting fails closed (checkout pay links)
+
+**Behaviour change (`checkout`, Phase A pay links).** A checkout route whose rate
+limit is declared `fail-closed` now answers `503` when no `rateLimiterService` is
+registered, instead of logging an error and serving the request unthrottled. This
+affects `POST /api/checkout/pay/[slug]/submit` and
+`POST /api/checkout/pay/[slug]/verify-password`. Fail-open reads
+(`GET /api/checkout/pay/[slug]` and the transaction status read) keep skipping the
+check. A limiter that is registered but cannot decide already answered `503` under
+`fail-closed`; that is unchanged.
+
+The service is not registered when the `RATE_LIMIT_*` configuration is invalid, so a
+deployment with a broken rate-limit configuration now rejects pay-link payments and
+password checks until the configuration is fixed. The error log
+"Rate limiter service is not registered — check RATE_LIMIT_* configuration" names the
+cause. A deployment that disables rate limiting on purpose (`RATE_LIMIT_ENABLED=false`)
+keeps serving these routes, even when another `RATE_LIMIT_*` setting such as
+`RATE_LIMIT_STRATEGY` is invalid. `@open-mercato/shared/lib/ratelimit/config` gains
+`readRateLimitEnabled()`, which reads that switch without validating the rest.
+
+**Action:** before upgrading, check that the app boots with a valid `RATE_LIMIT_*`
+configuration and registers `rateLimiterService` (the default memory strategy needs
+no extra setup).
 
 <a id="ai-grounded-answer-sources"></a>
 
@@ -7885,8 +7924,30 @@ required. These checks also apply to self-edits of user ACL overrides.
 See the [grant ceiling specification](.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
 and [@kmrosiek’s waiver decision](https://github.com/open-mercato/open-mercato/pull/10828#issuecomment-7258656190).
 
+## Apps can narrow the shipped locale set (#10954)
+
+`@open-mercato/shared/lib/i18n/server` (and `/locale-registry`) exports `restrictLocales(codes)`, the counterpart of `registerLocales`. It sets an app-level allow-list that `getSupportedLocales()` intersects with the shipped and registered locales, always keeping `defaultLocale` and the shipped order:
+
+```ts
+import { restrictLocales } from '@open-mercato/shared/lib/i18n/server'
+
+restrictLocales(['en', 'pl'])
+```
+
+Every consumer of the supported set follows it: `detectLocale()` and `resolveTranslations()` in pages and API handlers, `OM_FORCE_LOCALE`, the tenant locale resolver, `/api/auth/locale`, the language switcher, onboarding emails and the translations locale settings. An app that wrapped its layouts or proxy with its own locale allow-list to hide `es`/`de`/`ko` can replace that wrapper with one `restrictLocales` call at server bootstrap.
+
+Without a `restrictLocales` call nothing changes. Two related call sites now read the runtime set instead of the raw `locales` constant: onboarding (start route and ready email), which accepts a locale only when it is both shipped and served, and `GET /api/translations/locales`, whose default selection is the shipped locales the app still serves. The promotions benefit labels editor now reads the served set from the i18n context (`useSupportedLocales()`), so a tenant's locale selection narrows its locale picker too.
+
+See [Narrow the Supported Locale Set](.ai/specs/2026-11-30-narrow-supported-locales.md).
+
 ## API-key cost 12 and verification throttling (#3811, carry-forward of #8376)
 
 New API-key hashes use bcrypt cost 12; existing keys remain valid without rotation or migration. Application/MCP API-key verification and public agent OAuth verification now run in isolated per-process admission lanes with fixed-size per-key/per-client buckets and bounded per-lane work budgets (with no comparison-result cache), so public OAuth dummy checks or single-key brute-force traffic cannot starve unrelated API-key or MCP clients. Clients can receive 429 with Retry-After when verification capacity is exhausted and should retry accordingly. Internal consumers must propagate ApiKeyVerificationRateLimitError as temporary overload, never treat it as a bad credential or rotate keys because of it. The standard request-authentication cache remains compatible but is not the DoS protection. Deploy every app/MCP process; retain ingress rate limiting for distributed traffic and database/connection pressure. See `.ai/specs/2026-11-06-api-key-bcrypt12-rate-limiting.md` for capacity and residual-risk details.
 
 Internal business-rule/workflow calls now honor explicitly marked API-key authentication-capacity rejections with bounded retries and the same temporary key. Generic handler 429s, authorization errors and network failures receive no additional transport retries. Workflow redirect guards remain; CALL_OPEN_MERCATO now refuses redirect responses to preserve the retry marker's origin. Existing caller timeouts still apply.
+
+## Standalone app Jest config transforms `kysely` and skips `__integration__` (#7621)
+
+New apps scaffolded with `create-mercato-app` get a `jest.config.cjs` that transforms `kysely` and ignores `__integration__/` specs. `kysely` ships as ESM only and is imported by `@mikro-orm/sql` and by framework modules such as notifications, so unit tests that load `@mikro-orm/postgresql` or those modules failed with `Must use import to load ES Module`. The Playwright specs under `__integration__/` were collected by Jest and failed.
+
+Existing apps own their copy of `jest.config.cjs`. To pick up the fix, add `kysely` next to `@mikro-orm` in `transformIgnorePatterns` and add `'/__integration__/'` to `testPathIgnorePatterns`. No database migration or runtime change is involved.

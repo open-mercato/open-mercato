@@ -123,6 +123,7 @@ describe('GET /api/customers/people/[id]/companies/enriched profile company fall
     jest.clearAllMocks()
     mockGetGrantedFeatures.mockResolvedValue(['customers.*'])
     em.fork.mockReturnValue(em)
+    mockGetGrantedFeatures.mockResolvedValue(['customers.*'])
   })
 
   it('lists the profile company as the primary row when the person has no link rows', async () => {
