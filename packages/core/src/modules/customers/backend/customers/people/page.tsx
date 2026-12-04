@@ -256,6 +256,7 @@ export default function CustomersPeoplePage() {
     setPage(1)
   }, [filterPanel])
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
   const scopeVersion = useOrganizationScopeVersion()
@@ -405,11 +406,15 @@ export default function CustomersPeoplePage() {
           const errorPayload = call.result as { error?: string } | undefined
           const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('customers.people.list.error.load')
           flash(message, 'error')
-          if (!cancelled) setCacheStatus(null)
+          if (!cancelled) {
+            setCacheStatus(null)
+            setLoadError(message)
+          }
           return
         }
         const payload = call.result ?? fallback
         if (cancelled) return
+        setLoadError(null)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
         setRows(items.map((item) => mapApiItem(item as Record<string, unknown>)).filter((row): row is PersonRow => !!row))
@@ -423,6 +428,7 @@ export default function CustomersPeoplePage() {
             ? err.message
             : t('customers.people.list.error.load')
           flash(message, 'error')
+          setLoadError(message)
         }
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -881,6 +887,7 @@ export default function CustomersPeoplePage() {
     <Page>
       <PageBody>
         <DataTable<PersonRow>
+          error={loadError}
           stickyFirstColumn
           stickyActionsColumn
           title={t('customers.people.list.title')}
