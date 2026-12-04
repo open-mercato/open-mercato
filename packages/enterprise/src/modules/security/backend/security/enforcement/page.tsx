@@ -100,10 +100,12 @@ export default function SecurityEnforcementPage() {
 
   const filteredPolicies = React.useMemo(() => {
     const normalizedSearch = search.trim().toLowerCase()
+    const selectedAudience = typeof filterValues.audience === 'string' ? filterValues.audience : ''
     const selectedScope = typeof filterValues.scope === 'string' ? filterValues.scope : ''
     const selectedStatus = typeof filterValues.status === 'string' ? filterValues.status : ''
 
     return policies.filter((policy) => {
+      if (selectedAudience && (policy.audience ?? 'backoffice') !== selectedAudience) return false
       if (selectedScope && policy.scope !== selectedScope) return false
       if (selectedStatus === 'enforced' && !policy.isEnforced) return false
       if (selectedStatus === 'disabled' && policy.isEnforced) return false
@@ -120,7 +122,7 @@ export default function SecurityEnforcementPage() {
       ]
       return searchableChunks.some((chunk) => chunk.toLowerCase().includes(normalizedSearch))
     })
-  }, [filterValues.scope, filterValues.status, policies, search, t])
+  }, [filterValues.audience, filterValues.scope, filterValues.status, policies, search, t])
 
   const total = filteredPolicies.length
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
@@ -137,6 +139,16 @@ export default function SecurityEnforcementPage() {
   }, [filteredPolicies, page])
 
   const filterDefs = React.useMemo<FilterDef[]>(() => [
+    {
+      id: 'audience',
+      label: t('security.admin.enforcement.list.audience', 'Audience'),
+      type: 'select',
+      options: [
+        { value: '', label: t('ui.filters.all', 'All') },
+        { value: 'backoffice', label: t('security.admin.enforcement.audience.backoffice', 'Backoffice users') },
+        { value: 'portal', label: t('security.admin.enforcement.audience.portal', 'Customer portal users') },
+      ],
+    },
     {
       id: 'scope',
       label: t('security.admin.enforcement.list.scope', 'Scope'),
@@ -161,6 +173,13 @@ export default function SecurityEnforcementPage() {
   ], [t])
 
   const columns = React.useMemo<ColumnDef<EnforcementPolicyDto>[]>(() => [
+    {
+      id: 'audience',
+      header: t('security.admin.enforcement.list.audience', 'Audience'),
+      cell: ({ row }) => row.original.audience === 'portal'
+        ? t('security.admin.enforcement.audience.portal', 'Customer portal users')
+        : t('security.admin.enforcement.audience.backoffice', 'Backoffice users'),
+    },
     {
       accessorKey: 'scope',
       header: t('security.admin.enforcement.list.scope', 'Scope'),

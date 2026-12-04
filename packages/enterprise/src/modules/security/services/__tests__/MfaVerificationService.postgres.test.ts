@@ -2,16 +2,17 @@ import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/core'
 import { MigrationRunner } from '@mikro-orm/migrations'
 import { Migration20261115235522_security } from '../../migrations/Migration20261115235522_security'
+import { Migration20261202120000_portal_mfa_principal } from '../../migrations/Migration20261202120000_portal_mfa_principal'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import { TOTP, Secret } from 'otpauth'
 import type { StartedTestContainer } from 'testcontainers'
-import { MfaChallenge, MfaVerificationState, UserMfaMethod } from '../../data/entities'
+import { EnforcementAudience, EnforcementScope, MfaChallenge, MfaEnforcementPolicy, MfaRecoveryCode, MfaVerificationState, PrincipalType, UserMfaMethod } from '../../data/entities'
 import { MfaProviderRegistry } from '../../lib/mfa-provider-registry'
 import { TotpProvider } from '../../lib/providers/TotpProvider'
 import { defaultSecurityModuleConfig } from '../../lib/security-config'
 import { emitSecurityEvent } from '../../events'
 import { MfaVerificationService } from '../MfaVerificationService'
-import type { MfaService } from '../MfaService'
+import { MfaService } from '../MfaService'
 import type { MfaEnforcementService } from '../MfaEnforcementService'
 
 jest.mock('../../events', () => ({ emitSecurityEvent: jest.fn(async () => undefined) }))
@@ -26,6 +27,7 @@ const config = {
 describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', () => {
   let postgres: StartedTestContainer | undefined
   let orm: MikroORM<PostgreSqlDriver> | undefined
+  const statements: string[] = []
 
   const manager = () => {
     if (!orm) throw new Error('[internal] Test database not initialized')
@@ -69,15 +71,19 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
       driver: PostgreSqlDriver,
       host: postgres.getHost(), port: postgres.getMappedPort(5432),
       dbName: 'mfa_9153', user: 'mfa_test', password: 'mfa_test',
-      entities: [MfaChallenge, MfaVerificationState, UserMfaMethod],
+      entities: [MfaChallenge, MfaEnforcementPolicy, MfaRecoveryCode, MfaVerificationState, UserMfaMethod],
       pool: { min: 0, max: 3 },
+      onQuery: (sql) => {
+        statements.push(sql)
+        return sql
+      },
     })
     await orm.schema.create()
   }, 120_000)
 
   afterEach(async () => {
     jest.clearAllMocks()
-    await manager().execute('truncate mfa_challenges, mfa_verification_states, user_mfa_methods')
+    await manager().execute('truncate mfa_challenges, mfa_enforcement_policies, mfa_recovery_codes, mfa_verification_states, user_mfa_methods')
   })
 
   afterAll(async () => {
@@ -109,16 +115,155 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
         [userId, targetTenantId],
       )
       await insert(tenantId)
-      expect((await manager().findOneOrFail(MfaVerificationState, { userId, tenantId })).attempts).toBe(0)
+      const [inserted] = await em.execute<Array<{ attempts: number }>>(
+        'select attempts from mfa_verification_states where user_id = ? and tenant_id = ?',
+        [userId, tenantId],
+      )
+      expect(inserted.attempts).toBe(0)
       await expect(insert(tenantId)).rejects.toMatchObject({ code: '23505' })
       await insert(randomUUID())
-      expect(await manager().count(MfaVerificationState, { userId })).toBe(2)
+      const [counted] = await em.execute<Array<{ total: string }>>(
+        'select count(*) as total from mfa_verification_states where user_id = ?',
+        [userId],
+      )
+      expect(Number(counted.total)).toBe(2)
       await run('down')
       expect(await tableExists()).toBe(false)
       expect(await manager().count(UserMfaMethod, { id: methodId })).toBe(1)
     } finally {
       if (!await tableExists()) await run('up')
+      await database.schema.update()
     }
+  })
+
+  test('portal MFA migration upgrades existing backoffice rows and purges portal rows on rollback', async () => {
+    if (!orm) throw new Error('[internal] Test database not initialized')
+    const database = orm
+    const em = manager()
+    const { userId, tenantId } = await fixture()
+    await createService().createChallenge(userId)
+    await em.execute(
+      'insert into mfa_verification_states (user_id, tenant_id, reset_at, updated_at) values (?, ?, now(), now())',
+      [userId, tenantId],
+    )
+    await em.execute(
+      'insert into mfa_recovery_codes (user_id, tenant_id, code_hash, created_at) values (?, ?, ?, now())',
+      [userId, tenantId, 'backoffice-code-hash'],
+    )
+    await em.execute(`insert into mfa_enforcement_policies (scope, tenant_id, enforced_by, created_at, updated_at)
+      values ('tenant', ?, ?, now(), now())`, [tenantId, userId])
+    const runner = new MigrationRunner(em.getDriver(), { transactional: true }, orm.config)
+    const run = (direction: 'up' | 'down') => runner.run(
+      new Migration20261202120000_portal_mfa_principal(em.getDriver(), database.config), direction,
+    )
+    const readBackofficeRows = async () => ({
+      methods: await em.execute('select id, user_id, type, secret from user_mfa_methods order by id'),
+      challenges: await em.execute('select id, user_id, expires_at from mfa_challenges order by id'),
+      states: await em.execute('select id, user_id, attempts from mfa_verification_states order by id'),
+      recovery: await em.execute('select id, user_id, code_hash from mfa_recovery_codes order by id'),
+      policies: await em.execute('select id, tenant_id, scope from mfa_enforcement_policies order by id'),
+    })
+
+    await run('down')
+    let upgraded = false
+    try {
+      const expected = await readBackofficeRows()
+      await run('up')
+      upgraded = true
+      expect(await readBackofficeRows()).toEqual(expected)
+      for (const table of ['user_mfa_methods', 'mfa_challenges', 'mfa_verification_states', 'mfa_recovery_codes']) {
+        expect(await em.execute(`select principal_type from ${table}`)).toEqual([{ principal_type: 'user' }])
+      }
+
+      expect(await em.execute('select audience from mfa_enforcement_policies')).toEqual([{ audience: 'backoffice' }])
+
+      await em.execute(`insert into mfa_recovery_codes
+        (user_id, tenant_id, code_hash, principal_type, created_at)
+        values (?, ?, 'portal-code-hash', 'customer_user', now())`, [userId, tenantId])
+      await em.execute(`insert into mfa_enforcement_policies
+        (scope, tenant_id, enforced_by, audience, created_at, updated_at)
+        values ('tenant', ?, ?, 'portal', now(), now())`, [tenantId, userId])
+      await em.execute(`insert into user_mfa_methods
+        (user_id, tenant_id, type, principal_type, created_at, updated_at)
+        values (?, ?, 'totp', 'customer_user', now(), now())`, [userId, tenantId])
+      await em.execute(`insert into mfa_challenges
+        (user_id, tenant_id, principal_type, expires_at, created_at)
+        values (?, ?, 'customer_user', now(), now())`, [userId, tenantId])
+      await em.execute(`insert into mfa_verification_states
+        (user_id, tenant_id, principal_type, reset_at, updated_at)
+        values (?, ?, 'customer_user', now(), now())`, [userId, tenantId])
+      await run('down')
+      upgraded = false
+      expect(await readBackofficeRows()).toEqual(expected)
+    } finally {
+      if (!upgraded) await run('up')
+    }
+  })
+
+  test('concurrent portal removals leave one allowed factor under enforcement', async () => {
+    const em = manager()
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const principal = { type: PrincipalType.CUSTOMER_USER, id: randomUUID() } as const
+    const methods = ['totp', 'passkey'].map((type) => em.create(UserMfaMethod, {
+      userId: principal.id, principalType: principal.type, tenantId, organizationId, type,
+    }))
+    em.persist(methods)
+    em.persist(em.create(MfaEnforcementPolicy, {
+      tenantId, organizationId, scope: EnforcementScope.ORGANISATION,
+      audience: EnforcementAudience.PORTAL, isEnforced: true,
+      allowedMethods: ['totp', 'passkey'], enforcedBy: randomUUID(),
+    }))
+    await em.flush()
+
+    const registry = new MfaProviderRegistry()
+    statements.length = 0
+    const results = await Promise.allSettled(methods.map((method) =>
+      new MfaService(manager(), registry).removeMethod(principal, method.id),
+    ))
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+    const refused = results.find((result) => result.status === 'rejected')
+    expect(refused?.reason).toMatchObject({ statusCode: 409 })
+    expect(statements.filter((sql) => sql.includes('pg_advisory_xact_lock'))).toHaveLength(2)
+    expect(statements.filter((sql) => sql.includes('from "mfa_enforcement_policies"'))).toHaveLength(2)
+    expect(statements.filter((sql) => sql.includes('from "user_mfa_methods"'))).toHaveLength(4)
+    expect(statements.filter((sql) => sql.startsWith('update "user_mfa_methods"'))).toHaveLength(1)
+    const remaining = await manager().find(UserMfaMethod, { userId: principal.id, isActive: true })
+    expect(remaining).toHaveLength(1)
+    await expect(new MfaService(manager(), registry).removeMethod(principal, remaining[0].id))
+      .rejects.toMatchObject({ statusCode: 409 })
+  })
+
+  test('portal removal uses the configured enforcement override inside the transaction', async () => {
+    const em = manager()
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const principal = { type: PrincipalType.CUSTOMER_USER, id: randomUUID() } as const
+    const method = em.create(UserMfaMethod, {
+      userId: principal.id, principalType: principal.type, tenantId, organizationId, type: 'totp',
+    })
+    em.persist(method)
+    await em.flush()
+
+    const effectivePolicy = new MfaEnforcementPolicy()
+    effectivePolicy.isEnforced = true
+    effectivePolicy.allowedMethods = ['totp']
+    const resolveEffectivePolicy = jest.fn(async (
+      _tenantId: string,
+      _organizationId: string | null | undefined,
+      _audience: EnforcementAudience,
+      transaction?: EntityManager,
+    ) => {
+      expect(transaction?.isInTransaction()).toBe(true)
+      return effectivePolicy
+    })
+    const service = new MfaService(em, new MfaProviderRegistry(), config, null, { resolveEffectivePolicy })
+
+    await expect(service.removeMethod(principal, method.id)).rejects.toMatchObject({ statusCode: 409 })
+    expect(resolveEffectivePolicy).toHaveBeenCalledWith(
+      tenantId, organizationId, EnforcementAudience.PORTAL, expect.anything(),
+    )
+    expect(await manager().count(UserMfaMethod, { id: method.id, isActive: true })).toBe(1)
   })
 
   test('fresh challenges and service instances share the budget; lock expires without extending on blocked calls', async () => {

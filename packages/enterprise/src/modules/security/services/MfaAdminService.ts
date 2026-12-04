@@ -1,8 +1,9 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { MfaRecoveryCode, UserMfaMethod } from '../data/entities'
+import { MfaChallenge, MfaRecoveryCode, PrincipalType, UserMfaMethod } from '../data/entities'
 import { emitSecurityEvent } from '../events'
+import { principalFilter, toMfaPrincipal, type MfaPrincipal } from '../lib/mfa-principal'
 import type { MfaEnforcementService } from './MfaEnforcementService'
 
 export type MfaAdminAuthScope = {
@@ -36,6 +37,19 @@ type BulkComplianceStatus = {
   methodCount: number
   compliant: boolean
   lastLoginAt?: Date
+}
+
+export type ResetPrincipalMfaOptions = {
+  reason: string
+  actorId: string
+  tenantId: string
+  organizationId?: string | null
+}
+
+export type ResetPrincipalMfaResult = {
+  methodCount: number
+  recoveryCodesInvalidated: number
+  challengesInvalidated: number
 }
 
 type ActorContext = {
@@ -97,38 +111,72 @@ export class MfaAdminService {
       throw new MfaAdminServiceError('User not found', 404)
     }
 
-    const activeMethods = await this.em.find(UserMfaMethod, {
-      userId,
-      isActive: true,
-      deletedAt: null,
-    })
-    const activeRecoveryCodes = await this.em.find(MfaRecoveryCode, {
-      userId,
-      isUsed: false,
-    })
-
-    const now = new Date()
-    for (const method of activeMethods) {
-      method.isActive = false
-      method.deletedAt = now
-      method.updatedAt = now
-    }
-    for (const recoveryCode of activeRecoveryCodes) {
-      recoveryCode.isUsed = true
-      recoveryCode.usedAt = now
-    }
-    await this.em.flush()
+    const { methodCount, recoveryCodesInvalidated } = await this.deactivatePrincipalFactors(
+      { type: PrincipalType.USER, id: userId },
+    )
 
     await emitSecurityEvent('security.mfa.reset', {
       adminId,
       targetUserId: userId,
+      principalType: PrincipalType.USER,
       tenantId: user.tenantId,
       organizationId: user.organizationId ?? null,
       reason: normalizedReason,
-      methodCount: activeMethods.length,
-      recoveryCodesInvalidated: activeRecoveryCodes.length,
+      methodCount,
+      recoveryCodesInvalidated,
       resetAt: new Date().toISOString(),
     })
+  }
+
+  async resetPrincipalMfa(
+    principalInput: string | MfaPrincipal,
+    options: ResetPrincipalMfaOptions,
+  ): Promise<ResetPrincipalMfaResult> {
+    const principal = toMfaPrincipal(principalInput)
+    if (!options.actorId.trim()) {
+      throw new MfaAdminServiceError('Admin ID is required', 400)
+    }
+    if (!principal.id.trim()) {
+      throw new MfaAdminServiceError('User ID is required', 400)
+    }
+    if (!options.tenantId.trim()) {
+      throw new MfaAdminServiceError('Tenant ID is required', 400)
+    }
+    const normalizedReason = options.reason.trim()
+    if (!normalizedReason) {
+      throw new MfaAdminServiceError('Reset reason is required', 400)
+    }
+
+    const { methodCount, recoveryCodesInvalidated } = await this.deactivatePrincipalFactors(
+      principal,
+      options.tenantId,
+    )
+    const now = new Date()
+    const challengesInvalidated = await this.em.nativeUpdate(
+      MfaChallenge,
+      {
+        ...principalFilter(principal),
+        tenantId: options.tenantId,
+        verifiedAt: null,
+        expiresAt: { $gt: now },
+      },
+      { expiresAt: now },
+    )
+
+    await emitSecurityEvent('security.mfa.reset', {
+      adminId: options.actorId,
+      targetUserId: principal.id,
+      principalType: principal.type,
+      tenantId: options.tenantId,
+      organizationId: options.organizationId ?? null,
+      reason: normalizedReason,
+      methodCount,
+      recoveryCodesInvalidated,
+      challengesInvalidated,
+      resetAt: now.toISOString(),
+    })
+
+    return { methodCount, recoveryCodesInvalidated, challengesInvalidated }
   }
 
   async getUserMfaStatus(userId: string, actor?: ActorContext): Promise<UserMfaStatus> {
@@ -145,7 +193,7 @@ export class MfaAdminService {
     const methods = await this.em.find(
       UserMfaMethod,
       {
-        userId,
+        ...principalFilter({ type: PrincipalType.USER, id: userId }),
         isActive: true,
         deletedAt: null,
       },
@@ -155,7 +203,7 @@ export class MfaAdminService {
     )
 
     const recoveryCodesRemaining = await this.em.count(MfaRecoveryCode, {
-      userId,
+      ...principalFilter({ type: PrincipalType.USER, id: userId }),
       isUsed: false,
     })
 
@@ -221,6 +269,7 @@ export class MfaAdminService {
     const userIds = users.map((user) => user.id)
     const activeMethods = userIds.length
       ? await this.em.find(UserMfaMethod, {
+          principalType: PrincipalType.USER,
           userId: { $in: userIds },
           isActive: true,
           deletedAt: null,
@@ -248,6 +297,38 @@ export class MfaAdminService {
         ...(user.lastLoginAt ? { lastLoginAt: user.lastLoginAt } : {}),
       }
     })
+  }
+
+  private async deactivatePrincipalFactors(
+    principal: MfaPrincipal,
+    tenantId?: string,
+  ): Promise<{ methodCount: number; recoveryCodesInvalidated: number }> {
+    const tenantFilter = tenantId ? { tenantId } : {}
+    const activeMethods = await this.em.find(UserMfaMethod, {
+      ...principalFilter(principal),
+      ...tenantFilter,
+      isActive: true,
+      deletedAt: null,
+    })
+    const activeRecoveryCodes = await this.em.find(MfaRecoveryCode, {
+      ...principalFilter(principal),
+      ...tenantFilter,
+      isUsed: false,
+    })
+
+    const now = new Date()
+    for (const method of activeMethods) {
+      method.isActive = false
+      method.deletedAt = now
+      method.updatedAt = now
+    }
+    for (const recoveryCode of activeRecoveryCodes) {
+      recoveryCode.isUsed = true
+      recoveryCode.usedAt = now
+    }
+    await this.em.flush()
+
+    return { methodCount: activeMethods.length, recoveryCodesInvalidated: activeRecoveryCodes.length }
   }
 
   private assertActorOwnsUser(user: User, actor?: ActorContext): void {

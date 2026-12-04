@@ -52,6 +52,7 @@ const exactMessageMap = new Map<string, MessageDescriptor>([
   ['Tenant-wide security settings require access to all organizations.', { key: 'security.api.errors.tenantWideAuthorityRequired', fallback: 'Tenant-wide security settings require access to all organizations.' }],
   ['Insufficient scope for enforcement policy', { key: 'security.api.errors.enforcementInsufficientScope', fallback: 'Insufficient scope for enforcement policy.' }],
   ['Enforcement policy already exists for this scope', { key: 'security.api.errors.enforcementPolicyAlreadyExistsForScope', fallback: 'An enforcement policy already exists for this scope.' }],
+  ['The audience of an existing enforcement policy cannot be changed', { key: 'security.api.errors.enforcementAudienceImmutable', fallback: 'The audience of an existing enforcement policy cannot be changed.' }],
   ['scopeId is required for tenant and organisation scopes', { key: 'security.api.errors.enforcementScopeIdRequired', fallback: 'scopeId is required for tenant and organisation scopes.' }],
   ["organisation scopeId must use '<tenantId>:<organizationId>' format", { key: 'security.api.errors.enforcementOrganizationScopeFormat', fallback: "Organisation scopeId must use '<tenantId>:<organizationId>' format." }],
   ['tenantId is required for tenant scope', { key: 'security.api.errors.enforcementTenantIdRequired', fallback: 'tenantId is required for tenant scope.' }],
@@ -85,6 +86,15 @@ const exactMessageMap = new Map<string, MessageDescriptor>([
   ['Passkey registration did not return credential data', { key: 'security.api.errors.passkeyRegistrationCredentialMissing', fallback: 'Passkey registration did not return credential data.' }],
   ['Invalid passkey setup challenge', { key: 'security.api.errors.invalidPasskeySetupChallenge', fallback: 'Invalid passkey setup challenge.' }],
   ['Passkey credential is not configured', { key: 'security.api.errors.passkeyCredentialNotConfigured', fallback: 'The passkey credential is not configured.' }],
+  ['Portal MFA is not available.', { key: 'security.api.errors.portalMfaUnavailable', fallback: 'Portal MFA is not available.' }],
+  ['Re-authentication is required.', { key: 'security.api.errors.reauthRequired', fallback: 'Re-authentication is required.' }],
+  ['Re-authentication failed.', { key: 'security.api.errors.reauthFailed', fallback: 'Re-authentication failed.' }],
+  ['Set a password for your account before adding a sign-in method.', { key: 'security.api.errors.reauthPasswordRequired', fallback: 'Set a password for your account before adding a sign-in method.' }],
+  ['Too many failed attempts. Try again later.', { key: 'security.api.errors.portalMfaTooManyFailures', fallback: 'Too many failed attempts. Try again later.' }],
+  ['Your sign-in has expired. Please sign in again.', { key: 'security.api.errors.portalMfaSignInExpired', fallback: 'Your sign-in has expired. Please sign in again.' }],
+  ['This sign-in attempt is no longer valid. Please sign in again.', { key: 'security.api.errors.portalMfaChallengeGone', fallback: 'This sign-in attempt is no longer valid. Please sign in again.' }],
+  ['This MFA method is not allowed by the portal policy.', { key: 'security.api.errors.portalMfaMethodNotAllowed', fallback: 'This MFA method is not allowed by the portal policy.' }],
+  ['Cannot remove the last MFA method while MFA is enforced.', { key: 'security.api.errors.lastMfaMethodEnforced', fallback: 'Cannot remove the last MFA method while MFA is enforced.' }],
 ])
 
 const patternMessageMap: Array<{
