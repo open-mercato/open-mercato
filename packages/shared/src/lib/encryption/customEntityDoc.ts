@@ -1,6 +1,6 @@
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
 import { decryptCustomFieldValue, decryptWithOtherReadKeys, encryptCustomFieldValue, seedWriteKeyCache } from './customFieldValues'
-import type { TenantDataEncryptionService } from './tenantDataEncryptionService'
+import { assertEncryptionServiceMethod, type TenantDataEncryptionService } from './tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from './toggles'
 
 /** @internal */
@@ -26,13 +26,12 @@ export async function encryptCustomEntityDocument(
   const protectedKeys = new Set(fields.filter((field) => field.encrypted).map((field) => field.key))
   const entries = Object.entries(doc).filter(([key, value]) => protectedKeys.has(fieldKey(key)) && value != null)
   if (!entries.length) return doc
-  if (!tenantId || !service?.isEnabled()) {
+  if (!tenantId || !service) {
     throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] Custom entity encryption requires an available tenant key')
   }
-  const dek = await service.getWriteDek(tenantId) ?? await service.createDek(tenantId)
-  if (!dek) {
-    throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] Custom entity encryption key is unavailable')
-  }
+  assertEncryptionServiceMethod(service, 'requireWriteDek')
+  const dek = await service.requireWriteDek(tenantId)
+  if (!dek) return doc
   const cache = new Map<string | null, string | null>()
   seedWriteKeyCache(cache, tenantId, dek.key)
   const encrypt = async (value: unknown): Promise<unknown> => {

@@ -4,7 +4,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import { DIRECTORY_ORGANIZATION_ENTITY_TYPE, resolveQueryIndexSourceTableMetadata, resolveQueryIndexSourceMetadata } from './subscriber-scope'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import { decryptIndexDocForSearch, encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { decryptIndexDocForTokens } from './decrypt-for-tokens'
 import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   upsertIndexBatch,
@@ -687,13 +688,12 @@ export async function reindexEntity(
         if (dekKeyCache.get(tenantId) === null) dekKeyCache.delete(tenantId)
         const status: DecryptStatus = {}
         decryptStatus = status
-        const result = await decryptIndexDocForSearch(
+        const result = await decryptIndexDocForTokens(
           targetEntity,
           doc,
           { tenantId, organizationId: scope.organizationId ?? null },
           encryption,
           dekKeyCache,
-          undefined,
           status,
         )
         if (isSearchDebugEnabled()) {

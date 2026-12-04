@@ -254,7 +254,7 @@ export class VectorIndexService {
     payload: Record<string, unknown> | string | null
   }> {
     const service = this.resolveEncryptionService()
-    if (!service || !service.isEnabled?.()) {
+    if (!service) {
       return {
         resultTitle: args.resultTitle,
         resultSubtitle: args.resultSubtitle,

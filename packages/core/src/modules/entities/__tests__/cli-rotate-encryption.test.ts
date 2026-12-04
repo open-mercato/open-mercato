@@ -4,6 +4,7 @@ import { Organization } from '@open-mercato/core/modules/directory/data/entities
 import { decryptWithAesGcm, hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import type { RotationProtectionService, RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 
 // Register mock entity IDs for the test
 registerEntityIds({
@@ -98,6 +99,8 @@ const accessLogMetadata = {
     },
   },
 }
+
+const TenantDataEncryptionServiceMock = TenantDataEncryptionService as unknown as jest.Mock
 
 describe('entities rotate-encryption-key CLI', () => {
   let cli: Array<{ command: string; run: (args: string[]) => Promise<void> }>
@@ -228,6 +231,14 @@ describe('entities rotate-encryption-key CLI', () => {
     expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(true)
     expect(previous.createTenantDek).not.toHaveBeenCalled()
     expect(target.createTenantDek).not.toHaveBeenCalled()
+    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kms: target, pinnedProvider: true }))
+  })
+
+  it('leaves the unprotected rotation on the configured provider, not a pinned one', async () => {
+    singleMapFixture()
+    execute.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+    await cli.find(command => command.command === 'rotate-encryption-key')!.run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1'])
+    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ pinnedProvider: false }))
   })
 
   it.each([

@@ -5,7 +5,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import { decryptIndexDocForSearch, encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { decryptIndexDocForTokens } from './lib/decrypt-for-tokens'
 import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 
@@ -223,13 +224,12 @@ async function rebuildEntityIndexes(options: RebuildExecutionOptions): Promise<R
     if (dekKeyCache.get(tenantId) === null) dekKeyCache.delete(tenantId)
     const status: DecryptStatus = {}
     decryptStatus = status
-    return await decryptIndexDocForSearch(
+    return await decryptIndexDocForTokens(
       targetEntity,
       doc,
       { tenantId, organizationId: scope.organizationId ?? null },
       encryption,
       dekKeyCache,
-      undefined,
       status,
     )
   }

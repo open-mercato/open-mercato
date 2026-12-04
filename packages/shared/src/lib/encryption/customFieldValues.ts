@@ -1,9 +1,15 @@
+import { isEncryptedReadEnabled } from './readGate'
 import type { EntityManager } from '@mikro-orm/core'
-import { CrudHttpError } from '../crud/errors'
 import { createLogger } from '../logger'
 import { encryptWithAesGcm, decryptWithAesGcm, isEncryptedPayloadShape } from './aes'
-import { TenantDataEncryptionService, type DecryptStatus } from './tenantDataEncryptionService'
-import { isTenantDataEncryptionEnabled } from './toggles'
+import {
+  TenantDataEncryptionService,
+  assertEncryptionServiceMethod,
+  type DecryptStatus,
+} from './tenantDataEncryptionService'
+import { EncryptionUnavailableError, isEncryptionUnavailableError } from './encryptionUnavailableError'
+import { resolveVaultRecoveryCooldownMs } from './kms'
+import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from './toggles'
 
 const logger = createLogger('shared').child({ component: 'encryption' })
 
@@ -72,7 +78,7 @@ async function resolveReadDekKey(
   cache?: Map<string | null, string | null>,
 ): Promise<string | null> {
   const scopedTenantId = tenantId ?? null
-  if (!service || !service.isEnabled() || !scopedTenantId) return null
+  if (!service || !isEncryptedReadEnabled(service) || !scopedTenantId) return null
   if (cache?.has(scopedTenantId)) return cache.get(scopedTenantId) ?? null
   const current = typeof service.getCurrentReadDek === 'function'
     ? await service.getCurrentReadDek(scopedTenantId)
@@ -82,28 +88,49 @@ async function resolveReadDekKey(
   return key
 }
 
+/**
+ * The key a custom-field write seals under, through `requireWriteDek` (D7): `null` means the
+ * `plaintext` policy stores the value as is. A missing key under `reject` throws
+ * `EncryptionUnavailableError`; a lookup that fails for another reason is mapped to it.
+ */
 async function resolveWriteDekKey(
   service: TenantDataEncryptionService | null,
-  tenantId: string | null | undefined,
+  tenantId: string,
   cache?: Map<string | null, string | null>,
 ): Promise<string | null> {
-  const scopedTenantId = tenantId ?? null
-  if (!service || !service.isEnabled() || !scopedTenantId) return null
-  const cacheEntry = writeKeyCacheEntry(scopedTenantId)
+  const cacheEntry = writeKeyCacheEntry(tenantId)
   if (cache?.has(cacheEntry)) {
     const cached = cache.get(cacheEntry) ?? null
     if (isUsableDekKey(cached)) return cached
   }
-  const dek = await service.getWriteDek(scopedTenantId)
-  let key = dek?.key ?? null
-  if (!key && typeof service.createDek === 'function') {
-    const created = await service.createDek(scopedTenantId)
-    key = created?.key ?? null
+  if (!service) {
+    if (resolveEncryptionUnavailablePolicy() === 'plaintext') return null
+    throw new EncryptionUnavailableError({ retryAfterSeconds: retryAfterSeconds() })
   }
-  if (!isUsableDekKey(key)) key = null
+  assertEncryptionServiceMethod(service, 'requireWriteDek')
+  let dek: Awaited<ReturnType<TenantDataEncryptionService['requireWriteDek']>>
+  try {
+    dek = await service.requireWriteDek(tenantId)
+  } catch (error) {
+    cache?.set(cacheEntry, null)
+    if (isEncryptionUnavailableError(error)) throw error
+    throw new EncryptionUnavailableError({ cause: error, retryAfterSeconds: retryAfterSeconds() })
+  }
+  const key = dek?.key ?? null
+  if (!isUsableDekKey(key)) {
+    if (key !== null) {
+      cache?.set(cacheEntry, null)
+      throw new EncryptionUnavailableError({ retryAfterSeconds: retryAfterSeconds() })
+    }
+    return null
+  }
   cache?.set(cacheEntry, key)
-  if (key && cache && !cache.get(scopedTenantId)) cache.set(scopedTenantId, key)
+  if (cache && !cache.get(tenantId)) cache.set(tenantId, key)
   return key
+}
+
+function retryAfterSeconds(): number {
+  return Math.max(1, Math.ceil(resolveVaultRecoveryCooldownMs() / 1000))
 }
 
 /** @internal Seeds a per-call key cache with the write key a caller already resolved. */
@@ -163,12 +190,15 @@ function rejectEncryptedWrite(
   cause?: unknown,
 ): never {
   warnOnEncryptionUnavailable(tenantId, options)
-  throw new CrudHttpError(503, {
-    error: 'api.errors.serviceUnavailable',
-    code: 'ENCRYPTION_UNAVAILABLE',
-  }, { cause })
+  if (isEncryptionUnavailableError(cause)) throw cause
+  throw new EncryptionUnavailableError({ cause, retryAfterSeconds: retryAfterSeconds() })
 }
 
+/**
+ * Seals a custom-field value with the tenant's write key. Without one the value follows
+ * `OM_ENCRYPTION_UNAVAILABLE_POLICY` (D7): `reject` throws a 503 `EncryptionUnavailableError` with
+ * `Retry-After`, `plaintext` stores it as is.
+ */
 export async function encryptCustomFieldValue(
   value: unknown,
   tenantId: string | null | undefined,
@@ -178,14 +208,14 @@ export async function encryptCustomFieldValue(
 ): Promise<unknown> {
   if (value === undefined || value === null || !tenantId || !isTenantDataEncryptionEnabled()) return value
 
-  let key: string | null = null
-  let cause: unknown
+  let key: string | null
   try {
     key = await resolveWriteDekKey(service, tenantId, cache)
   } catch (error) {
-    cause = error
+    if (isEncryptionUnavailableError(error)) rejectEncryptedWrite(tenantId, options, error)
+    throw error
   }
-  if (!key) rejectEncryptedWrite(tenantId, options, cause)
+  if (!key) return value
   const serialized = typeof value === 'string' ? value : JSON.stringify(value)
   const encrypted = encryptWithAesGcm(serialized, key).value
   clearEncryptionUnavailableWarnings(tenantId)
@@ -223,7 +253,7 @@ export async function decryptCustomFieldValue(
   options?: DecryptCustomFieldOptions,
 ): Promise<unknown> {
   if (value === undefined || value === null || typeof value !== 'string') return value
-  const keyLookupAttempted = Boolean(tenantId && service?.isEnabled())
+  const keyLookupAttempted = Boolean(tenantId && isEncryptedReadEnabled(service))
   let key: string | null
   try {
     key = await resolveReadDekKey(service, tenantId, cache)

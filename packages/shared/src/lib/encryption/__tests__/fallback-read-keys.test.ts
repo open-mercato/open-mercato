@@ -212,7 +212,7 @@ describe('reads of values sealed with the env fallback key while Vault is config
     expect((await service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).secret).toBe(foreign)
   })
 
-  it('warns and reports without key material, keeping the stored value, when listing the other read keys fails', async () => {
+  it('answers EncryptionUnavailableError, warning and reporting without key material, when listing the other read keys fails (D32)', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     const tenantId = 'fallback-read-list-failure'
     const lookupError = new Error('vault unreachable')
@@ -230,7 +230,8 @@ describe('reads of values sealed with the env fallback key while Vault is config
     const foreign = encryptWithAesGcm('other key', unrelatedKey).value
 
     try {
-      expect((await service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).secret).toBe(foreign)
+      await expect(service.decryptEntityPayload(entityId, { secret: foreign }, tenantId))
+        .rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' }, cause: lookupError })
     } finally {
       unregister()
     }
@@ -449,7 +450,7 @@ describe('read keys of pinned providers and reads during a Vault-only outage (Ph
     expect((await rotation.getReadDeks(tenantId)).map((dek) => dek.key)).toEqual([unrelatedKey])
   })
 
-  it('leaves an ORM load as stored on an unhealthy Vault-only instance, also for a tenant with a cached key', async () => {
+  it('decrypts an ORM load for a tenant with a cached key on an unhealthy Vault-only instance (Step 13)', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     process.env.VAULT_ADDR = 'http://vault.test'
     process.env.VAULT_TOKEN = 'token'
@@ -479,6 +480,6 @@ describe('read keys of pinned providers and reads during a Vault-only outage (Ph
 
     await subscriber.onLoad({ entity, meta, em } as never)
 
-    expect(entity.secret).toBe(sealed)
+    expect(entity.secret).toBe('stored while healthy')
   })
 })

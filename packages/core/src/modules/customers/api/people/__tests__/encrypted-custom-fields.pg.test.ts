@@ -11,7 +11,8 @@ import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@
 import * as customerEntities from '../../../data/entities'
 import { CUSTOMER_ENTITY_ID, PERSON_ENTITY_ID } from '../../../lib/customFieldRouting'
 import '../../../commands/people'
-import { POST, PUT } from '../route'
+import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
+import { GET, POST, PUT } from '../route'
 
 const mockResolve = jest.fn()
 const mockActor = { sub: randomUUID(), tenantId: randomUUID(), orgId: randomUUID(), roles: ['admin'] }
@@ -71,6 +72,7 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
     const em = orm.em.fork()
     em.create(CustomFieldDef, { ...scope, entityId: CUSTOMER_ENTITY_ID, key: 'reference', kind: 'text' })
     em.create(CustomFieldDef, { ...scope, entityId: PERSON_ENTITY_ID, key: 'protected', kind: 'text', configJson: { encrypted: true } })
+    em.create(EncryptionMap, { ...scope, entityId: CUSTOMER_ENTITY_ID, fieldsJson: [{ field: 'display_name' }], isActive: true })
     await em.flush()
     const key = Buffer.alloc(32, 3).toString('base64')
     const getDek = jest.fn()
@@ -81,6 +83,7 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
     const commandBus = new CommandBus()
     const dataEngine = new DefaultDataEngine(em, { resolve: mockResolve } as unknown as AwilixContainer)
     const markChange = jest.spyOn(dataEngine, 'markOrmEntityChange')
+    const queryEngine = new BasicQueryEngine(em, () => em.getKysely(), () => encryption)
     mockResolve.mockImplementation((name: string) => {
       switch (name) {
         case 'em': return em
@@ -90,6 +93,7 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
         case 'crudMutationGuardService': return null
         case 'rbacService': return { userHasAllFeatures: async () => true }
         case 'commandBus': return commandBus
+        case 'queryEngine': return queryEngine
         default: throw new Error(`[internal] unexpected resolve(${name})`)
       }
     })
@@ -114,6 +118,7 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
     rejectKey()
     const rejectedCreate = await POST(request('POST', create))
     expect(rejectedCreate.status).toBe(503)
+    expect(rejectedCreate.headers.get('Retry-After')).toMatch(/^\d+$/)
     expect(await rejectedCreate.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
     expect(await getPeople()).toHaveLength(0)
     expect(await getProfiles()).toHaveLength(0)
@@ -160,5 +165,18 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
     expect(after[0]?.valueText).not.toBe('replacement')
     expect(await decryptCustomFieldValue(after[0]?.valueText, scope.tenantId, encryption)).toBe('replacement')
     expect(after[1]?.valueText).toBe('updated')
+
+    rejectKey()
+    const rejectedList = await GET(new Request('http://localhost/api/customers/people?page=1&pageSize=10'))
+    expect(rejectedList.status).toBe(503)
+    const rejectedListBody = await rejectedList.json()
+    expect(rejectedListBody).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(JSON.stringify(rejectedListBody)).not.toContain(':v1')
+
+    restoreKey()
+    const listed = await GET(new Request('http://localhost/api/customers/people?page=1&pageSize=10'))
+    expect(listed.status).toBe(200)
+    const { items } = (await listed.json()) as { items: Array<{ display_name?: string; displayName?: string }> }
+    expect(items).toEqual([expect.objectContaining({ display_name: 'Ada Updated' })])
   })
 })

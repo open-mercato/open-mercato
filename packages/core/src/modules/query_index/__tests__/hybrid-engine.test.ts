@@ -1,10 +1,12 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
 import { HybridQueryEngine, coerceSortDirection, clearBaseColumnsCache, clearBaseTableExistsCache } from '../../query_index/lib/engine'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
 import { SortDir, type Filter } from '@open-mercato/shared/lib/query/types'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
 import { DECRYPT_REFUSAL_LOG_MESSAGE } from '@open-mercato/shared/lib/encryption/decryptScope'
 import { encryptCustomFieldValue } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { registerSyncSubscribers, type SyncSubscriberEntry } from '@open-mercato/shared/lib/crud/sync-subscriber-store'
 import type { QueryResult } from '@open-mercato/shared/lib/query/types'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -1419,11 +1421,11 @@ describe('HybridQueryEngine', () => {
 // the real (unmocked) encrypt/decrypt helpers so a wiring regression can't hide behind a mock.
 describe('HybridQueryEngine custom-field kind resolution (#5968)', () => {
   const fixedKey = Buffer.alloc(32, 9).toString('base64')
-  const kindService = {
+  const kindService = withRequireWriteDek({
     isEnabled: () => true,
     getWriteDek: async () => ({ key: fixedKey }),
     getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
-  } as any
+  }) as any
 
   test("resolves each row's cf value by its own organization's definition, not a shared last-row-wins map", async () => {
     const encryptedForOrgA = await encryptCustomFieldValue('123', 'tenant-1', kindService, new Map())
@@ -2595,6 +2597,40 @@ describe('HybridQueryEngine decrypt tenant binding (#5430)', () => {
     expect(result.items).toEqual([expect.objectContaining({ id: 'user-1', name: 'encrypted-name' })])
   })
 
+  test('answers EncryptionUnavailableError when the row key lookup is unavailable, never the stored row (D32)', async () => {
+    const driverError = new Error('driver down')
+    const decryptEntityPayload = jest.fn(async () => {
+      throw new EncryptionUnavailableError({ cause: driverError })
+    })
+    const engine = buildEngine(
+      [{ id: 'user-1', name: 'encrypted-name', tenant_id: 'tenant-a', organization_id: 'org1' }],
+      decryptEntityPayload,
+    )
+    const rejection = engine.query('auth:user', {
+      fields: ['id', 'name'],
+      tenantId: 'tenant-a',
+      page: { page: 1, pageSize: 50 },
+    })
+    await expect(rejection).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(rejection).rejects.toMatchObject({ status: 503, cause: driverError })
+  })
+
+  test('keeps the stored row when the decrypt fails for another cause', async () => {
+    const decryptEntityPayload = jest.fn(async () => {
+      throw new Error('unexpected payload')
+    })
+    const engine = buildEngine(
+      [{ id: 'user-1', name: 'encrypted-name', tenant_id: 'tenant-a', organization_id: 'org1' }],
+      decryptEntityPayload,
+    )
+    const result = await engine.query('auth:user', {
+      fields: ['id', 'name'],
+      tenantId: 'tenant-a',
+      page: { page: 1, pageSize: 50 },
+    })
+    expect(result.items).toEqual([expect.objectContaining({ name: 'encrypted-name' })])
+  })
+
   test('still decrypts a row whose tenant matches the query tenant', async () => {
     const decryptEntityPayload = jest.fn(async () => ({ name: 'Alice Owner' }))
     const engine = buildEngine(
@@ -2927,7 +2963,7 @@ describe('HybridQueryEngine custom-document encryption (#7810)', () => {
       const dek = await getDek()
       return dek ? [dek] : []
     })
-    const service = { isEnabled: () => true, getReadDeks, getCurrentReadDek: getDek, getWriteDek: getDek } as unknown as TenantDataEncryptionService
+    const service = withRequireWriteDek({ isEnabled: () => true, getReadDeks, getCurrentReadDek: getDek, getWriteDek: getDek }) as unknown as TenantDataEncryptionService
     const fallback = { query: jest.fn() }
     const db = createFakeKysely({
       baseTable: 'custom_entities_storage', hasIndexAny: false, baseCount: rows.length, indexCount: 0,

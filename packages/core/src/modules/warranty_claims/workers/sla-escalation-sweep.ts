@@ -268,6 +268,7 @@ function buildCommandContext(container: ResolverContainer, scope: SweepScope): C
   return {
     container: container as unknown as AwilixContainer,
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId,
     organizationIds: [scope.organizationId],

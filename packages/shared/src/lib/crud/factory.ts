@@ -47,6 +47,9 @@ import {
 } from './custom-field-definition-index'
 import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureColumns, type CrudExportFormat, type PreparedExport } from './exporters'
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors'
+import { tryResolve } from '../di/tryResolve'
+import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
+import { assertEncryptionServiceMethod, type TenantDataEncryptionService } from '../encryption/tenantDataEncryptionService'
 import type { CommandBus, CommandLogMetadata } from '@open-mercato/shared/lib/commands'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -1048,6 +1051,14 @@ export type LogCrudAccessResult = {
   dropped?: boolean
 }
 
+async function requireAccessLogWriteKey(container: LogCrudAccessOptions['container'], tenantId: string | null): Promise<void> {
+  if (!tenantId || !isTenantDataEncryptionEnabled()) return
+  const service = tryResolve<TenantDataEncryptionService>(container, 'tenantEncryptionService')
+  if (!service) return
+  assertEncryptionServiceMethod(service, 'requireWriteDek')
+  await service.requireWriteDek(tenantId)
+}
+
 export async function logCrudAccess(options: LogCrudAccessOptions): Promise<LogCrudAccessResult> {
   const { container, auth, request, items, resourceKind } = options
   if (!auth) return { mode: 'skipped', count: 0, pending: pendingCrudAccessLogCount() }
@@ -1099,6 +1110,7 @@ export async function logCrudAccess(options: LogCrudAccessOptions): Promise<LogC
     payloads.push(payload)
   }
   if (!payloads.length) return { mode: 'skipped', count: 0, pending: pendingCrudAccessLogCount() }
+  await requireAccessLogWriteKey(container, tenantId)
 
   const blocking = shouldBlockAccessLogWrites()
   const dispatchMode: 'batch' | 'fanout' = typeof service.logMany === 'function' ? 'batch' : 'fanout'

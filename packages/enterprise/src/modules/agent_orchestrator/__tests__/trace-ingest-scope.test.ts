@@ -69,6 +69,7 @@ function makeContainer(em: EntityManager, workflowExecutor?: unknown) {
   return {
     resolve: (name: string) => {
       if (name === 'em') return em
+      if (name === 'tenantEncryptionService') return undefined
       if (name === 'workflowExecutor') {
         if (workflowExecutor === undefined) throw new Error('[internal] dependency not found')
         return workflowExecutor

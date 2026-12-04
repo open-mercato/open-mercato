@@ -1,3 +1,4 @@
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createHash } from 'node:crypto'
@@ -818,7 +819,7 @@ export class WidgetDataService {
         )
 
         const encryptionService = resolveTenantEncryptionService(this.em as any)
-        const deks = encryptionService?.isEnabled() ? await encryptionService.getReadDeks(this.scope.tenantId) : []
+        const deks = isEncryptedReadEnabled(encryptionService) ? await encryptionService.getReadDeks(this.scope.tenantId) : []
         let hasEncryptedLabels = false
         let hasDecryptedLabels = false
 
@@ -874,12 +875,12 @@ export class WidgetDataService {
       const entityId = this.resolveEntityId(meta)
       const encryptionService = resolveTenantEncryptionService(this.em as any)
       const organizationId = this.resolveOrganizationId()
-      const deks = encryptionService?.isEnabled() ? await encryptionService.getReadDeks(this.scope.tenantId) : []
+      const deks = isEncryptedReadEnabled(encryptionService) ? await encryptionService.getReadDeks(this.scope.tenantId) : []
 
       const labelMap = new Map<string, string>()
       for (const row of labelRows as Array<{ id: string; label: string | null; tenant_id?: string | null; organization_id?: string | null }>) {
         let labelValue = row.label
-        if (entityId && encryptionService?.isEnabled() && labelValue != null) {
+        if (entityId && isEncryptedReadEnabled(encryptionService) && labelValue != null) {
           const rowOrgId = row.organization_id ?? organizationId ?? null
           const decrypted = await encryptionService.decryptEntityPayload(
             entityId,

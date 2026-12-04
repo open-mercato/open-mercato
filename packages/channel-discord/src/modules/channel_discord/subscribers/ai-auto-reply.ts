@@ -234,6 +234,7 @@ async function draftAndRoute(args: {
   const containerCtx = {
     container: { resolve: (name: string) => resolveFromCtx(ctx, name) },
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId,
     organizationIds: scope.organizationId ? [scope.organizationId] : null,

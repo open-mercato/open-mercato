@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import type { NextRequest } from 'next/server'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const secondTenantId = '55555555-5555-4555-8555-555555555555'
@@ -351,6 +352,30 @@ describe('GET /api/directory/organization-switcher caching', () => {
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual(expectedPayload())
     expect(findMock).toHaveBeenCalledTimes(1)
+    expect(logCrudAccessMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers 503 with Retry-After, not 500, when the access log cannot be sealed (fresh payload)', async () => {
+    logCrudAccessMock.mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+    const { GET } = await loadRoute()
+
+    const response = await GET(createRequest())
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    await expect(response.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+  })
+
+  it('answers 503 instead of recomputing when the access log of a cached payload cannot be sealed', async () => {
+    cache.get.mockResolvedValue(expectedPayload())
+    logCrudAccessMock.mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+    const { GET } = await loadRoute()
+
+    const response = await GET(createRequest())
+
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(findMock).not.toHaveBeenCalled()
     expect(logCrudAccessMock).toHaveBeenCalledTimes(1)
   })
 

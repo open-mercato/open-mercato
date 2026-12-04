@@ -6,6 +6,11 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
+  ENCRYPTION_UNAVAILABLE_CODE,
+  ENCRYPTION_UNAVAILABLE_ERROR_KEY,
+  isEncryptionUnavailableError,
+} from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import {
   describeOptionsSchema,
   instantiateAdapter,
   maskSecrets,
@@ -214,13 +219,31 @@ export async function PUT(req: Request) {
   // only the row is ciphertext. `encrypted: false` means no DEK was available —
   // it is reported to the operator rather than swallowed, because an API key
   // they believe is protected and is not is worse than one they know is bare.
-  const { adapterOptions: storedAdapterOptions, encrypted, unreadableStoredSecret } = await encryptAdapterSecrets(
-    container,
-    auth.tenantId,
-    adapterOptions,
-    adapterSecretFields(container),
-    current.adapterOptions,
-  )
+  let sealed: Awaited<ReturnType<typeof encryptAdapterSecrets>>
+  try {
+    sealed = await encryptAdapterSecrets(
+      container,
+      auth.tenantId,
+      adapterOptions,
+      adapterSecretFields(container),
+      current.adapterOptions,
+    )
+  } catch (err) {
+    if (!isEncryptionUnavailableError(err)) throw err
+    logger.warn('Web-search settings were not saved because the tenant encryption key is unavailable', {
+      tenantId: auth.tenantId,
+      err,
+    })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        error: translate(ENCRYPTION_UNAVAILABLE_ERROR_KEY, 'Service temporarily unavailable. Please try again in a moment.'),
+        code: ENCRYPTION_UNAVAILABLE_CODE,
+      },
+      { status: err.status, headers: err.headers },
+    )
+  }
+  const { adapterOptions: storedAdapterOptions, encrypted, unreadableStoredSecret } = sealed
   if (unreadableStoredSecret) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(

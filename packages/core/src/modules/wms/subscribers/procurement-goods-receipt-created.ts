@@ -192,6 +192,7 @@ export default async function handle(payload: GoodsReceiptCreatedPayload, ctx: S
   const commandCtx: CommandRuntimeContext = {
     container: { resolve: ctx.resolve } as CommandRuntimeContext['container'],
     auth: null,
+    tenantId,
     organizationScope: null,
     selectedOrganizationId: organizationId,
     organizationIds: [organizationId],

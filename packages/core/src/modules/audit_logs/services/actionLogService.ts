@@ -1,3 +1,4 @@
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import { raw, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
@@ -236,7 +237,7 @@ export class ActionLogService {
     entry: T,
     options?: { throwOnFailure?: boolean },
   ): Promise<T> {
-    if (!this.tenantEncryptionService?.isEnabled()) return entry
+    if (!isEncryptedReadEnabled(this.tenantEncryptionService)) return entry
 
     try {
       const tenantId = readString(entry, 'tenantId', 'tenant_id')
@@ -738,7 +739,7 @@ export class ActionLogService {
       return entry
     }
 
-    if (this.tenantEncryptionService?.isEnabled()) {
+    if (isEncryptedReadEnabled(this.tenantEncryptionService)) {
       let legacyEntry: ActionLog | null = null
       let cursor: { id: string; orderedAt: Date } | null = null
       for (let pageIndex = 0; ; pageIndex += 1) {

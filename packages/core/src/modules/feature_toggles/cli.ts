@@ -74,6 +74,7 @@ function buildCommandContext(container: Awaited<ReturnType<typeof createRequestC
   return {
     container,
     auth: null,
+    tenantId: null,
     organizationScope: null,
     selectedOrganizationId: null,
     organizationIds: null,

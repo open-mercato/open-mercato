@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isPasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { reportError } from '@open-mercato/telemetry'
 
 const logger = createLogger('auth.api')
 
@@ -41,5 +43,10 @@ export function handleAuthRouteError(error: unknown, options: AuthRouteErrorOpti
     return passwordHasherBusyResponse(options.message)
   }
   logger.error('Unhandled auth route error', { err: error, scope: options.scope })
+  reportError(error, {
+    module: 'auth',
+    code: isEncryptionUnavailableError(error) ? 'auth.encryption_unavailable' : 'auth.route_failed',
+    attributes: { scope: options.scope },
+  })
   return NextResponse.json({ ok: false, error: options.message }, { status: 500 })
 }
