@@ -27,5 +27,5 @@ Make the Enterprise Amazon SQS queue driver (`packages/enterprise-queue-sqs`, ad
 
 ### Phase 1: Fix and tooling
 
-- [ ] 1.1 Stop requesting FifoQueue and add regression unit test
-- [ ] 1.2 Redact live smoke failure reason and document purge between runs
+- [x] 1.1 Stop requesting FifoQueue and add regression unit test — 4bd6feaffa
+- [x] 1.2 Redact live smoke failure reason and document purge between runs — 9e22eb6884
