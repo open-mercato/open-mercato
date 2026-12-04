@@ -252,6 +252,7 @@ export default function CustomersCompaniesPage() {
     setPage(1)
   }, [filterPanel])
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loadFailed, setLoadFailed] = React.useState(false)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
   const [dictionaryMaps, setDictionaryMaps] = React.useState<Record<DictionaryKindKey, DictionaryMap>>(createEmptyCustomerDictionaryMaps())
@@ -424,28 +425,20 @@ export default function CustomersCompaniesPage() {
       try {
         const call = await apiCall<CompaniesResponse>(`/api/customers/companies?${queryParams}`)
         if (!call.ok) {
-          const errorPayload = call.result as { error?: string } | undefined
-          const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('customers.companies.list.error.load')
-          flash(message, 'error')
-          if (!cancelled) setCacheStatus(null)
+          if (!cancelled) setLoadFailed(true)
           return
         }
         const payload = call.result ?? {}
         if (cancelled) return
+        setLoadFailed(false)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
         setRows(items.map((item) => mapApiItem(item as Record<string, unknown>)).filter((row): row is CompanyRow => !!row))
         setTotal(typeof payload.total === 'number' ? payload.total : items.length)
         setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : 1)
         setTotalIsCapped(payload?.totalIsCapped === true)
-      } catch (err) {
-        if (!cancelled) {
-          setCacheStatus(null)
-          const message = err instanceof Error && !(err instanceof TypeError)
-            ? err.message
-            : t('customers.companies.list.error.load')
-          flash(message, 'error')
-        }
+      } catch {
+        if (!cancelled) setLoadFailed(true)
       } finally {
         if (!cancelled) setIsLoading(false)
       }
@@ -996,6 +989,7 @@ export default function CustomersCompaniesPage() {
           )}
           virtualized
           pagination={{ page, pageSize, total, totalPages, totalIsCapped, onPageChange: setPage, pageSizeOptions: [10, 25, 50, 100], onPageSizeChange: handlePageSizeChange, cacheStatus }}
+          error={loadFailed ? t('customers.companies.list.error.load') : null}
           isLoading={isLoading || customFieldDefsLoading}
         />
         <AdvancedFilterPanel
