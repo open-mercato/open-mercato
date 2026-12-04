@@ -268,6 +268,12 @@ export function readSelectedKmsDriverId(env: KmsDriverEnv = process.env): string
   const raw = env[KMS_DRIVER_ENV]
   if (raw === undefined) return null
   const trimmed = raw.trim()
+  if (!trimmed) {
+    throw new KmsDriverError(
+      'invalid_selection',
+      `[internal] ${KMS_DRIVER_ENV} is set but empty. Remove it or name a registered driver id such as open-mercato/vault.`,
+    )
+  }
   if (!isValidKmsDriverId(trimmed)) {
     throw new KmsDriverError(
       'invalid_selection',
