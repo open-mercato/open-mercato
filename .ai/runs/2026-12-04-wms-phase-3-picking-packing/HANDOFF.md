@@ -1,20 +1,20 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-04T17:10:00Z
+**Last updated:** 2026-12-04T17:30:00Z
 **Branch:** feat/wms-phase-3-picking-packing
 **PR:** https://github.com/open-mercato/open-mercato/pull/11674
-**Current phase/step:** Phase 2 Step 2.1 (next)
-**Last commit:** 17de235 — feat(wms): release and cancel pick waves
+**Current phase/step:** Phase 2 Step 2.2 (next)
+**Last commit:** ef0ff46 — feat(wms): assign, start, confirm, and short pick tasks
 
 ## What just happened
-- Step 1.4 `17de235` is on `feat/wms-phase-3-picking-packing`.
-- `wms.inventory.allocate` accepts an optional `buckets` filter and allocates only still-reserved buckets. Omitted, it still allocates every reserved bucket.
-- `POST /api/wms/pick-waves/:id/release` locks the wave, allocates reserved order buckets, inserts one open pick task each, and replays `pickTaskIds` for the same idempotency key. A second release without that key is `409 wave_already_released`.
-- `POST /api/wms/pick-waves/:id/cancel` cancels a draft with no ledger change, or a released wave whose picks are all `open`, and returns those buckets to reserved.
-- `InventoryReservation.order_cancelled_at` is nullable. Release ignores stamped reservations. The column is not accepted by public reserve, allocate, or release.
+- Step 2.1 `ef0ff46` is on `feat/wms-phase-3-picking-packing`.
+- Assign, start, confirm, and short lock the wave, then the task, then the reservation, then balances by id.
+- Confirm relocates the full requested quantity onto the pack location. On-hand total is unchanged. Replay of the same attempt returns the original `movementId`.
+- A short moves only the picked quantity. The remainder returns to reserved unless `order_cancelled_at` is set, in which case that remainder is released and `reservation.quantity` falls by it. A zero short writes no movement and replays a null movement id.
+- Scan codes are accepted and not checked yet. That is step 2.2. Packing-task creation is step 2.3.
 
 ## Next concrete action
-- Step 2.1: assign, start, confirm, and short. Lock order is wave, task, reservations by id, balances by id. Confirm and the picked part of a short relocate onto the pack location. Replay returns the original `movementId`.
+- Step 2.2: require `locationCode` and `lotNumber` to resolve to the task source. A mismatch writes nothing.
 
 ## Blockers / open questions
 - Wave cancel does not query packing tasks yet. Add that `409 wave_cancel_blocked` guard when `PackingTask` lands in step 3.1. No packing table exists before then.

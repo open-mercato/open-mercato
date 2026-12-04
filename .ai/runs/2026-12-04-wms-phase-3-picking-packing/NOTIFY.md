@@ -35,3 +35,14 @@
 - Targeted tests: pick-waves.draft, featureGuard, setup, validators — 67 passed.
 - `yarn db:generate` also emitted an unrelated forms drop and pre-existing idempotency columns. Those were discarded. The snapshot gained only the two new tables.
 - Next: step 1.4, wave release and cancel, and the allocate bucket filter.
+
+## 2026-12-04T16:10:00Z — step 1.4 landed
+- Commit `17de235` releases a draft wave into open pick tasks and cancels a wave whose picks are still open.
+- `wms.inventory.allocate` gained an optional `buckets` filter.
+- Next: step 2.1, assign, start, confirm, and short.
+
+## 2026-12-04T17:30:00Z — step 2.1 landed
+- Commit `ef0ff46` adds assign, start, confirm, and short.
+- Confirm and the picked part of a short relocate onto the pack location. Replay returns the original movement id. A zero short writes no movement.
+- Targeted tests: pick-tasks, featureGuard, invalidate-enricher-cache-coverage — 53 passed.
+- Next: step 2.2, scan codes must match the task source.
