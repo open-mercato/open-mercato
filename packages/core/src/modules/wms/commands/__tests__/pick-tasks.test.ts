@@ -1,0 +1,425 @@
+/** @jest-environment node */
+
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  InventoryBalance,
+  InventoryMovement,
+  InventoryReservation,
+  PickTask,
+  PickWave,
+  Warehouse,
+  WarehouseLocation,
+} from '../../data/entities'
+import { emitWmsEvent } from '../../events'
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    locale: 'en',
+    dict: {},
+    t: (key: string) => key,
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  }),
+}))
+
+jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
+  emitCrudSideEffects: jest.fn(async () => undefined),
+  emitCrudUndoSideEffects: jest.fn(async () => undefined),
+}))
+
+jest.mock('../../events', () => ({
+  emitWmsEvent: jest.fn(async () => undefined),
+}))
+
+const findOneWithDecryption = jest.fn()
+const findWithDecryption = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryption(...args),
+  findWithDecryption: (...args: unknown[]) => findWithDecryption(...args),
+}))
+
+const TENANT = '11111111-1111-4111-8111-111111111111'
+const ORG = '22222222-2222-4222-8222-222222222222'
+const WAREHOUSE_ID = '33333333-3333-4333-8333-333333333333'
+const PACK_LOCATION_ID = '44444444-4444-4444-8444-444444444444'
+const WAVE_ID = '55555555-5555-4555-8555-555555555555'
+const ORDER_ID = '66666666-6666-4666-8666-666666666666'
+const RESERVATION_ID = '77777777-7777-4777-8777-777777777777'
+const BALANCE_ID = '88888888-8888-4888-8888-888888888888'
+const VARIANT_ID = '99999999-9999-4999-8999-999999999999'
+const LOCATION_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+const TASK_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1'
+const USER_ID = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1'
+const OTHER_USER = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2'
+
+function createStore(overrides: {
+  packLocationId?: string | null
+  assignedTo?: string | null
+  status?: string
+  orderCancelledAt?: Date | null
+  quantityOnHand?: string
+  quantityAllocated?: string
+  quantityReserved?: string
+  grants?: string[]
+} = {}) {
+  const warehouse = {
+    id: WAREHOUSE_ID,
+    tenantId: TENANT,
+    organizationId: ORG,
+    deletedAt: null,
+    packLocationId: overrides.packLocationId === undefined ? PACK_LOCATION_ID : overrides.packLocationId,
+  }
+  const location = {
+    id: PACK_LOCATION_ID,
+    tenantId: TENANT,
+    organizationId: ORG,
+    deletedAt: null,
+    type: 'staging',
+    isActive: true,
+    warehouse: { id: WAREHOUSE_ID },
+  }
+  const source = {
+    id: BALANCE_ID,
+    tenantId: TENANT,
+    organizationId: ORG,
+    deletedAt: null,
+    warehouse: { id: WAREHOUSE_ID },
+    location: { id: LOCATION_A },
+    catalogVariantId: VARIANT_ID,
+    lot: null,
+    serialNumber: null,
+    quantityOnHand: overrides.quantityOnHand ?? '5',
+    quantityReserved: overrides.quantityReserved ?? '0',
+    quantityAllocated: overrides.quantityAllocated ?? '5',
+  }
+  const balances = new Map<string, Record<string, unknown>>([[BALANCE_ID, source]])
+  const reservation = {
+    id: RESERVATION_ID,
+    tenantId: TENANT,
+    organizationId: ORG,
+    warehouse: { id: WAREHOUSE_ID },
+    catalogVariantId: VARIANT_ID,
+    sourceType: 'order',
+    sourceId: ORDER_ID,
+    status: 'active',
+    orderCancelledAt: overrides.orderCancelledAt ?? null,
+    quantity: '5',
+    deletedAt: null,
+    metadata: {
+      allocatedBuckets: [
+        {
+          balanceId: BALANCE_ID,
+          locationId: LOCATION_A,
+          lotId: null,
+          serialNumber: null,
+          quantity: 5,
+          state: 'allocated',
+        },
+      ],
+      allocationState: 'allocated',
+    } as Record<string, unknown>,
+  }
+  const wave = {
+    id: WAVE_ID,
+    tenantId: TENANT,
+    organizationId: ORG,
+    warehouse: { id: WAREHOUSE_ID },
+    name: 'Morning',
+    status: 'released',
+    priority: 0,
+    deletedAt: null,
+    updatedAt: new Date('2026-12-04T00:00:00.000Z'),
+  }
+  const task = {
+    id: TASK_ID,
+    tenantId: TENANT,
+    organizationId: ORG,
+    pickWave: { id: WAVE_ID },
+    warehouse: { id: WAREHOUSE_ID },
+    reservationId: RESERVATION_ID,
+    sourceBalanceId: BALANCE_ID,
+    salesOrderId: ORDER_ID,
+    catalogVariantId: VARIANT_ID,
+    sourceLocationId: LOCATION_A,
+    packLocationId: PACK_LOCATION_ID,
+    lotId: null,
+    serialNumber: null,
+    quantityRequested: '5',
+    quantityPicked: '0',
+    zeroShortResult: null as Record<string, unknown> | null,
+    movementAttempt: 1,
+    status: overrides.status ?? 'open',
+    assignedTo: overrides.assignedTo === undefined ? USER_ID : overrides.assignedTo,
+    deletedAt: null,
+    updatedAt: new Date('2026-12-04T00:00:00.000Z'),
+  }
+  const movements: Array<Record<string, unknown>> = []
+  const em = {
+    create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
+    persist: jest.fn((record: Record<string, unknown>) => {
+      if (record.type === 'pick') movements.push(record)
+      if (record.quantityOnHand !== undefined && record.id && !balances.has(String(record.id))) {
+        balances.set(String(record.id), record)
+      }
+    }),
+    flush: jest.fn(async () => undefined),
+    execute: jest.fn(async () => undefined),
+    getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
+    fork: jest.fn(),
+    transactional: jest.fn(async (callback: (trx: unknown) => Promise<unknown>) => callback(em)),
+  }
+  em.fork.mockReturnValue(em)
+
+  findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+    if (entity === PickWave && where.id === WAVE_ID) return wave
+    if (entity === PickTask && where.id === TASK_ID) return task
+    if (entity === Warehouse && where.id === WAREHOUSE_ID) return warehouse
+    if (entity === WarehouseLocation && where.id === PACK_LOCATION_ID) return location
+    if (entity === InventoryReservation && where.id === RESERVATION_ID) return reservation
+    if (entity === InventoryBalance && typeof where.id === 'string') return balances.get(where.id) ?? null
+    if (entity === InventoryBalance && where.location) {
+      return [...balances.values()].find((balance) => {
+        const locationId = typeof balance.location === 'string'
+          ? balance.location
+          : (balance.location as { id?: string } | null)?.id
+        return locationId === where.location && balance.catalogVariantId === where.catalogVariantId
+      }) ?? null
+    }
+    if (entity === InventoryMovement && typeof where.idempotencyKey === 'string') {
+      return movements.find((movement) => movement.idempotencyKey === where.idempotencyKey) ?? null
+    }
+    return null
+  })
+  findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+    if (entity === PickTask) return [task]
+    return []
+  })
+
+  return { em, wave, task, reservation, source, balances, movements, grants: overrides.grants ?? ['wms.manage_pick_waves'] }
+}
+
+function createCtx(em: ReturnType<typeof createStore>['em'], grants: string[]) {
+  return {
+    auth: { sub: USER_ID, tenantId: TENANT, orgId: ORG },
+    selectedOrganizationId: ORG,
+    container: {
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        if (name === 'dataEngine') return {}
+        if (name === 'rbacService') {
+          return {
+            userHasAllFeatures: async (_userId: string, required: string[]) =>
+              required.every((feature) => grants.includes(feature)),
+          }
+        }
+        throw new Error(`unexpected resolve: ${name}`)
+      },
+    },
+  }
+}
+
+function scoped(extra: Record<string, unknown> = {}) {
+  return { tenantId: TENANT, organizationId: ORG, id: TASK_ID, ...extra }
+}
+
+describe('pick task assign, start, confirm, and short', () => {
+  beforeAll(async () => {
+    commandRegistry.clear?.()
+    await import('../pick-tasks')
+  })
+
+  beforeEach(() => {
+    findOneWithDecryption.mockReset()
+    findWithDecryption.mockReset()
+    ;(emitWmsEvent as jest.Mock).mockClear()
+  })
+
+  it('assigns an open task and rejects a task that has already started', async () => {
+    const store = createStore()
+    const assign = commandRegistry.get('wms.pick-tasks.assign')!
+    await assign.execute(scoped({ assignedTo: OTHER_USER }), createCtx(store.em, store.grants) as never)
+    expect(store.task.assignedTo).toBe(OTHER_USER)
+    expect(store.task.status).toBe('open')
+
+    store.task.status = 'in_progress'
+    await expect(
+      assign.execute(scoped({ assignedTo: USER_ID }), createCtx(store.em, store.grants) as never),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'pick_not_open' } })
+  })
+
+  it('lets the assignee start and rejects an unassigned picker', async () => {
+    const store = createStore({ grants: ['wms.execute_picks'] })
+    const start = commandRegistry.get('wms.pick-tasks.start')!
+    await start.execute(scoped(), createCtx(store.em, ['wms.execute_picks']) as never)
+    expect(store.task.status).toBe('in_progress')
+    expect(store.wave.status).toBe('in_progress')
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.pick_task.started', expect.objectContaining({
+      pickTaskId: TASK_ID,
+      assignedTo: USER_ID,
+    }))
+
+    const unassigned = createStore({ assignedTo: null, grants: ['wms.execute_picks'] })
+    await expect(
+      start.execute(scoped(), createCtx(unassigned.em, ['wms.execute_picks']) as never),
+    ).rejects.toBeInstanceOf(CrudHttpError)
+    await expect(
+      start.execute(scoped(), createCtx(unassigned.em, ['wms.execute_picks']) as never),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'pick_not_assigned' } })
+  })
+
+  it('lets a wave manager start an unassigned task', async () => {
+    const store = createStore({ assignedTo: null })
+    await commandRegistry.get('wms.pick-tasks.start')!.execute(scoped(), createCtx(store.em, store.grants) as never)
+    expect(store.task.status).toBe('in_progress')
+  })
+
+  it('relocates the full quantity onto the pack location and replays the same movement', async () => {
+    const store = createStore()
+    const confirm = commandRegistry.get('wms.pick-tasks.confirm')!
+    const ctx = createCtx(store.em, store.grants)
+    const first = await confirm.execute(scoped(), ctx as never) as { movementId: string; status: string }
+    expect(first.status).toBe('done')
+    expect(store.task.status).toBe('done')
+    expect(store.task.quantityPicked).toBe('5')
+    expect(store.source.quantityOnHand).toBe('0')
+    expect(store.source.quantityAllocated).toBe('0')
+    expect(store.source.quantityReserved).toBe('0')
+    const pack = [...store.balances.values()].find((balance) => balance.id !== BALANCE_ID)
+    expect(pack).toEqual(expect.objectContaining({
+      quantityOnHand: '5',
+      quantityAllocated: '5',
+      quantityReserved: '0',
+    }))
+    const buckets = (store.reservation.metadata.allocatedBuckets as Array<Record<string, unknown>>)
+    expect(buckets).toEqual([
+      expect.objectContaining({
+        balanceId: pack?.id,
+        locationId: PACK_LOCATION_ID,
+        quantity: 5,
+        state: 'allocated',
+      }),
+    ])
+    expect(store.reservation.quantity).toBe('5')
+    expect(store.movements).toHaveLength(1)
+    expect(store.movements[0]).toEqual(expect.objectContaining({
+      type: 'pick',
+      referenceType: 'so',
+      referenceId: ORDER_ID,
+      idempotencyKey: `pick-confirm:${TASK_ID}:1`,
+    }))
+    expect(store.wave.status).toBe('in_progress')
+
+    const second = await confirm.execute(scoped(), ctx as never) as { movementId: string }
+    expect(second.movementId).toBe(first.movementId)
+    expect(store.movements).toHaveLength(1)
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.pick_task.completed', expect.objectContaining({
+      movementId: first.movementId,
+      quantity: '5',
+    }))
+    expect(emitWmsEvent).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a partial quantity on confirm', async () => {
+    const store = createStore()
+    await expect(
+      commandRegistry.get('wms.pick-tasks.confirm')!.execute(
+        scoped({ quantityPicked: 2 }),
+        createCtx(store.em, store.grants) as never,
+      ),
+    ).rejects.toMatchObject({ status: 422, body: { error: 'confirm_requires_full_quantity' } })
+    expect(store.movements).toHaveLength(0)
+    expect(store.source.quantityOnHand).toBe('5')
+  })
+
+  it('returns the short remainder to reserved and moves only the picked quantity', async () => {
+    const store = createStore()
+    const result = await commandRegistry.get('wms.pick-tasks.short')!.execute(
+      scoped({ quantityPicked: 2, reason: 'stock_missing' }),
+      createCtx(store.em, store.grants) as never,
+    ) as { movementId: string; shortQuantity: string; status: string }
+    expect(result).toEqual(expect.objectContaining({ status: 'short', shortQuantity: '3' }))
+    expect(result.movementId).toEqual(expect.any(String))
+    expect(store.source.quantityOnHand).toBe('3')
+    expect(store.source.quantityAllocated).toBe('0')
+    expect(store.source.quantityReserved).toBe('3')
+    const pack = [...store.balances.values()].find((balance) => balance.id !== BALANCE_ID)
+    expect(pack).toEqual(expect.objectContaining({ quantityOnHand: '2', quantityAllocated: '2' }))
+    const buckets = store.reservation.metadata.allocatedBuckets as Array<Record<string, unknown>>
+    expect(buckets).toEqual(expect.arrayContaining([
+      expect.objectContaining({ balanceId: BALANCE_ID, quantity: 3, state: 'reserved' }),
+      expect.objectContaining({ balanceId: pack?.id, locationId: PACK_LOCATION_ID, quantity: 2, state: 'allocated' }),
+    ]))
+    expect(store.reservation.quantity).toBe('5')
+    expect(store.reservation.status).toBe('active')
+    expect(store.movements[0]?.idempotencyKey).toBe(`pick-short:${TASK_ID}:2:1`)
+
+    const replay = await commandRegistry.get('wms.pick-tasks.short')!.execute(
+      scoped({ quantityPicked: 2 }),
+      createCtx(store.em, store.grants) as never,
+    ) as { movementId: string }
+    expect(replay.movementId).toBe(result.movementId)
+    expect(store.movements).toHaveLength(1)
+  })
+
+  it('releases the short remainder when the order is already cancelled', async () => {
+    const store = createStore({ orderCancelledAt: new Date('2026-12-04T01:00:00.000Z') })
+    const result = await commandRegistry.get('wms.pick-tasks.short')!.execute(
+      scoped({ quantityPicked: 2 }),
+      createCtx(store.em, store.grants) as never,
+    ) as { shortQuantity: string }
+    expect(result.shortQuantity).toBe('3')
+    expect(store.source.quantityOnHand).toBe('3')
+    expect(store.source.quantityReserved).toBe('0')
+    expect(store.source.quantityAllocated).toBe('0')
+    expect(store.reservation.quantity).toBe('2')
+    const buckets = store.reservation.metadata.allocatedBuckets as Array<Record<string, unknown>>
+    expect(buckets.every((bucket) => bucket.state === 'allocated')).toBe(true)
+    expect(buckets.some((bucket) => bucket.quantity === 3 && bucket.state === 'reserved')).toBe(false)
+  })
+
+  it('records a zero short without a movement and replays that response', async () => {
+    const store = createStore()
+    const short = commandRegistry.get('wms.pick-tasks.short')!
+    const ctx = createCtx(store.em, store.grants)
+    const first = await short.execute(scoped({ quantityPicked: 0 }), ctx as never) as { movementId: string | null; shortQuantity: string }
+    expect(first).toEqual({ ok: true, status: 'short', shortQuantity: '5', movementId: null })
+    expect(store.movements).toHaveLength(0)
+    expect(store.source.quantityOnHand).toBe('5')
+    expect(store.source.quantityAllocated).toBe('0')
+    expect(store.source.quantityReserved).toBe('5')
+    expect(store.wave.status).toBe('completed')
+    const second = await short.execute(scoped({ quantityPicked: 0 }), ctx as never)
+    expect(second).toEqual(first)
+    expect(emitWmsEvent).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a short that covers the whole task', async () => {
+    const store = createStore()
+    await expect(
+      commandRegistry.get('wms.pick-tasks.short')!.execute(
+        scoped({ quantityPicked: 5 }),
+        createCtx(store.em, store.grants) as never,
+      ),
+    ).rejects.toMatchObject({ status: 422, body: { error: 'short_quantity_out_of_range' } })
+    expect(store.task.status).toBe('open')
+  })
+
+  it('rejects confirm when the pack location is unset', async () => {
+    const store = createStore({ packLocationId: null })
+    await expect(
+      commandRegistry.get('wms.pick-tasks.confirm')!.execute(scoped(), createCtx(store.em, store.grants) as never),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'pack_location_missing' } })
+    expect(store.source.quantityOnHand).toBe('5')
+    expect(store.task.status).toBe('open')
+  })
+
+  it('rejects confirm when the source bucket cannot cover the allocated quantity', async () => {
+    const store = createStore({ quantityAllocated: '1' })
+    await expect(
+      commandRegistry.get('wms.pick-tasks.confirm')!.execute(scoped(), createCtx(store.em, store.grants) as never),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+    expect(store.movements).toHaveLength(0)
+    expect(store.task.status).toBe('open')
+  })
+})

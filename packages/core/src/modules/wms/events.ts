@@ -43,6 +43,9 @@ const events = [
   { id: 'wms.pick_wave.released', label: 'Pick Wave Released', entity: 'pick_wave', category: 'lifecycle' },
   { id: 'wms.pick_wave.cancelled', label: 'Pick Wave Cancelled', entity: 'pick_wave', category: 'lifecycle' },
   { id: 'wms.pick_task.created', label: 'Pick Task Created', entity: 'pick_task', category: 'lifecycle' },
+  { id: 'wms.pick_task.started', label: 'Pick Task Started', entity: 'pick_task', category: 'lifecycle' },
+  { id: 'wms.pick_task.completed', label: 'Pick Task Completed', entity: 'pick_task', category: 'lifecycle' },
+  { id: 'wms.pick_task.shorted', label: 'Pick Task Shorted', entity: 'pick_task', category: 'lifecycle' },
   { id: 'wms.pick_task.cancelled', label: 'Pick Task Cancelled', entity: 'pick_task', category: 'lifecycle' },
 ] as const
 

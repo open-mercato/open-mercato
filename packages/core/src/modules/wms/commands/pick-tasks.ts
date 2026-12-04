@@ -1,0 +1,1005 @@
+import { LockMode } from '@mikro-orm/core'
+import { randomUUID } from 'crypto'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { JsonValue } from '@open-mercato/shared/lib/json'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { E } from '#generated/entities.ids.generated'
+import {
+  InventoryBalance,
+  InventoryLot,
+  InventoryMovement,
+  InventoryReservation,
+  PickTask,
+  PickWave,
+  Warehouse,
+  WarehouseLocation,
+} from '../data/entities'
+import {
+  pickTaskAssignSchema,
+  pickTaskConfirmSchema,
+  pickTaskShortSchema,
+  pickTaskStartSchema,
+  type PickTaskAssignInput,
+  type PickTaskConfirmInput,
+  type PickTaskShortInput,
+  type PickTaskStartInput,
+} from '../data/validators'
+import { emitWmsEvent } from '../events'
+import {
+  bucketLedgerState,
+  recomputeAllocationState,
+  type ReservationAllocationBucket,
+  type ReservationAllocationState,
+} from '../lib/reservationBuckets'
+import { withRequiredFeatures } from './featureGuard'
+import {
+  ensureOrganizationScope,
+  ensureTenantScope,
+  inventoryBalanceCrudEvents,
+  inventoryBalanceCrudIndexer,
+  inventoryMovementCrudEvents,
+  inventoryMovementCrudIndexer,
+  inventoryReservationCrudEvents,
+  inventoryReservationCrudIndexer,
+  toNumericString,
+} from './shared'
+
+const QUANTITY_EPSILON = 0.000001
+const BALANCE_BUCKET_CREATE_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
+
+type Scope = { tenantId: string; organizationId: string }
+
+type ShortResponse = {
+  ok: true
+  status: 'short'
+  shortQuantity: string
+  movementId: string | null
+}
+
+type ConfirmResponse = { ok: true; movementId: string; status: 'done' }
+
+type RbacServiceLike = {
+  userHasAllFeatures?: (
+    userId: string,
+    required: string[],
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<boolean>
+}
+
+function resolveEm(ctx: CommandRuntimeContext): EntityManager {
+  return (ctx.container.resolve('em') as EntityManager).fork()
+}
+
+async function runInTransaction<TResult>(
+  em: EntityManager,
+  operation: (trx: EntityManager) => Promise<TResult>,
+): Promise<TResult> {
+  const transactionalEm = em as EntityManager & {
+    transactional?: (callback: (trx: EntityManager) => Promise<TResult>) => Promise<TResult>
+  }
+  if (typeof transactionalEm.transactional === 'function') {
+    return transactionalEm.transactional((trx) => operation(trx))
+  }
+  return operation(em)
+}
+
+function relationId(value: { id?: string } | string | null | undefined): string | null {
+  if (typeof value === 'string') return value
+  return typeof value?.id === 'string' ? value.id : null
+}
+
+function toNumber(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return 0
+}
+
+function canonicalQuantity(value: number): string {
+  const text = value.toFixed(4).replace(/\.?0+$/, '')
+  return text.length > 0 ? text : '0'
+}
+
+function readMetadata(value: JsonValue | null | undefined): Record<string, JsonValue> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return { ...(value as Record<string, JsonValue>) }
+}
+
+function setNumeric(target: { [key: string]: unknown }, key: string, value: number) {
+  target[key] = toNumericString(value)
+}
+
+async function holdsFeature(ctx: CommandRuntimeContext, feature: string): Promise<boolean> {
+  if (!ctx.auth) return true
+  const userId = typeof ctx.auth.sub === 'string' ? ctx.auth.sub : ''
+  if (!userId) return false
+  try {
+    const rbac = ctx.container.resolve('rbacService') as RbacServiceLike | undefined
+    if (typeof rbac?.userHasAllFeatures !== 'function') return false
+    return rbac.userHasAllFeatures(userId, [feature], {
+      tenantId: ctx.organizationScope?.tenantId ?? ctx.auth.tenantId ?? null,
+      organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+    })
+  } catch {
+    return false
+  }
+}
+
+async function assertPickActor(ctx: CommandRuntimeContext, task: PickTask): Promise<void> {
+  if (await holdsFeature(ctx, 'wms.manage_pick_waves')) return
+  const actorId = typeof ctx.auth?.sub === 'string' ? ctx.auth.sub : null
+  if (actorId && task.assignedTo === actorId) return
+  throw new CrudHttpError(409, { error: 'pick_not_assigned' })
+}
+
+async function lockWave(em: EntityManager, ctx: CommandRuntimeContext, waveId: string, scope: Scope) {
+  const wave = await findOneWithDecryption(
+    em,
+    PickWave,
+    { id: waveId, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+  if (!wave) throw new CrudHttpError(404, { error: 'Pick wave not found.' })
+  ensureTenantScope(ctx, wave.tenantId)
+  ensureOrganizationScope(ctx, wave.organizationId)
+  return wave
+}
+
+async function lockTask(em: EntityManager, ctx: CommandRuntimeContext, taskId: string, scope: Scope) {
+  const task = await findOneWithDecryption(
+    em,
+    PickTask,
+    { id: taskId, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+  if (!task) throw new CrudHttpError(404, { error: 'Pick task not found.' })
+  ensureTenantScope(ctx, task.tenantId)
+  ensureOrganizationScope(ctx, task.organizationId)
+  return task
+}
+
+async function requirePackLocation(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  warehouseId: string,
+  scope: Scope,
+) {
+  const warehouse = await findOneWithDecryption(
+    em,
+    Warehouse,
+    { id: warehouseId, deletedAt: null },
+    undefined,
+    scope,
+  )
+  if (!warehouse?.packLocationId) throw new CrudHttpError(409, { error: 'pack_location_missing' })
+  const location = await findOneWithDecryption(
+    em,
+    WarehouseLocation,
+    { id: warehouse.packLocationId, deletedAt: null },
+    undefined,
+    scope,
+  )
+  if (!location || !location.isActive || location.type !== 'staging') {
+    throw new CrudHttpError(409, { error: 'pack_location_missing' })
+  }
+  ensureTenantScope(ctx, location.tenantId)
+  ensureOrganizationScope(ctx, location.organizationId)
+  if (relationId(location.warehouse) !== warehouse.id) {
+    throw new CrudHttpError(409, { error: 'pack_location_missing' })
+  }
+  return location
+}
+
+async function findMovementByKey(em: EntityManager, scope: Scope, idempotencyKey: string) {
+  return findOneWithDecryption(
+    em,
+    InventoryMovement,
+    { organizationId: scope.organizationId, idempotencyKey, deletedAt: null },
+    undefined,
+    scope,
+  )
+}
+
+function readZeroShort(task: PickTask): ShortResponse | null {
+  const record = task.zeroShortResult
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return null
+  const stored = record as Record<string, JsonValue>
+  if (stored.movementAttempt !== task.movementAttempt || stored.quantityPicked !== '0') return null
+  const response = stored.response
+  if (!response || typeof response !== 'object' || Array.isArray(response)) return null
+  const body = response as Record<string, JsonValue>
+  if (body.status !== 'short' || body.ok !== true) return null
+  return {
+    ok: true,
+    status: 'short',
+    shortQuantity: typeof body.shortQuantity === 'string' ? body.shortQuantity : '0',
+    movementId: null,
+  }
+}
+
+async function waveTasks(em: EntityManager, scope: Scope, waveId: string, current: PickTask) {
+  const listed = await findWithDecryption(
+    em,
+    PickTask,
+    { pickWave: waveId, organizationId: scope.organizationId, deletedAt: null },
+    undefined,
+    scope,
+  )
+  const tasks = listed.map((task) => (task.id === current.id ? current : task))
+  if (!tasks.some((task) => task.id === current.id)) tasks.push(current)
+  return tasks
+}
+
+function recomputeWaveStatus(wave: PickWave, tasks: PickTask[]) {
+  if (wave.status === 'draft' || wave.status === 'cancelled') return
+  const active = tasks.filter((task) => !task.deletedAt)
+  if (active.length === 0) return
+  if (active.every((task) => task.status === 'cancelled')) {
+    wave.status = 'cancelled'
+    return
+  }
+  if (active.some((task) => task.status === 'in_progress')) {
+    wave.status = 'in_progress'
+    return
+  }
+  if (active.some((task) => task.status === 'open')) {
+    if (wave.status !== 'in_progress') wave.status = 'released'
+    return
+  }
+  const picked = active.reduce((sum, task) => sum + toNumber(task.quantityPicked), 0)
+  if (picked <= QUANTITY_EPSILON && active.every((task) => task.status === 'short' || task.status === 'cancelled')) {
+    wave.status = 'completed'
+    return
+  }
+  wave.status = 'in_progress'
+}
+
+async function lockBalance(em: EntityManager, scope: Scope, balanceId: string) {
+  const balance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    { id: balanceId, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+  if (!balance) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+  return balance
+}
+
+function bucketCreateLockKey(input: {
+  warehouseId: string
+  locationId: string
+  catalogVariantId: string
+  lotId?: string | null
+  serialNumber?: string | null
+}) {
+  return [
+    'wms:inventory-balance-bucket',
+    input.warehouseId.toLowerCase(),
+    input.locationId.toLowerCase(),
+    input.catalogVariantId.toLowerCase(),
+    input.lotId?.toLowerCase() ?? '',
+    input.serialNumber ?? '',
+  ].join(':')
+}
+
+async function findPackBalance(
+  em: EntityManager,
+  scope: Scope,
+  input: {
+    warehouseId: string
+    locationId: string
+    catalogVariantId: string
+    lotId?: string | null
+    serialNumber?: string | null
+  },
+  lock: boolean,
+) {
+  return findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      organizationId: scope.organizationId,
+      warehouse: input.warehouseId,
+      location: input.locationId,
+      catalogVariantId: input.catalogVariantId,
+      lot: input.lotId ?? null,
+      serialNumber: input.serialNumber ?? null,
+      deletedAt: null,
+    },
+    lock ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
+    scope,
+  )
+}
+
+async function ensurePackBalance(
+  em: EntityManager,
+  scope: Scope,
+  input: {
+    warehouseId: string
+    locationId: string
+    catalogVariantId: string
+    lotId?: string | null
+    serialNumber?: string | null
+  },
+) {
+  const existing = await findPackBalance(em, scope, input, true)
+  if (existing) return { balance: existing, created: false }
+  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [bucketCreateLockKey(input)])
+  const raced = await findPackBalance(em, scope, input, true)
+  if (raced) return { balance: raced, created: false }
+  const balance = em.create(InventoryBalance, {
+    id: randomUUID(),
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    warehouse: em.getReference(Warehouse, input.warehouseId),
+    location: em.getReference(WarehouseLocation, input.locationId),
+    catalogVariantId: input.catalogVariantId,
+    lot: input.lotId ? em.getReference(InventoryLot, input.lotId) : null,
+    serialNumber: input.serialNumber ?? null,
+    quantityOnHand: '0',
+    quantityReserved: '0',
+    quantityAllocated: '0',
+    metadata: null,
+  })
+  em.persist(balance)
+  return { balance, created: true }
+}
+
+function readBuckets(reservation: InventoryReservation): {
+  metadata: Record<string, JsonValue>
+  buckets: ReservationAllocationBucket[]
+  allocationState: ReservationAllocationState | undefined
+} {
+  const metadata = readMetadata(reservation.metadata ?? null)
+  const raw = Array.isArray(metadata.allocatedBuckets) ? metadata.allocatedBuckets : []
+  const allocationState =
+    metadata.allocationState === 'reserved' || metadata.allocationState === 'partial' || metadata.allocationState === 'allocated'
+      ? metadata.allocationState
+      : undefined
+  const buckets = raw.flatMap((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
+    const bucket = entry as Record<string, JsonValue>
+    const quantity = toNumber(bucket.quantity)
+    if (!(quantity > 0)) return []
+    return [{
+      balanceId: typeof bucket.balanceId === 'string' ? bucket.balanceId : undefined,
+      locationId: typeof bucket.locationId === 'string' ? bucket.locationId : '',
+      lotId: typeof bucket.lotId === 'string' ? bucket.lotId : null,
+      serialNumber: typeof bucket.serialNumber === 'string' ? bucket.serialNumber : null,
+      quantity,
+      state: bucket.state === 'reserved' || bucket.state === 'allocated' ? bucket.state : undefined,
+    }]
+  })
+  return { metadata, buckets, allocationState }
+}
+
+function sameBucketIdentity(left: ReservationAllocationBucket, right: ReservationAllocationBucket) {
+  return left.balanceId === right.balanceId
+    && left.lotId === right.lotId
+    && (left.serialNumber ?? null) === (right.serialNumber ?? null)
+    && left.state === right.state
+}
+
+function applyPickLedger(input: {
+  reservation: InventoryReservation
+  source: InventoryBalance
+  pack: InventoryBalance | null
+  packLocationId: string
+  picked: number
+  requested: number
+}) {
+  const { reservation, source, pack, picked, requested } = input
+  if (picked > QUANTITY_EPSILON && !pack) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+  if (toNumber(source.quantityAllocated) + QUANTITY_EPSILON < requested) {
+    throw new CrudHttpError(409, { error: 'insufficient_stock' })
+  }
+  if (toNumber(source.quantityOnHand) + QUANTITY_EPSILON < picked) {
+    throw new CrudHttpError(409, { error: 'insufficient_stock' })
+  }
+  const { metadata, buckets, allocationState } = readBuckets(reservation)
+  const index = buckets.findIndex((bucket) =>
+    bucket.balanceId === source.id
+    && bucketLedgerState(bucket, allocationState) === 'allocated'
+    && bucket.quantity + QUANTITY_EPSILON >= requested,
+  )
+  if (index < 0) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+  const bucket = buckets[index]!
+  const next = buckets.filter((_, bucketIndex) => bucketIndex !== index)
+  const excess = bucket.quantity - requested
+  if (excess > QUANTITY_EPSILON) {
+    next.push({ ...bucket, quantity: excess, state: 'allocated' })
+  }
+  if (picked > QUANTITY_EPSILON && pack) {
+    const moved: ReservationAllocationBucket = {
+      balanceId: pack.id,
+      locationId: input.packLocationId,
+      lotId: bucket.lotId,
+      serialNumber: bucket.serialNumber,
+      quantity: picked,
+      state: 'allocated',
+    }
+    const existing = next.find((candidate) => sameBucketIdentity(candidate, moved))
+    if (existing) existing.quantity += picked
+    else next.push(moved)
+  }
+  const remainder = requested - picked
+  const cancelled = Boolean(reservation.orderCancelledAt)
+  if (remainder > QUANTITY_EPSILON) {
+    if (cancelled) {
+      const nextQuantity = Math.max(0, toNumber(reservation.quantity) - remainder)
+      setNumeric(reservation as unknown as Record<string, unknown>, 'quantity', nextQuantity)
+      if (nextQuantity <= QUANTITY_EPSILON) reservation.status = 'released'
+    } else {
+      next.push({
+        ...bucket,
+        balanceId: source.id,
+        quantity: remainder,
+        state: 'reserved',
+      })
+      setNumeric(
+        source as unknown as Record<string, unknown>,
+        'quantityReserved',
+        toNumber(source.quantityReserved) + remainder,
+      )
+    }
+  }
+  setNumeric(
+    source as unknown as Record<string, unknown>,
+    'quantityAllocated',
+    toNumber(source.quantityAllocated) - requested,
+  )
+  setNumeric(
+    source as unknown as Record<string, unknown>,
+    'quantityOnHand',
+    toNumber(source.quantityOnHand) - picked,
+  )
+  if (pack && picked > QUANTITY_EPSILON) {
+    setNumeric(
+      pack as unknown as Record<string, unknown>,
+      'quantityOnHand',
+      toNumber(pack.quantityOnHand) + picked,
+    )
+    setNumeric(
+      pack as unknown as Record<string, unknown>,
+      'quantityAllocated',
+      toNumber(pack.quantityAllocated) + picked,
+    )
+  }
+  const nextState = recomputeAllocationState(next)
+  reservation.metadata = {
+    ...metadata,
+    allocatedBuckets: next as unknown as JsonValue,
+    allocationState: nextState,
+  }
+}
+
+async function resolveReceivedAt(em: EntityManager, scope: Scope, source: InventoryBalance, fallback: Date) {
+  const warehouseId = relationId(source.warehouse)
+  const locationId = relationId(source.location)
+  if (!warehouseId || !locationId) return fallback
+  const movement = await findOneWithDecryption(
+    em,
+    InventoryMovement,
+    {
+      organizationId: scope.organizationId,
+      warehouse: warehouseId,
+      catalogVariantId: source.catalogVariantId,
+      deletedAt: null,
+    },
+    { orderBy: { receivedAt: 'asc' } },
+    scope,
+  )
+  return movement?.receivedAt ?? fallback
+}
+
+function actorId(ctx: CommandRuntimeContext): string {
+  return typeof ctx.auth?.sub === 'string' && ctx.auth.sub.length > 0
+    ? ctx.auth.sub
+    : '00000000-0000-4000-8000-000000000000'
+}
+
+async function writePickMovement(
+  em: EntityManager,
+  scope: Scope,
+  input: {
+    task: PickTask
+    warehouseId: string
+    packLocationId: string
+    quantity: number
+    idempotencyKey: string
+    performedBy: string
+    reason?: string | null
+  },
+) {
+  const existing = await findMovementByKey(em, scope, input.idempotencyKey)
+  if (existing) return existing
+  const source = await lockBalance(em, scope, input.task.sourceBalanceId)
+  const performedAt = new Date()
+  const receivedAt = await resolveReceivedAt(em, scope, source, performedAt)
+  const movement = em.create(InventoryMovement, {
+    id: randomUUID(),
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    warehouse: em.getReference(Warehouse, input.warehouseId),
+    locationFrom: em.getReference(WarehouseLocation, input.task.sourceLocationId),
+    locationTo: em.getReference(WarehouseLocation, input.packLocationId),
+    catalogVariantId: input.task.catalogVariantId,
+    lot: input.task.lotId ? em.getReference(InventoryLot, input.task.lotId) : null,
+    serialNumber: input.task.serialNumber ?? null,
+    quantity: canonicalQuantity(input.quantity),
+    type: 'pick',
+    referenceType: 'so',
+    referenceId: input.task.salesOrderId,
+    performedBy: input.performedBy,
+    performedAt,
+    receivedAt,
+    reason: input.reason ?? null,
+    reasonCode: null,
+    metadata: { pickTaskId: input.task.id },
+    idempotencyKey: input.idempotencyKey,
+  })
+  em.persist(movement)
+  return movement
+}
+
+async function dataEngineOf(ctx: CommandRuntimeContext): Promise<DataEngine | null> {
+  try {
+    return ctx.container.resolve('dataEngine') as DataEngine
+  } catch {
+    return null
+  }
+}
+
+async function emitUpdated(
+  ctx: CommandRuntimeContext,
+  entity: { id: string; organizationId: string; tenantId: string },
+  entityType: string,
+  indexer?: { entityType: string },
+  events?: { module: string; entity: string; persistent: boolean; buildPayload: (payloadCtx: { identifiers: { id: string; organizationId: string; tenantId: string } }) => Record<string, string> },
+) {
+  const dataEngine = await dataEngineOf(ctx)
+  if (!dataEngine) return
+  await emitCrudSideEffects({
+    dataEngine,
+    action: 'updated',
+    entity,
+    identifiers: {
+      id: entity.id,
+      organizationId: entity.organizationId,
+      tenantId: entity.tenantId,
+    },
+    indexer,
+    events,
+  })
+}
+
+async function lockParentThenTask(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  taskId: string,
+  scope: Scope,
+) {
+  const preview = await findOneWithDecryption(em, PickTask, { id: taskId, deletedAt: null }, undefined, scope)
+  if (!preview) throw new CrudHttpError(404, { error: 'Pick task not found.' })
+  const waveId = relationId(preview.pickWave)
+  if (!waveId) throw new CrudHttpError(404, { error: 'Pick wave not found.' })
+  const wave = await lockWave(em, ctx, waveId, scope)
+  const task = await lockTask(em, ctx, taskId, scope)
+  return { wave, task }
+}
+
+const assignPickTaskCommand: CommandHandler<PickTaskAssignInput, { ok: true }> = {
+  id: 'wms.pick-tasks.assign',
+  isUndoable: false,
+  async execute(rawInput, ctx) {
+    const parsed = pickTaskAssignSchema.parse(rawInput ?? {})
+    ensureTenantScope(ctx, parsed.tenantId)
+    ensureOrganizationScope(ctx, parsed.organizationId)
+    const scope: Scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const em = resolveEm(ctx)
+    const outcome = await runInTransaction(em, async (trx) => {
+      const { wave, task } = await lockParentThenTask(trx, ctx, parsed.id, scope)
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'wms.pickTask',
+        resourceId: task.id,
+        current: task.updatedAt,
+        request: ctx.request ?? null,
+      })
+      if (task.status !== 'open') throw new CrudHttpError(409, { error: 'pick_not_open' })
+      task.assignedTo = parsed.assignedTo
+      await trx.flush()
+      return { wave, task }
+    })
+    await emitUpdated(ctx, outcome.task, E.wms.pick_task)
+    return { ok: true as const }
+  },
+  buildLog: async ({ input, ctx }) => {
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('wms.audit.pickTask.assign', 'Assign pick task'),
+      resourceKind: 'wms.pickTask',
+      resourceId: input?.id ?? null,
+      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+    }
+  },
+}
+
+const startPickTaskCommand: CommandHandler<PickTaskStartInput, { ok: true }> = {
+  id: 'wms.pick-tasks.start',
+  isUndoable: false,
+  async execute(rawInput, ctx) {
+    const parsed = pickTaskStartSchema.parse(rawInput ?? {})
+    ensureTenantScope(ctx, parsed.tenantId)
+    ensureOrganizationScope(ctx, parsed.organizationId)
+    const scope: Scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const em = resolveEm(ctx)
+    const outcome = await runInTransaction(em, async (trx) => {
+      const { wave, task } = await lockParentThenTask(trx, ctx, parsed.id, scope)
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'wms.pickTask',
+        resourceId: task.id,
+        current: task.updatedAt,
+        request: ctx.request ?? null,
+      })
+      await assertPickActor(ctx, task)
+      if (task.status !== 'open') throw new CrudHttpError(409, { error: 'pick_not_open' })
+      task.status = 'in_progress'
+      const tasks = await waveTasks(trx, scope, wave.id, task)
+      recomputeWaveStatus(wave, tasks)
+      await trx.flush()
+      return { wave, task }
+    })
+    await emitUpdated(ctx, outcome.task, E.wms.pick_task)
+    await emitUpdated(ctx, outcome.wave, E.wms.pick_wave)
+    await emitWmsEvent('wms.pick_task.started', {
+      pickTaskId: outcome.task.id,
+      assignedTo: outcome.task.assignedTo ?? null,
+      tenantId: outcome.task.tenantId,
+      organizationId: outcome.task.organizationId,
+    }).catch(() => undefined)
+    return { ok: true as const }
+  },
+  buildLog: async ({ input, ctx }) => {
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('wms.audit.pickTask.start', 'Start pick task'),
+      resourceKind: 'wms.pickTask',
+      resourceId: input?.id ?? null,
+      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+    }
+  },
+}
+
+async function loadPickBalances(
+  em: EntityManager,
+  scope: Scope,
+  task: PickTask,
+  packLocationId: string,
+) {
+  const preview = await findPackBalance(em, scope, {
+    warehouseId: relationId(task.warehouse) ?? '',
+    locationId: packLocationId,
+    catalogVariantId: task.catalogVariantId,
+    lotId: task.lotId ?? null,
+    serialNumber: task.serialNumber ?? null,
+  }, false)
+  const balanceIds = [task.sourceBalanceId]
+  if (preview?.id && preview.id !== task.sourceBalanceId) balanceIds.push(preview.id)
+  balanceIds.sort()
+  const locked = new Map<string, InventoryBalance>()
+  for (const balanceId of balanceIds) locked.set(balanceId, await lockBalance(em, scope, balanceId))
+  const source = locked.get(task.sourceBalanceId)
+  if (!source) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+  const warehouseId = relationId(task.warehouse)
+  if (!warehouseId) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
+  const packResult = preview
+    ? { balance: locked.get(preview.id) ?? preview, created: false }
+    : await ensurePackBalance(em, scope, {
+      warehouseId,
+      locationId: packLocationId,
+      catalogVariantId: task.catalogVariantId,
+      lotId: task.lotId ?? null,
+      serialNumber: task.serialNumber ?? null,
+    })
+  return { source, pack: packResult.balance, packCreated: packResult.created }
+}
+
+const confirmPickTaskCommand: CommandHandler<PickTaskConfirmInput, ConfirmResponse> = {
+  id: 'wms.pick-tasks.confirm',
+  isUndoable: false,
+  async execute(rawInput, ctx) {
+    const parsed = pickTaskConfirmSchema.parse(rawInput ?? {})
+    if (parsed.quantityPicked !== undefined) {
+      throw new CrudHttpError(422, { error: 'confirm_requires_full_quantity' })
+    }
+    ensureTenantScope(ctx, parsed.tenantId)
+    ensureOrganizationScope(ctx, parsed.organizationId)
+    const scope: Scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const em = resolveEm(ctx)
+    const outcome = await runInTransaction(em, async (trx) => {
+      const { wave, task } = await lockParentThenTask(trx, ctx, parsed.id, scope)
+      const key = `pick-confirm:${task.id}:${task.movementAttempt}`
+      const stored = await findMovementByKey(trx, scope, key)
+      if (stored) return { replay: true as const, wave, task, movement: stored, reservation: null, source: null, pack: null, packCreated: false }
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'wms.pickTask',
+        resourceId: task.id,
+        current: task.updatedAt,
+        request: ctx.request ?? null,
+      })
+      await assertPickActor(ctx, task)
+      if (task.status !== 'open' && task.status !== 'in_progress') {
+        throw new CrudHttpError(409, { error: 'pick_not_actionable' })
+      }
+      const warehouseId = relationId(task.warehouse)
+      if (!warehouseId) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
+      const packLocation = await requirePackLocation(trx, ctx, warehouseId, scope)
+      const reservation = await findOneWithDecryption(
+        trx,
+        InventoryReservation,
+        { id: task.reservationId, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        scope,
+      )
+      if (!reservation) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+      const picked = toNumber(task.quantityRequested)
+      const { source, pack, packCreated } = await loadPickBalances(trx, scope, task, packLocation.id)
+      applyPickLedger({
+        reservation,
+        source,
+        pack,
+        packLocationId: packLocation.id,
+        picked,
+        requested: picked,
+      })
+      const movement = await writePickMovement(trx, scope, {
+        task,
+        warehouseId,
+        packLocationId: packLocation.id,
+        quantity: picked,
+        idempotencyKey: key,
+        performedBy: actorId(ctx),
+      })
+      task.quantityPicked = canonicalQuantity(picked)
+      task.status = 'done'
+      const tasks = await waveTasks(trx, scope, wave.id, task)
+      recomputeWaveStatus(wave, tasks)
+      await trx.flush()
+      return { replay: false as const, wave, task, movement, reservation, source, pack, packCreated }
+    })
+    if (!outcome.replay && outcome.reservation && outcome.source && outcome.pack) {
+      await emitUpdated(ctx, outcome.task, E.wms.pick_task)
+      await emitUpdated(ctx, outcome.wave, E.wms.pick_wave)
+      await emitUpdated(ctx, outcome.reservation, E.wms.inventory_reservation, inventoryReservationCrudIndexer, inventoryReservationCrudEvents)
+      await emitUpdated(ctx, outcome.source, E.wms.inventory_balance, inventoryBalanceCrudIndexer, inventoryBalanceCrudEvents)
+      const dataEngine = await dataEngineOf(ctx)
+      if (dataEngine) {
+        await emitCrudSideEffects({
+          dataEngine,
+          action: outcome.packCreated ? 'created' : 'updated',
+          entity: outcome.pack,
+          identifiers: {
+            id: outcome.pack.id,
+            organizationId: outcome.pack.organizationId,
+            tenantId: outcome.pack.tenantId,
+          },
+          indexer: inventoryBalanceCrudIndexer,
+          events: inventoryBalanceCrudEvents,
+        })
+        await emitCrudSideEffects({
+          dataEngine,
+          action: 'created',
+          entity: outcome.movement,
+          identifiers: {
+            id: outcome.movement.id,
+            organizationId: outcome.movement.organizationId,
+            tenantId: outcome.movement.tenantId,
+          },
+          indexer: inventoryMovementCrudIndexer,
+          events: inventoryMovementCrudEvents,
+        })
+      }
+      await emitWmsEvent('wms.pick_task.completed', {
+        pickTaskId: outcome.task.id,
+        movementId: outcome.movement.id,
+        quantity: outcome.task.quantityPicked,
+        tenantId: outcome.task.tenantId,
+        organizationId: outcome.task.organizationId,
+      }).catch(() => undefined)
+    }
+    return { ok: true as const, movementId: outcome.movement.id, status: 'done' as const }
+  },
+  buildLog: async ({ input, result, ctx }) => {
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('wms.audit.pickTask.confirm', 'Confirm pick task'),
+      resourceKind: 'wms.pickTask',
+      resourceId: input?.id ?? null,
+      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      metadata: result?.movementId ? { movementId: result.movementId } : null,
+    }
+  },
+}
+
+const shortPickTaskCommand: CommandHandler<PickTaskShortInput, ShortResponse> = {
+  id: 'wms.pick-tasks.short',
+  isUndoable: false,
+  async execute(rawInput, ctx) {
+    const parsed = pickTaskShortSchema.parse(rawInput ?? {})
+    ensureTenantScope(ctx, parsed.tenantId)
+    ensureOrganizationScope(ctx, parsed.organizationId)
+    const scope: Scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const em = resolveEm(ctx)
+    const outcome = await runInTransaction(em, async (trx) => {
+      const { wave, task } = await lockParentThenTask(trx, ctx, parsed.id, scope)
+      const requested = toNumber(task.quantityRequested)
+      const picked = parsed.quantityPicked
+      if (picked < -QUANTITY_EPSILON || picked >= requested - QUANTITY_EPSILON) {
+        throw new CrudHttpError(422, { error: 'short_quantity_out_of_range' })
+      }
+      const pickedKey = canonicalQuantity(picked)
+      const key = `pick-short:${task.id}:${pickedKey}:${task.movementAttempt}`
+      if (picked <= QUANTITY_EPSILON) {
+        const stored = readZeroShort(task)
+        if (stored) return { replay: true as const, wave, task, response: stored, reservation: null, source: null, pack: null, packCreated: false, movement: null }
+      } else {
+        const stored = await findMovementByKey(trx, scope, key)
+        if (stored) {
+          return {
+            replay: true as const,
+            wave,
+            task,
+            response: {
+              ok: true as const,
+              status: 'short' as const,
+              shortQuantity: canonicalQuantity(requested - picked),
+              movementId: stored.id,
+            },
+            reservation: null,
+            source: null,
+            pack: null,
+            packCreated: false,
+            movement: stored,
+          }
+        }
+      }
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'wms.pickTask',
+        resourceId: task.id,
+        current: task.updatedAt,
+        request: ctx.request ?? null,
+      })
+      await assertPickActor(ctx, task)
+      if (task.status !== 'open' && task.status !== 'in_progress') {
+        throw new CrudHttpError(409, { error: 'pick_not_actionable' })
+      }
+      const warehouseId = relationId(task.warehouse)
+      if (!warehouseId) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
+      const packLocation = await requirePackLocation(trx, ctx, warehouseId, scope)
+      const reservation = await findOneWithDecryption(
+        trx,
+        InventoryReservation,
+        { id: task.reservationId, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        scope,
+      )
+      if (!reservation) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+      const loaded = picked > QUANTITY_EPSILON
+        ? await loadPickBalances(trx, scope, task, packLocation.id)
+        : { source: await lockBalance(trx, scope, task.sourceBalanceId), pack: null, packCreated: false }
+      const { source, pack, packCreated } = loaded
+      applyPickLedger({
+        reservation,
+        source,
+        pack,
+        packLocationId: packLocation.id,
+        picked,
+        requested,
+      })
+      const movement = picked > QUANTITY_EPSILON
+        ? await writePickMovement(trx, scope, {
+          task,
+          warehouseId,
+          packLocationId: packLocation.id,
+          quantity: picked,
+          idempotencyKey: key,
+          performedBy: actorId(ctx),
+          reason: parsed.reason ?? null,
+        })
+        : null
+      const response: ShortResponse = {
+        ok: true,
+        status: 'short',
+        shortQuantity: canonicalQuantity(requested - picked),
+        movementId: movement?.id ?? null,
+      }
+      task.quantityPicked = pickedKey
+      task.status = 'short'
+      if (!movement) {
+        task.zeroShortResult = {
+          movementAttempt: task.movementAttempt,
+          quantityPicked: '0',
+          response,
+        }
+      }
+      const tasks = await waveTasks(trx, scope, wave.id, task)
+      recomputeWaveStatus(wave, tasks)
+      await trx.flush()
+      return { replay: false as const, wave, task, response, reservation, source, pack, packCreated, movement }
+    })
+    if (!outcome.replay && outcome.reservation && outcome.source) {
+      await emitUpdated(ctx, outcome.task, E.wms.pick_task)
+      await emitUpdated(ctx, outcome.wave, E.wms.pick_wave)
+      await emitUpdated(ctx, outcome.reservation, E.wms.inventory_reservation, inventoryReservationCrudIndexer, inventoryReservationCrudEvents)
+      await emitUpdated(ctx, outcome.source, E.wms.inventory_balance, inventoryBalanceCrudIndexer, inventoryBalanceCrudEvents)
+      const dataEngine = await dataEngineOf(ctx)
+      if (dataEngine && outcome.pack) {
+        await emitCrudSideEffects({
+          dataEngine,
+          action: outcome.packCreated ? 'created' : 'updated',
+          entity: outcome.pack,
+          identifiers: {
+            id: outcome.pack.id,
+            organizationId: outcome.pack.organizationId,
+            tenantId: outcome.pack.tenantId,
+          },
+          indexer: inventoryBalanceCrudIndexer,
+          events: inventoryBalanceCrudEvents,
+        })
+      }
+      if (dataEngine && outcome.movement) {
+        await emitCrudSideEffects({
+          dataEngine,
+          action: 'created',
+          entity: outcome.movement,
+          identifiers: {
+            id: outcome.movement.id,
+            organizationId: outcome.movement.organizationId,
+            tenantId: outcome.movement.tenantId,
+          },
+          indexer: inventoryMovementCrudIndexer,
+          events: inventoryMovementCrudEvents,
+        })
+      }
+      await emitWmsEvent('wms.pick_task.shorted', {
+        pickTaskId: outcome.task.id,
+        quantityPicked: outcome.task.quantityPicked,
+        quantityShort: outcome.response.shortQuantity,
+        tenantId: outcome.task.tenantId,
+        organizationId: outcome.task.organizationId,
+      }).catch(() => undefined)
+    }
+    return outcome.response
+  },
+  buildLog: async ({ input, result, ctx }) => {
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('wms.audit.pickTask.short', 'Short pick task'),
+      resourceKind: 'wms.pickTask',
+      resourceId: input?.id ?? null,
+      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      metadata: result ? { movementId: result.movementId, shortQuantity: result.shortQuantity } : null,
+    }
+  },
+}
+
+registerCommand(withRequiredFeatures(assignPickTaskCommand, [['wms.manage_pick_waves']]))
+registerCommand(withRequiredFeatures(startPickTaskCommand, [['wms.execute_picks'], ['wms.manage_pick_waves']]))
+registerCommand(withRequiredFeatures(confirmPickTaskCommand, [['wms.execute_picks'], ['wms.manage_pick_waves']]))
+registerCommand(withRequiredFeatures(shortPickTaskCommand, [['wms.execute_picks'], ['wms.manage_pick_waves']]))

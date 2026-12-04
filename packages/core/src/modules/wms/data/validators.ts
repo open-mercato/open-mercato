@@ -804,5 +804,35 @@ export const pickTaskListQuerySchema = z.object({
 
 export type PickWaveCreateInput = z.infer<typeof pickWaveCreateSchema>
 export type PickWaveUpdateInput = z.infer<typeof pickWaveUpdateSchema>
+export const pickTaskAssignSchema = scopedSchema.extend({
+  id: uuid(),
+  assignedTo: uuid(),
+})
+
+export const pickTaskStartSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
+export const pickTaskConfirmSchema = scopedSchema.extend({
+  id: uuid(),
+  locationCode: z.string().trim().min(1).optional(),
+  lotNumber: z.string().trim().min(1).optional(),
+  idempotencyKey: z.string().trim().min(1).max(200).optional(),
+  quantityPicked: z.unknown().optional(),
+})
+
+export const pickTaskShortSchema = scopedSchema.extend({
+  id: uuid(),
+  quantityPicked: numericQuantity,
+  reason: z.string().trim().min(1).max(200).optional(),
+  locationCode: z.string().trim().min(1).optional(),
+  lotNumber: z.string().trim().min(1).optional(),
+  idempotencyKey: z.string().trim().min(1).max(200).optional(),
+})
+
 export type PickWaveReleaseInput = z.infer<typeof pickWaveReleaseSchema>
 export type PickWaveCancelInput = z.infer<typeof pickWaveCancelSchema>
+export type PickTaskAssignInput = z.infer<typeof pickTaskAssignSchema>
+export type PickTaskStartInput = z.infer<typeof pickTaskStartSchema>
+export type PickTaskConfirmInput = z.infer<typeof pickTaskConfirmSchema>
+export type PickTaskShortInput = z.infer<typeof pickTaskShortSchema>
