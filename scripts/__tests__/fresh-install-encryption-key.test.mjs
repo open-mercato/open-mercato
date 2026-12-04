@@ -74,6 +74,19 @@ for (const [name, helper] of helpers) {
     })
   }
 
+  for (const [label, line, filled] of [
+    ['a double-quoted empty key', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=""', FILLED],
+    ["a single-quoted empty key", "TENANT_DATA_ENCRYPTION_FALLBACK_KEY=''", FILLED],
+    ['an export-prefixed empty key', 'export TENANT_DATA_ENCRYPTION_FALLBACK_KEY=', `export ${FILLED}`],
+  ]) {
+    test(`${name}: ${label} line is filled`, async () => {
+      const { envPath } = tempEnv(`DATABASE_URL=postgres://x\n${line}\nZ=last\n`)
+      const result = await helper.fillFreshInstallEncryptionKey({ envPath, env: {}, inspectDatabase: emptyDatabase, randomSource: fixedRandom, log: quiet })
+      assert.equal(result.status, 'filled')
+      assert.equal(fs.readFileSync(envPath, 'utf8'), `DATABASE_URL=postgres://x\n${filled}\nZ=last\n`)
+    })
+  }
+
   test(`${name}: a database that holds a tenant gets no key, unless it is a reinstall`, async () => {
     const { envPath } = tempEnv()
     const hasTenant = async () => 'has-tenant'

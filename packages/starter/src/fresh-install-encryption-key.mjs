@@ -31,7 +31,7 @@ function parseBoolean(value) {
 }
 
 function keyLinePattern() {
-  return new RegExp(`^(${FRESH_INSTALL_KEY_NAME}=)[ \\t]*(\\r?)$`, 'm')
+  return new RegExp(`^((?:export[ \\t]+)?${FRESH_INSTALL_KEY_NAME}=)[ \\t]*(?:""|'')?[ \\t]*(\\r?)$`, 'm')
 }
 
 function readFileSettings(envPath) {
