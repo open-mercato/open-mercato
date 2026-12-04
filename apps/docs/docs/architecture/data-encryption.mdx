@@ -41,13 +41,16 @@ This document outlines the data-encryption architecture so module owners can wir
 - `VAULT_REQUEST_TIMEOUT_MS`, `VAULT_RECOVERY_COOLDOWN_MS` – request time limit and recovery interval after a transient failure. The defaults are 1,000 ms and 30,000 ms, respectively.
 - Fallback secrets (used when Vault is down or missing): `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, then legacy `TENANT_DATA_ENCRYPTION_KEY`. Auth/session secrets are intentionally excluded. The built-in dev fallback requires `ALLOW_DERIVED_KMS_FALLBACK=true`; production without a dedicated fallback secret falls back to the noop KMS.
 
-### Planned application KMS providers
+### Application KMS drivers
 
-Vault is the current default when tenant encryption is enabled and the deployment provides `VAULT_ADDR` and `VAULT_TOKEN`. Continue to use the [Vault setup guide](../user-guide/encryption.mdx#vault-setup-kms) for existing deployments.
+Apps register KMS driver packages in `src/providers/kms.ts` (`kmsDrivers`), alongside the cache and queue registrations, and select one with `OM_KMS_DRIVER=<id>`. The host contract lives in `@open-mercato/shared/lib/encryption/kms-driver` (`defineKmsDriver`, `defineKmsDriverRegistration`). Both app templates ship the default `@open-mercato/kms-driver-vault` registration (`open-mercato/vault`).
 
-The [KMS driver proposal](https://github.com/open-mercato/open-mercato/pull/10670) places app-owned registrations in `src/providers/kms.ts`, alongside cache and queue registrations. A shared early bootstrap will resolve the selected KMS driver for the web app, workers, scheduler, setup, and key-consuming CLI commands. The initial release would ship `@open-mercato/kms-driver-vault` as the default in both app templates. The proposal also specifies an opt-in OpenBao package with a runnable Testcontainers QA suite and commented Compose examples. Enterprise cloud providers would install separately through the same OSS registry.
+- **Selector unset (default)** – nothing changes: `TENANT_DATA_ENCRYPTION`, `VAULT_*` and the fallback secrets select Vault, the derived key or no encryption exactly as before. The legacy path uses the same extracted Vault client through the `HashicorpVaultKmsService` compatibility export.
+- **Selector set** – the web app, workers, scheduler, setup, key-consuming CLI commands and the encryption preflight resolve the registration, check its static `package.json` metadata (contract version, id, edition) before importing driver code, validate its settings, start it within `OM_KMS_DRIVER_STARTUP_TIMEOUT_MS` and run its readiness probe. Any failure stops the process instead of falling back. `createKmsService()` and the `kmsService` DI key return the same initialized handle.
+- **Explicit-driver safety** – a selected driver returns `null` only for a proven absent key. Timeouts, denied access or invalid keys throw `KMS_UNAVAILABLE`, so a protected write fails rather than landing as plaintext or under another key. `/api/healthz` reports `503` while the selected driver's bounded readiness probe fails; the response shape is unchanged.
+- **Editions** – drivers declaring `edition: "enterprise"` require Enterprise activation (`OM_ENABLE_ENTERPRISE_MODULES`). The `open-mercato/` id namespace is reserved for `@open-mercato/*` packages.
 
-The planned packaging change preserves existing `VAULT_*` settings, Vault key paths, and stored keys. Current installations can keep their configuration. When released, the package change itself will require no key rotation or database migration.
+Packaging Vault changes no `VAULT_*` setting, key path or stored key, and requires no key rotation or database migration. The opt-in OpenBao package and the Enterprise cloud drivers follow the [KMS driver specification](https://github.com/open-mercato/open-mercato/pull/10670) as separate releases.
 
 ## Data flow
 

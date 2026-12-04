@@ -674,7 +674,12 @@ const rotateEncryptionKey: ModuleCli = {
       failCli('Unable to access raw connection; aborting.')
     }
 
-    const encryptionService = new TenantDataEncryptionService(em as any, { kms: providers?.kms ?? createKmsService(), isolatedKeyCache: Boolean(providers) })
+    const tenantMaps = getDefaultEncryptionMaps(await resolveEncryptionMapModules()).filter((map) => map.keyScope !== 'system')
+    const encryptionService = new TenantDataEncryptionService(em, {
+      kms: providers?.kms ?? createKmsService(),
+      isolatedKeyCache: Boolean(providers),
+      defaultEncryptionMaps: tenantMaps,
+    })
     const oldKms = providers ? providers.previousKms : rotate && oldKey ? new DerivedKeyKmsService(oldKey) : null
     if (!encryptionService.isEnabled()) {
       failCli('Encryption service is not enabled (KMS unhealthy or no DEK). Aborting.')
@@ -751,7 +756,7 @@ const rotateEncryptionKey: ModuleCli = {
     // once per tenant instead, and report what a real run would rewrite.
     //
     // The tenant id IS the key id here: this command skips every system-scoped
-    // entity above, and its service is built without `defaultEncryptionMaps`, so
+    // entity above, and its service receives only tenant-scoped module declarations, so
     // no map it sees can resolve to a `system:<entityId>` key.
     const dekAvailability = new Map<string, boolean>()
     const hasExistingDek = async (tenantId: string): Promise<boolean> => {
@@ -888,7 +893,8 @@ const rotateEncryptionKey: ModuleCli = {
           if (rule.hashField) {
             const resolvedHash = resolveProperty(meta, rule.hashField)
             const hashCol = resolvedHash?.columnName
-            const hashValue = lookupOverrides.get(rule.hashField) ?? (encrypted as any)[rule.hashField]
+            const policyHash = encrypted[rule.hashField]
+            const hashValue = policyHash === null ? null : lookupOverrides.get(rule.hashField) ?? policyHash
             if (hashCol && hashValue !== undefined && hashValue !== row[hashCol]) {
               updates[hashCol] = formatValueForColumn(resolvedHash?.prop, hashValue)
             }

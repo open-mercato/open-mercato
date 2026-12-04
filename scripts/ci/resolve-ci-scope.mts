@@ -499,6 +499,8 @@ const TYPECHECK_FILE_PATTERN =
   /(?:\.(?:[cm]?[tj]sx?|json|css|sql)|(?:^|\/)(?:yarn\.lock|\.yarnrc\.yml))$/i
 const AUTH_RATE_LIMIT_MODULES = new Set(['auth', 'customer_accounts', 'ratelimit_probe'])
 const CONFIGS_OMITTED_MODULES = new Set(['entities', 'configs'])
+const REDIS_TEST_MODULES = new Set(['customer_accounts'])
+const REDIS_TEST_MODULE_PATH_PREFIXES = [...REDIS_TEST_MODULES].map((moduleId) => `packages/core/src/modules/${moduleId}/`)
 
 function isRootUnitTestInfraPath(file: string): boolean {
   return ROOT_UNIT_TEST_INFRA_PATHS.some((entry) => (typeof entry === 'string' ? file === entry : entry.test(file)))
@@ -532,11 +534,13 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
 
   const runRedisTests =
     runFullUnitTests ||
+    input.areaModules.some((moduleId) => REDIS_TEST_MODULES.has(moduleId)) ||
     nonIntegrationFiles.some(
       (file) =>
         file.startsWith('packages/cache/') ||
         file.startsWith('packages/queue/') ||
         file.startsWith('packages/shared/src/lib/crud/') ||
+        REDIS_TEST_MODULE_PATH_PREFIXES.some((prefix) => file.startsWith(prefix)) ||
         file === 'package.json' ||
         file === 'yarn.lock' ||
         file === 'jest.config.base.cjs',

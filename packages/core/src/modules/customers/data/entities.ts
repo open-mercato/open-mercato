@@ -10,6 +10,7 @@ export type CustomerEntityKind = 'person' | 'company'
 export type CustomerAddressFormat = 'line_first' | 'street_first'
 
 @Entity({ tableName: 'customer_entities' })
+@Index({ name: 'customer_entities_primary_email_hash_idx', properties: ['tenantId', 'organizationId', 'primaryEmailHash'] })
 @Index({ name: 'customer_entities_org_tenant_kind_idx', properties: ['organizationId', 'tenantId', 'kind'] })
 @Index({
   name: 'customer_entities_phone_digits_hash_org_idx',
@@ -36,7 +37,7 @@ export type CustomerAddressFormat = 'line_first' | 'street_first'
     `create index "idx_ce_tenant_person_id" on "customer_entities" ("tenant_id", "id") where deleted_at is null and kind = 'person'`,
 })
 export class CustomerEntity {
-  [OptionalProps]?: 'isActive' | 'createdAt' | 'updatedAt' | 'deletedAt'
+  [OptionalProps]?: 'isActive' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'primaryEmailHash'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -64,6 +65,9 @@ export class CustomerEntity {
 
   @Property({ name: 'primary_email', type: 'text', nullable: true })
   primaryEmail?: string | null
+
+  @Property({ name: 'primary_email_hash', type: 'text', nullable: true, hidden: true })
+  primaryEmailHash: string | null = null
 
   @Property({ name: 'primary_phone', type: 'text', nullable: true })
   primaryPhone?: string | null
@@ -284,14 +288,16 @@ export class CustomerPersonCompanyLink {
 }
 
 @Entity({ tableName: 'customer_companies' })
+@Index({ name: 'customer_companies_domain_hash_idx', properties: ['tenantId', 'organizationId', 'domainHash'] })
 @Index({ name: 'customer_companies_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
+@Index({ name: 'customer_companies_parent_company_idx', properties: ['parentCompanyId', 'tenantId', 'organizationId'] })
 @Index({
   name: 'idx_customer_companies_entity_id',
   expression:
     `create index "idx_customer_companies_entity_id" on "customer_companies" ("entity_id")`,
 })
 export class CustomerCompanyProfile {
-  [OptionalProps]?: 'createdAt' | 'updatedAt'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'domainHash'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -310,6 +316,9 @@ export class CustomerCompanyProfile {
 
   @Property({ name: 'domain', type: 'text', nullable: true })
   domain?: string | null
+
+  @Property({ name: 'domain_hash', type: 'text', nullable: true, hidden: true })
+  domainHash: string | null = null
 
   @Property({ name: 'website_url', type: 'text', nullable: true })
   websiteUrl?: string | null
@@ -338,6 +347,14 @@ export class CustomerCompanyProfile {
   })
   entity!: CustomerEntity
 
+  @ManyToOne(() => CustomerEntity, {
+    fieldName: 'parent_company_id',
+    nullable: true,
+    mapToPk: true,
+    deleteRule: 'restrict',
+    updateRule: 'cascade',
+  })
+  parentCompanyId?: string | null
 }
 
 @Entity({ tableName: 'customer_deals' })
@@ -829,6 +846,18 @@ export class CustomerAddress {
 
   @Property({ name: 'name', type: 'text', nullable: true })
   name?: string | null
+
+  /**
+   * Contact details that belong to the address book entry, additive per
+   * `.ai/specs/2026-08-10-address-contact-and-tax-fields.md` Phase 3: who to
+   * call about a delivery to this address. No tax-id column here — the
+   * customer entity stays master of that identifier.
+   */
+  @Property({ name: 'recipient_name', type: 'text', nullable: true })
+  recipientName?: string | null
+
+  @Property({ name: 'phone', type: 'text', nullable: true })
+  phone?: string | null
 
   @Property({ name: 'purpose', type: 'text', nullable: true })
   purpose?: string | null

@@ -29,6 +29,7 @@ import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/us
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
+import { CompanyHierarchySection } from '../../../../components/detail/CompanyHierarchySection'
 import { CompanyPeopleSection, type CompanyPersonSummary } from '../../../../components/detail/CompanyPeopleSection'
 import type { TagSummary } from '../../../../components/detail/types'
 import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
@@ -40,6 +41,7 @@ import { useDealsAccess } from '../../../../components/detail/useDealsAccess'
 import { usePeopleAccess } from '../../../../components/detail/usePeopleAccess'
 import { CompanyKpiBar } from '../../../../components/detail/CompanyKpiBar'
 import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../../components/detail/ScheduleActivityDialog'
+import { resolveActivityStartOnDay } from '../../../../components/detail/schedule/useScheduleFormState'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
 import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
 import {
@@ -99,12 +101,13 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)
+  const [hierarchyRefreshKey, setHierarchyRefreshKey] = React.useState(0)
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
   const { organizationId } = useOrganizationScopeDetail()
   const formSchema = React.useMemo(() => createCompanyEditSchema(), [])
-  const formFields = React.useMemo(() => createCompanyEditFields(t), [t])
-  const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t), [t])
+  const formFields = React.useMemo(() => createCompanyEditFields(t, { includeParentCompany: true }), [t])
+  const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, { includeParentCompany: true }), [t])
   const initialValues = React.useMemo(
     () => (data ? mapCompanyOverviewToFormValues(data) : undefined),
     [data],
@@ -251,6 +254,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     handleCancelActivity,
   } = usePlannedActivities({
     scope: { entityId: currentCompanyId ?? id ?? '' },
+    includeTasks: true,
     runMutationWithContext,
     logContext: 'customers.companies-v2',
     onAfterChange: refreshCompany,
@@ -319,8 +323,11 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     setScheduleDialogOpen(true)
   }, [])
 
-  const openNewScheduleDialog = React.useCallback(() => {
-    setScheduleEditData(null)
+  const openNewScheduleDialog = React.useCallback((selectedDate?: unknown) => {
+    setScheduleEditData(selectedDate instanceof Date ? {
+      id: '',
+      scheduledAt: resolveActivityStartOnDay('meeting', selectedDate).toISOString(),
+    } : null)
     setScheduleDialogOpen(true)
   }, [])
 
@@ -417,7 +424,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
       try {
         let payload: Record<string, unknown>
         try {
-          payload = buildCompanyEditPayload(values, organizationId, locale)
+          payload = buildCompanyEditPayload(values, organizationId, locale, {
+            initialParentCompanyId: initialValues?.parentCompanyId,
+          })
         } catch (err) {
           if (err instanceof Error) {
             if (err.message === 'DISPLAY_NAME_REQUIRED') {
@@ -432,13 +441,14 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           throw err
         }
         await updateCrud('customers/companies', payload)
+        setHierarchyRefreshKey((current) => current + 1)
         flash(t('customers.companies.form.updateSuccess', 'Company updated.'), 'success')
         await loadData()
       } finally {
         setIsSaving(false)
       }
     },
-    [loadData, locale, organizationId, t],
+    [initialValues, loadData, locale, organizationId, t],
   )
 
   // Save handler (triggers form submit via ref)
@@ -590,6 +600,10 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                     translator={detailTranslator}
                     runGuardedMutation={runMutationWithContext}
                   />
+                )}
+
+                {activeTab === 'hierarchy' && (
+                  <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={hierarchyRefreshKey} />
                 )}
 
                 {activeTab === 'deals' && canViewDeals && (
