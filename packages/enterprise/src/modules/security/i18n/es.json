@@ -288,6 +288,7 @@
   "security.api.errors.tenantContextRequired": "Se requiere el contexto del tenant.",
   "security.api.errors.tenantIdRequired": "Se requiere el ID del tenant.",
   "security.api.errors.tenantNotFound": "Tenant no encontrado.",
+  "security.api.errors.tenantWideAuthorityRequired": "La configuración de seguridad de todo el inquilino requiere acceso a todas las organizaciones.",
   "security.api.errors.totpSetupSessionExpired": "La sesión de configuración de TOTP ha expirado.",
   "security.api.errors.totpSetupSessionNotFound": "No se encontró la sesión de configuración de TOTP.",
   "security.api.errors.userIdRequired": "Se requiere el ID del usuario.",

@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -82,6 +82,35 @@ describe('CreateCatalogProductPage media readiness', () => {
     rerender(<CreateCatalogProductPage />)
     expect(mockForm).toMatchObject({ isLoading: false, readOnly: false })
     expect(mockForm?.contentHeader).toBeUndefined()
+  })
+
+  it('saves both prices when the form has not yet rendered the edits', async () => {
+    readApiResultMock.mockResolvedValueOnce({ items: [
+      { id: 'regular', code: 'regular', title: 'Regular', displayMode: 'excluding-tax', currencyCode: 'USD' },
+      { id: 'sale', code: 'sale', title: 'Sale', displayMode: 'excluding-tax', currencyCode: 'USD' },
+    ] } as never)
+    await act(async () => { render(<CreateCatalogProductPage />) })
+    const form = mockForm!
+    const values = { ...form.initialValues, title: 'Product with two prices' }
+    const setValue = jest.fn()
+    const builder = form.groups[0].component!({ values, setValue, errors: {} } as CrudFormGroupComponentProps)
+    const { container, getByRole } = render(<>{builder}</>)
+    fireEvent.click(getByRole('button', { name: 'Variants' }))
+    const [regularInput, saleInput] = within(container).getAllByPlaceholderText('0.00')
+
+    fireEvent.input(regularInput, { target: { value: '20' } })
+    fireEvent.input(saleInput, { target: { value: '0' } })
+
+    expect(setValue).toHaveBeenLastCalledWith('variants', [
+      expect.objectContaining({ prices: { regular: { amount: '20' }, sale: { amount: '0' } } }),
+    ])
+    await act(async () => { await form.onSubmit(values) })
+    expect(createCrudMock).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({
+      priceKindId: 'regular', unitPriceNet: '20',
+    }))
+    expect(createCrudMock).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({
+      priceKindId: 'sale', unitPriceNet: '0',
+    }))
   })
 
   it.each(['success', 'HTTP failure', 'transit failure', 'short acknowledgement'] as const)(

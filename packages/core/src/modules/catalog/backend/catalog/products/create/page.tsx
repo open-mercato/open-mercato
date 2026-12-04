@@ -50,6 +50,7 @@ import {
   type ProductMediaItem,
 } from "@open-mercato/core/modules/catalog/components/products/ProductMediaManager";
 import { ProductCategorizeSection } from "@open-mercato/core/modules/catalog/components/products/ProductCategorizeSection";
+import { VariantPriceInput } from "@open-mercato/core/modules/catalog/components/products/VariantPriceInput";
 import {
   PRODUCT_FORM_STEPS,
   type PriceKindSummary,
@@ -233,6 +234,24 @@ function readInboxProductDraft(): InboxProductDraft | null {
   }
 }
 
+type VariantPriceEdits = Map<string, Map<string, string>>;
+
+function applyVariantPriceEdits(variants: VariantDraft[], edits: VariantPriceEdits): VariantDraft[] {
+  if (!edits.size) return variants;
+
+  return variants.map((variant) => {
+    const variantEdits = edits.get(variant.id);
+    if (!variantEdits) return variant;
+
+    const prices = { ...variant.prices };
+    for (const [priceKindId, amount] of variantEdits) {
+      if (amount === "") delete prices[priceKindId];
+      else prices[priceKindId] = { amount };
+    }
+    return { ...variant, prices };
+  });
+}
+
 export default function CreateCatalogProductPage() {
   const t = useT();
   const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups();
@@ -252,6 +271,7 @@ export default function CreateCatalogProductPage() {
   }, [fromInboxAction]);
 
   const initialValuesRef = React.useRef<ProductFormValues | null>(null);
+  const variantPriceEditsRef = React.useRef<VariantPriceEdits>(new Map());
   const mediaUploadingRef = React.useRef(false);
   const handleMediaUploadingChange = React.useCallback((isUploading: boolean) => {
     mediaUploadingRef.current = isUploading;
@@ -359,6 +379,7 @@ export default function CreateCatalogProductPage() {
             setValue={setValue}
             errors={errors}
             priceKinds={priceKinds}
+            variantPriceEditsRef={variantPriceEditsRef}
             taxRates={taxRates}
             requiredFieldIds={requiredFieldIds}
             onMediaUploadingChange={handleMediaUploadingChange}
@@ -639,14 +660,16 @@ export default function CreateCatalogProductPage() {
               }));
             }
 
-            const variantDrafts =
-              (Array.isArray(formValues.variants) && formValues.variants.length
+            const variantDrafts = applyVariantPriceEdits(
+              Array.isArray(formValues.variants) && formValues.variants.length
                 ? formValues.variants
                 : [
                     createVariantDraft(formValues.taxRateId ?? null, {
                       isDefault: true,
                     }),
-                  ]) ?? [];
+                  ],
+              variantPriceEditsRef.current,
+            );
             const priceRequests: VariantPriceRequest[] = [];
             for (const variant of variantDrafts) {
               const { resolvedVariantTaxRateId, resolvedVariantTaxRate } =
@@ -892,6 +915,7 @@ type ProductBuilderProps = {
   setValue: (id: string, value: unknown) => void;
   errors: Record<string, string>;
   priceKinds: PriceKindSummary[];
+  variantPriceEditsRef: React.RefObject<VariantPriceEdits>;
   taxRates: TaxRateSummary[];
   requiredFieldIds?: ReadonlySet<string>;
   onMediaUploadingChange: (isUploading: boolean) => void;
@@ -1051,6 +1075,7 @@ function ProductBuilder({
   setValue,
   errors,
   priceKinds,
+  variantPriceEditsRef,
   taxRates,
   requiredFieldIds,
   onMediaUploadingChange,
@@ -1263,25 +1288,16 @@ function ProductBuilder({
 
   const setVariantPrice = React.useCallback(
     (variantId: string, priceKindId: string, amount: string) => {
-      if (amount.trim().startsWith("-")) return;
-      const next = (Array.isArray(values.variants) ? values.variants : []).map(
-        (variant) => {
-          if (variant.id !== variantId) return variant;
-          const nextPrices = { ...(variant.prices ?? {}) };
-          if (amount === "") {
-            delete nextPrices[priceKindId];
-          } else {
-            nextPrices[priceKindId] = { amount };
-          }
-          return {
-            ...variant,
-            prices: nextPrices,
-          };
-        },
+      const edits = variantPriceEditsRef.current;
+      const variantEdits = edits.get(variantId) ?? new Map<string, string>();
+      variantEdits.set(priceKindId, amount);
+      edits.set(variantId, variantEdits);
+      setValue(
+        "variants",
+        applyVariantPriceEdits(Array.isArray(values.variants) ? values.variants : [], edits),
       );
-      setValue("variants", next);
     },
-    [values.variants, setValue],
+    [values.variants, setValue, variantPriceEditsRef],
   );
 
   const markDefaultVariant = React.useCallback(
@@ -1808,18 +1824,11 @@ function ProductBuilder({
                             <span className="text-xs text-muted-foreground">
                               {kind.currencyCode ?? "—"}
                             </span>
-                            <Input
-                              type="text"
-                              inputMode="decimal"
-                              value={variant.prices?.[kind.id]?.amount ?? ""}
-                              onChange={(event) =>
-                                setVariantPrice(
-                                  variant.id,
-                                  kind.id,
-                                  event.target.value,
-                                )
+                            <VariantPriceInput
+                              amount={variant.prices?.[kind.id]?.amount ?? ""}
+                              onAmountChange={(amount) =>
+                                setVariantPrice(variant.id, kind.id, amount)
                               }
-                              placeholder="0.00"
                             />
                           </div>
                         </td>

@@ -51,6 +51,19 @@ In practice, reconstructing the original text from embeddings is difficult, but 
 3. Start the app; DEKs are created per tenant at `secret/data/tenant_key_<tenantId>`.
 4. To pre-create a key manually (optional): `vault kv put secret/tenant_key_<tenantId> key=$(openssl rand -base64 32)`.
 
+### Selecting a KMS driver explicitly
+
+Both app templates register the packaged Vault driver in `src/providers/kms.ts`. Leaving `OM_KMS_DRIVER` unset keeps the behavior above. Upgraded deployments need no key rotation; verify that previously encrypted records still read before accepting writes.
+
+To make Vault (or another installed driver) authoritative with no fallback:
+
+1. Install the driver package as a direct app dependency and add its documented registration to `src/providers/kms.ts` (the Vault registration ships by default).
+2. Run `yarn generate` and rebuild the app.
+3. Set the same `OM_KMS_DRIVER` value on the web app, workers, scheduler and every CLI process that uses tenant keys, for example `OM_KMS_DRIVER=open-mercato/vault`, together with the driver's settings (`VAULT_*` for Vault).
+4. Restart every process. Startup fails with a configuration error when the id is unknown, the settings are invalid or the driver is unreachable; `/api/healthz` returns `503` while the driver is not ready.
+
+With an explicit driver a key-store outage fails protected writes instead of using the derived fallback key. Changing key custody (switching to a different driver for an existing database) is a separate maintenance operation: keep a recoverable backup and the old keys, pause writers, and follow the target driver's adoption procedure.
+
 ## Define encryption maps in code
 
 - Each owning module can declare default maps in a root `encryption.ts` file by exporting `defaultEncryptionMaps`:
@@ -237,6 +250,25 @@ yarn mercato customers phone-digests:backfill --tenant <tenant-uuid> --org <orga
 The dry run reports how many digests need updating. The write run stores digests for readable plaintext and encrypted phones and reports unreadable rows and concurrent edits. Resolve key or encryption-policy issues, then rerun to cover unreadable rows. Rerun after concurrent edits or after rotating the lookup pepper, while the application still accepts the previous pepper.
 
 The CRM phone check uses indexed matches as soon as they are available. During a rolling deployment, an older writer can change a phone while leaving its previous digest in place. With encryption disabled, the plaintext lookup checks the current digits regardless of the digest. With encryption enabled, lookup checks up to 500 of the newest contacts by creation time and, on a miss, up to 500 recently updated indexed contacts for a stale digest. After all older writers have stopped, rerun the backfill for each organization to restore indexed lookups for all readable phones.
+
+## Backfilling CRM email and company domain lookup hashes
+
+Stop older index workers before deploying the new application, or pause tenant and organization provisioning until those workers are replaced. Provisioning seeds the new rules automatically. Wait for every index worker to run the new release before activating rules on existing organizations or running the backfill.
+
+Set a strong, stable `LOOKUP_HASH_PEPPER` on all app and CLI instances. A Vault-only installation needs this dedicated secret alongside the data-encryption keys provided by Vault. The encryption fallback key can also serve as the pepper. The digest is deterministic across tenants in one installation, so equal values can be correlated by someone with access to the hash columns. Application queries scope matches to one tenant and organization.
+
+After installing the new schema, run the **Enable encrypted customer lookups** upgrade action for each affected organization. This updates the active policy so subsequent writes include a keyed lookup hash. If upgrade actions are unavailable, edit the two existing policies in **Configuration → Encryption** and set `primary_email_hash` as the hash field for `primary_email` and `domain_hash` for `domain`. Keep the other field rules when saving the policies.
+
+Preview the hash backfill, then run it.
+
+~~~bash
+yarn mercato customers lookup-hashes:backfill --tenant-id <tenantId> --organization-id <organizationId> --dry-run
+yarn mercato customers lookup-hashes:backfill --tenant-id <tenantId> --organization-id <organizationId>
+~~~
+
+Omit `--organization-id` to process a tenant's organizations, or both scope flags to process all organizations. The command fills missing hashes for both encrypted and previously plaintext values without rewriting the source fields. Re-run it after an interruption. It skips fields without an active encryption rule and reports scopes that need reconciliation, a configured pepper, or a key to decrypt existing rows. Until policy reconciliation and the backfill finish, exact matching may fall back to scanning the newest 500 candidate rows. New CRM writes leave the lookup digest blank if no keyed pepper is available.
+
+For a rollback, stop the app and workers before reverting the migration. The rollback removes the two managed hash rules and their upgrade-action records before dropping the columns. Resume the older release after the rollback completes.
 
 ## Backfilling system-scoped records
 

@@ -94,6 +94,7 @@ import {
   type ProductDeleteChildrenSnapshot,
   type ProductDeleteOwner,
 } from "./productDeleteChildren";
+import { PRODUCT_DELETE_NOT_FOUND } from "../lib/productDeleteNotFound";
 import { emitRelatedPriceChanges } from "./priceSideEffects";
 import { canonicalizeUnitCode } from "../lib/unitCodes";
 import {
@@ -2470,12 +2471,16 @@ const deleteProductCommand: CommandHandler<
     );
     if (!record) {
       const { translate } = await resolveTranslations();
-      throw new CrudHttpError(404, {
-        error: translate(
-          "catalog.products.errors.notFound",
-          "Catalog product not found",
-        ),
-      });
+      throw new CrudHttpError(
+        404,
+        {
+          error: translate(
+            "catalog.products.errors.notFound",
+            "Catalog product not found",
+          ),
+        },
+        { cause: PRODUCT_DELETE_NOT_FOUND },
+      );
     }
     const baseEm = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadProductSnapshot(baseEm, id);

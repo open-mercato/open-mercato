@@ -288,6 +288,7 @@
   "security.api.errors.tenantContextRequired": "Ein Tenant-Kontext ist erforderlich.",
   "security.api.errors.tenantIdRequired": "Eine Tenant-ID ist erforderlich.",
   "security.api.errors.tenantNotFound": "Tenant nicht gefunden.",
+  "security.api.errors.tenantWideAuthorityRequired": "Mandantenweite Sicherheitseinstellungen erfordern Zugriff auf alle Organisationen.",
   "security.api.errors.totpSetupSessionExpired": "Die TOTP-Einrichtungssitzung ist abgelaufen.",
   "security.api.errors.totpSetupSessionNotFound": "Die TOTP-Einrichtungssitzung wurde nicht gefunden.",
   "security.api.errors.userIdRequired": "Eine Benutzer-ID ist erforderlich.",
