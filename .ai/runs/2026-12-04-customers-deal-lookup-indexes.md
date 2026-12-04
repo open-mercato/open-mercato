@@ -38,6 +38,6 @@ Index definitions are the ones measured on the tier M dataset in the #11485 comm
 
 ### Phase 1: Indexes
 
-- [ ] 1.1 Declare both indexes on the entities
-- [ ] 1.2 Add the concurrent migration and update the customers snapshot
-- [ ] 1.3 Pin the declaration sites in the hot-path index guard test
+- [x] 1.1 Declare both indexes on the entities — 35e564f465
+- [x] 1.2 Add the concurrent migration and update the customers snapshot — 35e564f465
+- [x] 1.3 Pin the declaration sites in the hot-path index guard test — 35e564f465
