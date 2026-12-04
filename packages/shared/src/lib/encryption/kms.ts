@@ -76,6 +76,13 @@ export interface KmsService {
    */
   getTenantReadDeks?(tenantId: string): Promise<TenantDek[]>
   /**
+   * `true` when a `getTenantReadDeks` listing that returns is complete: the KMS throws on a
+   * dependency failure instead of returning a degraded list, so the current key was among the keys
+   * it listed. Set by the explicit-driver host; wrappers forward it. Optional: without it a caller
+   * treats the current key as in hand only when `getCachedTenantDek` returns one.
+   */
+  readonly readKeyListingIsComplete?: boolean
+  /**
    * The one key a write may use for this tenant, provisioning one when `createIfMissing` is set.
    * Optional: without it {@link resolveWriteDek} keeps the legacy selection. Only `resolveWriteDek`
    * consults it today; `TenantDataEncryptionService.getWriteDek` starts using it with the strict
