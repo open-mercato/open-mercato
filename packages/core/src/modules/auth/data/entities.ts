@@ -359,6 +359,19 @@ export class UserAcl {
   deletedAt?: Date | null
 }
 
+@Entity({ tableName: 'app_initializations' })
+@Unique({ name: 'app_initializations_name_unique', properties: ['name'] })
+export class AppInitialization {
+  @PrimaryKey({ type: 'uuid' })
+  id!: string
+
+  @Property({ type: 'text' })
+  name!: string
+
+  @Property({ name: 'completed_at', type: Date, nullable: true })
+  completedAt?: Date | null
+}
+
 @Entity({ tableName: 'user_consents' })
 @Unique({ properties: ['userId', 'tenantId', 'consentType'] })
 export class UserConsent {

@@ -1,10 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
   loadPersonCompanyLinks,
   summarizePersonCompanies,
@@ -26,6 +23,7 @@ import {
 import { loadPersonContext } from './context'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 const paramsSchema = z.object({
@@ -69,6 +67,9 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List linked companies for a person',
       responses: [{ status: 200, description: 'Linked company rows', schema: listResponseSchema }],
+      errors: [
+        { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
+      ],
     },
     POST: {
       summary: 'Link a company to a person',
@@ -82,7 +83,16 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   const { translate } = await resolveTranslations()
   try {
     const { id } = paramsSchema.parse({ id: ctx.params?.id })
-    const { em, person, profile } = await loadPersonContext(req, id)
+    const { auth, container, em, person, profile } = await loadPersonContext(req, id)
+    const rbac = container.resolve<RbacService>('rbacService')
+    const canViewCompanies = await rbac.userHasAllFeatures(
+      auth.sub,
+      ['customers.companies.view'],
+      { tenantId: person.tenantId, organizationId: person.organizationId },
+    )
+    if (!canViewCompanies) {
+      throw new CrudHttpError(403, { error: translate('customers.errors.access_denied', 'Access denied') })
+    }
     const links = await loadPersonCompanyLinks(em, person)
     const items = summarizePersonCompanies(profile, links).map((entry) => ({
       id: entry.linkId ?? entry.companyId,
@@ -106,25 +116,33 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   const { translate } = await resolveTranslations()
   try {
     const { id } = paramsSchema.parse({ id: ctx.params?.id })
-    const payload = createSchema.parse(await readJsonSafe(req, {}))
+    let payload = createSchema.parse(await readJsonSafe(req, {}))
     const { container, auth, selectedOrganizationId, em, person } = await loadPersonContext(req, id)
     if (!selectedOrganizationId) {
       throw new CrudHttpError(400, { error: translate('customers.errors.organization_required', 'Organization context is required') })
     }
     const guardUserId = resolveAuthActorId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.person',
-      resourceId: person.id,
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: payload,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.person',
+        resourceId: person.id,
+        operation: 'custom',
+        mutationPayload: payload,
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      payload = createSchema.parse(guardResult.modifiedPayload)
     }
 
     const commandInput = personCompanyLinkCreateSchema.parse({
@@ -151,19 +169,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
       },
     )
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.person',
-        resourceId: person.id,
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const freshEm = (container.resolve('em') as EntityManager).fork()
     const linkRecord = await findOneWithDecryption(

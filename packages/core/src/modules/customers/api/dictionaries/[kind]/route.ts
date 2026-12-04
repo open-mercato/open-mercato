@@ -5,7 +5,13 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { CommandExecuteResult } from '@open-mercato/shared/lib/commands/types'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { CustomerDictionaryEntry } from '../../../data/entities'
-import { mapDictionaryKind, resolveDictionaryActorId, resolveDictionaryRouteContext } from '../context'
+import {
+  assertCustomerDictionaryReadAccess,
+  mapDictionaryKind,
+  paramsSchema,
+  resolveDictionaryActorId,
+  resolveDictionaryRouteContext,
+} from '../context'
 import { createDictionaryCacheKey, createDictionaryCacheTags, invalidateDictionaryCache, DICTIONARY_CACHE_TTL_MS } from '../cache'
 import { loadCustomerSettings } from '../../../commands/settings'
 import {
@@ -15,10 +21,7 @@ import {
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { loadRoleTypeUsageMap, resolveRoleTypeUsageKey } from '../../../lib/roleTypeUsage'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -40,6 +43,7 @@ const postSchema = z.object({
   color: colorSchema.or(z.null()).optional(),
   icon: iconSchema.or(z.null()).optional(),
   behavior: calendarEventTypeBehaviorSchema.nullable().optional(),
+  createOnly: z.boolean().optional(),
 })
 
 const querySchema = z.object({
@@ -50,7 +54,7 @@ const querySchema = z.object({
 })
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['customers.people.view'] },
+  GET: { requireAuth: true },
   POST: { requireAuth: true, requireFeatures: ['customers.settings.manage'] },
 }
 
@@ -61,10 +65,20 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
       organizationId: url.searchParams.get('organizationId') ?? undefined,
       labels: url.searchParams.get('labels') ?? undefined,
     })
-    const { translate, em, organizationId, readableOrganizationIds, tenantId, cache, container } = await resolveDictionaryRouteContext(req, {
+    const { auth, translate, em, organizationId, readableOrganizationIds, tenantId, cache, container } = await resolveDictionaryRouteContext(req, {
       selectedId: query.organizationId ?? undefined,
     })
-    const { kind, mappedKind } = mapDictionaryKind(ctx.params?.kind)
+    const parsedKind = paramsSchema.safeParse({ kind: ctx.params?.kind })
+    const resolvedKind = parsedKind.success ? mapDictionaryKind(parsedKind.data.kind) : null
+    await assertCustomerDictionaryReadAccess({
+      container,
+      auth,
+      tenantId,
+      organizationId,
+      translate,
+      mappedKind: resolvedKind?.mappedKind,
+    })
+    const { kind, mappedKind } = resolvedKind ?? mapDictionaryKind(ctx.params?.kind)
     const localizeResponse = async (body: z.infer<typeof dictionaryCacheResponseSchema>) => {
       if (query.labels === 'base') return body
       const { resolveLocale } = getTranslationOverlayPlugin()
@@ -216,21 +230,29 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
       throw new CrudHttpError(400, { error: context.translate('customers.errors.organization_required', 'Organization context is required') })
     }
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
-    const body = postSchema.parse(await readJsonSafe(req, {}))
+    let body = postSchema.parse(await readJsonSafe(req, {}))
     const guardUserId = resolveDictionaryActorId(context.auth)
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.dictionary_entry',
-      resourceId: '',
-      operation: 'create',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: body,
+    const guardResult = await runRouteMutationGuards({
+      container: context.container,
+      req,
+      auth: {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.dictionary_entry',
+        resourceId: '',
+        operation: 'create',
+        mutationPayload: body,
+      },
+      legacyOperation: 'create',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      body = postSchema.parse(guardResult.modifiedPayload)
     }
     const commandBus = (context.container.resolve('commandBus') as CommandBus)
     const { result, logEntry } =
@@ -244,6 +266,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
           color: body.color,
           icon: body.icon,
           behavior: body.behavior,
+          ...(body.createOnly ? { createOnly: true } : {}),
         },
         ctx: context.ctx,
       })) as CommandExecuteResult<{ entryId: string; mode: 'created' | 'updated' | 'unchanged' }>
@@ -258,19 +281,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
       organizationIds: [entry.organizationId],
     })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.dictionary_entry',
-        resourceId: entry.id,
-        operation: 'create',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess(entry.id)
 
     const response = NextResponse.json(
       {
@@ -353,12 +364,13 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Dictionary entries', schema: dictionaryListResponseSchema },
         { status: 401, description: 'Unauthorized', schema: dictionaryErrorSchema },
+        { status: 403, description: 'Forbidden', schema: dictionaryErrorSchema },
         { status: 400, description: 'Failed to resolve dictionary context', schema: dictionaryErrorSchema },
       ],
     },
     POST: {
       summary: 'Create or override dictionary entry',
-      description: 'Creates a dictionary entry (or updates the existing entry for the same value) within the current organization scope.',
+      description: 'Creates a dictionary entry or updates the existing entry for the same value within the current organization. For activity types, `createOnly: true` prevents a POST from updating an existing entry.',
       requestBody: {
         contentType: 'application/json',
         schema: postSchema,
@@ -370,7 +382,14 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload', schema: dictionaryErrorSchema },
         { status: 401, description: 'Unauthorized', schema: dictionaryErrorSchema },
-        { status: 409, description: 'Duplicate value conflict', schema: dictionaryErrorSchema },
+        {
+          status: 409,
+          description: 'Duplicate value or optimistic-lock conflict. For create-only conflicts, expectedUpdatedAt echoes currentUpdatedAt.',
+          schema: dictionaryErrorSchema.extend({
+            currentUpdatedAt: z.iso.datetime().optional(),
+            expectedUpdatedAt: z.iso.datetime().optional(),
+          }),
+        },
       ],
     },
   },

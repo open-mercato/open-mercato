@@ -411,6 +411,98 @@ describe('createAgentFilesExtension', () => {
     ).toThrow(/malformed GOVERNANCE\.json/)
   })
 
+  it('emits agent rubrics/<key>.json files into the manifest as evalRubrics', () => {
+    const fixture = makeRepoFixture()
+    repoRoot = fixture.repoRoot
+    const rubricsDir = path.join(fixture.appBase, 'agents', 'deals_health_check', 'rubrics')
+    fs.mkdirSync(rubricsDir, { recursive: true })
+    const rubric = {
+      promptTemplate: 'Judge whether the summary names the deal stage.',
+      scoring: { kind: 'binary', passDescription: 'Names it.', failDescription: 'Omits it.' },
+    }
+    fs.writeFileSync(path.join(rubricsDir, 'stage_named.json'), JSON.stringify(rubric), 'utf8')
+    fs.writeFileSync(path.join(rubricsDir, 'notes.txt'), 'ignored', 'utf8')
+
+    const extension = createAgentFilesExtension()
+    extension.scanModule(createScanContext('agent_examples', fixture.appBase, fixture.pkgBase))
+    extension.generateOutput()
+
+    const manifest = fs.readFileSync(
+      path.join(repoRoot, 'packages/enterprise/src/modules/agent_orchestrator/generated/file-agents.generated.ts'),
+      'utf8',
+    )
+    expect(manifest).toContain(`evalRubrics: ${JSON.stringify({ stage_named: rubric })}`)
+    expect(manifest).toContain('evalRubrics?: Record<string, Record<string, unknown>>')
+    expect(manifest).toContain('"path":"rubrics/stage_named.json"')
+    expect(manifest).not.toContain('rubrics/notes.txt')
+  })
+
+  it('emits a sub-agent rubric on the sub-agent descriptor only', () => {
+    const fixture = makeRepoFixture()
+    repoRoot = fixture.repoRoot
+    const agentDir = path.join(fixture.appBase, 'agents', 'deals_health_check')
+    const subDir = path.join(agentDir, 'sub-agents', 'company_researcher')
+    fs.mkdirSync(path.join(subDir, 'rubrics'), { recursive: true })
+    fs.writeFileSync(
+      path.join(subDir, 'AGENT.md'),
+      ['---', 'id: deals.company_researcher', 'label: Company researcher', 'description: Research a company.', '---', 'You research a company.'].join('\n'),
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(subDir, 'OUTCOME.md'),
+      ['---', 'kind: research', '---', '```json', JSON.stringify({ type: 'object', properties: { summary: { type: 'string' } } }), '```'].join('\n'),
+      'utf8',
+    )
+    const rubric = { promptTemplate: 'Judge the research.', scoring: { kind: 'binary', passDescription: 'Good.', failDescription: 'Bad.' } }
+    fs.writeFileSync(path.join(subDir, 'rubrics', 'research_depth.json'), JSON.stringify(rubric), 'utf8')
+
+    const extension = createAgentFilesExtension()
+    extension.scanModule(createScanContext('agent_examples', fixture.appBase, fixture.pkgBase))
+    extension.generateOutput()
+
+    const manifest = fs.readFileSync(
+      path.join(repoRoot, 'packages/enterprise/src/modules/agent_orchestrator/generated/file-agents.generated.ts'),
+      'utf8',
+    )
+    const rendered = `evalRubrics: ${JSON.stringify({ research_depth: rubric })}`
+    expect(manifest.split(rendered)).toHaveLength(2)
+    expect(manifest.indexOf(rendered)).toBeGreaterThan(manifest.indexOf('subAgentDescriptors: ['))
+    expect(manifest).toContain('"path":"sub-agents/company_researcher/rubrics/research_depth.json"')
+  })
+
+  it('omits evalRubrics when the agent has no rubrics directory', () => {
+    const fixture = makeRepoFixture()
+    repoRoot = fixture.repoRoot
+
+    const extension = createAgentFilesExtension()
+    extension.scanModule(createScanContext('agent_examples', fixture.appBase, fixture.pkgBase))
+    extension.generateOutput()
+
+    const manifest = fs.readFileSync(
+      path.join(repoRoot, 'packages/enterprise/src/modules/agent_orchestrator/generated/file-agents.generated.ts'),
+      'utf8',
+    )
+    expect(manifest).not.toContain('evalRubrics: {')
+  })
+
+  it.each([
+    ['an invalid key', 'bad key!.json', '{"promptTemplate":"x","scoring":{"kind":"binary"}}', /file name is the rubric key/],
+    ['invalid JSON', 'broken.json', '{ promptTemplate: ', /malformed rubric file/],
+    ['a top-level array', 'listed.json', '[]', /expected a JSON object/],
+    ['no scoring', 'no_scoring.json', '{"promptTemplate":"x"}', /"promptTemplate" \(string\) and "scoring" \(object\) are required/],
+  ])('fails generation on a rubric file with %s', (_label, fileName, content, message) => {
+    const fixture = makeRepoFixture()
+    repoRoot = fixture.repoRoot
+    const rubricsDir = path.join(fixture.appBase, 'agents', 'deals_health_check', 'rubrics')
+    fs.mkdirSync(rubricsDir, { recursive: true })
+    fs.writeFileSync(path.join(rubricsDir, fileName), content, 'utf8')
+
+    const extension = createAgentFilesExtension()
+    expect(() =>
+      extension.scanModule(createScanContext('agent_examples', fixture.appBase, fixture.pkgBase)),
+    ).toThrow(message)
+  })
+
   it('fails generation on a malformed agent dir (missing OUTCOME.md)', () => {
     const fixture = makeRepoFixture()
     repoRoot = fixture.repoRoot

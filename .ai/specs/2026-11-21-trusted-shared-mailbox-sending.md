@@ -56,9 +56,9 @@ The fourth argument is optional and the existing `SendAsUserInput` and result ty
 
 ## Integration coverage
 
-Extend `TC-CHANNEL-EMAIL-HUB-004.spec.ts` to verify that Messages and the direct send endpoint reject a non-owner, including when the JSON claims authorization. Extend `TC-CRM-EMAIL-001.spec.ts` with a caller who can compose email for the person and a channel owned by a different user in the same organization. Expect HTTP 403 and verify that no message was composed or queued. Create and clean up each test’s own channel, users and CRM fixtures.
+`TC-CHANNEL-EMAIL-HUB-004.spec.ts` verifies that Messages and the direct send endpoint reject a non-owner, including when the JSON claims authorization. `TC-CRM-EMAIL-001.spec.ts` gives two employees in the same organization permission to compose email for a person. It checks that the non-owner gets HTTP 403 and that only the owner's message and outbound delivery record exist for the fixture mailbox.
 
-The service and delivery suites should cover actor attribution, owner-scoped credentials, and attachment revalidation on retry. Verify with scoped PostgreSQL fixtures that a foreign tenant or organization is rejected before the policy runs or a message is written. Exercise the outgoing MIME header with stored credentials and with an authenticated profile lookup using a mocked Gmail client.
+The facade tests verify that a denied send never invokes the compose command or enqueues delivery. The service and delivery suites cover actor attribution, owner-scoped credentials and attachment revalidation on retry. `send-as-user-scope.integration.test.ts` uses PostgreSQL to verify that a foreign tenant or organization is rejected before the policy or writes. The Gmail converter and adapter suites exercise the outgoing MIME header with stored credentials and with an authenticated profile lookup using a mocked client.
 
 ## 📝 Delta
 
@@ -84,9 +84,12 @@ Gmail SHALL use the per-message display name in the From header when supplied, k
 
 ## Final Compliance Report
 
-The proposed authorization option is additive and defaults closed. Existing scoped lookups, mutation guards, credential resolution and persisted message attribution remain the authority for their respective operations. The implementation must cover HTTP authorization and the delivery path before it ships.
+The authorization option is additive and defaults closed. Existing scoped lookups, mutation guards, credential resolution and persisted message attribution remain the authority for their respective operations. The regression suites cover HTTP authorization and the delivery path.
 
 ## Changelog
 
+- 2026-11-29 — Added CRM non-owner regression coverage alongside the successful owner delivery.
 - 2026-11-29 — Included CRM person email in the ownership contract and clarified the Gmail address lookup and planned coverage.
 - 2026-11-21 — Proposed a per-call authorization policy and Gmail From display names for #7100.
+- 2026-11-21 — Added mailbox-profile resolution for legacy Gmail credentials and PostgreSQL scope coverage after implementation review.
+- 2026-11-24 — Reconciled prepared display-name metadata with Gmail’s authenticated address lookup for legacy channels.

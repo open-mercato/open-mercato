@@ -21,11 +21,11 @@ import {
   CustomerEmailConversationShare,
   CustomerDeal,
   CustomerDealPersonLink,
+  CustomerLabelAssignment,
   CustomerPersonCompanyLink,
   CustomerTodoLink,
   CustomerEntity,
   CustomerPersonProfile,
-  CustomerTagAssignment,
 } from '../data/entities'
 import {
   captureInteractionRestoreDetails,
@@ -39,6 +39,7 @@ import {
   restoreEntityLabelAssignments,
   type LabelAssignmentRestoreSnapshot,
 } from './entityLabelAssignments'
+import { emitEntityChildDeleteEffects, loadEntityChildIndexEntries, removeEntityChildren, requireEntityCleanupAccess } from './entityChildren'
 import {
   removeCustomerDeleteDependencies,
   restoreCustomerDeleteDependencies,
@@ -63,6 +64,7 @@ import {
   syncEntityTags,
   loadEntityTagIds,
   shouldBumpOptimisticLockVersion,
+  resolveCreatorUserId,
   ensureDictionaryEntry,
   invalidateDictionaryKindCaches,
   emitQueryIndexDeleteEvents,
@@ -92,6 +94,8 @@ const INTERACTION_ENTITY_ID = 'customers:customer_interaction'
 type PersonAddressSnapshot = {
   id: string
   name: string | null
+  recipientName: string | null
+  phone: string | null
   purpose: string | null
   companyName?: string | null
   addressLine1: string
@@ -180,6 +184,7 @@ type PersonSnapshot = {
     displayName: string
     description: string | null
     ownerUserId: string | null
+    createdByUserId: string | null
     primaryEmail: string | null
     primaryPhone: string | null
     status: string | null
@@ -301,6 +306,19 @@ function buildPersonHasDependentsError(
   return new CrudHttpError(422, { error: message, code: 'PERSON_HAS_DEPENDENTS' })
 }
 
+async function assertPersonHasNoBlockingDependents(
+  em: EntityManager,
+  person: CustomerEntity,
+  undoContext?: CommandRuntimeContext,
+): Promise<void> {
+  const dealLinks = await em.count(CustomerDealPersonLink, { person })
+  if (dealLinks > 0) {
+    if (undoContext) await requireEntityCleanupAccess(em, person, undoContext, 'customers.people.manage')
+    const { translate } = await resolveTranslations()
+    throw buildPersonHasDependentsError(translate, { dealLinks })
+  }
+}
+
 function serializePersonSnapshot(
   entity: CustomerEntity,
   profile: CustomerPersonProfile,
@@ -322,6 +340,7 @@ function serializePersonSnapshot(
       displayName: entity.displayName,
       description: entity.description ?? null,
       ownerUserId: entity.ownerUserId ?? null,
+      createdByUserId: entity.createdByUserId ?? null,
       primaryEmail: entity.primaryEmail ?? null,
       primaryPhone: entity.primaryPhone ?? null,
       status: entity.status ?? null,
@@ -356,6 +375,8 @@ function serializePersonSnapshot(
     addresses: addresses.map((address) => ({
       id: address.id,
       name: address.name ?? null,
+      recipientName: address.recipientName ?? null,
+      phone: address.phone ?? null,
       purpose: address.purpose ?? null,
       companyName: address.companyName ?? null,
       addressLine1: address.addressLine1,
@@ -627,6 +648,7 @@ type PersonGraphValues = {
   displayName: string
   description: string | null
   ownerUserId: string | null
+  createdByUserId: string | null
   primaryEmail: string | null
   primaryPhone: string | null
   status: string | null
@@ -666,6 +688,7 @@ function buildPersonGraph(
     displayName: values.displayName,
     description: values.description,
     ownerUserId: values.ownerUserId,
+    createdByUserId: values.createdByUserId,
     primaryEmail: values.primaryEmail,
     primaryPhone: values.primaryPhone,
     status: values.status,
@@ -730,6 +753,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
     const nextInteractionRefId = normalizeOptionalString(parsed.nextInteraction?.refId)
     const nextInteractionIcon = normalizeOptionalString(parsed.nextInteraction?.icon)
     const nextInteractionColor = normalizeHexColor(parsed.nextInteraction?.color)
+    const createdByUserId = resolveCreatorUserId(ctx, { tenantId: parsed.tenantId })
     if (!firstName || !lastName) {
       throw new CrudHttpError(400, { error: 'First and last name are required' })
     }
@@ -748,6 +772,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
           displayName,
           description,
           ownerUserId: parsed.ownerUserId ?? null,
+          createdByUserId,
           primaryEmail,
           primaryPhone,
           status,
@@ -852,41 +877,49 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
     const entityId = logEntry?.resourceId ?? payload?.after?.entity.id ?? null
     if (!entityId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const entity = await findScopedCustomerCommandRecord(em, CustomerEntity, { id: entityId }, undefined, ctx)
-    if (!entity) return
-    const profile = await findOneWithDecryption(
-      em,
-      CustomerPersonProfile,
-      { entity, tenantId: entity.tenantId, organizationId: entity.organizationId },
-      undefined,
-      { tenantId: entity.tenantId, organizationId: entity.organizationId },
-    )
-    const identifiers = {
-      id: payload?.after?.profile.id ?? profile?.id ?? entity.id,
-      organizationId: entity.organizationId,
-      tenantId: entity.tenantId,
-    }
-    await withAtomicFlush(em, [
-      () => em.nativeDelete(CustomerEmailConversationShare, { personEntity: entity, organizationId: entity.organizationId, tenantId: entity.tenantId }),
-      () => em.nativeDelete(CustomerTagAssignment, { entity, organizationId: entity.organizationId, tenantId: entity.tenantId }),
-      () => {
-        if (profile) em.remove(profile)
-      },
-      () => em.remove(entity),
-    ], { transaction: true })
+    let removed: { entity: CustomerEntity; profileId: string; indexDeletes: QueryIndexEventEntry[] } | undefined
+    await withAtomicFlush(em, [async () => {
+      const entity = await findScopedCustomerCommandRecord(
+        em, CustomerEntity, { id: entityId, kind: 'person' }, { lockMode: LockMode.PESSIMISTIC_WRITE }, ctx,
+      )
+      if (!entity) return
+      const scope = { tenantId: entity.tenantId, organizationId: entity.organizationId }
+      const companyLinks = { person: entity, ...scope }
+      await assertPersonHasNoBlockingDependents(em, entity, ctx)
+      const indexDeletes = await loadEntityChildIndexEntries(em, entity)
+      if (indexDeletes.length || await em.count(CustomerLabelAssignment, { entity, ...scope })
+        || await em.count(CustomerPersonCompanyLink, companyLinks)) {
+        await requireEntityCleanupAccess(em, entity, ctx, 'customers.people.manage')
+      }
+      const profile = await findOneWithDecryption(em, CustomerPersonProfile, { entity, ...scope }, undefined, scope)
+      const labels = await removeEntityLabelAssignments(em, entity)
+      await removeEntityChildren(em, entity)
+      await em.nativeDelete(CustomerEmailConversationShare, { personEntity: entity, ...scope })
+      await em.nativeDelete(CustomerPersonCompanyLink, companyLinks)
+      if (profile) em.remove(profile)
+      em.remove(entity)
+      removed = {
+        entity,
+        profileId: payload?.after?.profile.id ?? profile?.id ?? entity.id,
+        indexDeletes: [...indexDeletes, ...labelAssignmentIndexEntries(entity, labels)],
+      }
+    }], { transaction: true })
+    if (!removed) return
+    const { entity, profileId, indexDeletes } = removed
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudUndoSideEffects({
       dataEngine: de,
       action: 'deleted',
       entity,
-      identifiers,
+      identifiers: { id: profileId, organizationId: entity.organizationId, tenantId: entity.tenantId },
       syncOrigin: ctx.syncOrigin,
       actorUserId: ctx.auth?.sub ?? null,
       indexer: personCrudIndexer,
       events: personCrudEvents,
     })
     await emitQueryIndexDeleteEvents(ctx, [personEntityIndexEntry(entity)])
+    await emitEntityChildDeleteEffects(ctx, entity, indexDeletes)
   },
   redo: async ({ logEntry, ctx }) => {
     const after = resolveRedoSnapshot<PersonSnapshot>(logEntry)
@@ -916,6 +949,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
             displayName: after.entity.displayName,
             description: after.entity.description,
             ownerUserId: after.entity.ownerUserId,
+            createdByUserId: after.entity.createdByUserId ?? null,
             primaryEmail: after.entity.primaryEmail,
             primaryPhone: after.entity.primaryPhone,
             status: after.entity.status,
@@ -1236,6 +1270,7 @@ const updatePersonCommand = {
             displayName: before.entity.displayName,
             description: before.entity.description,
             ownerUserId: before.entity.ownerUserId,
+            createdByUserId: before.entity.createdByUserId ?? null,
             primaryEmail: before.entity.primaryEmail,
             primaryPhone: before.entity.primaryPhone,
             status: before.entity.status,
@@ -1404,11 +1439,7 @@ const deletePersonCommand: CommandHandler<
           ensureTenantScope(ctx, record.tenantId)
           ensureOrganizationScope(ctx, record.organizationId)
 
-          const dealLinks = await em.count(CustomerDealPersonLink, { person: record })
-          if (dealLinks > 0) {
-            const { translate } = await resolveTranslations()
-            throw buildPersonHasDependentsError(translate, { dealLinks })
-          }
+          await assertPersonHasNoBlockingDependents(em, record)
 
           const profile = await findOneWithDecryption(em, CustomerPersonProfile, { entity: record, tenantId: record.tenantId, organizationId: record.organizationId }, undefined, {
             tenantId: record.tenantId,
@@ -1418,19 +1449,14 @@ const deletePersonCommand: CommandHandler<
           labelAssignmentsHolder.value = await removeEntityLabelAssignments(em, record)
           dependencies = await removeCustomerDeleteDependencies(em, record)
           await em.nativeDelete(CustomerEmailConversationShare, { personEntity: record, organizationId: record.organizationId, tenantId: record.tenantId })
-          if (profile) em.remove(profile)
-          await em.nativeDelete(CustomerAddress, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
-          await em.nativeDelete(CustomerComment, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
-          await em.nativeDelete(CustomerActivity, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
-          await em.nativeDelete(CustomerInteraction, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
-          await em.nativeDelete(CustomerTodoLink, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
-          await em.nativeDelete(CustomerTagAssignment, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
+          await removeEntityChildren(em, record)
           await em.nativeDelete(CustomerDealPersonLink, { person: record })
           await em.nativeDelete(CustomerPersonCompanyLink, { person: record })
           if (profile) {
             await em.nativeDelete(CustomFieldValue, { entityId: PERSON_ENTITY_ID, recordId: profile.id })
           }
           await em.nativeDelete(CustomFieldValue, { entityId: CUSTOMER_ENTITY_ID, recordId: record.id })
+          if (profile) em.remove(profile)
           em.remove(record)
         },
       ], { transaction: true })
@@ -1591,6 +1617,7 @@ const deletePersonCommand: CommandHandler<
           displayName: before.entity.displayName,
           description: before.entity.description,
           ownerUserId: before.entity.ownerUserId,
+          createdByUserId: before.entity.createdByUserId ?? null,
           primaryEmail: before.entity.primaryEmail,
           primaryPhone: before.entity.primaryPhone,
           status: before.entity.status,
@@ -1787,6 +1814,8 @@ const deletePersonCommand: CommandHandler<
           tenantId: entity.tenantId,
           entity,
           name: address.name,
+          recipientName: address.recipientName ?? null,
+          phone: address.phone ?? null,
           purpose: address.purpose,
           companyName: address.companyName ?? null,
           addressLine1: address.addressLine1,

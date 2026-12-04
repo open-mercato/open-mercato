@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { expressionBuilder, type OperationNode } from 'kysely'
 import { HybridQueryEngine, coerceSortDirection, clearBaseColumnsCache, clearBaseTableExistsCache } from '../../query_index/lib/engine'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
 import { SortDir, type Filter } from '@open-mercato/shared/lib/query/types'
@@ -412,6 +413,27 @@ describe('HybridQueryEngine', () => {
       withDeleted: false,
       delayMs: 0,
     })
+  })
+
+  test('joins an in-flight coverage refresh for every concurrent reader', async () => {
+    process.env.QUERY_INDEX_COVERAGE_CACHE_MS = '1000'
+    process.env.OPTIMIZE_INDEX_COVERAGE_STATS = 'true'
+    const db = createFakeKysely({ baseTable: 'todos', hasIndexAny: true, baseCount: 10, indexCount: 4, coverageRefreshedAt: new Date(0) })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const emitEvent = jest.fn(async () => { await gate })
+    const engine = new HybridQueryEngine(buildEm(db), { query: jest.fn() } as never, () => ({ emitEvent }))
+    const reader = engine as unknown as { getStoredCoverageSnapshot: (entity: string, tenant: string, org: string, deleted: boolean) => Promise<unknown> }
+    let settled = 0
+    const read = () => reader.getStoredCoverageSnapshot('example:todo', 't1', 'org1', false).then(() => { settled += 1 })
+    const first = read()
+    const second = read()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(emitEvent).toHaveBeenCalledTimes(1)
+    expect(settled).toBe(0)
+    release()
+    await Promise.all([first, second])
+    expect(settled).toBe(2)
   })
 
   test('falls back when wantsCf but no index rows exist', async () => {
@@ -2327,11 +2349,16 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
     else process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = originalFlag
   })
 
-  const buildEngine = () => {
+  const buildEngine = (baseTable = 'todos') => {
+    const fields = baseTable === 'phone_calls'
+      ? ['external_call_id', 'external_conversation_id', 'provider_key']
+      : ['title']
+    const columns = ['id', 'tenant_id', 'organization_id', 'deleted_at', ...fields]
+      .map((columnName) => ({ table_name: baseTable, column_name: columnName }))
     const db = createFakeKysely({
-      baseTable: 'todos', hasIndexAny: true, baseCount: 10, indexCount: 10, customFieldKeys: {},
+      baseTable, hasIndexAny: true, baseCount: 10, indexCount: 10, customFieldKeys: {}, columns,
     })
-    const em = buildEm(db)
+    const em = buildEmWithOrmMetadata(db, { PhoneCall: 'phone_calls', Todo: 'todos' })
     const readEncryptedFieldNames = jest.fn().mockResolvedValue([])
     const engine = new HybridQueryEngine(
       em,
@@ -2345,7 +2372,7 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
       hasTokens: async () => true,
       anySourceHasTokens: async () => true,
     })
-    return { engine, readEncryptedFieldNames }
+    return { db, engine, readEncryptedFieldNames }
   }
 
   // `2026-08` tokenizes to {202, 2026} -- exactly the set `2026-01` produces -- so reaching the
@@ -2383,9 +2410,80 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
       'example:todo', 't1', null, { ignoreRuntimeHealth: true },
     )
   })
+
+  test('phone list data and count use literal ILIKE for plaintext IDs with the global flag unset', async () => {
+    const { db, engine } = buildEngine('phone_calls')
+    const pattern = '%provider\\_ref%'
+    const fields = ['external_call_id', 'external_conversation_id', 'provider_key']
+
+    await engine.query('phone_calls:phone_call', {
+      fields: ['id'],
+      organizationId: 'org1',
+      tenantId: 't1',
+      filters: { $or: fields.map((field) => ({ [field]: { $ilike: pattern } })) },
+    })
+
+    const builder = expressionBuilder<{ b: Record<string, string> }, 'b'>()
+    const expected = builder.or(fields.map((field) => builder(`b.${field}`, 'ilike', pattern))).toOperationNode()
+    const predicates: OperationNode[] = (db._chains as ChainLog[])
+      .filter((chain) => chain.table === 'phone_calls')
+      .flatMap((chain) => chain.wheres)
+      .flatMap(([predicate]) => typeof predicate === 'function' ? [predicate(builder).toOperationNode()] : [])
+
+    expect(predicates.filter((predicate) => predicate.kind === 'ParensNode')).toEqual([expected, expected])
+  })
 })
 
 describe('HybridQueryEngine encrypted-search response diagnostics', () => {
+  test('warns about encrypted base and joined equality filters while retaining SQL filtering', async () => {
+    mockLogger.warn.mockClear()
+    const db = createFakeKysely({
+      baseTable: 'todos', hasIndexAny: true, baseCount: 0, indexCount: 0, customFieldKeys: {},
+      columns: [
+        { table_name: 'todos', column_name: 'id' },
+        { table_name: 'todos', column_name: 'tenant_id' },
+        { table_name: 'todos', column_name: 'notes' },
+        { table_name: 'users', column_name: 'id' },
+        { table_name: 'users', column_name: 'email' },
+      ],
+    })
+    const em = buildEm(db)
+    const service = {
+      getEncryptedFieldNames: async (entity: string) => entity === 'example:todo' ? ['notes'] : ['email'],
+      getEncryptedFieldNamesBatch: jest.fn(async (entities: readonly string[]) => new Map(
+        entities.map((entity) => [entity, entity === 'example:todo' ? ['notes'] : ['email']] as const),
+      )),
+    }
+    const fallback = new BasicQueryEngine(em)
+    const fallbackQuery = jest.spyOn(fallback, 'query')
+    const engine = new HybridQueryEngine(
+      em, fallback, undefined, undefined, () => service as unknown as TenantDataEncryptionService,
+    )
+    const result = await engine.query('example:todo', {
+      tenantId: 'synthetic-equality-tenant', fields: ['id'],
+      joins: [{
+        alias: 'assignee', table: 'users', entityId: 'auth:user',
+        from: { field: 'id' }, to: { field: 'id' },
+      }],
+      filters: { notes: { $nin: ['synthetic-note'] }, 'assignee.email': { $eq: 'synthetic-email' } },
+    })
+
+    expect(fallbackQuery).not.toHaveBeenCalled()
+    expect(service.getEncryptedFieldNamesBatch).toHaveBeenCalledTimes(1)
+    expect(service.getEncryptedFieldNamesBatch).toHaveBeenCalledWith(['example:todo', 'auth:user'], 'synthetic-equality-tenant', null, { ignoreRuntimeHealth: true })
+    expect(db._chains.filter(({ table }) => table === 'todos').flatMap(({ wheres }) => wheres))
+      .toContainEqual(['b.notes', 'not in', ['synthetic-note']])
+    expect(db._chains.some(({ table }) => table === 'search_tokens')).toBe(false)
+    expect(result.meta?.ciphertextSearchWarnings).toBeUndefined()
+    const warnings = mockLogger.warn.mock.calls
+      .map(([, details]) => details)
+      .filter((details) => details?.reason === 'equality-on-ciphertext')
+    expect(warnings).toEqual([
+      { entity: 'example:todo', field: 'notes', reason: 'equality-on-ciphertext', hint: expect.any(String) },
+      { entity: 'auth:user', field: 'email', reason: 'equality-on-ciphertext', hint: expect.any(String) },
+    ])
+  })
+
   test.each([
     ['missing-base', 'development'],
     ['omit-automatic-scope', 'development'],
