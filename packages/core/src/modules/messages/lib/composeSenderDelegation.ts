@@ -184,7 +184,7 @@ export async function delegateComposeToSender(
       : {}),
   }
   const result = draft
-    ? await sendAsUser(container, actor, sendInput, draft)
+    ? await sendAsUser(container, actor, sendInput, { draft })
     : await sendAsUser(container, actor, sendInput)
 
   if (result.ok) {

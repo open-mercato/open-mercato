@@ -1,8 +1,8 @@
 # PR Workflow — Labels, Merge Rule, Batch QA, and Auto-Skill Protocol
 
 The authoritative, long-form version of the PR label policy. The root `AGENTS.md` keeps only
-the boundaries (which label groups exist, the hard merge blocks, the "exactly one priority +
-exactly one risk" rule); everything below is the detail that used to live there. The machine
+the boundaries (the mutually exclusive pipeline labels, the hard merge blocks, the `qa` rule, the
+review-start gate, the "exactly one priority + exactly one risk" rule and claims); everything below is the detail that used to live there. The machine
 readable taxonomy lives in `.ai/agentic.config.json` (`labels.*`, `qaGate`, `humanQaPolicy`,
 `qaBatch`, `prTriage`).
 

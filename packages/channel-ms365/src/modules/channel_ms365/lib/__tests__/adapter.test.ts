@@ -347,7 +347,15 @@ describe('Ms365ChannelAdapter.refreshCredentials', () => {
       oauthClient: { clientId: 'cid', clientSecret: 'sec', scopes: ['https://graph.microsoft.com/Mail.ReadWrite'] },
     })
     expect(requested[0]).toEqual(usScopes)
-    expect(requested[0].some((s) => s.includes('graph.microsoft.com'))).toBe(false)
+    expect(
+      requested[0].some((s) => {
+        try {
+          return new URL(s).hostname === 'graph.microsoft.com'
+        } catch {
+          return false
+        }
+      }),
+    ).toBe(false)
     expect(result.credentials.requestedScopes).toEqual(usScopes)
   })
 

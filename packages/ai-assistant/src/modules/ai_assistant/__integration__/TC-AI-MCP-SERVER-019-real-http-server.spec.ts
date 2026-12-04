@@ -7,6 +7,7 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures';
 import { createDealFixture } from '@open-mercato/core/helpers/integration/crmFixtures';
 import { getTokenContext, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
+import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch';
 import {
   DEAL_MUTATION_TOOL,
   DEAL_READ_TOOL,
@@ -54,7 +55,7 @@ const USER_FEATURES = ['ai_assistant.view', 'customers.deals.view'];
 const UNKNOWN_SESSION_TOKEN = 'sess_00000000000000000000000000000000';
 
 async function postMcp(url: string, method: string, headers: Record<string, string>): Promise<Response> {
-  return fetch(url, {
+  return fetchWithApiKeyVerificationRetry(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: {} }),

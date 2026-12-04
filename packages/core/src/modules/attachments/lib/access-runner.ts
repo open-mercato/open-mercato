@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
@@ -104,10 +105,11 @@ export async function evaluateAttachmentAccess(input: {
   partition: AttachmentAccessPartition
   action: AttachmentAccessAction
   context?: AttachmentAccessContext | null
+  em?: EntityManager
   requireAuthForPublic?: boolean
   requirePrivateReadFeature?: boolean
 }): Promise<AttachmentAccessResult> {
-  const { auth, attachment, partition, action, context } = input
+  const { auth, attachment, partition, action, context, em } = input
   const baseline = checkAttachmentAccess(auth, attachment as Attachment, partition as AttachmentPartition, { requireAuthForPublic: input.requireAuthForPublic })
   if (!baseline.ok) return { ok: false, status: baseline.status === 401 ? 401 : 403, reason: 'scope', protected: false }
   const deny = (status: 401 | 403 | 404 | 504, reason: string, resolverId?: string): AttachmentAccessResult => {
@@ -172,7 +174,7 @@ export async function evaluateAttachmentAccess(input: {
           code: partition.code, isPublic: partition.isPublic,
           tenantId: partition.tenantId, organizationId: partition.organizationId,
         }),
-        targets, container: context.container, cache, signal: controller.signal,
+        targets, container: context.container, em, cache, signal: controller.signal,
       })), resolver.timeoutMs ?? DEFAULT_TIMEOUT_MS, controller)
       const decision = attachmentAccessDecisionSchema.parse(raw)
       if (!decision.ok) return deny(decision.status, decision.reason, resolver.id)
