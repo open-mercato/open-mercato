@@ -344,6 +344,19 @@ describe('createInboundEmailContactLookup', () => {
     expect(encryption.getReadDeks).toHaveBeenCalledWith(scope.tenantId)
   })
 
+  it('accepts a replacement encryption service that only implements getDek', async () => {
+    findWithDecryptionMock.mockResolvedValue([
+      { id: 'person-1', primaryEmail: unreadableEmail },
+      { id: 'person-3', primaryEmail: 'alice@example.com' },
+    ])
+    const { getReadDeks, ...rest } = mockEncryption()
+    const getDek = jest.fn(async (tenantId: string) => (await getReadDeks(tenantId))[0] ?? null)
+    const lookup = createInboundEmailContactLookup(em, { ...rest, getDek })
+
+    await expect(lookup('alice@example.com', scope)).resolves.toBe('person-3')
+    expect(getDek).toHaveBeenCalledWith(scope.tenantId)
+  })
+
   it('retries the lookup after the tenant key becomes available', async () => {
     findWithDecryptionMock
       .mockResolvedValueOnce([{ id: 'person-1', primaryEmail: unreadableEmail }])

@@ -1,5 +1,6 @@
 {
   "storage_s3.errors.activeContentBlocked": "Active content uploads are not allowed.",
+  "storage_s3.errors.credentialsSealedWhileDisabled": "Stored S3 credentials were saved with encryption, which is now turned off. Ask your system operator to turn it back on. Re-entering the credentials stores them unencrypted.",
   "storage_s3.errors.credentialsUnavailable": "Stored S3 credentials cannot be read right now. Try again shortly.",
   "storage_s3.errors.credentialsUndecryptable": "Stored S3 credentials cannot be opened. Re-enter them in the integration settings.",
   "storage_s3.errors.dangerousExecutable": "Executable file types are not allowed as attachments.",

@@ -22,6 +22,8 @@ const rawKmsGetterAllowlist = new Map<string, string>([
   ['packages/create-app/template/scripts/dev-encryption-preflight.mjs', 'standalone preflight script probes key existence without the shared helpers'],
 ])
 
+const serviceKeyBridge = 'packages/shared/src/lib/encryption/serviceKeys.ts'
+
 function keyGetterUse(names: string): RegExp {
   const member = `(?<!\\bthis)(?:(?:\\?\\.|\\.)\\s*(?:${names})\\b|(?:\\?\\.)?\\[\\s*['"\`](?:${names})['"\`]\\s*\\])`
   const invocation = `\\s*(?:(?:\\?\\.)?\\(|(?:\\?\\.|\\.)\\s*(?:call|apply|bind)\\b)`
@@ -105,7 +107,7 @@ describe('encryption key getter callers', () => {
       const source = readFileSync(join(repoRoot, file), 'utf8')
       if (!source.includes('Dek')) continue
       const found = findKeyGetterCalls(source)
-      if (found.serviceGetDek) violations.push(`${file}: getDek()`)
+      if (found.serviceGetDek && file !== serviceKeyBridge) violations.push(`${file}: getDek()`)
       if (found.rawKmsGetter && !rawKmsGetterAllowlist.has(file)) violations.push(`${file}: raw KmsService getter`)
     }
     expect(violations).toEqual([])

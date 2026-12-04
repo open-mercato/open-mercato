@@ -8,7 +8,7 @@ type Translate = (key: string, fallback: string) => string
 
 export function credentialsErrorResponse(error: unknown, t: Translate, tenantId: string): NextResponse {
   const { code, reason } = (error ?? {}) as { code?: unknown; reason?: unknown }
-  if (code !== CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE || (reason !== 'no-dek' && reason !== 'undecryptable')) {
+  if (code !== CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE || (reason !== 'no-dek' && reason !== 'undecryptable' && reason !== 'sealed-while-disabled')) {
     throw error
   }
   getTelemetryRuntime()?.reportError(error as Error, {
@@ -20,6 +20,15 @@ export function credentialsErrorResponse(error: unknown, t: Translate, tenantId:
     return NextResponse.json(
       { error: t('storage_s3.errors.credentialsUnavailable', 'Stored S3 credentials cannot be read right now. Try again shortly.') },
       { status: 503, headers: { 'Retry-After': RETRY_AFTER_SECONDS } },
+    )
+  }
+  if (reason === 'sealed-while-disabled') {
+    return NextResponse.json(
+      {
+        error: t('storage_s3.errors.credentialsSealedWhileDisabled', 'Stored S3 credentials were saved with encryption, which is now turned off. Ask your system operator to turn it back on. Re-entering the credentials stores them unencrypted.'),
+        code: 'CREDENTIALS_SEALED_WHILE_DISABLED',
+      },
+      { status: 409 },
     )
   }
   return NextResponse.json(

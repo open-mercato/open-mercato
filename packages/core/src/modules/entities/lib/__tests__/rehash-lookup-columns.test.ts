@@ -76,6 +76,24 @@ describe('rehashLookupColumns with several read keys', () => {
     process.env = { ...originalEnv }
   })
 
+  it('rehashes through a replacement encryption service that only implements getDek', async () => {
+    const { em, encryption, executeQuery } = fixture([otherKey])
+    executeQuery
+      .mockResolvedValueOnce({ rows: [{ id: rowId, email: sealedWithOtherKey, email_hash: staleHash }] })
+      .mockResolvedValueOnce({ rows: [{ id: rowId }] })
+    const getDek = jest.fn(async () => ({ tenantId, key: otherKey, fetchedAt: Date.now() }))
+
+    const result = await rehashLookupColumns(
+      em,
+      { getDek, getLookupHashRules: encryption.getLookupHashRules } as never,
+      defaults,
+      { tenantId, dryRun: false },
+    )
+
+    expect(result).toEqual({ scanned: 1, changed: 1 })
+    expect(getDek).toHaveBeenCalledWith(tenantId)
+  })
+
   it('rehashes a source that only the second read key opens', async () => {
     const { em, encryption, executeQuery } = fixture([currentKey, otherKey])
     executeQuery

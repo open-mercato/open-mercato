@@ -1,6 +1,7 @@
 import type { EntityMetadata } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { decryptWithAesGcm, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
+import { resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
 import { resolveEncryptionKeyId, type TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -53,7 +54,7 @@ async function readLookupSource(
 ): Promise<string | undefined> {
   if (typeof stored !== 'string') return JSON.stringify(stored)
   if (!stored.endsWith(':v1') || stored.split(':').length !== 4) return stored
-  const deks = await encryption.getReadDeks(keyId)
+  const deks = await resolveServiceReadDeks(encryption, keyId)
   if (!deks.length) throw new Error(`[internal] No data-encryption key is available for ${location}. Restore key access and retry.`)
   for (const dek of deks) {
     const plaintext = decryptWithAesGcm(stored, dek.key)

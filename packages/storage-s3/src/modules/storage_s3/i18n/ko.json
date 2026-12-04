@@ -1,5 +1,6 @@
 {
   "storage_s3.errors.activeContentBlocked": "활성 콘텐츠 업로드는 허용되지 않습니다.",
+  "storage_s3.errors.credentialsSealedWhileDisabled": "저장된 S3 자격 증명은 암호화하여 저장되었으나 현재 암호화가 꺼져 있습니다. 시스템 운영자에게 암호화를 다시 켜 달라고 요청하세요. 자격 증명을 다시 입력하면 암호화되지 않은 상태로 저장됩니다.",
   "storage_s3.errors.credentialsUnavailable": "저장된 S3 자격 증명을 지금은 읽을 수 없습니다. 잠시 후 다시 시도하세요.",
   "storage_s3.errors.credentialsUndecryptable": "저장된 S3 자격 증명을 열 수 없습니다. 통합 설정에서 다시 입력하세요.",
   "storage_s3.errors.dangerousExecutable": "실행 파일 형식은 첨부가 허용되지 않습니다.",

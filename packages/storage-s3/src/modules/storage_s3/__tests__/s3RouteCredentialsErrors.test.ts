@@ -56,6 +56,16 @@ describe.each(routes)('storage_s3 %s route with unreadable credentials', (_name,
     await expect(response.json()).resolves.toEqual({ error: 'translated:storage_s3.errors.credentialsUnavailable' })
   })
 
+  it('answers 409 with its own code for credentials sealed before encryption was turned off', async () => {
+    credentialsResolveMock.mockRejectedValue(credentialsError('sealed-while-disabled'))
+    const response = await call()
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toEqual({
+      error: 'translated:storage_s3.errors.credentialsSealedWhileDisabled',
+      code: 'CREDENTIALS_SEALED_WHILE_DISABLED',
+    })
+  })
+
   it('answers 409 when no key opens the credentials', async () => {
     credentialsResolveMock.mockRejectedValue(credentialsError('undecryptable'))
     const response = await call()
