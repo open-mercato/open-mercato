@@ -34,6 +34,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitWmsEvent } from '../events'
+import { findNonCancelledPickTasks } from '../lib/livePickTasks'
 import {
   bucketLedgerState,
   recomputeAllocationState,
@@ -1166,6 +1167,13 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
       const reservation = await requireReservation(trx, ctx, input.reservationId, scope, true)
       if (reservation.status !== 'active') {
         throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
+      }
+      const livePicks = await findNonCancelledPickTasks(trx, scope, { reservationId: reservation.id })
+      if (livePicks.length > 0) {
+        throw new CrudHttpError(409, { error: 'release_blocked_by_wave' })
+      }
+      if (input.reason === 'sales.order.cancelled' && !reservation.orderCancelledAt) {
+        reservation.orderCancelledAt = new Date()
       }
       const metadata = extractReservationMetadata(reservation)
       const buckets = Array.isArray(metadata.allocatedBuckets) ? (metadata.allocatedBuckets as AllocationBucket[]) : []

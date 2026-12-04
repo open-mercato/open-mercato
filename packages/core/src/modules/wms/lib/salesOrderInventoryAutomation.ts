@@ -8,6 +8,7 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { E } from '#generated/entities.ids.generated'
 import { InventoryBalance, InventoryReservation } from '../data/entities'
 import { emitWmsEvent } from '../events'
+import { findNonCancelledPickTasks } from './livePickTasks'
 import { loadExplicitWarehouseIdForOrder } from './salesOrderWarehouseAssignment'
 import { isBalanceLocationReservable } from './inventoryPolicy'
 import {
@@ -51,6 +52,10 @@ function isBalanceIntegrityViolationError(error: unknown): boolean {
 
 function isInvalidReservationStateError(error: unknown): boolean {
   return error instanceof CrudHttpError && error.status === 409 && error.body?.error === 'invalid_reservation_state'
+}
+
+function isReleaseBlockedByWave(error: unknown): boolean {
+  return error instanceof CrudHttpError && error.status === 409 && error.body?.error === 'release_blocked_by_wave'
 }
 
 type SalesOrderRow = {
@@ -531,36 +536,59 @@ export async function releaseInventoryForCancelledOrder(
   const em = ctx.resolve<EntityManager>('em').fork()
   const commandBus = ctx.resolve<CommandBus>('commandBus')
   const commandCtx = buildCommandContext(ctx, scope)
-  const activeReservations = await loadActiveReservations(em, payload.orderId, scope)
 
-  for (const reservation of activeReservations) {
-    try {
-      await commandBus.execute('wms.inventory.release', {
-        input: {
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          reservationId: reservation.id,
-          reason: 'sales.order.cancelled',
-          metadata: {
-            automation: 'sales.order.cancelled',
-            orderId: payload.orderId,
-          },
-        },
-        ctx: commandCtx,
-      })
-    } catch (error) {
-      if (isInvalidReservationStateError(error)) continue
-      if (!isBalanceIntegrityViolationError(error)) throw error
-      void emitWmsEvent('wms.inventory.balance_drift', {
-        id: reservation.id,
-        balanceId: reservation.id,
-        reservationId: reservation.id,
-        field: 'quantityReserved',
-        attemptedValue: null,
-        clampedValue: null,
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await commandBus.execute('wms.pick-tasks.apply-order-cancellation', {
+      input: {
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
-      }).catch(() => undefined)
+        orderId: payload.orderId,
+      },
+      ctx: commandCtx,
+    })
+    const activeReservations = await loadActiveReservations(em, payload.orderId, scope)
+    let openPickRemains = false
+    for (const reservation of activeReservations) {
+      const picks = await findNonCancelledPickTasks(em, scope, { reservationId: reservation.id })
+      if (picks.some((pick) => pick.status === 'open')) {
+        openPickRemains = true
+        continue
+      }
+      if (picks.length > 0) continue
+      try {
+        await commandBus.execute('wms.inventory.release', {
+          input: {
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+            reservationId: reservation.id,
+            reason: 'sales.order.cancelled',
+            metadata: {
+              automation: 'sales.order.cancelled',
+              orderId: payload.orderId,
+            },
+          },
+          ctx: commandCtx,
+        })
+      } catch (error) {
+        if (isInvalidReservationStateError(error)) continue
+        if (isReleaseBlockedByWave(error)) {
+          openPickRemains = true
+          continue
+        }
+        if (!isBalanceIntegrityViolationError(error)) throw error
+        void emitWmsEvent('wms.inventory.balance_drift', {
+          id: reservation.id,
+          balanceId: reservation.id,
+          reservationId: reservation.id,
+          field: 'quantityReserved',
+          attemptedValue: null,
+          clampedValue: null,
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+        }).catch(() => undefined)
+      }
     }
+    if (!openPickRemains) return
   }
+  throw new Error('[internal] sales.order.cancelled could not settle open pick tasks')
 }

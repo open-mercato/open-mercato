@@ -587,6 +587,7 @@ describe('wms inventory release command', () => {
   beforeEach(() => {
     findOneWithDecryption.mockReset()
     findWithDecryption.mockReset()
+    findWithDecryption.mockResolvedValue([])
   })
 
   it('decrements quantityReserved and marks the reservation as released', async () => {
@@ -769,5 +770,64 @@ describe('wms inventory release command', () => {
     expect(Number(allocatedBalance.quantityAllocated)).toBe(0)
     expect(Number(reservedBalance.quantityReserved)).toBe(0)
     expect(reservation.status).toBe('released')
+  })
+
+  it('returns release_blocked_by_wave and writes nothing when a non-cancelled pick exists', async () => {
+    const em = createEm()
+    const reservation = makeReservation()
+    const balance = makeBalance({ quantityReserved: '5' })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID || where?.location === LOCATION_A) return balance
+      }
+      return null
+    })
+    findWithDecryption.mockResolvedValue([{ id: 'pick-1', status: 'open' }])
+
+    await expect(
+      commandRegistry.get('wms.inventory.release')!.execute!(
+        {
+          organizationId: ORG,
+          tenantId: TENANT,
+          reservationId: RESERVATION_ID,
+          reason: 'manual_release',
+          performedBy: USER_ID,
+        },
+        createCtx(em),
+      ),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'release_blocked_by_wave' } })
+
+    expect(reservation.status).toBe('active')
+    expect(Number(balance.quantityReserved)).toBe(5)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('stamps orderCancelledAt when sales order cancellation releases a reservation with no live pick', async () => {
+    const em = createEm()
+    const reservation = makeReservation({ orderCancelledAt: null })
+    const balance = makeBalance({ quantityReserved: '5' })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID || where?.location === LOCATION_A) return balance
+      }
+      return null
+    })
+
+    await commandRegistry.get('wms.inventory.release')!.execute!(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        reservationId: RESERVATION_ID,
+        reason: 'sales.order.cancelled',
+        performedBy: USER_ID,
+      },
+      createCtx(em),
+    )
+
+    expect(reservation.status).toBe('released')
+    expect(reservation.orderCancelledAt).toEqual(expect.any(Date))
+    expect(Number(balance.quantityReserved)).toBe(0)
   })
 })

@@ -206,7 +206,9 @@ function createStore(overrides: {
 
   findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
     if (entity === PickWave && where.id === WAVE_ID) return wave
-    if (entity === PickTask && where.id === TASK_ID) return task
+    if (entity === PickTask && typeof where.id === 'string') {
+      return [task, ...extraTasks].find((item) => item.id === where.id && item.deletedAt == null) ?? null
+    }
     if (entity === Warehouse && where.id === WAREHOUSE_ID) return warehouse
     if (entity === WarehouseLocation && where.id === PACK_LOCATION_ID) return location
     if (entity === WarehouseLocation && where.code === 'A-01') return sourceLocation
@@ -230,31 +232,51 @@ function createStore(overrides: {
     }
     return null
   })
-  findWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: { pickWave?: string; packingTask?: string } = {}) => {
+  findWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown> = {}) => {
+    if (entity === InventoryReservation) {
+      if (typeof where.sourceId === 'string' && where.sourceId !== reservation.sourceId) return []
+      if (typeof where.status === 'string' && reservation.status !== where.status) return []
+      return [reservation]
+    }
     if (entity === PickTask) {
-      const listed = [task, ...extraTasks]
-      if (!where.pickWave) return listed
-      return listed.filter((item) => {
-        const waveId = typeof item.pickWave === 'string' ? item.pickWave : (item.pickWave as { id?: string } | null)?.id
-        return waveId === where.pickWave && item.deletedAt == null
-      })
+      let listed = [task, ...extraTasks].filter((item) => item.deletedAt == null)
+      const status = where.status
+      if (status && typeof status === 'object' && Array.isArray((status as { $in?: string[] }).$in)) {
+        const allowed = (status as { $in: string[] }).$in
+        listed = listed.filter((item) => allowed.includes(String(item.status)))
+      }
+      if (typeof where.salesOrderId === 'string') {
+        listed = listed.filter((item) => item.salesOrderId === where.salesOrderId)
+      }
+      if (typeof where.reservationId === 'string') {
+        listed = listed.filter((item) => item.reservationId === where.reservationId)
+      }
+      if (typeof where.pickWave === 'string') {
+        listed = listed.filter((item) => {
+          const waveId = typeof item.pickWave === 'string' ? item.pickWave : (item.pickWave as { id?: string } | null)?.id
+          return waveId === where.pickWave
+        })
+      }
+      return listed
     }
     if (entity === PackingTask) {
+      const waveFilter = typeof where.pickWave === 'string' ? where.pickWave : null
       return packingTasks.filter((item) => {
         if (item.deletedAt != null) return false
-        if (!where.pickWave) return true
+        if (!waveFilter) return true
         const waveId = typeof item.pickWave === 'string' ? item.pickWave : (item.pickWave as { id?: string } | null)?.id
-        return waveId === where.pickWave
+        return waveId === waveFilter
       })
     }
     if (entity === PackingTaskLine) {
+      const packingFilter = typeof where.packingTask === 'string' ? where.packingTask : null
       return packingLines.filter((line) => {
         if (line.deletedAt != null) return false
-        if (!where.packingTask) return true
+        if (!packingFilter) return true
         const taskId = typeof line.packingTask === 'string'
           ? line.packingTask
           : (line.packingTask as { id?: string } | null)?.id
-        return taskId === where.packingTask
+        return taskId === packingFilter
       })
     }
     return []
@@ -841,5 +863,207 @@ describe('pick task assign, start, confirm, and short', () => {
       deletedAt: null,
     }))
     expect(store.packingTasks.find((packing) => packing.id !== 'other-wave-pack')?.deletedAt).toEqual(expect.any(Date))
+  })
+
+  it('cancels an open pick and releases its reserved quantity when the sales order is cancelled', async () => {
+    const store = createStore()
+    const input = { tenantId: TENANT, organizationId: ORG, orderId: ORDER_ID }
+    await commandRegistry.get('wms.pick-tasks.apply-order-cancellation')!.execute(
+      input,
+      createCtx(store.em, store.grants) as never,
+    )
+
+    expect(store.task.status).toBe('cancelled')
+    expect(store.reservation.status).toBe('released')
+    expect(store.reservation.orderCancelledAt).toEqual(expect.any(Date))
+    expect(store.reservation.quantity).toBe('0')
+    expect(store.source.quantityOnHand).toBe('5')
+    expect(store.source.quantityAllocated).toBe('0')
+    expect(store.source.quantityReserved).toBe('0')
+    expect(store.packingTasks).toHaveLength(0)
+    expect(store.movements).toHaveLength(0)
+    expect(store.wave.status).toBe('cancelled')
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.pick_task.cancelled', expect.objectContaining({ pickTaskId: TASK_ID }))
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory.released', expect.objectContaining({ reservationId: RESERVATION_ID }))
+    expect(emitWmsEvent).not.toHaveBeenCalledWith('wms.packing.created', expect.anything())
+
+    ;(emitWmsEvent as jest.Mock).mockClear()
+    await commandRegistry.get('wms.pick-tasks.apply-order-cancellation')!.execute(
+      input,
+      createCtx(store.em, store.grants) as never,
+    )
+    expect(emitWmsEvent).not.toHaveBeenCalled()
+    expect(store.source.quantityOnHand).toBe('5')
+  })
+
+  it('packs quantity already picked and leaves that stock allocated when a sibling pick is still open', async () => {
+    const packBalanceId = '88888888-8888-4888-8888-888888888889'
+    const sibling = siblingPick({ quantityRequested: '3' })
+    const store = createStore({
+      status: 'done',
+      quantityAllocated: '3',
+      quantityOnHand: '5',
+      extraTasks: [sibling],
+    })
+    store.task.quantityRequested = '2'
+    store.task.quantityPicked = '2'
+    store.reservation.quantity = '5'
+    store.reservation.metadata = {
+      allocatedBuckets: [
+        {
+          balanceId: BALANCE_ID,
+          locationId: LOCATION_A,
+          lotId: null,
+          serialNumber: null,
+          quantity: 3,
+          state: 'allocated',
+        },
+        {
+          balanceId: packBalanceId,
+          locationId: PACK_LOCATION_ID,
+          lotId: null,
+          serialNumber: null,
+          quantity: 2,
+          state: 'allocated',
+        },
+      ],
+      allocationState: 'allocated',
+    }
+    const pack = {
+      id: packBalanceId,
+      tenantId: TENANT,
+      organizationId: ORG,
+      deletedAt: null,
+      warehouse: { id: WAREHOUSE_ID },
+      location: { id: PACK_LOCATION_ID },
+      catalogVariantId: VARIANT_ID,
+      lot: null,
+      serialNumber: null,
+      quantityOnHand: '2',
+      quantityReserved: '0',
+      quantityAllocated: '2',
+    }
+    store.balances.set(packBalanceId, pack)
+    const input = { tenantId: TENANT, organizationId: ORG, orderId: ORDER_ID }
+
+    await commandRegistry.get('wms.pick-tasks.apply-order-cancellation')!.execute(
+      input,
+      createCtx(store.em, store.grants) as never,
+    )
+
+    expect(store.task.status).toBe('done')
+    expect(store.task.quantityPicked).toBe('2')
+    expect(sibling.status).toBe('cancelled')
+    expect(pack.quantityOnHand).toBe('2')
+    expect(pack.quantityAllocated).toBe('2')
+    expect(store.source.quantityOnHand).toBe('5')
+    expect(store.source.quantityAllocated).toBe('0')
+    expect(store.source.quantityReserved).toBe('0')
+    expect(store.reservation.status).toBe('active')
+    expect(store.reservation.quantity).toBe('2')
+    expect(store.reservation.orderCancelledAt).toEqual(expect.any(Date))
+    expect(store.packingTasks).toHaveLength(1)
+    expect(store.packingLines).toEqual([
+      expect.objectContaining({ pickTaskId: TASK_ID, quantityPicked: '2' }),
+    ])
+    expect(store.wave.status).toBe('in_progress')
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.packing.created', expect.objectContaining({ salesOrderId: ORDER_ID }))
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.pick_task.cancelled', expect.objectContaining({ pickTaskId: TASK_2 }))
+    const packingEvents = (emitWmsEvent as jest.Mock).mock.calls.filter((call) => call[0] === 'wms.packing.created')
+
+    await commandRegistry.get('wms.pick-tasks.apply-order-cancellation')!.execute(
+      input,
+      createCtx(store.em, store.grants) as never,
+    )
+    expect(store.packingTasks).toHaveLength(1)
+    expect((emitWmsEvent as jest.Mock).mock.calls.filter((call) => call[0] === 'wms.packing.created')).toHaveLength(packingEvents.length)
+  })
+
+  it('leaves an in-progress pick allocated and does not open packing', async () => {
+    const store = createStore({ status: 'in_progress' })
+    await commandRegistry.get('wms.pick-tasks.apply-order-cancellation')!.execute(
+      { tenantId: TENANT, organizationId: ORG, orderId: ORDER_ID },
+      createCtx(store.em, store.grants) as never,
+    )
+
+    expect(store.task.status).toBe('in_progress')
+    expect(store.source.quantityAllocated).toBe('5')
+    expect(store.source.quantityOnHand).toBe('5')
+    expect(store.reservation.status).toBe('active')
+    expect(store.reservation.quantity).toBe('5')
+    expect(store.reservation.orderCancelledAt).toEqual(expect.any(Date))
+    expect(store.packingTasks).toHaveLength(0)
+    expect(store.wave.status).toBe('in_progress')
+    expect(emitWmsEvent).not.toHaveBeenCalledWith('wms.pick_task.cancelled', expect.anything())
+    expect(emitWmsEvent).not.toHaveBeenCalledWith('wms.packing.created', expect.anything())
+  })
+
+  it('releases a short remainder that was still reserved and packs the picked quantity', async () => {
+    const packBalanceId = '88888888-8888-4888-8888-888888888889'
+    const store = createStore({
+      status: 'short',
+      quantityAllocated: '0',
+      quantityReserved: '3',
+      quantityOnHand: '3',
+    })
+    store.task.quantityRequested = '5'
+    store.task.quantityPicked = '2'
+    store.reservation.quantity = '5'
+    store.reservation.metadata = {
+      allocatedBuckets: [
+        {
+          balanceId: BALANCE_ID,
+          locationId: LOCATION_A,
+          lotId: null,
+          serialNumber: null,
+          quantity: 3,
+          state: 'reserved',
+        },
+        {
+          balanceId: packBalanceId,
+          locationId: PACK_LOCATION_ID,
+          lotId: null,
+          serialNumber: null,
+          quantity: 2,
+          state: 'allocated',
+        },
+      ],
+      allocationState: 'partial',
+    }
+    const pack = {
+      id: packBalanceId,
+      tenantId: TENANT,
+      organizationId: ORG,
+      deletedAt: null,
+      warehouse: { id: WAREHOUSE_ID },
+      location: { id: PACK_LOCATION_ID },
+      catalogVariantId: VARIANT_ID,
+      lot: null,
+      serialNumber: null,
+      quantityOnHand: '2',
+      quantityReserved: '0',
+      quantityAllocated: '2',
+    }
+    store.balances.set(packBalanceId, pack)
+
+    await commandRegistry.get('wms.pick-tasks.apply-order-cancellation')!.execute(
+      { tenantId: TENANT, organizationId: ORG, orderId: ORDER_ID },
+      createCtx(store.em, store.grants) as never,
+    )
+
+    expect(store.task.status).toBe('short')
+    expect(store.source.quantityOnHand).toBe('3')
+    expect(store.source.quantityReserved).toBe('0')
+    expect(store.source.quantityAllocated).toBe('0')
+    expect(pack.quantityOnHand).toBe('2')
+    expect(pack.quantityAllocated).toBe('2')
+    expect(store.reservation.status).toBe('active')
+    expect(store.reservation.quantity).toBe('2')
+    expect(store.packingTasks).toHaveLength(1)
+    expect(store.packingLines).toEqual([
+      expect.objectContaining({ pickTaskId: TASK_ID, quantityPicked: '2' }),
+    ])
+    expect(emitWmsEvent).not.toHaveBeenCalledWith('wms.pick_task.cancelled', expect.anything())
+    expect(emitWmsEvent).toHaveBeenCalledWith('wms.packing.created', expect.objectContaining({ salesOrderId: ORDER_ID }))
   })
 })

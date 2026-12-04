@@ -24,11 +24,13 @@ import {
   WarehouseLocation,
 } from '../data/entities'
 import {
+  pickOrderCancellationSchema,
   pickTaskAssignSchema,
   pickTaskCancelSchema,
   pickTaskConfirmSchema,
   pickTaskShortSchema,
   pickTaskStartSchema,
+  type PickOrderCancellationInput,
   type PickTaskAssignInput,
   type PickTaskCancelInput,
   type PickTaskConfirmInput,
@@ -36,6 +38,7 @@ import {
   type PickTaskStartInput,
 } from '../data/validators'
 import { emitWmsEvent } from '../events'
+import { findNonCancelledPickTasks } from '../lib/livePickTasks'
 import { resolveLocationByCode, resolveLotByNumber } from '../lib/scanResolve'
 import {
   bucketLedgerState,
@@ -1488,8 +1491,359 @@ const cancelPickTaskCommand: CommandHandler<PickTaskCancelInput, { ok: true }> =
   },
 }
 
+class StaleWaveSet extends Error {
+  constructor() {
+    super('[internal] pick wave set changed during order cancellation')
+  }
+}
+
+const ORDER_CANCEL_ATTEMPTS = 5
+
+type OrderCancellationOutcome = {
+  changed: boolean
+  cancelledTasks: PickTask[]
+  packingTasks: PackingTask[]
+  releasedReservations: InventoryReservation[]
+  touchedReservations: InventoryReservation[]
+  touchedBalances: InventoryBalance[]
+  touchedWaves: PickWave[]
+}
+
+function emptyOrderCancellation(): OrderCancellationOutcome {
+  return {
+    changed: false,
+    cancelledTasks: [],
+    packingTasks: [],
+    releasedReservations: [],
+    touchedReservations: [],
+    touchedBalances: [],
+    touchedWaves: [],
+  }
+}
+
+function deallocateOpenPick(
+  reservation: InventoryReservation,
+  balances: Map<string, InventoryBalance>,
+  balanceId: string,
+  quantity: number,
+) {
+  const { metadata, buckets, allocationState } = readBuckets(reservation)
+  const index = buckets.findIndex((bucket) =>
+    bucket.balanceId === balanceId
+    && bucketLedgerState(bucket, allocationState) === 'allocated'
+    && Math.abs(bucket.quantity - quantity) <= QUANTITY_EPSILON,
+  )
+  if (index < 0) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+  const bucket = buckets[index]!
+  const balance = balances.get(balanceId)
+  if (!balance || toNumber(balance.quantityAllocated) + QUANTITY_EPSILON < quantity) {
+    throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+  }
+  setNumeric(
+    balance as unknown as Record<string, unknown>,
+    'quantityAllocated',
+    toNumber(balance.quantityAllocated) - quantity,
+  )
+  setNumeric(
+    balance as unknown as Record<string, unknown>,
+    'quantityReserved',
+    toNumber(balance.quantityReserved) + quantity,
+  )
+  bucket.state = 'reserved'
+  writeBuckets(reservation, metadata, buckets)
+}
+
+function releaseUnpickedReserved(
+  reservation: InventoryReservation,
+  balances: Map<string, InventoryBalance>,
+  liveBalanceIds: Set<string>,
+): string[] {
+  const { metadata, buckets, allocationState } = readBuckets(reservation)
+  const next: ReservationAllocationBucket[] = []
+  const releasedBalanceIds: string[] = []
+  let released = 0
+  for (const bucket of buckets) {
+    const state = bucketLedgerState(bucket, allocationState)
+    if (state !== 'reserved' || !bucket.balanceId || liveBalanceIds.has(bucket.balanceId)) {
+      next.push(bucket)
+      continue
+    }
+    const balance = balances.get(bucket.balanceId)
+    if (!balance) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+    const nextReserved = toNumber(balance.quantityReserved) - bucket.quantity
+    if (nextReserved < -QUANTITY_EPSILON) {
+      throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+    }
+    setNumeric(balance as unknown as Record<string, unknown>, 'quantityReserved', nextReserved)
+    released += bucket.quantity
+    releasedBalanceIds.push(bucket.balanceId)
+  }
+  if (released <= QUANTITY_EPSILON) return []
+  const nextQuantity = Math.max(0, toNumber(reservation.quantity) - released)
+  setNumeric(reservation as unknown as Record<string, unknown>, 'quantity', nextQuantity)
+  const stillAllocated = next.some((bucket) =>
+    bucketLedgerState(bucket, allocationState) === 'allocated' && bucket.quantity > QUANTITY_EPSILON,
+  )
+  if (!stillAllocated && nextQuantity <= QUANTITY_EPSILON) reservation.status = 'released'
+  reservation.metadata = {
+    ...metadata,
+    allocatedBuckets: next as unknown as JsonValue,
+    allocationState: recomputeAllocationState(next),
+    ...(reservation.status === 'released'
+      ? { releasedReason: 'sales.order.cancelled', releasedAt: new Date().toISOString() }
+      : {}),
+  }
+  return releasedBalanceIds
+}
+
+async function applyOrderCancellationOnce(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  orderId: string,
+): Promise<OrderCancellationOutcome> {
+  const preview = await findNonCancelledPickTasks(em, scope, { salesOrderId: orderId })
+  if (preview.length === 0) return emptyOrderCancellation()
+  return runInTransaction(em, async (trx) => {
+    const discovered = await findNonCancelledPickTasks(trx, scope, { salesOrderId: orderId })
+    if (discovered.length === 0) return emptyOrderCancellation()
+    const waveIds = [...new Set(discovered.map((pick) => {
+      const waveId = relationId(pick.pickWave)
+      if (!waveId) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+      return waveId
+    }))].sort()
+    const waves: PickWave[] = []
+    for (const waveId of waveIds) waves.push(await lockWave(trx, ctx, waveId, scope))
+    const listedTasks: PickTask[] = []
+    for (const waveId of waveIds) {
+      const tasks = await findWithDecryption(
+        trx,
+        PickTask,
+        { pickWave: waveId, organizationId: scope.organizationId, deletedAt: null },
+        { orderBy: { id: 'asc' } },
+        scope,
+      )
+      listedTasks.push(...tasks)
+    }
+    const lockedTasks: PickTask[] = []
+    for (const taskId of [...new Set(listedTasks.map((task) => task.id))].sort()) {
+      lockedTasks.push(await lockTask(trx, ctx, taskId, scope))
+    }
+    const listedReservations = await findWithDecryption(
+      trx,
+      InventoryReservation,
+      {
+        sourceType: 'order',
+        sourceId: orderId,
+        status: 'active',
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        deletedAt: null,
+      },
+      { orderBy: { id: 'asc' } },
+      scope,
+    )
+    const reservationIds = new Set(listedReservations.map((reservation) => reservation.id))
+    for (const task of lockedTasks) {
+      if (task.salesOrderId === orderId) reservationIds.add(task.reservationId)
+    }
+    const reservations: InventoryReservation[] = []
+    for (const reservationId of [...reservationIds].sort()) {
+      const reservation = await findOneWithDecryption(
+        trx,
+        InventoryReservation,
+        { id: reservationId, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        scope,
+      )
+      if (!reservation) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+      reservations.push(reservation)
+    }
+    const lockedWaveIds = new Set(waveIds)
+    const lockedTaskIds = new Set(lockedTasks.map((task) => task.id))
+    const fresh = await findNonCancelledPickTasks(trx, scope, { salesOrderId: orderId })
+    for (const pick of fresh) {
+      const waveId = relationId(pick.pickWave)
+      if (!waveId || !lockedWaveIds.has(waveId) || !lockedTaskIds.has(pick.id)) throw new StaleWaveSet()
+    }
+    const balanceIds = new Set<string>()
+    for (const reservation of reservations) {
+      if (reservation.status !== 'active') continue
+      for (const bucket of readBuckets(reservation).buckets) {
+        if (bucket.balanceId) balanceIds.add(bucket.balanceId)
+      }
+    }
+    for (const task of lockedTasks) {
+      if (task.salesOrderId === orderId && task.status === 'open' && !task.deletedAt) {
+        balanceIds.add(task.sourceBalanceId)
+      }
+    }
+    const balances = new Map<string, InventoryBalance>()
+    for (const balanceId of [...balanceIds].sort()) {
+      balances.set(balanceId, await lockBalance(trx, scope, balanceId))
+    }
+    const touchedReservations: InventoryReservation[] = []
+    const seenReservations = new Set<string>()
+    const rememberReservation = (reservation: InventoryReservation) => {
+      if (seenReservations.has(reservation.id)) return
+      seenReservations.add(reservation.id)
+      touchedReservations.push(reservation)
+    }
+    for (const reservation of reservations) {
+      if (reservation.orderCancelledAt) continue
+      reservation.orderCancelledAt = new Date()
+      rememberReservation(reservation)
+    }
+    const pickedReservationIds = new Set(
+      lockedTasks
+        .filter((task) => task.salesOrderId === orderId && !task.deletedAt && task.status !== 'cancelled')
+        .map((task) => task.reservationId),
+    )
+    const cancelledTasks: PickTask[] = []
+    const touchedBalances: InventoryBalance[] = []
+    const seenBalances = new Set<string>()
+    const rememberBalance = (balanceId: string) => {
+      const balance = balances.get(balanceId)
+      if (!balance || seenBalances.has(balance.id)) return
+      seenBalances.add(balance.id)
+      touchedBalances.push(balance)
+    }
+    const releasedReservations: InventoryReservation[] = []
+    for (const reservation of reservations) {
+      if (reservation.status !== 'active' || !pickedReservationIds.has(reservation.id)) continue
+      const openTasks = lockedTasks.filter((task) =>
+        task.reservationId === reservation.id
+        && task.salesOrderId === orderId
+        && task.status === 'open'
+        && !task.deletedAt,
+      )
+      for (const task of openTasks) {
+        deallocateOpenPick(reservation, balances, task.sourceBalanceId, toNumber(task.quantityRequested))
+        rememberBalance(task.sourceBalanceId)
+        task.status = 'cancelled'
+        cancelledTasks.push(task)
+      }
+      const liveBalanceIds = new Set(
+        lockedTasks
+          .filter((task) =>
+            task.reservationId === reservation.id
+            && !task.deletedAt
+            && (task.status === 'open' || task.status === 'in_progress'),
+          )
+          .map((task) => task.sourceBalanceId),
+      )
+      const releasedBalanceIds = releaseUnpickedReserved(reservation, balances, liveBalanceIds)
+      if (releasedBalanceIds.length > 0) {
+        rememberReservation(reservation)
+        for (const balanceId of releasedBalanceIds) rememberBalance(balanceId)
+        if (reservation.status === 'released') releasedReservations.push(reservation)
+      }
+    }
+    const packingTasks: PackingTask[] = []
+    const touchedWaves: PickWave[] = []
+    for (const wave of waves) {
+      const before = wave.status
+      const tasks = lockedTasks.filter((task) => relationId(task.pickWave) === wave.id && !task.deletedAt)
+      const existingPacking = await loadWavePacking(trx, scope, wave.id)
+      const created = await ensureOrderPackingTask(trx, scope, wave, tasks, orderId, existingPacking)
+      if (created) {
+        existingPacking.push(created)
+        packingTasks.push(created)
+      }
+      recomputeWaveStatus(wave, tasks, existingPacking)
+      if (wave.status !== before || created) touchedWaves.push(wave)
+    }
+    const changed = touchedReservations.length > 0
+      || cancelledTasks.length > 0
+      || releasedReservations.length > 0
+      || packingTasks.length > 0
+      || touchedWaves.length > 0
+    if (changed) await trx.flush()
+    return {
+      changed,
+      cancelledTasks,
+      packingTasks,
+      releasedReservations,
+      touchedReservations,
+      touchedBalances,
+      touchedWaves,
+    }
+  })
+}
+
+const applyOrderCancellationCommand: CommandHandler<PickOrderCancellationInput, { ok: true }> = {
+  id: 'wms.pick-tasks.apply-order-cancellation',
+  isUndoable: false,
+  async execute(rawInput, ctx) {
+    const parsed = pickOrderCancellationSchema.parse(rawInput ?? {})
+    ensureTenantScope(ctx, parsed.tenantId)
+    ensureOrganizationScope(ctx, parsed.organizationId)
+    const scope: Scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const em = resolveEm(ctx)
+    let outcome: OrderCancellationOutcome | null = null
+    for (let attempt = 0; attempt < ORDER_CANCEL_ATTEMPTS; attempt++) {
+      try {
+        outcome = await applyOrderCancellationOnce(em, ctx, scope, parsed.orderId)
+        break
+      } catch (error) {
+        if (error instanceof StaleWaveSet) continue
+        throw error
+      }
+    }
+    if (!outcome) throw new Error('[internal] order cancellation could not lock a stable wave set')
+    if (!outcome.changed) return { ok: true as const }
+    for (const task of outcome.cancelledTasks) await emitUpdated(ctx, task, E.wms.pick_task)
+    for (const wave of outcome.touchedWaves) await emitUpdated(ctx, wave, E.wms.pick_wave)
+    for (const reservation of outcome.touchedReservations) {
+      await emitUpdated(ctx, reservation, E.wms.inventory_reservation, inventoryReservationCrudIndexer, inventoryReservationCrudEvents)
+    }
+    for (const balance of outcome.touchedBalances) {
+      await emitUpdated(ctx, balance, E.wms.inventory_balance, inventoryBalanceCrudIndexer, inventoryBalanceCrudEvents)
+    }
+    for (const task of outcome.cancelledTasks) {
+      await emitWmsEvent('wms.pick_task.cancelled', {
+        pickTaskId: task.id,
+        tenantId: task.tenantId,
+        organizationId: task.organizationId,
+      }).catch(() => undefined)
+    }
+    for (const packing of outcome.packingTasks) {
+      await emitWmsEvent('wms.packing.created', {
+        packingTaskId: packing.id,
+        pickWaveId: relationId(packing.pickWave),
+        salesOrderId: packing.salesOrderId,
+        tenantId: packing.tenantId,
+        organizationId: packing.organizationId,
+      }).catch(() => undefined)
+    }
+    for (const reservation of outcome.releasedReservations) {
+      await emitWmsEvent('wms.inventory.released', {
+        id: reservation.id,
+        reservationId: reservation.id,
+        warehouseId: relationId(reservation.warehouse),
+        catalogVariantId: reservation.catalogVariantId,
+        quantity: reservation.quantity,
+        tenantId: reservation.tenantId,
+        organizationId: reservation.organizationId,
+      }).catch(() => undefined)
+    }
+    return { ok: true as const }
+  },
+  buildLog: async ({ input, ctx }) => {
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('wms.audit.pickTask.applyOrderCancellation', 'Apply sales order cancellation to picks'),
+      resourceKind: 'wms.pickTask',
+      resourceId: input?.orderId ?? null,
+      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+    }
+  },
+}
+
 registerCommand(withRequiredFeatures(assignPickTaskCommand, [['wms.manage_pick_waves']]))
 registerCommand(withRequiredFeatures(startPickTaskCommand, [['wms.execute_picks'], ['wms.manage_pick_waves']]))
 registerCommand(withRequiredFeatures(confirmPickTaskCommand, [['wms.execute_picks'], ['wms.manage_pick_waves']]))
 registerCommand(withRequiredFeatures(shortPickTaskCommand, [['wms.execute_picks'], ['wms.manage_pick_waves']]))
 registerCommand(withRequiredFeatures(cancelPickTaskCommand, [['wms.manage_pick_waves']]))
+registerCommand(withRequiredFeatures(applyOrderCancellationCommand, [['wms.manage_pick_waves']]))

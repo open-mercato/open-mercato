@@ -834,6 +834,10 @@ export const pickTaskCancelSchema = scopedSchema.extend({
   id: uuid(),
 })
 
+export const pickOrderCancellationSchema = scopedSchema.extend({
+  orderId: uuid(),
+})
+
 export type PickWaveReleaseInput = z.infer<typeof pickWaveReleaseSchema>
 export type PickWaveCancelInput = z.infer<typeof pickWaveCancelSchema>
 export type PickTaskAssignInput = z.infer<typeof pickTaskAssignSchema>
@@ -841,3 +845,4 @@ export type PickTaskStartInput = z.infer<typeof pickTaskStartSchema>
 export type PickTaskConfirmInput = z.infer<typeof pickTaskConfirmSchema>
 export type PickTaskShortInput = z.infer<typeof pickTaskShortSchema>
 export type PickTaskCancelInput = z.infer<typeof pickTaskCancelSchema>
+export type PickOrderCancellationInput = z.infer<typeof pickOrderCancellationSchema>
