@@ -2707,12 +2707,6 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
     return null
   }
 
-  const serverCacheEnabled = parseBooleanWithDefault(state.crudApiCache, false)
-  const requestedCacheEnabled = parseBooleanWithDefault(process.env.ENABLE_CRUD_API_CACHE ?? 'true', false)
-  if (serverCacheEnabled !== requestedCacheEnabled) {
-    throw new Error('The running integration server uses a different ENABLE_CRUD_API_CACHE setting. Stop it before starting a new environment.')
-  }
-
   const cacheTtlSeconds = resolveBuildCacheTtlSeconds(options.logPrefix)
   const startedAtMs = Date.parse(state.startedAt)
   if (Number.isFinite(startedAtMs)) {
@@ -2733,6 +2727,12 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
       await clearEphemeralEnvironmentState()
       return null
     }
+  }
+
+  const serverCacheEnabled = parseBooleanWithDefault(state.crudApiCache, false)
+  const requestedCacheEnabled = parseBooleanWithDefault(process.env.ENABLE_CRUD_API_CACHE ?? 'true', false)
+  if (serverCacheEnabled !== requestedCacheEnabled) {
+    throw new Error('The running integration server uses a different ENABLE_CRUD_API_CACHE setting. Stop it before starting a new environment.')
   }
 
   if (options.captureScreenshots !== state.captureScreenshots) {

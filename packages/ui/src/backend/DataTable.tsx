@@ -230,6 +230,30 @@ function resolveDataTableRowId<T>(row: T, index: number, parent?: { id: string }
   return getDataTableRecordId(row) ?? (parent ? `${parent.id}.${index}` : String(index))
 }
 
+function createExpandableRowIdResolver<T>(
+  data: T[],
+  getSubRows?: (row: T) => T[] | undefined,
+): (row: T, index: number, parent?: { id: string }) => string {
+  const explicitIds = new Set<string>()
+  function collectIds(rows: T[]) {
+    for (const row of rows) {
+      const id = getDataTableRecordId(row)
+      if (id !== undefined) explicitIds.add(id)
+      const children = getSubRows?.(row)
+      if (children?.length) collectIds(children)
+    }
+  }
+  collectIds(data)
+
+  return (row, index, parent) => {
+    const id = getDataTableRecordId(row)
+    if (id !== undefined) return id
+    let positionalId = resolveDataTableRowId(row, index, parent)
+    while (explicitIds.has(positionalId)) positionalId += ':'
+    return positionalId
+  }
+}
+
 type PageRowSelection<T> = {
   byId: RowSelectionState
   positionalRows: Map<string, T>
@@ -2070,6 +2094,10 @@ function DataTableImpl<T extends RowData>({
   // Opt-in expansion: enabled only when the host passes any expansion prop, so
   // existing tables keep their exact row model and rendering.
   const expansionEnabled = getSubRows !== undefined || expandable !== undefined
+  const resolveRowId = React.useMemo(
+    () => expansionEnabled ? createExpandableRowIdResolver(clientFilteredData, getSubRows) : resolveDataTableRowId,
+    [clientFilteredData, expansionEnabled, getSubRows],
+  )
   const [internalExpanded, setInternalExpanded] = React.useState<ExpandedState>({})
   const expandedState = expandedProp !== undefined ? expandedProp : internalExpanded
   const handleExpandedChange = React.useCallback<OnChangeFn<ExpandedState>>((updater) => {
@@ -2098,7 +2126,7 @@ function DataTableImpl<T extends RowData>({
     manualSorting: manualSorting === true,
     sortDescFirst: false,
     enableMultiSort: false,
-    getRowId: resolveDataTableRowId,
+    getRowId: resolveRowId,
     state: { sorting, columnVisibility, columnOrder, rowSelection, ...(expansionEnabled ? { expanded: expandedState } : {}) },
     enableRowSelection: hasInjectedBulkActions && rowsAreDisplayed,
     onSortingChange: (updater) => {

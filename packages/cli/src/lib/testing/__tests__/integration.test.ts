@@ -227,6 +227,40 @@ describe('integration cache and options', () => {
     }
   }, REUSE_ENV_TEST_TIMEOUT_MS)
 
+  it('rebuilds an expired reachable environment even when its CRUD cache setting differs', async () => {
+    const previousCacheSetting = process.env.ENABLE_CRUD_API_CACHE
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    process.env[CACHE_TTL_ENV_VAR] = '60'
+    const fetchSpy = mockHealthyReadinessFetch()
+
+    try {
+      await writeEphemeralEnvironmentState({
+        baseUrl: 'http://127.0.0.1:5001',
+        port: 5001,
+        databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+        queueBaseDir: '/tmp/open-mercato-queue',
+        logPrefix: 'integration',
+        captureScreenshots: true,
+        crudApiCache: 'false',
+      })
+      const state = await readEphemeralEnvironmentState()
+      await writeFile(ephemeralEnvFilePath, JSON.stringify({
+        ...state,
+        startedAt: new Date(Date.now() - 120_000).toISOString(),
+      }))
+
+      await expect(tryReuseExistingEnvironment({
+        verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
+      })).resolves.toBeNull()
+      expect(fetchSpy).toHaveBeenCalled()
+      expect(await readEphemeralEnvironmentState()).toBeNull()
+    } finally {
+      if (previousCacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
+      else process.env.ENABLE_CRUD_API_CACHE = previousCacheSetting
+      fetchSpy.mockRestore()
+    }
+  }, REUSE_ENV_TEST_TIMEOUT_MS)
+
   it('reuses an existing environment with checkout wrapper injections only when explicitly enabled', async () => {
     const baseUrl = 'http://127.0.0.1:5001'
     process.env[CHECKOUT_TEST_INJECTION_FLAG] = 'true'

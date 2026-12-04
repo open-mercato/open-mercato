@@ -5,7 +5,7 @@ import { DataTable } from '../DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 
 // Mock next/navigation for SSR compatibility of client components
 jest.mock('next/navigation', () => ({
@@ -203,15 +203,19 @@ describe('DataTable SSR render', () => {
     }
   })
 
-  it.each([false, true])('retains stable expansion in a mixed tree (controlled: %s)', async (controlled) => {
+  it.each([false, true])('keeps expansion independent when a positional key collides with an explicit row ID (controlled: %s)', async (controlled) => {
     type TreeRow = { id?: string; name: string; children?: TreeRow[] }
     const columns: ColumnDef<TreeRow>[] = [{ accessorKey: 'name', header: 'Name' }]
     const client = new QueryClient()
     function MixedTree({ version }: { version: number }) {
-      const [expanded, setExpanded] = React.useState<import('@tanstack/react-table').ExpandedState>({})
+      const [expanded, setExpanded] = React.useState<import('@tanstack/react-table').ExpandedState>({ 'parent.0': true })
       const data = React.useMemo(() => [
-        { id: 'stable', name: 'Stable parent', children: [{ name: `Stable child ${version}` }] },
-        { name: 'Positional parent', children: [{ name: `Positional child ${version}` }] },
+        {
+          id: 'parent',
+          name: 'Parent',
+          children: [{ name: 'Positional parent', children: [{ name: `Positional child ${version}` }] }],
+        },
+        { id: 'parent.0', name: 'Stable parent', children: [{ name: `Stable child ${version}` }] },
       ], [version])
       return (
         <QueryClientProvider client={client}>
@@ -228,7 +232,14 @@ describe('DataTable SSR render', () => {
     }
     try {
       const { rerender } = render(<MixedTree version={1} />)
-      for (const toggle of screen.getAllByRole('button', { name: /expand row/i })) fireEvent.click(toggle)
+      const expandRow = (name: string) => {
+        fireEvent.click(within(screen.getByRole('row', { name })).getByRole('button', { name: /expand row/i }))
+      }
+      if (!controlled) expandRow('Stable parent')
+      expandRow('Parent')
+      expect(screen.getByText('Stable child 1')).toBeVisible()
+      expect(screen.queryByText('Positional child 1')).toBeNull()
+      expandRow('Positional parent')
       expect(screen.getByText('Stable child 1')).toBeVisible()
       expect(screen.getByText('Positional child 1')).toBeVisible()
       rerender(<MixedTree version={2} />)
