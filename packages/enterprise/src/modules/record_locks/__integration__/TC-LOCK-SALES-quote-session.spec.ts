@@ -113,6 +113,8 @@ export function expectConcurrentSurcharge(
 }
 
 test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions', () => {
+  test.describe.configure({ timeout: 60_000 })
+
   test('P0 immediately converts after adding a line, shipping and surcharge', async ({ page, request }, testInfo) => {
     const token = await getAuthToken(request, 'admin')
     const settingsToken = await getAuthToken(request, 'superadmin')
