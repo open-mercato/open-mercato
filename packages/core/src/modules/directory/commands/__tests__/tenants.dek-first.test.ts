@@ -119,3 +119,74 @@ describe('directory.tenants.create provisions the DEK before the tenant row (D10
     expect(actionLog).not.toHaveBeenCalled()
   })
 })
+
+describe('directory.tenants.create with a replacement service that implements only getDek/createDek (D42)', () => {
+  const previous = { ...process.env }
+  const key = Buffer.alloc(32, 5).toString('base64')
+
+  beforeEach(() => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    delete process.env.OM_KMS_DRIVER
+  })
+  afterEach(() => {
+    process.env = { ...previous }
+  })
+
+  function setupReplacement(created: string | null) {
+    const order: string[] = []
+    const replacement = {
+      isEnabled: () => true,
+      getDek: jest.fn(async () => {
+        order.push('getDek')
+        return null
+      }),
+      createDek: jest.fn(async (tenantId: string) => {
+        order.push('createDek')
+        return created ? { tenantId, key: created, fetchedAt: 0 } : null
+      }),
+    }
+    const dataEngine = {
+      createOrmEntity: jest.fn(async ({ data }: { data: { id: string; name: string } }) => {
+        order.push('createOrmEntity')
+        return Object.assign(new Tenant(), data)
+      }),
+      setCustomFields: jest.fn(async () => {}),
+      markOrmEntityChange: jest.fn(),
+      emitOrmEntityEvent: jest.fn(async () => {}),
+    }
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'dataEngine') return dataEngine
+        if (name === 'tenantEncryptionService') return replacement
+        throw new Error(`[internal] Unexpected DI key: ${name}`)
+      },
+    }
+    const ctx = {
+      container,
+      auth: { sub: 'superadmin', tenantId: '11111111-1111-4111-8111-111111111111', orgId: null, isSuperAdmin: true },
+    } as unknown as Parameters<CommandHandler['execute']>[1]
+    const command = commandRegistry.get('directory.tenants.create') as CommandHandler
+    return { order, replacement, dataEngine, run: () => command.execute({ name: 'New tenant' }, ctx) }
+  }
+
+  it('provisions the new tenant key through createDek before the tenant row', async () => {
+    const { order, replacement, run } = setupReplacement(key)
+    const tenant = (await run()) as Tenant
+    expect(order).toEqual(['getDek', 'createDek', 'createOrmEntity'])
+    expect(replacement.createDek).toHaveBeenCalledWith(tenant.id)
+  })
+
+  it('fails under reject when createDek returns no key and writes no tenant row', async () => {
+    const { dataEngine, run } = setupReplacement(null)
+    await expect(run()).rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' } })
+    expect(dataEngine.createOrmEntity).not.toHaveBeenCalled()
+  })
+
+  it('creates the tenant under plaintext when createDek returns no key', async () => {
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    const { dataEngine, run } = setupReplacement(null)
+    await run()
+    expect(dataEngine.createOrmEntity).toHaveBeenCalledTimes(1)
+  })
+})
