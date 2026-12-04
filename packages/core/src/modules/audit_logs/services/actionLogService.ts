@@ -35,7 +35,7 @@ import {
   type ReadScope,
   type ReadScopeData,
 } from '@open-mercato/shared/lib/auth/readScope'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY,
   actionLogBelongsToSubject,
@@ -1127,6 +1127,7 @@ export class ActionLogService {
 
     let cursorCreatedAt: Date | null = null
     let cursorId: string | null = null
+    const reportedCodes = new Set<string>()
 
     while (true) {
       let rowsQuery = (this.em.getKysely<any>() as any)
@@ -1226,6 +1227,13 @@ export class ActionLogService {
         } catch (err) {
           result.errors += 1
           logger(`[backfill] Failed for action log ${row.id}: ${err instanceof Error ? err.message : String(err)}`)
+          const code = isEncryptionUnavailableError(err)
+            ? 'audit_logs.projection_backfill_encryption_unavailable'
+            : 'audit_logs.projection_backfill_failed'
+          if (!reportedCodes.has(code)) {
+            reportedCodes.add(code)
+            reportTelemetryError(err, { module: 'audit_logs', code })
+          }
         }
       }
 

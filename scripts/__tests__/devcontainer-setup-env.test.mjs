@@ -86,3 +86,19 @@ test('a kept key whose line is missing from .env.example is appended', () => {
   run(ws)
   assert.match(fs.readFileSync(ws.envPath, 'utf8'), /^TENANT_DATA_ENCRYPTION_FALLBACK_KEY=filled-key$/m)
 })
+
+test('a rebuild keeps values written with spaces around the name or the equals sign', () => {
+  const ws = workspace()
+  fs.writeFileSync(ws.envPath, [
+    'TENANT_DATA_ENCRYPTION_FALLBACK_KEY = spaced-key',
+    '  LOOKUP_HASH_PEPPER=indented-pepper',
+    '  export TENANT_DATA_ENCRYPTION_KEY =legacy',
+    '',
+  ].join('\n'))
+  run(ws)
+  const content = fs.readFileSync(ws.envPath, 'utf8')
+  assert.match(content, /^TENANT_DATA_ENCRYPTION_FALLBACK_KEY=spaced-key$/m)
+  assert.match(content, /^LOOKUP_HASH_PEPPER=indented-pepper$/m)
+  assert.match(content, /^TENANT_DATA_ENCRYPTION_KEY=legacy$/m)
+  assert.equal(content.match(/TENANT_DATA_ENCRYPTION_FALLBACK_KEY/g).length, 1)
+})

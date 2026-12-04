@@ -22,13 +22,16 @@ if [ -f "$ENV_FILE" ]; then
     BEGIN { count = split(names, list, " "); for (i = 1; i <= count; i++) wanted[list[i]] = 1 }
     {
       line = $0
-      sub(/^[ \t]*export[ \t]+/, "", line)
+      sub(/^[ \t]*/, "", line)
+      sub(/^export[ \t]+/, "", line)
       eq = index(line, "=")
       if (eq == 0) next
       name = substr(line, 1, eq - 1)
+      sub(/[ \t]+$/, "", name)
       if (!(name in wanted)) next
       value = substr(line, eq + 1)
       sub(/\r$/, "", value)
+      sub(/^[ \t]+/, "", value)
       kept[name] = value
     }
     END {
@@ -76,10 +79,12 @@ if [ -s "$KEPT_FILE" ]; then
     NR == FNR { eq = index($0, "="); kept[substr($0, 1, eq - 1)] = substr($0, eq + 1); next }
     {
       line = $0
-      sub(/^[ \t]*export[ \t]+/, "", line)
+      sub(/^[ \t]*/, "", line)
+      sub(/^export[ \t]+/, "", line)
       eq = index(line, "=")
       if (eq > 0) {
         name = substr(line, 1, eq - 1)
+        sub(/[ \t]+$/, "", name)
         if ((name in kept) && !(name in written)) { print name "=" kept[name]; written[name] = 1; next }
       }
       print

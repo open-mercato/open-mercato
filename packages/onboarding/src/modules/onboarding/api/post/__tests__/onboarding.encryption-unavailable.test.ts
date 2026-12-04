@@ -164,7 +164,7 @@ describe('POST /api/onboarding/onboarding — no system encryption key (D38, D45
     )
   })
 
-  test('with the system key available an existing and a new e-mail both get the normal accepted answer (D43; the route answers 200, the spec says 202)', async () => {
+  test('with the system key available an existing and a new e-mail both get the normal accepted answer (D43; the route answers 200)', async () => {
     useSystemKey(true)
 
     const existing = await start('existing@example.com')

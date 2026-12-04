@@ -53,6 +53,11 @@ function keyLinePattern(): RegExp {
   return new RegExp(`^((?:export[ \\t]+)?${FRESH_INSTALL_KEY_NAME}=)[ \\t]*(\\r?)$`, 'm')
 }
 
+function hasSingleKeyAssignment(content: string): boolean {
+  const assignments = content.match(new RegExp(`^[ \\t]*(?:export[ \\t]+)?${FRESH_INSTALL_KEY_NAME}[ \\t]*=`, 'gm'))
+  return assignments !== null && assignments.length === 1
+}
+
 function readEnvFile(envPath: string): string | null {
   try {
     return fs.readFileSync(envPath, 'utf8')
@@ -77,7 +82,7 @@ export function evaluateFreshInstallKeyFill(options: { envPath: string | null; e
   if (normalizeValue(setting('VAULT_ADDR'))) return { fill: false, reason: 'vault' }
   if (setting('OM_KMS_DRIVER') !== undefined) return { fill: false, reason: 'kms-driver' }
   if (parseBoolean(setting('ALLOW_DERIVED_KMS_FALLBACK')) === true) return { fill: false, reason: 'derived-fallback' }
-  if (!keyLinePattern().test(content)) return { fill: false, reason: 'no-key-line' }
+  if (!hasSingleKeyAssignment(content) || !keyLinePattern().test(content)) return { fill: false, reason: 'no-key-line' }
   return { fill: true, reason: 'fresh-install' }
 }
 

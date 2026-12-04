@@ -286,6 +286,7 @@ The standalone dev splash also exposes a GitHub publishing panel after `yarn dev
    yarn initialize
    yarn dev
    ```
+   `yarn initialize` generates `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` into `.env` when the copied key is empty and the database is fresh. Keep that key: data encrypted with it is unreadable without it.
 
 7. Full Docker stack (the app runs in a container too):
    ```bash

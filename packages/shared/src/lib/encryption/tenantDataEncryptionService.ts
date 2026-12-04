@@ -494,7 +494,7 @@ export class TenantDataEncryptionService {
    * write seals under, or `null` when the value is stored as is: encryption off, no key id, a
    * preview (`createIfMissing: false`) without a usable key, or no key under the `plaintext`
    * policy. Without a key it throws `EncryptionUnavailableError` (503, `Retry-After`) under
-   * `reject`, for `secret` values, under a selected KMS driver and for a pinned provider.
+   * `reject`, for `secret` values, under a selected KMS driver and for a `strictProvider` service.
    *
    * It reads the key cache before the KMS health flag, so a tenant with a cached key keeps
    * encrypting while the instance is unhealthy, and makes no KMS call on a miss while unhealthy.
@@ -567,7 +567,7 @@ export class TenantDataEncryptionService {
   /**
    * The current key for `keyId`, cache-only while the KMS is unhealthy: the service cache, then the
    * KMS's own cache, never a live KMS call. A subclass that overrides `getDek` keeps applying. A
-   * throw is wrapped as `EncryptionUnavailableError` unless the KMS is a pinned provider.
+   * throw is wrapped as `EncryptionUnavailableError` unless the service is a `strictProvider` service.
    */
   private async lookupCurrentDek(keyId: string): Promise<TenantDek | null> {
     try {

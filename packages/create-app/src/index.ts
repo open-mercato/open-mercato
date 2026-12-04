@@ -722,6 +722,7 @@ function printTemplateNextSteps(
   console.log(pc.dim('  # Before Docker: cp .env.example .env && yarn install'))
   console.log(pc.cyan('  # Dev (recommended on Windows): docker compose -f docker-compose.fullapp.dev.yml up --build'))
   console.log(pc.cyan('  # Production-style: docker compose -f docker-compose.fullapp.yml up --build'))
+  console.log(pc.dim('  # Production-style needs TENANT_DATA_ENCRYPTION_FALLBACK_KEY (or VAULT_ADDR/VAULT_TOKEN) set in .env first; it never generates one.'))
   console.log('')
 
   printCiWorkflowSummary(targetDir)

@@ -306,6 +306,7 @@ To retire an AI agent or tool: deprecate it, keep the old ID available or bridge
 
 - MUST NOT rename or remove existing CLI commands or their required flags
 - MAY add new commands or optional flags freely
+- `mercato init` exits 78 before any write when no encryption key is usable, and on a fresh non-production install with an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` line it fills a generated key into the app `.env` (Phase 2 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`; record in `UPGRADE_NOTES.md`)
 
 ### 14. Generated File Contracts (STABLE)
 

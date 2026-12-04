@@ -64,6 +64,9 @@ for (const [name, helper] of helpers) {
     ['TENANT_DATA_ENCRYPTION=off', { TENANT_DATA_ENCRYPTION: 'off' }, ENV_CONTENT, 'encryption-disabled'],
     ['an unrecognised TENANT_DATA_ENCRYPTION keeps encryption on', { TENANT_DATA_ENCRYPTION: 'maybe' }, ENV_CONTENT, null],
     ['no key line', {}, 'DATABASE_URL=postgres://x\n', 'no-key-line'],
+    ['two empty key lines (the parser keeps the last one)', {}, 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=\nDATABASE_URL=postgres://x\nTENANT_DATA_ENCRYPTION_FALLBACK_KEY=\n', 'no-key-line'],
+    ['a set key line overridden by a later empty one', {}, 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=abc\nTENANT_DATA_ENCRYPTION_FALLBACK_KEY=\n', 'no-key-line'],
+    ['a spaced empty key line next to an empty one', {}, 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=\n  TENANT_DATA_ENCRYPTION_FALLBACK_KEY =\n', 'no-key-line'],
   ]
   for (const [label, env, content, reason] of skipCases) {
     test(`${name}: ${label}`, async () => {
