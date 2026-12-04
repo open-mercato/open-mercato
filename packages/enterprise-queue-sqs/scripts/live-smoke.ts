@@ -3,6 +3,26 @@ import { GetQueueAttributesCommand, SendMessageCommand, SQSClient } from '@aws-s
 import { verifyPollingBroker } from '../../enterprise-queue-kit/test-support/polling-smoke'
 import { queueDriver } from '../src/index'
 
+function redactedReason(error: unknown): string {
+  const reasons: string[] = []
+  const seen = new Set<unknown>()
+  let current = error
+  while (current instanceof Error && !seen.has(current) && reasons.length < 5) {
+    seen.add(current)
+    const code = (current as Error & { code?: unknown }).code
+    const label = typeof code === 'string' && code !== current.name ? `${current.name} (${code})` : current.name
+    const message = current.message
+      .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<url>')
+      .replace(/arn:[^\s"',]+/gi, '<arn>')
+      .replace(/\b\d{12}\b/g, '<account>')
+      .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, '<access-key>')
+      .slice(0, 300)
+    reasons.push(`${label}: ${message}`)
+    current = current.cause
+  }
+  return reasons.length > 0 ? reasons.join(' <- caused by ') : 'non-error value thrown'
+}
+
 assert.equal(process.env.OM_QUEUE_LIVE_APPROVED, '1', 'Use an approved protected runner and disposable queues')
 try {
   const route = queueDriver.prepareRoute({
@@ -48,7 +68,8 @@ try {
   } finally {
     client.destroy()
   }
-} catch {
+} catch (error) {
   process.stderr.write('Hosted SQS smoke failed. Check fixture policy and runner access in the protected environment.\n')
+  process.stderr.write(`Reason: ${redactedReason(error)}\n`)
   process.exitCode = 1
 }
