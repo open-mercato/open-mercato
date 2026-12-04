@@ -9,6 +9,8 @@ import { PIPELINE_STAGE_COLOR_TONES } from '../lib/pipelineStageColors'
 
 const uuid = () => z.string().uuid()
 
+export const companyParentIdSchema = uuid().toLowerCase()
+
 export const CUSTOMER_PHONE_INVALID_MESSAGE_KEY = 'customers.people.form.primaryPhone.invalid'
 export const CUSTOMER_EMAIL_INVALID_MESSAGE_KEY = 'customers.people.form.primaryEmail.invalid'
 export const CUSTOMER_URL_INVALID_MESSAGE_KEY = 'customers.people.form.websiteUrl.invalid'
@@ -133,6 +135,7 @@ export const COMPANY_TAX_ID_MAX_LENGTH = 64
 export const COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY = 'customers.companies.form.taxId.tooLong'
 
 const companyDetailsSchema = {
+  parentCompanyId: companyParentIdSchema.nullable().optional(),
   // Nullable so blanked values on edit clear the columns instead of being dropped. See #3050.
   legalName: clearableStringSchema(200),
   brandName: clearableStringSchema(200),
