@@ -74,6 +74,7 @@
     "@open-mercato/enterprise": "{{PACKAGE_VERSION}}",
     "@open-mercato/events": "{{PACKAGE_VERSION}}",
     "@open-mercato/kms-driver-vault": "{{PACKAGE_VERSION}}",
+    "@open-mercato/marketing-automation": "{{PACKAGE_VERSION}}",
     "@open-mercato/onboarding": "{{PACKAGE_VERSION}}",
     "@open-mercato/queue": "{{PACKAGE_VERSION}}",
     "@open-mercato/queue-provider-bullmq": "{{PACKAGE_VERSION}}",

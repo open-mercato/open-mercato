@@ -23,6 +23,7 @@ jest.mock('@open-mercato/core/modules/translations/api/context', () => ({
 }))
 
 import { locales as defaultLocales } from '@open-mercato/shared/lib/i18n/config'
+import { clearRegisteredLocales, registerLocales, restrictLocales } from '@open-mercato/shared/lib/i18n/locale-registry'
 import GET from '../locales'
 
 const makeRequest = () =>
@@ -81,5 +82,56 @@ describe('translations locales route scope', () => {
       servable: ['en', 'pl', 'es', 'de', 'ko'],
     })
     expect(getValueMock).not.toHaveBeenCalled()
+  })
+
+  describe('with an app locale allow-list', () => {
+    afterEach(() => {
+      restrictLocales(null)
+      clearRegisteredLocales()
+    })
+
+    it('reports only the locales the app still serves', async () => {
+      restrictLocales(['en', 'pl'])
+
+      const response = await GET(makeRequest())
+      const body = await response.json() as { locales: string[]; servable: string[] }
+
+      expect(body.servable).toEqual(['en', 'pl'])
+    })
+
+    it('defaults the stored selection to the narrowed set', async () => {
+      restrictLocales(['en', 'pl'])
+
+      await GET(makeRequest())
+
+      expect(getValueMock).toHaveBeenCalledWith(
+        'translations',
+        'supported_locales',
+        expect.objectContaining({ defaultValue: ['en', 'pl'] }),
+      )
+    })
+
+    it('returns the narrowed set when the configs module is disabled', async () => {
+      restrictLocales(['en', 'de'])
+      container.resolve.mockImplementationOnce((name: string) => {
+        throw new Error(`[internal] Could not resolve '${name}'`)
+      })
+
+      const response = await GET(makeRequest())
+
+      await expect(response.json()).resolves.toEqual({ locales: ['en', 'de'], servable: ['en', 'de'] })
+    })
+
+    it('keeps app-registered locales out of the default selection, as before', async () => {
+      registerLocales(['cs'])
+
+      await GET(makeRequest())
+
+      expect(getValueMock).toHaveBeenCalledWith(
+        'translations',
+        'supported_locales',
+        expect.objectContaining({ defaultValue: [...defaultLocales] }),
+      )
+    })
   })
 })

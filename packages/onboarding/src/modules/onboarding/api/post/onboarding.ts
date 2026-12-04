@@ -8,6 +8,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getSecurityEmailBaseUrl, mapSecurityEmailUrlError } from '@open-mercato/shared/lib/url'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { defaultLocale, locales, type Locale } from '@open-mercato/shared/lib/i18n/config'
+import { getSupportedLocales } from '@open-mercato/shared/lib/i18n/locale-set'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { onboardingStartSchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
@@ -52,7 +53,7 @@ export async function POST(req: Request) {
     payload && typeof payload === 'object' && 'locale' in payload && typeof (payload as any).locale === 'string'
       ? (payload as any).locale as string
       : null
-  const locale: Locale = rawLocale && locales.includes(rawLocale as Locale)
+  const locale: Locale = rawLocale && locales.includes(rawLocale as Locale) && getSupportedLocales().includes(rawLocale as Locale)
     ? (rawLocale as Locale)
     : defaultLocale
   const dict = await loadDictionary(locale)

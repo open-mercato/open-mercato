@@ -76,6 +76,7 @@ export function ActivityLogTab({
 }: ActivityLogTabProps) {
   const t = useT()
   const canManage = useCanManageInteractions()
+  const [selectedDay, setSelectedDay] = React.useState<Date | null>(null)
   const defaultAddActionLabel = entityType === 'person'
     ? t('customers.people.detail.activities.add', 'Log activity')
     : t('customers.companies.detail.activities.add', 'Log activity')
@@ -97,9 +98,9 @@ export function ActivityLogTab({
           entityId={entityId}
           onActivityCreated={onActivityCreated}
           runGuardedMutation={runGuardedMutation}
-          onScheduleRequested={onScheduleRequested}
           useCanonicalInteractions={useCanonicalInteractions || canViewLegacyActivities === false}
           refreshKey={refreshKey}
+          onSelectedDayChange={setSelectedDay}
         />
       ) : null}
       <PlannedActivitiesSection
@@ -107,7 +108,7 @@ export function ActivityLogTab({
         loadFailed={plannedLoadFailed}
         onRetryLoad={onRetryPlannedLoad}
         onComplete={canManage && onMarkDone ? (interactionId) => { void onMarkDone(interactionId) } : undefined}
-        onSchedule={canManage ? onScheduleRequested : undefined}
+        onSchedule={canManage ? () => onScheduleRequested(selectedDay ?? undefined) : undefined}
         onEdit={canManage ? onEditActivity : undefined}
         onCancel={canManage && onCancelActivity ? (interactionId) => { void onCancelActivity(interactionId) } : undefined}
       />
