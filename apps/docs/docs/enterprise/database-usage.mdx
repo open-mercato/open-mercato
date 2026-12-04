@@ -1,0 +1,257 @@
+---
+title: Database usage
+description: See installation-wide PostgreSQL storage and estimated live records per enabled module, and let owning modules contribute read-only retention guidance through a DI provider.
+---
+
+Database usage is an Enterprise module, `database_usage`. It turns on with `OM_ENABLE_ENTERPRISE_MODULES=true`; there is no separate flag and it adds no database tables or migrations. It answers one operator question: which enabled modules occupy the most PostgreSQL storage or hold the most live records, and what (if anything) keeps that data from growing forever.
+
+## Overview
+
+- **Where:** **Settings → System → Database Usage** (`/backend/config/database-usage`).
+- **Who:** installation superadmins only. The user must be an active human user of an active tenant whose superadmin grant is not restricted to specific organizations. Customer-portal principals, impersonated sessions and organization-scoped admins are denied before any catalog query runs. The page also requires the `database_usage.view` feature; refreshing requires `database_usage.refresh`. API keys are denied unless they meet the [maintenance automation](#maintenance-api-and-automation) rules.
+- **What:** a treemap and a ranking table of enabled modules and their entities, sorted by allocated bytes (table + indexes + TOAST) or by estimated live records. Selecting an entity opens a detail drawer with its tables, indexes, partitions and the owning module's retention policy.
+- **Read-only:** the dashboard never deletes, rotates, vacuums or otherwise modifies data. It only reads PostgreSQL catalog statistics and displays policy descriptors that owning modules publish.
+
+Row counts are **estimates** (`pg_stat_user_tables.n_live_tup`, falling back to `pg_class.reltuples`), not `COUNT(*)`. Bytes are allocated file sizes: deleting or rotating rows frees space inside PostgreSQL for reuse, but the file size shrinks only after maintenance such as `VACUUM FULL` or `pg_repack`.
+
+## How the snapshot is collected
+
+The collector runs one bounded, read-only transaction (`transaction_read_only`, a short `statement_timeout` and `lock_timeout`) against the PostgreSQL catalog. Partitions are folded into their parent table, and the scan stops at 2,000 physical relations; when the cap is hit, the page shows a partial-coverage banner.
+
+Relations are attributed to modules through the generated ORM entity-ownership registry, so a custom module's tables appear automatically once the module is enabled and its migrations are applied. A table claimed by more than one module, or by none, is shown as **Shared / unattributed**.
+
+Snapshots are cached installation-wide (fresh for 5 minutes, served as stale for up to 30 minutes while a refresh runs). Concurrent refreshes are coalesced, and manual refresh has a 60-second cooldown.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/database_usage/overview` | Ranked module/entity snapshot. |
+| `GET /api/database_usage/entities/{id}` | Entity detail including the resolved retention policy. |
+| `POST /api/database_usage/refresh` | Forces a new snapshot (subject to the cooldown). |
+
+All responses carry `Cache-Control: private, no-store`.
+
+## Maintenance API and automation
+
+Scripts, CI health checks and AI clients can read the same snapshot with an API key. Machine access is off by default and is granted per key.
+
+### ACL features
+
+| Feature | Grants | Default grant |
+|---|---|---|
+| `database_usage.view` | Read the overview and entity details. | None |
+| `database_usage.refresh` | Force a new snapshot (depends on `view`). | None |
+| `database_usage.automation` | Allow API keys and MCP tools to use `view`/`refresh` (depends on `view`). Interactive browser sessions do not need it. | None |
+
+The module ships no `setup.ts` and grants nothing to any role, including tenant `admin`. A role with the `*` or `database_usage.*` wildcard does satisfy these features, so give the maintenance key a dedicated role with explicit grants.
+
+### Which API keys are accepted
+
+Every call is re-checked against live data. A key is accepted only when **all** of the following hold:
+
+1. The key is bound to a user: a regular key's creator, or the user a session key represents. Keys without a bound user are denied.
+2. That user passes the same live installation-superadmin check as the browser page: active, confirmed, human, in an active tenant, with an unrestricted superadmin grant.
+3. The key belongs to that user's tenant and is **not** restricted to an organization (`organizationId: null`).
+4. Both the key's roles **and** the bound user hold the route feature plus `database_usage.automation`: `view` for `GET` routes, `refresh` for `POST /refresh`.
+
+Demoting, suspending or deleting the user, or removing the grant from the key's role, takes effect on the next call. Keys created by tenant admins, customer-portal principals and impersonated sessions always receive `403` and no data.
+
+| Caller | `GET` routes | `POST /refresh` |
+|---|---|---|
+| Installation superadmin session with `view` / `refresh` | 200 | 200 or 429 |
+| Bound superadmin key with `view` + `automation` | 200 | 403 |
+| Bound superadmin key with `view` + `refresh` + `automation` | 200 | 200 or 429 |
+| Bound superadmin key without `automation` | 403 | 403 |
+| Key created by a tenant admin, unbound key, organization-restricted key | 403 | 403 |
+
+`POST /refresh` keeps the 60-second installation-wide cooldown and returns `429` with `Retry-After` while it is active. Every accepted machine call is logged with the key id (never the secret).
+
+### Set up a maintenance key
+
+1. As an installation superadmin, create a role (for example `database-maintenance`) in your tenant under **Settings → Auth → Roles** and grant it `database_usage.view`, `database_usage.automation` and, if the job refreshes, `database_usage.refresh`. Leave its organization scope unrestricted.
+2. Still signed in as that superadmin, create an API key under **Settings → Auth → API Keys** with that role and no organization. The superadmin becomes the key's bound user.
+3. Store the `omk_…` secret in your automation's secret store.
+
+### Example requests
+
+```bash
+# Largest entities by allocated size
+curl -s -H "x-api-key: $OM_DB_USAGE_KEY" \
+  "https://mercato.example.com/api/database_usage/overview?metric=size&pageSize=20"
+
+# Entity detail with the owning module's retention policy
+curl -s -H "x-api-key: $OM_DB_USAGE_KEY" \
+  "https://mercato.example.com/api/database_usage/entities/ent_0123456789abcdef01234567"
+
+# Refresh, then read (requires database_usage.refresh)
+curl -s -X POST -H "x-api-key: $OM_DB_USAGE_KEY" -H "Content-Type: application/json" -d '{}' \
+  "https://mercato.example.com/api/database_usage/refresh"
+```
+
+`GET /api/database_usage/overview` accepts `metric` (`size` or `records`), `q` (up to 120 characters), `module` (a module id), `page` and `pageSize` (1–100, default 50). Entity ids are opaque `ent_<24 hex>` values taken from the overview. Byte counts and row estimates are decimal strings so large values survive JSON parsing.
+
+## MCP tools
+
+The module publishes three read-only tools to the [MCP server](../framework/ai-assistant/mcp.mdx), so Claude Code, OpenCode or any MCP client can answer storage questions during maintenance:
+
+| Tool | Input | Returns |
+|---|---|---|
+| `database_usage.get_summary` | none | Database and tracked bytes, estimated rows, coverage, snapshot freshness and per-module totals. |
+| `database_usage.list_entities` | `metric` (`size`/`records`), `q`, `module`, `page`, `pageSize` (1–100, default 25) | Ranked entity rows with bytes, row estimate, share and opaque `id`. |
+| `database_usage.get_entity` | `id` (`ent_<24 hex>`) | Storage breakdown plus the owning module's retention policy. |
+
+All three require `database_usage.view` and `database_usage.automation`, are marked read-only (`isMutation: false`, so they work in every MCP mutation mode) and serve the cached snapshot. They never force a refresh; a cold cache runs the same bounded collection as the page, and `freshness`/`ageSeconds` tell you how old the data is. Use `POST /api/database_usage/refresh` when you need a new snapshot.
+
+Each call is authorized again inside the tool, not only by the tool list:
+
+- **API key** (`yarn mcp:dev` with `.mcp.json`, stdio `mcp:serve` with `OPEN_MERCATO_API_KEY`): the key must satisfy the [API key rules](#which-api-keys-are-accepted) above.
+- **Chat session token** (`mcp:serve-http`): the session key's verified user must be a live installation superadmin, and both the session key and that user need the features. The session's selected organization does not count as a restriction.
+- **Stdio `--tenant`/`--user` without a key**: the named user must be a live installation superadmin holding `view` and `automation`.
+
+:::note Code Mode and direct HTTP calls stay strict
+The relaxation above applies to the three MCP read tools only. When a chat session has an organization selected, Code Mode `execute` and any direct HTTP call to `/api/database_usage/*` made with that session key carry the organization and are refused with `403`. This is intentional: the HTTP routes accept only keys that are not restricted to an organization. Use the MCP tools from such a session, or a dedicated maintenance key without an organization for HTTP automation.
+:::
+
+A denied call returns `{ "code": "FORBIDDEN" }` and reads nothing; `NOT_FOUND` means the module is disabled or the entity id is unknown, and `UNAVAILABLE` means no usable snapshot could be produced. Calls are recorded in the MCP audit log with argument names only.
+
+Example `.mcp.json` for a maintenance key, then ask the client "Which five entities use the most disk space, and do they have a retention policy?":
+
+```json
+{
+  "mcpServers": {
+    "open-mercato": {
+      "type": "http",
+      "url": "http://localhost:3001/mcp",
+      "headers": { "x-api-key": "omk_your_maintenance_key" }
+    }
+  }
+}
+```
+
+## Retention policy states
+
+The detail drawer shows one of four states for each entity:
+
+| Status | Meaning |
+|---|---|
+| `active` | The owning module rotates or expires rows. The drawer lists the trigger (write-triggered, scheduled worker, manual only) and the effective rules, such as the retention window. |
+| `disabled` | The owning module supports rotation, but it is turned off by configuration. |
+| `unsupported` | No provider is registered, the provider does not cover this entity, the owning module is disabled, or the entity is shared/unattributed. |
+| `unavailable` | The provider threw, returned an invalid descriptor, or claimed to own an entity it does not own. The footprint view stays available. |
+
+Shipped providers: `audit_logs` (`AccessLog` write-triggered rotation; `ActionLog` unsupported), `customer_accounts` (`CustomerUserSession` expiry) and `auth` (`Session` unsupported).
+
+## Contributing retention guidance from your module
+
+Any module — core, Enterprise, or an app module in `src/modules/` — can tell the dashboard how its own data is rotated or expired. The contract is a read-only DI provider. It lives in `@open-mercato/shared` so your module does not depend on the Enterprise package; when `database_usage` is not enabled, your registration is simply never resolved.
+
+### DI key
+
+Register exactly one provider per module under the key returned by `databaseUsageRetentionProviderKey(moduleId)`, which is `databaseUsageRetentionProvider:<moduleId>`:
+
+```ts
+import { databaseUsageRetentionProviderKey } from '@open-mercato/shared/lib/db/retentionProvider'
+```
+
+The dashboard looks up the provider for the module that owns the selected entity. It never asks one module's provider about another module's entities.
+
+### Provider and descriptor shape
+
+```ts
+interface ModuleRetentionPolicyProvider {
+  readonly moduleId: string
+  resolvePolicy(input: { canonicalEntityId: string }):
+    | ModuleRetentionPolicyDescriptor
+    | null
+    | Promise<ModuleRetentionPolicyDescriptor | null>
+}
+
+interface ModuleRetentionPolicyDescriptor {
+  status: 'active' | 'disabled' | 'unsupported' | 'unavailable'
+  moduleId: string
+  canonicalEntityId: string // '<moduleId>.<EntityExportName>', e.g. 'audit_logs.AccessLog'
+  triggerKind: 'write_triggered' | 'scheduled_worker' | 'manual_only' | 'none' | 'unknown'
+  policySourceKey: string
+  summaryKey: string
+  summaryParams?: Record<string, string | number | boolean | undefined>
+  guidanceKeys: string[]
+  operatorRoute?: string | null
+  documentationSlug?: string | null
+  effectiveRules?: Array<{
+    labelKey: string
+    valueKey: string
+    valueParams?: Record<string, string | number | boolean | undefined>
+  }>
+}
+```
+
+Return `null` for entities your module does not cover; the dashboard shows them as `unsupported`.
+
+### Rules the dashboard enforces
+
+- **Module ownership.** The provider's `moduleId`, and the descriptor's `moduleId` and `canonicalEntityId`, must match the entity the dashboard asked about. A mismatch is rejected and shown as `unavailable`, so one module cannot publish guidance for another module's tables.
+- **Text is i18n keys only.** `policySourceKey`, `summaryKey`, `guidanceKeys` and the `labelKey`/`valueKey` of each rule are translation keys, not prose. Ship them in your module's `i18n/<locale>.json` files (prefix them with your module id); untranslated keys are rendered verbatim. Dynamic values go into `summaryParams`/`valueParams` and are interpolated by the translator.
+- **Sanitized parameters.** Only strings (truncated to 120 characters), finite numbers and booleans survive. Do not put secrets, tenant data or full connection strings in parameters.
+- **Bounded lists.** At most 8 guidance keys and 8 effective rules are kept. A generic "deleted rows free space for reuse" guidance line is always appended.
+- **Internal links only.** `operatorRoute` is shown only when it is an internal backend path matching `/backend/...` (letters, digits, `/`, `_`, `-`). Absolute URLs, `javascript:` and query strings are dropped. Point it at an existing page where an operator manages the policy; never at an endpoint that performs rotation.
+- **Failure isolation.** If your provider throws, or its registration fails to construct, the error is logged and reported to telemetry and the entity shows `unavailable`. A missing registration is `unsupported` and is not an error.
+
+### Example
+
+```ts title="src/modules/my_module/di.ts"
+import { asValue } from 'awilix'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import {
+  databaseUsageRetentionProviderKey,
+  type ModuleRetentionPolicyProvider,
+} from '@open-mercato/shared/lib/db/retentionProvider'
+
+export function createMyModuleRetentionProvider(
+  env: Record<string, string | undefined> = process.env,
+): ModuleRetentionPolicyProvider {
+  return {
+    moduleId: 'my_module',
+    resolvePolicy({ canonicalEntityId }) {
+      if (canonicalEntityId !== 'my_module.ImportLog') return null
+      const days = Number(env.MY_MODULE_IMPORT_LOG_RETENTION_DAYS ?? 30)
+      return {
+        status: days > 0 ? 'active' : 'disabled',
+        moduleId: 'my_module',
+        canonicalEntityId,
+        triggerKind: 'scheduled_worker',
+        policySourceKey: 'my_module.retention.importLog.source',
+        summaryKey: 'my_module.retention.importLog.summary',
+        summaryParams: { days },
+        guidanceKeys: ['my_module.retention.importLog.guidance'],
+        operatorRoute: '/backend/config/my-module',
+        effectiveRules: [
+          {
+            labelKey: 'my_module.retention.importLog.windowLabel',
+            valueKey: 'my_module.retention.importLog.windowValue',
+            valueParams: { days },
+          },
+        ],
+      }
+    },
+  }
+}
+
+export function register(container: AppContainer) {
+  container.register({
+    [databaseUsageRetentionProviderKey('my_module')]: asValue(createMyModuleRetentionProvider()),
+  })
+}
+```
+
+Keep `resolvePolicy` cheap and side-effect free: read configuration, do not query large tables, and never start a cleanup from it. Describe what your module actually does — if the rotation is triggered by writes, by a worker, or only by an operator, say so through `triggerKind` and the rules.
+
+### Rotation stays in the owning module
+
+The provider is descriptive. Rotation, expiry jobs, their schedules and their configuration remain inside your module (for example a worker, a write-path cleanup like `audit_logs`' access-log rotation, or a CLI command). The Database Usage dashboard has no action that triggers them.
+
+### Compatibility
+
+The DI key format `databaseUsageRetentionProvider:<moduleId>`, the `@open-mercato/shared/lib/db/retentionProvider` import path, and the descriptor fields above are a stable contract. New optional fields may be added; existing fields and status/trigger values will not be renamed or removed without the deprecation protocol.
+
+## Testing a provider
+
+Unit-test the factory directly (call `resolvePolicy` with your canonical entity ids and with an unrelated id that must return `null`). To check the end-to-end result, enable Enterprise modules, open **Settings → System → Database Usage**, refresh, and open your entity's detail drawer.

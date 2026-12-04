@@ -16,7 +16,7 @@
 
 ## Never
 
-- Never put executable `.spec.ts` files under `.ai/qa/tests`; that directory is for shared Playwright config.
+- Never put executable `.spec.ts` files under `.ai/qa/tests` (except the `__no_tests__/` sentinel `playwright.config.ts` matches when no specs are selected); that directory is for shared Playwright config.
 - Never rely on seeded/demo data being present.
 - Never leave broken tests; fix them or use `test.skip()` with a clear reason.
 - Never use loose `testIgnore` globs that can match parent workspace paths.
@@ -368,6 +368,7 @@ Use optional metadata to skip tests when required modules or external environmen
   - If any `requiredEnvVars` entry is missing or blank, that folder/test is excluded from discovery and run
   - If `requiredAnyEnvVars` is set and all listed env vars are missing or blank, that folder/test is excluded from discovery and run
   - Only use env metadata for tests that genuinely require external services. If the behavior can be stubbed or the model-backed subcase can be skipped inside the test, keep the test runnable without secrets.
+  - Specs gated on a provider key or an app start mode (AI agents, MCP mutation modes, OTel export) are listed in [`gated-integration-tests.md`](gated-integration-tests.md), with the local command for each group and the code paths that require a run. Add a row there when you add such a spec.
 
 Example folder metadata:
 

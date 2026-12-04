@@ -7,6 +7,7 @@ import { registerCommand } from "@open-mercato/shared/lib/commands";
 import type {
   CommandHandler,
   CommandRuntimeContext,
+  CommandUndoLogEntry,
 } from "@open-mercato/shared/lib/commands";
 import {
   buildChanges,
@@ -91,6 +92,7 @@ import {
   type ProductDeleteChildrenSnapshot,
   type ProductDeleteOwner,
 } from "./productDeleteChildren";
+import { PRODUCT_DELETE_NOT_FOUND } from "../lib/productDeleteNotFound";
 import { emitRelatedPriceChanges } from "./priceSideEffects";
 import { canonicalizeUnitCode } from "../lib/unitCodes";
 import {
@@ -783,21 +785,34 @@ function offerSnapshotsEqual(left: OfferSnapshot, right: OfferSnapshot): boolean
   );
 }
 
+type OfferReplaySnapshots = { before: OfferSnapshot[]; after: OfferSnapshot[] };
+const originalRedoOfferInputs = new WeakMap<CommandUndoLogEntry, { offers: unknown }>();
+
+function readStoredRedoInput(logEntry: CommandUndoLogEntry) {
+  return parseObjectLike(parseObjectLike(logEntry.commandPayload)?.__redoInput);
+}
+
 async function restoreOffersFromSnapshot(
   em: EntityManager,
   product: CatalogProduct,
   snapshot: OfferSnapshot[] | null | undefined,
   baseline: OfferSnapshot[] | null | undefined,
+  captureReplay?: (snapshots: OfferReplaySnapshots) => void,
 ): Promise<void> {
+  const scope = {
+    tenantId: product.tenantId,
+    organizationId: product.organizationId,
+  };
   const existing = await em.find(
     CatalogOffer,
-    { product },
+    { product, ...scope },
     {
       lockMode: LockMode.PESSIMISTIC_WRITE,
       refresh: true,
       orderBy: { id: "asc" },
     },
   );
+  const beforeReplay = captureReplay && existing.map(serializeOffer);
   const list = Array.isArray(snapshot) ? snapshot : [];
   const hasBaseline = Array.isArray(baseline);
   const baselineById = new Map(
@@ -840,10 +855,6 @@ async function restoreOffersFromSnapshot(
     target.isActive = snap.isActive;
   };
   const missing = restorable.filter((snap) => !findRemaining(snap.id));
-  const scope = {
-    tenantId: product.tenantId,
-    organizationId: product.organizationId,
-  };
   const presentElsewhere = missing.length
     ? await findWithDecryption(
         em,
@@ -889,6 +900,39 @@ async function restoreOffersFromSnapshot(
     em.persist(target);
     remaining.push(target);
   }
+  if (captureReplay && beforeReplay) {
+    captureReplay({ before: beforeReplay, after: remaining.map(serializeOffer) });
+  }
+}
+
+function resolveOfferReplay(
+  logEntry: CommandUndoLogEntry,
+  product: CatalogProduct,
+  offers: OfferInput[] | undefined,
+): OfferReplaySnapshots | null {
+  const sourceInput = originalRedoOfferInputs.get(logEntry) ?? readStoredRedoInput(logEntry);
+  if (sourceInput) {
+    const originalOffers = productUpdateSchema.shape.offers.parse(sourceInput.offers);
+    if (!isDeepStrictEqual(cloneJson(offers), cloneJson(originalOffers))) {
+      throw new Error("[internal] offer input was modified during product update redo");
+    }
+  }
+  if (offers === undefined) return null;
+
+  const payload = extractUndoPayload<ProductUndoPayload>(logEntry);
+  const before = payload?.before ?? (logEntry.snapshotBefore as ProductSnapshot | null);
+  const after = payload?.after ?? (logEntry.snapshotAfter as ProductSnapshot | null);
+  if (
+    before?.id !== product.id ||
+    after?.id !== product.id ||
+    !Array.isArray(before.offers) ||
+    !Array.isArray(after.offers)
+  ) {
+    throw new Error("[internal] offer snapshots unavailable for product update redo");
+  }
+  ensureSameScope(before, product.organizationId, product.tenantId);
+  ensureSameScope(after, product.organizationId, product.tenantId);
+  return { before: before.offers, after: after.offers };
 }
 
 async function syncOffers(
@@ -1830,12 +1874,19 @@ const createProductCommand: CommandHandler<
   },
 };
 
-const updateProductCommand: CommandHandler<
-  ProductUpdateInput,
-  { productId: string; updatedAt: string }
-> = {
+type ProductUpdateResult = z.infer<typeof productUpdateOutputSchema>;
+
+const replayedProductOffers = new WeakMap<ProductUpdateResult, OfferReplaySnapshots>();
+
+const updateProductCommand = {
   id: "catalog.products.update",
   outputSchema: productUpdateOutputSchema,
+  authorizeReplay({ operation, input, logEntry }) {
+    if (operation === "redo") {
+      const sourceInput = readStoredRedoInput(logEntry) ?? input;
+      originalRedoOfferInputs.set(logEntry, { offers: cloneJson(sourceInput?.offers) });
+    }
+  },
   async prepare(input, ctx) {
     const id = requireId(input, "Product id is required");
     const em = ctx.container.resolve("em") as EntityManager;
@@ -1846,7 +1897,7 @@ const updateProductCommand: CommandHandler<
     }
     return snapshot ? { before: snapshot } : {};
   },
-  async execute(rawInput, ctx) {
+  async execute(rawInput, ctx, redoLogEntry?: CommandUndoLogEntry) {
     const { parsed, custom } = parseWithCustomFields(
       productUpdateSchema,
       rawInput,
@@ -1885,6 +1936,9 @@ const updateProductCommand: CommandHandler<
     ensureTenantScope(ctx, tenantId);
     ensureOrganizationScope(ctx, organizationId);
     ensureSameScope(record, organizationId, tenantId);
+    const offerReplay = redoLogEntry
+      ? resolveOfferReplay(redoLogEntry, record, parsed.offers)
+      : null;
     // Re-validate range constraints against the merged record state: a partial
     // update may carry only one half of a (min, max) or (from, until) pair
     // while the other half is stored — payload-level zod cannot see it.
@@ -2170,12 +2224,24 @@ const updateProductCommand: CommandHandler<
       record.seoDescription = parsed.seoDescription ?? null;
     if (parsed.canonicalUrl !== undefined)
       record.canonicalUrl = parsed.canonicalUrl ?? null;
+    let replayedOffers: OfferReplaySnapshots | undefined;
     try {
       await withAtomicFlush(
         em,
         [
           () => em.flush(),
-          () => syncOffers(em, record, parsed.offers),
+          () => {
+            if (!offerReplay) return syncOffers(em, record, parsed.offers);
+            return restoreOffersFromSnapshot(
+              em,
+              record,
+              offerReplay.after,
+              offerReplay.before,
+              (snapshots) => {
+                replayedOffers = snapshots;
+              },
+            );
+          },
           () => syncCategoryAssignments(em, record, parsed.categoryIds),
           () => syncProductTags(em, record, parsed.tags),
         ],
@@ -2199,16 +2265,23 @@ const updateProductCommand: CommandHandler<
       action: "updated",
       product: record,
     });
-    return { productId: record.id, updatedAt: record.updatedAt.toISOString() };
+    const result = { productId: record.id, updatedAt: record.updatedAt.toISOString() };
+    if (redoLogEntry) {
+      replayedProductOffers.set(result, replayedOffers ?? { before: [], after: [] });
+    }
+    return result;
   },
+  redo: async ({ input, ctx, logEntry }): Promise<ProductUpdateResult> =>
+    updateProductCommand.execute(input, ctx, logEntry),
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     return loadProductSnapshot(em, result.productId);
   },
-  buildLog: async ({ snapshots }) => {
+  buildLog: async ({ snapshots, result }) => {
     const before = snapshots.before as ProductSnapshot | undefined;
     const after = snapshots.after as ProductSnapshot | undefined;
     if (!before || !after) return null;
+    const replayedOffers = replayedProductOffers.get(result);
     const { translate } = await resolveTranslations();
     // buildChanges compares with strict !== — array fields need a serialized
     // comparison or every update would emit a phantom gtuCodes diff.
@@ -2278,8 +2351,8 @@ const updateProductCommand: CommandHandler<
       snapshotAfter: after,
       payload: {
         undo: {
-          before,
-          after,
+          before: replayedOffers ? { ...before, offers: replayedOffers.before } : before,
+          after: replayedOffers ? { ...after, offers: replayedOffers.after } : after,
         } satisfies ProductUndoPayload,
       },
       context: { cacheAliases: [...PRODUCT_OFFER_CACHE_ALIASES] },
@@ -2363,7 +2436,7 @@ const updateProductCommand: CommandHandler<
       product: record,
     });
   },
-};
+} satisfies CommandHandler<ProductUpdateInput, ProductUpdateResult>;
 
 const deleteProductCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },
@@ -2396,12 +2469,16 @@ const deleteProductCommand: CommandHandler<
     );
     if (!record) {
       const { translate } = await resolveTranslations();
-      throw new CrudHttpError(404, {
-        error: translate(
-          "catalog.products.errors.notFound",
-          "Catalog product not found",
-        ),
-      });
+      throw new CrudHttpError(
+        404,
+        {
+          error: translate(
+            "catalog.products.errors.notFound",
+            "Catalog product not found",
+          ),
+        },
+        { cause: PRODUCT_DELETE_NOT_FOUND },
+      );
     }
     const baseEm = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadProductSnapshot(baseEm, id);
