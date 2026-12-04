@@ -53,8 +53,8 @@ function movedTo(before: AttachmentRowSnapshot | null, draft: string): Attachmen
  * who cannot edit the document race to link the same file into their own
  * drafts: the editor gets 200, the other 403, and the file ends on the editor's
  * draft with every other column unchanged. Retries repeat the same outcome. Two
- * editors racing both succeed and the file ends on exactly one of the drafts,
- * never partially moved.
+ * document editors racing get one successful link. The other editor loses
+ * reassignment access once the attachment belongs to the winning draft.
  */
 test.describe('TC-API-MSG-ATTACH-OWNER-003: concurrent message links of a protected file', () => {
   test('an allowed and a denied contender race for the same file', async ({ request }) => {
@@ -95,7 +95,7 @@ test.describe('TC-API-MSG-ATTACH-OWNER-003: concurrent message links of a protec
     })
   })
 
-  test('two allowed contenders race for the same file', async ({ request }) => {
+  test('two document editors race and only the winning draft sender can relink', async ({ request }) => {
     test.slow()
     await withAttachmentOwnerFixture(request, async (fixture) => {
       await setRoleAclFeatures(request, fixture.admin, {
@@ -112,21 +112,23 @@ test.describe('TC-API-MSG-ATTACH-OWNER-003: concurrent message links of a protec
         const editor = await draftFor(request, fixture, await fixture.recipient.refreshToken(), fixture.unshared.id, 'race-editor', drafts)
         const owner = await draftFor(request, fixture, fixture.admin, fixture.recipient.id, 'race-owner', drafts)
 
-        const results = await Promise.all([link(editor, file), link(owner, file)])
-        expect(results.map((result) => result.status), 'both editors may move the file').toEqual([200, 200])
-        const holders: Contender[] = []
-        for (const contender of [editor, owner]) {
-          const ids = await linkedIds(contender)
-          expect(ids.length).toBeLessThanOrEqual(1)
-          if (ids.includes(file)) holders.push(contender)
-        }
-        expect(holders, 'the file ends on exactly one draft').toHaveLength(1)
-        const [holder] = holders
-        expect(await readAttachmentRowInDb(file), 'the move is complete, not partial').toEqual(movedTo(before, holder.draft))
+        const [editorLink, ownerLink] = await Promise.all([link(editor, file), link(owner, file)])
+        expect([editorLink.status, ownerLink.status].sort((left, right) => left - right)).toEqual([200, 403])
+        const [winner, loser, deniedLink] = editorLink.status === 200
+          ? [editor, owner, ownerLink] as const
+          : [owner, editor, editorLink] as const
+        expect(deniedLink.body?.error).toBe(ATTACHMENT_ACCESS_DENIED)
+        expect(await readAttachmentRowInDb(file)).toEqual(movedTo(before, winner.draft))
+        expect(await linkedIds(winner)).toEqual([file])
+        expect(await linkedIds(loser)).toEqual([])
 
-        const retry = await link(holder, file)
-        expect(retry.status, 'the holder relinking is a no-op').toBe(200)
-        expect(await readAttachmentRowInDb(file)).toEqual(movedTo(before, holder.draft))
+        const [winnerRetry, loserRetry] = await Promise.all([link(winner, file), link(loser, file)])
+        expect(winnerRetry.status).toBe(200)
+        expect(loserRetry.status).toBe(403)
+        expect(loserRetry.body?.error).toBe(ATTACHMENT_ACCESS_DENIED)
+        expect(await readAttachmentRowInDb(file)).toEqual(movedTo(before, winner.draft))
+        expect(await linkedIds(winner)).toEqual([file])
+        expect(await linkedIds(loser)).toEqual([])
       } finally {
         for (const contender of drafts) await deleteMessageIfExists(request, contender.token, contender.draft)
       }
