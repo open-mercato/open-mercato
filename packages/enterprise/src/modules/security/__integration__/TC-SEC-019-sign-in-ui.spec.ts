@@ -47,13 +47,16 @@ test('TC-SEC-019: filters sign-in failures and opens their details', async ({ pa
     body: await page.screenshot({ animations: 'disabled' }),
     contentType: 'image/png',
   })
-  await row.getByRole('button', { name: 'View sign-in details' }).click()
+  const detailButton = row.getByRole('button', { name: 'View sign-in details' })
+  await detailButton.focus()
+  await detailButton.press('Enter')
   const drawer = page.getByRole('dialog', { name: 'Sign-in details' })
   await expect(drawer.getByText(firefoxLinux)).toBeVisible()
   await expect(drawer.getByRole('link', { name: 'Open user security' })).toBeVisible()
   await testInfo.attach('Admin sign-in detail', { body: await page.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
   await page.keyboard.press('Escape')
   await expect(drawer).not.toBeVisible()
+  await expect(detailButton).toBeFocused()
 })
 
 test('TC-SEC-019: shows recent sign-ins in the personal security profile', async ({ page }, testInfo) => {

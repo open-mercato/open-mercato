@@ -61,7 +61,7 @@ export default function SignInActivityPage() {
   const search = useSearchParams().toString()
   const params = useMemo(() => new URLSearchParams(search), [search])
   const [detailId, setDetailId] = useState<string | null>(null)
-  const returnFocusRef = useRef<HTMLElement | null>(null)
+  const returnFocusRef = useRef<string | null>(null)
   const [list, setList] = useState<{ requestKey: string; data: SignInList | null; error: boolean } | null>(null)
   const [refresh, setRefresh] = useState(0)
 
@@ -94,13 +94,15 @@ export default function SignInActivityPage() {
     return () => controller.abort()
   }, [apiQuery, requestKey])
 
-  const openDetail = (id: string, trigger: HTMLElement | null) => {
-    returnFocusRef.current = trigger
+  const openDetail = (id: string) => {
+    returnFocusRef.current = id
     setDetailId(id)
   }
-  const closeDetail = () => {
-    setDetailId(null)
-    requestAnimationFrame(() => returnFocusRef.current?.focus())
+  const closeDetail = () => setDetailId(null)
+  const restoreDetailFocus = () => {
+    const id = returnFocusRef.current
+    if (id) document.getElementById(`sign-in-detail-trigger-${id}`)?.focus()
+    returnFocusRef.current = null
   }
 
   const columns: ColumnDef<AdminSignIn>[] = [
@@ -111,13 +113,14 @@ export default function SignInActivityPage() {
       cell: ({ row }) => (
         <Button
           type="button"
+          id={`sign-in-detail-trigger-${row.original.id}`}
           variant="ghost"
           size="sm"
           className="px-1"
           aria-label={t('security.signIns.detail.open')}
           onClick={(event) => {
             event.stopPropagation()
-            openDetail(row.original.id, event.currentTarget)
+            openDetail(row.original.id)
           }}
         >
           <SignInTime value={row.original.occurredAt} />
@@ -227,7 +230,7 @@ export default function SignInActivityPage() {
             navigate(next)
           }}
           onFiltersClear={() => navigate(new URLSearchParams())}
-          onRowClick={(item, event) => openDetail(item.id, event.currentTarget.querySelector('button'))}
+          onRowClick={(item) => openDetail(item.id)}
           isLoading={isLoading}
           error={!isLoading && list?.error ? <ErrorMessage label={t('security.signIns.errors.list')} /> : null}
           emptyState={<EmptyState title={t('security.signIns.empty')} />}
@@ -255,7 +258,7 @@ export default function SignInActivityPage() {
           }}
           refreshButton={{ label: t('ui.actions.refresh'), onRefresh: () => setRefresh((value) => value + 1) }}
         />
-        <SignInDetail id={detailId} onClose={closeDetail} />
+        <SignInDetail id={detailId} onClose={closeDetail} onRestoreFocus={restoreDetailFocus} />
       </PageBody>
     </Page>
   )

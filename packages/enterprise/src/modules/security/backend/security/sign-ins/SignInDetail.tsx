@@ -92,11 +92,22 @@ function SignInDetailBody({ id, onClose }: { id: string; onClose: () => void }) 
   )
 }
 
-export function SignInDetail({ id, onClose }: { id: string | null; onClose: () => void }) {
+export function SignInDetail({ id, onClose, onRestoreFocus }: {
+  id: string | null
+  onClose: () => void
+  onRestoreFocus: () => void
+}) {
   const t = useT()
   return (
     <Sheet open={id !== null} onOpenChange={(open) => { if (!open) onClose() }}>
-      <SheetContent className="overflow-y-auto" closeLabel={t('ui.dialog.close.ariaLabel')}>
+      <SheetContent
+        className="overflow-y-auto"
+        closeLabel={t('ui.dialog.close.ariaLabel')}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          onRestoreFocus()
+        }}
+      >
         <SheetHeader>
           <SheetTitle>{t('security.signIns.detail.title')}</SheetTitle>
           <SheetDescription>{t('security.signIns.detail.description')}</SheetDescription>
