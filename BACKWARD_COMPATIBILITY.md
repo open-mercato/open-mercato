@@ -16,13 +16,13 @@ Every listed surface is a **public contract**. Changes MUST follow the deprecati
 
 **Only steps 1–3** are waived when the removed contract surface *is itself* the vulnerability: retaining it alongside its replacement leaves the flaw exploitable throughout deprecation. Merely enabling insecure usage does not qualify; continued acceptance of the old shape must **be** the exploit.
 
-All conditions below MUST hold; otherwise use the ordinary protocol. Authors or reviewers cannot grant this exception.
+All conditions below MUST hold; otherwise use the ordinary protocol. Only a core team member (`.github/core-team.json`) can grant it, even on their own PR.
 
 1. **The qualifying condition is argued, not asserted.** The PR names the surface, the vulnerability, and why a bridge release would keep it reachable.
 2. **Remove only what closes the hole.** No unrelated tightening, and **no vulnerable branch retained** through a partial bridge, flag, config toggle or opt-in.
 3. **Steps 4 and 5 still apply in full.** An `UPGRADE_NOTES.md` entry with both client *and* operator migration instructions, and a spec under `.ai/specs/` or `.ai/specs/enterprise/` with a "Migration & Backward Compatibility" section.
 4. **A dated entry is added at the end of this document**, recording the surface, its classification, the qualifying argument, and the migration path.
-5. **A maintainer signs off on the exception by name.** The PR carries the `security` label and a human maintainer approval that acknowledges the waiver; an automated review cannot clear it.
+5. **A core team member signs off by name.** The PR carries the `security` label and that member's own comment or review acknowledging the waiver; no agent or automated review can supply it.
 
 `UPGRADE_NOTES.md` MUST plainly state what stops working, for whom, and how to migrate, including stored credentials or data becoming unusable or newly suspect. Disclosure compensates downstream authors for the absent bridge.
 
@@ -838,7 +838,7 @@ STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes.
 
 ## Profile email change notice and passwordless policy (2026-12-02, #8678)
 
-STABLE `PUT /api/auth/profile`: a sensitive change (real email change or new password) by an account without a local password returns 403 with an identity-provider/administrator message instead of 400 "Current password is incorrect". A committed email change also sends a best-effort notice to the previous address. Request/response shapes and URLs are unchanged. [Migration](UPGRADE_NOTES.md#profile-email-change-notice-8678) · [Spec](.ai/specs/2026-11-04-profile-email-step-up.md#migration--backward-compatibility). Named waiver pending.
+STABLE `PUT /api/auth/profile`: an email or password change by an account without a local password returns 403 (was 400); a committed email change notifies the old address. Shapes and URLs unchanged. [Migration](UPGRADE_NOTES.md#profile-email-change-notice-8678) · [Spec](.ai/specs/2026-11-04-profile-email-step-up.md#migration--backward-compatibility). Named waiver pending.
 
 ## 2026-11-05 — #8760
 
@@ -853,3 +853,7 @@ ADDITIVE sign-in and extension contracts. [Migration](UPGRADE_NOTES.md#customer-
 ## 2026-12-02 — #11545
 
 STABLE: message attachments require participant access. A bridge leaks private files. [Migration][up]. Named waiver pending.
+
+## 2026-12-03 — #11603
+
+STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].

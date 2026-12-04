@@ -14,6 +14,39 @@ With it enabled, `POST /api/customer_accounts/login`, `POST /api/customer_accoun
 
 No database migration is required for OSS installations; enterprise installations apply the `security` module migrations as usual.
 
+<a id="fail-closed-read-scope-audit-logs"></a>
+
+## Audit-log reads take a required `ReadScope`; `list` / `count` deprecated
+
+The audit-log services gain scoped read methods that require a branded `ReadScope` (`@open-mercato/shared/lib/auth/readScope`). A missing or empty scope can no longer read as "no restriction". Spec: `.ai/specs/2026-11-23-fail-closed-service-read-scope.md`. No database migration or configuration change is required.
+
+- **New methods.** `ActionLogService.listScoped(scope, filters)`, `ActionLogService.countScoped(scope, filters)` and `AccessLogService.listScoped(scope, filters)`. The filter types `ActionLogScopedFilters` and `AccessLogScopedFilters` (exported from `@open-mercato/core/modules/audit_logs/data/validators`, together with `actionLogListQuerySchema`) no longer accept `tenantId`, `organizationId` or `organizationIds`. A `none` scope returns an empty page (or `0`) without querying.
+- **Deprecated.** `ActionLogService.list` / `count` and `AccessLogService.list` keep their signature and behavior; they are removed no earlier than 0.13.0.
+
+  ```ts
+  // Before
+  await actionLogService.list({ tenantId, organizationId, resourceKind: 'sales.order', resourceId })
+
+  // After: request handlers
+  import { resolveReadScope } from '@open-mercato/core/modules/directory/utils/readScope'
+  const { scope } = await resolveReadScope({ container, auth, request: req, requestedOrganizationId })
+  await actionLogService.listScoped(scope, { resourceKind: 'sales.order', resourceId })
+
+  // After: a read that follows a record you already authorized
+  import { recordReadScope } from '@open-mercato/shared/lib/auth/readScope'
+  await actionLogService.listScoped(recordReadScope({ tenantId: order.tenantId, organizationId: order.organizationId }), { resourceKind: 'sales.order', resourceId: order.id })
+
+  // After: workers and CLI (no request principal)
+  import { systemScope } from '@open-mercato/shared/lib/auth/readScope'
+  await actionLogService.listScoped(systemScope({ tenantId }), { resourceKind: 'sales.order' })
+  ```
+
+- **Access log, explicitly empty organization scope (D2).** `GET /api/audit_logs/audit-logs/access` now answers `200` with an empty page (`items: []`, `total: 0`) for an unrestricted caller whose organization scope is explicitly empty: a user whose home organization no longer exists (it used to see rows of that organization, or of any organization named in `?organizationId=`), or a user with no home organization and a malformed organization cookie (it used to see rows of every organization of the tenant). `actions` and `actions/export` already answer `403` for both.
+  - Action for operators: give users whose home organization was deleted a live home organization (or repair the user record) so their audit reads work again.
+  - Action for integrators: an empty `access` page for such a principal is expected; do not treat it as an outage. Status codes, parameters and response fields are unchanged.
+- **Apps that replace the services in DI.** The three audit-log routes, the customers deal stage fallback and the warranty replacement-order undo check read through a bridge (`@open-mercato/core/modules/audit_logs/lib/readScopeBridge`). A registered `actionLogService` / `accessLogService` without `listScoped` keeps working: the bridge maps the scope onto the deprecated `list` (an empty page for `none`) and logs one warning per process. Add `listScoped` / `countScoped` before `list` is removed. Sales document history still calls the deprecated `list`.
+- **Apps that subclass the services.** A subclass that overrides `list` without overriding `listScoped` keeps its override: the bridge detects it, calls `list` and logs one warning per process. The same holds for an `ActionLogService` subclass that overrides only `count`: the deprecated `list` still takes its total from `this.count(...)`. `ActionLogService.listByCorrelationKeys` keeps calling `list` when `list` or `count` is overridden. Move that logic to `listScoped` / `countScoped` before the removal.
+
 ## Message attachment participant access control (#11545)
 
 Attachments owned by or assigned to `messages:message` now enforce the `messages.message-attachments` owner access resolver across all attachment routes (`/api/attachments/file/:id`, `/api/attachments/image/:id/...`, `/api/attachments`, `/api/attachments/library`, `/api/attachments/library/:id`, `/api/attachments/transfer`, `/api/attachments/structure/:id`) and direct readers (`ai_assistant`, `messages` link helpers). Previously, any authenticated same-organization user with an attachment UUID could download or inspect another user's private internal message attachment.
@@ -36,6 +69,30 @@ semantics; API keys use their own effective permissions rather than their ownerâ
 identity. No wire shape, schema or credential migration is required. Prior
 unauthorized decisions are not undone automatically; audit historical approvals
 and rejections as appropriate. See the [compatibility spec](.ai/specs/2026-11-06-staff-message-decision-authorization-8884.md).
+
+## Rate limiting fails closed (checkout pay links)
+
+**Behaviour change (`checkout`, Phase A pay links).** A checkout route whose rate
+limit is declared `fail-closed` now answers `503` when no `rateLimiterService` is
+registered, instead of logging an error and serving the request unthrottled. This
+affects `POST /api/checkout/pay/[slug]/submit` and
+`POST /api/checkout/pay/[slug]/verify-password`. Fail-open reads
+(`GET /api/checkout/pay/[slug]` and the transaction status read) keep skipping the
+check. A limiter that is registered but cannot decide already answered `503` under
+`fail-closed`; that is unchanged.
+
+The service is not registered when the `RATE_LIMIT_*` configuration is invalid, so a
+deployment with a broken rate-limit configuration now rejects pay-link payments and
+password checks until the configuration is fixed. The error log
+"Rate limiter service is not registered â€” check RATE_LIMIT_* configuration" names the
+cause. A deployment that disables rate limiting on purpose (`RATE_LIMIT_ENABLED=false`)
+keeps serving these routes, even when another `RATE_LIMIT_*` setting such as
+`RATE_LIMIT_STRATEGY` is invalid. `@open-mercato/shared/lib/ratelimit/config` gains
+`readRateLimitEnabled()`, which reads that switch without validating the rest.
+
+**Action:** before upgrading, check that the app boots with a valid `RATE_LIMIT_*`
+configuration and registers `rateLimiterService` (the default memory strategy needs
+no extra setup).
 
 <a id="ai-grounded-answer-sources"></a>
 
