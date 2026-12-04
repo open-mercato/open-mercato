@@ -312,7 +312,7 @@ export class InventoryBalance extends WmsScopedEntity {
     'create unique index "wms_inventory_reservations_idempotency_unique_idx" on "wms_inventory_reservations" ("organization_id", "idempotency_key") where idempotency_key is not null and deleted_at is null and status = \'active\'',
 })
 export class InventoryReservation extends WmsScopedEntity {
-  [OptionalProps]?: WmsOptionalProps | 'lot' | 'serialNumber' | 'expiresAt' | 'idempotencyKey'
+  [OptionalProps]?: WmsOptionalProps | 'lot' | 'serialNumber' | 'expiresAt' | 'idempotencyKey' | 'orderCancelledAt'
 
   @ManyToOne(() => Warehouse, { fieldName: 'warehouse_id' })
   warehouse!: Warehouse
@@ -337,6 +337,9 @@ export class InventoryReservation extends WmsScopedEntity {
 
   @Property({ name: 'expires_at', type: Date, nullable: true })
   expiresAt?: Date | null
+
+  @Property({ name: 'order_cancelled_at', type: Date, nullable: true })
+  orderCancelledAt?: Date | null
 
   @Property({ type: 'text', default: 'active' })
   status: InventoryReservationStatus = 'active'

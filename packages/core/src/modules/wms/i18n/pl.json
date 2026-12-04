@@ -50,6 +50,8 @@
   "wms.audit.pickWave.create": "Utwórz falę kompletacji",
   "wms.audit.pickWave.update": "Aktualizuj falę kompletacji",
   "wms.audit.pickWave.delete": "Usuń falę kompletacji",
+  "wms.audit.pickWave.release": "Zwolnij falę kompletacji",
+  "wms.audit.pickWave.cancel": "Anuluj falę kompletacji",
   "wms.backend.asns.actions.create": "Utwórz ASN",
   "wms.backend.asns.actions.open": "Otwórz przyjęcie",
   "wms.backend.asns.actions.putawayQueue": "Kolejka rozlokowania",

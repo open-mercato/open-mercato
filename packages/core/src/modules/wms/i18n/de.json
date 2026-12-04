@@ -50,6 +50,8 @@
   "wms.audit.pickWave.create": "Kommissionierwelle erstellen",
   "wms.audit.pickWave.update": "Kommissionierwelle aktualisieren",
   "wms.audit.pickWave.delete": "Kommissionierwelle löschen",
+  "wms.audit.pickWave.release": "Kommissionierwelle freigeben",
+  "wms.audit.pickWave.cancel": "Kommissionierwelle abbrechen",
   "wms.backend.asns.actions.create": "Lieferavis erstellen",
   "wms.backend.asns.actions.open": "Wareneingang öffnen",
   "wms.backend.asns.actions.putawayQueue": "Einlagerungswarteschlange",

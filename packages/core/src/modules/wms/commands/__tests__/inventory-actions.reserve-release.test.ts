@@ -506,6 +506,77 @@ describe('wms inventory allocate command', () => {
     expect(reservation.metadata).toMatchObject({ allocationState: 'reserved' })
     expect(em.flush).not.toHaveBeenCalled()
   })
+
+  it('moves every still-reserved bucket onto allocated quantity', async () => {
+    const em = createEm()
+    const balance = makeBalance({ quantityReserved: '5', quantityAllocated: '0' })
+    const reservation = makeReservation()
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance && where?.id === BALANCE_ID) return balance
+      return null
+    })
+
+    const result = await commandRegistry.get('wms.inventory.allocate')!.execute!(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        reservationId: RESERVATION_ID,
+        performedBy: USER_ID,
+      },
+      createCtx(em),
+    )
+
+    expect(result).toMatchObject({ allocationState: 'allocated' })
+    expect(Number(balance.quantityReserved)).toBe(0)
+    expect(Number(balance.quantityAllocated)).toBe(5)
+    expect(reservation.metadata).toMatchObject({
+      allocationState: 'allocated',
+      allocatedBuckets: [expect.objectContaining({ balanceId: BALANCE_ID, state: 'allocated' })],
+    })
+  })
+
+  it('allocates only the requested buckets and leaves the reservation partial', async () => {
+    const em = createEm()
+    const balanceA = makeBalance({ id: BALANCE_ID, quantityReserved: '2', quantityAllocated: '0' })
+    const balanceB = makeBalance({
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc',
+      quantityReserved: '3',
+      quantityAllocated: '0',
+      location: { id: LOCATION_B },
+    })
+    const reservation = makeReservation({
+      metadata: {
+        allocationState: 'reserved',
+        allocatedBuckets: [
+          { balanceId: BALANCE_ID, locationId: LOCATION_A, lotId: null, serialNumber: null, quantity: 2 },
+          { balanceId: balanceB.id, locationId: LOCATION_B, lotId: null, serialNumber: null, quantity: 3 },
+        ],
+      },
+    })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance && where?.id === BALANCE_ID) return balanceA
+      if (entity === InventoryBalance && where?.id === balanceB.id) return balanceB
+      return null
+    })
+
+    const result = await commandRegistry.get('wms.inventory.allocate')!.execute!(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        reservationId: RESERVATION_ID,
+        performedBy: USER_ID,
+        buckets: [{ balanceId: BALANCE_ID, quantity: 2 }],
+      },
+      createCtx(em),
+    )
+
+    expect(result).toMatchObject({ allocationState: 'partial' })
+    expect(Number(balanceA.quantityAllocated)).toBe(2)
+    expect(Number(balanceB.quantityReserved)).toBe(3)
+    expect(Number(balanceB.quantityAllocated)).toBe(0)
+  })
 })
 
 describe('wms inventory release command', () => {
@@ -656,5 +727,47 @@ describe('wms inventory release command', () => {
       'wms.inventory.balance_drift',
       expect.objectContaining({ balanceId: BALANCE_ID, field: 'quantityReserved' }),
     )
+  })
+
+  it('releases a partial reservation from the column each bucket actually occupies', async () => {
+    const em = createEm()
+    const allocatedBalance = makeBalance({ id: BALANCE_ID, quantityReserved: '0', quantityAllocated: '2' })
+    const reservedBalance = makeBalance({
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc',
+      quantityReserved: '3',
+      quantityAllocated: '0',
+      location: { id: LOCATION_B },
+    })
+    const reservation = makeReservation({
+      metadata: {
+        allocationState: 'partial',
+        allocatedBuckets: [
+          { balanceId: BALANCE_ID, locationId: LOCATION_A, lotId: null, serialNumber: null, quantity: 2, state: 'allocated' },
+          { balanceId: reservedBalance.id, locationId: LOCATION_B, lotId: null, serialNumber: null, quantity: 3, state: 'reserved' },
+        ],
+      },
+    })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance && where?.id === BALANCE_ID) return allocatedBalance
+      if (entity === InventoryBalance && where?.id === reservedBalance.id) return reservedBalance
+      return null
+    })
+
+    await commandRegistry.get('wms.inventory.release')!.execute!(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        reservationId: RESERVATION_ID,
+        reason: 'manual_release',
+        reasonCode: 'manual_release',
+        performedBy: USER_ID,
+      },
+      createCtx(em),
+    )
+
+    expect(Number(allocatedBalance.quantityAllocated)).toBe(0)
+    expect(Number(reservedBalance.quantityReserved)).toBe(0)
+    expect(reservation.status).toBe('released')
   })
 })

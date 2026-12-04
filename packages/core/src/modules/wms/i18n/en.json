@@ -50,6 +50,8 @@
   "wms.audit.pickWave.create": "Create pick wave",
   "wms.audit.pickWave.update": "Update pick wave",
   "wms.audit.pickWave.delete": "Delete pick wave",
+  "wms.audit.pickWave.release": "Release pick wave",
+  "wms.audit.pickWave.cancel": "Cancel pick wave",
   "wms.backend.asns.actions.create": "Create ASN",
   "wms.backend.asns.actions.open": "Open receiving",
   "wms.backend.asns.actions.putawayQueue": "Putaway queue",

@@ -50,6 +50,8 @@
   "wms.audit.pickWave.create": "Crear ola de picking",
   "wms.audit.pickWave.update": "Actualizar ola de picking",
   "wms.audit.pickWave.delete": "Eliminar ola de picking",
+  "wms.audit.pickWave.release": "Liberar ola de picking",
+  "wms.audit.pickWave.cancel": "Cancelar ola de picking",
   "wms.backend.asns.actions.create": "Crear aviso de envío",
   "wms.backend.asns.actions.open": "Abrir recepción",
   "wms.backend.asns.actions.putawayQueue": "Cola de ubicación",

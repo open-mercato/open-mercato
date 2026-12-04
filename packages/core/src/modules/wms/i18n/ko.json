@@ -50,6 +50,8 @@
   "wms.audit.pickWave.create": "피킹 웨이브 생성",
   "wms.audit.pickWave.update": "피킹 웨이브 수정",
   "wms.audit.pickWave.delete": "피킹 웨이브 삭제",
+  "wms.audit.pickWave.release": "피킹 웨이브 릴리스",
+  "wms.audit.pickWave.cancel": "피킹 웨이브 취소",
   "wms.backend.asns.actions.create": "사전 출하 통지 생성",
   "wms.backend.asns.actions.open": "입고 열기",
   "wms.backend.asns.actions.putawayQueue": "적치 대기열",

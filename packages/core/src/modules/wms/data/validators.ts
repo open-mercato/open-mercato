@@ -279,6 +279,10 @@ export const inventoryReservationReleaseSchema = scopedSchema.extend({
 
 export const inventoryReservationAllocateSchema = scopedSchema.extend({
   reservationId: uuid(),
+  buckets: z.array(z.object({
+    balanceId: uuid(),
+    quantity: positiveQuantity,
+  })).optional(),
   metadata: metadataSchema,
 })
 
@@ -761,6 +765,16 @@ export const pickWaveUpdateSchema = z.object({
   metadata: metadataSchema,
 })
 
+export const pickWaveReleaseSchema = scopedSchema.extend({
+  id: uuid(),
+  orderIds: z.array(uuid()).min(1),
+  idempotencyKey: z.string().trim().min(1).max(200).optional(),
+})
+
+export const pickWaveCancelSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
 export const pickWaveListQuerySchema = z.object({
   page: z.coerce.number().min(1).default(1),
   pageSize: z.coerce.number().min(1).max(100).default(25),
@@ -790,3 +804,5 @@ export const pickTaskListQuerySchema = z.object({
 
 export type PickWaveCreateInput = z.infer<typeof pickWaveCreateSchema>
 export type PickWaveUpdateInput = z.infer<typeof pickWaveUpdateSchema>
+export type PickWaveReleaseInput = z.infer<typeof pickWaveReleaseSchema>
+export type PickWaveCancelInput = z.infer<typeof pickWaveCancelSchema>

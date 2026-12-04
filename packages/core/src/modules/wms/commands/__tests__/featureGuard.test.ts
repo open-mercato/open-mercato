@@ -170,6 +170,8 @@ describe('wms command in-command feature guard (#7673)', () => {
     ['wms.inventory.cycleCount', 'wms.cycle_count'],
     ['wms.putaway-tasks.delete', 'wms.manage_putaway'],
     ['wms.pick-waves.delete', 'wms.manage_pick_waves'],
+    ['wms.pick-waves.release', 'wms.manage_pick_waves'],
+    ['wms.pick-waves.cancel', 'wms.manage_pick_waves'],
     ['wms.putaway-tasks.assign', 'wms.manage_putaway'],
     ['wms.putaway-tasks.complete', 'wms.adjust_inventory'],
     ['wms.sales-order.assign-warehouse', 'wms.manage_reservations'],
