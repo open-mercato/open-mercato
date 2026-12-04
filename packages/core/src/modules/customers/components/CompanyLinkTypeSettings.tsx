@@ -61,7 +61,10 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
     [retryLastMutation],
   )
 
+  const loadRequestRef = React.useRef(0)
+
   const loadTypes = React.useCallback(async () => {
+    const requestId = ++loadRequestRef.current
     setLoading(true)
     setLoadError(null)
     const loadFailed = t('customers.companyLinkTypes.errors.loadFailed', 'Failed to load relationship types.')
@@ -70,13 +73,15 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
         errorMessage: loadFailed,
         fallback: { items: [] },
       })
+      if (requestId !== loadRequestRef.current) return
       const items = Array.isArray(data?.items) ? data.items : []
       setTypes(items.map((item) => normalizeCompanyLinkType(item as Record<string, unknown>)))
     } catch (error) {
+      if (requestId !== loadRequestRef.current) return
       setTypes([])
       setLoadError(error instanceof Error && error.message.trim() ? error.message : loadFailed)
     } finally {
-      setLoading(false)
+      if (requestId === loadRequestRef.current) setLoading(false)
     }
   }, [t])
 

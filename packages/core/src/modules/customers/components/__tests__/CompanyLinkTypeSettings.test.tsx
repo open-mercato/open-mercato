@@ -8,8 +8,9 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   return { useT: () => translate }
 })
 
+let mockScopeVersion = 0
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
-  useOrganizationScopeVersion: () => 0,
+  useOrganizationScopeVersion: () => mockScopeVersion,
 }))
 
 const mockReadApiResultOrThrow = jest.fn()
@@ -46,7 +47,7 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   }),
 }))
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import CompanyLinkTypeSettings from '../CompanyLinkTypeSettings'
 
@@ -78,6 +79,7 @@ function editButton(typeId: string): HTMLElement {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockScopeVersion = 0
   mockReadApiResultOrThrow.mockResolvedValue({ items: [PARTNER, FRANCHISE] })
   mockApiCall.mockResolvedValue({ ok: true, response: new Response('{}') })
   mockWithScopedApiRequestHeaders.mockImplementation(async (_headers: unknown, run: () => Promise<unknown>) => run())
@@ -104,6 +106,22 @@ describe('CompanyLinkTypeSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByTestId('company-link-type-row-type-partner')).toBeTruthy()
     expect(mockReadApiResultOrThrow).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the types of the latest organization when an earlier load answers late', async () => {
+    let answerFirstLoad: (value: unknown) => void = () => {}
+    mockReadApiResultOrThrow
+      .mockImplementationOnce(() => new Promise((resolve) => { answerFirstLoad = resolve }))
+      .mockResolvedValueOnce({ items: [FRANCHISE] })
+    const { rerender } = render(<CompanyLinkTypeSettings />)
+    mockScopeVersion = 1
+    rerender(<CompanyLinkTypeSettings />)
+    expect(await screen.findByTestId('company-link-type-row-type-franchise')).toBeTruthy()
+    await act(async () => {
+      answerFirstLoad({ items: [PARTNER] })
+    })
+    expect(screen.queryByTestId('company-link-type-row-type-partner')).toBeNull()
+    expect(screen.getByTestId('company-link-type-row-type-franchise')).toBeTruthy()
   })
 
   it('shows the label inputs only for a parent_child type', async () => {

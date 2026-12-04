@@ -473,6 +473,30 @@ describe('customers.company_links.create', () => {
 })
 
 describe('customers.company_links.update', () => {
+  it('reports a concurrent type change as a stale optimistic-lock version', async () => {
+    const store = makeStore()
+    const partner = addType(store, 'equal')
+    const supplier = addType(store, 'equal', { name: 'Supplier', normalizedName: 'supplier' })
+    const link = addLink(store, partner, COMPANY_A, COMPANY_B)
+    const request = new Request('http://localhost/api/customers/company-links', {
+      method: 'PUT',
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: LOADED_VERSION.toISOString() },
+    })
+    const ctx = makeCtx(store, request)
+    const em = ctx.container.resolve('em') as { findOne: jest.Mock }
+    const readRow = em.findOne.getMockImplementation()!
+    em.findOne.mockImplementation(async (ctor: unknown, where: Where, options?: { lockMode?: unknown }) => {
+      if (ctor === CustomerCompanyLink && options?.lockMode) {
+        link.linkTypeId = supplier.id
+        link.updatedAt = new Date(LOADED_VERSION.getTime() + 1000)
+      }
+      return readRow(ctor, where, options)
+    })
+    const error = await captureError(updateLink.execute({ id: link.id, linkTypeId: partner.id }, ctx))
+    expect(error.status).toBe(409)
+    expect(error.body.code).not.toBe('company_link_replay_conflict')
+  })
+
   it('requires both companies when the direction is sent', async () => {
     const store = makeStore()
     const type = addType(store, 'parent_child')

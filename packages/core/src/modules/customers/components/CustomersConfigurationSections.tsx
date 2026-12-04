@@ -1,6 +1,8 @@
 "use client"
 
 import * as React from 'react'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { AddressFormatSettings } from './AddressFormatSettings'
 import PipelineSettings from './PipelineSettings'
 import DictionarySortSettings from './DictionarySortSettings'
@@ -13,6 +15,8 @@ function SettingsSectionSkeleton() {
 
 export default function CustomersConfigurationSections() {
   const [mounted, setMounted] = React.useState(false)
+  const { payload } = useBackendChrome()
+  const canViewCompanyLinkTypes = hasFeature(payload?.grantedFeatures ?? [], 'customers.companies.view')
 
   React.useEffect(() => {
     setMounted(true)
@@ -36,7 +40,7 @@ export default function CustomersConfigurationSections() {
       <PipelineSettings />
       <DictionarySortSettings />
       <DictionarySettings />
-      <CompanyLinkTypeSettings />
+      {canViewCompanyLinkTypes ? <CompanyLinkTypeSettings /> : null}
     </>
   )
 }

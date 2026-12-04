@@ -212,13 +212,13 @@ async function lockCurrentLink(
   const expectedTypeId = target.linkTypeId
   const current = await lockLinkRow(em, target, target.id)
   if (!current || current.deletedAt) throw await companyLinkError('company_link_not_found')
-  if (current.linkTypeId !== expectedTypeId) throw await companyLinkError('company_link_replay_conflict')
   await enforceCommandOptimisticLockWithGuards(ctx.container, {
     resourceKind: COMPANY_LINK_RESOURCE_KIND,
     resourceId: current.id,
     current: current.updatedAt,
     request: ctx.request ?? null,
   })
+  if (current.linkTypeId !== expectedTypeId) throw await companyLinkError('company_link_replay_conflict')
   return current
 }
 

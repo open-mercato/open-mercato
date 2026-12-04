@@ -215,8 +215,9 @@ export function CompanyLinksSection({
         selectedEmptyHint: t('customers.linking.company.selectedEmpty', 'No companies selected.'),
         confirmButtonLabel: t('customers.companyLinks.dialog.addConfirm', 'Add relationship'),
         excludeIds: [companyId],
+        organizationId: companyOrganizationId,
       }),
-    [companyId, companyName, t],
+    [companyId, companyName, companyOrganizationId, t],
   )
 
   const addAdapter = React.useMemo(
@@ -458,7 +459,7 @@ export function CompanyLinksSection({
                     <RowActions
                       items={[
                         { id: 'edit', label: t('customers.companyLinks.actions.edit', 'Edit'), onSelect: () => setEditing(row) },
-                        { id: 'remove', label: t('customers.companyLinks.actions.remove', 'Remove'), destructive: true, onSelect: () => void handleRemove(row) },
+                        { id: 'delete', label: t('customers.companyLinks.actions.remove', 'Remove'), destructive: true, onSelect: () => void handleRemove(row) },
                       ]}
                     />
                   )
