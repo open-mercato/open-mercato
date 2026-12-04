@@ -129,7 +129,7 @@ export async function GET(req: Request) {
           contextType: query.kind,
           contextId: query.id,
           tenantId: auth.tenantId,
-          ...orgFilter.where,
+          ...(visibleOrganizationIds ? { organizationId: document.organizationId } : {}),
           deletedAt: null,
         },
         { orderBy: { createdAt: 'DESC' } },

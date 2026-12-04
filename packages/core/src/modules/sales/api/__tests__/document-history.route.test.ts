@@ -205,7 +205,7 @@ describe('sales document-history route authorization', () => {
         resourceId: DOCUMENT_ID,
       }))
       const noteFilter = (findWithDecryption as jest.Mock).mock.calls[0][2]
-      expect(noteFilter.organizationId).toEqual({ $in: ['org-a', 'org-b'] })
+      expect(noteFilter.organizationId).toBe('org-b')
     })
 
     it('looks the document up in the selected organization only', async () => {
@@ -233,6 +233,7 @@ describe('sales document-history route authorization', () => {
       const [, , documentWhere] = (findOneWithDecryption as jest.Mock).mock.calls[0]
       expect(documentWhere.organizationId).toEqual({ $in: ['org-parent', 'org-child'] })
       expect(mockActionLogService.list).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-child' }))
+      expect((findWithDecryption as jest.Mock).mock.calls[0][2].organizationId).toBe('org-child')
     })
 
     it('looks the document up tenant-wide for an unrestricted "all organizations" caller', async () => {
