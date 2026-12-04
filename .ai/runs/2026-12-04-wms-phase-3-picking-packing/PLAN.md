@@ -21,7 +21,7 @@
 | 2 | 2.5 | Apply order cancellation to open picks and picked stock | dispatch:capable | done | f6b90fd |
 | 3 | 3.1 | Packing list, detail, start, and complete without moving stock | dispatch | done | 33c8c4c |
 | 3 | 3.2 | Sales subscriber creates or claims a shipment and links it | dispatch:capable | done | 46d94a8 |
-| 3 | 3.3 | Ship writes type ship and fulfills the reservation portion | dispatch:capable | todo | — |
+| 3 | 3.3 | Ship writes type ship and fulfills the reservation portion | dispatch:capable | done | 7031fae |
 | 3 | 3.4 | Block delete and item changes after a shipment is claimed | dispatch:capable | todo | — |
 | 4 | 4.1 | Request a label and record printed or failed for that request id | dispatch | todo | — |
 | 4 | 4.2 | Project fulfillment summary and the picking and packing queues | dispatch | todo | — |

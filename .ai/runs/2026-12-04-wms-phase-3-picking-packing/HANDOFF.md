@@ -1,25 +1,27 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-04T19:10:00Z
+**Last updated:** 2026-12-04T19:55:00Z
 **Branch:** feat/wms-phase-3-picking-packing
 **PR:** https://github.com/open-mercato/open-mercato/pull/11674
-**Current phase/step:** Phase 3 Step 3.3 (next)
-**Last commit:** 46d94a8 — feat(sales): link a completed packing task to one shipment
+**Current phase/step:** Phase 3 Step 3.4 (next)
+**Last commit:** 7031fae — feat(wms): ship packed stock and fulfill the reservation
 
 ## What just happened
-- Step 3.2 adds `SalesShipment.wms_packing_task_id` and the partial unique index.
-- `sales.shipments.create-for-packing` inserts one shipment for the packing task, or returns the existing non-deleted shipment without changing fulfilled quantities.
-- `sales.shipments.claim-for-packing` sets the column when the shipment version still matches. The same packing task id is success without a version check. A different id is `409 shipment_already_linked`.
-- `wms.packing-tasks.link-shipment` stores the id when it is null. The same id is success. A different id, or an id already stored on another live packing task, is `409 shipment_already_linked` and writes nothing.
-- The sales subscriber on `wms.packing.completed` claims one matching hand-created shipment or creates one, then links it. Replay links the owned shipment and does not insert another. Public create and metadata update do not write or clear the column.
-- No match that fits records `metadata.linkBlockReason = quantity_exceeds_remaining`. More than one match records `ambiguous_shipment`.
-- `yarn db:generate` also emitted an unrelated forms index drop and the pre-existing WMS idempotency columns. Those were discarded again. The sales snapshot gained the new column and index.
+- Step 3.3 adds `POST /api/wms/packing-tasks/:id/ship` and `wms.packing-tasks.ship`.
+- Status must be `done`. A missing `sales_shipment_id` returns `409 shipment_link_missing` before any balance write.
+- Each live line writes one `ship` movement (`ship:{packingTaskId}:{packingTaskLineId}`), from the pack location to nowhere, reference `so` / the sales order, metadata `packingTaskId`.
+- Pack on-hand and allocated fall by `quantity_packed`. Reservation quantity falls by the same amount and becomes `fulfilled` at zero. A reserved remainder on another bucket stays.
+- Replay of every stored line key returns the original movement ids and writes nothing, before the status check.
+- When this ship makes every packing task `shipped` and no pick is still open or in progress, the wave becomes `completed` and emits `wms.pick_wave.completed`. An open packing task on the same wave leaves it `in_progress`.
+- `label_status` is not read or changed. Ship does not load the sales shipment.
+- Targeted tests: packing-tasks.ship, packing-tasks, packing-tasks.link-shipment, invalidate-enricher-cache-coverage — 20 passed. Core `yarn typecheck` still reports the pre-existing pick-tasks, pick-waves, and packingShipmentLink errors; the new ship files are not in that list.
 
 ## Next concrete action
-- Step 3.3: ship writes movement type `ship` and fulfills the reservation portion. A missing `sales_shipment_id` returns `409 shipment_link_missing` and leaves balances unchanged.
+- Step 3.4: block delete and item changes after a shipment is claimed. Both created and claimed shipments return `409 shipment_claimed`. A metadata-only update still saves.
 
 ## Blockers / open questions
 - WMS inventory reservation and movement `idempotency_key` columns are on the entities and still have no migration. `yarn db:generate` keeps offering that migration plus a warehouse-assignment foreign-key rename. Do not fold it into a later step by accident; add it on its own when the branch is migrated.
+- A wave that completes with no packing task (every pick short or cancelled at quantity 0) still does not emit `wms.pick_wave.completed`. Ship emits that event only when ship itself changes the wave to `completed`.
 
 ## Environment caveats
 - Dev runtime runnable: unknown

@@ -79,3 +79,10 @@
 - Targeted tests: packingShipmentLink, shipments.packing-link, packing-tasks.link-shipment, registration, packing-tasks — 34 passed, then 20 after the emit tweak.
 - `yarn db:generate` again emitted the unrelated forms drop and the pre-existing WMS idempotency migration. Both were discarded. Sales snapshot gained only `wms_packing_task_id` plus index, with a small collation rewrite from the generator.
 - Next: step 3.3, ship writes type `ship` and fulfills the reservation portion.
+
+## 2026-12-04T19:55:00Z — step 3.3 landed
+- Commit `7031fae` ships a done packing task: one `ship` movement per line, pack on-hand and allocated fall, and the reservation is fulfilled at zero.
+- Missing `sales_shipment_id` is `409 shipment_link_missing` and leaves balances unchanged. Replay of `ship:{task}:{line}` returns the original movement ids and writes nothing.
+- The wave becomes `completed` and emits `wms.pick_wave.completed` only when every packing task is shipped. `label_status` is ignored.
+- Targeted tests: packing-tasks.ship plus the packing and enricher-cache suites — 20 passed.
+- Next: step 3.4, block delete and item changes after a shipment is claimed.
