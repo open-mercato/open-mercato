@@ -118,8 +118,10 @@ export function TranslationManager({
     if (hasEditorScopeChanged()) throw new Error(scopeChangedMessage)
   }
 
-  const [selectedEntityType, setSelectedEntityType] = React.useState(propEntityType ?? '')
-  const [selectedRecordId, setSelectedRecordId] = React.useState(propRecordId ?? '')
+  const [{ selectedEntityType, selectedRecordId }, setSelection] = React.useState({
+    selectedEntityType: propEntityType ?? '',
+    selectedRecordId: propRecordId ?? '',
+  })
   const [activeLocale, setActiveLocale] = React.useState('')
   const [editedTranslations, setEditedTranslations] = React.useState<Record<string, Record<string, string>>>({})
   const editedTranslationsRef = React.useRef<Record<string, Record<string, string>>>({})
@@ -143,12 +145,11 @@ export function TranslationManager({
   }, [locales, activeLocale])
 
   React.useEffect(() => {
-    if (isEmbedded && propEntityType) setSelectedEntityType(propEntityType)
-  }, [isEmbedded, propEntityType])
-
-  React.useEffect(() => {
-    if (isEmbedded && propRecordId) setSelectedRecordId(propRecordId)
-  }, [isEmbedded, propRecordId])
+    if (isEmbedded) setSelection({
+      selectedEntityType: propEntityType ?? '',
+      selectedRecordId: propRecordId ?? '',
+    })
+  }, [isEmbedded, propEntityType, propRecordId])
 
   const { data: entities, isLoading: loadingEntities, error: entitiesError } = useQuery<{ items: EntityOption[] }>({
     queryKey: ['entities-list', scopeVersion],
@@ -252,7 +253,8 @@ export function TranslationManager({
   // refetches may observe a newer row before the operator clicks Save.
   const persistedRef = React.useRef<TranslationsResponse | null>(null)
   const draftKey = JSON.stringify([entityType, recordId, scopeVersion])
-  const draftKeyRef = React.useRef(draftKey)
+  const draftKeyRef = React.useRef<string | null>(draftKey)
+  React.useEffect(() => () => { draftKeyRef.current = null }, [draftKey])
 
   React.useEffect(() => {
     if (draftKeyRef.current !== draftKey) {
@@ -321,7 +323,22 @@ export function TranslationManager({
       }
       const deleteRecord = removed && Object.keys(body).length === 0 && !persisted?.hasHiddenFields
       assertEditorScope()
-      const succeeded = await runMutation({
+      const submittedDraft = editedTranslationsRef.current
+      const isCurrentDraft = () => draftKeyRef.current === draftKey &&
+        editedTranslationsRef.current === submittedDraft && !hasEditorScopeChanged()
+      return runMutation({
+        isCurrent: isCurrentDraft,
+        onSuccess: async () => {
+          if (!isCurrentDraft()) return
+          const refreshed = await refetchTranslation()
+          if (!isCurrentDraft() || refreshed.isError) return
+          persistedRef.current = refreshed.data ?? null
+          hasUserEditedRef.current = false
+          setHasUserEdited(false)
+          flash(removed
+            ? t('translations.manager.flash.removed', 'Translations removed')
+            : t('translations.manager.flash.saved', 'Translations saved'), 'success')
+        },
         operation: async () => {
           const res = await withScopedApiRequestHeaders(
             buildOptimisticLockHeader(persisted?.updatedAt),
@@ -356,16 +373,6 @@ export function TranslationManager({
         },
         mutationPayload: body,
       })
-      return { succeeded, removed }
-    },
-    onSuccess: async ({ succeeded, removed }) => {
-      if (!succeeded) return
-      flash(removed
-        ? t('translations.manager.flash.removed', 'Translations removed')
-        : t('translations.manager.flash.saved', 'Translations saved'), 'success')
-      hasUserEditedRef.current = false
-      setHasUserEdited(false)
-      await refetchTranslation()
     },
     onError: (err: unknown) => {
       if (hasEditorScopeChanged()) {
@@ -419,9 +426,9 @@ export function TranslationManager({
         <ComboboxInput
           value={selectedRecordId}
           onChange={(next) => {
-            setSelectedRecordId(next)
-            hasUserEditedRef.current = false
-            setHasUserEdited(false)
+            setSelection((current) => current.selectedEntityType !== entityType || current.selectedRecordId === next
+              ? current
+              : { ...current, selectedRecordId: next })
           }}
           placeholder={t('translations.manager.searchRecords', 'Search records...')}
           loadSuggestions={loadRecordSuggestions}
@@ -613,10 +620,9 @@ export function TranslationManager({
                   <ComboboxInput
                     value={selectedEntityType}
                     onChange={(next) => {
-                      setSelectedEntityType(next)
-                      setSelectedRecordId('')
-                      hasUserEditedRef.current = false
-                      setHasUserEdited(false)
+                      setSelection((current) => current.selectedEntityType === next
+                        ? current
+                        : { selectedEntityType: next, selectedRecordId: '' })
                     }}
                     placeholder={t('translations.manager.placeholder', 'Select an entity')}
                     suggestions={entitySuggestions}

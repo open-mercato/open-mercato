@@ -54,6 +54,10 @@ const green = (s) => `\x1b[32m${s}\x1b[0m`
 const dim = (s) => `\x1b[2m${s}\x1b[0m`
 const cyan = (s) => `\x1b[36m${s}\x1b[0m`
 
+function compareKeys(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
 function parseArgs(argv) {
   const opts = { json: false, localesFilter: null, moduleFilter: null, samples: 0 }
   for (let i = 0; i < argv.length; i++) {
@@ -118,9 +122,9 @@ function collectBudget(perLocale) {
   for (const [locale, { perModule }] of perLocale) {
     for (const entry of perModule) {
       if (entry.missing) throw new Error(`Missing ${entry.missing} translations in ${locale}/${entry.module}`)
-      const identical = entry.identicalKeys.sort()
-      const short = entry.shortKeys.sort()
-      const empty = entry.emptyKeys.sort()
+      const identical = entry.identicalKeys.sort(compareKeys)
+      const short = entry.shortKeys.sort(compareKeys)
+      const empty = entry.emptyKeys.sort(compareKeys)
       if (!identical.length && !short.length && !empty.length) continue
       current[locale] ??= {}
       current[locale][entry.module] = { count: identical.length + short.length, identical, short, empty }
@@ -204,7 +208,7 @@ function main() {
     cwd: ROOT,
     ignore: ['**/node_modules/**', '**/dist/**', '**/.next/**', '**/create-app/template/**'],
     absolute: true,
-  }).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  }).sort(compareKeys)
 
   const localeResolver = createTargetLocaleResolver({ root: ROOT, referenceLocale: REFERENCE_LOCALE })
   const localesFilter = opts.localesFilter && opts.localesFilter.length > 0

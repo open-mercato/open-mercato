@@ -1,5 +1,5 @@
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { captureDeletedTranslations, hasDeletedTranslationHooks, restoreDeletedTranslations, type DeletedTranslationSnapshot } from '@open-mercato/core/modules/core/lib/deletedTranslations'
+import { captureDeletedTranslations, hasDeletedTranslationHooks, restoreDeletedTranslations, type DeletedTranslationSnapshot } from '@open-mercato/core/helpers/localization/deletedTranslations'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { buildChanges, requireId, parseWithCustomFields, setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
@@ -476,7 +476,10 @@ const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> =
           lockMode: LockMode.PESSIMISTIC_WRITE,
           refresh: true,
         }, scope)
-        if (!locked) throw new CrudHttpError(404, { error: 'Catalog offer not found' })
+        if (!locked) {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(404, { error: translate('api.errors.notFound', 'Catalog offer not found') })
+        }
         custom = await loadCustomFieldSnapshot(em, {
           entityId: E.catalog.catalog_offer,
           recordId: parsed.id,

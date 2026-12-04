@@ -112,7 +112,7 @@ const findWithDecryption = jest.fn()
 const captureTranslations = jest.fn().mockResolvedValue([])
 const restoreTranslations = jest.fn().mockResolvedValue(undefined)
 
-jest.mock('@open-mercato/core/modules/core/lib/deletedTranslations', () => ({
+jest.mock('@open-mercato/core/helpers/localization/deletedTranslations', () => ({
   hasDeletedTranslationHooks: () => true,
   captureDeletedTranslations: (...args: unknown[]) => captureTranslations(...args),
   restoreDeletedTranslations: (...args: unknown[]) => restoreTranslations(...args),

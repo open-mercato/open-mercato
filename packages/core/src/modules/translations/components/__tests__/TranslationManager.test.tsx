@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { QueryClient } from '@tanstack/react-query'
 import polishTranslations from '../../i18n/pl.json'
+import { BACKEND_MUTATION_ERROR_EVENT, type BackendMutationErrorEventDetail } from '@open-mercato/ui/backend/injection/mutationEvents'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { registerTranslatableFields } from '@open-mercato/shared/lib/localization/translatable-fields'
@@ -18,7 +19,11 @@ const buildOptimisticLockHeaderMock = jest.fn((updatedAt?: string) => ({
   'x-om-ext-optimistic-lock-expected-updated-at': updatedAt ?? '',
 }))
 const runMutationMock = jest.fn(
-  async ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+  async ({ operation, onSuccess }: { operation: () => Promise<unknown>; onSuccess?: () => Promise<void> }) => {
+    const result = await operation()
+    await onSuccess?.()
+    return result
+  },
 )
 const retryLastMutationMock = jest.fn(async () => true)
 const flashMock = jest.fn()
@@ -41,8 +46,14 @@ jest.mock('@open-mercato/ui/backend/conflicts', () => ({
   surfaceRecordConflict: (...args: unknown[]) => surfaceRecordConflictMock(...args),
 }))
 
+let mockUseRealGuard = false
+jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
+  useInjectionSpotEvents: () => ({ triggerEvent: async () => ({ ok: true }) }),
+}))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
-  useGuardedMutation: () => ({
+  useGuardedMutation: (options: unknown) => mockUseRealGuard
+    ? jest.requireActual('@open-mercato/ui/backend/injection/useGuardedMutation').useGuardedMutation(options)
+    : ({
     runMutation: runMutationMock,
     retryLastMutation: retryLastMutationMock,
   }),
@@ -60,6 +71,8 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => 0,
 }))
 
+const mockPickerCallbacks = new Map<string, (value: string) => void>()
+
 jest.mock('@open-mercato/ui/backend/inputs', () => ({
   ComboboxInput: ({
     value,
@@ -69,14 +82,16 @@ jest.mock('@open-mercato/ui/backend/inputs', () => ({
     value: string
     onChange: (value: string) => void
     placeholder?: string
-  }) => (
-    <input
+  }) => {
+    if (placeholder) mockPickerCallbacks.set(placeholder, onChange)
+    return <input
       aria-label="combobox"
       value={value}
       placeholder={placeholder}
       onChange={(event) => onChange(event.target.value)}
+      onBlur={() => onChange(value)}
     />
-  ),
+  },
 }))
 
 beforeEach(() => {
@@ -151,6 +166,67 @@ describe('TranslationManager guarded mutations (#3316)', () => {
       expect.objectContaining({ method: 'DELETE', headers: expect.objectContaining({
         'x-om-translation-editor-version': 'initial',
       }) })))
+  })
+
+  it('refreshes the draft version after a transient error is retried by the guarded hook', async () => {
+    mockUseRealGuard = true
+    let retry: BackendMutationErrorEventDetail['retryMutation']
+    const captureRetry = (event: Event) => { retry = (event as CustomEvent<BackendMutationErrorEventDetail>).detail.retryMutation }
+    window.addEventListener(BACKEND_MUTATION_ERROR_EVENT, captureRetry)
+    try {
+      let version = 1
+      let saved = 'Initial'
+      const attempts: string[] = []
+      const fallback = apiCallMock.getMockImplementation()
+      apiCallMock.mockImplementation(async (url, init) => {
+        if (!url.startsWith('/api/translations/catalog')) return fallback?.(url, init)
+        if (!init?.method) return { ok: true, result: { translations: { en: { name: saved } }, editorVersion: String(version) } }
+        attempts.push(init.headers['x-om-translation-editor-version'])
+        if (attempts.length === 1) throw new Error('Temporarily unavailable')
+        if (attempts.at(-1) !== String(version)) throw new Error('Stale editor version')
+        saved = JSON.parse(init.body).en.name
+        version += 1
+        return { ok: true }
+      })
+      renderEmbeddedProductEditor()
+      const input = await screen.findByDisplayValue('Initial')
+      fireEvent.change(input, { target: { value: 'First edit' } })
+      fireEvent.click(screen.getByTestId('translations-save'))
+      await waitFor(() => expect(retry).toEqual(expect.any(Function)))
+      await act(async () => { expect(await retry?.()).toBe(true) })
+      await waitFor(() => expect(screen.getByTestId('translations-save')).toBeDisabled())
+      fireEvent.change(input, { target: { value: 'Second edit' } })
+      fireEvent.click(screen.getByTestId('translations-save'))
+      await waitFor(() => expect(saved).toBe('Second edit'))
+      expect(attempts).toEqual(['1', '1', '2'])
+    } finally {
+      window.removeEventListener(BACKEND_MUTATION_ERROR_EVENT, captureRetry)
+      mockUseRealGuard = false
+    }
+  })
+
+  it.each(['Select an entity', 'Search records...'])('keeps a pending removal when %s reconfirms its current selection on blur', async (picker) => {
+    const fallback = apiCallMock.getMockImplementation()
+    apiCallMock.mockImplementation(async (url, init) => {
+      if (!init?.method && url.startsWith('/api/translations/catalog')) {
+        return { ok: true, result: { translations: { en: { name: 'Original' } }, editorVersion: 'original' } }
+      }
+      return fallback?.(url, init)
+    })
+    renderWithProviders(<TranslationManager translatableFields={['name']} />)
+    const entityPicker = screen.getByPlaceholderText('Select an entity')
+    const confirmEntity = mockPickerCallbacks.get('Select an entity')!
+    fireEvent.change(entityPicker, { target: { value: 'catalog:product' } })
+    const recordPicker = screen.getByPlaceholderText('Search records...')
+    const confirmRecord = mockPickerCallbacks.get('Search records...')!
+    fireEvent.change(recordPicker, { target: { value: 'rec-1' } })
+    const input = await screen.findByDisplayValue('Original')
+    fireEvent.change(input, { target: { value: '' } })
+    // The blur timer can retain the callback from before selection committed.
+    act(() => picker === 'Select an entity' ? confirmEntity('catalog:product') : confirmRecord('rec-1'))
+    expect(screen.getByPlaceholderText('Search records...')).toHaveValue('rec-1')
+    expect(screen.getByTestId('translations-save')).toBeEnabled()
+    expect(input).toHaveValue('')
   })
 
   it('keeps an untouched empty form from writing', async () => {

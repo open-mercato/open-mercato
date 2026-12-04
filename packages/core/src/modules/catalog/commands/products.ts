@@ -1,4 +1,4 @@
-import { captureDeletedTranslations, hasDeletedTranslationHooks, restoreDeletedTranslations, type DeletedTranslationSnapshot } from "../../core/lib/deletedTranslations";
+import { captureDeletedTranslations, hasDeletedTranslationHooks, restoreDeletedTranslations, type DeletedTranslationSnapshot } from "@open-mercato/core/helpers/localization/deletedTranslations";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";

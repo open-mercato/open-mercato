@@ -2,7 +2,7 @@ export {}
 
 const registerCommand = jest.fn()
 const captureDeletedTranslations = jest.fn().mockResolvedValue([])
-jest.mock('@open-mercato/core/modules/core/lib/deletedTranslations', () => ({
+jest.mock('@open-mercato/core/helpers/localization/deletedTranslations', () => ({
   captureDeletedTranslations: (...args: unknown[]) => captureDeletedTranslations(...args),
   hasDeletedTranslationHooks: () => true,
 }))
@@ -54,7 +54,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn().mockResolvedValue({
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: (key: string, fallback?: string) => key === 'api.errors.notFound' ? 'Nie znaleziono' : fallback ?? key,
   }),
 }))
 
@@ -203,6 +203,21 @@ describe('catalog write commands load records inside the caller scope (#3825)', 
     jest.clearAllMocks()
     seenWheres.length = 0
     store = new Map()
+  })
+
+  it('returns a translated 404 when an offer disappears before the delete lock', async () => {
+    seed(TENANT_A, ORG_A)
+    const ctx = buildCtx()
+    const em = ctx.container.resolve('em') as ReturnType<typeof buildEm>
+    em.begin.mockImplementationOnce(async () => { store.set('CatalogOffer', []) })
+    const handler = loadCommand('catalog.offers.delete')
+    await expect(handler.execute({ id: OFFER_ID }, ctx)).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'Nie znaleziono' },
+    })
+    expect(captureDeletedTranslations).not.toHaveBeenCalled()
+    expect(em.remove).not.toHaveBeenCalled()
+    expect(em.rollback).toHaveBeenCalledTimes(1)
   })
 
   it('consumes offer translations only in the delete transaction and keeps them out of the public snapshot', async () => {

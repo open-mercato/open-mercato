@@ -4729,7 +4729,7 @@
         "empty": []
       },
       "gateway-stripe/gateway_stripe": {
-        "count": 29,
+        "count": 14,
         "identical": [
           "gateway_stripe.config.allowPromotionCodes",
           "gateway_stripe.config.captureMethod",
@@ -4740,21 +4740,6 @@
           "gateway_stripe.config.statementDescriptor",
           "gateway_stripe.config.statementDescriptor.help",
           "gateway_stripe.config.validation.captureMethod",
-          "gateway_stripe.credentials.publishableKey.helpText",
-          "gateway_stripe.credentials.publishableKey.label",
-          "gateway_stripe.credentials.secretKey.helpText",
-          "gateway_stripe.credentials.secretKey.label",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.dashboardPathLabel",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.localDevelopment.note",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.0",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.1",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.2",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.3",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.4",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.summary",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.title",
-          "gateway_stripe.credentials.webhookSecret.helpText",
-          "gateway_stripe.credentials.webhookSecret.label",
           "gateway_stripe.description",
           "gateway_stripe.feature.configure",
           "gateway_stripe.feature.view",
@@ -4765,21 +4750,8 @@
         "empty": []
       },
       "gateway-tpay/gateway_tpay": {
-        "count": 13,
-        "identical": [
-          "gateway_tpay.credentials.clientId.helpText",
-          "gateway_tpay.credentials.clientId.label",
-          "gateway_tpay.credentials.clientSecret.helpText",
-          "gateway_tpay.credentials.clientSecret.label",
-          "gateway_tpay.credentials.environment.helpText",
-          "gateway_tpay.credentials.environment.label",
-          "gateway_tpay.credentials.environment.options.production",
-          "gateway_tpay.credentials.environment.options.sandbox",
-          "gateway_tpay.credentials.notificationSecurityCode.helpText",
-          "gateway_tpay.credentials.notificationSecurityCode.label",
-          "gateway_tpay.credentials.notificationUrl.helpText",
-          "gateway_tpay.credentials.notificationUrl.label"
-        ],
+        "count": 1,
+        "identical": [],
         "short": [
           "gateway_tpay.title"
         ],
@@ -4828,18 +4800,8 @@
         "empty": []
       },
       "sync-akeneo/sync_akeneo": {
-        "count": 15,
+        "count": 5,
         "identical": [
-          "sync_akeneo.credentials.apiUrl.helpText",
-          "sync_akeneo.credentials.apiUrl.label",
-          "sync_akeneo.credentials.clientId.helpText",
-          "sync_akeneo.credentials.clientId.label",
-          "sync_akeneo.credentials.clientSecret.helpText",
-          "sync_akeneo.credentials.clientSecret.label",
-          "sync_akeneo.credentials.password.helpText",
-          "sync_akeneo.credentials.password.label",
-          "sync_akeneo.credentials.username.helpText",
-          "sync_akeneo.credentials.username.label",
           "sync_akeneo.deleteImportedProducts.progressCount",
           "sync_akeneo.deleteImportedProducts.running",
           "sync_akeneo.setup.order.message",
@@ -9609,7 +9571,7 @@
         "empty": []
       },
       "gateway-stripe/gateway_stripe": {
-        "count": 29,
+        "count": 14,
         "identical": [
           "gateway_stripe.config.allowPromotionCodes",
           "gateway_stripe.config.captureMethod",
@@ -9620,21 +9582,6 @@
           "gateway_stripe.config.statementDescriptor",
           "gateway_stripe.config.statementDescriptor.help",
           "gateway_stripe.config.validation.captureMethod",
-          "gateway_stripe.credentials.publishableKey.helpText",
-          "gateway_stripe.credentials.publishableKey.label",
-          "gateway_stripe.credentials.secretKey.helpText",
-          "gateway_stripe.credentials.secretKey.label",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.dashboardPathLabel",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.localDevelopment.note",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.0",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.1",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.2",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.3",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.4",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.summary",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.title",
-          "gateway_stripe.credentials.webhookSecret.helpText",
-          "gateway_stripe.credentials.webhookSecret.label",
           "gateway_stripe.description",
           "gateway_stripe.feature.configure",
           "gateway_stripe.feature.view",
@@ -9645,21 +9592,8 @@
         "empty": []
       },
       "gateway-tpay/gateway_tpay": {
-        "count": 13,
-        "identical": [
-          "gateway_tpay.credentials.clientId.helpText",
-          "gateway_tpay.credentials.clientId.label",
-          "gateway_tpay.credentials.clientSecret.helpText",
-          "gateway_tpay.credentials.clientSecret.label",
-          "gateway_tpay.credentials.environment.helpText",
-          "gateway_tpay.credentials.environment.label",
-          "gateway_tpay.credentials.environment.options.production",
-          "gateway_tpay.credentials.environment.options.sandbox",
-          "gateway_tpay.credentials.notificationSecurityCode.helpText",
-          "gateway_tpay.credentials.notificationSecurityCode.label",
-          "gateway_tpay.credentials.notificationUrl.helpText",
-          "gateway_tpay.credentials.notificationUrl.label"
-        ],
+        "count": 1,
+        "identical": [],
         "short": [
           "gateway_tpay.title"
         ],
@@ -9741,18 +9675,8 @@
         "empty": []
       },
       "sync-akeneo/sync_akeneo": {
-        "count": 17,
+        "count": 7,
         "identical": [
-          "sync_akeneo.credentials.apiUrl.helpText",
-          "sync_akeneo.credentials.apiUrl.label",
-          "sync_akeneo.credentials.clientId.helpText",
-          "sync_akeneo.credentials.clientId.label",
-          "sync_akeneo.credentials.clientSecret.helpText",
-          "sync_akeneo.credentials.clientSecret.label",
-          "sync_akeneo.credentials.password.helpText",
-          "sync_akeneo.credentials.password.label",
-          "sync_akeneo.credentials.username.helpText",
-          "sync_akeneo.credentials.username.label",
           "sync_akeneo.customFields.columns.status",
           "sync_akeneo.deleteImportedProducts.progressCount",
           "sync_akeneo.deleteImportedProducts.running",
@@ -13343,44 +13267,16 @@
         "empty": []
       },
       "gateway-stripe/gateway_stripe": {
-        "count": 16,
+        "count": 1,
         "identical": [
-          "gateway_stripe.credentials.publishableKey.helpText",
-          "gateway_stripe.credentials.publishableKey.label",
-          "gateway_stripe.credentials.secretKey.helpText",
-          "gateway_stripe.credentials.secretKey.label",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.dashboardPathLabel",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.localDevelopment.note",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.0",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.1",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.2",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.3",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.steps.4",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.summary",
-          "gateway_stripe.credentials.webhookSecret.helpDetails.title",
-          "gateway_stripe.credentials.webhookSecret.helpText",
-          "gateway_stripe.credentials.webhookSecret.label",
           "gateway_stripe.title"
         ],
         "short": [],
         "empty": []
       },
       "gateway-tpay/gateway_tpay": {
-        "count": 13,
-        "identical": [
-          "gateway_tpay.credentials.clientId.helpText",
-          "gateway_tpay.credentials.clientId.label",
-          "gateway_tpay.credentials.clientSecret.helpText",
-          "gateway_tpay.credentials.clientSecret.label",
-          "gateway_tpay.credentials.environment.helpText",
-          "gateway_tpay.credentials.environment.label",
-          "gateway_tpay.credentials.environment.options.production",
-          "gateway_tpay.credentials.environment.options.sandbox",
-          "gateway_tpay.credentials.notificationSecurityCode.helpText",
-          "gateway_tpay.credentials.notificationSecurityCode.label",
-          "gateway_tpay.credentials.notificationUrl.helpText",
-          "gateway_tpay.credentials.notificationUrl.label"
-        ],
+        "count": 1,
+        "identical": [],
         "short": [
           "gateway_tpay.title"
         ],
@@ -13408,18 +13304,8 @@
         "empty": []
       },
       "sync-akeneo/sync_akeneo": {
-        "count": 13,
+        "count": 3,
         "identical": [
-          "sync_akeneo.credentials.apiUrl.helpText",
-          "sync_akeneo.credentials.apiUrl.label",
-          "sync_akeneo.credentials.clientId.helpText",
-          "sync_akeneo.credentials.clientId.label",
-          "sync_akeneo.credentials.clientSecret.helpText",
-          "sync_akeneo.credentials.clientSecret.label",
-          "sync_akeneo.credentials.password.helpText",
-          "sync_akeneo.credentials.password.label",
-          "sync_akeneo.credentials.username.helpText",
-          "sync_akeneo.credentials.username.label",
           "sync_akeneo.deleteImportedProducts.progressCount",
           "sync_akeneo.mapping.familyFilterPlaceholder",
           "sync_akeneo.title"

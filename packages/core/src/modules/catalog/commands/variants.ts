@@ -1,4 +1,4 @@
-import { captureDeletedTranslations, hasDeletedTranslationHooks, restoreDeletedTranslations, type DeletedTranslationSnapshot } from '@open-mercato/core/modules/core/lib/deletedTranslations'
+import { captureDeletedTranslations, hasDeletedTranslationHooks, restoreDeletedTranslations, type DeletedTranslationSnapshot } from '@open-mercato/core/helpers/localization/deletedTranslations'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import {

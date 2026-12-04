@@ -1,0 +1,13 @@
+{
+  "channel_apns.credentials.bundleId.helpText": "The app bundle id, used as the APNs topic.",
+  "channel_apns.credentials.bundleId.label": "App Bundle ID",
+  "channel_apns.credentials.bundleId.placeholder": "com.example.app",
+  "channel_apns.credentials.keyId.helpText": "The 10-character identifier of the APNs key (from the key filename / Apple Developer portal).",
+  "channel_apns.credentials.keyId.label": "Key ID",
+  "channel_apns.credentials.p8Key.helpText": "Apple Developer -> Keys -> create an APNs key, download the .p8, and paste its contents here. Stored encrypted at rest.",
+  "channel_apns.credentials.p8Key.label": "APNs Auth Key (.p8)",
+  "channel_apns.credentials.production.helpText": "Leave off for the sandbox host during development.",
+  "channel_apns.credentials.production.label": "Production (use production APNs host)",
+  "channel_apns.credentials.teamId.helpText": "Your 10-character Apple Developer Team ID.",
+  "channel_apns.credentials.teamId.label": "Apple Team ID"
+}
