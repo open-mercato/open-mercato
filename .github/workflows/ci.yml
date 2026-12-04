@@ -572,7 +572,11 @@ jobs:
         # Skipped for CI/docs-only PRs where integration is also skipped — no
         # shard will download the artifact, so there is nothing to produce.
         if: steps.integration-scope.outputs.skip != 'true'
-        run: yarn build:app
+        # Replace Next's JS compiler check with the native compiler on the
+        # generated app so type errors still fail before artifact upload.
+        run: |
+          OM_SKIP_NEXT_BUILD_TYPECHECK=1 yarn build:app
+          yarn workspace @open-mercato/app typecheck
 
       - name: Record integration build environment
         # Writes .mercato/next/om-integration-build-env.json, which travels with
