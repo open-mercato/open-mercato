@@ -99,6 +99,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const { canViewPeople } = usePeopleAccess()
   const { canManageCompanies } = useCompanyManageAccess()
   const [relationshipsCount, setRelationshipsCount] = React.useState(0)
+  React.useEffect(() => {
+    setRelationshipsCount(0)
+  }, [id])
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)

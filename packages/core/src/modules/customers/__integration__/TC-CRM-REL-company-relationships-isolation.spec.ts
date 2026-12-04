@@ -110,6 +110,15 @@ test('TC-CRM-REL-005: relationships, oriented reads and types stay inside the or
     expect(homeView.status()).toBe(200)
     expect(await readJsonSafe<{ total?: number }>(homeView)).toMatchObject({ total: 1 })
 
+    const pickerIds = [homeCompany, homeOther, foreignLeft].join(',')
+    const homePicker = await asActor(request, actorToken, 'GET', `${COMPANIES_PATH}?ids=${pickerIds}&organizationId=${home}&pageSize=50`)
+    expect(homePicker.status()).toBe(200)
+    const homePickerIds = ((await readJsonSafe<{ items?: Array<{ id: string }> }>(homePicker))?.items ?? []).map((item) => item.id)
+    expect(homePickerIds.sort()).toEqual([homeCompany, homeOther].sort())
+    const foreignPicker = await asActor(request, actorToken, 'GET', `${COMPANIES_PATH}?ids=${pickerIds}&organizationId=${other}&pageSize=50`)
+    expect(foreignPicker.status(), 'the organization filter never widens the caller scope').toBe(200)
+    expect((await readJsonSafe<{ items?: unknown[] }>(foreignPicker))?.items ?? []).toHaveLength(0)
+
     const foreignThird = await postAsRoot(other, COMPANIES_PATH, { displayName: `${marker} Foreign Third` })
     const foreignPair = { linkTypeId: foreignType, sourceCompanyId: foreignRight, targetCompanyId: foreignThird }
     const outOfScopeCreate = await asActor(request, actorToken, 'POST', LINKS_PATH, { ...foreignPair, organizationId: other })

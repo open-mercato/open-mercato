@@ -15,7 +15,7 @@ function SettingsSectionSkeleton() {
 
 export default function CustomersConfigurationSections() {
   const [mounted, setMounted] = React.useState(false)
-  const { payload, isReady } = useBackendChrome()
+  const { payload, isReady, isLoading } = useBackendChrome()
   const canViewCompanyLinkTypes = hasFeature(payload?.grantedFeatures ?? [], 'customers.companies.view')
 
   React.useEffect(() => {
@@ -40,7 +40,7 @@ export default function CustomersConfigurationSections() {
       <PipelineSettings />
       <DictionarySortSettings />
       <DictionarySettings />
-      {!isReady ? <SettingsSectionSkeleton /> : canViewCompanyLinkTypes ? <CompanyLinkTypeSettings /> : null}
+      {!isReady && isLoading ? <SettingsSectionSkeleton /> : canViewCompanyLinkTypes ? <CompanyLinkTypeSettings /> : null}
     </>
   )
 }

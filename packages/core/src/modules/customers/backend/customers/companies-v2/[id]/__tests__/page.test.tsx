@@ -12,7 +12,7 @@ const mockBuildCompanyEditPayload = jest.fn()
 const apiCallOrThrowMock = jest.fn()
 const scopedDeleteHeaderCalls: Array<Record<string, string>> = []
 const companyDetailTabsPropsCapture: {
-  current: { injectedTabs?: Array<{ id: string; label: string; priority?: number }> } | null
+  current: { injectedTabs?: Array<{ id: string; label: string; priority?: number }>; relationshipsCount?: number } | null
 } = { current: null }
 let activeTabParam: string | null = 'activity-log'
 let injectedTabWidgets: Array<Record<string, unknown>> = []
@@ -136,7 +136,7 @@ jest.mock('../../../../../components/detail/CompanyKpiBar', () => ({
 jest.mock('../../../../../components/detail/CompanyDetailTabs', () => ({
   COMPANY_DETAIL_TAB_IDS: jest.requireActual<typeof import('../../../../../components/detail/CompanyDetailTabs')>('../../../../../components/detail/CompanyDetailTabs').COMPANY_DETAIL_TAB_IDS,
   resolveLegacyTab: (tab?: string | null) => {
-    if (tab === 'activity-log' || tab === 'files' || tab === 'hierarchy') {
+    if (tab === 'activity-log' || tab === 'files' || tab === 'hierarchy' || tab === 'relationships') {
       return tab
     }
     return 'people'
@@ -144,11 +144,13 @@ jest.mock('../../../../../components/detail/CompanyDetailTabs', () => ({
   CompanyDetailTabs: ({
     children,
     injectedTabs,
+    relationshipsCount,
   }: {
     children: React.ReactNode
     injectedTabs?: Array<{ id: string; label: string; priority?: number }>
+    relationshipsCount?: number
   }) => {
-    companyDetailTabsPropsCapture.current = { injectedTabs }
+    companyDetailTabsPropsCapture.current = { injectedTabs, relationshipsCount }
     return <div>{children}</div>
   },
 }))
@@ -224,7 +226,13 @@ jest.mock('../../../../../components/detail/ComingSoonPlaceholder', () => ({
 }))
 
 jest.mock('../../../../../components/detail/CompanyLinksSection', () => ({
-  CompanyLinksSection: () => <div>relationships</div>,
+  CompanyLinksSection: ({ onTotalChange }: { onTotalChange?: (total: number) => void }) => {
+    const React = jest.requireActual<typeof import('react')>('react')
+    React.useEffect(() => {
+      onTotalChange?.(7)
+    }, [onTotalChange])
+    return <div>relationships</div>
+  },
 }))
 
 jest.mock('../../../../../components/detail/ChangelogTab', () => ({
@@ -315,6 +323,17 @@ describe('CompanyDetailV2Page', () => {
     await act(() => submit(values))
     expect(mockBuildCompanyEditPayload).toHaveBeenCalledWith(values, 'org-1', expect.anything(), { initialParentCompanyId: 'old-parent' })
     expect(screen.getByTestId('hierarchy')).toHaveTextContent('child:1')
+  })
+
+  it('resets the Relationships count when another company opens', async () => {
+    activeTabParam = 'relationships'
+    const view = renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+    await screen.findByText('relationships')
+    await waitFor(() => expect(companyDetailTabsPropsCapture.current?.relationshipsCount).toBe(7))
+    activeTabParam = 'hierarchy'
+    readApiResultOrThrowMock.mockResolvedValue({ company: { id: 'company-456', displayName: 'Other Corp' }, people: [], tags: [] })
+    view.rerender(<CompanyDetailV2Page params={{ id: 'company-456' }} />)
+    await waitFor(() => expect(companyDetailTabsPropsCapture.current?.relationshipsCount).toBe(0))
   })
 
   it('renders the shared attachments section on the files tab', async () => {

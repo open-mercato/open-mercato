@@ -211,11 +211,11 @@ export const openApi = createCustomersCrudOpenApi({
     schema: companyLinkUpdateSchema,
     responseSchema: defaultOkResponseSchema,
     description:
-      'Changes the relationship type or flips its direction; the company pair cannot change. Errors: 400 `company_link_direction_required`, `company_link_pair_changed`; 409 as for create.',
+      'Changes the relationship type or flips its direction; the company pair cannot change. Errors: 400 `company_link_direction_required`, `company_link_pair_changed`; 404 `company_link_not_found`; 409 as for create, plus `company_link_changed` when a request without a version header races a type change.',
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),
     responseSchema: defaultOkResponseSchema,
-    description: 'Soft-deletes a relationship.',
+    description: 'Soft-deletes a relationship. Errors: 404 `company_link_not_found`; 409 `company_link_changed` when a request without a version header races a type change.',
   },
 })

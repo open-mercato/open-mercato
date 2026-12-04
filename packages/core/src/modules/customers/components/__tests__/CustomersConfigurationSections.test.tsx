@@ -4,10 +4,12 @@ import * as React from 'react'
 
 let mockGrantedFeatures: string[] = []
 let mockChromeReady = true
+let mockChromeLoading = false
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   useBackendChrome: () => ({
     payload: mockChromeReady ? { grantedFeatures: mockGrantedFeatures } : null,
     isReady: mockChromeReady,
+    isLoading: mockChromeLoading,
   }),
 }))
 
@@ -23,10 +25,21 @@ import CustomersConfigurationSections from '../CustomersConfigurationSections'
 describe('CustomersConfigurationSections', () => {
   beforeEach(() => {
     mockChromeReady = true
+    mockChromeLoading = false
+  })
+
+  it('hides the relationship types when the granted features failed to load', async () => {
+    mockChromeReady = false
+    mockGrantedFeatures = ['customers.companies.view']
+    const { container } = render(<CustomersConfigurationSections />)
+    expect(await screen.findByTestId('dictionary-settings')).toBeTruthy()
+    expect(screen.queryByTestId('company-link-type-settings')).toBeNull()
+    expect(container.querySelectorAll('section[aria-hidden="true"]')).toHaveLength(0)
   })
 
   it('keeps a placeholder for the relationship types while the granted features load', async () => {
     mockChromeReady = false
+    mockChromeLoading = true
     mockGrantedFeatures = ['customers.companies.view']
     const { container } = render(<CustomersConfigurationSections />)
     expect(await screen.findByTestId('dictionary-settings')).toBeTruthy()
