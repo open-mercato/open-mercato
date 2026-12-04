@@ -42,6 +42,30 @@ identity. No wire shape, schema or credential migration is required. Prior
 unauthorized decisions are not undone automatically; audit historical approvals
 and rejections as appropriate. See the [compatibility spec](.ai/specs/2026-11-06-staff-message-decision-authorization-8884.md).
 
+## Rate limiting fails closed (checkout pay links)
+
+**Behaviour change (`checkout`, Phase A pay links).** A checkout route whose rate
+limit is declared `fail-closed` now answers `503` when no `rateLimiterService` is
+registered, instead of logging an error and serving the request unthrottled. This
+affects `POST /api/checkout/pay/[slug]/submit` and
+`POST /api/checkout/pay/[slug]/verify-password`. Fail-open reads
+(`GET /api/checkout/pay/[slug]` and the transaction status read) keep skipping the
+check. A limiter that is registered but cannot decide already answered `503` under
+`fail-closed`; that is unchanged.
+
+The service is not registered when the `RATE_LIMIT_*` configuration is invalid, so a
+deployment with a broken rate-limit configuration now rejects pay-link payments and
+password checks until the configuration is fixed. The error log
+"Rate limiter service is not registered — check RATE_LIMIT_* configuration" names the
+cause. A deployment that disables rate limiting on purpose (`RATE_LIMIT_ENABLED=false`)
+keeps serving these routes, even when another `RATE_LIMIT_*` setting such as
+`RATE_LIMIT_STRATEGY` is invalid. `@open-mercato/shared/lib/ratelimit/config` gains
+`readRateLimitEnabled()`, which reads that switch without validating the rest.
+
+**Action:** before upgrading, check that the app boots with a valid `RATE_LIMIT_*`
+configuration and registers `rateLimiterService` (the default memory strategy needs
+no extra setup).
+
 <a id="ai-grounded-answer-sources"></a>
 
 ## AI chat sources are grounded in what the answer presents
