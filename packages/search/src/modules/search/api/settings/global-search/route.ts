@@ -7,7 +7,7 @@ import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   resolveGlobalSearchStrategiesResult,
-  saveGlobalSearchStrategies,
+  saveGlobalSearchStrategiesRecord,
   DEFAULT_GLOBAL_SEARCH_STRATEGIES,
   GLOBAL_SEARCH_STRATEGIES_KEY,
 } from '../../../lib/global-search-config'
@@ -94,7 +94,7 @@ export async function POST(req: Request) {
       request: req,
     })
 
-    const record = await saveGlobalSearchStrategies(container, parsed.data.enabledStrategies, { scope })
+    const record = await saveGlobalSearchStrategiesRecord(container, parsed.data.enabledStrategies, { scope })
 
     return NextResponse.json({
       ok: true,

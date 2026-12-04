@@ -54,6 +54,14 @@ export async function saveGlobalSearchStrategies(
   resolver: Resolver,
   strategies: SearchStrategyId[],
   options?: { scope?: ConfigScope },
+): Promise<void> {
+  await saveGlobalSearchStrategiesRecord(resolver, strategies, options)
+}
+
+export async function saveGlobalSearchStrategiesRecord(
+  resolver: Resolver,
+  strategies: SearchStrategyId[],
+  options?: { scope?: ConfigScope },
 ): Promise<ModuleConfigRecord | null> {
   let service: ModuleConfigService
   try {
