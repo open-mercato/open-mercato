@@ -9,6 +9,7 @@ const linkId = '77777777-7777-4777-8777-777777777777'
 
 const mockFindWithDecryption = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
+const mockGetGrantedFeatures = jest.fn()
 
 const em = {
   fork: jest.fn(),
@@ -17,6 +18,7 @@ const em = {
 const container = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return em
+    if (token === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures }
     throw new Error(`[internal] Unexpected container token: ${token}`)
   }),
 }
@@ -119,6 +121,7 @@ async function callRoute() {
 describe('GET /api/customers/people/[id]/companies/enriched profile company fallback (#8380)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockGetGrantedFeatures.mockResolvedValue(['customers.*'])
     em.fork.mockReturnValue(em)
   })
 
