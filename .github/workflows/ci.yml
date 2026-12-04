@@ -5,6 +5,11 @@ permissions:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
   FORCE_FULL_SUITE: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'stabilize/') || contains(github.event.pull_request.labels.*.name, 'ci-full')) }}
+  # Stopgap: the Next.js type-check outgrew build-next.mjs's 8 GB default
+  # heap on 2026-12-04. Workflow-wide so every job that builds the app sees
+  # it — `prepare` and jobs that rebuild in-job (gateway-autopay-poller-
+  # integration). The blacksmith-4vcpu runners have 16 GB of RAM.
+  OM_BUILD_NODE_OPTIONS: --max-old-space-size=12288
   # Required by the OSS optimistic-locking integration tests (#1981 /
   # TC-LOCK-OSS-001..004). Set workflow-wide so both `prepare`
   # (`yarn build:app`) and `ephemeral-integration` see the same value —
@@ -571,11 +576,8 @@ jobs:
         # distDir is .mercato/next (set in apps/mercato/next.config.ts).
         # Skipped for CI/docs-only PRs where integration is also skipped — no
         # shard will download the artifact, so there is nothing to produce.
-        # Stopgap: the Next.js type-check outgrew build-next.mjs's 8 GB default
-        # heap on 2026-12-04. The runner (blacksmith-4vcpu) has 16 GB of RAM.
+        # Heap comes from the workflow-level OM_BUILD_NODE_OPTIONS (stopgap).
         if: steps.integration-scope.outputs.skip != 'true'
-        env:
-          OM_BUILD_NODE_OPTIONS: --max-old-space-size=12288
         run: yarn build:app
 
       - name: Record integration build environment
