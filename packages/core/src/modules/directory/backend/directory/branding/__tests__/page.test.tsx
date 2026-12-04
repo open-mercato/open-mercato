@@ -140,8 +140,10 @@ describe('OrganizationBrandingPage', () => {
     })
 
     expect(await screen.findByText('Other organization')).toBeInTheDocument()
-    expect(screen.queryByText('Acme')).not.toBeInTheDocument()
-    expect(screen.getByAltText('Other organization logo preview')).toHaveAttribute('src', brandingPayload.logoUrl)
+    await waitFor(() => {
+      expect(screen.queryByText('Acme')).not.toBeInTheDocument()
+      expect(screen.getByAltText('Other organization logo preview')).toHaveAttribute('src', brandingPayload.logoUrl)
+    })
     fireEvent.click(screen.getByRole('button', { name: /Save branding/ }))
     await waitFor(() => expect(apiCallOrThrowMock).toHaveBeenCalled())
     expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith('/api/attachments', expect.anything(), expect.anything())

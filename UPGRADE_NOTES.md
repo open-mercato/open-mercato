@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Message audit history visibility
+
+Message action history and CSV exports now apply Messages visibility to saved snapshots and change values. Select the message's organization when reading its history. Audit rows remain visible according to audit permissions, with null snapshots and changes whenever access to the content cannot be established. The change applies to existing rows without a database migration.
+
 ## Notification mark-all-read follows the bell scope (#9244)
 
 `PUT /api/notifications/mark-all-read` now marks exactly the unread in-app
