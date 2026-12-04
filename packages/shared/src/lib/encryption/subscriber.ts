@@ -5,8 +5,8 @@ import { DriverException, ReferenceKind } from '@mikro-orm/core'
 import { resolveEntityIdFromMetadata } from './entityIds'
 import {
   TenantDataEncryptionService,
-  assertEncryptionServiceMethod,
   parseDecryptedFieldValue,
+  resolveEncryptionKeyId,
   resetPlaintextWriteWarningsForTests,
   type WriteDecision,
 } from './tenantDataEncryptionService'
@@ -16,6 +16,7 @@ import { isEncryptionDebugEnabled } from './toggles'
 import { isEncryptedReadEnabled } from './readGate'
 import { isEncryptionUnavailableError } from './encryptionUnavailableError'
 import { resolveTenantEncryptionService } from './customFieldValues'
+import { requireServiceWriteDek, resolveDeclaredEncryptionKeyScope } from './serviceKeys'
 import { createLogger } from '../logger'
 import { DECRYPT_REFUSAL_LOG_MESSAGE, DecryptRefusalTally, resolveDecryptScope } from './decryptScope'
 import { listEntityMetadataFromRegistry } from '../db/entityMetadata'
@@ -100,6 +101,17 @@ function isJsonColumnProperty(prop: unknown): boolean {
  */
 export function resetEncryptionPausedWarnThrottle(): void {
   resetPlaintextWriteWarningsForTests()
+}
+
+type LegacyWriteDecision = WriteDecision & { preChecked: boolean }
+
+type DecidedWrite =
+  | { entityId: string; scope: Scope; decision: WriteDecision; meta: EntityMetadata<any> | undefined; legacy: false }
+  | { entityId: string; scope: Scope; decision: LegacyWriteDecision; meta: EntityMetadata<any> | undefined; legacy: true }
+
+function mayWrite(decided: DecidedWrite): boolean {
+  if (decided.legacy && !decided.decision.preChecked) return true
+  return decided.decision.writeDek !== null
 }
 
 const registeredEventManagers = new WeakSet<object>()
@@ -283,7 +295,7 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     meta: EntityMetadata<any> | undefined,
     em?: { getMetadata?: () => any; getComparator?: () => any },
     changeSet?: { payload?: Record<string, unknown> },
-  ): Promise<{ entityId: string; scope: Scope; decision: WriteDecision; meta: EntityMetadata<any> | undefined } | null> {
+  ): Promise<DecidedWrite | null> {
     if (!isTenantDataEncryptionEnabled()) {
       debug('⚪️ subscriber.skip', { reason: 'disabled', entity: meta?.className || meta?.name })
       return null
@@ -297,9 +309,11 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
       })
       return null
     }
-    assertEncryptionServiceMethod(this.service, 'resolveWriteDecision')
-    assertEncryptionServiceMethod(this.service, 'sealWithWriteDecision')
     const scope = resolveScope(target)
+    if (!this.hasWriteDecisionMethods()) {
+      const decision = await this.decideLegacyWrite(entityId, scope, em as EntityManager | undefined)
+      return { entityId, scope, decision, meta: resolvedMeta, legacy: true }
+    }
     // Hand the flushing EntityManager to the policy read so it runs on this
     // transaction's own connection instead of acquiring a second pooled one
     // (an uncached lookup from inside an open write transaction deadlocks the
@@ -308,24 +322,54 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
       changeSet: changeSet ?? null,
       em: em as EntityManager | undefined,
     })
-    return { entityId, scope, decision, meta: resolvedMeta }
+    return { entityId, scope, decision, meta: resolvedMeta, legacy: false }
+  }
+
+  private hasWriteDecisionMethods(): boolean {
+    const candidate = this.service as Partial<Pick<TenantDataEncryptionService, 'resolveWriteDecision' | 'sealWithWriteDecision'>>
+    return typeof candidate.resolveWriteDecision === 'function' && typeof candidate.sealWithWriteDecision === 'function'
+  }
+
+  /**
+   * The D42 bridge for a replacement service without `resolveWriteDecision`/`sealWithWriteDecision`:
+   * a row with encrypted fields (looked up regardless of runtime health) has its key checked with
+   * `requireServiceWriteDek`, so under `reject` a write without a key throws and under `plaintext`
+   * the row is left as is. A replacement without `getEncryptedFieldNames` is not pre-checked.
+   */
+  private async decideLegacyWrite(entityId: string, scope: Scope, em: EntityManager | undefined): Promise<LegacyWriteDecision> {
+    const fieldSource = this.service as Partial<Pick<TenantDataEncryptionService, 'getEncryptedFieldNames'>>
+    if (typeof fieldSource.getEncryptedFieldNames !== 'function') {
+      return { fields: [], keyId: null, writeDek: null, preChecked: false }
+    }
+    const fields = await fieldSource.getEncryptedFieldNames(entityId, scope.tenantId, scope.organizationId, {
+      ignoreRuntimeHealth: true,
+      em,
+    })
+    if (!fields.length) return { fields, keyId: null, writeDek: null, preChecked: false }
+    const keyId = resolveEncryptionKeyId(entityId, resolveDeclaredEncryptionKeyScope(entityId), scope.tenantId)
+    const writeDek = await requireServiceWriteDek(this.service, keyId)
+    return { fields, keyId, writeDek, preChecked: true }
   }
 
   private async encrypt(
     target: Record<string, unknown>,
-    decided: { entityId: string; scope: Scope; decision: WriteDecision; meta: EntityMetadata<any> | undefined },
+    decided: DecidedWrite,
     em?: { getMetadata?: () => any; getComparator?: () => any },
     changeSet?: { payload?: Record<string, unknown> },
   ) {
-    const { entityId, scope, decision } = decided
+    const { entityId, scope } = decided
     const resolvedMeta = decided.meta
-    if (!decision.writeDek) {
-      debug('⚪️ subscriber.encrypt.skip.no-write-key', { entityId, keyId: decision.keyId })
+    if (!mayWrite(decided)) {
+      debug('⚪️ subscriber.encrypt.skip.no-write-key', { entityId, keyId: decided.decision.keyId })
       return
     }
-    const encrypted = await this.service.sealWithWriteDecision(entityId, target, scope, decision, {
-      em: em as EntityManager | undefined,
-    })
+    const encrypted = decided.legacy
+      ? await this.service.encryptEntityPayload(entityId, target, scope.tenantId, scope.organizationId, {
+          em: em as EntityManager | undefined,
+        })
+      : await this.service.sealWithWriteDecision(entityId, target, scope, decided.decision, {
+          em: em as EntityManager | undefined,
+        })
     const metaProps: Record<string, unknown> = resolvedMeta?.properties && typeof resolvedMeta.properties === 'object'
       ? resolvedMeta.properties
       : {}
@@ -579,7 +623,7 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
   async beforeUpdate(args: EventArgs<any>) {
     const entity = args.entity as Record<string, unknown>
     const decided = await this.decideWrite(entity, args.meta, args.em, args.changeSet as any)
-    if (!decided?.decision.writeDek) return
+    if (!decided || !mayWrite(decided)) return
     await this.decrypt(entity, args.meta, args.em)
     await this.encrypt(entity, decided, args.em, args.changeSet as any)
   }

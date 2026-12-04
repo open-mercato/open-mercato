@@ -231,14 +231,14 @@ describe('entities rotate-encryption-key CLI', () => {
     expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(true)
     expect(previous.createTenantDek).not.toHaveBeenCalled()
     expect(target.createTenantDek).not.toHaveBeenCalled()
-    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kms: target, pinnedProvider: true }))
+    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kms: target, strictProvider: true }))
   })
 
   it('leaves the unprotected rotation on the configured provider, not a pinned one', async () => {
     singleMapFixture()
     execute.mockResolvedValueOnce([]).mockResolvedValueOnce([])
     await cli.find(command => command.command === 'rotate-encryption-key')!.run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1'])
-    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ pinnedProvider: false }))
+    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ strictProvider: false }))
   })
 
   it.each([

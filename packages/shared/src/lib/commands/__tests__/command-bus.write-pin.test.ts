@@ -516,3 +516,52 @@ describe('ambient atomic replay and the write-key pin (D13)', () => {
     expect(runtime.sealedWith).toEqual([])
   })
 })
+
+describe('CommandBus with a replacement service that implements only getDek/createDek (D42)', () => {
+  function createReplacementRuntime(available: boolean) {
+    const state = { available }
+    const replacement = {
+      isEnabled: () => true,
+      getDek: jest.fn(async (keyId: string): Promise<TenantDek | null> => (state.available ? { tenantId: keyId, key: KEY, fetchedAt: Date.now() } : null)),
+      createDek: jest.fn(async (): Promise<TenantDek | null> => null),
+    }
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    container.register({
+      actionLogService: asValue({ log: jest.fn(async () => ({ id: 'log-1' })) }),
+      tenantEncryptionService: asValue(replacement),
+    })
+    return { state, replacement, container, bus: new CommandBus() }
+  }
+
+  it('pre-checks the key once and runs the command unpinned', async () => {
+    const runtime = createReplacementRuntime(true)
+    let lookupsInside = 0
+    registerTestCommand(async () => {
+      runtime.state.available = false
+      lookupsInside = runtime.replacement.getDek.mock.calls.length
+      return { ok: true }
+    })
+
+    await expect(runtime.bus.execute(COMMAND_ID, { input: {}, ctx: authContext(runtime.container) })).resolves.toBeDefined()
+    expect(lookupsInside).toBe(1)
+    expect(runtime.replacement.getDek).toHaveBeenCalledWith(TENANT)
+  })
+
+  it('refuses the command before its handler without a key under reject', async () => {
+    const runtime = createReplacementRuntime(false)
+    const handler = registerTestCommand(async () => ({ ok: true }))
+
+    await expect(runtime.bus.execute(COMMAND_ID, { input: {}, ctx: authContext(runtime.container) }))
+      .rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' } })
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('runs the command without a key under plaintext', async () => {
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    const runtime = createReplacementRuntime(false)
+    const handler = registerTestCommand(async () => ({ ok: true }))
+
+    await runtime.bus.execute(COMMAND_ID, { input: {}, ctx: authContext(runtime.container) })
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+})

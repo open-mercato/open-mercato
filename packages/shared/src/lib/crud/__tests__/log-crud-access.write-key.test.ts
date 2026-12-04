@@ -122,3 +122,45 @@ describe('logCrudAccess write-key pre-check (D2)', () => {
     }
   })
 })
+
+describe('logCrudAccess with a replacement service that implements only getDek (D42)', () => {
+  function setupReplacement(keyAvailable: boolean) {
+    const replacement = {
+      isEnabled: () => true,
+      getDek: jest.fn(async (keyId: string) => (keyAvailable ? { tenantId: keyId, key: KEY, fetchedAt: Date.now() } : null)),
+      createDek: jest.fn(async () => null),
+    }
+    const accessLogService = { log: jest.fn(async () => {}), logMany: jest.fn(async () => {}) }
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    container.register({
+      accessLogService: asValue(accessLogService),
+      tenantEncryptionService: asValue(replacement),
+    })
+    const run = () => logCrudAccess({
+      container,
+      auth,
+      items: [{ id: '00000000-0000-4000-8000-000000000001', title: 'Row' }],
+      resourceKind: 'example.todo',
+    })
+    return { accessLogService, run }
+  }
+
+  it('serves the read and records the access log with a key', async () => {
+    const { accessLogService, run } = setupReplacement(true)
+    await expect(run()).resolves.toMatchObject({ count: 1 })
+    expect(accessLogService.logMany).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses the read with 503 without a key under reject', async () => {
+    const { accessLogService, run } = setupReplacement(false)
+    await expect(run()).rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' } })
+    expect(accessLogService.logMany).not.toHaveBeenCalled()
+  })
+
+  it('serves the read without a key under plaintext', async () => {
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    const { accessLogService, run } = setupReplacement(false)
+    await expect(run()).resolves.toMatchObject({ count: 1 })
+    expect(accessLogService.logMany).toHaveBeenCalledTimes(1)
+  })
+})

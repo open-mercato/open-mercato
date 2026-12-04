@@ -365,17 +365,34 @@ export function resetPlaintextWriteWarningsForTests(): void {
 }
 
 /**
- * Fails with an `[internal]` error naming the method when a replacement encryption service does not
- * implement a method the write path now requires.
+ * @internal The answer of every write-key resolver when no usable key was found and the write is not a
+ * preview: throws `EncryptionUnavailableError` (cause kept) for a `secret` value, a strict provider, a
+ * selected KMS driver or under `reject`; otherwise logs the throttled plaintext warning and returns
+ * `null`. Shared by `requireWriteDek` and the replacement-service bridge in `serviceKeys.ts`.
  */
-export function assertEncryptionServiceMethod<K extends keyof TenantDataEncryptionService>(
-  service: unknown,
-  method: K,
-): asserts service is Pick<TenantDataEncryptionService, K> {
-  const candidate = service as Record<string, unknown> | null | undefined
-  if (!candidate || typeof candidate[method as string] !== 'function') {
-    throw new Error(`[internal] The registered tenantEncryptionService does not implement ${String(method)}(); replacement services must implement it`)
+export function answerMissingWriteDek(
+  keyId: string,
+  options: RequireWriteDekOptions | undefined,
+  cause: unknown,
+  strict = false,
+): null {
+  if (options?.secret || strict || isKmsDriverSelected() || resolveEncryptionUnavailablePolicy() === 'reject') {
+    debug('⛔️ write.reject.no-dek', { keyId })
+    if (isEncryptionUnavailableError(cause)) throw cause
+    throw new EncryptionUnavailableError({ cause, retryAfterSeconds: encryptionRetryAfterSeconds() })
   }
+  warnPlaintextWrite(keyId)
+  return null
+}
+
+/** @internal Clears the plaintext-write warning throttle for `keyId` once a write found a key again. */
+export function forgetPlaintextWriteWarning(keyId: string): void {
+  plaintextWriteWarnings.delete(keyId)
+}
+
+/** @internal A key a write may seal under: a base64 string that decodes to 32 bytes. */
+export function isUsableWriteDek(dek: TenantDek | null | undefined): dek is TenantDek {
+  return isUsableDek(dek)
 }
 
 type ReadDekList = { currentKey: string | null; deks: TenantDek[]; expiresAt: number }
@@ -402,7 +419,7 @@ export class TenantDataEncryptionService {
   private readonly readDekLists: Map<string, ReadDekList>
   private readonly inflightReadDekLists: Map<string, PendingReadDekList>
   private readonly systemDefaultMaps: Map<string, ModuleEncryptionMap>
-  private readonly pinnedProvider: boolean
+  private readonly strictProvider: boolean
   private readonly keyedHashFields = new Map<string, Set<string>>()
 
   constructor(
@@ -414,16 +431,17 @@ export class TenantDataEncryptionService {
       /** Keep explicitly pinned providers separate from other process-local KMS caches. */
       isolatedKeyCache?: boolean
       /**
-       * The KMS is a provider the caller pinned for one operation (key rotation): its errors
-       * propagate unchanged and a missing write key always rejects, whatever
-       * `OM_ENCRYPTION_UNAVAILABLE_POLICY` says.
+       * Set only by key rotation: KMS errors propagate unchanged (not wrapped as
+       * `EncryptionUnavailableError`) and a missing write key always rejects, whatever
+       * `OM_ENCRYPTION_UNAVAILABLE_POLICY` says, so the service never writes plaintext. Passing
+       * `kms` alone does not make a service strict.
        */
-      pinnedProvider?: boolean
+      strictProvider?: boolean
       defaultEncryptionMaps?: readonly ModuleEncryptionMap[]
     }
   ) {
     this.kms = opts?.kms ?? createKmsService()
-    this.pinnedProvider = opts?.pinnedProvider === true
+    this.strictProvider = opts?.strictProvider === true
     this.dekCache = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalDekCache
     this.inflightDeks = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalInflightDeks
     this.readDekLists = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalReadDekLists
@@ -488,7 +506,7 @@ export class TenantDataEncryptionService {
     options?: RequireWriteDekOptions,
   ): Promise<TenantDek | null> {
     if (!isTenantDataEncryptionEnabled() || !keyId) return null
-    const pin = this.pinnedProvider ? null : readActiveWriteDekPin(keyId)
+    const pin = this.strictProvider ? null : readActiveWriteDekPin(keyId)
     if (pin && (pin.dek || !options?.secret)) return pin.dek
     const preview = options?.createIfMissing === false
     let cause: unknown
@@ -496,7 +514,7 @@ export class TenantDataEncryptionService {
     try {
       dek = await this.lookupCurrentDek(keyId)
     } catch (err) {
-      if (this.pinnedProvider) throw err
+      if (this.strictProvider) throw err
       cause = err
     }
     const found = dek !== null
@@ -505,23 +523,17 @@ export class TenantDataEncryptionService {
       try {
         dek = await this.provisionDek(keyId)
       } catch (err) {
-        if (this.pinnedProvider) throw err
+        if (this.strictProvider) throw err
         cause = err
       }
       if (!isUsableDek(dek)) dek = null
     }
     if (dek) {
-      plaintextWriteWarnings.delete(keyId)
+      forgetPlaintextWriteWarning(keyId)
       return dek
     }
     if (preview) return null
-    if (this.mustRejectWithoutKey(options)) {
-      debug('⛔️ write.reject.no-dek', { keyId })
-      if (isEncryptionUnavailableError(cause)) throw cause
-      throw new EncryptionUnavailableError({ cause, retryAfterSeconds: encryptionRetryAfterSeconds() })
-    }
-    warnPlaintextWrite(keyId)
-    return null
+    return answerMissingWriteDek(keyId, options, cause, this.strictProvider)
   }
 
   /**
@@ -548,11 +560,6 @@ export class TenantDataEncryptionService {
     }
   }
 
-  private mustRejectWithoutKey(options?: RequireWriteDekOptions): boolean {
-    if (options?.secret || this.pinnedProvider || isKmsDriverSelected()) return true
-    return resolveEncryptionUnavailablePolicy() === 'reject'
-  }
-
   private usesOverriddenGetDek(): boolean {
     return this.getDek !== TenantDataEncryptionService.prototype.getDek
   }
@@ -574,7 +581,7 @@ export class TenantDataEncryptionService {
       }
       return await this.getLegacyDek(keyId)
     } catch (err) {
-      if (this.pinnedProvider || isEncryptionUnavailableError(err)) throw err
+      if (this.strictProvider || isEncryptionUnavailableError(err)) throw err
       throw new EncryptionUnavailableError({ cause: err, retryAfterSeconds: encryptionRetryAfterSeconds() })
     }
   }
@@ -694,7 +701,7 @@ export class TenantDataEncryptionService {
     try {
       return (await this.kms.getTenantReadDeks?.(keyId) ?? []).filter((dek) => dek.key !== current?.key)
     } catch (err) {
-      if (this.pinnedProvider || isEncryptionUnavailableError(err)) throw err
+      if (this.strictProvider || isEncryptionUnavailableError(err)) throw err
       logger.warn('Could not list the other read keys for a tenant', {
         tenantId: keyId,
         message: (err as Error)?.message ?? String(err),

@@ -20,10 +20,7 @@ import { randomUUID } from 'node:crypto'
 import type { AwilixContainer } from 'awilix'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from '@open-mercato/shared/lib/encryption/toggles'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
-import {
-  assertEncryptionServiceMethod,
-  type TenantDataEncryptionService,
-} from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { requireServiceWriteDek, type WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -53,17 +50,16 @@ function serializeTenant(entity: Tenant) {
 
 type TenantPayload = Record<string, unknown>
 
-type TenantKeyProvisioner = Pick<TenantDataEncryptionService, 'requireWriteDek'>
-
 /**
  * Provisions the new tenant's DEK before any row is written (D10, D14): the KMS call comes first, so
  * no transaction is held open across it and a failure leaves no tenant row behind. Under
  * `OM_ENCRYPTION_UNAVAILABLE_POLICY=reject` a missing key fails the command with
- * `EncryptionUnavailableError`; under `plaintext` the tenant is created and the service warns.
+ * `EncryptionUnavailableError`; under `plaintext` the tenant is created and the service warns. A
+ * replacement service without `requireWriteDek` provisions through `createDek` (D42).
  */
 async function provisionTenantDek(container: AwilixContainer, tenantId: string): Promise<void> {
   if (!isTenantDataEncryptionEnabled()) return
-  const service = tryResolve<TenantKeyProvisioner>(container, 'tenantEncryptionService')
+  const service = tryResolve<WriteKeyService>(container, 'tenantEncryptionService')
   if (!service) {
     if (resolveEncryptionUnavailablePolicy() === 'plaintext') {
       logger.warn('No tenant encryption service registered; creating the tenant without a DEK', { tenantId })
@@ -71,8 +67,7 @@ async function provisionTenantDek(container: AwilixContainer, tenantId: string):
     }
     throw new EncryptionUnavailableError()
   }
-  assertEncryptionServiceMethod(service, 'requireWriteDek')
-  const dek = await service.requireWriteDek(tenantId)
+  const dek = await requireServiceWriteDek(service, tenantId)
   if (dek) logger.info('Created tenant DEK', { tenantId })
 }
 type SerializedTenant = ReturnType<typeof serializeTenant>

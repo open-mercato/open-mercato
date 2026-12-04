@@ -4,13 +4,12 @@ import { createLogger } from '../logger'
 import { encryptWithAesGcm, decryptWithAesGcm, isEncryptedPayloadShape } from './aes'
 import {
   TenantDataEncryptionService,
-  assertEncryptionServiceMethod,
   type DecryptStatus,
 } from './tenantDataEncryptionService'
 import { EncryptionUnavailableError, isEncryptionUnavailableError } from './encryptionUnavailableError'
 import { resolveEncryptionRetryAfterSeconds } from './kms'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from './toggles'
-import { resolveServiceCurrentReadDek } from './serviceKeys'
+import { requireServiceWriteDek, resolveServiceCurrentReadDek } from './serviceKeys'
 
 const logger = createLogger('shared').child({ component: 'encryption' })
 
@@ -88,7 +87,8 @@ async function resolveReadDekKey(
 }
 
 /**
- * The key a custom-field write seals under, through `requireWriteDek` (D7): `null` means the
+ * The key a custom-field write seals under, through `requireWriteDek` (D7; a replacement service
+ * without it goes through the `serviceKeys.ts` bridge, D42): `null` means the
  * `plaintext` policy stores the value as is. A missing key under `reject` throws
  * `EncryptionUnavailableError`; a lookup that fails for another reason is mapped to it.
  */
@@ -106,10 +106,9 @@ async function resolveWriteDekKey(
     if (resolveEncryptionUnavailablePolicy() === 'plaintext') return null
     throw new EncryptionUnavailableError({ retryAfterSeconds: retryAfterSeconds() })
   }
-  assertEncryptionServiceMethod(service, 'requireWriteDek')
   let dek: Awaited<ReturnType<TenantDataEncryptionService['requireWriteDek']>>
   try {
-    dek = await service.requireWriteDek(tenantId)
+    dek = await requireServiceWriteDek(service, tenantId)
   } catch (error) {
     cache?.set(cacheEntry, null)
     if (isEncryptionUnavailableError(error)) throw error

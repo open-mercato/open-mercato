@@ -49,7 +49,7 @@ import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureCo
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors'
 import { tryResolve } from '../di/tryResolve'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
-import { assertEncryptionServiceMethod, type TenantDataEncryptionService } from '../encryption/tenantDataEncryptionService'
+import { requireServiceWriteDek, type WriteKeyService } from '../encryption/serviceKeys'
 import { guardWriteBody, withIgnoredFieldsReport, type CrudWriteGuardConfig } from './write-payload'
 export type { CrudWriteGuardConfig } from './write-payload'
 import type { CommandBus, CommandLogMetadata } from '@open-mercato/shared/lib/commands'
@@ -1093,10 +1093,9 @@ export type LogCrudAccessResult = {
 
 async function requireAccessLogWriteKey(container: LogCrudAccessOptions['container'], tenantId: string | null): Promise<void> {
   if (!tenantId || !isTenantDataEncryptionEnabled()) return
-  const service = tryResolve<TenantDataEncryptionService>(container, 'tenantEncryptionService')
+  const service = tryResolve<WriteKeyService>(container, 'tenantEncryptionService')
   if (!service) return
-  assertEncryptionServiceMethod(service, 'requireWriteDek')
-  await service.requireWriteDek(tenantId)
+  await requireServiceWriteDek(service, tenantId)
 }
 
 export async function logCrudAccess(options: LogCrudAccessOptions): Promise<LogCrudAccessResult> {

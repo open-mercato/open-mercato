@@ -2,7 +2,6 @@ import { decryptWithAesGcm } from '../aes'
 import { createKmsService, type KmsService, type TenantDek } from '../kms'
 import {
   TenantDataEncryptionService,
-  assertEncryptionServiceMethod,
   resetPlaintextWriteWarningsForTests,
 } from '../tenantDataEncryptionService'
 import { isEncryptionUnavailableError } from '../encryptionUnavailableError'
@@ -57,7 +56,7 @@ function mapEm() {
   return { execute }
 }
 
-function buildService(kms: KmsService, options: { pinnedProvider?: boolean } = {}) {
+function buildService(kms: KmsService, options: { strictProvider?: boolean } = {}) {
   const em = mapEm()
   return { em, service: new TenantDataEncryptionService(em as never, { kms, isolatedKeyCache: true, ...options }) }
 }
@@ -238,13 +237,13 @@ describe('requireWriteDek', () => {
     expect(em.execute.mock.calls.length).toBe(statementsBefore)
   })
 
-  describe('a service with a pinned provider (key rotation)', () => {
+  describe('a service built with strictProvider (key rotation, D41)', () => {
     it('propagates the provider error unchanged under either policy', async () => {
       for (const policy of ['reject', 'plaintext']) {
         process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = policy
         const failure = new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
         const kms = stubKms({}, { getTenantDek: jest.fn(async () => { throw failure }) })
-        const { service } = buildService(kms, { pinnedProvider: true })
+        const { service } = buildService(kms, { strictProvider: true })
         await expect(service.requireWriteDek('tenant-a')).rejects.toBe(failure)
         await expect(service.encryptEntityPayload(ENTITY_ID, { secret: 'v' }, 'tenant-a')).rejects.toBe(failure)
       }
@@ -252,7 +251,7 @@ describe('requireWriteDek', () => {
 
     it('answers from its own provider, not from another command pin for the same tenant', async () => {
       const { service: commandService } = buildService(stubKms({ 'tenant-a': keyA }))
-      const { service: rotationService } = buildService(stubKms({ 'tenant-a': keyB }), { pinnedProvider: true })
+      const { service: rotationService } = buildService(stubKms({ 'tenant-a': keyB }), { strictProvider: true })
       const sealedUnder = await commandService.runWithPinnedWriteDek('tenant-a', async () => ({
         command: (await commandService.requireWriteDek('tenant-a'))?.key,
         rotation: (await rotationService.requireWriteDek('tenant-a'))?.key,
@@ -262,8 +261,40 @@ describe('requireWriteDek', () => {
 
     it('never writes plaintext without a key, also under the plaintext policy', async () => {
       process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
-      const { service } = buildService(stubKms({}), { pinnedProvider: true })
+      const { service } = buildService(stubKms({}), { strictProvider: true })
       await expect(service.encryptEntityPayload(ENTITY_ID, { secret: 'v' }, 'tenant-a')).rejects.toMatchObject({ status: 503 })
+    })
+
+    it('rejects when the key is lost mid-run under the plaintext policy instead of writing plaintext', async () => {
+      process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+      const kms = stubKms({ 'tenant-a': keyA })
+      const { service } = buildService(kms, { strictProvider: true })
+      const sealed = await service.encryptEntityPayload(ENTITY_ID, { secret: 'v' }, 'tenant-a')
+      expect(decryptWithAesGcm(String(sealed.secret), keyA)).toBe('v')
+      service.invalidateDek('tenant-a')
+      kms.getTenantDek.mockResolvedValue(null)
+      kms.healthy = false
+      await expect(service.encryptEntityPayload(ENTITY_ID, { secret: 'w' }, 'tenant-a')).rejects.toMatchObject({ status: 503 })
+    })
+  })
+
+  describe('a service built with opts.kms and no strictProvider (as the DI registration builds it)', () => {
+    it('wraps a provider throw as EncryptionUnavailableError under reject', async () => {
+      const failure = new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
+      const kms = stubKms({}, { getTenantDek: jest.fn(async () => { throw failure }) })
+      const { service } = buildService(kms)
+      const error = await service.requireWriteDek('tenant-a').catch((err: unknown) => err)
+      expect(isEncryptionUnavailableError(error)).toBe(true)
+      expect((error as { cause?: unknown }).cause).toBe(failure)
+    })
+
+    it('honours the plaintext policy when the provider throws', async () => {
+      process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+      const kms = stubKms({}, { getTenantDek: jest.fn(async () => { throw new Error('[internal] provider down') }) })
+      const { service } = buildService(kms)
+      await expect(service.requireWriteDek('tenant-a')).resolves.toBeNull()
+      expect((await service.encryptEntityPayload(ENTITY_ID, { secret: 'v' }, 'tenant-a')).secret).toBe('v')
+      expect(plaintextWarnings()).toHaveLength(1)
     })
   })
 
@@ -305,14 +336,5 @@ describe('encryptEntityPayload under the unavailable policy', () => {
     const { service } = buildService(kms)
     const payload = { secret: 'v' }
     expect(await service.encryptEntityPayload(ENTITY_ID, payload, 'tenant-a', null, { createMissingDek: false })).toBe(payload)
-  })
-})
-
-describe('assertEncryptionServiceMethod', () => {
-  it('names the missing method of a replacement service', () => {
-    expect(() => assertEncryptionServiceMethod({ isEnabled: () => true }, 'requireWriteDek')).toThrow(
-      /\[internal\].*requireWriteDek/,
-    )
-    expect(() => assertEncryptionServiceMethod({ requireWriteDek: async () => null }, 'requireWriteDek')).not.toThrow()
   })
 })
