@@ -22,6 +22,7 @@ export type FreshInstallKeyFillReason =
   | 'no-key-line'
   | 'database-has-tenant'
   | 'database-unknown'
+  | 'error'
 
 export type FreshInstallKeyFillDecision = { fill: boolean; reason: FreshInstallKeyFillReason }
 export type TenantPresence = 'empty' | 'has-tenant' | 'unknown'
@@ -49,7 +50,7 @@ function parseBoolean(value: string | undefined): boolean | null {
 }
 
 function keyLinePattern(): RegExp {
-  return new RegExp(`^((?:export[ \\t]+)?${FRESH_INSTALL_KEY_NAME}=)[ \\t]*(?:""|'')?[ \\t]*(\\r?)$`, 'm')
+  return new RegExp(`^((?:export[ \\t]+)?${FRESH_INSTALL_KEY_NAME}=)[ \\t]*(\\r?)$`, 'm')
 }
 
 function readEnvFile(envPath: string): string | null {
@@ -74,7 +75,7 @@ export function evaluateFreshInstallKeyFill(options: { envPath: string | null; e
   if (encryption && parseBoolean(encryption) === false) return { fill: false, reason: 'encryption-disabled' }
   if (normalizeValue(setting('NODE_ENV')) === 'production') return { fill: false, reason: 'production' }
   if (normalizeValue(setting('VAULT_ADDR'))) return { fill: false, reason: 'vault' }
-  if (normalizeValue(setting('OM_KMS_DRIVER'))) return { fill: false, reason: 'kms-driver' }
+  if (setting('OM_KMS_DRIVER') !== undefined) return { fill: false, reason: 'kms-driver' }
   if (parseBoolean(setting('ALLOW_DERIVED_KMS_FALLBACK')) === true) return { fill: false, reason: 'derived-fallback' }
   if (!keyLinePattern().test(content)) return { fill: false, reason: 'no-key-line' }
   return { fill: true, reason: 'fresh-install' }
@@ -125,8 +126,20 @@ export async function fillFreshInstallEncryptionKey(options: {
   randomSource?: (size: number) => Buffer
   log?: (line: string) => void
 }): Promise<FreshInstallKeyFillResult> {
-  const env = options.env ?? process.env
   const log = options.log ?? ((line: string) => console.log(line))
+  try {
+    return await fillKeyLine(options, log)
+  } catch (error) {
+    log(`⚠️  Could not fill ${FRESH_INSTALL_KEY_NAME} in ${options.envPath}: ${error instanceof Error ? error.message : String(error)}`)
+    return { status: 'skipped', reason: 'error' }
+  }
+}
+
+async function fillKeyLine(
+  options: Parameters<typeof fillFreshInstallEncryptionKey>[0],
+  log: (line: string) => void,
+): Promise<FreshInstallKeyFillResult> {
+  const env = options.env ?? process.env
   const decision = evaluateFreshInstallKeyFill({ envPath: options.envPath, env })
   if (!decision.fill || !options.envPath) return { status: 'skipped', reason: decision.reason }
   const envPath = options.envPath

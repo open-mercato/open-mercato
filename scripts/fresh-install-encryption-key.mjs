@@ -31,7 +31,7 @@ function parseBoolean(value) {
 }
 
 function keyLinePattern() {
-  return new RegExp(`^((?:export[ \\t]+)?${FRESH_INSTALL_KEY_NAME}=)[ \\t]*(?:""|'')?[ \\t]*(\\r?)$`, 'm')
+  return new RegExp(`^((?:export[ \\t]+)?${FRESH_INSTALL_KEY_NAME}=)[ \\t]*(\\r?)$`, 'm')
 }
 
 function readFileSettings(envPath) {
@@ -53,7 +53,7 @@ export function evaluateFreshInstallKeyFill({ envPath, env = process.env }) {
   if (encryption && parseBoolean(encryption) === false) return { fill: false, reason: 'encryption-disabled' }
   if (normalizeValue(setting('NODE_ENV')) === 'production') return { fill: false, reason: 'production' }
   if (normalizeValue(setting('VAULT_ADDR'))) return { fill: false, reason: 'vault' }
-  if (normalizeValue(setting('OM_KMS_DRIVER'))) return { fill: false, reason: 'kms-driver' }
+  if (setting('OM_KMS_DRIVER') !== undefined) return { fill: false, reason: 'kms-driver' }
   if (parseBoolean(setting('ALLOW_DERIVED_KMS_FALLBACK')) === true) return { fill: false, reason: 'derived-fallback' }
   if (!keyLinePattern().test(content)) return { fill: false, reason: 'no-key-line' }
   return { fill: true, reason: 'fresh-install' }
@@ -108,6 +108,15 @@ export async function fillFreshInstallEncryptionKey({
   randomSource = randomBytes,
   log = (line) => console.log(line),
 } = {}) {
+  try {
+    return await fillKeyLine({ envPath, env, databaseUrl, projectDir, reinstall, inspectDatabase, randomSource, log })
+  } catch (error) {
+    log(`⚠️  Could not fill ${FRESH_INSTALL_KEY_NAME} in ${envPath}: ${error instanceof Error ? error.message : String(error)}`)
+    return { status: 'skipped', reason: 'error' }
+  }
+}
+
+async function fillKeyLine({ envPath, env, databaseUrl, projectDir, reinstall, inspectDatabase, randomSource, log }) {
   const decision = evaluateFreshInstallKeyFill({ envPath, env })
   if (!decision.fill) return { status: 'skipped', reason: decision.reason }
   if (!reinstall) {
@@ -125,4 +134,17 @@ export async function fillFreshInstallEncryptionKey({
   env[FRESH_INSTALL_KEY_NAME] = key
   for (const line of formatFreshInstallKeyNotice(envPath)) log(line)
   return { status: 'filled', key }
+}
+
+export function adoptFilledEncryptionKey({ envPath, env = process.env, targets = [] } = {}) {
+  if (normalizeValue(env[FRESH_INSTALL_KEY_NAME])) return { status: 'kept' }
+  let content
+  try { content = readFileSettings(envPath).content }
+  catch { return { status: 'unreadable' } }
+  const fileKey = content === null ? '' : normalizeValue(parseEnv(content)[FRESH_INSTALL_KEY_NAME])
+  if (!fileKey) return { status: 'absent' }
+  for (const target of [env, ...targets]) {
+    if (target && !normalizeValue(target[FRESH_INSTALL_KEY_NAME])) target[FRESH_INSTALL_KEY_NAME] = fileKey
+  }
+  return { status: 'adopted' }
 }

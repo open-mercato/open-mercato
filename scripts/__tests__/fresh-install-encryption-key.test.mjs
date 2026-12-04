@@ -55,7 +55,11 @@ for (const [name, helper] of helpers) {
     ['NODE_ENV=production', { NODE_ENV: 'production' }, ENV_CONTENT, 'production'],
     ['VAULT_ADDR', { VAULT_ADDR: 'http://vault' }, ENV_CONTENT, 'vault'],
     ['OM_KMS_DRIVER', { OM_KMS_DRIVER: 'open-mercato/vault' }, ENV_CONTENT, 'kms-driver'],
-    ['a blank OM_KMS_DRIVER does not count', { OM_KMS_DRIVER: '  ' }, ENV_CONTENT, null],
+    ['a blank OM_KMS_DRIVER counts as set (#11659 configuration error)', { OM_KMS_DRIVER: '  ' }, ENV_CONTENT, 'kms-driver'],
+    ['a blank OM_KMS_DRIVER line in the file counts as set', {}, ENV_CONTENT.replace('Z=last', 'OM_KMS_DRIVER=\r\nZ=last'), 'kms-driver'],
+    ['a commented OM_KMS_DRIVER line does not count', {}, ENV_CONTENT.replace('Z=last', '# OM_KMS_DRIVER=\r\nZ=last'), null],
+    ['a double-quoted empty key line counts as absent', {}, 'DATABASE_URL=postgres://x\nTENANT_DATA_ENCRYPTION_FALLBACK_KEY=""\nZ=last\n', 'no-key-line'],
+    ["a single-quoted empty key line counts as absent", {}, "DATABASE_URL=postgres://x\nTENANT_DATA_ENCRYPTION_FALLBACK_KEY=''\nZ=last\n", 'no-key-line'],
     ['ALLOW_DERIVED_KMS_FALLBACK=true', { ALLOW_DERIVED_KMS_FALLBACK: 'true' }, ENV_CONTENT, 'derived-fallback'],
     ['TENANT_DATA_ENCRYPTION=off', { TENANT_DATA_ENCRYPTION: 'off' }, ENV_CONTENT, 'encryption-disabled'],
     ['an unrecognised TENANT_DATA_ENCRYPTION keeps encryption on', { TENANT_DATA_ENCRYPTION: 'maybe' }, ENV_CONTENT, null],
@@ -75,8 +79,6 @@ for (const [name, helper] of helpers) {
   }
 
   for (const [label, line, filled] of [
-    ['a double-quoted empty key', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=""', FILLED],
-    ["a single-quoted empty key", "TENANT_DATA_ENCRYPTION_FALLBACK_KEY=''", FILLED],
     ['an export-prefixed empty key', 'export TENANT_DATA_ENCRYPTION_FALLBACK_KEY=', `export ${FILLED}`],
   ]) {
     test(`${name}: ${label} line is filled`, async () => {
@@ -97,6 +99,21 @@ for (const [name, helper] of helpers) {
     assert.equal(fs.readFileSync(envPath, 'utf8'), ENV_CONTENT)
     const reinstall = await helper.fillFreshInstallEncryptionKey({ envPath, env: {}, reinstall: true, inspectDatabase: hasTenant, randomSource: fixedRandom, log: quiet })
     assert.equal(reinstall.status, 'filled')
+  })
+
+  test(`${name}: a file that cannot be read means no fill and no throw`, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fresh-install-key-'))
+    const logged = []
+    const result = await helper.fillFreshInstallEncryptionKey({ envPath: dir, env: {}, inspectDatabase: emptyDatabase, randomSource: fixedRandom, log: (line) => logged.push(line) })
+    assert.deepEqual(result, { status: 'skipped', reason: 'error' })
+    assert.ok(logged.some((line) => line.includes('Could not fill')))
+  })
+
+  test(`${name}: a missing @open-mercato/cli or pg means no fill and no throw`, async () => {
+    const { envPath, dir } = tempEnv()
+    const result = await helper.fillFreshInstallEncryptionKey({ envPath, env: { DATABASE_URL: 'postgres://u:p@127.0.0.1:1/db' }, projectDir: dir, randomSource: fixedRandom, log: quiet, inspectDatabase: (input) => helper.inspectTenantPresence({ ...input, createClient: () => { throw Object.assign(new Error("Cannot find module 'pg'"), { code: 'MODULE_NOT_FOUND' }) } }) })
+    assert.deepEqual(result, { status: 'skipped', reason: 'database-unknown' })
+    assert.equal(fs.readFileSync(envPath, 'utf8'), ENV_CONTENT)
   })
 
   test(`${name}: an unreachable database gets no key`, async () => {
@@ -140,4 +157,58 @@ test('settingsFor keeps a non-empty inherited key over the file', async () => {
     runProbe: async () => 'empty',
   })
   assert.equal(settings.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, 'env-key')
+})
+
+test('adoptFilledEncryptionKey sets a key the init child wrote into the launcher env and stage envs', () => {
+  const { envPath } = tempEnv(`A=1\n${FILLED}\n`)
+  const env = { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' }
+  const stage = { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' }
+  assert.deepEqual(scriptHelper.adoptFilledEncryptionKey({ envPath, env, targets: [stage] }), { status: 'adopted' })
+  assert.equal(env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, 'cd'.repeat(32))
+  assert.equal(stage.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, 'cd'.repeat(32))
+})
+
+test('adoptFilledEncryptionKey never replaces a non-empty launcher key', () => {
+  const { envPath } = tempEnv(`${FILLED}\n`)
+  const env = { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'env-key' }
+  const stage = {}
+  assert.deepEqual(scriptHelper.adoptFilledEncryptionKey({ envPath, env, targets: [stage] }), { status: 'kept' })
+  assert.equal(env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, 'env-key')
+  assert.equal(stage.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, undefined)
+})
+
+test('adoptFilledEncryptionKey leaves the env alone when the file key is still empty or the file is missing', () => {
+  const { envPath, dir } = tempEnv('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=\n')
+  const env = {}
+  assert.deepEqual(scriptHelper.adoptFilledEncryptionKey({ envPath, env }), { status: 'absent' })
+  assert.deepEqual(scriptHelper.adoptFilledEncryptionKey({ envPath: path.join(dir, 'missing.env'), env }), { status: 'absent' })
+  assert.equal(env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, undefined)
+})
+
+test('settingsFor: an empty app-file key line does not hide a non-empty root .env key (starter)', async () => {
+  const { envPath: rootEnvPath } = tempEnv('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=root-key\nOTHER=root\n')
+  const { dir: appDir } = tempEnv('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=\nOTHER=app\n')
+  for (const modulePath of ['scripts/dev-encryption-preflight.mjs', 'packages/starter/src/encryption-preflight.mjs']) {
+    const { assertEncryptionCompatible: check } = await import(pathToFileURL(path.join(root, modulePath)).href)
+    const { settings } = await check({ projectDir: appDir, envFiles: [rootEnvPath], env: {}, runProbe: async () => 'empty' })
+    assert.equal(settings.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, 'root-key', modulePath)
+    assert.equal(settings.OTHER, 'app', modulePath)
+  }
+})
+
+test('the starter preflight and template preflight are byte-identical to the script preflight', () => {
+  const source = fs.readFileSync(path.join(root, 'scripts/dev-encryption-preflight.mjs'))
+  for (const copy of ['packages/starter/src/encryption-preflight.mjs', 'packages/create-app/template/scripts/dev-encryption-preflight.mjs']) {
+    assert.ok(source.equals(fs.readFileSync(path.join(root, copy))), `${copy} differs`)
+  }
+})
+
+test('turbo passes the encryption configuration to initialize, reinstall and db:migrate (D44)', () => {
+  const turbo = JSON.parse(fs.readFileSync(path.join(root, 'turbo.json'), 'utf8'))
+  const required = ['TENANT_DATA_ENCRYPTION*', 'VAULT_*', 'OM_KMS_*', 'OM_ENCRYPTION_*', 'ALLOW_DERIVED_KMS_FALLBACK', 'LOOKUP_HASH_PEPPER']
+  for (const task of ['initialize', 'reinstall', 'db:migrate']) {
+    const passThrough = turbo.tasks[task].passThroughEnv ?? []
+    for (const name of required) assert.ok(passThrough.includes(name), `${task} passes ${name}`)
+    assert.equal(turbo.tasks[task].cache, false)
+  }
 })

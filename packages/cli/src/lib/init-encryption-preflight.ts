@@ -92,7 +92,7 @@ function describeMissingKeyRemedy(fill: FreshInstallKeyFillResult | null | undef
     ]
   }
   if (reason === 'no-key-line') {
-    return [`Add a TENANT_DATA_ENCRYPTION_FALLBACK_KEY= line to ${target} (init fills an empty line on a fresh install), or set the key yourself (for example \`openssl rand -hex 32\`).`]
+    return [`Add an unquoted empty TENANT_DATA_ENCRYPTION_FALLBACK_KEY= line to ${target} (init fills such a line on a fresh install; a quoted \`""\` value is not filled), or set the key yourself (for example \`openssl rand -hex 32\`).`]
   }
   return [`Set TENANT_DATA_ENCRYPTION_FALLBACK_KEY in ${target} (for example \`openssl rand -hex 32\`) or configure VAULT_ADDR and VAULT_TOKEN.`]
 }

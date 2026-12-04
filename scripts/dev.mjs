@@ -83,7 +83,7 @@ import {
 import { resolveDatabaseNameOverride } from './dev-database-url.mjs'
 import { assertDatabaseWriteAllowed } from './dev-database-write-guard.mjs'
 import { assertEncryptionCompatible } from './dev-encryption-preflight.mjs'
-import { fillFreshInstallEncryptionKey } from './fresh-install-encryption-key.mjs'
+import { adoptFilledEncryptionKey, fillFreshInstallEncryptionKey } from './fresh-install-encryption-key.mjs'
 import { acquireDevSessionWithRecovery as acquireDevSession } from './dev-session-recovery.mjs'
 import { describeWatchMode, parseWatchScopeArgs, resolveWatchScope } from './watch-scope.mjs'
 import {
@@ -998,7 +998,7 @@ function resolveDatabaseEnvFilePath() {
     : path.join(process.cwd(), '.env')
 }
 
-async function guardDatabaseMutation(commandArgs, env = {}) {
+async function guardDatabaseMutation(commandArgs, env = {}, { fillKey = true } = {}) {
   if (!['db:migrate', 'initialize', 'mcp:ensure-api-key'].includes(commandArgs?.[0])) return
   const result = await assertDatabaseWriteAllowed({
     projectDir: isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd(),
@@ -1013,14 +1013,20 @@ async function guardDatabaseMutation(commandArgs, env = {}) {
     env: { ...process.env, ...env },
   })
   console.log(`🔒 encryption preflight: ${compatibility.status}`)
-  await fillFreshInstallEncryptionKey({
-    envPath: path.join(projectDir, '.env'),
-    env: compatibility.settings,
-    projectDir,
-    reinstall: commandArgs[0] === 'initialize' && commandArgs.includes('--reinstall'),
-  })
+  if (fillKey) {
+    await fillFreshInstallEncryptionKey({
+      envPath: path.join(projectDir, '.env'),
+      env: compatibility.settings,
+      projectDir,
+    })
+  }
   Object.assign(process.env, compatibility.settings)
   Object.assign(env, compatibility.settings)
+}
+
+function adoptKeyFilledByInitialize(...targets) {
+  const projectDir = isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd()
+  adoptFilledEncryptionKey({ envPath: path.join(projectDir, '.env'), env: process.env, targets })
 }
 
 async function applyDatabaseNameOverrideIfRequested() {
@@ -1534,7 +1540,7 @@ function waitForRecoveryChildExit(child) {
 }
 
 async function runRecoveryCommand(label, commandArgs) {
-  await guardDatabaseMutation(commandArgs)
+  await guardDatabaseMutation(commandArgs, {}, { fillKey: false })
   console.log(`🔨 ${label}...`)
   updateSplashState({ phase: label, detail: 'Recovery action in progress', activity: `${label} started` })
 
@@ -2407,7 +2413,7 @@ function spawnMcpCommand(subcommandArgs, label, onLine) {
 }
 
 async function provisionMcpApiKey() {
-  await guardDatabaseMutation(['mcp:ensure-api-key'])
+  await guardDatabaseMutation(['mcp:ensure-api-key'], {}, { fillKey: false })
   try {
     fs.mkdirSync(path.dirname(mcpKeyFilePath), { recursive: true })
   } catch (error) {
@@ -2877,6 +2883,7 @@ async function runGreenfieldDev() {
   await runStage('🧬 Greenfield generate artifacts', ['generate'], { stageCurrent: 2, stageTotal: 5 })
   await runStage('🧱 Greenfield rebuild packages', ['build:packages'], { stageCurrent: 3, stageTotal: 5 })
   await runPassthroughStage('🔨 Greenfield initialize', ['initialize', '--', '--reinstall'], { stageCurrent: 4, stageTotal: 5, env: INIT_DEV_AUTOSTART_ENV, echoSummaryBox: true })
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
 
   startPackageWatch()
   launchMonorepoAppDev()
@@ -2888,6 +2895,7 @@ async function runClassicGreenfieldDev() {
   await runRawYarnCommand(['generate'])
   await runRawYarnCommand(['build:packages'])
   await runRawYarnCommand(['initialize', '--', '--reinstall'], { env: INIT_DEV_AUTOSTART_ENV })
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
 
   startPackageWatch()
   launchMonorepoAppDev()
@@ -2910,6 +2918,7 @@ async function runStandaloneSetup() {
     reinstall ? ['initialize', '--reinstall'] : ['initialize', '--skip-if-initialized'],
     { stageCurrent: 4, stageTotal: 5, env: INIT_DEV_AUTOSTART_ENV, echoSummaryBox: true },
   )
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
   launchStandaloneDev({
     stageCurrent: 4,
     stageTotal: 5,
@@ -2930,6 +2939,7 @@ async function runClassicStandaloneSetup() {
   await runRawYarnCommand(['generate'])
   await runRawYarnCommand(['db:migrate'])
   await runRawYarnCommand(reinstall ? ['initialize', '--reinstall'] : ['initialize', '--skip-if-initialized'], { env: INIT_DEV_AUTOSTART_ENV })
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
   launchStandaloneDev()
 }
 
