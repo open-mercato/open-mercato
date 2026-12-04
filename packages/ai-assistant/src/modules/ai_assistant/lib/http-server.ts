@@ -1,3 +1,4 @@
+import { authenticateHttpApiKey } from './http-api-key-auth'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
@@ -787,16 +788,11 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       return
     }
 
-    try {
-      // Validate API key against database (prefix lookup + bcrypt verify + expiry check)
-      const em = container.resolve<EntityManager>('em')
-      const apiKeyRecord = await findApiKeyBySecret(em, providedApiKey)
-      if (!apiKeyRecord || !await isStaffTenantActive(em, apiKeyRecord.tenantId)) {
-        res.writeHead(401, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ error: 'Invalid or expired API key' }))
-        return
-      }
+    // Validate API key against database (prefix lookup + bcrypt verify + expiry + active-tenant check)
+    const apiKeyRecord = await authenticateHttpApiKey(() => container.resolve<EntityManager>('em'), providedApiKey, res, req.headers['accept-language'])
+    if (!apiKeyRecord) return
 
+    try {
       if (config.debug) {
         logger.debug('Server-level auth passed', { method: req.method, keyPrefix: apiKeyRecord.keyPrefix })
       }

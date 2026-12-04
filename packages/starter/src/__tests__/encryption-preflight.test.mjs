@@ -41,6 +41,47 @@ test('symlinked helper entrypoints reject incompatible configuration instead of 
   } finally { fs.rmSync(directory, { recursive: true, force: true }) }
 })
 
+test('a new database still requires a ready explicit driver and the probe waits for driver close', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-preflight-kms-lifecycle-'))
+  const modules = path.join(dir, 'node_modules')
+  function writeModule(name, source) {
+    const file = path.join(modules, name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, source)
+  }
+  const marker = path.join(dir, 'closed')
+  try {
+    writeModule('@open-mercato/cli/index.js', '')
+    writeModule('pg/index.js', `
+      exports.Client = class {
+        on() {}
+        async connect() { throw Object.assign(new Error('fixture database missing'), { code: '3D000' }) }
+        async end() {}
+      }
+    `)
+    writeModule('@open-mercato/shared/lib/bootstrap/dynamicLoader.js', `
+      exports.prepareKmsDriverFromAppRoot = async () => {
+        if (process.env.OM_KMS_DRIVER !== 'fixture/ready') throw new Error('fixture driver unavailable')
+      }
+    `)
+    writeModule('@open-mercato/shared/lib/encryption/kms-driver.js', `
+      exports.closeKmsDriver = async () => {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        require('node:fs').writeFileSync(process.env.FIXTURE_CLOSE_MARKER, 'closed')
+      }
+    `)
+    const run = driver => assertEncryptionCompatible({
+      projectDir: dir,
+      env: { ...process.env, DATABASE_URL: 'postgres://localhost/fixture', OM_KMS_DRIVER: driver, FIXTURE_CLOSE_MARKER: marker },
+    })
+    assert.equal((await run('fixture/ready')).status, 'empty')
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'closed')
+    await assert.rejects(run('fixture/offline'), /writes are blocked/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 function fixture(records, options = {}) {
   const queries = []
   let fetched = false
@@ -48,10 +89,10 @@ function fixture(records, options = {}) {
     queries.push(sql)
     if (sql.includes('FROM pg_class')) {
       const base = { schema: 'public', name: options.table ?? 'fixture', kind: 'r', rls: false }
-      return { rows: [{ ...base, column: 'value', type: 'text', ...options.metadata }, ...(records.some(record => record.tenant_id) ? [{ ...base, column: 'tenant_id', type: 'uuid' }] : [])] }
+      return { rows: [{ ...base, column: 'value', type: 'text', builtin_type: true, ...options.metadata }, ...(records.some(record => record.tenant_id) ? [{ ...base, column: 'tenant_id', type: 'uuid', builtin_type: true }] : [])] }
     }
     if (sql.startsWith('SELECT EXISTS')) return { rows: [{ populated: records.length > 0 }] }
-    if (sql.startsWith('SELECT DISTINCT')) return { rows: [...new Set(records.map(record => record.tenant_id).filter(Boolean))].map(scope => ({ scope })) }
+    if (sql.includes('SELECT DISTINCT tenant_id')) return { rows: [...new Set(records.map(record => record.tenant_id).filter(Boolean))].map(scope => ({ scope })) }
     if (sql.startsWith('FETCH')) { const rows = fetched ? [] : records.map(record => ({ record: structuredClone(record) })); fetched = true; return { rows } }
     return { rows: [] }
   } }
@@ -80,6 +121,41 @@ test('wrong keys, missing keys and unavailable KMS all reject with transaction r
     input.kms.getTenantDek = getTenantDek
     await assert.rejects(inspectEncryptionCompatibility(input))
     assert.equal(input.queries.at(-1), 'ROLLBACK')
+  }
+})
+
+test('scalar tables discard non-candidate rows before JSON projection and retain tenant scope discovery', async () => {
+  const input = fixture([{ tenant_id: tenant, value: sealed }])
+  assert.equal(await inspectEncryptionCompatibility(input), 'verified')
+  assert.ok(input.queries.some(sql => sql.includes('SELECT DISTINCT tenant_id')))
+  assert.ok(input.queries.some(sql => sql.includes('CASE WHEN possible_envelope') && sql.includes(`strpos("value"::text, '==:v') > 0`)))
+  for (const metadata of [{ type: 'jsonb' }, { builtin_type: false }]) {
+    const other = fixture([{ value: 'public' }], { metadata })
+    await inspectEncryptionCompatibility(other)
+    assert.ok(other.queries.every(sql => !sql.includes('strpos(')))
+  }
+})
+
+test('canceled statements and sample budget limits retain redacted failure reasons', async () => {
+  const input = fixture([{ tenant_id: tenant, value: sealed }])
+  const query = input.client.query
+  input.client.query = async (sql) => {
+    if (sql.startsWith('FETCH')) throw Object.assign(new Error('private database detail'), { code: '57014' })
+    return query(sql)
+  }
+  const options = { projectDir: os.tmpdir(), env: {} }
+  const verifyRefusal = (runProbe, expected) => assert.rejects(assertEncryptionCompatible({
+    ...options, runProbe,
+  }), error => expected.test(error.message) && !/private database detail|restore/i.test(error.message))
+  await verifyRefusal(() => inspectEncryptionCompatibility(input), /timed out or its database query was canceled/)
+  assert.equal(input.queries.at(-1), 'ROLLBACK')
+  assert.ok(input.queries.every(sql => !sql.startsWith('CLOSE')))
+  for (const limits of [{ maxRows: 0 }, { maxBytes: 0 }]) {
+    await verifyRefusal(() => inspectEncryptionCompatibility({ ...fixture([{ tenant_id: tenant, value: sealed }]), ...limits }),
+      /exceeded its sample row or byte limit/)
+  }
+  for (const [status, message] of [['timed-out', /timed out/], ['limit-exceeded', /exceeded its sample/]]) {
+    await verifyRefusal(async () => status, message)
   }
 })
 
@@ -236,6 +312,8 @@ test('supplied root, ambient and company key/KMS settings survive missing app en
   const { ensureEnvFiles } = await import('../env-setup.mjs')
   const { parseEnv } = await import('node:util')
   const cases = [
+    { root: 'OM_KMS_DRIVER=open-mercato/vault\n', env: {}, extraDefaults: {}, expected: ['OM_KMS_DRIVER', 'open-mercato/vault'] },
+    { env: { OM_KMS_DRIVER: 'fixture/selected' }, extraDefaults: {}, expected: ['OM_KMS_DRIVER', 'fixture/selected'] },
     { root: 'TENANT_DATA_ENCRYPTION=off\n', env: {}, extraDefaults: {}, expected: ['TENANT_DATA_ENCRYPTION', 'off'] },
     { root: 'TENANT_DATA_ENCRYPTION_KEY=root-fixture-key\n', env: {}, extraDefaults: {}, expected: ['TENANT_DATA_ENCRYPTION_KEY', 'root-fixture-key'] },
     { root: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=user-original\n', env: {}, extraDefaults: { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'company-default' }, expected: ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'user-original'] },

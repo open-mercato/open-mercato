@@ -4,14 +4,15 @@ This directory contains Traefik configuration that fronts the Mercato app for
 **Phase 3** of the portal custom-domain spec
 (`.ai/specs/implemented/2026-04-08-portal-custom-domain-routing.md`). Traefik terminates
 TLS for both the platform domain and any verified customer-controlled
-hostname, gates each request through the app's domain-check endpoint, and
-issues Let's Encrypt certificates on demand via TLS-ALPN-01.
+hostname. It gates requests on the customer router through the app's
+domain-check endpoint and uses TLS-ALPN-01 to issue Let's Encrypt certificates
+for explicitly configured names.
 
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `traefik.yml` | Static config: entrypoints (`web`/`websecure`), HTTP→HTTPS redirect, ACME resolver (Let's Encrypt + TLS-ALPN-01), Docker provider. |
+| `traefik.yml` | Reference install config for manual deployments. Set the ACME email and provider network before loading it. |
 | `dynamic.example.yml` | Reference dynamic config for non-Docker deployments. Replace placeholders before mounting at `/etc/traefik/dynamic.yml`. |
 
 The bundled Traefik service and the routers/services/middlewares it reads
@@ -36,6 +37,7 @@ and replicate the routers + ForwardAuth middleware in *that* proxy's config.
 Use **Docker Compose 2.24.4 or newer** (`docker compose version`). The overlay
 uses Compose's `!reset` tag to remove inherited host ports; an ordinary empty
 `ports` list does not remove them during a merge.
+The bundled Traefik also requires Docker API 1.40 or newer (Docker Engine 19.03+).
 
 ```bash
 # Production:
@@ -51,14 +53,19 @@ docker compose --project-directory . \
 ```
 
 `starters/docker/compose.fullapp.traefik.yml` defaults `TRAEFIK_CA_SERVER` to LE
-production. `starters/docker/compose.fullapp.traefik.dev.yml` is a tiny dev-only overlay
-that flips that default to LE staging so iteration doesn't burn the production
-rate limits. Drop the dev overlay from the `-f` chain (or export
-`TRAEFIK_CA_SERVER` explicitly) to opt back into the production directory.
+production. `starters/docker/compose.fullapp.traefik.dev.yml` selects the LE
+staging directory and a separate state file, `acme-staging.json`. Drop the dev
+overlay from the `-f` chain to select the production directory and state
+file. If a custom `TRAEFIK_CA_SERVER` changes the issuer, use a distinct
+deployment volume or set a different Traefik ACME storage path in a final
+Compose override. This prevents a previously issued certificate from a
+different issuer being loaded for the same hostname.
 
 Routers/services/middlewares are declared as **labels on the `app` service**
 inside the overlay so compose-level `${ENV}` substitution can inject
 `DOMAIN_CHECK_SECRET` and `PLATFORM_PRIMARY_HOST`.
+Compose passes the install configuration using Traefik's native environment
+variables. Manual installations can instead use the reference `traefik.yml`.
 
 ## Required environment
 
@@ -80,7 +87,7 @@ Browser → https://shop.acme.com
    ↓
 Traefik (catch-all router, priority 1)
    ↓
-TLS handshake: certificate issued on demand via TLS-ALPN-01 (Let's Encrypt)
+TLS handshake: Traefik selects a certificate for the requested hostname
    ↓
 Middleware "inject-domain-check-secret" — adds X-Domain-Check-Secret to request
    ↓
@@ -195,31 +202,60 @@ for each Compose command:
    With collaboration enabled, confirm a browser connects over WSS and two
    authenticated editors synchronize; no public `:4101` listener is needed.
 
+## Verify hybrid TLS at the edge
+
+The bundled Traefik offers the `X25519MLKEM768` group to compatible TLS 1.3
+clients. Classical TLS 1.3 and TLS 1.2 remain available. The negotiated group
+protects the session up to the proxy that ends that connection. A CDN, an
+external TLS proxy, upstream services and certificate signatures have their
+own configuration. If you configure a custom set of TLS groups in Traefik,
+keep the hybrid group enabled on the routers where it is required.
+
+Run the transport regression from the repository root on Linux with Node.js,
+Docker Compose 2.24.4 or later, and OpenSSL 3.5 or later.
+
+```bash
+OM_TEST_TRAEFIK_TLS=1 node --test scripts/__tests__/fullapp-traefik-tls.test.mjs
+```
+
+The test extracts the pinned Traefik binary and exercises the rendered Compose
+router labels with a loopback Docker API fixture, an isolated upstream, and a
+trusted fixture certificate. It checks hybrid and classical TLS, platform and
+verified-customer routing, ForwardAuth denial for an unknown host, HTTP
+redirects, and HSTS. Live ACME issuance remains a staging check.
+
+Use OpenSSL 3.5 or later from a client machine. Set `HOST` to the platform
+hostname and repeat for a verified customer hostname with a trusted
+certificate. For a staging certificate, supply the appropriate trust bundle
+with `-CAfile`.
+
+```bash
+openssl s_client -connect "${HOST}:443" -servername "$HOST" \
+  -verify_hostname "$HOST" -verify_return_error \
+  -tls1_3 -groups X25519MLKEM768 -brief </dev/null
+```
+
+Confirm `Verification: OK` and `Negotiated TLS1.3 group: X25519MLKEM768`.
+Repeat with `-tls1_3 -groups X25519` for classical TLS 1.3 and with
+`-tls1_2` in place of both flags for TLS 1.2. Verify HTTPS routing and
+ACME issuance on a staging deployment before recreating `traefik` in
+production. For rollback, restore the previous working Compose
+configuration and recreate `traefik` with the same ACME volume.
+
 ## Operating notes
 
 - **Storage volume.** ACME state lives in the named volume `mercato-traefik-acme-${DEPLOY_ENV}`.
+  The production overlay uses `acme.json` and the dev overlay uses `acme-staging.json`.
   Do not delete it during normal restarts — re-issuing certs after losing the
   volume can rapidly hit Let's Encrypt rate limits. Back it up with the rest
   of your platform state.
-- **⚠️ Cert issuance is not gated by Traefik — production blocker without mitigation.**
-  Traefik (unlike Caddy's `on_demand_tls.ask`) does not expose a hook to gate
-  ACME issuance itself; ForwardAuth only gates request forwarding. The
-  catch-all `HostRegexp({any:.+})` router means Traefik will attempt to issue
-  a cert for any TLS SNI an attacker presents — TLS handshake is upstream of
-  the HTTP routing layer where `domain-check` runs. An attacker probing
-  random hostnames can rapidly exhaust the Let's Encrypt per-account rate
-  limit (50 certs / registered-domain / week; 5 failed-validations / host /
-  hour). **You MUST mitigate this before going to production. Pick one:**
-    - Put Traefik behind an upstream proxy (Cloudflare in proxy mode) that
-      drops unknown hosts before they reach Traefik.
-    - Pre-restrict `domains:` on the ACME resolver to a manually allowlisted
-      parent zone (re-deploy Traefik when the allowlist changes).
-    - Use a Traefik plugin that hooks into the ACME flow and consults the
-      `domain-check` endpoint before issuance.
-    - Run Traefik behind a firewall/WAF that blocks SNI for unmapped hosts.
-
-  The `DOMAIN_CHECK_SECRET` ensures the verification endpoint itself cannot
-  be probed, but it does not stop ACME issuance attempts.
+- **Certificates for customer hostnames.** Traefik discovers ACME names
+  from explicit `Host()` rules or from a router's `tls.domains` settings.
+  Supply a valid certificate for each customer hostname handled by the
+  catch-all router, or explicitly configure its name for ACME. Check that
+  the intended certificate is served before enabling the hostname for users.
+  The TLS handshake happens before the HTTP ForwardAuth check.
+  [Traefik ACME domain definition](https://doc.traefik.io/traefik/reference/install-configuration/tls/certificate-resolvers/acme/#domain-definition)
 - **Dev vs prod CA.** The base Traefik overlay (`starters/docker/compose.fullapp.traefik.yml`)
   defaults `TRAEFIK_CA_SERVER` to LE production so prod invocations issue real
   certs. Dev workflows layer `starters/docker/compose.fullapp.traefik.dev.yml` on top to

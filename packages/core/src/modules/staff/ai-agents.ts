@@ -49,6 +49,7 @@ const ALLOWED_TOOLS: readonly string[] = [
   'staff.start_timer',
   'staff.stop_timer',
   'meta.describe_agent',
+  'meta.cite_sources',
 ]
 
 const REQUIRED_FEATURES: readonly string[] = ['staff.timesheets.view']

@@ -580,6 +580,23 @@
           "enumItems": [],
           "mappedType": "uuid"
         },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "postal_code": {
           "name": "postal_code",
           "type": "text",
@@ -599,6 +616,23 @@
         },
         "purpose": {
           "name": "purpose",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "recipient_name": {
+          "name": "recipient_name",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
@@ -1133,6 +1167,23 @@
           "enumItems": [],
           "mappedType": "uuid"
         },
+        "parent_company_id": {
+          "name": "parent_company_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "size_bucket": {
           "name": "size_bucket",
           "type": "text",
@@ -1243,6 +1294,18 @@
         },
         {
           "columnNames": [
+            "parent_company_id",
+            "tenant_id",
+            "organization_id"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_companies_parent_company_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
             "id"
           ],
           "composite": false,
@@ -1274,6 +1337,19 @@
             "id"
           ],
           "referencedTableName": "public.customer_entities"
+        },
+        "customer_companies_parent_company_id_foreign": {
+          "columnNames": [
+            "parent_company_id"
+          ],
+          "constraintName": "customer_companies_parent_company_id_foreign",
+          "localTableName": "public.customer_companies",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.customer_entities",
+          "updateRule": "cascade",
+          "deleteRule": "restrict"
         }
       },
       "comment": null
