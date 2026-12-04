@@ -46,6 +46,8 @@ import {
   DictionaryOptionsUnavailableError,
   type DictionarySelectLabels,
 } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
+import { ParentCompanySelectField } from './detail/ParentCompanySelectField'
+import type { companyRefSchema } from '../api/companies/payload'
 import { RolesSection } from './detail/RolesSection'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEmailDuplicateCheck } from '../backend/hooks/useEmailDuplicateCheck'
@@ -95,6 +97,8 @@ export type CustomerFormFieldOptions = {
   phoneCountries?: PhoneCountry[]
   /** Marks the VAT ID as required; off by default, since a company MAY have no tax ID (not VAT-registered, foreign, early-stage lead). */
   requireTaxId?: boolean
+  /** Adds the parent company picker. Callers that opt in on an edit form must pass `initialParentCompanyId` to `buildCompanyEditPayload`. */
+  includeParentCompany?: boolean
 }
 
 type PersonFormFieldOptions = CustomerFormFieldOptions & {
@@ -122,6 +126,7 @@ export type PersonFormValues = {
 } & Record<string, unknown>
 
 export type CompanyFormValues = {
+  parentCompanyId?: string | null
   displayName: string
   primaryEmail?: string
   primaryPhone?: string
@@ -1124,6 +1129,8 @@ export const createPersonFormFields = (t: Translator, options?: PersonFormFieldO
               const next: CustomerAddressValue = {
                 id: nextId,
                 name: payload.name ?? undefined,
+                recipientName: payload.recipientName ?? undefined,
+                phone: payload.phone ?? undefined,
                 purpose: payload.purpose ?? undefined,
                 companyName: payload.companyName ?? undefined,
                 addressLine1: payload.addressLine1,
@@ -1154,6 +1161,8 @@ export const createPersonFormFields = (t: Translator, options?: PersonFormFieldO
                 return {
                   ...item,
                   name: payload.name ?? null,
+                  recipientName: payload.recipientName ?? null,
+                  phone: payload.phone ?? null,
                   purpose: payload.purpose ?? null,
                   companyName: payload.companyName ?? null,
                   addressLine1: payload.addressLine1,
@@ -1277,6 +1286,7 @@ export const createCompanyFormSchema = () =>
   z
     .object({
       displayName: z.string().trim().min(1),
+      parentCompanyId: z.string().uuid().or(z.literal('')).nullish(),
       primaryEmail: z
         .string()
         .trim()
@@ -1432,6 +1442,29 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
       ),
     } as CrudField,
     ...dictionaryFields,
+    ...(options?.includeParentCompany
+      ? [
+          {
+            id: 'parentCompanyId',
+            label: t('customers.companies.form.parentCompany.label', 'Parent company'),
+            type: 'custom',
+            component: ({ value, values, setValue, setFormValue, disabled, error }: CrudCustomFieldRenderProps) => (
+              <ParentCompanySelectField
+                companyId={typeof values?.id === 'string' ? values.id : undefined}
+                organizationId={readRecordOrganizationId(values)}
+                value={typeof value === 'string' ? value : null}
+                displayName={typeof values?.parentCompanyName === 'string' ? values.parentCompanyName : ''}
+                onChange={(id, displayName) => {
+                  setValue(id)
+                  setFormValue?.('parentCompanyName', displayName)
+                }}
+                disabled={disabled}
+                invalid={Boolean(error)}
+              />
+            ),
+          } as CrudField,
+        ]
+      : []),
     {
       id: 'legalName',
       label: t('customers.companies.detail.fields.legalName', 'Legal name'),
@@ -1514,6 +1547,8 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
               const next: CustomerAddressValue = {
                 id: nextId,
                 name: payload.name ?? undefined,
+                recipientName: payload.recipientName ?? undefined,
+                phone: payload.phone ?? undefined,
                 purpose: payload.purpose ?? undefined,
                 companyName: payload.companyName ?? undefined,
                 addressLine1: payload.addressLine1,
@@ -1544,6 +1579,8 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
                 return {
                   ...item,
                   name: payload.name ?? null,
+                  recipientName: payload.recipientName ?? null,
+                  phone: payload.phone ?? null,
                   purpose: payload.purpose ?? null,
                   companyName: payload.companyName ?? null,
                   addressLine1: payload.addressLine1,
@@ -1572,7 +1609,7 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
   ]
 }
 
-export const createCompanyFormGroups = (t: Translator): CrudFormGroup[] => [
+export const createCompanyFormGroups = (t: Translator, options?: Pick<CustomerFormFieldOptions, 'includeParentCompany'>): CrudFormGroup[] => [
   {
     id: 'details',
     title: t('customers.companies.form.groups.details'),
@@ -1583,7 +1620,10 @@ export const createCompanyFormGroups = (t: Translator): CrudFormGroup[] => [
     id: 'profile',
     title: t('customers.companies.form.groups.profile'),
     column: 1,
-    fields: ['legalName', 'taxId', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'annualRevenue'],
+    fields: [
+      'legalName', 'taxId', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'annualRevenue',
+      ...(options?.includeParentCompany ? ['parentCompanyId'] : []),
+    ],
   },
   {
     id: 'addresses',
@@ -1625,6 +1665,7 @@ export function buildCompanyPayload(
     if (normalized !== undefined) payload[key] = normalized
   }
 
+  assign('parentCompanyId', typeof values.parentCompanyId === 'string' ? values.parentCompanyId.toLowerCase() : undefined)
   assign('primaryEmail', typeof values.primaryEmail === 'string' ? values.primaryEmail : undefined)
   assign('primaryPhone', typeof values.primaryPhone === 'string' ? values.primaryPhone : undefined)
   assign('status', typeof values.status === 'string' ? values.status : undefined)
@@ -1681,6 +1722,7 @@ export type CompanyEditFormValues = Omit<
   | 'description'
 > & {
   id: string
+  parentCompanyId?: string | null
   organizationId?: string | null
   primaryEmail?: string | null
   primaryPhone?: string | null
@@ -1928,7 +1970,7 @@ export const createCompanyEditGroups = (t: Translator): CrudFormGroup[] => [
  * All zone-1 groups stay in a single vertical stack so drag-and-drop ordering
  * applies consistently across every section and persists per page type.
  */
-export const createCompanyDaneFiremyGroups = (t: Translator): CrudFormGroup[] => [
+export const createCompanyDaneFiremyGroups = (t: Translator, options?: Pick<CustomerFormFieldOptions, 'includeParentCompany'>): CrudFormGroup[] => [
   {
     id: 'identity',
     title: t('customers.companies.form.groups.identity', 'Tożsamość').toUpperCase(),
@@ -1951,7 +1993,7 @@ export const createCompanyDaneFiremyGroups = (t: Translator): CrudFormGroup[] =>
     id: 'businessProfile',
     title: t('customers.companies.form.groups.businessProfile', 'Profil biznesowy').toUpperCase(),
     column: 1,
-    fields: ['industry', 'sizeBucket', 'annualRevenue'],
+    fields: ['industry', 'sizeBucket', 'annualRevenue', ...(options?.includeParentCompany ? ['parentCompanyId'] : [])],
   },
   {
     id: 'notes',
@@ -2103,9 +2145,17 @@ export function buildCompanyEditPayload(
   values: CompanyEditFormValues,
   organizationId?: string | null,
   locale?: string,
+  options?: { initialParentCompanyId?: string | null },
 ): Record<string, unknown> {
   const payload = buildCompanyPayload(values, organizationId, locale)
   payload.id = values.id
+  const parentCompanyId = payload.parentCompanyId ?? null
+  const initialParentCompanyId = options?.initialParentCompanyId?.trim().toLowerCase() || null
+  if (options && values.parentCompanyId !== undefined && parentCompanyId !== initialParentCompanyId) {
+    payload.parentCompanyId = parentCompanyId
+  } else {
+    delete payload.parentCompanyId
+  }
 
   assignClearable(payload, 'primaryEmail', values.primaryEmail)
   assignClearable(payload, 'primaryPhone', values.primaryPhone)
@@ -2178,6 +2228,8 @@ export type CompanyPersonSummary = {
 }
 
 export type CompanyOverview = {
+  parentCompanyId?: string | null
+  parentCompany?: z.infer<typeof companyRefSchema> | null
   company: {
     id: string
     displayName: string
@@ -2250,6 +2302,7 @@ export type CompanyOverview = {
 }
 
 export type PersonOverview = {
+  canViewCompanies?: boolean
   person: {
     id: string
     displayName: string
@@ -2332,6 +2385,8 @@ export function mapCompanyOverviewToFormValues(overview: CompanyOverview): Parti
     ...extractResponseEnricherNamespaces(overview.company),
     id: overview.company.id,
     organizationId: overview.company.organizationId ?? null,
+    parentCompanyId: overview.parentCompanyId ?? '',
+    parentCompanyName: overview.parentCompany?.displayName ?? '',
     displayName: coerceDisplayName(overview.company.displayName),
     primaryEmail: overview.company.primaryEmail ?? '',
     primaryPhone: phoneValue,

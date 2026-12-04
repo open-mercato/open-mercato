@@ -4452,6 +4452,7 @@ function TextInput({
   inputType = 'text',
   autoComplete,
   describedBy,
+  required,
 }: {
   id?: string
   value: string
@@ -4464,6 +4465,7 @@ function TextInput({
   suggestions?: string[]
   inputType?: 'text' | 'password'
   autoComplete?: React.ComponentProps<'input'>['autoComplete']
+  required?: boolean
   describedBy?: string
 }) {
   const [local, setLocal] = React.useState<string>(value)
@@ -4534,6 +4536,7 @@ function TextInput({
       <Input
         id={id}
         type={inputType}
+        aria-required={required || undefined}
         placeholder={placeholder}
         value={local}
         onChange={handleChange}
@@ -5220,6 +5223,7 @@ const FieldControl = React.memo(function FieldControlImpl({
       {field.type === 'text' && (
         <TextInput
           id={controlId}
+          required={field.required || markRequired}
           value={value == null ? '' : String(value)}
           placeholder={placeholder}
           onChange={(next) => fieldSetValue(next)}
