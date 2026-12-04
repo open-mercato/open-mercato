@@ -46,3 +46,8 @@
 - Confirm and the picked part of a short relocate onto the pack location. Replay returns the original movement id. A zero short writes no movement.
 - Targeted tests: pick-tasks, featureGuard, invalidate-enricher-cache-coverage — 53 passed.
 - Next: step 2.2, scan codes must match the task source.
+
+## 2026-12-04T17:40:00Z — step 2.2 landed
+- Commit `50b948b` rejects a confirm or short scan that does not match the task source location or lot. Nothing is written.
+- Targeted tests: pick-tasks — 13 passed.
+- Next: step 2.3, create the packing task when this wave's picks for the order finish.

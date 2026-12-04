@@ -1,20 +1,18 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-04T17:30:00Z
+**Last updated:** 2026-12-04T17:40:00Z
 **Branch:** feat/wms-phase-3-picking-packing
 **PR:** https://github.com/open-mercato/open-mercato/pull/11674
-**Current phase/step:** Phase 2 Step 2.2 (next)
-**Last commit:** ef0ff46 — feat(wms): assign, start, confirm, and short pick tasks
+**Current phase/step:** Phase 2 Step 2.3 (next)
+**Last commit:** 50b948b — feat(wms): reject pick scans that miss the task source
 
 ## What just happened
-- Step 2.1 `ef0ff46` is on `feat/wms-phase-3-picking-packing`.
-- Assign, start, confirm, and short lock the wave, then the task, then the reservation, then balances by id.
-- Confirm relocates the full requested quantity onto the pack location. On-hand total is unchanged. Replay of the same attempt returns the original `movementId`.
-- A short moves only the picked quantity. The remainder returns to reserved unless `order_cancelled_at` is set, in which case that remainder is released and `reservation.quantity` falls by it. A zero short writes no movement and replays a null movement id.
-- Scan codes are accepted and not checked yet. That is step 2.2. Packing-task creation is step 2.3.
+- Step 2.1 `ef0ff46` assigns, starts, confirms, and shorts. Confirm relocates onto the pack location. Replay returns the original movement id. A zero short writes no movement.
+- Step 2.2 `50b948b` rejects a location or lot scan that does not resolve to the task source with `409 location_mismatch` or `409 lot_mismatch` and writes nothing. Omitted scans are still accepted.
+- Packing-task creation is not in these commands yet.
 
 ## Next concrete action
-- Step 2.2: require `locationCode` and `lotNumber` to resolve to the task source. A mismatch writes nothing.
+- Step 2.3: create this wave's packing task in the same transaction as the confirm, short, or cancel that makes every pick for that order terminal, and only when picked quantity is positive.
 
 ## Blockers / open questions
 - Wave cancel does not query packing tasks yet. Add that `409 wave_cancel_blocked` guard when `PackingTask` lands in step 3.1. No packing table exists before then.
