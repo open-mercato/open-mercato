@@ -1,14 +1,34 @@
 # Qualification evidence — @open-mercato/cache-provider-aws-elasticache
 
-Recorded 2026-11-24 · package 0.11.0 · branch `cez/84f89130` · runner: local macOS (Docker 29.9.2, Node 26.12.1). Generic profile ids and stable codes only.
+Preflight recorded 2026-11-24 · package 0.11.0 · branch `cez/84f89130` · runner: local macOS (Docker 29.9.2, Node 26.12.1). Generic profile ids and stable codes only.
 
 ## Live profiles
 
 | Profile | Status | Reason |
 |---|---|---|
-| `aws-valkey-node-cmd-disabled-iam-tls` — Valkey · node-based · cluster mode disabled · IAM · TLS | **unverified (blocked: no approved sandbox/credentials)** | No authorized non-production instance, identity or network path was provided. Live harness run with the profile selected and no environment recorded `blocked` (`missing:<variable names>`); 0 live tests executed. |
+| `aws-valkey-node-cmd-disabled-iam-tls` — Valkey · node-based · cluster mode disabled · IAM · TLS | **passed** (2026-12-04) | Live harness on an authorized non-production deployment: probe + v1 conformance kit, 15 passed, 0 failed, 0 skipped. See [Live run 2026-12-04](#live-run-2026-12-04). |
 
-No profile of this package is supported. Promotion requires a protected live run per RUNBOOK.md.
+`aws-valkey-node-cmd-disabled-iam-tls` meets the RUNBOOK.md promotion rule (`passed`, zero failed or skipped). No other profile has live evidence.
+
+## Live run 2026-12-04
+
+Package 0.11.0 · commit `2c4b6b82` on `main` · runner `aws-eu-central-1-ec2-ssm` (EC2 in the deployment VPC, instance role through the SDK default chain, Node 24.23.0). Generic identifiers only; no endpoints, account ids or credentials are recorded.
+
+Deployment: ElastiCache Valkey 8.2.0, `cache.t4g.micro`, one node, cluster mode disabled, in-transit and at-rest encryption, an IAM-enabled user with the RUNBOOK access string, runner role limited to `elasticache:Connect` on that replication group and user.
+
+| Check | Result |
+|---|---|
+| `yarn workspace @open-mercato/cache-provider-aws-elasticache test:live` | **passed**: 15 live tests (probe + v1 conformance) passed, 0 failed, 0 skipped; 40/40 including harness unit tests |
+| Connection older than the 15-minute token lifetime | passed: one client kept for 22 minutes, a set + get every 30 s, 44/44 succeeded, including every operation after 900 s |
+| Reconnect after forced disconnect (node reboot at minute 17) | passed: one redacted `connection error; the client is reconnecting` warning, next operation 24 s after the restart succeeded, 0 failed operations |
+| Runner role without `elasticache:Connect` | denied as expected: provider `unavailable` (`failed to initialize`); warnings carried only the error class (`ReplyError`), no endpoint, user or token |
+| Failover to a new primary | not run (single-node deployment) |
+
+Evidence file `aws-valkey-node-cmd-disabled-iam-tls.json`: `status: passed`, `reason: null`, tests total 15 / passed 15 / failed 0 / skipped 0.
+
+Client versions resolved on the runner: ioredis 6.0.0 · @smithy/signature-v4 5.6.12 · @aws-sdk/credential-provider-node 3.972.76.
+
+Operational note: ElastiCache rejects `no-password-required` users for the Valkey engine, and a Valkey user group does not need a `default` user, so the group can hold only the IAM-enabled user.
 
 ## Preflight (not live evidence)
 
