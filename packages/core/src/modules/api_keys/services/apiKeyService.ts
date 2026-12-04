@@ -7,7 +7,14 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { ApiKey } from '../data/entities'
-import { createKmsService, resolveEncryptionMode, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import {
+  createKmsService,
+  resolveEncryptionMode,
+  resolveReadDeks,
+  type KmsService,
+  type TenantDek,
+} from '@open-mercato/shared/lib/encryption/kms'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { encryptWithAesGcm, decryptWithAesGcm, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { getSharedApiKeyAuthCache } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -100,8 +107,25 @@ async function decryptSessionSecret(
   // live session rather than only the ones sealed under the old setting.
   if (!looksLikeEncryptedPayload(stored)) return stored
 
-  const dek = cachedDek ?? await kms.getTenantDek(tenantId)
-  return dek ? decryptWithAesGcm(stored, dek.key) : null
+  if (cachedDek) {
+    const opened = decryptWithAesGcm(stored, cachedDek.key)
+    if (opened !== null) return opened
+  }
+
+  let readDeks: TenantDek[]
+  try {
+    readDeks = await resolveReadDeks(kms, tenantId)
+  } catch (err) {
+    logger.warn('Tenant key lookup failed; cannot recover session secret', { tenantId, err })
+    reportTelemetryError(err, { module: 'api_keys', code: 'api_keys.session_secret_key_lookup_failed', attributes: { tenantId } })
+    return null
+  }
+  for (const dek of readDeks) {
+    if (cachedDek && dek.key === cachedDek.key) continue
+    const opened = decryptWithAesGcm(stored, dek.key)
+    if (opened !== null) return opened
+  }
+  return null
 }
 
 export type CreateApiKeyInput = {
