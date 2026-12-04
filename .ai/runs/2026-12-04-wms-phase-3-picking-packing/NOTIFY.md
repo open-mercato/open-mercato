@@ -99,3 +99,10 @@
 - `shipping_carriers` claims the request once and calls mark-printed or mark-failed. It no-ops when those commands or the shipping service are absent. An ambiguous carrier response stays `requested`.
 - Targeted tests: packing-tasks.request-label, featureGuard, setup, wmsIntegrationToggles, invalidate-enricher-cache-coverage, label-purchase, wms-packing-label-requested — 74 passed.
 - Next: step 4.2, project fulfillment summary and the picking and packing queues.
+
+## 2026-12-04T20:45:00Z — step 4.2 landed
+- Commit `f14c0bd` adds `_wms.fulfillmentSummary` on sales order detail. Sums skip cancelled picks. Sales columns and the earlier `_wms` stock fields stay.
+- The projection is not list-cacheable and is not read-through cached, so a pick or pack status change is visible on the next read.
+- `/backend/wms/picking` and `/backend/wms/packing` are the queues. Short picks use the warning status token. Ship stays hidden until a shipment is linked.
+- Targeted tests: fulfillmentSummary, queueStatusFilter, fulfillmentQueueStatus, enrichers.fulfillment, enrichers.read-through-cache, sales-order stock widget, useWmsInventoryMutationAccess — 31 passed.
+- Next: step 5.1, cover release and confirm idempotency (INT-01, INT-02, INT-03, INT-11).
