@@ -2,7 +2,8 @@
 
 import * as React from 'react'
 import { z } from 'zod'
-import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
+import { CrudForm, type CrudCustomFieldRenderProps, type CrudField } from '@open-mercato/ui/backend/CrudForm'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -30,6 +31,7 @@ export type WarehouseDialogRow = {
   is_primary?: boolean | null
   updated_at?: string | null
   updatedAt?: string | null
+  pack_location_id?: string | null
   customValues?: Record<string, unknown> | null
 }
 
@@ -41,6 +43,7 @@ export type WarehouseFormValues = {
   timezone?: string
   isActive: boolean
   isPrimary: boolean
+  packLocationId?: string
 }
 
 export const warehouseFormSchema = z.object({
@@ -51,7 +54,95 @@ export const warehouseFormSchema = z.object({
   timezone: z.string().trim().optional(),
   isActive: z.boolean().default(true),
   isPrimary: z.boolean().default(false),
+  packLocationId: z.string().uuid().or(z.literal('')).optional(),
 }).passthrough()
+
+const NONE_PACK_LOCATION = '__none__'
+
+type PackLocationFieldProps = CrudCustomFieldRenderProps & {
+  warehouseId: string
+  noneLabel: string
+  warningLabel: string
+}
+
+function PackLocationField({
+  value,
+  setValue,
+  disabled,
+  labelId,
+  warehouseId,
+  noneLabel,
+  warningLabel,
+}: PackLocationFieldProps) {
+  const selected = typeof value === 'string' ? value : ''
+  const [options, setOptions] = React.useState<Array<{ value: string; label: string }>>([])
+  const [stocked, setStocked] = React.useState(false)
+
+  React.useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const result = await apiCall<{ items?: Array<{ id?: string; code?: string | null; is_active?: boolean | null }> }>(
+        `/api/wms/locations?warehouseId=${encodeURIComponent(warehouseId)}&type=staging&isActive=true&pageSize=100`,
+      )
+      if (cancelled || !result.ok || !result.result) return
+      const loaded = (result.result.items ?? [])
+        .filter((item): item is { id: string; code?: string | null } => typeof item.id === 'string' && item.id.length > 0)
+        .map((item) => ({ value: item.id, label: item.code?.trim() || item.id }))
+      if (!cancelled) setOptions(loaded)
+    })().catch(() => {
+      if (!cancelled) setOptions([])
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [warehouseId])
+
+  React.useEffect(() => {
+    if (!selected) {
+      setStocked(false)
+      return
+    }
+    let cancelled = false
+    ;(async () => {
+      const result = await apiCall<{ items?: Array<{ quantity_on_hand?: string | number | null }> }>(
+        `/api/wms/inventory/balances?warehouseId=${encodeURIComponent(warehouseId)}&locationId=${encodeURIComponent(selected)}&pageSize=100`,
+      )
+      if (cancelled || !result.ok || !result.result) return
+      const hasStock = (result.result.items ?? []).some((item) => Number(item.quantity_on_hand ?? 0) > 0)
+      if (!cancelled) setStocked(hasStock)
+    })().catch(() => {
+      if (!cancelled) setStocked(false)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [selected, warehouseId])
+
+  const selectOptions = selected && !options.some((option) => option.value === selected)
+    ? [{ value: selected, label: selected }, ...options]
+    : options
+
+  return (
+    <div className="space-y-2">
+      <Select
+        value={selected || NONE_PACK_LOCATION}
+        onValueChange={(next) => setValue(next === NONE_PACK_LOCATION ? '' : next)}
+        disabled={disabled}
+      >
+        <SelectTrigger aria-labelledby={labelId} size={36}>
+          <SelectValue placeholder={noneLabel} />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={NONE_PACK_LOCATION}>{noneLabel}</SelectItem>
+          {selectOptions.map((option) => (
+            <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {stocked ? <p className="text-sm text-status-warning-text">{warningLabel}</p> : null}
+    </div>
+  )
+}
 
 type WarehouseEditDialogProps = {
   open: boolean
@@ -105,9 +196,27 @@ export function WarehouseEditDialog({ open, onOpenChange, mode, row, onSaved }: 
       allowCustomValues: false,
       seedOptions: timezoneSeedOptions,
     },
+    ...(mode === 'edit' && row
+      ? [{
+          id: 'packLocationId',
+          type: 'custom' as const,
+          label: t('wms.backend.config.warehouses.form.packLocation', 'Pack location'),
+          component: (props: CrudCustomFieldRenderProps) => (
+            <PackLocationField
+              {...props}
+              warehouseId={row.id}
+              noneLabel={t('wms.backend.config.warehouses.form.packLocationNone', 'None')}
+              warningLabel={t(
+                'wms.backend.config.warehouses.form.packLocationStockWarning',
+                'This location already has stock on hand. Picked goods will share it.',
+              )}
+            />
+          ),
+        }]
+      : []),
     { id: 'isPrimary', type: 'checkbox', label: t('wms.backend.config.warehouses.form.primary', 'Primary warehouse') },
     { id: 'isActive', type: 'checkbox', label: t('wms.backend.config.warehouses.form.active', 'Active') },
-  ], [countrySeedOptions, locale, t, timezoneSeedOptions])
+  ], [countrySeedOptions, locale, mode, row, t, timezoneSeedOptions])
 
   const initialValues = React.useMemo<WarehouseFormValues>(() => {
     if (mode === 'edit' && row) {
@@ -119,6 +228,7 @@ export function WarehouseEditDialog({ open, onOpenChange, mode, row, onSaved }: 
         timezone: row.timezone || '',
         isActive: row.is_active !== false,
         isPrimary: row.is_primary === true,
+        packLocationId: row.pack_location_id || '',
         ...extractCustomFieldEntries(row as Record<string, unknown>),
       } as WarehouseFormValues
     }

@@ -66,7 +66,7 @@ abstract class WmsScopedEntity {
     'create unique index "wms_warehouses_org_primary_unique_idx" on "wms_warehouses" ("organization_id") where deleted_at is null and is_primary = true',
 })
 export class Warehouse extends WmsScopedEntity {
-  [OptionalProps]?: WmsOptionalProps | 'isActive' | 'isPrimary' | 'addressLine1' | 'city' | 'postalCode' | 'country' | 'timezone'
+  [OptionalProps]?: WmsOptionalProps | 'isActive' | 'isPrimary' | 'addressLine1' | 'city' | 'postalCode' | 'country' | 'timezone' | 'packLocationId'
 
   @Property({ type: 'text' })
   name!: string
@@ -94,6 +94,9 @@ export class Warehouse extends WmsScopedEntity {
 
   @Property({ type: 'text', nullable: true })
   timezone?: string | null
+
+  @Property({ name: 'pack_location_id', type: 'uuid', nullable: true })
+  packLocationId?: string | null
 
   @OneToMany(() => WarehouseZone, (zone) => zone.warehouse)
   zones = new Collection<WarehouseZone>(this)

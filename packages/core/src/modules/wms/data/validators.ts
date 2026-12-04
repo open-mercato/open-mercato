@@ -53,6 +53,7 @@ const warehouseFieldsSchema = scopedSchema.extend({
   postalCode: z.string().trim().max(40).optional(),
   country: z.string().trim().max(120).optional(),
   timezone: z.string().trim().max(120).optional(),
+  packLocationId: z.union([z.string().uuid(), z.literal(''), z.null()]).optional(),
   metadata: metadataSchema,
 })
 

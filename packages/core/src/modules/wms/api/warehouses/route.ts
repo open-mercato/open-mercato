@@ -22,6 +22,7 @@ const F = {
   postal_code: 'postal_code',
   country: 'country',
   timezone: 'timezone',
+  pack_location_id: 'pack_location_id',
   created_at: 'created_at',
   updated_at: 'updated_at',
 } as const
@@ -74,6 +75,7 @@ const crud = makeCrudRoute({
       F.postal_code,
       F.country,
       F.timezone,
+      F.pack_location_id,
       F.created_at,
       F.updated_at,
     ],
@@ -161,6 +163,7 @@ const warehouseListItemSchema = z.object({
   postal_code: z.string().nullable().optional(),
   country: z.string().nullable().optional(),
   timezone: z.string().nullable().optional(),
+  pack_location_id: z.string().uuid().nullable().optional(),
   created_at: z.string().nullable().optional(),
   updated_at: z.string().nullable().optional(),
 })

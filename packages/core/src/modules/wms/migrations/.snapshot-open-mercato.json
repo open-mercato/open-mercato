@@ -860,6 +860,22 @@
           "comment": null,
           "enumItems": [],
           "mappedType": "text"
+        },
+        "pack_location_id": {
+          "name": "pack_location_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "uuid"
         }
       },
       "indexes": [
