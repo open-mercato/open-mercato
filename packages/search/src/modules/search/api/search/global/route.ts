@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
@@ -194,7 +194,7 @@ export async function GET(req: Request) {
       limit,
     })
   } catch (error: unknown) {
-    if (isEncryptionUnavailableError(error)) return crudHttpErrorResponse(error)
+    if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
     searchError('search.api.global', 'failed', {
       error: error instanceof Error ? error.message : error,
       stack: error instanceof Error ? error.stack : undefined,

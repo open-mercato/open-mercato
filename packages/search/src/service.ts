@@ -200,6 +200,9 @@ export class SearchService {
 
     // Collect successful results, log failures
     const allResults: SearchResult[] = []
+    for (const result of results) {
+      if (result.status === 'rejected' && isEncryptionUnavailableError(result.reason)) throw result.reason
+    }
     for (let i = 0; i < results.length; i++) {
       const result = results[i]
       if (result.status === 'fulfilled') {

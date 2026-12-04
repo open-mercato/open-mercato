@@ -4,6 +4,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fields/normalize'
 import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-runner'
@@ -663,6 +665,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
             const decrypted = await decryptPayload(CUSTOMER_INTERACTION_ENTITY_ID, row, auth.tenantId, rowOrganizationId)
             return { ...row, ...decrypted }
           } catch (err) {
+            if (isEncryptionUnavailableError(err)) throw err
             logger.error('error decrypting list candidate', { component: 'interactions.GET', err })
             return row
           }
@@ -866,7 +869,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return crudHttpErrorResponse(err)
     }
     if (err instanceof z.ZodError) {
       return NextResponse.json(

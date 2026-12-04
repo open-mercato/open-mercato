@@ -7,6 +7,7 @@ import { applyIndexDocEnrichers, type IndexDocEnrichmentTarget } from './doc-enr
 import { passesSearchTokenIndexGates, resolveSearchTokenIndexGates } from './search-entity-policy'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 
 const logger = createLogger('query_index').child({ component: 'reindex-batch' })
@@ -347,6 +348,11 @@ export async function upsertIndexBatch(
         // Only affects the search tokens built below; the indexed document itself is
         // unharmed, so the row still counts as written.
         logger.warn('Failed to decrypt index document for search tokens', { entityType, recordId })
+        reportTelemetryError(decryptError, {
+          module: 'query_index',
+          code: 'query_index.reindex_batch_decrypt_failed',
+          attributes: { entityType },
+        })
         guardCiphertext = true
         await recordIndexerError(
           { db },
