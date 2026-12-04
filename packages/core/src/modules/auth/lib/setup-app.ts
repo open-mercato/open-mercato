@@ -266,6 +266,67 @@ export async function setupInitialTenant(
     }
   }
 
+  const prepareNewTenantUsers = async () => {
+    const passwordHash = await resolvePasswordHash(primaryUser)
+    const baseUsers: Array<{
+      email: string
+      roles: string[]
+      name?: string | null
+      passwordHash?: string | null
+      generatedPassword?: string | null
+    }> = [
+      { email: primaryUser.email, roles: primaryRoles, name: resolvePrimaryName(primaryUser) },
+    ]
+    if (includeDerivedUsers) {
+      const adminOverride = readEnvValue(DERIVED_EMAIL_ENV.admin)
+      const employeeOverride = readEnvValue(DERIVED_EMAIL_ENV.employee)
+      const adminEmail = adminOverride ?? `admin@${DEFAULT_DERIVED_EMAIL_DOMAIN}`
+      const employeeEmail = employeeOverride ?? `employee@${DEFAULT_DERIVED_EMAIL_DOMAIN}`
+      const envAdminPwd = readEnvValue('OM_INIT_ADMIN_PASSWORD')
+      const envEmployeePwd = readEnvValue('OM_INIT_EMPLOYEE_PASSWORD')
+      const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+      const allowDemo = options.allowDemoDerivedPasswords === true
+      if (isProduction && !allowDemo) {
+        const missing: string[] = []
+        if (!envAdminPwd) missing.push('OM_INIT_ADMIN_PASSWORD')
+        if (!envEmployeePwd) missing.push('OM_INIT_EMPLOYEE_PASSWORD')
+        if (missing.length) {
+          throw new DerivedUserPasswordRequiredError(missing)
+        }
+      }
+      // In non-production, fall back to the well-known DEMO_DERIVED_PASSWORD so
+      // local dev workflows stay predictable (admin@/employee@ login with the
+      // documented demo password). In production we either have env-supplied
+      // values, or — for opt-in --include-demo-users flows — we generate a
+      // random one-time password and surface it via `generatedPassword` so the
+      // operator can capture it. Production callers without env vars and
+      // without the opt-in already threw above.
+      const fallbackAdminPwd = isProduction ? generateDerivedPassword() : DEMO_DERIVED_PASSWORD
+      const fallbackEmployeePwd = isProduction ? generateDerivedPassword() : DEMO_DERIVED_PASSWORD
+      const adminPasswordPlain = envAdminPwd ?? fallbackAdminPwd
+      const employeePasswordPlain = envEmployeePwd ?? fallbackEmployeePwd
+      const passwordSchema = buildPasswordSchema()
+      if (envAdminPwd || isProduction) passwordSchema.parse(adminPasswordPlain)
+      if (envEmployeePwd || isProduction) passwordSchema.parse(employeePasswordPlain)
+      const adminPasswordHash = await hashProvisionedPassword(adminPasswordPlain)
+      const employeePasswordHash = await hashProvisionedPassword(employeePasswordPlain)
+      addUniqueBaseUser(baseUsers, {
+        email: adminEmail,
+        roles: ['admin'],
+        passwordHash: adminPasswordHash,
+        generatedPassword: envAdminPwd ? null : adminPasswordPlain,
+      })
+      addUniqueBaseUser(baseUsers, {
+        email: employeeEmail,
+        roles: ['employee'],
+        passwordHash: employeePasswordHash,
+        generatedPassword: envEmployeePwd ? null : employeePasswordPlain,
+      })
+    }
+    return { passwordHash, baseUsers }
+  }
+  const preparedNewTenantUsers = existingUser ? null : await prepareNewTenantUsers()
+
   const newTenantId = existingUser ? null : randomUUID()
   const pinnedTenantId = existingUser ? normalizeTenantId(existingUser.tenantId ?? null) ?? null : newTenantId
   const setupEncryption = isTenantDataEncryptionEnabled()
@@ -324,62 +385,8 @@ export async function setupInitialTenant(
     })
 
     if (!existingUser) {
-      const passwordHash = await resolvePasswordHash(primaryUser)
-      const baseUsers: Array<{
-        email: string
-        roles: string[]
-        name?: string | null
-        passwordHash?: string | null
-        generatedPassword?: string | null
-      }> = [
-        { email: primaryUser.email, roles: primaryRoles, name: resolvePrimaryName(primaryUser) },
-      ]
-      if (includeDerivedUsers) {
-        const adminOverride = readEnvValue(DERIVED_EMAIL_ENV.admin)
-        const employeeOverride = readEnvValue(DERIVED_EMAIL_ENV.employee)
-        const adminEmail = adminOverride ?? `admin@${DEFAULT_DERIVED_EMAIL_DOMAIN}`
-        const employeeEmail = employeeOverride ?? `employee@${DEFAULT_DERIVED_EMAIL_DOMAIN}`
-        const envAdminPwd = readEnvValue('OM_INIT_ADMIN_PASSWORD')
-        const envEmployeePwd = readEnvValue('OM_INIT_EMPLOYEE_PASSWORD')
-        const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
-        const allowDemo = options.allowDemoDerivedPasswords === true
-        if (isProduction && !allowDemo) {
-          const missing: string[] = []
-          if (!envAdminPwd) missing.push('OM_INIT_ADMIN_PASSWORD')
-          if (!envEmployeePwd) missing.push('OM_INIT_EMPLOYEE_PASSWORD')
-          if (missing.length) {
-            throw new DerivedUserPasswordRequiredError(missing)
-          }
-        }
-        // In non-production, fall back to the well-known DEMO_DERIVED_PASSWORD so
-        // local dev workflows stay predictable (admin@/employee@ login with the
-        // documented demo password). In production we either have env-supplied
-        // values, or — for opt-in --include-demo-users flows — we generate a
-        // random one-time password and surface it via `generatedPassword` so the
-        // operator can capture it. Production callers without env vars and
-        // without the opt-in already threw above.
-        const fallbackAdminPwd = isProduction ? generateDerivedPassword() : DEMO_DERIVED_PASSWORD
-        const fallbackEmployeePwd = isProduction ? generateDerivedPassword() : DEMO_DERIVED_PASSWORD
-        const adminPasswordPlain = envAdminPwd ?? fallbackAdminPwd
-        const employeePasswordPlain = envEmployeePwd ?? fallbackEmployeePwd
-        const passwordSchema = buildPasswordSchema()
-        if (envAdminPwd || isProduction) passwordSchema.parse(adminPasswordPlain)
-        if (envEmployeePwd || isProduction) passwordSchema.parse(employeePasswordPlain)
-        const adminPasswordHash = await hashProvisionedPassword(adminPasswordPlain)
-        const employeePasswordHash = await hashProvisionedPassword(employeePasswordPlain)
-        addUniqueBaseUser(baseUsers, {
-          email: adminEmail,
-          roles: ['admin'],
-          passwordHash: adminPasswordHash,
-          generatedPassword: envAdminPwd ? null : adminPasswordPlain,
-        })
-        addUniqueBaseUser(baseUsers, {
-          email: employeeEmail,
-          roles: ['employee'],
-          passwordHash: employeePasswordHash,
-          generatedPassword: envEmployeePwd ? null : employeePasswordPlain,
-        })
-      }
+      if (!preparedNewTenantUsers) throw new Error('[internal] New tenant users were not prepared')
+      const { passwordHash, baseUsers } = preparedNewTenantUsers
       await em.transactional(async (tem) => {
         const tenant = tem.create(Tenant, {
           ...(newTenantId ? { id: newTenantId } : {}),
