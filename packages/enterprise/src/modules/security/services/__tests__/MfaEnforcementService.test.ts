@@ -166,11 +166,16 @@ function createContext() {
 }
 
 const mockedFindOneWithDecryption = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
+const findUserWithDecryption = jest.fn<Promise<User | null>, []>()
 const mockedEmitSecurityEvent = emitSecurityEvent as jest.MockedFunction<typeof emitSecurityEvent>
 
 describe('MfaEnforcementService', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    findUserWithDecryption.mockReset()
+    mockedFindOneWithDecryption.mockImplementation((em, entity, where, options) =>
+      entity === User ? findUserWithDecryption() : em.findOne(entity, where, options),
+    )
   })
 
   test('isEnforced does not let an organisation exemption relax broader mandates', async () => {
@@ -269,7 +274,7 @@ describe('MfaEnforcementService', () => {
       row('tenant', EnforcementScope.TENANT, { allowedMethods: ['totp', 'passkey'], enforcementDeadline: early }),
       row('org', EnforcementScope.ORGANISATION, { allowedMethods: ['passkey', 'otp_email'], enforcementDeadline: late }),
     )
-    mockedFindOneWithDecryption.mockResolvedValue({ id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' } as User)
+    findUserWithDecryption.mockResolvedValue({ id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' } as User)
 
     const effective = await service.getEffectivePolicyForUser('user-1')
     expect(effective).toMatchObject({ id: 'org', isEnforced: true, allowedMethods: ['passkey'], enforcementDeadline: early })
@@ -1113,8 +1118,8 @@ describe('MfaEnforcementService', () => {
 
   test('a tenantless account has no enrollment policy and missing accounts remain errors', async () => {
     const { service } = createContext()
-    mockedFindOneWithDecryption.mockResolvedValueOnce({ id: 'platform-staff', tenantId: null } as User)
-    mockedFindOneWithDecryption.mockResolvedValueOnce(null)
+    findUserWithDecryption.mockResolvedValueOnce({ id: 'platform-staff', tenantId: null } as User)
+    findUserWithDecryption.mockResolvedValueOnce(null)
 
     await expect(service.getEffectivePolicyForUser('platform-staff')).resolves.toBeNull()
     await expect(service.getEffectivePolicyForUser('missing-user')).rejects.toMatchObject({ statusCode: 404 })
@@ -1150,7 +1155,7 @@ describe('MfaEnforcementService', () => {
     }
 
     test('resolveEffectivePolicy ignores portal policies for the backoffice audience and vice versa', async () => {
-      const { service, policies } = createContext()
+      const { service, em, policies } = createContext()
       policies.push(
         policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }),
         policyRow({ id: 'backoffice-platform', audience: EnforcementAudience.BACKOFFICE, scope: EnforcementScope.PLATFORM }),
@@ -1161,6 +1166,19 @@ describe('MfaEnforcementService', () => {
         .resolves.toMatchObject({ id: 'backoffice-platform' })
       await expect(service.resolveEffectivePolicy('tenant-1', 'org-1', EnforcementAudience.PORTAL))
         .resolves.toMatchObject({ id: 'portal-tenant' })
+      expect(mockedFindOneWithDecryption).toHaveBeenCalledWith(
+        em,
+        MfaEnforcementPolicy,
+        {
+          audience: EnforcementAudience.PORTAL,
+          scope: EnforcementScope.ORGANISATION,
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          deletedAt: null,
+        },
+        { orderBy: { updatedAt: 'desc' } },
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
       await expect(service.isEnforced('tenant-2')).resolves.toMatchObject({ enforced: true, policy: { id: 'backoffice-platform' } })
     })
 
@@ -1174,7 +1192,7 @@ describe('MfaEnforcementService', () => {
     test('getEffectivePolicyForUser never sees a portal policy', async () => {
       const { service, policies } = createContext()
       policies.push(policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }))
-      mockedFindOneWithDecryption.mockResolvedValueOnce({ id: 'user-1', tenantId: 'tenant-1', organizationId: null } as User)
+      findUserWithDecryption.mockResolvedValueOnce({ id: 'user-1', tenantId: 'tenant-1', organizationId: null } as User)
 
       await expect(service.getEffectivePolicyForUser('user-1')).resolves.toBeNull()
     })

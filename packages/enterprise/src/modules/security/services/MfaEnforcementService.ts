@@ -144,7 +144,8 @@ function findPolicyByScope(
   organizationId: string | undefined,
   audience: EnforcementAudience,
 ): Promise<MfaEnforcementPolicy | null> {
-  return em.findOne(
+  return findOneWithDecryption(
+    em,
     MfaEnforcementPolicy,
     {
       audience,
@@ -156,6 +157,7 @@ function findPolicyByScope(
     {
       orderBy: { updatedAt: 'desc' },
     },
+    { tenantId: tenantId ?? null, organizationId: organizationId ?? null },
   )
 }
 
