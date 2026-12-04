@@ -1082,9 +1082,12 @@ describe('HybridQueryEngine', () => {
         })),
       },
     })
+    const em = buildEm(db)
+    const fallback = new BasicQueryEngine(em)
+    const fallbackQuery = jest.spyOn(fallback, 'query')
     const engine = new HybridQueryEngine(
-      buildEm(db),
-      { query: jest.fn() } as any,
+      em,
+      fallback,
       () => ({ emitEvent: jest.fn().mockResolvedValue(undefined) }),
       undefined,
       () => ({
@@ -1099,20 +1102,21 @@ describe('HybridQueryEngine', () => {
     const pageIds = async (dir: SortDir) => {
       const pages: string[][] = []
       for (const page of [1, 2, 3]) {
-        const result = await engine.query('customers:customer_entity', {
+        const result = await engine.query<{ id: string }>('customers:customer_entity', {
           fields: ['id', 'display_name'],
           organizationId: 'org1',
           tenantId: 't1',
           sort: [{ field: 'display_name', dir }],
           page: { page, pageSize: 2 },
         })
-        pages.push(result.items.map((item: any) => item.id))
+        pages.push(result.items.map(({ id }) => id))
       }
       return pages
     }
 
     expect(await pageIds(SortDir.Asc)).toEqual([['2', '4'], ['6', '5'], ['1', '3']])
     expect(await pageIds(SortDir.Desc)).toEqual([['3', '1'], ['5', '2'], ['4', '6']])
+    expect(fallbackQuery).not.toHaveBeenCalled()
   })
 
   test('sorts encrypted base fields in all-organization scope', async () => {
