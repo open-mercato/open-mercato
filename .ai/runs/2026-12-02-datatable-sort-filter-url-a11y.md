@@ -52,3 +52,10 @@ Resolve all open QA findings (`#11464` / `BUG-10156-4`, `#11465` / `BUG-10156-5`
 
 - [x] 3.1 Run full validation.commands gate and targeted Playwright integration suite locally — 0c4114913c
 - [x] 3.2 Run looped om-auto-review-pr --autofix and om-auto-qa-pr rounds (up to 6) until both pass cleanly with evidence — 0c4114913c
+
+### Phase 4: Resolve `main` merge conflicts and fix remaining hosted CI failures
+
+- [x] 4.1 Merge latest `origin/main` and resolve conflict in `packages/enterprise/src/modules/sso/backend/page.tsx` (picking up upstream fixes `#11544`, `#11539`, `#11449`) — 86f1cf5272
+- [x] 4.2 Fix WMS query-key loading indicator (`isPlaceholderData && isFetching`) while keeping `<DataTable>` mounted (#11465), align `TC-WMS-033`, and update SSO optimistic-lock test navigation mock — ded6248933
+- [ ] 4.3 Run full `validation.commands` gate and script tests locally
+- [ ] 4.4 Run `om-auto-review-pr 10156 --autofix` and apply any review fixes
