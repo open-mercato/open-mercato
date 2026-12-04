@@ -1,5 +1,7 @@
 {
   "storage_s3.errors.activeContentBlocked": "Das Hochladen aktiver Inhalte ist nicht erlaubt.",
+  "storage_s3.errors.credentialsUnavailable": "Die gespeicherten S3-Zugangsdaten können derzeit nicht gelesen werden. Versuchen Sie es in Kürze erneut.",
+  "storage_s3.errors.credentialsUndecryptable": "Die gespeicherten S3-Zugangsdaten können nicht geöffnet werden. Geben Sie sie in den Integrationseinstellungen erneut ein.",
   "storage_s3.errors.dangerousExecutable": "Ausführbare Dateitypen sind als Anhänge nicht erlaubt.",
   "storage_s3.errors.fileNotFound": "Datei nicht gefunden",
   "storage_s3.errors.fileRequired": "Das Feld „file“ ist erforderlich",

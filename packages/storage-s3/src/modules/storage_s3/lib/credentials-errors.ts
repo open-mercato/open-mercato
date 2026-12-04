@@ -1,0 +1,32 @@
+import { NextResponse } from 'next/server'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+
+const CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
+const RETRY_AFTER_SECONDS = '30'
+
+type Translate = (key: string, fallback: string) => string
+
+export function credentialsErrorResponse(error: unknown, t: Translate, tenantId: string): NextResponse {
+  const { code, reason } = (error ?? {}) as { code?: unknown; reason?: unknown }
+  if (code !== CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE || (reason !== 'no-dek' && reason !== 'undecryptable')) {
+    throw error
+  }
+  getTelemetryRuntime()?.reportError(error as Error, {
+    module: 'storage_s3',
+    code: 'storage_s3.credentials_unavailable',
+    attributes: { tenantId, reason },
+  })
+  if (reason === 'no-dek') {
+    return NextResponse.json(
+      { error: t('storage_s3.errors.credentialsUnavailable', 'Stored S3 credentials cannot be read right now. Try again shortly.') },
+      { status: 503, headers: { 'Retry-After': RETRY_AFTER_SECONDS } },
+    )
+  }
+  return NextResponse.json(
+    {
+      error: t('storage_s3.errors.credentialsUndecryptable', 'Stored S3 credentials cannot be opened. Re-enter them in the integration settings.'),
+      code: 'CREDENTIALS_UNDECRYPTABLE',
+    },
+    { status: 409 },
+  )
+}
