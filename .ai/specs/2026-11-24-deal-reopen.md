@@ -1,26 +1,24 @@
 # Reopen a closed CRM deal
 
-Extends: .ai/specs/2026-10-22-crm-deal-closure-integrity.md
+Extends the [CRM deal closure integrity spec](2026-10-22-crm-deal-closure-integrity.md).
 
 ## 📝 TLDR
 
-CRM operators need to recover deals closed by mistake. Add a **Reopen deal** action on the deal detail page. Operators with `sales.reopen` can return a closed deal to an open stage in its current pipeline.
+[PR #10553](https://github.com/open-mercato/open-mercato/pull/10553) implemented and merged **Reopen deal** on November 30, 2026. Authorized CRM operators can return an eligible closed deal to active work from its detail page. This is the source design for the [archived capability](capabilities/crm-deal-reopen.md). The [implementation record](../runs/2026-11-24-deal-reopen.md) tracks the completed steps.
 
 ## 📝 Problem Statement
 
-The Lost confirmation refers to `sales.reopen`, but Customers registers no such permission. The detail page renders the Close deal control for open deals and offers no equivalent action for closed deals. [Issue #4330](https://github.com/open-mercato/open-mercato/issues/4330)
+Before #10553, the Lost confirmation referred to `sales.reopen` without a registered Customers permission or a dedicated action in the deal detail header. Operators needed a permission-gated action that updated the status, stage and stored loss details together. [Issue #4330](https://github.com/open-mercato/open-mercato/issues/4330)
 
-The closure integrity spec describes reopening through a stage transition. Current code can accept ordinary status updates, but has no permission-gated action that updates the status, stage and stored loss details together. The tenant vocabulary and actual close-date work have independent delivery paths. Use the shipping status classifier and leave the forward integration to those changes. [Status vocabulary PR #9815](https://github.com/open-mercato/open-mercato/pull/9815) · [Actual close-date spec PR #10547](https://github.com/open-mercato/open-mercato/pull/10547)
+The design follows the record-level placement of Dynamics 365 Sales, where operators can see the current outcome before reopening the deal. [Dynamics 365 Sales guidance](https://learn.microsoft.com/en-us/dynamics365/sales/close-opportunity-won-lost-sales#reopen-a-closed-opportunity)
 
-Dynamics 365 uses a record-level Reopen Opportunity action. The same placement fits the existing deal detail header, where the operator can see the current outcome before acting. [Dynamics 365 Sales guidance](https://learn.microsoft.com/en-us/dynamics365/sales/close-opportunity-won-lost-sales#reopen-a-closed-opportunity)
+## Delivered design decisions
 
-## Resolved assumptions (autonomous defaults)
-
-| Question | Default | Rationale |
+| Question | Implemented behavior | Rationale |
 | --- | --- | --- |
-| Which stage receives the deal? | Let the operator choose an open stage in the current pipeline. A deal without a pipeline can reopen without a stage. If the pipeline has no open stage, explain why reopening is unavailable. | The chosen stage reflects where the work should resume. |
-| What does the permission cover? | Require both `customers.deals.manage` and `sales.reopen` for the dedicated action. Keep the permissions of existing generic deal update calls. | The issue asks for a gated action. Integrations already use generic status updates. |
-| Who receives the new grant? | Include it in the Customers admin defaults. Other roles can receive it explicitly. Existing wildcard grants resolve through standard ACL rules. | Administrators can delegate the action without granting additional access to every user who can edit deals. |
+| Which stage receives the deal? | The operator selects an open stage in the current pipeline. A deal without a pipeline reopens without a stage. When the pipeline has only terminal stages, the dialog explains why submission is disabled. | The operator chooses where to resume work. |
+| What does the permission cover? | The dedicated action requires both `customers.deals.manage` and `sales.reopen`. Generic deal updates retain their existing permissions. | Integrations already use generic status updates. |
+| Who receives the grant? | Customers admin defaults include `sales.reopen`. Other roles can receive it explicitly. Standard ACL wildcard matching applies. | Administrators can delegate reopening separately from general deal editing. |
 
 ## 📝 Delta
 
@@ -54,43 +52,37 @@ The confirmation SHALL describe the Lost transition and the availability of the 
 - WHEN an operator opens the Lost confirmation
 - THEN the warning refers to the Reopen deal action and its permission
 
-Frozen by: `packages/core/src/modules/customers/__integration__/TC-CRM-4330-deal-reopen.spec.ts`
+Frozen by [`TC-CRM-4330-deal-reopen.spec.ts`](../../packages/core/src/modules/customers/__integration__/TC-CRM-4330-deal-reopen.spec.ts).
 
 ## 📝 Architecture
 
-The Customers module owns the action. Register the requested `sales.reopen` identifier in the Customers ACL registry so the deal workflow also works in deployments that omit the Sales module. Require both grants in the API metadata and the detail header. The deal detail response projects the viewer’s reopen permission against the deal’s tenant and organization. Its optional capability field stays in the per-request viewer block, outside the shared detail cache. The header uses this capability to decide visibility. The request's authenticated tenant and authorized organization filters govern both deal and destination queries.
+Customers owns and registers `sales.reopen`, including for deployments that omit the Sales module. The detail response resolves `viewer.canReopenDeal` against the deal's tenant and organization when the deal is closed. The optional flag lives in the request-specific viewer block outside the shared detail cache. The API independently authorizes access to the deal and action.
 
-Reuse the deal update command's write and undo logic with a server-side reopen intent. The ordinary deal input schema remains compatible. Within the write transaction, check the version and eligibility on the freshly locked deal row before changing it. Share the deal detail's terminal-stage label classifier with the server. A closed deal has an explicit outcome or a recognized terminal status, including legacy aliases. A neutral `closed` deal is eligible only through explicit operator confirmation. Undo uses the existing deal audit path to restore the previous state. A reopening emits the normal update and applicable stage transition side effects. Existing won/lost events continue to follow closure transitions.
+The `customers.deals.reopen` command reuses the deal update and undo logic with a server-side reopen intent. It locks and reloads the deal row inside the write transaction, then checks permission, version and eligibility. The detail header and command share the closed-deal classifier, which covers explicit outcomes and recognized closed statuses, including legacy aliases. Undo restores the previous deal state through the existing audit path. Reopening uses normal update events and records a stage transition when the destination stage changes.
 
 ## 📝 API Contracts
 
-Add `POST /api/customers/deals/reopen` with `{ id: UUID, pipelineStageId: UUID | null }` and a success response of `{ ok: true }`. Use a Zod schema and publish the OpenAPI operation. Treat this write as an update in the mutation-guard registry. Pass the destination and the derived open status and closure reset to mutation guards so conflict handling can compare the actual write. Only destination changes can alter the validated action input. A destination must resolve within the deal's tenant, organization and current pipeline. Clear the active outcome, loss reason and notes by setting the fields explicitly. A pipeline-free deal uses a null destination, with any legacy stage label cleared on the reopened record.
+`POST /api/customers/deals/reopen` accepts `{ id: UUID, pipelineStageId: UUID | null }` and returns `{ ok: true }` with operation metadata for the existing undo action. The route publishes an OpenAPI operation and invokes the mutation-guard registry as an update with the destination, the open status and the closure reset fields. Guard modifications may change the destination, which the command validates again.
 
-Use the same effective-pipeline resolver as deal detail to handle legacy stage IDs and labels. For those deals, stage selection uses the resolved pipeline and persists the canonical assignment. The action rejects invalid or terminal destinations, refuses records outside the authorized scope, and returns the platform's standard conflict shape for a stale version. Repeated submission after the record is open returns a state conflict without a second transition. Apply the command optimistic-lock check against the current deal and return operation metadata for the existing undo action.
+The command uses the same effective-stage resolver as deal detail for legacy pipeline assignments. It requires a valid open destination in the deal's tenant, organization and effective pipeline, and persists the resolved pipeline assignment. A pipeline-free deal uses a null destination and clears any legacy stage label. The command sets the status to `open` and clears `closureOutcome`, `lossReasonId` and `lossNotes`. It preserves the forecast close date. Out-of-scope deals return `404`, missing grants return `403`, and invalid or terminal destinations return `400`. A stale version or a repeated request after reopening returns `409`.
 
 ## 📝 UI/UX
 
-Use the same closed-deal classifier to show **Close deal** for open deals or **Reopen deal** for eligible closed deals in the header action slot. Reuse the shared dialog, controls and existing detail stage data. List open stages from the current pipeline. Require a destination when the deal has a pipeline. The dialog supports Escape, Cmd/Ctrl+Enter and the existing unsaved-edit confirmation. During submission disable the primary action. Refresh the detail, show a localized success message and report failures in the dialog or via the shared conflict UI. Translate the warning, action, dialog and errors for all shipped Customers locales.
-
-The deal detail page owns client state and uses the guarded mutation runner, scoped optimistic-lock header and shared API helper. The new API keeps record reads, authorization and writes on the server. The flow adds no global provider or initial fetch. Verify keyboard behavior and a settled header in the native browser test.
+The detail header offers **Close deal** on open deals and **Reopen deal** on eligible closed deals for authorized operators. The localized dialog uses the stages already loaded for deal detail and presents open destinations only. It uses the existing unsaved-edit confirmation, supports Escape and Cmd/Ctrl+Enter, and disables submission while the request is pending. The client sends the deal's version with the guarded mutation. A successful reopen shows a confirmation and reloads the detail. Errors use the shared conflict UI or a localized flash message.
 
 ## Migration & Backward Compatibility
 
-The endpoint and ACL feature are additive. Existing CRUD, import, AI and Kanban callers keep their current request and authorization contracts. The permission protects the dedicated action. The Lost dialog copy describes that specific action. There is no schema or data migration. Existing tenants can assign the new feature through role settings or sync the updated admin defaults with `yarn mercato auth sync-role-acls`. Existing `sales.*` and `*` grants can match the new ID. `customers.*` grants deal management and requires a separate reopen grant.
+The delivered endpoint and ACL feature are additive. Existing CRUD, import, AI and Kanban callers retain their request and authorization contracts. The change required no schema or data migration. Existing tenants can assign the new feature through role settings or sync the updated admin defaults with `yarn mercato auth sync-role-acls`. Existing `sales.*` and `*` grants can match the new ID. `customers.*` grants deal management and requires a separate reopen grant.
 
 ## 📝 Integration coverage
 
-Add self-contained fixtures and cleanup in `TC-CRM-4330-deal-reopen.spec.ts`. Cover a won and a legacy lost deal, an open stage selection, closure-field reset, an inferred legacy pipeline, a pipeline-free deal, persistence after reload, and undo. Exercise an ordinary deal update to confirm compatibility. Verify hidden UI and HTTP denial for a deal editor without the feature, mismatched stages, cross-scope IDs, stale versions, concurrent and sequential duplicate submissions and an all-terminal pipeline. Use the existing customer deal and ACL fixture helpers.
+The merged [API and browser regression suite](../../packages/core/src/modules/customers/__integration__/TC-CRM-4330-deal-reopen.spec.ts) covers the Lost warning, reopening a won deal with the keyboard, retaining the chosen stage after reload, an all-terminal pipeline, and reopening a pipeline-free legacy loss with closure-field reset and undo. It covers inferred legacy pipelines, invalid destinations, stale versions, concurrent and sequential duplicate requests, permission denial in the UI and API, cross-organization denial and a successful generic deal update by a user without the reopen grant.
 
-## Design review
+## Delivery and related work
 
-Independent scope review confirmed one independently shippable capability. The review identified the need for a server-only intent, a fresh row lock, shared pipeline resolution and a single classifier for the header actions. Those requirements are reflected above. Runtime validation is listed in the implementation plan.
+All deal-reopen delivery steps are complete in [#10553](https://github.com/open-mercato/open-mercato/pull/10553). The [status vocabulary change](https://github.com/open-mercato/open-mercato/pull/9815) and [actual close-date design](https://github.com/open-mercato/open-mercato/pull/10547) are tracked independently. There are no remaining implementation steps in this source design.
 
-## 📋 Implementation Plan
+## Changelog
 
-### Phase 1 — Ship the detail action
-
-1. Characterize the current Lost warning in a browser test on the unchanged application.
-2. Register the permission and wire the scoped, guarded endpoint through the deal update command. Add focused validation and native API coverage for eligibility, scoping, versioning and the returned state.
-3. Wire the deal detail action and localized dialog. Update the characterization test and cover denial, keyboard submission, refresh and the empty destination state.
-4. Archive the Delta into `.ai/specs/capabilities/crm-deal-reopen.md` and record native QA for the completed flow.
+- **2026-11-24** — Recorded the deal-reopen design for issue #4330.
+- **2026-12-04** — Reconciled the source design with #10553 and linked the archived capability and implementation record.
