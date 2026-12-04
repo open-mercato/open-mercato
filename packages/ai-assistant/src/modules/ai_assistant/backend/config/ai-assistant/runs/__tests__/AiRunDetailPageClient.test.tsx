@@ -6,7 +6,7 @@ import * as React from 'react'
 import { fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import en from '../../../../../i18n/en.json'
-import { AiRunDetailPageClient, groupRunSteps } from '../[id]/AiRunDetailPageClient'
+import { AiRunDetailPageClient, buildRunCitationsPayload, groupRunSteps } from '../[id]/AiRunDetailPageClient'
 import type { AgentRunDetailResponse } from '../../../../../components/agent-runs/agentRunsShared'
 
 const apiCallMock = jest.fn()
@@ -209,6 +209,44 @@ describe('AiRunDetailPageClient', () => {
     expect(container.querySelector('[data-agent-run-sources]')).toBeNull()
   })
 
+  it('splits cited entries into Sources and the rest into a collapsed Records read list', async () => {
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: buildDetail({
+        citations: [
+          { kind: 'record', ref: 'customers:customer_deal:d1', label: 'Acme deal', cited: true },
+          { kind: 'record', ref: 'customers:customer_deal:d2', label: 'Globex deal', cited: false },
+          { kind: 'record', ref: 'customers:customer_deal:d3', label: 'Initech deal', cited: false },
+        ],
+      }),
+    })
+    const { container } = renderWithProviders(<AiRunDetailPageClient id={RUN_ID} />, { dict })
+    expect(await screen.findByText(dict['ai_assistant.runs.detail.citations'])).toBeTruthy()
+    const sourcesList = container.querySelector('[data-ai-citations-sources] ol')
+    expect(sourcesList?.querySelectorAll('li')).toHaveLength(1)
+    expect(sourcesList?.textContent).toContain('Acme deal')
+    const toggle = screen.getByRole('button', { name: 'Records read (2)' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+    expect(container.querySelectorAll('[data-ai-citations-read] li')).toHaveLength(2)
+    expect(screen.getByText('Globex deal')).toBeTruthy()
+  })
+
+  it('omits the Sources heading on a fallback-only run where every entry is cited false', async () => {
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: buildDetail({
+        citations: [{ kind: 'record', ref: 'customers:customer_deal:d1', label: 'Acme deal', cited: false }],
+      }),
+    })
+    const { container } = renderWithProviders(<AiRunDetailPageClient id={RUN_ID} />, { dict })
+    expect(await screen.findByRole('button', { name: 'Records read (1)' })).toBeTruthy()
+    expect(screen.queryByText(dict['ai_assistant.runs.detail.citations'])).toBeNull()
+    expect(container.querySelector('[data-ai-citations-sources]')).toBeNull()
+  })
+
   it('renders the no-steps message when the run recorded no steps', async () => {
     const detail = buildDetail()
     apiCallMock.mockResolvedValue({ ok: true, status: 200, result: { ...detail, steps: [], toolCalls: [] } })
@@ -226,5 +264,23 @@ describe('groupRunSteps', () => {
     expect(groups.map((group) => group.stepIndex)).toEqual([0, 2])
     expect(groups[0].toolCalls.map((call) => call.id)).toEqual(['call-1', 'call-3'])
     expect(groups[1].step).toBeNull()
+  })
+})
+
+describe('buildRunCitationsPayload', () => {
+  it('keeps the historical single list when no entry carries a boolean cited flag', () => {
+    const entries = [{ kind: 'kb', ref: 'a' }, { kind: 'kb', ref: 'b', cited: 'yes' }]
+    expect(buildRunCitationsPayload(entries, 'Sources')).toEqual({ citations: entries, title: 'Sources' })
+  })
+
+  it('splits entries by the cited flag, treating unflagged entries as read', () => {
+    const cited = { kind: 'record', ref: 'a', cited: true }
+    const read = { kind: 'record', ref: 'b', cited: false }
+    const unflagged = { kind: 'record', ref: 'c' }
+    expect(buildRunCitationsPayload([read, cited, unflagged], 'Sources')).toEqual({
+      citations: [cited],
+      read: [read, unflagged],
+      title: 'Sources',
+    })
   })
 })
