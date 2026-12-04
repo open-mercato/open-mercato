@@ -48,7 +48,7 @@ describe('TOTP setup client errors', () => {
     const dictionary = locale === 'pl' ? pl : en
     await expect(response.json()).resolves.toEqual({ error: dictionary['security.api.errors.invalidTotpCode'] })
     await expect(provider.confirmSetup('user-1', setup.setupId, { code: '123456' })).resolves.toEqual({
-      metadata: {},
+      metadata: { lastAcceptedTimeStep: Math.floor(Date.now() / 30_000) },
       secret: setup.clientData.secret,
     })
     expect(validate).toHaveBeenCalledTimes(2)

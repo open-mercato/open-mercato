@@ -21,16 +21,18 @@ import type { CredentialsService } from '../../integrations/lib/credentials-serv
 import type { IntegrationStateService } from '../../integrations/lib/state-service'
 import type { IntegrationLogService } from '../../integrations/lib/log-service'
 import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { transactionNotFound } from './transaction-not-found'
 import { GatewayPaymentOperation, GatewaySessionInitialization, GatewayTransaction } from '../data/entities'
 import { canApplyManualAction, isValidTransition, resolveImpliedCaptureStatus, type ManualGatewayAction } from './status-machine'
 import { emitPaymentGatewayEvent } from '../events'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
-import { reconcileSessionAmountWithOrder, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
+import { reconcileSessionAmountWithOrder, resolveConflictTranslator, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
 import { decimalToNumber, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces, type CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
 import {
   alignCapturedAmountWithStatus,
   assertCaptureWithinRemainingExact,
+  assertNothingCapturedBeforeCancel,
   releaseCaptureAmountExact,
   reserveCaptureAmountExact,
   settleCapturedAmountExact,
@@ -67,6 +69,12 @@ function assertManualActionAllowed(action: ManualGatewayAction, transaction: Gat
   if (!canApplyManualAction(action, current)) {
     throw conflict(`Cannot ${action} a payment in status "${current}"`)
   }
+}
+
+function wasRetryableFailure(transaction: GatewayTransaction): boolean {
+  const { status } = readGatewayMetadata(transaction.gatewayMetadata)
+  if (typeof status !== 'string' || !transaction.gatewayStatus) return false
+  return getGatewayAdapter(transaction.providerKey)?.mapStatus(status, transaction.gatewayStatus) === 'pending'
 }
 
 type AdapterResultStatusOutcome = 'applied' | 'unchanged' | 'incompatible'
@@ -165,7 +173,8 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       scope,
     )
     if (!transaction) {
-      throw new Error('Transaction not found')
+      const translate = await resolveConflictTranslator()
+      throw transactionNotFound(translate('payment_gateways.errors.transactionNotFound', 'Transaction not found'))
     }
     return transaction
   }
@@ -183,7 +192,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     throw new Error('Transaction is missing provider session id')
   }
 
-  async function emitStatusEvent(status: UnifiedPaymentStatus, payload: Record<string, unknown>) {
+  async function emitStatusEvent(status: UnifiedPaymentStatus, payload: Record<string, unknown> & { tenantId: string; organizationId: string }) {
     type PaymentGatewayEventId = Parameters<typeof emitPaymentGatewayEvent>[0]
     const eventMap: Partial<Record<UnifiedPaymentStatus, PaymentGatewayEventId>> = {
       authorized: 'payment_gateways.payment.authorized',
@@ -194,7 +203,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     }
     const eventId = eventMap[status]
     if (!eventId) return
-    await emitPaymentGatewayEvent(eventId, payload)
+    await emitPaymentGatewayEvent(eventId, payload, { tenantId: payload.tenantId, organizationId: payload.organizationId })
   }
 
   async function writeTransactionLog(
@@ -346,11 +355,15 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           assertManualActionAllowed(input.action, current)
           if (toDecimal(current.capturedAmount ?? '0').gt(0)) {
             const translate = await resolvePaymentGatewayTranslator()
-            throw conflict(translate(
-              'payment_gateways.errors.cancelCaptureConflict',
-              'Cannot cancel a payment with captured funds or an outstanding capture reservation.',
-            ))
+            throw new CrudHttpError(409, {
+              code: 'payment_cancel_captured_funds',
+              error: translate(
+                'payment_gateways.errors.cancelCaptureConflict',
+                'Cannot cancel a payment with captured funds or an outstanding capture reservation.',
+              ),
+            })
           }
+          input.assertInitialAllowed?.(current)
           return invokeAndComplete(tx, current)
         })
         : await invokeAndComplete(em, transaction)
@@ -780,12 +793,18 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       scope: { organizationId: string; tenantId: string },
       operationId?: string,
     ): Promise<CancelResult> {
+      const translate = await resolveConflictTranslator()
       return executeManualOperation({
         action: 'cancel',
         transactionId,
         operationId,
         payload: { reason: reason ?? null },
         scope,
+        assertInitialAllowed: (transaction) => { assertNothingCapturedBeforeCancel(transaction, translate) },
+        beforeInvoke: async () => {
+          const current = await findTransactionOrThrow(transactionId, scope, em.fork())
+          assertNothingCapturedBeforeCancel(current, translate)
+        },
         invoke: ({ adapter, credentials, transaction, idempotencyKey }) => adapter.cancel({
           sessionId: readProviderSessionId(transaction),
           reason,
@@ -903,19 +922,21 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       const { transaction, previousStatus, impliedCaptureStatus, shouldApplyStatus } = await em.fork().transactional(async (tx) => {
         const locked = await findTransactionOrThrow(transactionId, scope, tx, { lockMode: LockMode.PESSIMISTIC_WRITE })
         const currentStatus = locked.unifiedStatus as UnifiedPaymentStatus
-        const implied = resolveImpliedCaptureStatus(currentStatus, update.unifiedStatus)
-        const canTransition = isValidTransition(currentStatus, update.unifiedStatus) || implied !== null
+        const recoverableFailure = currentStatus === 'failed' && wasRetryableFailure(locked)
+        const implied = resolveImpliedCaptureStatus(recoverableFailure ? 'pending' : currentStatus, update.unifiedStatus)
+        const recoversFailedPayment = recoverableFailure && update.unifiedStatus === 'captured'
+        const canTransition = isValidTransition(currentStatus, update.unifiedStatus) || implied !== null || recoversFailedPayment
         const applies = canTransition && update.unifiedStatus !== currentStatus
         if (applies) {
           if (implied) alignCapturedAmountWithStatus(locked, implied)
           locked.unifiedStatus = update.unifiedStatus
           alignCapturedAmountWithStatus(locked, update.unifiedStatus)
         }
-        if (update.providerStatus) {
-          locked.gatewayStatus = update.providerStatus
-        }
-        if (update.providerData) {
-          locked.gatewayMetadata = { ...readGatewayMetadata(locked.gatewayMetadata), ...update.providerData }
+        if (applies || !recoverableFailure) {
+          if (update.providerStatus) locked.gatewayStatus = update.providerStatus
+          if (update.providerData) {
+            locked.gatewayMetadata = { ...readGatewayMetadata(locked.gatewayMetadata), ...update.providerData }
+          }
         }
         if (update.webhookEvent) {
           const webhookLog = readWebhookLog(locked.webhookLog)
@@ -953,11 +974,13 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           previousStatus: impliedCaptureStatus ?? previousStatus,
         })
       }
+      const captureNotApplied = !shouldApplyStatus && update.unifiedStatus === 'captured'
+        && previousStatus !== 'captured' && previousStatus !== 'partially_refunded' && previousStatus !== 'refunded'
       await writeTransactionLog(
         transaction.providerKey,
         { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
         transaction.id,
-        shouldApplyStatus ? 'info' : 'warn',
+        shouldApplyStatus ? 'info' : captureNotApplied ? 'error' : 'warn',
         shouldApplyStatus ? 'Payment status synchronized from webhook' : 'Webhook received with no status transition',
         {
           previousStatus,
@@ -967,6 +990,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           eventType: update.webhookEvent?.eventType ?? null,
           idempotencyKey: update.webhookEvent?.idempotencyKey ?? null,
         },
+        captureNotApplied ? 'payment_gateways.webhook_capture_not_applied' : undefined,
       )
     },
 

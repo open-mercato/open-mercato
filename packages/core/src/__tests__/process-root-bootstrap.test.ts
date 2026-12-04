@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events'
+import * as kmsDriver from '@open-mercato/shared/lib/encryption/kms-driver'
 import { asValue, createContainer, type AwilixContainer } from 'awilix'
 import type { EventBus } from '@open-mercato/events'
 import { asScopedService, registerProcessEventSetup } from '@open-mercato/shared/lib/di/process-registrar'
@@ -65,6 +67,38 @@ it('keeps process infrastructure across generations and encryption bound to the 
   expect(firstRoot.resolve('kmsService')).toBe(secondRoot.resolve('kmsService'))
   expect(firstRoot.resolve('cache')).toBe(secondRoot.resolve('cache'))
   expect(firstRoot.resolve('rateLimiterService')).toBe(secondRoot.resolve('rateLimiterService'))
+})
+
+it('closes the KMS driver and preserves default termination or an existing shutdown handler', async () => {
+  const signals = new EventEmitter()
+  const owner = jest.fn()
+  signals.once('SIGINT', owner)
+  jest.spyOn(kmsDriver, 'prepareKmsDriver').mockResolvedValue({ kind: 'driver', id: 'example/a', edition: 'oss' })
+  const close = jest.spyOn(kmsDriver, 'closeKmsDriver').mockResolvedValue(undefined)
+  jest.spyOn(process, 'prependOnceListener').mockImplementation((event, listener) => {
+    signals.prependOnceListener(event, listener)
+    return process
+  })
+  const once = jest.spyOn(process, 'once')
+  jest.spyOn(process, 'listenerCount').mockImplementation((event) => signals.listenerCount(event))
+  const terminate = jest.spyOn(process, 'kill').mockReturnValue(true)
+  try {
+    await prepareProcessRoot(createContainer())
+    signals.emit('SIGINT')
+    await Promise.resolve()
+    expect(owner).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(terminate).not.toHaveBeenCalled()
+    signals.emit('SIGTERM')
+    await Promise.resolve()
+    expect(close).toHaveBeenCalledTimes(2)
+    expect(terminate).toHaveBeenCalledWith(process.pid, 'SIGTERM')
+  } finally {
+    const onExit = once.mock.calls.find(([event]) => event === 'beforeExit')
+    if (onExit) process.removeListener('beforeExit', onExit[1])
+    delete (globalThis as Record<symbol, unknown>)[Symbol.for('@open-mercato/core/kms-driver-shutdown')]
+    jest.restoreAllMocks()
+  }
 })
 
 it('pins facade delivery and nested ambient execution to its owner after creating a sibling', async () => {
@@ -262,4 +296,62 @@ it('resolves the search-delete indexer from the later legacy caller', async () =
   expect(firstIndexer.deleteRecord).not.toHaveBeenCalled()
   expect(secondIndexer.deleteRecord).toHaveBeenCalledWith(payload)
   await second.dispose()
+})
+
+it('hands inline subscribers the later legacy caller container, never the bootstrap one', async () => {
+  const observed: unknown[] = []
+  modulesMock.mockReturnValue([{
+    id: 'probe',
+    subscribers: [{
+      id: 'legacy-container-probe',
+      event: 'probe.created',
+      persistent: false,
+      handler: (_payload, context) => {
+        observed.push(context.container)
+        context.container?.register({ auth: asValue(`override-${context.resolve('identity')}`) })
+      },
+    }],
+  }])
+  const first = createContainer().register({ identity: asValue('first'), auth: asValue('first-auth') })
+  await bootstrap(first)
+  const cachedResolver = first.registrations.eventBus
+  const second = createContainer().register({
+    identity: asValue('second'),
+    auth: asValue('second-auth'),
+    eventBus: cachedResolver,
+  })
+
+  await second.resolve<EventBus>('eventBus').emit('probe.created', {})
+
+  expect(observed).toEqual([second])
+  expect(second.resolve('auth')).toBe('override-second')
+  expect(first.resolve('auth')).toBe('first-auth')
+  await first.dispose()
+  await second.dispose()
+})
+
+it('binds process-root subscriber containers to the resolving caller and forwards a queued-job container', async () => {
+  const root = createContainer()
+  const seen: unknown[] = []
+  registerProcessEventSetup(root, (bus) => {
+    bus.on('probe.created', (_payload, context) => { seen.push(context.container) })
+    bus.on('probe.queued', async (_payload, context) => {
+      seen.push(context.container)
+      await getRequestScopeContainer()?.resolve<EventBus>('eventBus').emit('probe.nested', {})
+    }, { persistent: true })
+    bus.on('probe.nested', (_payload, context) => { seen.push(context.resolve('identity')) })
+  })
+  await prepareProcessRoot(root)
+  const first = root.createScope().register({ identity: asValue('first') })
+  const second = root.createScope().register({ identity: asValue('second') })
+  const job = root.createScope().register({ identity: asValue('job') })
+
+  await first.resolve<EventBus>('eventBus').emit('probe.created', {})
+  await second.resolve<EventBus>('eventBus').emit('probe.created', {})
+  await runWithRequestScopeContainer(second, async () => {
+    await first.resolve<EventBus>('eventBus').dispatchQueued!('probe.queued', {}, undefined, job.resolve.bind(job), job)
+    expect(getRequestScopeContainer()).toBe(second)
+  })
+
+  expect(seen).toEqual([first, second, job, 'job'])
 })

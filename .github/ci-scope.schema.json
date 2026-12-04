@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/open-mercato/open-mercato/.github/ci-scope.schema.json",
+  "title": "CI scope",
+  "description": "Source of truth for the ci-* labels that steer CI. Read by scripts/ci/resolve-ci-scope.mts. See .ai/specs/2026-11-25-batch-merge-and-green-tag-release-process.md (CI labels and the scope file).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["default", "levels", "implies", "areas", "ignoredLabels", "fullSuitePatterns", "docsOnly", "packageScopedJobs"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "default": {
+      "description": "Level of a PR with no level label. 'scoped' is the affected-modules run of the prepare job: integration tests of the changed modules, skipped when no module changed.",
+      "enum": ["scoped"]
+    },
+    "levels": {
+      "description": "Level labels, lowest first. A label 'ci-<level>' raises the run to that level.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^ci-[a-z][a-z0-9-]*$" }
+    },
+    "implies": {
+      "description": "Labels that raise the run to at least the given level label. A key may end in '*' to match any label with that prefix (for example 'backport *').",
+      "type": "object",
+      "additionalProperties": { "type": "string", "pattern": "^ci-[a-z][a-z0-9-]*$" }
+    },
+    "areas": {
+      "description": "Area name to module directory names (the folder under <package>/src/modules/). The label 'ci-area:<name>' adds the area's modules and implies the lowest level. A module belongs to at most one area.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]*$" },
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+      }
+    },
+    "ignoredLabels": {
+      "description": "Existing labels with the ci- prefix that do not steer CI, so they are not reported as unknown.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^ci-" }
+    },
+    "fullSuitePatterns": {
+      "description": "Regular expressions over changed paths (joined with '|', like FULL_SUITE_PATTERN in ci.yml). A match runs the full suite whatever the labels say.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "docsOnly": {
+      "description": "Glob allow-list ('**' any depth, '*' within one path segment). When every changed path matches, the PR takes the docs lane. Never add a blanket '**/*.md'.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "packageScopedJobs": {
+      "description": "ci.yml job id to what it tests. On a pull_request below the full level, the job runs only when a non-docs, non-integration-spec file changed directly inside one of its packages (narrowed by modules when listed), a ci-area:* label covers one of its packages or modules, or a changed path matches one of its path globs; otherwise it finishes green with an 'out of scope' summary. Dependents of a changed package do not count. The full level (push, stabilize/*, ci-full, ci.yml edits, shared code) always runs it. The decision also lists the matched packages so ci.yml can run only their suites.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]*$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["packages", "paths"],
+        "properties": {
+          "packages": {
+            "description": "Workspace package names whose tests or code the job exercises.",
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "modules": {
+            "description": "Per package (a key of packages): the module directory names under <package>/src/modules/ that the job's suite for that package covers. A change in that package counts only when it is in one of these modules or outside src/modules/.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+            }
+          },
+          "paths": {
+            "description": "Globs (same syntax as docsOnly) for non-workspace files the job reads; a match runs every suite of the job.",
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    }
+  }
+}
