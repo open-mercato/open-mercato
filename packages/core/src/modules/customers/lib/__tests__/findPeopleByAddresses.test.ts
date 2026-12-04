@@ -4,8 +4,14 @@ import { encryptWithAesGcm, generateDek, hashForLookup, lookupHashCandidates } f
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { normalizeAddresses, findPeopleByAddresses, MATCH_CANDIDATE_LIMIT } from '../findPeopleByAddresses'
+import {
+  createInboundEmailContactLookup,
+  findPeopleByAddresses,
+  MATCH_CANDIDATE_LIMIT,
+  normalizeAddresses,
+} from '../findPeopleByAddresses'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
@@ -22,7 +28,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
   }
 })
 
-const findWithDecryptionMock = jest.mocked(findWithDecryption)
+const findWithDecryptionMock = findWithDecryption as unknown as jest.Mock
 const warn = jest.mocked(createLogger('customers').child({ component: 'blind-index-lookup' }).warn)
 const getEncryptedFieldNames = jest.fn()
 const em = {} as EntityManager
@@ -224,5 +230,139 @@ describe('findPeopleByAddresses', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be decrypted'), {
       ...scope, entityId: 'customers:customer_entity', column: 'primary_email', reason: 'undecryptable', count: 1,
     })
+  })
+})
+
+describe('createInboundEmailContactLookup', () => {
+  const em = {} as EntityManager
+  const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+  const unreadableEmail = [Buffer.alloc(12), Buffer.alloc(10), Buffer.alloc(16), 'v1']
+    .map((part) => typeof part === 'string' ? part : part.toString('base64'))
+    .join(':')
+
+  function mockEncryption() {
+    return {
+      isEnabled: jest.fn(() => true),
+      getEncryptedFieldNames: jest.fn(async () => ['primary_email']),
+      getDek: jest.fn(async (tenantId: string): Promise<TenantDek | null> => ({
+        tenantId,
+        key: Buffer.alloc(32).toString('base64'),
+        fetchedAt: Date.now(),
+      })),
+    }
+  }
+
+  beforeEach(() => {
+    findWithDecryptionMock.mockReset()
+  })
+
+  it('finds normalized email addresses beyond the interactive lookup cap with one scan per scope', async () => {
+    const people = Array.from({ length: 501 }, (_, index) => ({
+      id: `person-${String(index).padStart(3, '0')}`,
+      primaryEmail: `contact-${index}@example.com`,
+    }))
+    findWithDecryptionMock.mockImplementation(async (
+      _em: unknown,
+      _entity: unknown,
+      where: { id?: { $gt: string } },
+      options: { limit: number },
+    ) => people.filter(({ id }) => !where.id || id > where.id.$gt).slice(0, options.limit))
+
+    const lookup = createInboundEmailContactLookup(em)
+    await expect(Promise.all([
+      lookup(' CONTACT-500@example.com ', scope),
+      lookup('contact-0@example.com', scope),
+      lookup('unknown@example.com', scope),
+    ])).resolves.toEqual(['person-500', 'person-000', undefined])
+
+    expect(findWithDecryptionMock).toHaveBeenCalledTimes(6)
+    expect(findWithDecryptionMock).toHaveBeenLastCalledWith(
+      em,
+      expect.any(Function),
+      {
+        ...scope,
+        kind: 'person',
+        deletedAt: null,
+        primaryEmail: { $ne: null },
+        id: { $gt: 'person-499' },
+      },
+      {
+        fields: ['id', 'tenantId', 'organizationId', 'primaryEmail'],
+        orderBy: { id: 'ASC' },
+        limit: 100,
+        disableIdentityMap: true,
+      },
+      scope,
+    )
+  })
+
+  it('isolates positive and negative results by tenant and organization', async () => {
+    findWithDecryptionMock
+      .mockResolvedValueOnce([{ id: 'person-1', primaryEmail: 'ALICE@example.com' }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+    const lookup = createInboundEmailContactLookup(em)
+
+    await expect(lookup('alice@example.com', scope)).resolves.toBe('person-1')
+    await expect(lookup('alice@example.com', { ...scope, organizationId: 'org-2' })).resolves.toBeUndefined()
+    await expect(lookup('alice@example.com', { ...scope, tenantId: 'tenant-2' })).resolves.toBeUndefined()
+    await expect(lookup('alice@example.com', scope)).resolves.toBe('person-1')
+    expect(findWithDecryptionMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('requires a valid address and an organization before reading contact records', async () => {
+    const lookup = createInboundEmailContactLookup(em)
+
+    await expect(lookup('not-an-email', scope)).resolves.toBeUndefined()
+    await expect(lookup('alice@example.com', { ...scope, organizationId: null })).resolves.toBeUndefined()
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('propagates a database failure and retries the scan on a later lookup', async () => {
+    const readError = new Error('database unavailable')
+    findWithDecryptionMock
+      .mockRejectedValueOnce(readError)
+      .mockResolvedValueOnce([{ id: 'person-1', primaryEmail: 'alice@example.com' }])
+    const lookup = createInboundEmailContactLookup(em)
+
+    await expect(lookup('alice@example.com', scope)).rejects.toBe(readError)
+    await expect(lookup('alice@example.com', scope)).resolves.toBe('person-1')
+  })
+
+  it('continues matching readable contacts when individual rows cannot decrypt', async () => {
+    findWithDecryptionMock.mockResolvedValue([
+      { id: 'person-1', primaryEmail: unreadableEmail },
+      { id: 'person-2', primaryEmail: unreadableEmail },
+      { id: 'person-3', primaryEmail: 'alice@example.com' },
+    ])
+    const encryption = mockEncryption()
+    const lookup = createInboundEmailContactLookup(em, encryption)
+
+    await expect(lookup('alice@example.com', scope)).resolves.toBe('person-3')
+    await expect(lookup('unknown@example.com', scope)).resolves.toBeUndefined()
+    expect(encryption.getDek).toHaveBeenCalledTimes(1)
+    expect(encryption.getDek).toHaveBeenCalledWith(scope.tenantId)
+  })
+
+  it('retries the lookup after the tenant key becomes available', async () => {
+    findWithDecryptionMock
+      .mockResolvedValueOnce([{ id: 'person-1', primaryEmail: unreadableEmail }])
+      .mockResolvedValueOnce([{ id: 'person-1', primaryEmail: 'alice@example.com' }])
+    const encryption = mockEncryption()
+    encryption.getDek.mockImplementationOnce(async () => null)
+    const lookup = createInboundEmailContactLookup(em, encryption)
+
+    await expect(lookup('alice@example.com', scope)).rejects.toThrow('CRM contact email decryption is unavailable')
+    await expect(lookup('alice@example.com', scope)).resolves.toBe('person-1')
+  })
+
+  it('keeps unresolved ciphertext retryable when the email decryption policy is missing', async () => {
+    findWithDecryptionMock.mockResolvedValue([{ id: 'person-1', primaryEmail: unreadableEmail }])
+    const encryption = mockEncryption()
+    encryption.getEncryptedFieldNames.mockResolvedValueOnce(['display_name'])
+    const lookup = createInboundEmailContactLookup(em, encryption)
+
+    await expect(lookup('alice@example.com', scope)).rejects.toThrow('CRM contact email decryption is unavailable')
+    expect(encryption.getDek).not.toHaveBeenCalled()
   })
 })

@@ -160,7 +160,7 @@
     "eslint-config-next": "16.4.1",
     "jest": "^30.4.2",
     "jest-environment-jsdom": "^30.4.1",
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "^7.1.0",
     "tailwindcss": "^4.3.2",
     "ts-morph": "^28.0.0",
     "ts-jest": "^29.4.12",
@@ -177,7 +177,7 @@
   "resolutions": {
     "lodash": "4.18.1",
     "lodash-es": "4.18.1",
-    "node-forge": "1.4.3",
+    "node-forge": "1.4.4",
     "sharp": "0.35.5",
     "zod": "4.6.6"
   },
