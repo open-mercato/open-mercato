@@ -79,6 +79,8 @@ async function handleCallback(req: Request): Promise<NextResponse> {
       expires: result.sessionExpiresAt,
     })
 
+    res.cookies.set('om_selected_org', '', { path: '/', maxAge: 0 })
+    res.cookies.set('om_selected_tenant', '', { path: '/', maxAge: 0 })
     res.cookies.set('sso_state', '', { path: '/', maxAge: 0 })
 
     return res

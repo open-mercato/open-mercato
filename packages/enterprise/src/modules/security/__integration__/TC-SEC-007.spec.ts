@@ -56,11 +56,11 @@ test.describe('TC-SEC-007: Admin MFA reset and status reporting', () => {
   // until #5307 lands a virtual authenticator. They stay in place as the blueprint for that work.
   // Everything above the skip runs and can still fail.
   test('reports user MFA status, enforces sudo for reset, and leaves unrelated users unchanged', async ({ request }) => {
-    const targetUser = await createUserFixture(request, adminToken, { password: 'Valid1!Pass' })
+    const targetUser = await createUserFixture(request, adminToken)
     await deleteUserFixture(request, adminToken ?? null, targetUserId)
     targetUserId = targetUser.id
 
-    const controlUser = await createUserFixture(request, adminToken, { password: 'Valid1!Pass' })
+    const controlUser = await createUserFixture(request, adminToken)
     await deleteUserFixture(request, adminToken ?? null, controlUserId)
     controlUserId = controlUser.id
 

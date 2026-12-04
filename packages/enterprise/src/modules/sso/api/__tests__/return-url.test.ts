@@ -58,6 +58,38 @@ describe('SSO redirect boundaries', () => {
       expect(response.cookies.get('sso_state')?.value).toBe('')
     })
 
+    const selectionCookies = 'om_selected_org=previous-org; om_selected_tenant=previous-tenant'
+    const callbackUrl = 'https://app.example/api/sso/callback/oidc'
+
+    it('expires the prior workspace selection on successful sign-in', async () => {
+      const params = new URLSearchParams({ code: 'code', state: 'state' })
+      const headers = { cookie: `sso_state=encrypted-state; ${selectionCookies}` }
+      const request = method === 'POST'
+        ? new Request(callbackUrl, { method, headers, body: params })
+        : new Request(`${callbackUrl}?${params}`, { headers })
+
+      const response = await callback(request)
+
+      expect(response.status).toBe(307)
+      expect(response.headers.get('location')).toBe('https://app.example/backend')
+      expect(response.cookies.get('auth_token')?.value).toBe('auth-token')
+      expect(response.cookies.get('session_token')?.value).toBe('session-token')
+      expect(response.cookies.get('om_selected_org')).toMatchObject({ value: '', path: '/', maxAge: 0 })
+      expect(response.cookies.get('om_selected_tenant')).toMatchObject({ value: '', path: '/', maxAge: 0 })
+    })
+
+    it('preserves the prior workspace selection when sign-in is refused', async () => {
+      const response = await callback(new Request(`${callbackUrl}?error=access_denied`, {
+        method, headers: { cookie: `sso_state=encrypted-state; ${selectionCookies}` },
+      }))
+
+      expect(response.headers.get('location')).toBe('https://app.example/login?error=sso_idp_error')
+      expect(response.cookies.get('auth_token')).toBeUndefined()
+      expect(response.cookies.get('session_token')).toBeUndefined()
+      expect(response.cookies.get('om_selected_org')).toBeUndefined()
+      expect(response.cookies.get('om_selected_tenant')).toBeUndefined()
+    })
+
     it('preserves safe redirect paths, queries and fragments', async () => {
       mockHandleOidcCallback.mockResolvedValueOnce({
         redirectUrl: '/backend//orders?next=//reference#details', token: 'auth-token',
