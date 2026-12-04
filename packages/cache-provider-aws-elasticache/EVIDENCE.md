@@ -22,7 +22,17 @@ Deployment: ElastiCache Valkey 8.2.0, `cache.t4g.micro`, one node, cluster mode 
 | Connection older than the 15-minute token lifetime | passed: one client kept for 22 minutes, a set + get every 30 s, 44/44 succeeded, including every operation after 900 s |
 | Reconnect after forced disconnect (node reboot at minute 17) | passed: one redacted `connection error; the client is reconnecting` warning, next operation 24 s after the restart succeeded, 0 failed operations |
 | Runner role without `elasticache:Connect` | denied as expected: provider `unavailable` (`failed to initialize`); warnings carried only the error class (`ReplyError`), no endpoint, user or token |
-| Failover to a new primary | not run (single-node deployment) |
+| Failover to a new primary | passed on a separate two-node Multi-AZ deployment (see below) |
+
+Failover drill, same day, separate deployment: Valkey 8.2.0, two `cache.t4g.micro` nodes in two availability zones, automatic failover and Multi-AZ on, same user, access string and runner role.
+
+| Check | Result |
+|---|---|
+| `test:live` on the two-node deployment | passed: 15 passed, 0 failed, 0 skipped |
+| `TestFailover` with a client already connected (set + get every 2 s) | operations failed with `unavailable` for 44 s (8 failed of 345 in the run), starting 2 s after the API call; ElastiCache reported the failover complete after 21 s; the same client recovered 25 s later without a restart and kept working |
+| New client created during the failover | initialization failed (`unavailable`, then `timeout` after 10 s) until the new primary was reachable, then succeeded at the same moment as the existing client |
+
+Plan for roughly 45 s of cache errors during a primary failover: callers must tolerate a temporarily unavailable cache.
 
 Evidence file `aws-valkey-node-cmd-disabled-iam-tls.json`: `status: passed`, `reason: null`, tests total 15 / passed 15 / failed 0 / skipped 0.
 

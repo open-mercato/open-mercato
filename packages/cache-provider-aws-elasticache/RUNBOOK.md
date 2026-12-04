@@ -45,7 +45,7 @@ Manual drills (approval required): connection older than the 15-minute token lif
 
 Evidence `<profile>.json`: package, version, profile id, status, stable reason code, date, runner reference, test totals — nothing else. Attach engine version and client versions (`ioredis`, `@smithy/signature-v4`, `@aws-sdk/credential-provider-node`). Promote only on `passed` with zero failed/skipped. Re-run after SDK, signing, routing or wire changes.
 
-Current record: `aws-valkey-node-cmd-disabled-iam-tls` — **passed**, 2026-12-04 (15/15, plus the token-lifetime, reconnect and denied-access drills; failover not run). See [EVIDENCE.md](EVIDENCE.md#live-run-2026-12-04).
+Current record: `aws-valkey-node-cmd-disabled-iam-tls` — **passed**, 2026-12-04 (15/15, plus the token-lifetime, reconnect, denied-access and failover drills; about 45 s of `unavailable` during failover, then automatic recovery). See [EVIDENCE.md](EVIDENCE.md#live-run-2026-12-04).
 
 ## 5. Cleanup
 
