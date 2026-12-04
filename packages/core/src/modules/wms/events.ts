@@ -48,6 +48,7 @@ const events = [
   { id: 'wms.pick_task.shorted', label: 'Pick Task Shorted', entity: 'pick_task', category: 'lifecycle' },
   { id: 'wms.pick_task.cancelled', label: 'Pick Task Cancelled', entity: 'pick_task', category: 'lifecycle' },
   { id: 'wms.packing.created', label: 'Packing Task Created', entity: 'packing_task', category: 'lifecycle' },
+  { id: 'wms.packing.completed', label: 'Packing Task Completed', entity: 'packing_task', category: 'lifecycle' },
 ] as const
 
 export const eventsConfig = createModuleEvents({

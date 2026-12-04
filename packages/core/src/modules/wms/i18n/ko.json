@@ -57,6 +57,8 @@
   "wms.audit.pickTask.confirm": "피킹 작업 확정",
   "wms.audit.pickTask.short": "피킹 작업 부족 처리",
   "wms.audit.pickTask.cancel": "피킹 작업 취소",
+  "wms.audit.packingTask.start": "포장 작업 시작",
+  "wms.audit.packingTask.complete": "포장 작업 완료",
   "wms.backend.asns.actions.create": "사전 출하 통지 생성",
   "wms.backend.asns.actions.open": "입고 열기",
   "wms.backend.asns.actions.putawayQueue": "적치 대기열",

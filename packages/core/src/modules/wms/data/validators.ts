@@ -846,3 +846,30 @@ export type PickTaskConfirmInput = z.infer<typeof pickTaskConfirmSchema>
 export type PickTaskShortInput = z.infer<typeof pickTaskShortSchema>
 export type PickTaskCancelInput = z.infer<typeof pickTaskCancelSchema>
 export type PickOrderCancellationInput = z.infer<typeof pickOrderCancellationSchema>
+
+const packingTaskStatusSchema = z.enum(['open', 'in_progress', 'done', 'shipped'])
+
+export const packingTaskListQuerySchema = z.object({
+  page: z.coerce.number().min(1).default(1),
+  pageSize: z.coerce.number().min(1).max(100).default(25),
+  search: z.string().optional(),
+  warehouseId: uuid().optional(),
+  pickWaveId: uuid().optional(),
+  salesOrderId: uuid().optional(),
+  status: packingTaskStatusSchema.optional(),
+  ids: z.string().optional(),
+  sortField: z.string().optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
+}).passthrough()
+
+export const packingTaskStartSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
+export const packingTaskCompleteSchema = scopedSchema.extend({
+  id: uuid(),
+  quantityPacked: z.unknown().optional(),
+})
+
+export type PackingTaskStartInput = z.infer<typeof packingTaskStartSchema>
+export type PackingTaskCompleteInput = z.infer<typeof packingTaskCompleteSchema>

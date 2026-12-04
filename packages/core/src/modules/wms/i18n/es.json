@@ -57,6 +57,8 @@
   "wms.audit.pickTask.confirm": "Confirmar tarea de picking",
   "wms.audit.pickTask.short": "Registrar faltante de picking",
   "wms.audit.pickTask.cancel": "Cancelar tarea de picking",
+  "wms.audit.packingTask.start": "Iniciar tarea de empaque",
+  "wms.audit.packingTask.complete": "Completar tarea de empaque",
   "wms.backend.asns.actions.create": "Crear aviso de envío",
   "wms.backend.asns.actions.open": "Abrir recepción",
   "wms.backend.asns.actions.putawayQueue": "Cola de ubicación",

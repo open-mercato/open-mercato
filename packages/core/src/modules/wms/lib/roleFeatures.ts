@@ -13,6 +13,7 @@ export const WMS_OPERATOR_FEATURES = [
   'wms.receive_inventory',
   'wms.cycle_count',
   'wms.execute_picks',
+  'wms.manage_packing',
 ] as const
 
 export const WMS_MANAGE_FEATURES = [
