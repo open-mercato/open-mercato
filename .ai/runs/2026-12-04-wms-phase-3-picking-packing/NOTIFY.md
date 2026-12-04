@@ -24,3 +24,8 @@
 - Commit `5020f21` stores `pack_location_id`, rejects a non-staging location on update, and adds the warehouse edit field with an on-hand warning.
 - Targeted tests: validators, WarehouseEditDialog, configuration.primaryWarehouse, configuration.packLocation — all passed.
 - Next: step 1.2, reject that location in ASN receive.
+
+## 2026-12-04T15:40:00Z — step 1.2 landed
+- Commit `03ed26f` makes ASN receive return `409 pack_location_not_inbound` when the target is the warehouse pack location. No stock is written.
+- Targeted tests: asn-receive-serial and asn-receive-putaway-lock passed (13).
+- Next: step 1.3, pick wave and pick task entities with draft CRUD.
