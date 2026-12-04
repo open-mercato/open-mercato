@@ -1133,6 +1133,23 @@
           "enumItems": [],
           "mappedType": "uuid"
         },
+        "parent_company_id": {
+          "name": "parent_company_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "size_bucket": {
           "name": "size_bucket",
           "type": "text",
@@ -1243,6 +1260,18 @@
         },
         {
           "columnNames": [
+            "parent_company_id",
+            "tenant_id",
+            "organization_id"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_companies_parent_company_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
             "id"
           ],
           "composite": false,
@@ -1274,6 +1303,19 @@
             "id"
           ],
           "referencedTableName": "public.customer_entities"
+        },
+        "customer_companies_parent_company_id_foreign": {
+          "columnNames": [
+            "parent_company_id"
+          ],
+          "constraintName": "customer_companies_parent_company_id_foreign",
+          "localTableName": "public.customer_companies",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.customer_entities",
+          "updateRule": "cascade",
+          "deleteRule": "restrict"
         }
       },
       "comment": null
@@ -3531,6 +3573,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "primary_phone_digits_hash": {
+          "name": "primary_phone_digits_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "renewal_quarter": {
           "name": "renewal_quarter",
           "type": "text",
@@ -3644,6 +3703,17 @@
           "composite": true,
           "constraint": false,
           "keyName": "customer_entities_org_tenant_kind_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "primary_phone_digits_hash",
+            "organization_id"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_entities_phone_digits_hash_org_idx",
           "primary": false,
           "unique": false
         },
