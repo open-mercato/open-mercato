@@ -1,23 +1,21 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-04T19:55:00Z
+**Last updated:** 2026-12-04T19:31:00Z
 **Branch:** feat/wms-phase-3-picking-packing
 **PR:** https://github.com/open-mercato/open-mercato/pull/11674
-**Current phase/step:** Phase 3 Step 3.4 (next)
-**Last commit:** 7031fae — feat(wms): ship packed stock and fulfill the reservation
+**Current phase/step:** Phase 4 Step 4.1 (next)
+**Last commit:** 0885c1e — feat(sales): reject delete and item changes on a claimed shipment
 
 ## What just happened
-- Step 3.3 adds `POST /api/wms/packing-tasks/:id/ship` and `wms.packing-tasks.ship`.
-- Status must be `done`. A missing `sales_shipment_id` returns `409 shipment_link_missing` before any balance write.
-- Each live line writes one `ship` movement (`ship:{packingTaskId}:{packingTaskLineId}`), from the pack location to nowhere, reference `so` / the sales order, metadata `packingTaskId`.
-- Pack on-hand and allocated fall by `quantity_packed`. Reservation quantity falls by the same amount and becomes `fulfilled` at zero. A reserved remainder on another bucket stays.
-- Replay of every stored line key returns the original movement ids and writes nothing, before the status check.
-- When this ship makes every packing task `shipped` and no pick is still open or in progress, the wave becomes `completed` and emits `wms.pick_wave.completed`. An open packing task on the same wave leaves it `in_progress`.
-- `label_status` is not read or changed. Ship does not load the sales shipment.
-- Targeted tests: packing-tasks.ship, packing-tasks, packing-tasks.link-shipment, invalidate-enricher-cache-coverage — 20 passed. Core `yarn typecheck` still reports the pre-existing pick-tasks, pick-waves, and packingShipmentLink errors; the new ship files are not in that list.
+- Step 3.4 guards `sales.shipments.delete` and `sales.shipments.update`.
+- Delete locks the shipment row. A set `wms_packing_task_id` returns `409 shipment_claimed` before any item or fulfilled-quantity write.
+- Update locks and re-reads that column only when submitted items differ in order line or quantity. The same 409 writes nothing, including notes sent in the same request.
+- Notes, tracking, dictionary status, and metadata still save when items are omitted or match, including `2` against stored `2.00`. The column is not cleared.
+- Created and claimed shipments are the same guard: both commands set the column.
+- Targeted tests: shipments.packing-link (11), plus service-lines, optimistic-lock, order cancellation, and undo — 37 passed across the five files.
 
 ## Next concrete action
-- Step 3.4: block delete and item changes after a shipment is claimed. Both created and claimed shipments return `409 shipment_claimed`. A metadata-only update still saves.
+- Step 4.1: request a label and record printed or failed for that request id. Emission of `wms.packing.label_requested` is gated by `wms_integration_shipping_shipments`. A callback for another `labelRequestId` writes nothing. `shipping_carriers` is soft-optional.
 
 ## Blockers / open questions
 - WMS inventory reservation and movement `idempotency_key` columns are on the entities and still have no migration. `yarn db:generate` keeps offering that migration plus a warehouse-assignment foreign-key rename. Do not fold it into a later step by accident; add it on its own when the branch is migrated.

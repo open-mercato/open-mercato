@@ -86,3 +86,9 @@
 - The wave becomes `completed` and emits `wms.pick_wave.completed` only when every packing task is shipped. `label_status` is ignored.
 - Targeted tests: packing-tasks.ship plus the packing and enricher-cache suites — 20 passed.
 - Next: step 3.4, block delete and item changes after a shipment is claimed.
+
+## 2026-12-04T19:31:00Z — step 3.4 landed
+- Commit `0885c1e` locks the shipment row and returns `409 shipment_claimed` for delete, and for an update whose items differ in order line or quantity, when `wms_packing_task_id` is set. Created and claimed shipments share that column.
+- The rejection writes nothing, so fulfilled quantities stay. Notes, tracking, dictionary status, and metadata still save when items are omitted or match the stored lines and quantities. The column stays.
+- Targeted tests: shipments.packing-link, shipments.service-lines, optimistic-lock, orderCancellation.bypass-guard, shipments.undo — 37 passed.
+- Next: step 4.1, request a label and record printed or failed for that request id.
