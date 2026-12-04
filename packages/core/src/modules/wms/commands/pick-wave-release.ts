@@ -14,6 +14,7 @@ import { E } from '#generated/entities.ids.generated'
 import {
   InventoryBalance,
   InventoryReservation,
+  PackingTask,
   PickTask,
   PickWave,
   Warehouse,
@@ -445,6 +446,16 @@ const cancelPickWaveCommand: CommandHandler<PickWaveCancelInput, { waveId: strin
         if (task) tasks.push(task)
       }
       if (tasks.some((task) => task.status !== 'open')) {
+        throw new CrudHttpError(409, { error: 'wave_cancel_blocked' })
+      }
+      const packingTasks = await findWithDecryption(
+        trx,
+        PackingTask,
+        { pickWave: wave.id, organizationId: scope.organizationId, deletedAt: null },
+        undefined,
+        scope,
+      )
+      if (packingTasks.length > 0) {
         throw new CrudHttpError(409, { error: 'wave_cancel_blocked' })
       }
       const reservationIds = [...new Set(tasks.map((task) => task.reservationId))].sort()

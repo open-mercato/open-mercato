@@ -46,6 +46,7 @@ const EVENTS_WITHOUT_ENRICHED_DATA = new Set([
   'wms.pick_task.completed',
   'wms.pick_task.shorted',
   'wms.pick_task.cancelled',
+  'wms.packing.created',
 ])
 
 describe('WMS inventory enricher cache invalidation coverage', () => {

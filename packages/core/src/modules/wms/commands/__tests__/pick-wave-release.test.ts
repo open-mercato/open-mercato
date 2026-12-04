@@ -2,7 +2,7 @@
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { InventoryBalance, InventoryReservation, PickTask, PickWave, Warehouse, WarehouseLocation } from '../../data/entities'
+import { InventoryBalance, InventoryReservation, PackingTask, PickTask, PickWave, Warehouse, WarehouseLocation } from '../../data/entities'
 import { emitWmsEvent } from '../../events'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -53,6 +53,7 @@ function createStore(overrides: {
   orderCancelledAt?: Date | null
   buckets?: Array<Record<string, unknown>>
   balances?: Array<Record<string, unknown>>
+  hasPackingTask?: boolean
 } = {}) {
   const warehouse = {
     id: WAREHOUSE_ID,
@@ -141,6 +142,9 @@ function createStore(overrides: {
   findWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: { sourceId?: string; pickWave?: string }) => {
     if (entity === InventoryReservation && where.sourceId === ORDER_ID && reservation.status === 'active') return [reservation]
     if (entity === PickTask) return tasks.filter((task) => task.pickWave === wave || task.deletedAt == null)
+    if (entity === PackingTask) {
+      return overrides.hasPackingTask ? [{ id: 'packing-1', deletedAt: null, salesOrderId: ORDER_ID }] : []
+    }
     return []
   })
 
@@ -290,5 +294,17 @@ describe('pick wave release and cancel', () => {
     expect(draft.wave.status).toBe('cancelled')
     expect(Number(draft.balances.get(BALANCE_ID)?.quantityReserved)).toBe(5)
     expect(draft.em.persist).not.toHaveBeenCalled()
+  })
+
+  it('blocks wave cancel when a packing task already exists', async () => {
+    const store = createStore({ hasPackingTask: true })
+    const ctx = createCtx(store.em)
+    await commandRegistry.get('wms.pick-waves.release')!.execute!(releaseInput('release-pack'), ctx)
+    store.wave.status = 'released'
+    await expect(
+      commandRegistry.get('wms.pick-waves.cancel')!.execute!({ tenantId: TENANT, organizationId: ORG, id: WAVE_ID }, ctx),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'wave_cancel_blocked' } })
+    expect(store.tasks[0]?.status).toBe('open')
+    expect(Number(store.balances.get(BALANCE_ID)?.quantityAllocated)).toBe(5)
   })
 })

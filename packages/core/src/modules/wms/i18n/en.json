@@ -56,6 +56,7 @@
   "wms.audit.pickTask.start": "Start pick task",
   "wms.audit.pickTask.confirm": "Confirm pick task",
   "wms.audit.pickTask.short": "Short pick task",
+  "wms.audit.pickTask.cancel": "Cancel pick task",
   "wms.backend.asns.actions.create": "Create ASN",
   "wms.backend.asns.actions.open": "Open receiving",
   "wms.backend.asns.actions.putawayQueue": "Putaway queue",

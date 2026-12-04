@@ -56,6 +56,7 @@
   "wms.audit.pickTask.start": "Kommissionieraufgabe starten",
   "wms.audit.pickTask.confirm": "Kommissionieraufgabe bestätigen",
   "wms.audit.pickTask.short": "Kommissionieraufgabe als Fehlmenge buchen",
+  "wms.audit.pickTask.cancel": "Kommissionieraufgabe stornieren",
   "wms.backend.asns.actions.create": "Lieferavis erstellen",
   "wms.backend.asns.actions.open": "Wareneingang öffnen",
   "wms.backend.asns.actions.putawayQueue": "Einlagerungswarteschlange",

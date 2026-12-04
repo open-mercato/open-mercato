@@ -830,9 +830,14 @@ export const pickTaskShortSchema = scopedSchema.extend({
   idempotencyKey: z.string().trim().min(1).max(200).optional(),
 })
 
+export const pickTaskCancelSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
 export type PickWaveReleaseInput = z.infer<typeof pickWaveReleaseSchema>
 export type PickWaveCancelInput = z.infer<typeof pickWaveCancelSchema>
 export type PickTaskAssignInput = z.infer<typeof pickTaskAssignSchema>
 export type PickTaskStartInput = z.infer<typeof pickTaskStartSchema>
 export type PickTaskConfirmInput = z.infer<typeof pickTaskConfirmSchema>
 export type PickTaskShortInput = z.infer<typeof pickTaskShortSchema>
+export type PickTaskCancelInput = z.infer<typeof pickTaskCancelSchema>

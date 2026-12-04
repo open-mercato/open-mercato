@@ -16,6 +16,8 @@ import {
   InventoryLot,
   InventoryMovement,
   InventoryReservation,
+  PackingTask,
+  PackingTaskLine,
   PickTask,
   PickWave,
   Warehouse,
@@ -23,10 +25,12 @@ import {
 } from '../data/entities'
 import {
   pickTaskAssignSchema,
+  pickTaskCancelSchema,
   pickTaskConfirmSchema,
   pickTaskShortSchema,
   pickTaskStartSchema,
   type PickTaskAssignInput,
+  type PickTaskCancelInput,
   type PickTaskConfirmInput,
   type PickTaskShortInput,
   type PickTaskStartInput,
@@ -40,6 +44,7 @@ import {
   type ReservationAllocationState,
 } from '../lib/reservationBuckets'
 import { withRequiredFeatures } from './featureGuard'
+import { returnAllocatedBucketsToReserved } from './inventory-actions'
 import {
   ensureOrganizationScope,
   ensureTenantScope,
@@ -292,15 +297,19 @@ async function waveTasks(em: EntityManager, scope: Scope, waveId: string, curren
   return tasks
 }
 
-function recomputeWaveStatus(wave: PickWave, tasks: PickTask[]) {
+const TERMINAL_PICK_STATUSES = new Set(['done', 'short', 'cancelled'])
+
+function recomputeWaveStatus(wave: PickWave, tasks: PickTask[], packingTasks: PackingTask[] = []) {
   if (wave.status === 'draft' || wave.status === 'cancelled') return
   const active = tasks.filter((task) => !task.deletedAt)
-  if (active.length === 0) return
-  if (active.every((task) => task.status === 'cancelled')) {
+  const livePacking = packingTasks.filter((task) => !task.deletedAt)
+  if (active.length === 0 && livePacking.length === 0) return
+  if (active.every((task) => task.status === 'cancelled') && livePacking.length === 0) {
     wave.status = 'cancelled'
     return
   }
-  if (active.some((task) => task.status === 'in_progress')) {
+  const packingStillOpen = livePacking.some((task) => task.status !== 'shipped')
+  if (active.some((task) => task.status === 'in_progress') || packingStillOpen) {
     wave.status = 'in_progress'
     return
   }
@@ -308,12 +317,79 @@ function recomputeWaveStatus(wave: PickWave, tasks: PickTask[]) {
     if (wave.status !== 'in_progress') wave.status = 'released'
     return
   }
-  const picked = active.reduce((sum, task) => sum + toNumber(task.quantityPicked), 0)
-  if (picked <= QUANTITY_EPSILON && active.every((task) => task.status === 'short' || task.status === 'cancelled')) {
-    wave.status = 'completed'
-    return
+  wave.status = 'completed'
+}
+
+async function loadWavePacking(em: EntityManager, scope: Scope, waveId: string) {
+  return findWithDecryption(
+    em,
+    PackingTask,
+    { pickWave: waveId, organizationId: scope.organizationId, deletedAt: null },
+    undefined,
+    scope,
+  )
+}
+
+async function ensureOrderPackingTask(
+  em: EntityManager,
+  scope: Scope,
+  wave: PickWave,
+  tasks: PickTask[],
+  orderId: string,
+  existing: PackingTask[],
+): Promise<PackingTask | null> {
+  const orderTasks = tasks.filter((task) => !task.deletedAt && task.salesOrderId === orderId)
+  if (orderTasks.length === 0 || orderTasks.some((task) => !TERMINAL_PICK_STATUSES.has(task.status))) return null
+  if (existing.some((task) => !task.deletedAt && task.salesOrderId === orderId)) return null
+  const picked = orderTasks.reduce((sum, task) => sum + toNumber(task.quantityPicked), 0)
+  if (picked <= QUANTITY_EPSILON) return null
+  const sample = orderTasks.find((task) => toNumber(task.quantityPicked) > QUANTITY_EPSILON) ?? orderTasks[0]
+  const warehouseId = relationId(sample.warehouse) ?? relationId(wave.warehouse)
+  if (!warehouseId) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
+  const packing = em.create(PackingTask, {
+    id: randomUUID(),
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    pickWave: wave,
+    warehouse: em.getReference(Warehouse, warehouseId),
+    salesOrderId: orderId,
+    salesShipmentId: null,
+    packLocationId: sample.packLocationId,
+    status: 'open',
+    labelStatus: 'none',
+    labelRequestId: null,
+  })
+  em.persist(packing)
+  for (const task of orderTasks) {
+    if (toNumber(task.quantityPicked) <= QUANTITY_EPSILON) continue
+    em.persist(em.create(PackingTaskLine, {
+      id: randomUUID(),
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      packingTask: packing,
+      pickTaskId: task.id,
+      catalogVariantId: task.catalogVariantId,
+      lotId: task.lotId ?? null,
+      serialNumber: task.serialNumber ?? null,
+      quantityPicked: canonicalQuantity(toNumber(task.quantityPicked)),
+      quantityPacked: '0',
+    }))
   }
-  wave.status = 'in_progress'
+  return packing
+}
+
+async function finishOrderOnWave(
+  em: EntityManager,
+  scope: Scope,
+  wave: PickWave,
+  task: PickTask,
+): Promise<PackingTask | null> {
+  const tasks = await waveTasks(em, scope, wave.id, task)
+  const packingTasks = await loadWavePacking(em, scope, wave.id)
+  const created = await ensureOrderPackingTask(em, scope, wave, tasks, task.salesOrderId, packingTasks)
+  if (created) packingTasks.push(created)
+  recomputeWaveStatus(wave, tasks, packingTasks)
+  return created
 }
 
 async function lockBalance(em: EntityManager, scope: Scope, balanceId: string) {
@@ -785,7 +861,7 @@ const confirmPickTaskCommand: CommandHandler<PickTaskConfirmInput, ConfirmRespon
       const { wave, task } = await lockParentThenTask(trx, ctx, parsed.id, scope)
       const key = `pick-confirm:${task.id}:${task.movementAttempt}`
       const stored = await findMovementByKey(trx, scope, key)
-      if (stored) return { replay: true as const, wave, task, movement: stored, reservation: null, source: null, pack: null, packCreated: false }
+      if (stored) return { replay: true as const, wave, task, movement: stored, reservation: null, source: null, pack: null, packCreated: false, packing: null }
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: 'wms.pickTask',
         resourceId: task.id,
@@ -828,10 +904,9 @@ const confirmPickTaskCommand: CommandHandler<PickTaskConfirmInput, ConfirmRespon
       })
       task.quantityPicked = canonicalQuantity(picked)
       task.status = 'done'
-      const tasks = await waveTasks(trx, scope, wave.id, task)
-      recomputeWaveStatus(wave, tasks)
+      const packing = await finishOrderOnWave(trx, scope, wave, task)
       await trx.flush()
-      return { replay: false as const, wave, task, movement, reservation, source, pack, packCreated }
+      return { replay: false as const, wave, task, movement, reservation, source, pack, packCreated, packing }
     })
     if (!outcome.replay && outcome.reservation && outcome.source && outcome.pack) {
       await emitUpdated(ctx, outcome.task, E.wms.pick_task)
@@ -872,6 +947,15 @@ const confirmPickTaskCommand: CommandHandler<PickTaskConfirmInput, ConfirmRespon
         tenantId: outcome.task.tenantId,
         organizationId: outcome.task.organizationId,
       }).catch(() => undefined)
+      if (outcome.packing) {
+        await emitWmsEvent('wms.packing.created', {
+          packingTaskId: outcome.packing.id,
+          pickWaveId: outcome.wave.id,
+          salesOrderId: outcome.packing.salesOrderId,
+          tenantId: outcome.packing.tenantId,
+          organizationId: outcome.packing.organizationId,
+        }).catch(() => undefined)
+      }
     }
     return { ok: true as const, movementId: outcome.movement.id, status: 'done' as const }
   },
@@ -908,7 +992,7 @@ const shortPickTaskCommand: CommandHandler<PickTaskShortInput, ShortResponse> = 
       const key = `pick-short:${task.id}:${pickedKey}:${task.movementAttempt}`
       if (picked <= QUANTITY_EPSILON) {
         const stored = readZeroShort(task)
-        if (stored) return { replay: true as const, wave, task, response: stored, reservation: null, source: null, pack: null, packCreated: false, movement: null }
+        if (stored) return { replay: true as const, wave, task, response: stored, reservation: null, source: null, pack: null, packCreated: false, movement: null, packing: null }
       } else {
         const stored = await findMovementByKey(trx, scope, key)
         if (stored) {
@@ -927,6 +1011,7 @@ const shortPickTaskCommand: CommandHandler<PickTaskShortInput, ShortResponse> = 
             pack: null,
             packCreated: false,
             movement: stored,
+            packing: null,
           }
         }
       }
@@ -990,10 +1075,9 @@ const shortPickTaskCommand: CommandHandler<PickTaskShortInput, ShortResponse> = 
           response,
         }
       }
-      const tasks = await waveTasks(trx, scope, wave.id, task)
-      recomputeWaveStatus(wave, tasks)
+      const packing = await finishOrderOnWave(trx, scope, wave, task)
       await trx.flush()
-      return { replay: false as const, wave, task, response, reservation, source, pack, packCreated, movement }
+      return { replay: false as const, wave, task, response, reservation, source, pack, packCreated, movement, packing }
     })
     if (!outcome.replay && outcome.reservation && outcome.source) {
       await emitUpdated(ctx, outcome.task, E.wms.pick_task)
@@ -1036,6 +1120,15 @@ const shortPickTaskCommand: CommandHandler<PickTaskShortInput, ShortResponse> = 
         tenantId: outcome.task.tenantId,
         organizationId: outcome.task.organizationId,
       }).catch(() => undefined)
+      if (outcome.packing) {
+        await emitWmsEvent('wms.packing.created', {
+          packingTaskId: outcome.packing.id,
+          pickWaveId: outcome.wave.id,
+          salesOrderId: outcome.packing.salesOrderId,
+          tenantId: outcome.packing.tenantId,
+          organizationId: outcome.packing.organizationId,
+        }).catch(() => undefined)
+      }
     }
     return outcome.response
   },
@@ -1052,7 +1145,78 @@ const shortPickTaskCommand: CommandHandler<PickTaskShortInput, ShortResponse> = 
   },
 }
 
+const cancelPickTaskCommand: CommandHandler<PickTaskCancelInput, { ok: true }> = {
+  id: 'wms.pick-tasks.cancel',
+  isUndoable: false,
+  async execute(rawInput, ctx) {
+    const parsed = pickTaskCancelSchema.parse(rawInput ?? {})
+    ensureTenantScope(ctx, parsed.tenantId)
+    ensureOrganizationScope(ctx, parsed.organizationId)
+    const scope: Scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const em = resolveEm(ctx)
+    const outcome = await runInTransaction(em, async (trx) => {
+      const { wave, task } = await lockParentThenTask(trx, ctx, parsed.id, scope)
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'wms.pickTask',
+        resourceId: task.id,
+        current: task.updatedAt,
+        request: ctx.request ?? null,
+      })
+      if (task.status === 'in_progress') throw new CrudHttpError(409, { error: 'pick_cancel_requires_open' })
+      if (task.status !== 'open') throw new CrudHttpError(409, { error: 'pick_not_open' })
+      const reservation = await findOneWithDecryption(
+        trx,
+        InventoryReservation,
+        { id: task.reservationId, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        scope,
+      )
+      if (!reservation) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+      const balances = await returnAllocatedBucketsToReserved(trx, [{
+        reservation,
+        requests: [{ balanceId: task.sourceBalanceId, quantity: toNumber(task.quantityRequested) }],
+      }], scope)
+      task.status = 'cancelled'
+      const packing = await finishOrderOnWave(trx, scope, wave, task)
+      await trx.flush()
+      return { wave, task, reservation, balances, packing }
+    })
+    await emitUpdated(ctx, outcome.task, E.wms.pick_task)
+    await emitUpdated(ctx, outcome.wave, E.wms.pick_wave)
+    await emitUpdated(ctx, outcome.reservation, E.wms.inventory_reservation, inventoryReservationCrudIndexer, inventoryReservationCrudEvents)
+    for (const balance of outcome.balances) {
+      await emitUpdated(ctx, balance, E.wms.inventory_balance, inventoryBalanceCrudIndexer, inventoryBalanceCrudEvents)
+    }
+    await emitWmsEvent('wms.pick_task.cancelled', {
+      pickTaskId: outcome.task.id,
+      tenantId: outcome.task.tenantId,
+      organizationId: outcome.task.organizationId,
+    }).catch(() => undefined)
+    if (outcome.packing) {
+      await emitWmsEvent('wms.packing.created', {
+        packingTaskId: outcome.packing.id,
+        pickWaveId: outcome.wave.id,
+        salesOrderId: outcome.packing.salesOrderId,
+        tenantId: outcome.packing.tenantId,
+        organizationId: outcome.packing.organizationId,
+      }).catch(() => undefined)
+    }
+    return { ok: true as const }
+  },
+  buildLog: async ({ input, ctx }) => {
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('wms.audit.pickTask.cancel', 'Cancel pick task'),
+      resourceKind: 'wms.pickTask',
+      resourceId: input?.id ?? null,
+      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+    }
+  },
+}
+
 registerCommand(withRequiredFeatures(assignPickTaskCommand, [['wms.manage_pick_waves']]))
 registerCommand(withRequiredFeatures(startPickTaskCommand, [['wms.execute_picks'], ['wms.manage_pick_waves']]))
 registerCommand(withRequiredFeatures(confirmPickTaskCommand, [['wms.execute_picks'], ['wms.manage_pick_waves']]))
 registerCommand(withRequiredFeatures(shortPickTaskCommand, [['wms.execute_picks'], ['wms.manage_pick_waves']]))
+registerCommand(withRequiredFeatures(cancelPickTaskCommand, [['wms.manage_pick_waves']]))
