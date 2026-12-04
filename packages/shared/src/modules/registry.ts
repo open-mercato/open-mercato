@@ -552,6 +552,7 @@ export function getDefaultEncryptionMaps(modules: Module[]): import('./encryptio
           fields: entry.fields.map((field) => ({
             field: field.field,
             hashField: field.hashField ?? null,
+            ...(field.requireKeyedHash ? { requireKeyedHash: true } : {}),
           })),
         },
       })

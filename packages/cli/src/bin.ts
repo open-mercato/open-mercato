@@ -74,7 +74,7 @@ async function tryBootstrap(mode: Extract<CliBootstrapMode, 'dev-supervisor' | '
   }
 }
 
-async function main(): Promise<void> {
+async function main(): Promise<number> {
   assertNode24Runtime()
   // Commands and workers run in plain Node, where a bare `next/<subpath>` such
   // as `next/dynamic` or `next/link` does not resolve (#7102). Install the
@@ -120,7 +120,7 @@ async function main(): Promise<void> {
       console.error('║    yarn mercato generate                                         ║')
       console.error('║                                                                   ║')
       console.error('╚═══════════════════════════════════════════════════════════════════╝')
-      process.exit(1)
+      return 1
     }
   }
 
@@ -135,14 +135,21 @@ async function main(): Promise<void> {
   // Flush the coalesced browser broadcasts, then spans/logs, for commands that
   // return (workers block forever and flush via their own shutdown handler instead).
   await flushBeforeExit()
-  process.exit(code ?? 0)
+  return code ?? 0
 }
 
-runWithRotationKmsWarningPresentation(process.argv, main).catch((error: unknown) => {
-  if (error instanceof Error) {
-    console.error(error.message)
-  } else {
-    console.error(error)
-  }
-  process.exit(1)
-})
+runWithRotationKmsWarningPresentation(process.argv, main)
+  .finally(async () => {
+    // init and maintenance commands can prepare a driver during dispatch, too.
+    if (process.env.OM_KMS_DRIVER !== undefined) {
+      const { closeKmsDriver } = await import('@open-mercato/shared/lib/encryption/kms-driver')
+      await closeKmsDriver()
+    }
+  })
+  .then(
+    (code) => process.exit(code),
+    (error: unknown) => {
+      console.error(error instanceof Error ? error.message : error)
+      process.exit(1)
+    },
+  )

@@ -288,6 +288,7 @@
   "security.api.errors.tenantContextRequired": "Kontekst tenantu jest wymagany.",
   "security.api.errors.tenantIdRequired": "Identyfikator tenantu jest wymagany.",
   "security.api.errors.tenantNotFound": "Tenant nie został znaleziony.",
+  "security.api.errors.tenantWideAuthorityRequired": "Ustawienia bezpieczeństwa dla całego najemcy wymagają dostępu do wszystkich organizacji.",
   "security.api.errors.totpSetupSessionExpired": "Sesja konfiguracji TOTP wygasła.",
   "security.api.errors.totpSetupSessionNotFound": "Nie znaleziono sesji konfiguracji TOTP.",
   "security.api.errors.userIdRequired": "Identyfikator użytkownika jest wymagany.",

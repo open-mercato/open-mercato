@@ -288,6 +288,7 @@
   "security.api.errors.tenantContextRequired": "Tenant context is required.",
   "security.api.errors.tenantIdRequired": "Tenant ID is required.",
   "security.api.errors.tenantNotFound": "Tenant not found.",
+  "security.api.errors.tenantWideAuthorityRequired": "Tenant-wide security settings require access to all organizations.",
   "security.api.errors.totpSetupSessionExpired": "TOTP setup session expired.",
   "security.api.errors.totpSetupSessionNotFound": "TOTP setup session not found.",
   "security.api.errors.userIdRequired": "User ID is required.",

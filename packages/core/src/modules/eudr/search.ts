@@ -1,10 +1,19 @@
 import type { SearchBuildContext, SearchIndexSource, SearchModuleConfig, SearchResultPresenter } from '@open-mercato/shared/modules/search'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-
-const EUDR_STATEMENTS_URL = '/backend/eudr/statements'
-const EUDR_PLOTS_URL = '/backend/eudr/plots'
-const EUDR_EVIDENCE_SUBMISSIONS_URL = '/backend/eudr/evidence-submissions'
+import {
+  EUDR_EVIDENCE_SUBMISSION_ENTITY_ID,
+  EUDR_PLOT_ENTITY_ID,
+  EUDR_STATEMENT_ENTITY_ID,
+  buildEudrEvidenceSubmissionCitationLabel,
+  buildEudrEvidenceSubmissionHref,
+  buildEudrPlotHref,
+  buildEudrStatementCitationLabel,
+  buildEudrStatementHref,
+  normalizeRecordText,
+  readRecordText,
+  resolveEvidenceSubmissionSupplierName,
+} from './lib/recordLinks'
 
 function assertTenantContext(ctx: SearchBuildContext): void {
   if (typeof ctx.tenantId !== 'string' || ctx.tenantId.length === 0) {
@@ -12,40 +21,16 @@ function assertTenantContext(ctx: SearchBuildContext): void {
   }
 }
 
-function normalizeText(value: unknown): string | null {
-  if (value === null || value === undefined) return null
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    return trimmed.length > 0 ? trimmed : null
-  }
-  if (value instanceof Date) return value.toISOString()
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  return null
-}
-
-function readRecordText(record: Record<string, unknown>, ...keys: string[]): string | null {
-  for (const key of keys) {
-    const text = normalizeText(record[key])
-    if (text) return text
-  }
-  return null
-}
-
-function readObjectText(source: unknown, ...keys: string[]): string | null {
-  if (!source || typeof source !== 'object') return null
-  return readRecordText(source as Record<string, unknown>, ...keys)
-}
-
 function formatSubtitle(...parts: Array<unknown>): string | undefined {
   const text = parts
-    .map((part) => normalizeText(part))
+    .map((part) => normalizeRecordText(part))
     .filter((value): value is string => Boolean(value))
   if (!text.length) return undefined
   return text.join(' · ')
 }
 
 function appendLine(lines: string[], label: string, value: unknown) {
-  const text = normalizeText(value)
+  const text = normalizeRecordText(value)
   if (!text) return
   lines.push(`${label}: ${text}`)
 }
@@ -79,23 +64,13 @@ function buildIndexSource(
   }
 }
 
-function buildRecordUrl(baseUrl: string, record: Record<string, unknown>): string | null {
-  const recordId = readRecordText(record, 'id')
-  return recordId ? `${baseUrl}/${encodeURIComponent(recordId)}` : null
-}
-
 function translateToken(translate: TranslateFn, prefix: string, value: string | null): string | null {
   if (!value) return null
   return translate(`${prefix}.${value}`, value)
 }
 
-function resolveSupplierName(record: Record<string, unknown>): string | null {
-  const snapshot = record.supplier_snapshot ?? record.supplierSnapshot
-  return readObjectText(snapshot, 'display_name', 'displayName', 'name')
-}
-
 function buildStatementPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
-  const title = readRecordText(record, 'title') ?? translate('eudr.common.recordUnavailable')
+  const title = buildEudrStatementCitationLabel(record) ?? translate('eudr.common.recordUnavailable')
   const subtitle = formatSubtitle(
     readRecordText(record, 'reference_number', 'referenceNumber'),
     translateToken(translate, 'eudr.commodity', readRecordText(record, 'commodity')),
@@ -114,11 +89,8 @@ function buildPlotPresenter(translate: TranslateFn, record: Record<string, unkno
 
 function buildSubmissionPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('eudr.search.badge.submission', 'Evidence submission')
-  const batchNumber = readRecordText(record, 'batch_number', 'batchNumber')
-  const supplierName = resolveSupplierName(record)
-  const title = batchNumber
-    ? `${label} ${batchNumber}`
-    : supplierName ?? translate('eudr.common.recordUnavailable')
+  const supplierName = resolveEvidenceSubmissionSupplierName(record)
+  const title = buildEudrEvidenceSubmissionCitationLabel(record, label) ?? translate('eudr.common.recordUnavailable')
   const subtitle = formatSubtitle(
     supplierName,
     translateToken(translate, 'eudr.submissionStatus', readRecordText(record, 'status')),
@@ -129,7 +101,7 @@ function buildSubmissionPresenter(translate: TranslateFn, record: Record<string,
 export const searchConfig: SearchModuleConfig = {
   entities: [
     {
-      entityId: 'eudr:eudr_due_diligence_statement',
+      entityId: EUDR_STATEMENT_ENTITY_ID,
       enabled: true,
       priority: 8,
       fieldPolicy: {
@@ -150,11 +122,11 @@ export const searchConfig: SearchModuleConfig = {
         const { t: translate } = await resolveTranslations()
         return buildStatementPresenter(translate, ctx.record)
       },
-      resolveUrl: async (ctx) => buildRecordUrl(EUDR_STATEMENTS_URL, ctx.record),
+      resolveUrl: async (ctx) => buildEudrStatementHref(ctx.record.id),
       aclFeatures: ['eudr.statements.view'],
     },
     {
-      entityId: 'eudr:eudr_plot',
+      entityId: EUDR_PLOT_ENTITY_ID,
       enabled: true,
       priority: 7,
       fieldPolicy: {
@@ -175,11 +147,11 @@ export const searchConfig: SearchModuleConfig = {
         const { t: translate } = await resolveTranslations()
         return buildPlotPresenter(translate, ctx.record)
       },
-      resolveUrl: async (ctx) => buildRecordUrl(EUDR_PLOTS_URL, ctx.record),
+      resolveUrl: async (ctx) => buildEudrPlotHref(ctx.record.id),
       aclFeatures: ['eudr.plots.view'],
     },
     {
-      entityId: 'eudr:eudr_evidence_submission',
+      entityId: EUDR_EVIDENCE_SUBMISSION_ENTITY_ID,
       enabled: true,
       priority: 6,
       fieldPolicy: {
@@ -193,14 +165,14 @@ export const searchConfig: SearchModuleConfig = {
         const lines: string[] = []
         appendLine(lines, 'Batch number', record.batch_number ?? record.batchNumber)
         appendLine(lines, 'Commodity', record.commodity)
-        appendLine(lines, 'Supplier', resolveSupplierName(record))
+        appendLine(lines, 'Supplier', resolveEvidenceSubmissionSupplierName(record))
         return buildIndexSource(ctx, buildSubmissionPresenter(translate, record), lines)
       },
       formatResult: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         return buildSubmissionPresenter(translate, ctx.record)
       },
-      resolveUrl: async (ctx) => buildRecordUrl(EUDR_EVIDENCE_SUBMISSIONS_URL, ctx.record),
+      resolveUrl: async (ctx) => buildEudrEvidenceSubmissionHref(ctx.record.id),
       aclFeatures: ['eudr.submissions.view'],
     },
   ],
