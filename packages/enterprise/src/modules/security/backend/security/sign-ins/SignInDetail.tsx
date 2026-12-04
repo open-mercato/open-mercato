@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import Link from 'next/link.js'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@open-mercato/ui/primitives/sheet'
@@ -33,8 +34,18 @@ function SignInDetailBody({ id, onClose }: { id: string; onClose: () => void }) 
       body: JSON.stringify({ features: [userSecurityFeature] }),
       signal: controller.signal,
     }).then((response) => {
-      if (!controller.signal.aborted && response.ok && response.result?.ok === true) setCanOpenUser(true)
-    }).catch(() => undefined)
+      if (controller.signal.aborted) return
+      if (!response.ok || typeof response.result?.ok !== 'boolean') {
+        throw new Error(`[internal] User security feature check failed (HTTP ${response.status})`)
+      }
+      setCanOpenUser(response.result.ok)
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return
+      reportTelemetryError(error, {
+        module: 'security',
+        code: 'security.sign_in_user_feature_check_failed',
+      })
+    })
     return () => controller.abort()
   }, [id])
 

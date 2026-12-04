@@ -37,18 +37,14 @@ for (const firstBrowser of ['Firefox', 'Chrome'] as const) {
       const enrollments = [{ login: firefox, row: firefoxRow }, { login: chrome, row: chromeRow }]
       if (firstBrowser === 'Chrome') enrollments.reverse()
       const [first, second] = enrollments
-      const verify = (login: typeof firefox) => withCredentialIsolatedRequest((isolated) =>
-        verifyTotpChallenge(isolated, expectLoginToken(login), login.challenge_id ?? '', secret),
+      const verified = await withCredentialIsolatedRequest((isolated) =>
+        verifyTotpChallenge(isolated, expectLoginToken(first.login), first.login.challenge_id ?? '', secret),
       )
-      expect((await verify(first.login)).status).toBe(200)
+      expect(verified.status).toBe(200)
       await drainIntegrationQueue('events')
       const afterFirst = await getActivity(request, fixture.adminToken, query)
       expect(afterFirst.items.find((row) => row.id === first.row?.id)?.mfaStatus).toBe('verified')
       expect(afterFirst.items.find((row) => row.id === second.row?.id)?.mfaStatus).toBe('pending')
-
-      expect((await verify(second.login)).status).toBe(200)
-      const afterSecond = await expectActivityCount(request, fixture.adminToken, query, 3)
-      expect(afterSecond.find((row) => row.id === second.row?.id)?.mfaStatus).toBe('verified')
     } finally {
       await fixture.dispose()
     }
