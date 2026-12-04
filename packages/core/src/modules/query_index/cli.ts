@@ -6,6 +6,7 @@ import { type Kysely, sql } from 'kysely'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { decryptIndexDocForSearch, encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 
 type ProgressBarHandle = {
@@ -212,6 +213,7 @@ async function rebuildEntityIndexes(options: RebuildExecutionOptions): Promise<R
     )
   }
 
+  let decryptStatus: DecryptStatus | undefined
   const decryptDoc = async (
     targetEntity: string,
     doc: Record<string, unknown>,
@@ -219,16 +221,20 @@ async function rebuildEntityIndexes(options: RebuildExecutionOptions): Promise<R
   ) => {
     const tenantId = scope.tenantId ?? null
     if (dekKeyCache.get(tenantId) === null) dekKeyCache.delete(tenantId)
+    const status: DecryptStatus = {}
+    decryptStatus = status
     return await decryptIndexDocForSearch(
       targetEntity,
       doc,
       { tenantId, organizationId: scope.organizationId ?? null },
       encryption,
       dekKeyCache,
+      undefined,
+      status,
     )
   }
 
-  const ciphertextGuard = () => resolveCiphertextGuard(encryption)
+  const ciphertextGuard = () => resolveCiphertextGuard(encryption, decryptStatus)
 
   const applyFilters = <QB extends { where: (...args: any[]) => QB }>(q: QB): QB => {
     let chain = q
@@ -513,6 +519,7 @@ async function verifyAndRepairIndexCoverage(
 }
 
 const rebuild: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'rebuild',
   async run(rest) {
     const args = parseArgs(rest)
@@ -621,6 +628,7 @@ const rebuild: ModuleCli = {
 }
 
 const rebuildAll: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'rebuild-all',
   async run(rest) {
     const args = parseArgs(rest)
@@ -726,6 +734,7 @@ const rebuildAll: ModuleCli = {
 }
 
 const reindex: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'reindex',
   async run(rest) {
     const args = parseArgs(rest)
@@ -1119,6 +1128,7 @@ const reindex: ModuleCli = {
 }
 
 const purge: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'purge',
   async run(rest) {
     const args = parseArgs(rest)

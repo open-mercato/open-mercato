@@ -16,6 +16,8 @@ import { expectId, getTokenScope } from '@open-mercato/core/helpers/integration/
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 // Bootstrap, container, flush and transaction lifetime must come from the copy the app runs on:
 // against a standalone app the spec's static imports and the app's registries resolve to two
 // different package copies, and the command registry / ambient transaction state split in two.

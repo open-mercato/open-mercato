@@ -21,9 +21,9 @@ import {
  * Surfaces under test:
  * - POST /api/workflows/definitions  (`kind: 'outcome'` + `outcomeKind` persist)
  * - GET  /api/workflows/definitions/[id]  (they survive the read back)
- * - POST /api/workflows/instances/[id]/signal  (the resume that carries the
- *   disposition — the path every dispositioned proposal takes, whether the
- *   activity worker or a human dispose sent it)
+ * - POST /api/workflows/instances/[id]/signal  (refuses the engine-internal
+ *   proposal-ready signal since #10609 — a caller holding only signal rights
+ *   must not be able to fake a disposition)
  *
  * WHY THE FIXTURE PARKS ON A SIGNAL RATHER THAN RUNNING AN AGENT: the agent
  * runtime lives in `agent_orchestrator`, an OPTIONAL enterprise peer, and
@@ -39,14 +39,13 @@ import {
 const SIGNAL_NAME = 'agent_orchestrator.proposal.ready'
 
 test.describe('TC-WF-051: agent steps route by disposition outcome', () => {
-  test('outcome routes persist through the definition API and dispatch per disposition', async ({ request }) => {
+  test('outcome routes persist through the definition API and a disposition cannot be forged over HTTP', async ({ request }) => {
     test.setTimeout(90_000)
 
     const token = await getAuthToken(request, 'admin')
     const stamp = `${Date.now()}-${randomInt(1_000_000)}`
 
     let definitionId: string | null = null
-    let approvedInstanceId: string | null = null
     let rejectedInstanceId: string | null = null
 
     try {
@@ -73,7 +72,11 @@ test.describe('TC-WF-051: agent steps route by disposition outcome', () => {
         'rejected',
       ])
 
-      // 2. A REJECTED disposition takes its own route, not the happy path.
+      // 2. A disposition can no longer be forged over HTTP (#10609). The
+      //    proposal-ready signal is engine-internal: only agent_orchestrator's
+      //    dispose path and the activity worker deliver it, in process. The
+      //    per-disposition dispatch itself is unit-covered in
+      //    `lib/__tests__/agent-outcome-paths.test.ts` and `signals.test.ts`.
       rejectedInstanceId = await startWorkflowInstanceFixture(request, token, {
         workflowId: payload.workflowId,
         correlationKey: `qa-outcome-rejected-${stamp}`,
@@ -86,58 +89,26 @@ test.describe('TC-WF-051: agent steps route by disposition outcome', () => {
       )
       expect(rejectedParked?.currentStepId, 'the agent step parks awaiting a disposition').toBe('agent')
 
-      const rejectSignal = await apiRequest(
-        request,
-        'POST',
-        `/api/workflows/instances/${encodeURIComponent(rejectedInstanceId)}/signal`,
-        { token, data: { signalName: SIGNAL_NAME, payload: { disposition: 'rejected' } } },
-      )
-      expect(rejectSignal.status(), 'the disposition signal is accepted').toBe(200)
+      for (const disposition of ['rejected', 'auto_approved']) {
+        const forged = await apiRequest(
+          request,
+          'POST',
+          `/api/workflows/instances/${encodeURIComponent(rejectedInstanceId)}/signal`,
+          { token, data: { signalName: SIGNAL_NAME, payload: { disposition } } },
+        )
+        expect(forged.status(), `a forged ${disposition} disposition is refused`).toBe(400)
+        const forgedBody = await readJsonSafe<{ code?: string }>(forged)
+        expect(forgedBody?.code).toBe('RESERVED_SIGNAL_NAME')
+      }
 
-      const rejectedFinal = await pollWorkflowInstance(
+      const stillParked = await pollWorkflowInstance(
         request,
         token,
         rejectedInstanceId,
-        (instance) => instance.status === 'COMPLETED',
+        (instance) => instance.status === 'PAUSED',
       )
-      expect(
-        rejectedFinal?.currentStepId,
-        'a rejected proposal lands on the rejected route target, never on the apply step',
-      ).toBe('rejected_end')
-
-      // 3. An APPROVED disposition stays on the node's ordinary output — §7.2
-      //    renders `approved` unconditionally precisely because it IS that.
-      approvedInstanceId = await startWorkflowInstanceFixture(request, token, {
-        workflowId: payload.workflowId,
-        correlationKey: `qa-outcome-approved-${stamp}`,
-      })
-      await pollWorkflowInstance(
-        request,
-        token,
-        approvedInstanceId,
-        (instance) => instance.status === 'PAUSED' && instance.currentStepId === 'agent',
-      )
-
-      const approveSignal = await apiRequest(
-        request,
-        'POST',
-        `/api/workflows/instances/${encodeURIComponent(approvedInstanceId)}/signal`,
-        { token, data: { signalName: SIGNAL_NAME, payload: { disposition: 'auto_approved' } } },
-      )
-      expect(approveSignal.status(), 'the approval signal is accepted').toBe(200)
-
-      const approvedFinal = await pollWorkflowInstance(
-        request,
-        token,
-        approvedInstanceId,
-        (instance) => instance.status === 'COMPLETED',
-      )
-      expect(
-        approvedFinal?.currentStepId,
-        'an approved proposal follows the default route through apply',
-      ).toBe('end')
+      expect(stillParked?.currentStepId, 'the run stays parked on the agent step').toBe('agent')
     } finally {
-      await cancelWorkflowInstanceIfExists(request, token, approvedInstanceId)
       await cancelWorkflowInstanceIfExists(request, token, rejectedInstanceId)
       await deleteWorkflowDefinitionIfExists(request, token, definitionId)
     }

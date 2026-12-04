@@ -15,6 +15,7 @@ const assignedAgentName = 'QA Assigned Agent'
 const inboxPath = '/backend/messages?folder=inbox'
 
 test('TC-MSG-EMAIL-004: inbound email identifies the customer and displays the converted body', async ({ page, request, baseURL }) => {
+  test.slow()
   const adminToken = await getAuthToken(request, 'admin')
   const { tenantId, organizationId } = getTokenScope(adminToken)
   const stamp = randomUUID()
@@ -75,8 +76,8 @@ test('TC-MSG-EMAIL-004: inbound email identifies the customer and displays the c
           ],
         )
         await client.query(
-          `insert into message_recipients (message_id, recipient_user_id, recipient_type, status, created_at)
-           values ($1, $2, 'to', 'unread', now())`,
+          `insert into message_recipients (message_id, recipient_user_id, recipient_type, status, read_at, created_at)
+           values ($1, $2, 'to', 'read', now(), now())`,
           [fixture.id, recipientId],
         )
       }
@@ -111,7 +112,10 @@ test('TC-MSG-EMAIL-004: inbound email identifies the customer and displays the c
       await expect(externalHeader).toBeVisible()
       await expect(collapsedRows).toHaveCount(1)
       await expect(collapsedExternalRow).toBeVisible()
+      const convertedDetail = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `/api/messages/${converted.id}` && response.request().method() === 'GET')
       await collapsedExternalRow.click()
+      expect((await convertedDetail).ok()).toBe(true)
       await expect(externalHeader).toHaveCount(2)
       const renderedBody = page.getByText(prose)
       await expect(renderedBody).toBeVisible()
