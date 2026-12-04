@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 
 const composerMock = jest.fn()
 const plannedMock = jest.fn()
@@ -94,13 +94,19 @@ describe('ActivityLogTab', () => {
       entityType: 'person',
       entityId: 'person-1',
       onActivityCreated,
-      onScheduleRequested,
       runGuardedMutation,
       useCanonicalInteractions: true,
       refreshKey: 3,
     })
     expect(lastProps(composerMock).dealId).toBeUndefined()
-    expect(lastProps(plannedMock)).toMatchObject({ onSchedule: onScheduleRequested, onEdit: onEditActivity })
+    expect(lastProps(plannedMock)).toMatchObject({ onEdit: onEditActivity })
+    const onSchedule = lastProps(plannedMock).onSchedule as () => void
+    act(() => onSchedule())
+    expect(onScheduleRequested).toHaveBeenLastCalledWith(undefined)
+    const selectedDay = new Date(2026, 9, 1)
+    act(() => (lastProps(composerMock).onSelectedDayChange as (day: Date | null) => void)(selectedDay))
+    act(() => (lastProps(plannedMock).onSchedule as () => void)())
+    expect(onScheduleRequested).toHaveBeenLastCalledWith(selectedDay)
     expect((lastProps(plannedMock).activities as unknown[])).toHaveLength(1)
     expect(lastProps(plannedMock).onComplete).toBeUndefined()
     expect(lastProps(plannedMock).onCancel).toBeUndefined()

@@ -427,6 +427,18 @@ If an app adds a provider that loads scripts, frames, images, or browser connect
 
 Set the `OM_FORCE_LOCALE` env var to pin the whole app to one supported locale (e.g. `OM_FORCE_LOCALE=pl` for Polish). When set, cookie and `Accept-Language` detection are bypassed, the in-app language switcher is hidden, and the locale-change endpoint returns `409`. Leave it unset (the default) for normal per-user detection.
 
+### Serving only some locales
+
+Open Mercato ships `en`, `pl`, `es`, `de` and `ko`. To serve a subset, call `restrictLocales` at server bootstrap, next to `registerAppDictionaryLoader` (and `registerLocales`, if you add languages):
+
+```ts
+import { restrictLocales } from '@open-mercato/shared/lib/i18n/server'
+
+restrictLocales(['en', 'pl'])
+```
+
+The language switcher then offers only `en` and `pl`. A `locale` cookie or `Accept-Language` header asking for another locale is ignored, in pages and API responses alike, so detection falls back to the default locale (`en`); an `OM_FORCE_LOCALE` value outside the list is ignored too. The default locale is always served, even if you leave it out. The list is an allow-list over the shipped and registered locales: it composes with `registerLocales` in either order, and a tenant's own locale selection in Settings is still narrowed further per request. Each call replaces the previous list; codes that are not languages are ignored with a warning.
+
 ### Docker Compose variants
 
 The scaffolded app includes three Compose files for different scenarios:
