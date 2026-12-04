@@ -479,7 +479,7 @@ export class TenantDataEncryptionService {
     options?: RequireWriteDekOptions,
   ): Promise<TenantDek | null> {
     if (!isTenantDataEncryptionEnabled() || !keyId) return null
-    const pin = readActiveWriteDekPin(keyId)
+    const pin = this.pinnedProvider ? null : readActiveWriteDekPin(keyId)
     if (pin && (pin.dek || !options?.secret)) return pin.dek
     const preview = options?.createIfMissing === false
     let cause: unknown
@@ -535,6 +535,7 @@ export class TenantDataEncryptionService {
       return await writeDekPins.run(scope, fn)
     } finally {
       pin.revoked = true
+      pin.dek = null
     }
   }
 

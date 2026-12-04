@@ -1,7 +1,9 @@
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
 import { decryptCustomFieldValue, decryptWithOtherReadKeys, encryptCustomFieldValue, seedWriteKeyCache } from './customFieldValues'
 import { assertEncryptionServiceMethod, type TenantDataEncryptionService } from './tenantDataEncryptionService'
-import { isTenantDataEncryptionEnabled } from './toggles'
+import { EncryptionUnavailableError } from './encryptionUnavailableError'
+import { resolveEncryptionRetryAfterSeconds } from './kms'
+import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from './toggles'
 
 /** @internal */
 export type CustomEntityDocumentField = { key: string; kind: string | null; encrypted: boolean }
@@ -26,8 +28,12 @@ export async function encryptCustomEntityDocument(
   const protectedKeys = new Set(fields.filter((field) => field.encrypted).map((field) => field.key))
   const entries = Object.entries(doc).filter(([key, value]) => protectedKeys.has(fieldKey(key)) && value != null)
   if (!entries.length) return doc
-  if (!tenantId || !service) {
+  if (!tenantId) {
     throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] Custom entity encryption requires an available tenant key')
+  }
+  if (!service) {
+    if (resolveEncryptionUnavailablePolicy() === 'plaintext') return doc
+    throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
   }
   assertEncryptionServiceMethod(service, 'requireWriteDek')
   const dek = await service.requireWriteDek(tenantId)

@@ -250,6 +250,16 @@ describe('requireWriteDek', () => {
       }
     })
 
+    it('answers from its own provider, not from another command pin for the same tenant', async () => {
+      const { service: commandService } = buildService(stubKms({ 'tenant-a': keyA }))
+      const { service: rotationService } = buildService(stubKms({ 'tenant-a': keyB }), { pinnedProvider: true })
+      const sealedUnder = await commandService.runWithPinnedWriteDek('tenant-a', async () => ({
+        command: (await commandService.requireWriteDek('tenant-a'))?.key,
+        rotation: (await rotationService.requireWriteDek('tenant-a'))?.key,
+      }))
+      expect(sealedUnder).toEqual({ command: keyA, rotation: keyB })
+    })
+
     it('never writes plaintext without a key, also under the plaintext policy', async () => {
       process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
       const { service } = buildService(stubKms({}), { pinnedProvider: true })

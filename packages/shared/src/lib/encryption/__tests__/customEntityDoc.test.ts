@@ -115,6 +115,19 @@ describe('custom entity document encryption', () => {
     }
   })
 
+  test('answers 503 ENCRYPTION_UNAVAILABLE without an encryption service, and stores plaintext under the plaintext policy', async () => {
+    await expect(encryptCustomEntityDocument({ code: 'private' }, fields, tenantId, null)).rejects.toMatchObject({
+      status: 503,
+      body: { code: 'ENCRYPTION_UNAVAILABLE' },
+    })
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    try {
+      await expect(encryptCustomEntityDocument({ code: 'private' }, fields, tenantId, null)).resolves.toEqual({ code: 'private' })
+    } finally {
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    }
+  })
+
   test('does not require a key for unprotected fields or encryption-off mode', async () => {
     const { service, mock } = buildService({ enabled: false })
     expect(await encryptCustomEntityDocument({ title: 'public' }, fields, tenantId, service)).toEqual({ title: 'public' })
