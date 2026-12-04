@@ -8,6 +8,7 @@ import {
   explicitChangedFiles,
   isInScopePath,
   parseArgs,
+  parseChangedLineRanges,
   readChangedFiles,
 } from '../stryker/scope.mjs'
 
@@ -249,4 +250,59 @@ test('parseArgs leaves the dispatch selection null for a plain diff run', () => 
   assert.equal(args.base, 'origin/main')
   assert.equal(args.package, null)
   assert.equal(args.mutate, null)
+})
+
+test('parseChangedLineRanges keeps added and modified lines per file and merges adjacent hunks', () => {
+  const diff = [
+    'diff --git a/packages/shared/src/lib/a.ts b/packages/shared/src/lib/a.ts',
+    '--- a/packages/shared/src/lib/a.ts',
+    '+++ b/packages/shared/src/lib/a.ts',
+    '@@ -10,2 +10,3 @@ export function a() {',
+    '@@ -20 +21 @@',
+    '@@ -21,0 +22,2 @@',
+    '@@ -40,3 +43,0 @@',
+    'diff --git a/packages/shared/src/lib/b.ts b/packages/shared/src/lib/b.ts',
+    '--- /dev/null',
+    '+++ b/packages/shared/src/lib/b.ts',
+    '@@ -0,0 +1,5 @@',
+  ].join('\n')
+
+  const ranges = parseChangedLineRanges(diff)
+
+  assert.deepEqual(ranges.get('packages/shared/src/lib/a.ts'), [
+    { start: 10, end: 12 },
+    { start: 21, end: 23 },
+  ])
+  assert.deepEqual(ranges.get('packages/shared/src/lib/b.ts'), [{ start: 1, end: 5 }])
+})
+
+test('parseChangedLineRanges records nothing for a file whose hunks only delete lines', () => {
+  const diff = ['+++ b/packages/shared/src/lib/a.ts', '@@ -5,3 +4,0 @@'].join('\n')
+
+  assert.equal(parseChangedLineRanges(diff).has('packages/shared/src/lib/a.ts'), false)
+})
+
+test('with changed lines, mutates only the changed ranges instead of whole files', () => {
+  const changedLines = new Map([
+    ['packages/shared/src/lib/crud/factory.ts', [{ start: 120, end: 131 }, { start: 900, end: 900 }]],
+    ['packages/shared/src/lib/boolean.ts', [{ start: 1, end: 4 }]],
+  ])
+
+  const { matrix } = computeScope(
+    ['packages/shared/src/lib/crud/factory.ts', 'packages/shared/src/lib/boolean.ts'],
+    { changedLines },
+  )
+
+  assert.deepEqual(matrix.include, [
+    {
+      package: 'shared',
+      mutate: 'src/lib/boolean.ts:1-4,src/lib/crud/factory.ts:120-131,src/lib/crud/factory.ts:900-900',
+    },
+  ])
+})
+
+test('with changed lines, a file with no added lines (pure deletion or rename) is not mutated', () => {
+  const { matrix } = computeScope(['packages/shared/src/lib/boolean.ts'], { changedLines: new Map() })
+
+  assert.deepEqual(matrix.include, [])
 })
