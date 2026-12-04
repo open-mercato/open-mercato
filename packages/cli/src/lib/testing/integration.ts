@@ -182,6 +182,7 @@ export function shouldUseIsolatedPortForFreshEnvironment(options: {
 }
 
 type EphemeralEnvironmentState = {
+  crudApiCache: string
   status: 'running'
   baseUrl: string
   port: number
@@ -1713,6 +1714,7 @@ async function getPreferredPort(preferredPort: number): Promise<number> {
 }
 
 export async function writeEphemeralEnvironmentState(input: {
+  crudApiCache?: string
   baseUrl: string
   port: number
   databaseUrl: string
@@ -1727,6 +1729,7 @@ export async function writeEphemeralEnvironmentState(input: {
     databaseUrl: input.databaseUrl,
     queueBaseDir: input.queueBaseDir,
     source: input.logPrefix,
+    crudApiCache: input.crudApiCache ?? process.env.ENABLE_CRUD_API_CACHE ?? 'true',
     captureScreenshots: input.captureScreenshots,
     startedAt: new Date().toISOString(),
   }
@@ -1793,6 +1796,7 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     databaseUrl: record.databaseUrl,
     queueBaseDir: record.queueBaseDir,
     source: record.source,
+    crudApiCache: record.crudApiCache ?? 'true',
     captureScreenshots: record.captureScreenshots,
     startedAt: record.startedAt,
   }
@@ -2701,6 +2705,10 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
     console.log(`[${options.logPrefix}] Found stale ephemeral state. Clearing ${EPHEMERAL_ENV_FILE_PATH}.`)
     await clearEphemeralEnvironmentState()
     return null
+  }
+
+  if (state.crudApiCache !== (process.env.ENABLE_CRUD_API_CACHE ?? 'true')) {
+    throw new Error('The running integration server uses a different ENABLE_CRUD_API_CACHE setting. Stop it before starting a new environment.')
   }
 
   const cacheTtlSeconds = resolveBuildCacheTtlSeconds(options.logPrefix)
@@ -4473,6 +4481,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         baseUrl: applicationBaseUrl,
         port: applicationPort,
         databaseUrl,
+        crudApiCache: commandEnvironment.ENABLE_CRUD_API_CACHE,
         queueBaseDir: EPHEMERAL_QUEUE_BASE_DIR,
         logPrefix: options.logPrefix,
         captureScreenshots: options.captureScreenshots,

@@ -136,8 +136,8 @@ describe('DataTable SSR render', () => {
     }
   })
 
-  it('preserves expanded rows when a refetch replaces data with the same row ids', async () => {
-    type TreeRow = { id: string; name: string; children?: TreeRow[] }
+  it.each([true, false])('retains refetched expansion only for stable row ids (stable: %s)', async (stable) => {
+    type TreeRow = { id?: string; name: string; children?: TreeRow[] }
     const columns: ColumnDef<TreeRow>[] = [{ accessorKey: 'name', header: 'Name' }]
     const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
     try {
@@ -146,7 +146,7 @@ describe('DataTable SSR render', () => {
           <I18nProvider locale="en" dict={{}}>
             <DataTable<TreeRow>
               columns={columns}
-              data={[{ id: 'parent', name: 'Parent', children: [{ id: 'child', name: childName }] }]}
+              data={[{ id: stable ? 'parent' : undefined, name: 'Parent', children: [{ id: 'child', name: childName }] }]}
               getSubRows={(row) => row.children}
               expandable={(row) => Boolean(row.children?.length)}
             />
@@ -163,9 +163,13 @@ describe('DataTable SSR render', () => {
       fireEvent.click(toggle)
       expect(screen.getByText('Child')).toBeInTheDocument()
       await act(async () => rerender(table('Updated child')))
-      expect(screen.getByText('Updated child')).toBeInTheDocument()
-      // Toggle flips to collapse affordance.
-      expect(screen.getByRole('button', { name: /collapse row/i })).toBeInTheDocument()
+      if (stable) {
+        expect(screen.getByText('Updated child')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /collapse row/i })).toBeInTheDocument()
+      } else {
+        expect(screen.queryByText('Updated child')).toBeNull()
+        expect(screen.getByRole('button', { name: /expand row/i })).toBeInTheDocument()
+      }
     } finally {
       queryClient.clear()
     }

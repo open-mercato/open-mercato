@@ -209,6 +209,11 @@ describe('integration cache and options', () => {
         path.join(projectRootDirectory, '.ai', 'qa', 'email-capture.jsonl'),
       )
       expect(environment?.commandEnvironment.NEXT_PUBLIC_OM_EXAMPLE_CHECKOUT_TEST_INJECTIONS_ENABLED).toBeUndefined()
+      process.env.ENABLE_CRUD_API_CACHE = cacheSetting === 'false' ? 'true' : 'false'
+      await expect(tryReuseExistingEnvironment({
+        verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
+      })).rejects.toThrow('different ENABLE_CRUD_API_CACHE setting')
+      expect(await readEphemeralEnvironmentState()).toEqual(state)
     } finally {
       if (previousCacheSetting === undefined) delete process.env.ENABLE_CRUD_API_CACHE
       else process.env.ENABLE_CRUD_API_CACHE = previousCacheSetting

@@ -2071,6 +2071,16 @@ function DataTableImpl<T extends RowData>({
   // existing tables keep their exact row model and rendering.
   const expansionEnabled = getSubRows !== undefined || expandable !== undefined
   const [internalExpanded, setInternalExpanded] = React.useState<ExpandedState>({})
+  const stableExpansionIds = React.useMemo(() => {
+    if (!expansionEnabled) return false
+    const hasStableId = (row: T): boolean =>
+      getDataTableRecordId(row) !== undefined && (getSubRows?.(row)?.every(hasStableId) ?? true)
+    return clientFilteredData.every(hasStableId)
+  }, [clientFilteredData, expansionEnabled, getSubRows])
+  const previousStableExpansionIds = React.useRef(stableExpansionIds)
+  React.useEffect(() => {
+    previousStableExpansionIds.current = stableExpansionIds
+  }, [stableExpansionIds])
   const expandedState = expandedProp !== undefined ? expandedProp : internalExpanded
   const handleExpandedChange = React.useCallback<OnChangeFn<ExpandedState>>((updater) => {
     if (onExpandedChange) {
@@ -2087,7 +2097,7 @@ function DataTableImpl<T extends RowData>({
     ...(expansionEnabled ? {
       getSubRows: getSubRows as ((row: T) => T[] | undefined) | undefined,
       getExpandedRowModel: getExpandedRowModel(),
-      autoResetExpanded: false,
+      autoResetExpanded: !stableExpansionIds || !previousStableExpansionIds.current,
       getRowCanExpand: (row) => {
         if (typeof expandable === 'function') return expandable(row.original as T)
         if (expandable === true) return true
