@@ -41,11 +41,6 @@ type ReservationShortfallLine = {
   shortfallQuantity: number
 }
 
-// `isCrudHttpError` (a `Symbol.for` marker), not `instanceof CrudHttpError`: both errors here
-// are thrown from `wmsReservationService` through `commandBus.execute(...)`'s DI-resolved
-// service, which an `instanceof` check against this file's own statically-imported class can
-// fail to recognize across a module-duplication boundary — the exact regression that made
-// TC-WMS-002/021/027 see a raw 500 instead of a handled 409.
 function isInsufficientStockError(error: unknown): boolean {
   return isCrudHttpError(error) && error.status === 409 && error.body?.error === 'insufficient_stock'
 }

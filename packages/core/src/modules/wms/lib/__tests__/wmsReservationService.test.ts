@@ -52,6 +52,7 @@ type FakeEm = ReturnType<typeof createEm>
 function createEm(opts: { transactional?: boolean } = {}) {
   const em = {
     findOne: jest.fn(),
+    count: jest.fn(async () => 0),
     create: jest.fn((_entity: unknown, payload: Record<string, unknown>) => ({
       id: 'generated-id',
       ...payload,
@@ -429,15 +430,57 @@ describe('WmsReservationService descendant-org release (M1)', () => {
     // The lookup widens to the parent's descendant-expanded scope instead of
     // requiring an exact match on the caller's (parent) organizationId.
     expect(reservationLookupWhere).toMatchObject({ organizationId: { $in: [PARENT_ORG, ORG] } })
-    // Balances are scoped to the reservation's OWN org (ORG), never the
-    // caller's input org (PARENT_ORG) — otherwise the balance lookup would
-    // miss and the release would silently no-op the ledger.
     expect(balanceLookupWheres.length).toBeGreaterThan(0)
     for (const where of balanceLookupWheres) {
-      expect(where.organizationId).toBe(ORG)
+      expect(where.organizationId).toEqual({ $in: [PARENT_ORG, ORG] })
     }
     expect(Number(balanceA.quantityReserved)).toBe(0)
     expect(Number(balanceB.quantityReserved)).toBe(0)
     expect(reservation.status).toBe('released')
+  })
+
+  it('releases a legacy reservation stored under the parent org whose buckets charge descendant-org balances', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const reservation = makeReservation({ organizationId: PARENT_ORG })
+    const balanceA = makeBalance({ id: BALANCE_ID_A, location: { id: LOCATION_A }, quantityReserved: '5' })
+    const balanceB = makeBalance({ id: BALANCE_ID_B, location: { id: LOCATION_B }, quantityReserved: '3' })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity !== InventoryBalance) return null
+      const organizationFilter = where.organizationId as { $in?: string[] } | string
+      const allowed = typeof organizationFilter === 'string' ? [organizationFilter] : organizationFilter.$in ?? []
+      if (!allowed.includes(ORG)) return null
+      if (where.id === BALANCE_ID_A) return balanceA
+      if (where.id === BALANCE_ID_B) return balanceB
+      return null
+    })
+
+    await service.releaseInTransaction(em, createParentScopeCtx(em), makeReleaseInput({ organizationId: PARENT_ORG }))
+
+    expect(Number(balanceA.quantityReserved)).toBe(0)
+    expect(Number(balanceB.quantityReserved)).toBe(0)
+    expect(reservation.status).toBe('released')
+  })
+
+  it('rejects the release when a bucket balance belongs to an organization the actor may not access', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const OUTSIDE_ORG = '33333333-3333-4333-8333-333333333333'
+    const reservation = makeReservation({ organizationId: PARENT_ORG })
+    const balanceA = makeBalance({ id: BALANCE_ID_A, organizationId: OUTSIDE_ORG, quantityReserved: '5' })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) return balanceA
+      return null
+    })
+
+    await expect(
+      service.releaseInTransaction(em, createParentScopeCtx(em), makeReleaseInput({ organizationId: PARENT_ORG })),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(Number(balanceA.quantityReserved)).toBe(5)
+    expect(reservation.status).toBe('active')
   })
 })

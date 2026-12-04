@@ -214,8 +214,18 @@ export async function requireReservation(
   return reservation
 }
 
+function reservationBalancePredicate(ctx: CommandRuntimeContext, scope: Scope): Record<string, unknown> {
+  const filterIds = ctx.organizationScope?.filterIds
+  if (Array.isArray(filterIds) && filterIds.includes(scope.organizationId)) {
+    return { tenantId: scope.tenantId, organizationId: { $in: filterIds } }
+  }
+  return scopePredicate(scope)
+}
+
+/** Reservations written before the reserve path enforced organization scope can be stored under a parent organization while their buckets charge a descendant organization's balance, so the lookup by balance id accepts the actor's whole authorized organization set and then re-checks the row that was found. */
 export async function findReservationBucketBalance(
   em: EntityManager,
+  ctx: CommandRuntimeContext,
   scope: Scope,
   reservation: InventoryReservation,
   bucket: AllocationBucket,
@@ -229,11 +239,15 @@ export async function findReservationBucketBalance(
     const balance = await findOneWithDecryption(
       em,
       InventoryBalance,
-      { id: bucket.balanceId, ...scopePredicate(scope), deletedAt: null },
+      { id: bucket.balanceId, ...reservationBalancePredicate(ctx, scope), deletedAt: null },
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       scope,
     )
-    if (balance) return balance
+    if (balance) {
+      ensureTenantScope(ctx, balance.tenantId)
+      ensureOrganizationScope(ctx, balance.organizationId)
+      return balance
+    }
   }
 
   return findScopedExactBalanceForUpdate(em, scope, {
@@ -243,6 +257,16 @@ export async function findReservationBucketBalance(
     lotId: bucket.lotId ?? undefined,
     serialNumber: bucket.serialNumber ?? undefined,
   })
+}
+
+async function bucketBalanceExistsOutsideLookupScope(
+  em: EntityManager,
+  tenantId: string,
+  bucket: AllocationBucket,
+): Promise<boolean> {
+  if (typeof bucket.balanceId !== 'string' || bucket.balanceId.length === 0) return false
+  const matches = await em.count(InventoryBalance, { id: bucket.balanceId, tenantId, deletedAt: null })
+  return matches > 0
 }
 
 async function emitBalanceDriftIfNeeded(
@@ -635,11 +659,6 @@ export class WmsReservationService {
       if (reservation.status !== 'active') {
         throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
       }
-      // The reservation (and the balances it charged) may live under a
-      // descendant org of the actor's input/selected scope (M1) — scope the
-      // balance lookups to the reservation's OWN tenant/org, never the
-      // caller's input scope, so a parent-selected release of a child-org
-      // reservation still finds the child-org balance.
       const reservationScope: Scope = { tenantId: reservation.tenantId, organizationId: reservation.organizationId }
       const metadata = extractReservationMetadata(reservation)
       const buckets = Array.isArray(metadata.allocatedBuckets) ? (metadata.allocatedBuckets as AllocationBucket[]) : []
@@ -648,11 +667,17 @@ export class WmsReservationService {
       for (const bucket of buckets) {
         const balance = await findReservationBucketBalance(
           innerTrx,
+          ctx,
           reservationScope,
           reservation,
           bucket,
         )
-        if (!balance) continue
+        if (!balance) {
+          if (await bucketBalanceExistsOutsideLookupScope(innerTrx, reservation.tenantId, bucket)) {
+            throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+          }
+          continue
+        }
         if (allocationState === 'allocated') {
           enforceNonNegativeBalance(
             balance,

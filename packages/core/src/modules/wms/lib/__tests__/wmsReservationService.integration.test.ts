@@ -31,6 +31,7 @@ type Fixture = {
   organizationId: string
   warehouseId: string
   balanceId: string
+  locationId: string
   catalogVariantId: string
 }
 
@@ -136,7 +137,14 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
       quantityAllocated: '0',
     })
     await em.flush()
-    return { tenantId, organizationId, warehouseId: warehouse.id, balanceId: balance.id, catalogVariantId }
+    return {
+      tenantId,
+      organizationId,
+      warehouseId: warehouse.id,
+      balanceId: balance.id,
+      locationId: location.id,
+      catalogVariantId,
+    }
   }
 
   async function readState(fixture: Fixture) {
@@ -303,6 +311,81 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
     expect(state.reservations).toHaveLength(1)
     expect(state.reservations[0].status).toBe('released')
     expect(state.reservations[0].organizationId).toBe(fixture.organizationId)
+  })
+
+  async function seedLegacyParentOrganizationReservation(fixture: Fixture, parentOrganizationId: string, quantity: number) {
+    const em = activeOrm().em.fork()
+    const balance = await em.findOneOrFail(InventoryBalance, { id: fixture.balanceId })
+    balance.quantityReserved = String(quantity)
+    const reservation = em.create(InventoryReservation, {
+      tenantId: fixture.tenantId,
+      organizationId: parentOrganizationId,
+      warehouse: em.getReference(Warehouse, fixture.warehouseId),
+      catalogVariantId: fixture.catalogVariantId,
+      quantity: String(quantity),
+      sourceType: 'order',
+      sourceId: randomUUID(),
+      status: 'active',
+      metadata: {
+        allocatedBuckets: [
+          { balanceId: fixture.balanceId, locationId: fixture.locationId, lotId: null, serialNumber: null, quantity },
+        ],
+        allocationState: 'reserved',
+      },
+    })
+    await em.flush()
+    return reservation.id
+  }
+
+  it('releases a legacy reservation stored under the parent org and decrements the descendant org balance it charged', async () => {
+    const fixture = await seedFixture('10')
+    const parentOrganizationId = randomUUID()
+    const reservationId = await seedLegacyParentOrganizationReservation(fixture, parentOrganizationId, 6)
+
+    await activeOrm().em.fork().transactional(async (trx) => {
+      await service.releaseInTransaction(
+        trx as EntityManager,
+        buildParentOrgSelectedContext(fixture, parentOrganizationId),
+        inventoryReservationReleaseSchema.parse({
+          tenantId: fixture.tenantId,
+          organizationId: parentOrganizationId,
+          reservationId,
+          reason: 'legacy parent-org reservation',
+        }),
+      )
+    })
+
+    const state = await readState(fixture)
+    expect(state.quantityReserved).toBe(0)
+    expect(state.reservations).toHaveLength(1)
+    expect(state.reservations[0].status).toBe('released')
+    expect(state.reservations[0].organizationId).toBe(parentOrganizationId)
+  })
+
+  it('refuses to release a legacy reservation whose balance is outside the actor scope and changes nothing', async () => {
+    const fixture = await seedFixture('10')
+    const parentOrganizationId = randomUUID()
+    const reservationId = await seedLegacyParentOrganizationReservation(fixture, parentOrganizationId, 6)
+    const parentOnlyFixture = { ...fixture, organizationId: parentOrganizationId }
+
+    await expect(
+      activeOrm().em.fork().transactional(async (trx) => {
+        await service.releaseInTransaction(
+          trx as EntityManager,
+          buildMultiOrganizationContext(parentOnlyFixture, [parentOrganizationId]),
+          inventoryReservationReleaseSchema.parse({
+            tenantId: fixture.tenantId,
+            organizationId: parentOrganizationId,
+            reservationId,
+            reason: 'legacy reservation, balance out of scope',
+          }),
+        )
+      }),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'invalid_tracking_state' } })
+
+    const state = await readState(fixture)
+    expect(state.quantityReserved).toBe(6)
+    expect(state.reservations[0].status).toBe('active')
   })
 
   it('refuses a direct reserve for an organization outside the actor scope before any lookup', async () => {
