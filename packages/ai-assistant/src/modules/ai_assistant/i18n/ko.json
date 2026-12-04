@@ -318,6 +318,7 @@
   "ai_assistant.dock.left": "왼쪽 독",
   "ai_assistant.dock.minimize": "최소화",
   "ai_assistant.dock.right": "오른쪽 독",
+  "ai_assistant.errors.apiKeyVerificationThrottled": "API 키 확인이 일시적으로 제한되었습니다",
   "ai_assistant.errors.attachmentAccessDenied": "이 첨부 파일 중 하나 이상에 접근할 권한이 없습니다.",
   "ai_assistant.errors.attachmentTransferDenied": "이 첨부 파일 중 하나 이상을 이동할 수 없습니다.",
   "ai_assistant.errors.directMutationDenied": "변경 도구는 직접 실행할 수 없습니다. 변경 승인 정책이 적용되는 에이전트 채팅 또는 run-object 요청을 사용하세요.",

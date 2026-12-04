@@ -41,6 +41,7 @@ import { useDealsAccess } from '../../../../components/detail/useDealsAccess'
 import { usePeopleAccess } from '../../../../components/detail/usePeopleAccess'
 import { CompanyKpiBar } from '../../../../components/detail/CompanyKpiBar'
 import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../../components/detail/ScheduleActivityDialog'
+import { resolveActivityStartOnDay } from '../../../../components/detail/schedule/useScheduleFormState'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
 import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
 import {
@@ -292,8 +293,11 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     setScheduleDialogOpen(true)
   }, [])
 
-  const openNewScheduleDialog = React.useCallback(() => {
-    setScheduleEditData(null)
+  const openNewScheduleDialog = React.useCallback((selectedDate?: unknown) => {
+    setScheduleEditData(selectedDate instanceof Date ? {
+      id: '',
+      scheduledAt: resolveActivityStartOnDay('meeting', selectedDate).toISOString(),
+    } : null)
     setScheduleDialogOpen(true)
   }, [])
 

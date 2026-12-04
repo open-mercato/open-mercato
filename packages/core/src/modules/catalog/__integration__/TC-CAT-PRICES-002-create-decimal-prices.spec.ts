@@ -288,7 +288,12 @@ test.describe('TC-CAT-PRICES-002: product create form accepts decimal prices', (
     for (const [input, amount] of [[regularInput, '12,50'], [saleInput, '2,50']] as const) {
       await input.click();
       await expect(input).toBeFocused();
-      await input.pressSequentially(amount, { delay: 50 });
+      let enteredAmount = '';
+      for (const character of amount) {
+        enteredAmount += character;
+        await input.pressSequentially(character, { delay: 50 });
+        await expect(input, 'every price keystroke is reflected before the next one').toHaveValue(enteredAmount);
+      }
       await expect(input, 'comma decimal is not swallowed character-by-character').toHaveValue(amount);
     }
 
