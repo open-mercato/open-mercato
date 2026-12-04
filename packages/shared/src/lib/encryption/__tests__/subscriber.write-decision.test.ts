@@ -124,6 +124,29 @@ describe('TenantDataEncryptionService.resolveWriteDecision', () => {
     const decision = await service.resolveWriteDecision(ENTITY_ID, {}, { tenantId }, { changeSet: { payload: { secretNote: null } } })
     expect(decision.writeDek).toBeNull()
   })
+
+  it.each([['an empty object', {}], ['an empty array', []], ['an empty string', ''], ['a serialized empty JSON object', '{}'], ['a serialized empty JSON array', '[]']])(
+    'allows erasing an encrypted field to %s without a write key',
+    async (_label, value) => {
+      const { service } = setup({})
+      const decision = await service.resolveWriteDecision(ENTITY_ID, {}, { tenantId }, { changeSet: { payload: { secretNote: value } } })
+      expect(decision.writeDek).toBeNull()
+    },
+  )
+
+  it('still seals an erased field with the write key when one is in hand', async () => {
+    const { service } = setup({ [tenantId]: writeKey })
+    const decision = await service.resolveWriteDecision(ENTITY_ID, {}, { tenantId }, { changeSet: { payload: { secretNote: {} } } })
+    expect(decision.writeDek?.key).toBe(writeKey)
+  })
+
+  it('demands a write key for a non-empty object or a falsy scalar', async () => {
+    const { service } = setup({})
+    await expect(service.resolveWriteDecision(ENTITY_ID, {}, { tenantId }, { changeSet: { payload: { secretNote: { token: 'x' } } } }))
+      .rejects.toMatchObject({ status: 503 })
+    await expect(service.resolveWriteDecision(ENTITY_ID, {}, { tenantId }, { changeSet: { payload: { secretNote: 0 } } }))
+      .rejects.toMatchObject({ status: 503 })
+  })
 })
 
 describe('TenantEncryptionSubscriber write rule without a write key', () => {

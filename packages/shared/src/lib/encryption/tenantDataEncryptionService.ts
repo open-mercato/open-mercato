@@ -378,6 +378,16 @@ export function assertEncryptionServiceMethod<K extends keyof TenantDataEncrypti
 type ReadDekList = { currentKey: string | null; deks: TenantDek[]; expiresAt: number }
 type PendingReadDekList = { currentKey: string | null; deks: Promise<TenantDek[] | null> }
 
+const EMPTY_SERIALIZED_VALUES = new Set(['', '{}', '[]'])
+
+function carriesContent(value: unknown): boolean {
+  if (value === null || value === undefined) return false
+  if (typeof value === 'string') return !EMPTY_SERIALIZED_VALUES.has(value.trim())
+  if (Array.isArray(value)) return value.length > 0
+  if (typeof value === 'object' && !(value instanceof Date) && !Buffer.isBuffer(value)) return Object.keys(value).length > 0
+  return true
+}
+
 export class TenantDataEncryptionService {
   private static globalDekCache = new Map<string, TenantDek>()
   private static globalInflightDeks = new Map<string, Promise<TenantDek | null>>()
@@ -1082,7 +1092,7 @@ export class TenantDataEncryptionService {
     const changes = options?.changeSet?.payload ?? payload
     const demandsKey = fields.some((rule) => {
       const key = findKey(changes, rule.field)
-      return key !== null && changes[key] !== null && changes[key] !== undefined
+      return key !== null && carriesContent(changes[key])
     })
     if (!demandsKey) return { fields: names, keyId, writeDek: null }
     return { fields: names, keyId, writeDek: await this.requireWriteDek(keyId) }
