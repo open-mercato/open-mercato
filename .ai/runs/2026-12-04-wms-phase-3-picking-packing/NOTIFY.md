@@ -64,3 +64,11 @@
 - Compensating pick movement keeps the original row. `movement_attempt` increments on confirm and short undo. Packing task and lines are soft-deleted. `409 pick_undo_blocked` when packing is done or shipped, the order is cancelled, or the reserved quantity is gone.
 - Targeted tests: pick-tasks and featureGuard — 64 passed.
 - Next: step 2.5, apply order cancellation to open picks and picked stock.
+
+## 2026-12-04T18:15:00Z — step 3.1 landed
+- Commit `33c8c4c` adds packing list and detail, start, and complete. Complete sets `quantity_packed` from `quantity_picked`, status `done`, and emits `wms.packing.completed`. Balances stay put. Complete is not undoable.
+- A packed quantity in the body is `422 packing_quantity_not_accepted`. Start of a non-open task is `409 packing_not_open`. Complete outside `in_progress` is `409 packing_not_in_progress`.
+- `wms.manage_packing` is granted to operator and supervisor.
+- Targeted tests: packing-tasks, featureGuard, setup, invalidate-enricher-cache-coverage — 60 passed.
+- Plan row 2.5 was still `todo` after its docs commit. It is now `f6b90fd`.
+- Next: step 3.2, sales subscriber creates or claims a shipment and links it.
