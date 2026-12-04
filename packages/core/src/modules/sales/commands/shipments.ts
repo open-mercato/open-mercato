@@ -44,6 +44,7 @@ import {
 import {
   DEFAULT_AMOUNT_DECIMAL_PLACES,
   countDecimalPlaces,
+  decimalToString,
   parseDecimal,
   toDecimal,
   withExactAmounts,
@@ -747,6 +748,53 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
   },
 }
 
+function shipmentQuantityKey(value: unknown): string {
+  return decimalToString(parseDecimal(value) ?? 0)
+}
+
+function shipmentOrderLineId(item: { orderLine?: unknown; orderLineId?: unknown }): string | null {
+  if (typeof item.orderLine === 'string') return item.orderLine
+  if (item.orderLine && typeof item.orderLine === 'object' && 'id' in item.orderLine) {
+    const id = (item.orderLine as { id?: unknown }).id
+    if (typeof id === 'string') return id
+  }
+  return typeof item.orderLineId === 'string' ? item.orderLineId : null
+}
+
+function shipmentLineQuantityKey(item: { orderLine?: unknown; orderLineId?: unknown; quantity: unknown }): string {
+  return `${shipmentOrderLineId(item) ?? ''}\u0000${shipmentQuantityKey(item.quantity)}`
+}
+
+function shipmentLineQuantitiesDiffer(
+  submitted: Array<{ orderLineId?: string | null; quantity: unknown }>,
+  stored: Array<{ orderLine?: unknown; orderLineId?: unknown; quantity: unknown }>,
+): boolean {
+  const submittedKeys = submitted.map((item) => shipmentLineQuantityKey(item)).sort()
+  const storedKeys = stored.map((item) => shipmentLineQuantityKey(item)).sort()
+  if (submittedKeys.length !== storedKeys.length) return true
+  return submittedKeys.some((key, index) => key !== storedKeys[index])
+}
+
+async function assertShipmentItemChangeAllowed(
+  em: EntityManager,
+  shipment: SalesShipment,
+  items: Array<{ orderLineId?: string | null; quantity: unknown }> | undefined,
+): Promise<void> {
+  if (!items) return
+  const scope = { tenantId: shipment.tenantId, organizationId: shipment.organizationId }
+  const stored = await findWithDecryption(em, SalesShipmentItem, { shipment }, {}, scope)
+  if (!shipmentLineQuantitiesDiffer(items, stored)) return
+  const locked = await findOneWithDecryption(
+    em,
+    SalesShipment,
+    { id: shipment.id },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+  if (!locked) throw notFound('sales.shipments.not_found')
+  if (locked.wmsPackingTaskId) throw new CrudHttpError(409, { error: 'shipment_claimed' })
+}
+
 const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: string }> = {
   id: 'sales.shipments.update',
   async prepare(rawInput, ctx) {
@@ -783,6 +831,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       if (input.orderId && input.orderId !== order.id) {
         throw new CrudHttpError(400, { error: 'sales.shipments.invalid_order' })
       }
+      await assertShipmentItemChangeAllowed(tx, shipmentEntity, input.items)
       // Guard the parent order's aggregate version (Gap B): updating a shipment
       // recalculates the order's fulfilled quantities, so a stale parent must 409
       // before we touch it.
@@ -1095,7 +1144,7 @@ const deleteShipmentCommand: CommandHandler<
         tx,
         SalesShipment,
         { id: payload.id },
-        { populate: ['order'] },
+        { populate: ['order'], lockMode: LockMode.PESSIMISTIC_WRITE },
         { tenantId: payload.tenantId, organizationId: payload.organizationId },
       )
       if (!shipmentEntity || !shipmentEntity.order) {
@@ -1116,6 +1165,9 @@ const deleteShipmentCommand: CommandHandler<
       const order = shipmentEntity.order as SalesOrder
       if (order.id !== payload.orderId) {
         throw new CrudHttpError(400, { error: translate('sales.shipments.invalid_order', 'Shipment does not belong to this order') })
+      }
+      if (shipmentEntity.wmsPackingTaskId) {
+        throw new CrudHttpError(409, { error: 'shipment_claimed' })
       }
       // Guard the parent order's aggregate version (Gap B): deleting a shipment
       // recalculates the order's fulfilled quantities, so a stale parent must 409

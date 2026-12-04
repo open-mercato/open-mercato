@@ -1,9 +1,11 @@
 /** @jest-environment node */
 
+import { LockMode } from '@mikro-orm/core'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { SalesOrder, SalesShipment } from '../../data/entities'
+import { SalesOrder, SalesOrderLine, SalesShipment, SalesShipmentItem } from '../../data/entities'
+import { resolveDictionaryEntryValue } from '../../lib/dictionaries'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -46,8 +48,10 @@ const LINE_ID = 'dddddddd-dddd-4ddd-9ddd-dddddddddddd'
 const SHIPMENT_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 const PACKING_TASK_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
 const OTHER_TASK_ID = '99999999-9999-4999-8999-999999999999'
+const STATUS_ENTRY_ID = '11111111-1111-4111-8111-111111111111'
 const ORDER_VERSION = '2026-12-04T00:00:00.000Z'
 const SHIPMENT_VERSION = '2026-12-04T01:00:00.000Z'
+const resolveStatusMock = resolveDictionaryEntryValue as jest.Mock
 
 const findOneMock = findOneWithDecryption as jest.Mock
 const findMock = findWithDecryption as jest.Mock
@@ -56,6 +60,7 @@ type MockEm = {
   getKysely: () => { selectFrom: () => LockQuery }
   create: jest.Mock
   persist: jest.Mock
+  remove: jest.Mock
   flush: jest.Mock
   getReference: jest.Mock
 }
@@ -78,6 +83,7 @@ function buildMockEm(): MockEm {
     getKysely: () => ({ selectFrom: () => query }),
     create: jest.fn().mockImplementation((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
     persist: jest.fn(),
+    remove: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
     getReference: jest.fn().mockImplementation((_entity: unknown, id: unknown) => ({ id })),
   }
@@ -351,5 +357,154 @@ describe('packing shipment commands', () => {
         buildCtx(buildMockEm(), { sub: 'user', tenantId: TENANT_ID, orgId: ORG_ID }),
       ),
     ).rejects.toMatchObject({ status: 403, body: { error: 'sales.shipments.system_only' } })
+  })
+
+  it.each(['created for packing', 'claimed by hand'])(
+    'rejects delete of a shipment %s',
+    async () => {
+      const line = { ...productLine, fulfilledQuantity: '2' }
+      const shipment = {
+        id: SHIPMENT_ID,
+        order,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        wmsPackingTaskId: PACKING_TASK_ID,
+        deletedAt: null,
+      }
+      findOneMock.mockResolvedValue(shipment)
+      const tx = { ...buildMockEm(), remove: jest.fn() }
+
+      await expect(
+        commandRegistry.get('sales.shipments.delete')!.execute(
+          {
+            id: SHIPMENT_ID,
+            orderId: ORDER_ID,
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+          },
+          buildCtx(tx, { sub: 'user', tenantId: TENANT_ID, orgId: ORG_ID }),
+        ),
+      ).rejects.toMatchObject({ status: 409, body: { error: 'shipment_claimed' } })
+
+      expect(shipment.wmsPackingTaskId).toBe(PACKING_TASK_ID)
+      expect(line.fulfilledQuantity).toBe('2')
+      expect(tx.remove).not.toHaveBeenCalled()
+      expect(tx.flush).not.toHaveBeenCalled()
+      expect(findOneMock).toHaveBeenCalledWith(
+        expect.anything(),
+        SalesShipment,
+        { id: SHIPMENT_ID },
+        expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE }),
+        expect.anything(),
+      )
+    },
+  )
+
+  it.each(['created for packing', 'claimed by hand'])(
+    'rejects an item quantity change on a shipment %s and writes nothing',
+    async () => {
+      const loaded = {
+        id: SHIPMENT_ID,
+        order,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        wmsPackingTaskId: null as string | null,
+        notesText: 'before',
+        metadata: { note: 'before' },
+        deletedAt: null,
+      }
+      const locked = { ...loaded, wmsPackingTaskId: PACKING_TASK_ID }
+      findOneMock.mockImplementation((_em: unknown, entity: unknown, _where: unknown, options?: { lockMode?: unknown }) => {
+        if (entity !== SalesShipment) return null
+        return options?.lockMode ? locked : loaded
+      })
+      findMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === SalesShipmentItem) {
+          return [{ orderLine: { id: LINE_ID }, quantity: '2' }]
+        }
+        return []
+      })
+      const tx = buildMockEm()
+
+      await expect(
+        commandRegistry.get('sales.shipments.update')!.execute(
+          {
+            id: SHIPMENT_ID,
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            notes: 'after',
+            metadata: { note: 'after' },
+            items: [{ orderLineId: LINE_ID, quantity: 4 }],
+          },
+          buildCtx(tx, { sub: 'user', tenantId: TENANT_ID, orgId: ORG_ID }),
+        ),
+      ).rejects.toMatchObject({ status: 409, body: { error: 'shipment_claimed' } })
+
+      expect(loaded.notesText).toBe('before')
+      expect(loaded.metadata).toEqual({ note: 'before' })
+      expect(loaded.wmsPackingTaskId).toBeNull()
+      expect(productLine.fulfilledQuantity).toBe('0')
+      expect(tx.flush).not.toHaveBeenCalled()
+      expect(tx.create).not.toHaveBeenCalled()
+      expect(findOneMock).toHaveBeenCalledWith(
+        expect.anything(),
+        SalesShipment,
+        { id: SHIPMENT_ID },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        expect.anything(),
+      )
+    },
+  )
+
+  it('saves notes, tracking, and status when the submitted line and quantity match', async () => {
+    const shipment = {
+      id: SHIPMENT_ID,
+      order,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      wmsPackingTaskId: PACKING_TASK_ID,
+      notesText: 'before',
+      metadata: { note: 'before' },
+      trackingNumbers: null as string[] | null,
+      statusEntryId: null as string | null,
+      status: null as string | null,
+      updatedAt: new Date(SHIPMENT_VERSION),
+      deletedAt: null,
+    }
+    findOneMock.mockImplementation((_em: unknown, entity: unknown) => (entity === SalesShipment ? shipment : null))
+    findMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === SalesShipmentItem) return [{ orderLine: { id: LINE_ID }, quantity: '2.00', metadata: { lot: 'a' } }]
+      if (entity === SalesOrderLine) return [{ ...productLine, quantity: '5', fulfilledQuantity: '2' }]
+      if (entity === SalesShipment) return [shipment]
+      return []
+    })
+    resolveStatusMock.mockResolvedValueOnce('ready')
+    const tx = buildMockEm()
+
+    await commandRegistry.get('sales.shipments.update')!.execute(
+      {
+        id: SHIPMENT_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        notes: 'packed',
+        trackingNumbers: ['TRACK-1'],
+        statusEntryId: STATUS_ENTRY_ID,
+        metadata: { note: 'edited' },
+        items: [{ orderLineId: LINE_ID, quantity: 2, metadata: { lot: 'b' } }],
+      },
+      buildCtx(tx, { sub: 'user', tenantId: TENANT_ID, orgId: ORG_ID }),
+    )
+
+    expect(shipment.wmsPackingTaskId).toBe(PACKING_TASK_ID)
+    expect(shipment.notesText).toBe('packed')
+    expect(shipment.trackingNumbers).toEqual(['TRACK-1'])
+    expect(shipment.statusEntryId).toBe(STATUS_ENTRY_ID)
+    expect(shipment.status).toBe('ready')
+    expect(shipment.metadata).toMatchObject({ note: 'edited' })
+    expect(findOneMock.mock.calls.some((call) => call[3]?.lockMode)).toBe(false)
+    expect(tx.create).toHaveBeenCalledWith(
+      SalesShipmentItem,
+      expect.objectContaining({ quantity: '2', metadata: { lot: 'b' } }),
+    )
   })
 })
