@@ -66,8 +66,9 @@ function versionOf(value: Date | string | null | undefined): string | null {
 }
 
 function relationId(value: { id?: string } | string | null | undefined): string | null {
-  if (typeof value === 'string' && value.length > 0) return value
-  return typeof value?.id === 'string' ? value.id : null
+  if (typeof value === 'string') return value.length > 0 ? value : null
+  if (!value) return null
+  return typeof value.id === 'string' ? value.id : null
 }
 
 function readEvent(payload: unknown): CompletedPacking | null {

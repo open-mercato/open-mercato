@@ -169,7 +169,7 @@ const createPickWaveCommand: CommandHandler<PickWaveCreateInput, { waveId: strin
     if (parsed.status !== undefined && parsed.status !== 'draft') rejectInvalidWaveStatus()
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
-    const em = ctx.container.resolve('em').fork() as EntityManager
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId)
     const wave = em.create(PickWave, {
       organizationId: parsed.organizationId,
@@ -185,7 +185,7 @@ const createPickWaveCommand: CommandHandler<PickWaveCreateInput, { waveId: strin
     return { waveId: wave.id }
   },
   captureAfter: async (_input, result, ctx) => {
-    const em = ctx.container.resolve('em').fork() as EntityManager
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     return snapshotWave(await loadWave(em, ctx, result.waveId))
   },
   buildLog: async ({ input, result, ctx, snapshots }) => {
@@ -196,7 +196,7 @@ const createPickWaveCommand: CommandHandler<PickWaveCreateInput, { waveId: strin
   undo: async ({ logEntry, ctx }) => {
     const after = extractUndoPayload<PickWaveUndoPayload>(logEntry)?.after
     if (!after) return
-    const em = ctx.container.resolve('em').fork() as EntityManager
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findOneWithDecryption(
       em,
       PickWave,
@@ -217,13 +217,13 @@ const updatePickWaveCommand: CommandHandler<PickWaveUpdateInput, { waveId: strin
   id: 'wms.pick-waves.update',
   prepare: async (input, ctx) => {
     const id = requireId(input?.id, 'Pick wave')
-    const em = ctx.container.resolve('em').fork() as EntityManager
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     const before = await findOneWithDecryption(em, PickWave, { id, deletedAt: null }, undefined, resolveScope(ctx))
     return before ? { before: snapshotWave(before) } : {}
   },
   async execute(rawInput, ctx) {
     const parsed = pickWaveUpdateSchema.parse(rawInput ?? {})
-    const em = ctx.container.resolve('em').fork() as EntityManager
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     const wave = await loadWave(em, ctx, parsed.id)
     if (wave.status !== 'draft') throw conflict('wave_not_draft')
     if (parsed.status !== undefined && parsed.status !== 'draft') rejectInvalidWaveStatus()
@@ -235,7 +235,7 @@ const updatePickWaveCommand: CommandHandler<PickWaveUpdateInput, { waveId: strin
     return { waveId: wave.id }
   },
   captureAfter: async (_input, result, ctx) => {
-    const em = ctx.container.resolve('em').fork() as EntityManager
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     return snapshotWave(await loadWave(em, ctx, result.waveId))
   },
   buildLog: async ({ input, result, ctx, snapshots }) => {
@@ -247,7 +247,7 @@ const updatePickWaveCommand: CommandHandler<PickWaveUpdateInput, { waveId: strin
   undo: async ({ logEntry, ctx }) => {
     const before = extractUndoPayload<PickWaveUndoPayload>(logEntry)?.before
     if (!before) return
-    const em = ctx.container.resolve('em').fork() as EntityManager
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
     const record = await restoreWave(em, before)
@@ -260,13 +260,13 @@ const deletePickWaveCommand: CommandHandler<{ id?: string }, { waveId: string }>
   id: 'wms.pick-waves.delete',
   prepare: async (input, ctx) => {
     const id = requireId(input?.id, 'Pick wave')
-    const em = ctx.container.resolve('em').fork() as EntityManager
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     const before = await findOneWithDecryption(em, PickWave, { id, deletedAt: null }, undefined, resolveScope(ctx))
     return before ? { before: snapshotWave(before) } : {}
   },
   async execute(input, ctx) {
     const waveId = requireId(input?.id, 'Pick wave')
-    const em = ctx.container.resolve('em').fork() as EntityManager
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     const wave = await loadWave(em, ctx, waveId)
     await assertDraftHasNoTasks(em, ctx, wave)
     wave.deletedAt = new Date()
@@ -282,7 +282,7 @@ const deletePickWaveCommand: CommandHandler<{ id?: string }, { waveId: string }>
   undo: async ({ logEntry, ctx }) => {
     const before = extractUndoPayload<PickWaveUndoPayload>(logEntry)?.before
     if (!before) return
-    const em = ctx.container.resolve('em').fork() as EntityManager
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
     const record = await restoreWave(em, before)

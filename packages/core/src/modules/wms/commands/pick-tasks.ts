@@ -5,6 +5,7 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -487,6 +488,12 @@ async function ensurePackBalance(
   return { balance, created: true }
 }
 
+function bucketState(value: JsonValue | undefined): ReservationAllocationBucket['state'] {
+  if (value === 'reserved') return 'reserved'
+  if (value === 'allocated') return 'allocated'
+  return undefined
+}
+
 function readBuckets(reservation: InventoryReservation): {
   metadata: Record<string, JsonValue>
   buckets: ReservationAllocationBucket[]
@@ -509,7 +516,7 @@ function readBuckets(reservation: InventoryReservation): {
       lotId: typeof bucket.lotId === 'string' ? bucket.lotId : null,
       serialNumber: typeof bucket.serialNumber === 'string' ? bucket.serialNumber : null,
       quantity,
-      state: bucket.state === 'reserved' || bucket.state === 'allocated' ? bucket.state : undefined,
+      state: bucketState(bucket.state),
     }]
   })
   return { metadata, buckets, allocationState }
@@ -702,7 +709,7 @@ async function emitUpdated(
   entity: { id: string; organizationId: string; tenantId: string },
   entityType: string,
   indexer?: { entityType: string },
-  events?: { module: string; entity: string; persistent: boolean; buildPayload: (payloadCtx: { identifiers: { id: string; organizationId: string; tenantId: string } }) => Record<string, string> },
+  events?: CrudEventsConfig,
 ) {
   const dataEngine = await dataEngineOf(ctx)
   if (!dataEngine) return
@@ -1736,7 +1743,7 @@ async function applyOrderCancellationOnce(
       if (releasedBalanceIds.length > 0) {
         rememberReservation(reservation)
         for (const balanceId of releasedBalanceIds) rememberBalance(balanceId)
-        if (reservation.status === 'released') releasedReservations.push(reservation)
+        if ((reservation.status as InventoryReservation['status']) === 'released') releasedReservations.push(reservation)
       }
     }
     const packingTasks: PackingTask[] = []
