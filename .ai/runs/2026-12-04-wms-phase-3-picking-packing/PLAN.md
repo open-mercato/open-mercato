@@ -13,7 +13,7 @@
 | 1 | 1.1 | Add pack_location_id to warehouse validators, CRUD, and the warehouse form | inline | done | 5020f21 |
 | 1 | 1.2 | Reject the pack location in ASN receive | inline | done | 03ed26f |
 | 1 | 1.3 | Add wave and pick-task entities, list/detail, and draft CRUD | dispatch | done | be159a7 |
-| 1 | 1.4 | Add wave release and cancel, and the allocate bucket filter | dispatch:capable | todo | — |
+| 1 | 1.4 | Add wave release and cancel, and the allocate bucket filter | dispatch:capable | done | 17de235 |
 | 2 | 2.1 | Assign, start, confirm, and short with the ledger, locks, and idempotency keys | dispatch:capable | todo | — |
 | 2 | 2.2 | Require scan codes to match the task source | dispatch | todo | — |
 | 2 | 2.3 | Create the packing task when this wave's picks for the order finish | dispatch:capable | todo | — |

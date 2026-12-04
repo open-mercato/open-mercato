@@ -1,25 +1,28 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-04T16:00:00Z
+**Last updated:** 2026-12-04T17:10:00Z
 **Branch:** feat/wms-phase-3-picking-packing
 **PR:** https://github.com/open-mercato/open-mercato/pull/11674
-**Current phase/step:** Phase 1 Step 1.4 (next)
-**Last commit:** be159a7 — feat(wms): add draft pick waves and a pick-task list
+**Current phase/step:** Phase 2 Step 2.1 (next)
+**Last commit:** 17de235 — feat(wms): release and cancel pick waves
 
 ## What just happened
-- Step 1.1 `5020f21`, step 1.2 `03ed26f`, step 1.3 `be159a7` are on `feat/wms-phase-3-picking-packing`.
-- Draft waves can be created, renamed, and deleted only while they have no tasks. Pick tasks have list/detail and no public create.
+- Step 1.4 `17de235` is on `feat/wms-phase-3-picking-packing`.
+- `wms.inventory.allocate` accepts an optional `buckets` filter and allocates only still-reserved buckets. Omitted, it still allocates every reserved bucket.
+- `POST /api/wms/pick-waves/:id/release` locks the wave, allocates reserved order buckets, inserts one open pick task each, and replays `pickTaskIds` for the same idempotency key. A second release without that key is `409 wave_already_released`.
+- `POST /api/wms/pick-waves/:id/cancel` cancels a draft with no ledger change, or a released wave whose picks are all `open`, and returns those buckets to reserved.
+- `InventoryReservation.order_cancelled_at` is nullable. Release ignores stamped reservations. The column is not accepted by public reserve, allocate, or release.
 
 ## Next concrete action
-- Step 1.4: `wms.inventory.allocate` optional `buckets` filter, then `release` and `cancel`. Release allocates only reserved order buckets, inserts one pick task each, and is idempotent on the client key. A second release without that key is `409 wave_already_released`. Cancel is allowed only while every created pick is still `open`.
+- Step 2.1: assign, start, confirm, and short. Lock order is wave, task, reservations by id, balances by id. Confirm and the picked part of a short relocate onto the pack location. Replay returns the original `movementId`.
 
 ## Blockers / open questions
-- None.
+- Wave cancel does not query packing tasks yet. Add that `409 wave_cancel_blocked` guard when `PackingTask` lands in step 3.1. No packing table exists before then.
 
 ## Environment caveats
 - Dev runtime runnable: unknown
 - Browser / UI checks: pack-location field and wave pages are not yet exercised in a browser. Wave UI is a later step.
-- Database/migration state: `Migration20261204160000` and `Migration20261204170000` are committed and not applied locally
+- Database/migration state: `Migration20261204160000`, `Migration20261204170000`, and `Migration20261204180000` are committed and not applied locally
 - `yarn generate` created `apps/mercato/.env` from the example in this worktree. It is gitignored.
 
 ## Worktree
