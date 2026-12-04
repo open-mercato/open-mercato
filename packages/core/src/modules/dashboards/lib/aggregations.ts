@@ -1,16 +1,12 @@
 import type { AnalyticsRegistry } from '../services/analyticsRegistry'
 import type { AnalyticsEntityTypeConfig, AnalyticsFieldMapping } from '@open-mercato/shared/modules/analytics'
+import { isValidGranularity, type DateGranularity } from '@open-mercato/shared/modules/analytics/granularity'
 import { assertSafeIdentifier, isSafeIdentifier, readOwnProperty } from './identifiers'
 
 export type AggregateFunction = 'count' | 'sum' | 'avg' | 'min' | 'max'
-export type DateGranularity = 'day' | 'week' | 'month' | 'quarter' | 'year'
+export { isValidGranularity, type DateGranularity } from '@open-mercato/shared/modules/analytics/granularity'
 
-const VALID_GRANULARITIES: readonly DateGranularity[] = ['day', 'week', 'month', 'quarter', 'year']
 const VALID_AGGREGATES: readonly AggregateFunction[] = ['count', 'sum', 'avg', 'min', 'max']
-
-export function isValidGranularity(value: unknown): value is DateGranularity {
-  return typeof value === 'string' && VALID_GRANULARITIES.includes(value as DateGranularity)
-}
 
 export function isValidAggregate(value: unknown): value is AggregateFunction {
   return typeof value === 'string' && VALID_AGGREGATES.includes(value as AggregateFunction)
@@ -333,6 +329,15 @@ export function buildDistinctCurrencyQuery(
   return { sql, params: where.params }
 }
 
+export const MAX_WIDGET_GROUPS = 100
+const MAX_CALENDAR_WIDGET_GROUPS = 366
+
+export function resolveWidgetGroupLimit(limit: number | undefined, calendarRange = false): number {
+  return typeof limit === 'number' && Number.isInteger(limit) && limit > 0
+    ? Math.min(limit, MAX_WIDGET_GROUPS)
+    : calendarRange ? MAX_CALENDAR_WIDGET_GROUPS : MAX_WIDGET_GROUPS
+}
+
 export function buildAggregationQuery(options: BuildAggregationQueryOptions): AggregationQuery | null {
   const { registry } = options
   const config = registry.getEntityTypeConfig(options.entityType)
@@ -361,9 +366,9 @@ export function buildAggregationQuery(options: BuildAggregationQueryOptions): Ag
       // encrypted path can mirror the same ordering (#4622).
       orderByClause = `ORDER BY value DESC NULLS LAST`
 
-      if (options.groupBy.limit && options.groupBy.limit > 0) {
-        limitClause = `LIMIT ${Math.min(options.groupBy.limit, 100)}`
-      }
+      const calendarRange = Boolean(options.groupBy.granularity && options.dateRange?.field === options.groupBy.field)
+      const limit = resolveWidgetGroupLimit(options.groupBy.limit, calendarRange)
+      limitClause = `LIMIT ${limit + (options.groupBy.limit === undefined ? 1 : 0)}`
     }
   }
 

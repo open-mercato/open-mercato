@@ -29,6 +29,7 @@ const portalAdminRoleId = '55555555-5555-4555-8555-555555555555'
 const mockEm = { id: 'em' }
 
 const mockContainer = {
+  dispose: jest.fn(async () => undefined),
   resolve: jest.fn((token: string) => {
     if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
     if (token === 'em') return mockEm
@@ -97,6 +98,21 @@ describe('admin demo portal accounts route', () => {
     // No seeded user means no role lookup and, crucially, no password in the payload.
     expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
     expect(JSON.stringify(json)).not.toContain(alice.password)
+  })
+
+  it('omits demo credentials in production after authenticating the staff caller', async () => {
+    const replacedEnv = jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: 'production' })
+    try {
+      const { GET } = await import('../demo-accounts')
+      const response = await GET(makeRequest())
+
+      expect(response.status).toBe(200)
+      await expect(response.json()).resolves.toEqual({ ok: true, items: [] })
+      expect(mockUserHasAllFeatures).toHaveBeenCalledTimes(1)
+      expect(mockFindWithDecryption).not.toHaveBeenCalled()
+    } finally {
+      replacedEnv.restore()
+    }
   })
 
   it('returns only the seeded accounts that exist, with their real role names', async () => {

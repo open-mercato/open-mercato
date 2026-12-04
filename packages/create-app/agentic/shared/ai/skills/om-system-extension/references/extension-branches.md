@@ -12,10 +12,36 @@ Load only the selected branch.
 - **Browser reaction:** reactive notifications use `notifications.handlers.ts`/`useNotificationEffect` and keep the visible reaction idempotent (`idempotent-client-side-effect`); general typed real-time events use `clientBroadcast`, `useAppEvent`, or `useOperationProgress` with authorization on the emitting API.
 - **Integration UI:** typed definition, wizard, health/status renderer, provider-scoped detail `widgetSpotId`, and deterministic tab/group/stack placement; add the integration and UI skills.
 - **Search/vector/AI/domain registry:** use `search.ts`/`vector.ts`, `<AiChat>`, or the typed payment/shipping/currency/workflow contract and route to its specialist procedure.
+- **Retention guidance:** `references/retention-provider.md`.
 - **Component override:** stable handle, preserve props/accessibility; prefer transform/wrapper.
 - **Module override:** supported domain/key, key/value identity, `null` disable semantics, generation/cache/nav cleanup.
 
 Run `yarn generate` for every discovered branch and verify generated registration selects the intended host exactly once.
+
+## CrudForm section policy
+
+For a Todo showcase policy, start at the [Todo showcase declaration](../../../../src/modules/example/form-sections.ts). Read only the sources mapped to that scenario. Follow [required leaf coverage](../../../../src/modules/example/references/crud-form-extensions/required-coverage.md) for an uncovered leaf or the [typed configuration example](../../../../src/modules/example/references/module-overrides.reference.ts) for an exact section mask.
+
+Select a single matching recipe before reading Example sources. Open `form-sections.ts` first, then exactly the files in that row. For the uncovered leaf or exact mask, use the reference above as the second read. This recipe supplies the Example sources for planning and review.
+
+| Todo showcase recipe | Read next |
+|---|---|
+| Keep a hidden title on edit | `src/modules/example/todo-showcase-update.client.ts` |
+| Default the hidden title on create | `src/modules/example/todo-showcase-create.client.ts` |
+| Replace the completion control | `src/modules/example/todo-showcase-status.client.ts` |
+| Patch or remove a field, validate priority, or add a season Custom Field | `src/modules/example/todo-showcase-sections.client.ts` |
+| Version an extension table independently | `src/modules/example/data/entities.ts` and `src/modules/example/components/TodoShowcaseForm.tsx` |
+| Show an optional observer warning after commit | `src/modules/example/components/TodoShowcaseForm.tsx` |
+| Queue ERP delivery and show retry status | `src/modules/example/lib/exampleExternalErp.ts` and `src/modules/example/components/TodoShowcaseSync.tsx` |
+| Check the guarded route and client request binding | `src/modules/example/api/todos/route.ts` and `src/modules/example/lib/todoShowcaseClient.ts` |
+| Preserve the standard Todo form and pages | `src/modules/example/components/TodoForm.tsx`, `src/modules/example/backend/todos/create/page.tsx` and `src/modules/example/backend/todos/[id]/edit/page.tsx` |
+
+
+A policy that only hides, preserves, defaults or masks stays in `umes`. Reusing an existing guarded write does not add a data route. Add `backend-ui` for a rendered replacement, relabel, feedback or a visible form variant. Add `module-data` for a new persisted Custom Field or app-owned extension table. External delivery adds `integration`, with `backend-ui` for status or retry controls.
+
+- Author `crudFormExtensions` with `defineCrudFormExtension`, `add`/`hide`/`replace`/`modify`, and `field.*` and `store.*` from `@open-mercato/ui/backend/crud-form-extensions`. Use `modify` on field-granular sections and `hide` or `replace` on component-only sections. Use i18n keys, serializable field definitions, and literal browser imports.
+- Added fields inherit a section store or use `store.customField()`. Check the host's definition-set binding, or publish a scoped app-owned entity for `store.table` or `store.external`. Keep storage and validation callbacks on the server. Use `crudFormSections` primitives for a custom host adapter or independent mutation surface.
+- Run `yarn generate`, review the compiled capabilities, routes, and ownership, and commit `form-sections.revisions.json`. Verify the authorized write, denied write, and masked configuration using the exact `overrides.forms.sections` key.
 
 ## Markdown code-block language choices
 

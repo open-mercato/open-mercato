@@ -48,6 +48,7 @@ import {
 import { decideTaskVisibility } from '../task-visibility'
 import type { TaskFacts } from '../task-visibility'
 import { makeTaskVisibilityContext } from './helpers/taskVisibilityContext'
+import { makeMemoryWorkInboxReadSession } from './helpers/workInboxMemory'
 
 const TENANT_ID = '11111111-2222-4333-8444-aaaaaaaaaaaa'
 const ORG_ID = '11111111-2222-4333-8444-bbbbbbbbbbbb'
@@ -126,17 +127,34 @@ function makeQueueSource(
     kind: 'agent_disposition',
     moduleId: 'agent_orchestrator',
     ...(administrativeQueueFeature ? { administrativeQueueFeature } : {}),
-    list: async (_query, context) => {
-      seen.push(context)
-      return { rows: [makeRow()], total: 1 }
+    list: async () => {
+      throw new Error('[internal] the bounded coordinator must not call list()')
+    },
+    bounded: {
+      prepare: async (_query, context) => {
+        seen.push(context)
+        const row = makeRow()
+        return {
+          keys: {
+            entity: { memoryRows: [{ id: row.id, createdAt: row.createdAt }] } as never,
+            where: {},
+            columns: { id: 'id', priority: null, dueAt: null, createdAt: 'createdAt' },
+          },
+          hydrate: async (ids) => ({ rows: ids.includes(row.id) ? [row] : [], total: 1 }),
+        }
+      },
     },
   }
 }
+
+const readSession = makeMemoryWorkInboxReadSession()
 
 function makeContext(scope: WorkInboxScope): WorkInboxSourceContext {
   return {
     scope,
     resolve: <T,>(name: string): T => {
+      if (name === 'workInboxReadSession') return readSession as T
+      if (name === 'em') return {} as T
       throw new Error(`[internal] unexpected resolve(${name})`)
     },
   }

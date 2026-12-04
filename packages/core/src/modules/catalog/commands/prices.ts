@@ -1,6 +1,6 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
-import { buildChanges, requireId, parseWithCustomFields, setCustomFieldsIfAny, emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import { buildChanges, requireId, parseWithCustomFields, setCustomFieldsIfAny, emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -31,7 +31,6 @@ import {
 } from './shared'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
-import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { decimalsEqual, parseDecimal, resolveExactDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
@@ -42,17 +41,7 @@ import {
 } from '../lib/omnibus'
 import { calculatePriceUnitAmounts } from '../lib/priceUnitAmounts'
 import { resolveOmnibusCache } from '../lib/omnibusCache'
-
-const priceCrudEvents: CrudEventsConfig = {
-  module: 'catalog',
-  entity: 'price',
-  persistent: true,
-  buildPayload: (ctx) => ({
-    id: ctx.identifiers.id,
-    organizationId: ctx.identifiers.organizationId,
-    tenantId: ctx.identifiers.tenantId,
-  }),
-}
+import { priceCrudEvents, priceCrudIndexer } from './priceSideEffects'
 
 type PriceSnapshot = {
   id: string
@@ -560,10 +549,11 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
       metadata: { undoneCommand: 'catalog.prices.create' },
       cache: resolveOmnibusCache(ctx.container),
     })
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     const resetValues = buildCustomFieldResetMap(undefined, after.custom ?? undefined)
     if (Object.keys(resetValues).length) {
       await setCustomFieldsIfAny({
-        dataEngine: ctx.container.resolve('dataEngine'),
+        dataEngine,
         entityId: E.catalog.catalog_product_price,
         recordId: after.id,
         organizationId: after.organizationId,
@@ -571,6 +561,14 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
         values: resetValues,
       })
     }
+    await emitCrudUndoSideEffects({
+      dataEngine,
+      action: 'deleted',
+      entity: record,
+      identifiers: { id: record.id, organizationId: record.organizationId, tenantId: record.tenantId },
+      events: priceCrudEvents,
+      indexer: priceCrudIndexer,
+    })
   },
   redo: makeCreateRedo<CatalogProductPrice, PriceSnapshot, PriceCreateInput, { priceId: string }>({
     entityClass: CatalogProductPrice,
@@ -578,6 +576,7 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
     seedFromSnapshot: priceSeedFromSnapshot,
     buildResult: (entity) => ({ priceId: entity.id }),
     events: priceCrudEvents,
+    indexer: priceCrudIndexer,
     afterRestore: async ({ em, ctx, entity, snapshot }) => {
       if (snapshot.custom && Object.keys(snapshot.custom).length) {
         await setCustomFieldsIfAny({
@@ -1027,6 +1026,7 @@ const deletePriceCommand: CommandHandler<
         tenantId: snapshot?.tenantId ?? record.tenantId,
       },
       events: priceCrudEvents,
+      indexer: priceCrudIndexer,
     })
     return { priceId: id }
   },
@@ -1094,9 +1094,10 @@ const deletePriceCommand: CommandHandler<
       metadata: { undoneCommand: 'catalog.prices.delete' },
       cache: resolveOmnibusCache(ctx.container),
     })
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     if (before.custom && Object.keys(before.custom).length) {
       await setCustomFieldsIfAny({
-        dataEngine: ctx.container.resolve('dataEngine'),
+        dataEngine,
         entityId: E.catalog.catalog_product_price,
         recordId: before.id,
         organizationId: before.organizationId,
@@ -1104,6 +1105,14 @@ const deletePriceCommand: CommandHandler<
         values: before.custom,
       })
     }
+    await emitCrudUndoSideEffects({
+      dataEngine,
+      action: 'created',
+      entity: record,
+      identifiers: { id: record.id, organizationId: record.organizationId, tenantId: record.tenantId },
+      events: priceCrudEvents,
+      indexer: priceCrudIndexer,
+    })
   },
 }
 

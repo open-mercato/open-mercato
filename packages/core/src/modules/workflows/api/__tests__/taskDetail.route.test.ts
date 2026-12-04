@@ -7,12 +7,22 @@
  * another tenant's task ids one uuid at a time.
  */
 
-import { describe, test, expect, jest, beforeEach } from '@jest/globals'
+import { describe, test, expect, jest, beforeEach, afterEach, afterAll } from '@jest/globals'
 import { NextRequest } from 'next/server'
 import { GET as getTask } from '../tasks/[id]/route'
 import { UserTask } from '../../data/entities'
 import { makeTaskVisibilityRouteStubs, type TaskVisibilityRouteStubs } from './helpers/taskVisibilityRoute'
-import { userTaskDetailResponseSchema } from '../openapi'
+import { userTaskDetailEntityBindingSchema, userTaskDetailResponseSchema } from '../openapi'
+import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import {
+  clearTaskEntityRegistrationsForTests,
+  registerTaskEntityAclRequirements,
+  registerTaskEntityLinkBuilders,
+} from '../../lib/task-entity-registry'
+import {
+  clearTaskCompletionGuards,
+  registerTaskCompletionGuards,
+} from '../../lib/task-completion-guards'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
@@ -469,5 +479,174 @@ describe('GET /api/workflows/tasks/[id] — act surfaces', () => {
       expect(data).toHaveProperty(key)
     }
     expect(userTaskDetailResponseSchema.safeParse({ data }).success).toBe(true)
+  })
+})
+
+/**
+ * An app-owned entity whose module registered its ACL requirement and link
+ * builder (#7180). The ORM classifies it `system` with no core requirement, so
+ * before the seam this task was visible to superadmins only.
+ */
+describe('GET /api/workflows/tasks/[id] — registered app entity', () => {
+  const boundTask = () =>
+    makeTask({
+      entityBindings: [{ entityType: 'notary:notary_case', entityId: 'case-1', label: 'Case 1' }],
+      entityTypes: ['notary:notary_case'],
+    })
+
+  beforeEach(() => {
+    registerEntityIds({ notary: { notary_case: 'notary:notary_case' } })
+    clearTaskEntityRegistrationsForTests()
+    registerTaskEntityAclRequirements([{ entityId: 'notary:notary_case', view: ['notary.cases.view'] }])
+    registerTaskEntityLinkBuilders([
+      { entityId: 'notary:notary_case', buildHref: (recordId) => `/backend/notary/cases/${recordId}` },
+    ])
+    const { classifyRecordsEntity } = require('@open-mercato/core/modules/entities/lib/entityClassification')
+    classifyRecordsEntity.mockResolvedValue({ kind: 'system', restricted: false })
+  })
+
+  afterEach(() => {
+    clearTaskEntityRegistrationsForTests()
+    registerEntityIds({})
+    const { classifyRecordsEntity } = require('@open-mercato/core/modules/entities/lib/entityClassification')
+    classifyRecordsEntity.mockResolvedValue({ kind: 'custom', restricted: true })
+  })
+
+  test('is served to a caller holding the registered view feature, with the registered deep link', async () => {
+    withVisibility({ acl: { features: ['workflows.tasks.view', 'notary.cases.view'] } })
+    setTask(boundTask())
+
+    const response = await runDetail()
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.data.entityBindings).toEqual([
+      {
+        entityType: 'notary:notary_case',
+        entityId: 'case-1',
+        label: 'Case 1',
+        href: '/backend/notary/cases/case-1',
+      },
+    ])
+    expect(userTaskDetailResponseSchema.safeParse(body).success).toBe(true)
+  })
+
+  test('keeps a localized and a null binding label inside the published detail schema', async () => {
+    withVisibility({ acl: { features: ['workflows.tasks.view', 'notary.cases.view'] } })
+    setTask(
+      makeTask({
+        entityBindings: [
+          { entityType: 'notary:notary_case', entityId: 'case-1', label: { en: 'Case 1', pl: 'Sprawa 1' } },
+          { entityType: 'notary:notary_case', entityId: 'case-2', label: null },
+        ],
+        entityTypes: ['notary:notary_case'],
+      }),
+    )
+
+    const response = await runDetail()
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.data.entityBindings[0]).toEqual({
+      entityType: 'notary:notary_case',
+      entityId: 'case-1',
+      label: { en: 'Case 1', pl: 'Sprawa 1' },
+      href: '/backend/notary/cases/case-1',
+    })
+    for (const binding of body.data.entityBindings) {
+      expect(userTaskDetailEntityBindingSchema.safeParse(binding).success).toBe(true)
+    }
+    expect(userTaskDetailResponseSchema.safeParse(body).success).toBe(true)
+  })
+
+  test('is a bare 404 for a caller without the registered view feature', async () => {
+    withVisibility({ acl: { features: ['workflows.tasks.view'] } })
+    setTask(boundTask())
+
+    const response = await runDetail()
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'Task not found' })
+  })
+
+  test('is a bare 404 again once the registration is gone — the gate fails closed', async () => {
+    clearTaskEntityRegistrationsForTests()
+    withVisibility({ acl: { features: ['workflows.tasks.view', 'notary.cases.view'] } })
+    setTask(boundTask())
+
+    expect((await runDetail()).status).toBe(404)
+  })
+})
+
+/**
+ * Host completion guards (issue #7178) close `canComplete` on the read side
+ * with the guard's own code, evaluated in preview mode — reading the page must
+ * never change the task.
+ */
+describe('GET /api/workflows/tasks/[id] — completion guards', () => {
+  const forkFlush = jest.fn(async () => undefined)
+
+  beforeEach(() => {
+    clearTaskCompletionGuards()
+    ;(mockEm as unknown as { fork: () => unknown }).fork = () => ({
+      findOne: mockEm.findOne,
+      flush: forkFlush,
+    })
+  })
+
+  afterAll(() => clearTaskCompletionGuards())
+
+  test('a vetoing guard turns canComplete off and names itself, without mutating the task', async () => {
+    const evaluate = jest.fn(async () => ({
+      ok: false as const,
+      code: 'CONTRACT_NOT_SIGNED',
+      messageKey: 'host.tasks.contractNotSigned',
+      message: 'internal detail',
+    }))
+    registerTaskCompletionGuards([{ moduleId: 'host', guards: [{ id: 'host.signed-contract', evaluate }] }])
+    const task = makeTask()
+    setTask(task)
+
+    const response = await runDetail()
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.data).toMatchObject({
+      canComplete: false,
+      actBlockedReason: 'completion-guard',
+      completionGuard: {
+        guardId: 'host.signed-contract',
+        code: 'CONTRACT_NOT_SIGNED',
+        messageKey: 'host.tasks.contractNotSigned',
+      },
+    })
+    expect(JSON.stringify(body)).not.toContain('internal detail')
+    expect(evaluate).toHaveBeenCalledWith(expect.objectContaining({ mode: 'preview', userId: USER_ID }))
+    expect(userTaskDetailResponseSchema.safeParse(body).success).toBe(true)
+    expect(task.status).toBe('PENDING')
+    expect(forkFlush).not.toHaveBeenCalled()
+  })
+
+  test('a passing guard leaves the owner able to complete', async () => {
+    registerTaskCompletionGuards([
+      { moduleId: 'host', guards: [{ id: 'host.ok', evaluate: async () => ({ ok: true as const }) }] },
+    ])
+    setTask(makeTask())
+
+    const body = await (await runDetail()).json()
+
+    expect(body.data).toMatchObject({ canComplete: true, actBlockedReason: null, completionGuard: null })
+  })
+
+  test('is not consulted when visibility already refuses — the earlier reason wins', async () => {
+    const evaluate = jest.fn(async () => ({ ok: false as const, code: 'NOPE' }))
+    registerTaskCompletionGuards([{ moduleId: 'host', guards: [{ id: 'host.nope', evaluate }] }])
+    withVisibility({ acl: { features: ['workflows.tasks.view', 'workflows.tasks.view_all'] } })
+    setTask(makeTask({ assignedTo: 'somebody-else' }))
+
+    const body = await (await runDetail()).json()
+
+    expect(body.data).toMatchObject({ canComplete: false, actBlockedReason: 'owned-by-another', completionGuard: null })
+    expect(evaluate).not.toHaveBeenCalled()
   })
 })

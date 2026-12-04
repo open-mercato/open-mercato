@@ -73,11 +73,11 @@ export async function PATCH(request: Request, context: RouteParams) {
     const container = await createRequestContainer()
     const token = readCartToken(request)
 
-    const limited = await enforceCartRateLimit(container, request, 'mutate', token)
-    if (limited) return limited
-
     const resolved = await resolveRouteContextOrError(request, container)
     if (!resolved.ok) return resolved.response
+
+    const limited = await enforceCartRateLimit(container, request, 'mutate', token, resolved.routeContext.storeId)
+    if (limited) return limited
     if (!token) return notFoundCartResponse()
 
     const commandBus = container.resolve('commandBus') as CommandBus
@@ -176,11 +176,11 @@ export async function DELETE(request: Request, context: RouteParams) {
     const container = await createRequestContainer()
     const token = readCartToken(request)
 
-    const limited = await enforceCartRateLimit(container, request, 'mutate', token)
-    if (limited) return limited
-
     const resolved = await resolveRouteContextOrError(request, container)
     if (!resolved.ok) return resolved.response
+
+    const limited = await enforceCartRateLimit(container, request, 'mutate', token, resolved.routeContext.storeId)
+    if (limited) return limited
     if (!token) return notFoundCartResponse()
 
     const commandBus = container.resolve('commandBus') as CommandBus
@@ -248,7 +248,7 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { contentType: 'application/json', schema: cartLineUpdateRequestSchema },
       responses: [{ status: 200, description: 'Line updated, or rejected as a non-fatal warning' }],
       errors: [
-        { status: 400, description: 'Invalid request body' },
+        { status: 400, description: 'Invalid request body or cart_quantity_invalid for an unsupported quantity' },
         { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, or the line does not exist' },
         { status: 409, description: 'Optimistic-lock conflict, or the line is a promotion (gift) line (`promotion_line_immutable`)' },
         { status: 422, description: 'Quantity rule violation, or an unpriceable product' },
