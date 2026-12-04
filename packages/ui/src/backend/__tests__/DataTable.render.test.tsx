@@ -5,7 +5,7 @@ import { DataTable } from '../DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 
 // Mock next/navigation for SSR compatibility of client components
 jest.mock('next/navigation', () => ({
@@ -136,29 +136,34 @@ describe('DataTable SSR render', () => {
     }
   })
 
-  it('shows an expand toggle and reveals sub-rows when expansion is enabled', () => {
+  it('preserves expanded rows when a refetch replaces data with the same row ids', async () => {
     type TreeRow = { id: string; name: string; children?: TreeRow[] }
     const columns: ColumnDef<TreeRow>[] = [{ accessorKey: 'name', header: 'Name' }]
     const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
     try {
-      render(
+      const table = (childName: string) => (
         <QueryClientProvider client={queryClient}>
           <I18nProvider locale="en" dict={{}}>
             <DataTable<TreeRow>
               columns={columns}
-              data={[{ id: 'parent', name: 'Parent', children: [{ id: 'child', name: 'Child' }] }]}
+              data={[{ id: 'parent', name: 'Parent', children: [{ id: 'child', name: childName }] }]}
               getSubRows={(row) => row.children}
               expandable={(row) => Boolean(row.children?.length)}
             />
           </I18nProvider>
-        </QueryClientProvider>,
+        </QueryClientProvider>
       )
+
+      const { rerender } = render(table('Child'))
+      await act(async () => {})
 
       // Child hidden until expanded.
       expect(screen.queryByText('Child')).toBeNull()
       const toggle = screen.getByRole('button', { name: /expand row/i })
       fireEvent.click(toggle)
       expect(screen.getByText('Child')).toBeInTheDocument()
+      await act(async () => rerender(table('Updated child')))
+      expect(screen.getByText('Updated child')).toBeInTheDocument()
       // Toggle flips to collapse affordance.
       expect(screen.getByRole('button', { name: /collapse row/i })).toBeInTheDocument()
     } finally {

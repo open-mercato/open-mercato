@@ -2087,6 +2087,7 @@ function DataTableImpl<T extends RowData>({
     ...(expansionEnabled ? {
       getSubRows: getSubRows as ((row: T) => T[] | undefined) | undefined,
       getExpandedRowModel: getExpandedRowModel(),
+      autoResetExpanded: false,
       getRowCanExpand: (row) => {
         if (typeof expandable === 'function') return expandable(row.original as T)
         if (expandable === true) return true
