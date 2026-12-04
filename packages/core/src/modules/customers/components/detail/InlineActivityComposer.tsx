@@ -36,6 +36,8 @@ interface InlineActivityComposerProps {
   useCanonicalInteractions?: boolean
   /** Host refresh signal forwarded to the week preview so it follows activities created, changed or deleted outside the composer. */
   refreshKey?: number
+  /** Reports the day picked in the week preview so the host can seed its scheduling dialog. */
+  onSelectedDayChange?: (day: Date | null) => void
 }
 
 export function InlineActivityComposer({
@@ -46,9 +48,11 @@ export function InlineActivityComposer({
   runGuardedMutation,
   useCanonicalInteractions,
   refreshKey,
+  onSelectedDayChange,
 }: InlineActivityComposerProps) {
   const t = useT()
   const calendarRefreshRef = React.useRef<(() => void) | null>(null)
+  const [selectedDay, setSelectedDay] = React.useState<Date | null>(null)
   const [selectedType, setSelectedType] = React.useState<ActivityType | null>('call')
   const [description, setDescription] = React.useState('')
   const [activityDateTime, setActivityDateTime] = React.useState<Date | null>(null)
@@ -243,6 +247,11 @@ export function InlineActivityComposer({
               useCanonicalInteractions={useCanonicalInteractions}
               refreshRef={calendarRefreshRef}
               refreshKey={refreshKey}
+              selectedDay={selectedDay}
+              onSelectedDayChange={(day) => {
+                setSelectedDay(day)
+                onSelectedDayChange?.(day)
+              }}
             />
           </div>
         ) : null}
