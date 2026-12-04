@@ -11,6 +11,7 @@ import {
   listCapturedSystemEmails,
   seedSystemEmailChannel,
   seedConnectedChannel,
+  seedInboundMessage,
   deleteChannelIfExists,
   ingestInboundEmailMessage,
   purgeSeededInboundMessage,
@@ -396,17 +397,32 @@ test.describe('TC-MSG-EMAIL-003: External email budgets reject without delivery'
       const senderEmail = `qa-reply-sender-${stamp}@example.test`
       recipientHashes = [firstEmail, senderEmail].map((email) => hashForLookup(email, 'messages.external_recipient'))
       let channelId: string | null = null
+      let senderPersonId: string | null = null
       let inbound: { messageId: string; conversationId: string; channelLinkId: string } | null = null
       try {
         channelId = await seedConnectedChannel(request, token, { externalIdentifier: `qa-reply-${stamp}@test-seed.local` })
-        const seeded = await ingestInboundEmailMessage(request, token, {
-          channelId, senderAddress: senderEmail, senderDisplayName: 'Quota sender', subject: `QA reply quota ${stamp}`,
-          body: 'An inbound message never consumes outbound quota.', externalMessageId: `<qa-reply-${stamp}@example.test>`,
-          externalConversationId: `qa-reply-${stamp}`,
-        })
-        expect(seeded.status).toBe('created')
-        expect(seeded.messageId && seeded.conversationId && seeded.channelLinkId).toBeTruthy()
-        inbound = { messageId: seeded.messageId!, conversationId: seeded.conversationId!, channelLinkId: seeded.channelLinkId! }
+        const people = await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', { token })
+        const subject = `QA reply quota ${stamp}`
+        const body = 'An inbound message never consumes outbound quota.'
+        const externalMessageId = `<qa-reply-${stamp}@example.test>`
+        if (people.status() === 404) {
+          inbound = await seedInboundMessage(request, token, {
+            channelId, from: senderEmail, subject, bodyText: body, messageId: externalMessageId,
+            createThreadMapping: true,
+          })
+        } else {
+          expect(people.status()).toBe(200)
+          senderPersonId = await createPersonFixture(request, token, {
+            firstName: 'Quota', lastName: 'Sender', displayName: `Quota Sender ${stamp}`, primaryEmail: senderEmail,
+          })
+          const ingested = await ingestInboundEmailMessage(request, token, {
+            channelId, senderAddress: senderEmail, senderDisplayName: 'Quota sender', subject, body, externalMessageId,
+            externalConversationId: `inbound-seed:qa-reply-${stamp}`,
+          })
+          expect(ingested.status).toBe('created')
+          expect(ingested.messageId && ingested.conversationId && ingested.channelLinkId).toBeTruthy()
+          inbound = { messageId: ingested.messageId!, conversationId: ingested.conversationId!, channelLinkId: ingested.channelLinkId! }
+        }
         createdMessageIds.push(await composeMessageWithToken(request, token, {
           visibility: 'public', externalEmail: firstEmail, recipients: [], subject: `QA reply admitted ${stamp}`,
           body: 'Consume the last recipient slot.', sendViaEmail: true,
@@ -427,6 +443,7 @@ test.describe('TC-MSG-EMAIL-003: External email budgets reject without delivery'
       } finally {
         if (inbound && channelId) await purgeSeededInboundMessage(request, token, channelId, inbound)
         await deleteChannelIfExists(request, token, channelId)
+        await deleteEntityIfExists(request, token, '/api/customers/people', senderPersonId)
       }
     })
   }
