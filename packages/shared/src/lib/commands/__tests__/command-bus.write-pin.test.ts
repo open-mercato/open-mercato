@@ -370,6 +370,16 @@ describe('CommandBus write-key pin', () => {
       expect(runtime.sealedWith).toContainEqual({ write: 'undo_trace', key: KEY })
     })
 
+    it('attributes the undo trace row auth-first (D11) when the source log has no tenant', async () => {
+      const selectedTenant = '33333333-3333-4333-8333-333333333333'
+      const runtime = undoRuntime(null)
+      registerCommand({ id: COMMAND_ID, execute: jest.fn(), undo: jest.fn(async () => undefined) })
+
+      await runtime.bus.undo('undo-token', { ...authContext(runtime.container), tenantId: selectedTenant })
+
+      expect(runtime.markUndone).toHaveBeenCalledWith('log-1', expect.objectContaining({ tenantId: TENANT }))
+    })
+
     it('seals the post-commit index write of an undo with the pinned key', async () => {
       const runtime = undoRuntime(TENANT)
       runtime.container.register({

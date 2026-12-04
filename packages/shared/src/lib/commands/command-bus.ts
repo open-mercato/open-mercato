@@ -975,7 +975,7 @@ export class CommandBus {
     }
 
     return {
-      tenantId: this.resolveUndoPinTenant(log.tenantId, ctx),
+      tenantId: log.tenantId ?? ctx.auth?.tenantId ?? ctx.tenantId ?? ctx.organizationScope?.tenantId ?? null,
       organizationId: log.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
       actorUserId: ctx.auth?.sub ?? log.actorUserId ?? null,
       commandId: log.commandId,
