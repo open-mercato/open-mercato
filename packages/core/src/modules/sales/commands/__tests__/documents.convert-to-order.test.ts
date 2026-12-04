@@ -1,10 +1,10 @@
 /** @jest-environment node */
 
-import { LockMode } from '@mikro-orm/core'
+import { EventManager, LockMode, type TransactionEventArgs } from '@mikro-orm/core'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
-import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
+import { deferAfterTransactionCommit, transactionCommitSubscriber } from '@open-mercato/shared/lib/db/afterCommit'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -46,9 +46,15 @@ jest.mock('#generated/entities.ids.generated', () => ({
   },
 }))
 
-jest.mock('@open-mercato/shared/lib/db/afterCommit', () => ({
-  deferAfterTransactionCommit: jest.fn(),
-}))
+jest.mock('@open-mercato/shared/lib/db/afterCommit', () => {
+  const afterCommit = jest.requireActual<typeof import('@open-mercato/shared/lib/db/afterCommit')>(
+    '@open-mercato/shared/lib/db/afterCommit',
+  )
+  return {
+    ...afterCommit,
+    deferAfterTransactionCommit: jest.fn(),
+  }
+})
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -278,7 +284,7 @@ describe('sales.quotes.convert_to_order', () => {
     expect(lockOptions).toContainEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
   })
 
-  test('reuses ctx.transactionalEm and does not open its own transaction (issue #2114)', async () => {
+  test.each(['commit', 'rollback'] as const)('handles indexing after the caller transaction ends with %s', async (outcome) => {
     const handler = commandRegistry.get<ConvertToOrderInput, ConvertToOrderResult>(
       'sales.quotes.convert_to_order',
     )
@@ -305,11 +311,13 @@ describe('sales.quotes.convert_to_order', () => {
       deletedAt: null,
     }
 
-    // The EM passed in via ctx.transactionalEm is the one that must perform every
-    // write; it deliberately has NO `transactional` method so a nested
-    // transaction would throw, proving the conversion runs in-line.
     const lockOptions: unknown[] = []
+    const transaction = {} as NonNullable<TransactionEventArgs['transaction']>
+    const eventManager = new EventManager([transactionCommitSubscriber])
     const providedEm = {
+      getContext: () => providedEm,
+      getEventManager: () => eventManager,
+      getTransactionContext: () => transaction,
       findOne: jest.fn(async () => null),
       find: jest.fn(async () => []),
       create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
@@ -354,6 +362,10 @@ describe('sales.quotes.convert_to_order', () => {
       transactionalEm: providedEm as unknown as CommandRuntimeContext['transactionalEm'],
     }
 
+    const afterCommit = jest.requireActual<typeof import('@open-mercato/shared/lib/db/afterCommit')>(
+      '@open-mercato/shared/lib/db/afterCommit',
+    )
+    jest.mocked(deferAfterTransactionCommit).mockImplementationOnce(afterCommit.deferAfterTransactionCommit)
     const result = await handler!.execute(
       { quoteId: quote.id, orderId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' },
       ctx,
@@ -365,9 +377,17 @@ describe('sales.quotes.convert_to_order', () => {
     expect(providedEm.remove).toHaveBeenCalledWith(quote)
     expect(providedEm.flush).toHaveBeenCalled()
     expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
-    expect(deferAfterTransactionCommit).toHaveBeenCalledWith(providedEm, expect.any(Function))
-    const [, indexAfterCommit] = jest.mocked(deferAfterTransactionCommit).mock.calls[0]
-    await indexAfterCommit()
+    expect(deferAfterTransactionCommit).toHaveBeenLastCalledWith(providedEm, expect.any(Function))
+    const args = { em: ctx.transactionalEm!, transaction }
+    if (outcome === 'rollback') {
+      await eventManager.dispatchEvent('afterTransactionRollback', args)
+      await eventManager.dispatchEvent('afterTransactionCommit', args)
+      expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+      expect(dataEngine.flushOrmEntityChanges).not.toHaveBeenCalled()
+      return
+    }
+
+    await eventManager.dispatchEvent('afterTransactionCommit', args)
     expect(dataEngine.markOrmEntityChange).toHaveBeenCalledWith(expect.objectContaining({
       action: 'created',
       entity: expect.objectContaining({ orderNumber: 'SO-TX-1' }),
