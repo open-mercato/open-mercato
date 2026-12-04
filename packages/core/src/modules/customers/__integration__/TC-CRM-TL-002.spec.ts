@@ -50,7 +50,7 @@ import { expectFocusedDeal, utcMonthDayLabel } from './helpers/timelineUi';
 
 export const integrationMeta = { dependsOnModules: ['perspectives'] };
 
-const PASSWORD = 'Secret123!';
+const PASSWORD = `Aa1!${crypto.randomUUID()}`;
 
 function todayKey(): string {
   return toUtcDateKey(new Date()) as string;
@@ -946,9 +946,11 @@ test.describe('TC-CRM-TL-002: deals timeline page (read-only)', () => {
       interactionId = ((await created.json()) as { id: string }).id;
       const createdPayload = created.request().postDataJSON() as { dealId?: string; scheduledAt?: string };
       expect(createdPayload.dealId, 'follow-up is linked to the deal').toBe(dealId);
-      const readBack = await apiRequest(request, 'GET', `/api/customers/interactions?id=${interactionId}`, { token });
-      const readBody = await readJsonSafe<{ items?: Array<{ dealId?: string; scheduledAt?: string }> }>(readBack);
-      const interaction = readBody?.items?.[0];
+      const readBack = await apiRequest(request, 'GET', `/api/customers/interactions?dealId=${dealId}`, { token });
+      expect(readBack.status(), await readBack.text()).toBe(200);
+      const readBody = await readJsonSafe<{ items?: Array<{ id: string; dealId?: string; scheduledAt?: string }> }>(readBack);
+      const interaction = readBody?.items?.find((item) => item.id === interactionId);
+      expect(interaction, 'the created follow-up is returned for its deal').toBeTruthy();
       expect(interaction?.dealId, 'API returns the follow-up with the deal id').toBe(dealId);
       expect(toUtcDateKey(interaction?.scheduledAt ?? null)).toBe(toUtcDateKey(createdPayload.scheduledAt ?? null));
       expect(interaction?.scheduledAt, 'the follow-up is scheduled, not just logged').toBeTruthy();

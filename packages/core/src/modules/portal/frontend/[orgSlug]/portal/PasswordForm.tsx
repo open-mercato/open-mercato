@@ -74,7 +74,9 @@ export function PortalPasswordForm({ params, verify = false, beforeForm, afterFo
           return
         }
 
-        if (verify) {
+        if (result.status === 400 && result.result?.error === 'Validation failed') {
+          setError(t('portal.password.error.policy', 'Check the password requirements and your details, then try again.'))
+        } else if (verify) {
           setError(t('portal.verify.error.generic', 'Email verification failed. Please try again.'))
         } else if (result.status === 400) {
           setError(t('portal.resetPassword.error.invalidToken', 'Invalid or expired reset token.'))

@@ -181,6 +181,7 @@ export type ApiRouteManifestEntry = {
 }
 
 export type ModuleCli = {
+  databaseAccess?: 'tenant-or-maintenance' | 'maintenance'
   command: string
   run: (argv: string[]) => Promise<void> | void
   // Usage text printed by the `mercato` dispatcher when the command is invoked with --help/-h.
@@ -549,6 +550,7 @@ export function getDefaultEncryptionMaps(modules: Module[]): import('./encryptio
           fields: entry.fields.map((field) => ({
             field: field.field,
             hashField: field.hashField ?? null,
+            ...(field.requireKeyedHash ? { requireKeyedHash: true } : {}),
           })),
         },
       })
