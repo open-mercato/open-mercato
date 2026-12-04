@@ -175,7 +175,9 @@ function createFakeEntityManager(store: FakeStore) {
   )
 
   const kysely = createRecordingKysely((query) => {
-    const heads = mergedTodoHeads(store)
+    const entityIdMatch = query.sql.match(/"entity_id" = \$(\d+)/)
+    const entityId = entityIdMatch ? (query.parameters[Number(entityIdMatch[1]) - 1] as string) : undefined
+    const heads = mergedTodoHeads(store, entityId)
     if (isCountQuery(query)) return [{ total: String(heads.length) }]
     const [limit, offset] = query.parameters.slice(-2) as number[]
     const fractional = [limit, offset].find((value) => !Number.isInteger(value))
@@ -193,9 +195,9 @@ function createFakeEntityManager(store: FakeStore) {
   }
 }
 
-function mergedTodoHeads(store: FakeStore) {
-  const inScope = (row: { tenantId: string; organizationId: string }) =>
-    row.tenantId === TENANT && row.organizationId === ORG
+function mergedTodoHeads(store: FakeStore, entityId?: string) {
+  const inScope = (row: { tenantId: string; organizationId: string; entity: string }) =>
+    row.tenantId === TENANT && row.organizationId === ORG && (!entityId || row.entity === entityId)
   const tasks = store.interactions.filter((task) => inScope(task) && task.interactionType === 'task')
   const taskIds = new Set(tasks.map((task) => task.id))
   return [
