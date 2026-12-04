@@ -1,6 +1,7 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import type { Attachment } from '../data/entities'
+import { findWithDecryption, type DecryptionScope } from '@open-mercato/shared/lib/encryption/find'
+import { Attachment } from '../data/entities'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from './documentStructure/purge'
 
 type AttachmentStorageReferenceRow = {
@@ -33,15 +34,7 @@ function selectAttachmentStorageReferences(
     .orderBy('id')
 }
 
-/**
- * Locks every attachment row that points at the same stored object and returns their ids.
- *
- * Several rows can legitimately share one stored object: catalog copies variant media onto the
- * product and message forwarding copies the source attachments, both by reusing `storagePath`.
- * The lock is held until the surrounding transaction ends, so two deletions of rows sharing an
- * object serialize and exactly one of them observes that it removed the last reference. A copy
- * inserted by a transaction that has not committed yet is not visible to this lock.
- */
+/** Locks the visible rows sharing a stored object until the surrounding transaction ends. */
 export async function lockAttachmentStorageReferences(
   em: EntityManager,
   reference: Pick<AttachmentStorageReference, 'partitionCode' | 'storagePath'>,
@@ -51,11 +44,53 @@ export async function lockAttachmentStorageReferences(
 }
 
 /**
+ * Returns refreshed, scoped sources whose stored objects are locked. The caller
+ * must persist the new references in the same transaction.
+ */
+export async function refreshAttachmentCopySources(
+  em: EntityManager,
+  candidates: readonly AttachmentStorageReference[],
+  filter: FilterQuery<Attachment>,
+  scope: DecryptionScope,
+): Promise<Attachment[]> {
+  const candidatesByReference = new Map<string, AttachmentStorageReference[]>()
+  for (const candidate of candidates) {
+    const { id, partitionCode, storagePath } = candidate
+    const key = JSON.stringify([partitionCode, storagePath])
+    const group = candidatesByReference.get(key) ?? []
+    group.push({ id, partitionCode, storagePath })
+    candidatesByReference.set(key, group)
+  }
+  const lockedCandidates = new Map<string, AttachmentStorageReference>()
+  const groups = [...candidatesByReference.entries()].sort(([left], [right]) => left < right ? -1 : 1)
+  for (const [, group] of groups) {
+    const lockedIds = new Set(await lockAttachmentStorageReferences(em, group[0]))
+    for (const candidate of group) {
+      if (lockedIds.has(candidate.id)) lockedCandidates.set(candidate.id, candidate)
+    }
+  }
+  if (lockedCandidates.size === 0) return []
+
+  const sources = await findWithDecryption(
+    em, Attachment, { $and: [filter, { id: { $in: [...lockedCandidates.keys()] } }] }, { refresh: true }, scope,
+  )
+  const sourcesById = new Map(sources.map((source) => [source.id, source]))
+  const refreshed = new Map<string, Attachment>()
+  for (const { id } of candidates) {
+    const candidate = lockedCandidates.get(id)
+    const source = sourcesById.get(id)
+    if (candidate && source?.partitionCode === candidate.partitionCode && source.storagePath === candidate.storagePath) {
+      refreshed.set(id, source)
+    }
+  }
+  return [...refreshed.values()]
+}
+
+/**
  * Returns the ids of every attachment row that points at the same stored object, without locking.
  *
- * Only for the deprecated `releaseScoped(…, { flush: false })` call made outside a transaction,
- * where no lock could be held until commit. Concurrent deletions of rows sharing the object are
- * not serialized, so when they race the object is kept rather than deleted.
+ * Also used by the deprecated `releaseScoped(…, { flush: false })` path outside a transaction,
+ * where it cannot serialize removals.
  */
 export async function listAttachmentStorageReferences(
   em: EntityManager,
@@ -66,11 +101,27 @@ export async function listAttachmentStorageReferences(
 }
 
 export function resolveAttachmentStorageRelease(
-  lockedReferenceIds: readonly string[],
+  referenceIds: readonly string[],
   attachmentId: string,
 ): AttachmentRecordRemoval {
-  if (!lockedReferenceIds.includes(attachmentId)) return { removed: false, releaseStorage: false }
-  return { removed: true, releaseStorage: lockedReferenceIds.length === 1 }
+  if (!referenceIds.includes(attachmentId)) return { removed: false, releaseStorage: false }
+  return { removed: true, releaseStorage: referenceIds.length === 1 }
+}
+
+/**
+ * Locks the removal candidate before deciding if its object can be released.
+ * Under READ COMMITTED, a second statement sees copies committed while the
+ * FOR UPDATE statement was waiting on its original snapshot.
+ */
+export async function lockAttachmentStorageForRemoval(
+  em: EntityManager,
+  reference: AttachmentStorageReference,
+): Promise<AttachmentRecordRemoval> {
+  const lockedIds = await lockAttachmentStorageReferences(em, reference)
+  const removal = resolveAttachmentStorageRelease(lockedIds, reference.id)
+  if (!removal.releaseStorage) return removal
+  const referenceIds = await listAttachmentStorageReferences(em, reference)
+  return { removed: true, releaseStorage: !referenceIds.some((id) => id !== reference.id) }
 }
 
 /**
@@ -98,8 +149,7 @@ export async function removeAttachmentRecord(
   let indexedSectionIds: string[] = []
   const scope = { tenantId: attachment.tenantId ?? null, organizationId: attachment.organizationId ?? null }
   await withAtomicFlush(em, [async () => {
-    const lockedReferenceIds = await lockAttachmentStorageReferences(em, attachment)
-    removal = resolveAttachmentStorageRelease(lockedReferenceIds, attachment.id)
+    removal = await lockAttachmentStorageForRemoval(em, attachment)
     if (!removal.removed) return
     const purge = await purgeDocumentStructure(em, { attachmentId: attachment.id, ...scope }, { flush: false })
     indexedSectionIds = purge.indexedSectionIds
