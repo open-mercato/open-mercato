@@ -211,6 +211,9 @@ export function runJobScopeStep({
   baseCommitPresent = true,
   nmCacheHit = 'true',
   resolverSource,
+  workspacePackages = {},
+  workspaceModules = {},
+  baseWorkspacePackages,
 } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-job-scope-step-'))
   try {
@@ -223,6 +226,27 @@ export function runJobScopeStep({
     const workspace = path.join(directory, 'workspace')
     fs.mkdirSync(path.join(workspace, 'node_modules/.bin'), { recursive: true })
     fs.writeFileSync(path.join(workspace, 'node_modules/.bin/turbo'), TURBO_STUB, { mode: 0o755 })
+    const writeManifests = (packages) => {
+      for (const [workspaceDir, name] of Object.entries(packages)) {
+        fs.mkdirSync(path.join(workspace, workspaceDir, 'src/modules'), { recursive: true })
+        fs.writeFileSync(path.join(workspace, workspaceDir, 'package.json'), JSON.stringify({ name }))
+      }
+    }
+    if (baseWorkspacePackages) {
+      const git = (...args) => {
+        const result = spawnSync('git', ['-c', 'user.name=CI Test', '-c', 'user.email=ci-test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: workspace, encoding: 'utf8', timeout: 10000 })
+        if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`)
+      }
+      git('init', '--quiet')
+      writeManifests(baseWorkspacePackages)
+      git('add', '--', ...Object.keys(baseWorkspacePackages).map((workspaceDir) => `${workspaceDir}/package.json`))
+      git('commit', '--quiet', '-m', 'base')
+      git('commit', '--quiet', '--allow-empty', '-m', 'merge')
+    }
+    writeManifests(workspacePackages)
+    for (const [workspaceDir, moduleIds] of Object.entries(workspaceModules)) {
+      for (const moduleId of moduleIds) fs.mkdirSync(path.join(workspace, workspaceDir, 'src/modules', moduleId), { recursive: true })
+    }
     const output = path.join(directory, 'output')
     const summary = path.join(directory, 'summary')
     const calls = path.join(directory, 'calls')

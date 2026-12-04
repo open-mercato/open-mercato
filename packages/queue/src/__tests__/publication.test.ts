@@ -24,6 +24,7 @@ async function within<Result>(operation: Promise<Result>, timeoutMs = 3_000): Pr
 }
 
 const redisUrl = process.env.OM_QUEUE_TEST_REDIS_URL
+const redisContainerId = process.env.OM_QUEUE_TEST_REDIS_CONTAINER_ID
 const strategies = redisUrl ? ['local', 'async'] as const : ['local'] as const
 
 describe.each(strategies)('keyed %s publication', (strategy) => {
@@ -112,6 +113,7 @@ describe.each(strategies)('keyed %s publication', (strategy) => {
     const jobId = 'webhook-receipt-late-dispatch'
     const lockDir = path.join(baseDir, name, 'queue.lock')
     if (strategy === 'local') fs.mkdirSync(lockDir, { recursive: true })
+    else if (redisContainerId) execFileSync('docker', ['exec', redisContainerId, 'redis-cli', 'CLIENT', 'PAUSE', '250', 'WRITE'])
     else execFileSync('redis-cli', ['-u', redisUrl!, 'CLIENT', 'PAUSE', '250', 'WRITE'])
     try {
       await expect(first.enqueue({ value: 1 }, { jobId, timeoutMs: 30 })).rejects.toThrow('outcome is uncertain')

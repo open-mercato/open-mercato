@@ -10,6 +10,12 @@ export const features = [
     module: 'database_usage',
     dependsOn: ['database_usage.view'],
   },
+  {
+    id: 'database_usage.automation',
+    title: 'Access installation-wide database usage through API keys and MCP tools',
+    module: 'database_usage',
+    dependsOn: ['database_usage.view'],
+  },
 ]
 
 export default features
