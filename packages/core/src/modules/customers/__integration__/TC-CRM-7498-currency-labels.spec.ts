@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { expect, test as base, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import {
   createCompanyFixture,
+  createDealFixture,
   createPipelineFixture,
   createPipelineStageFixture,
   deleteEntityByBody,
@@ -21,16 +22,68 @@ const currencyLabels = [
   'KES – Kenyan Shilling',
 ]
 
-test('TC-CRM-7498: both deal selectors show currency codes once and preserve saved codes', async ({ page, request }, testInfo) => {
-  const token = await getAuthToken(request)
-  const suffix = randomUUID()
-  const companyName = `Currency regression company ${suffix}`
-  const dealTitle = `Currency regression deal ${suffix}`
-  const pipelineName = `Currency regression pipeline ${suffix}`
-  const stageLabel = `Currency regression stage ${suffix}`
-  let companyId: string | null = null
-  let pipelineId: string | null = null
-  let stageId: string | null = null
+type DealSetup = {
+  token: string
+  companyName: string
+  companyId: string
+  pipelineName: string
+  pipelineId: string
+  stageLabel: string
+  stageId: string
+}
+
+const test = base.extend<{ dealSetup: DealSetup }>({
+  dealSetup: async ({ request }, use) => {
+    const token = await getAuthToken(request)
+    const suffix = randomUUID()
+    const companyName = `Currency regression company ${suffix}`
+    const pipelineName = `Currency regression pipeline ${suffix}`
+    const stageLabel = `Currency regression stage ${suffix}`
+    let companyId: string | null = null
+    let pipelineId: string | null = null
+    let stageId: string | null = null
+    try {
+      companyId = await createCompanyFixture(request, token, companyName)
+      pipelineId = await createPipelineFixture(request, token, { name: pipelineName })
+      stageId = await createPipelineStageFixture(request, token, { pipelineId, label: stageLabel, order: 0 })
+      await use({ token, companyName, companyId, pipelineName, pipelineId, stageLabel, stageId })
+    } finally {
+      await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
+      await deleteEntityByBody(request, token, '/api/customers/pipeline-stages', stageId)
+      await deleteEntityByBody(request, token, '/api/customers/pipelines', pipelineId)
+    }
+  },
+})
+
+async function expectSavedCurrency(request: APIRequestContext, token: string, dealId: string, currency: string) {
+  const response = await apiRequest(request, 'GET', `/api/customers/deals/${encodeURIComponent(dealId)}`, { token })
+  expect(response.ok()).toBeTruthy()
+  const payload = await readJsonSafe<{ deal?: { valueCurrency?: string } }>(response)
+  expect(payload?.deal?.valueCurrency).toBe(currency)
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/customers/dictionaries/currency', (route) => route.fulfill({
+    json: {
+      id: randomUUID(),
+      entries: [
+        { id: randomUUID(), value: 'jpy', label: 'JPY – Japanese Yen' },
+        { id: randomUUID(), value: 'USD', label: 'USD – US Dollar' },
+        { id: randomUUID(), value: 'KES', label: 'Kenyan Shilling' },
+        { id: randomUUID(), value: 'EUR', label: 'EUR' },
+        { id: randomUUID(), value: 'GBP', label: 'GBP – British Pound' },
+        { id: randomUUID(), value: 'PLN', label: 'PLN – Polish Zloty' },
+        { id: randomUUID(), value: 'CHF', label: null },
+      ],
+    },
+  }))
+
+  await login(page, 'admin')
+})
+
+test('TC-CRM-7498: the create selector shows currency codes once and saves USD', async ({ page, request, dealSetup }, testInfo) => {
+  const { token, companyName, pipelineName, stageLabel } = dealSetup
+  const dealTitle = `Currency regression deal ${randomUUID()}`
   let dealId: string | null = null
 
   const findCreatedDeal = async () => {
@@ -40,34 +93,7 @@ test('TC-CRM-7498: both deal selectors show currency codes once and preserve sav
     return payload?.items?.find((item) => item.title === dealTitle)?.id ?? null
   }
 
-  const expectSavedCurrency = async (currency: string) => {
-    const response = await apiRequest(request, 'GET', `/api/customers/deals/${encodeURIComponent(dealId!)}`, { token })
-    expect(response.ok()).toBeTruthy()
-    const payload = await readJsonSafe<{ deal?: { valueCurrency?: string } }>(response)
-    expect(payload?.deal?.valueCurrency).toBe(currency)
-  }
-
   try {
-    companyId = await createCompanyFixture(request, token, companyName)
-    pipelineId = await createPipelineFixture(request, token, { name: pipelineName })
-    stageId = await createPipelineStageFixture(request, token, { pipelineId, label: stageLabel, order: 0 })
-
-    await page.route('**/api/customers/dictionaries/currency', (route) => route.fulfill({
-      json: {
-        id: randomUUID(),
-        entries: [
-          { id: randomUUID(), value: 'jpy', label: 'JPY – Japanese Yen' },
-          { id: randomUUID(), value: 'USD', label: 'USD – US Dollar' },
-          { id: randomUUID(), value: 'KES', label: 'Kenyan Shilling' },
-          { id: randomUUID(), value: 'EUR', label: 'EUR' },
-          { id: randomUUID(), value: 'GBP', label: 'GBP – British Pound' },
-          { id: randomUUID(), value: 'PLN', label: 'PLN – Polish Zloty' },
-          { id: randomUUID(), value: 'CHF', label: null },
-        ],
-      },
-    }))
-
-    await login(page, 'admin')
     await page.goto('/backend/customers/deals/create')
     const createButton = page.getByRole('button', { name: 'Create deal', exact: true }).first()
     await expect(createButton).toBeEnabled()
@@ -96,9 +122,26 @@ test('TC-CRM-7498: both deal selectors show currency codes once and preserve sav
     expect(createResponse.request().postDataJSON()).toMatchObject({ valueCurrency: 'USD' })
     dealId = await findCreatedDeal()
     expect(dealId).toBeTruthy()
-    await expectSavedCurrency('USD')
+    await expectSavedCurrency(request, token, dealId!, 'USD')
+  } finally {
+    dealId ??= await findCreatedDeal()
+    await deleteEntityIfExists(request, token, '/api/customers/deals', dealId)
+  }
+})
 
-    await page.goto(`/backend/customers/deals/${encodeURIComponent(dealId!)}`)
+test('TC-CRM-7498: the edit selector shows currency codes once and persists JPY after reopening', async ({ page, request, dealSetup }, testInfo) => {
+  const { token, companyId, pipelineId, stageId } = dealSetup
+  const dealId = await createDealFixture(request, token, {
+    title: `Currency regression deal ${randomUUID()}`,
+    companyIds: [companyId],
+    pipelineId,
+    pipelineStageId: stageId,
+    valueAmount: 100,
+    valueCurrency: 'USD',
+  })
+
+  try {
+    await page.goto(`/backend/customers/deals/${encodeURIComponent(dealId)}`)
     await page.getByRole('button', { name: 'Expand form panel', exact: true }).click()
     const editCurrency = page.locator('[data-crud-field-id="valueCurrency"]').getByRole('combobox')
     await expect(editCurrency).toHaveText('USD – US Dollar')
@@ -112,20 +155,13 @@ test('TC-CRM-7498: both deal selectors show currency codes once and preserve sav
     const updateResponse = await updated
     expect(updateResponse.status()).toBe(200)
     expect(updateResponse.request().postDataJSON()).toMatchObject({ valueCurrency: 'JPY' })
-    await expectSavedCurrency('JPY')
+    await expectSavedCurrency(request, token, dealId, 'JPY')
 
     await page.reload()
     await page.getByRole('button', { name: 'Expand form panel', exact: true }).click()
     await expect(editCurrency).toHaveText('JPY – Japanese Yen')
     await page.screenshot({ path: testInfo.outputPath('currency-reopened-jpy.png'), fullPage: true })
   } finally {
-    try {
-      dealId ??= await findCreatedDeal()
-    } finally {
-      await deleteEntityIfExists(request, token, '/api/customers/deals', dealId)
-      await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
-      await deleteEntityByBody(request, token, '/api/customers/pipeline-stages', stageId)
-      await deleteEntityByBody(request, token, '/api/customers/pipelines', pipelineId)
-    }
+    await deleteEntityIfExists(request, token, '/api/customers/deals', dealId)
   }
 })
