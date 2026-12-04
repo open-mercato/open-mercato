@@ -14,9 +14,9 @@ Listed surfaces are public contracts. Breaking changes require deprecation befor
 
 ### Emergency Security Exception
 
-**Only steps 1–3** are waived when the removed contract surface *is itself* the vulnerability: retaining it alongside its replacement leaves the flaw exploitable throughout deprecation. Merely enabling insecure usage does not qualify; continued acceptance of the old shape must **be** the exploit.
+**Only steps 1–3** may be waived. The removed contract must itself be the vulnerability, and a bridge must leave it exploitable.
 
-All conditions below MUST hold; otherwise use the ordinary protocol. Authors or reviewers cannot grant this exception.
+All conditions are mandatory. Authors and reviewers cannot grant the exception.
 
 1. **The qualifying condition is argued, not asserted.** The PR names the surface, the vulnerability, and why a bridge release would keep it reachable.
 2. **Remove only what closes the hole.** No unrelated tightening, and **no vulnerable branch retained** through a partial bridge, flag, config toggle or opt-in.
@@ -89,7 +89,7 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - `InjectionWidgetMetadata`: `id`, `title` — MUST NOT remove
 - `InjectionWidgetComponentProps`: `context`, `data`, `onDataChange`, `disabled` — MUST NOT remove
 - `WidgetInjectionEventHandlers`: all existing handler names (`onLoad`, `onBeforeSave`, `onSave`, `onAfterSave`, `onBeforeDelete`, `onDelete`, `onAfterDelete`, `onDeleteError`) — MUST NOT remove or change signatures
-- `SearchModuleConfig`: `entities` — MUST NOT remove; `SearchEntityConfig.entityId` — MUST NOT remove
+- `SearchModuleConfig.entities` and `SearchEntityConfig.entityId` stay required. Optional, fail-closed `filterResults`, `SearchOptions.viewer`, and `aclFeaturesMode` (`all` default, `any` requires `filterResults`) are additive.
 - `NotificationTypeDefinition`: `type`, `module`, `titleKey`, `icon`, `severity`, `actions` — MUST NOT remove
 - `DashboardWidgetMetadata`: `id`, `title` — MUST NOT remove
 - `DashboardWidgetComponentProps`: `mode`, `layout`, `settings`, `context`, `onSettingsChange`, `refreshToken` — MUST NOT remove

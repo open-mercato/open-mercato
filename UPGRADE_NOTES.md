@@ -727,6 +727,34 @@ mercato ai_assistant mcp:serve --tenant <id> --user <id>
 
 No database, event-id, route, or ACL-feature change. No stored credential or data becomes unusable — this only changes which auth path an HTTP tool call is allowed to take. See [`BACKWARD_COMPATIBILITY.md`](BACKWARD_COMPATIBILITY.md#mcp-http-session-token-no-fallback-2026-11-14-5173) and spec [`2026-11-14-mcp-http-session-required-no-fallback.md`](.ai/specs/2026-11-14-mcp-http-session-required-no-fallback.md).
 
+## Customer profiles and accounts use fulltext and token search (#8135)
+
+The built-in `customers:customer_person_profile`,
+`customers:customer_company_profile`, and `customer_accounts:customer_user`
+registrations now use fulltext and tokens. Hashed lookup and search permissions
+continue to apply. Deployments that only enable vector search need to enable a
+lexical strategy to find these records after cleanup. Downstream registrations
+can retain a custom strategy by including its ID alongside `fulltext` and `tokens`
+in the existing per-entity override.
+
+**Operators:** pause indexing, drain or discard pending vector jobs, and deploy to
+all apps and indexing workers. For each affected tenant and entity ID, use the
+configured vector driver's scoped purge operation. With pgvector,
+`purge(entityId, tenantId)` covers all organizations in that tenant, including
+old rows without an organization and vectors for soft-deleted records. Verify
+that targeted vectors are gone and unrelated tenants and entities are intact
+before restarting indexing. The driver-level operation preserves the fulltext
+and token stores.
+
+The embeddings reindex endpoint skips these entities before `purgeFirst`, so
+use the driver operation for cleanup. The query-index vector reindex and purge
+actions call that endpoint. The status page can still display vector coverage
+based on the presence of a source builder. Verify cleanup in the vector store.
+If upgrading across #7826 without having rebuilt fulltext, run scoped
+`POST /api/search/reindex` for each affected entity and verify completion to
+replace pre-#7826 presenter data. A rollback that restores vector indexing
+requires a scoped vector rebuild to repopulate purged records.
+
 ## Query index metadata cached across requests (#2967)
 
 The query index engine no longer re-reads table metadata and custom-field definitions
@@ -7846,3 +7874,9 @@ grants before delegating these administrative changes. No schema migration is
 required. These checks also apply to self-edits of user ACL overrides.
 See the [grant ceiling specification](.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
 and [@kmrosiek’s waiver decision](https://github.com/open-mercato/open-mercato/pull/10828#issuecomment-7258656190).
+
+## API-key cost 12 and verification throttling (#3811, carry-forward of #8376)
+
+New API-key hashes use bcrypt cost 12; existing keys remain valid without rotation or migration. Application/MCP API-key verification and public agent OAuth verification now run in isolated per-process admission lanes with fixed-size per-key/per-client buckets and bounded per-lane work budgets (with no comparison-result cache), so public OAuth dummy checks or single-key brute-force traffic cannot starve unrelated API-key or MCP clients. Clients can receive 429 with Retry-After when verification capacity is exhausted and should retry accordingly. Internal consumers must propagate ApiKeyVerificationRateLimitError as temporary overload, never treat it as a bad credential or rotate keys because of it. The standard request-authentication cache remains compatible but is not the DoS protection. Deploy every app/MCP process; retain ingress rate limiting for distributed traffic and database/connection pressure. See `.ai/specs/2026-11-06-api-key-bcrypt12-rate-limiting.md` for capacity and residual-risk details.
+
+Internal business-rule/workflow calls now honor explicitly marked API-key authentication-capacity rejections with bounded retries and the same temporary key. Generic handler 429s, authorization errors and network failures receive no additional transport retries. Workflow redirect guards remain; CALL_OPEN_MERCATO now refuses redirect responses to preserve the retry marker's origin. Existing caller timeouts still apply.

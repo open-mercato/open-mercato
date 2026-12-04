@@ -3,6 +3,7 @@ import { Readable } from 'node:stream'
 import type { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { findApiKeyBySecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
+import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import type { McpToolContext } from '../types'
 import { DEFAULT_MCP_EXPOSURE_CONFIG } from '../mcp-exposure'
 
@@ -161,6 +162,22 @@ describe('HTTP MCP server transport authentication', () => {
     const response = await sendRequest(scenario === 'missing' ? undefined : baseContext.apiKeySecret)
     expect(response.writeHead).toHaveBeenCalledWith(401, { 'Content-Type': 'application/json' })
     expect(mockHandleRequest).not.toHaveBeenCalled()
+  })
+
+  it('returns retryable 429 with verification-throttle marker when API-key verification is rate limited', async () => {
+    jest.mocked(findApiKeyBySecret).mockRejectedValueOnce(new ApiKeyVerificationRateLimitError(1200))
+
+    const throttled = await sendRequest(baseContext.apiKeySecret)
+    expect(throttled.writeHead).toHaveBeenCalledWith(429, {
+      'Content-Type': 'application/json',
+      'Retry-After': '2',
+      'x-om-api-key-verification-throttled': '1',
+    })
+    expect(mockHandleRequest).not.toHaveBeenCalled()
+
+    const recovered = await sendRequest(baseContext.apiKeySecret)
+    expect(recovered.writeHead).toHaveBeenCalledWith(200)
+    expect(mockHandleRequest).toHaveBeenCalledTimes(1)
   })
 
   it('rejects an oversized request with 413 after authenticating the key', async () => {
