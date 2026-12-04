@@ -1048,7 +1048,7 @@ describe('Activity Executor (Unit Tests)', () => {
         registerWorkflowSafeCommands([
           { commandId: 'sales.orders.update', requiredFeatures: ['sales.orders.manage'], defaultEnabled: true },
         ])
-        mockContainer.resolve.mockReturnValue(mockCommandBus as any)
+        mockContainer.resolve.mockReturnValue(mockCommandBus)
 
         const result = await runWithoutBackoff(
           {
@@ -1070,7 +1070,7 @@ describe('Activity Executor (Unit Tests)', () => {
 
       test('fails an UPDATE_ENTITY for an undeclared command on the first attempt', async () => {
         const mockCommandBus = { execute: jest.fn().mockResolvedValue({ result: {} }) }
-        mockContainer.resolve.mockReturnValue(mockCommandBus as any)
+        mockContainer.resolve.mockReturnValue(mockCommandBus)
 
         const result = await runWithoutBackoff(
           {
@@ -1100,8 +1100,8 @@ describe('Activity Executor (Unit Tests)', () => {
           { commandId: 'sales.orders.update', requiredFeatures: ['sales.orders.manage'], defaultEnabled: true },
         ])
         mockContainer.resolve.mockImplementation((name: string) => {
-          if (name === 'rbacService') return mockRbacService as any
-          if (name === 'commandBus') return mockCommandBus as any
+          if (name === 'rbacService') return mockRbacService
+          if (name === 'commandBus') return mockCommandBus
           throw new Error(`Unexpected service: ${name}`)
         })
 
@@ -1135,8 +1135,8 @@ describe('Activity Executor (Unit Tests)', () => {
           { commandId: 'sales.orders.update', requiredFeatures: ['sales.orders.manage'], defaultEnabled: true },
         ])
         mockContainer.resolve.mockImplementation((name: string) => {
-          if (name === 'rbacService') return mockRbacService as any
-          if (name === 'commandBus') return mockCommandBus as any
+          if (name === 'rbacService') return mockRbacService
+          if (name === 'commandBus') return mockCommandBus
           throw new Error(`Unexpected service: ${name}`)
         })
 
