@@ -87,6 +87,8 @@ import { useSalesChannelsEnabled } from '@open-mercato/core/modules/sales/compon
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { commitPendingCc, isQuoteCcAddress } from '@open-mercato/core/modules/sales/lib/quoteSendCc'
+import type { SalesRecurrenceFrequency } from '@open-mercato/core/modules/sales/lib/recurrence'
+import { formatRecurringTotalLabel } from '@open-mercato/core/modules/sales/lib/recurrenceLabel'
 import { documentEmailForCustomerChange, readDocumentEmail, resolveSavedContactEmail, syncDocumentEmailWithSnapshot } from '@open-mercato/core/modules/sales/lib/documentEmail'
 
 const logger = createLogger('sales')
@@ -919,6 +921,7 @@ type DocumentRecord = {
   grandTotalNetAmountExact?: string | null
   grandTotalGrossAmount?: number | null
   grandTotalGrossAmountExact?: string | null
+  recurrence?: { frequency: SalesRecurrenceFrequency } | null
   paidTotalAmount?: number | null
   paidTotalAmountExact?: string | null
   refundedTotalAmount?: number | null
@@ -2879,7 +2882,13 @@ export default function SalesDocumentDetailPage({
   const previewAmount = formatMessageAmount(record?.grandTotalGrossAmount ?? null, record?.currencyCode ?? null, locale)
   const messagePreviewMetadata: Record<string, string> = {}
   if (includeAmountInMessageMetadata && previewAmount) {
-    messagePreviewMetadata[t('sales.documents.detail.totals.grandTotalGross')] = previewAmount
+    messagePreviewMetadata[
+      formatRecurringTotalLabel(
+        t('sales.documents.detail.totals.grandTotalGross', 'Grand total (gross)'),
+        record?.recurrence?.frequency,
+        t,
+      )
+    ] = previewAmount
   }
   const contactRecordId = customerSnapshot?.contact?.id ?? customerSnapshot?.customer?.id ?? record?.customerEntityId ?? null
   const resolveAdjustmentLabel = React.useCallback(
@@ -2950,13 +2959,17 @@ export default function SalesDocumentDetailPage({
     items.push(
       {
         key: 'grandTotalNetAmount',
-        label: t('sales.documents.detail.totals.grandTotalNet', 'Grand total (net)'),
+        label: formatRecurringTotalLabel(
+          t('sales.documents.detail.totals.grandTotalNet', 'Grand total (net)'), record.recurrence?.frequency, t,
+        ),
         amount: record.grandTotalNetAmountExact ?? record.grandTotalNetAmount,
         emphasize: true,
       },
       {
         key: 'grandTotalGrossAmount',
-        label: t('sales.documents.detail.totals.grandTotalGross', 'Grand total (gross)'),
+        label: formatRecurringTotalLabel(
+          t('sales.documents.detail.totals.grandTotalGross', 'Grand total (gross)'), record.recurrence?.frequency, t,
+        ),
         amount: record.grandTotalGrossAmountExact ?? record.grandTotalGrossAmount,
         emphasize: true,
       }
