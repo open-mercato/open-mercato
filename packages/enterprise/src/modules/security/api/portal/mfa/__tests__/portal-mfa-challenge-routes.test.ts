@@ -158,6 +158,10 @@ function createHarness(options: HarnessOptions = {}) {
       { type: 'passkey', label: 'Passkey', icon: 'key', allowMultiple: true },
       { type: 'otp_email', label: 'Email code', icon: 'mail', allowMultiple: false },
     ]),
+    getProviderDisplays: jest.fn((_audience: string, allowedMethods: string[] | null) => [
+      { type: 'totp', label: 'Authenticator app', icon: 'smartphone', allowMultiple: false },
+      { type: 'passkey', label: 'Passkey', icon: 'key', allowMultiple: true },
+    ].filter(({ type }) => allowedMethods === null || allowedMethods.includes(type))),
     countRemainingRecoveryCodes: jest.fn(async () => options.recoveryCodesRemaining ?? 5),
     setupMethod: jest.fn(async () => ({ setupId: 'setup-1', clientData: { secret: 'synthetic' } })),
     confirmMethod: jest.fn(async () => ({})),
@@ -922,7 +926,8 @@ describe('forced enrolment under a step=enroll pending token', () => {
 
     expect(response.status).toBe(200)
     expect(harness.rbacService.userHasAllFeatures).not.toHaveBeenCalled()
-    expect(harness.mfaService.getAvailableProviders).toHaveBeenCalledWith(TENANT_ID, ORG_ID, 'portal')
+    expect(harness.mfaEnforcementService.resolveEffectivePolicy).toHaveBeenCalledWith(TENANT_ID, ORG_ID, 'portal')
+    expect(harness.mfaService.getProviderDisplays).toHaveBeenCalledWith('portal', ['totp', 'passkey'])
   })
 
   test('GET providers rejects a challenge-step pending token', async () => {
@@ -931,7 +936,7 @@ describe('forced enrolment under a step=enroll pending token', () => {
     const response = await getProviders(buildRequest('/providers', 'GET'))
 
     expect(response.status).toBe(401)
-    expect(harness.mfaService.getAvailableProviders).not.toHaveBeenCalled()
+    expect(harness.mfaService.getProviderDisplays).not.toHaveBeenCalled()
   })
 
   test('GET providers returns 410 when the enrolment challenge is spent', async () => {
