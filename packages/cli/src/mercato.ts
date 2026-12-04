@@ -1252,7 +1252,6 @@ export async function run(argv = process.argv) {
         if (selection.mode === 'npm') {
           throw new Error('[internal] Database reinstall is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
         }
-        console.log('♻️  Reinstall mode enabled: dropping all database tables...')
         const dbUrl = process.env.DATABASE_URL
         if (!dbUrl) {
           console.error('DATABASE_URL is not set. Aborting reinstall.')
@@ -1262,6 +1261,7 @@ export async function run(argv = process.argv) {
         if (!dbExists) return 1
         const reinstallEncryptionExit = await runInitEncryptionGate({ reinstall: true })
         if (reinstallEncryptionExit !== null) return reinstallEncryptionExit
+        console.log('♻️  Reinstall mode enabled: dropping all database tables...')
         const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()

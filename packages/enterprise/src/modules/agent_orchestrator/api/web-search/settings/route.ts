@@ -26,7 +26,7 @@ import {
   storedSettingsSchema,
 } from '../../../lib/webSearch/policy'
 import { invalidateWebSearchHealthCache } from '../../../lib/webSearch/healthCache'
-import { adapterSecretFields, canEncryptSecrets, encryptAdapterSecrets } from '../../../lib/webSearch/secretStorage'
+import { adapterSecretFields, canEncryptSecrets, describeSecretsWithoutKey, encryptAdapterSecrets } from '../../../lib/webSearch/secretStorage'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { hostCapabilitiesFor } from '../../../lib/webSearch/registry'
 import { agentOrchestratorTag } from '../../openapi'
@@ -155,6 +155,7 @@ export async function GET(req: Request) {
     rejected,
     // Answered before the operator pastes a key, not after it is on disk.
     secretsEncrypted: await canEncryptSecrets(container, auth.tenantId ?? null),
+    secretsWithoutKey: describeSecretsWithoutKey(),
   })
 }
 
@@ -291,6 +292,7 @@ export async function PUT(req: Request) {
     source: settings.source,
     installed,
     secretsEncrypted: encrypted && (await canEncryptSecrets(container, auth.tenantId ?? null)),
+    secretsWithoutKey: describeSecretsWithoutKey(),
   })
 }
 
@@ -314,6 +316,8 @@ const settingsResponseSchema = z.object({
   rejected: z
     .array(z.object({ id: z.string().nullable(), packageName: z.string(), reason: z.string() }))
     .optional(),
+  secretsEncrypted: z.boolean().optional(),
+  secretsWithoutKey: z.enum(['plaintext', 'refused']).optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {
@@ -339,7 +343,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid settings or missing tenant', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Missing agent_orchestrator.agents.manage', schema: z.object({ error: z.string() }) },
-        { status: 503, description: 'Config store unavailable, or a retained credential is sealed under a key that is no longer readable', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'Config store unavailable, the tenant encryption key is unavailable for a secret value (code ENCRYPTION_UNAVAILABLE), or a retained credential is sealed under a key that is no longer readable', schema: z.object({ error: z.string(), code: z.string().optional() }) },
       ],
     },
   },

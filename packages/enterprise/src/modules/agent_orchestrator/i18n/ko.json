@@ -1621,6 +1621,7 @@
   "agent_orchestrator.settings.webSearch.saving": "저장 중…",
   "agent_orchestrator.settings.webSearch.secretSaved": "저장됨 - 입력하면 교체됩니다",
   "agent_orchestrator.settings.webSearch.secretsPlaintext": "이 배포에서는 테넌트 데이터 암호화를 사용할 수 없어 어댑터 API 키가 암호화되지 않은 채 저장됩니다. 운영 키를 저장하기 전에 활성화하세요.",
+  "agent_orchestrator.settings.webSearch.secretsRefusedWithoutKey": "지금은 테넌트 암호화 키를 사용할 수 없습니다. 어댑터 API 키를 저장하면 키를 만들 수 있는 경우 암호화되고, 그렇지 않으면 저장이 거부됩니다. 암호화되지 않은 상태로 저장되지는 않습니다. API 키가 없는 설정은 계속 저장할 수 있습니다.",
   "agent_orchestrator.settings.webSearch.settleMode": "확정 방식",
   "agent_orchestrator.settings.webSearch.showConfig": "설정",
   "agent_orchestrator.settings.webSearch.softDeadlineHint": "결과가 확보되면 남은 응답을 더 기다리지 않습니다.",

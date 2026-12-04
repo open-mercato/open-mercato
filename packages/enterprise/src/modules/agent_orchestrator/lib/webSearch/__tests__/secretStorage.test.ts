@@ -13,6 +13,7 @@ import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption
 import {
   canEncryptSecrets,
   decryptAdapterSecrets,
+  describeSecretsWithoutKey,
   encryptAdapterSecrets,
   type AdapterSecretFields,
 } from '../secretStorage'
@@ -404,5 +405,44 @@ describe('adapter secret storage key selection', () => {
     } finally {
       delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
     }
+  })
+})
+
+describe('describeSecretsWithoutKey', () => {
+  const ENV_KEYS = ['TENANT_DATA_ENCRYPTION', 'OM_ENCRYPTION_UNAVAILABLE_POLICY', 'OM_KMS_DRIVER'] as const
+  const saved: Record<string, string | undefined> = {}
+
+  beforeEach(() => {
+    for (const key of ENV_KEYS) {
+      saved[key] = process.env[key]
+      delete process.env[key]
+    }
+  })
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  })
+
+  it('answers refused under the default reject policy', () => {
+    expect(describeSecretsWithoutKey()).toBe('refused')
+  })
+
+  it('answers plaintext under the plaintext policy', () => {
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    expect(describeSecretsWithoutKey()).toBe('plaintext')
+  })
+
+  it('answers plaintext when tenant data encryption is switched off', () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'no'
+    expect(describeSecretsWithoutKey()).toBe('plaintext')
+  })
+
+  it('answers refused when a KMS driver is selected, whatever the policy', () => {
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    process.env.OM_KMS_DRIVER = 'vault'
+    expect(describeSecretsWithoutKey()).toBe('refused')
   })
 })

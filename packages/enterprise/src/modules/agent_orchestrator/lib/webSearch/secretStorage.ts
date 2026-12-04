@@ -37,6 +37,7 @@ import {
   isEncryptedPayloadShape,
 } from '@open-mercato/shared/lib/encryption/aes'
 import { EncryptionUnavailableError, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { readSelectedKmsDriverId } from '@open-mercato/shared/lib/encryption/kms-driver'
 import {
   isTenantDataEncryptionEnabled,
   resolveEncryptionUnavailablePolicy,
@@ -277,4 +278,24 @@ export async function canEncryptSecrets(
   tenantId: string | null,
 ): Promise<boolean> {
   return (await resolveDek(container, tenantId)) !== null
+}
+
+export type SecretsWithoutKey = 'plaintext' | 'refused'
+
+/**
+ * What a save does with adapter secrets when no tenant key can be found or created, mirroring
+ * `requireWriteDek`: with encryption off or under `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext`
+ * the values are stored as is; under `reject`, or whenever a KMS driver is selected, the save
+ * is refused. Lets the settings page say which of the two applies before a key is pasted.
+ */
+export function describeSecretsWithoutKey(): SecretsWithoutKey {
+  if (!isTenantDataEncryptionEnabled()) return 'plaintext'
+  let driverSelected = true
+  try {
+    driverSelected = readSelectedKmsDriverId() !== null
+  } catch {
+    driverSelected = true
+  }
+  if (driverSelected) return 'refused'
+  return resolveEncryptionUnavailablePolicy() === 'plaintext' ? 'plaintext' : 'refused'
 }
