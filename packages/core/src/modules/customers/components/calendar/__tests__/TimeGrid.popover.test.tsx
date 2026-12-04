@@ -4,6 +4,9 @@
 import * as React from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale'
+import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
+import { calendarDayEndInstant, calendarDayStartInstant } from '../../../lib/calendar/timezone'
 import { TimeGrid } from '../TimeGrid'
 import { buildCalendarItem } from './fixtures'
 
@@ -36,6 +39,36 @@ function renderCalendar({ mobile, days, allDay = false }: { mobile: boolean; day
 
 describe('TimeGrid peek placement and dismissal (#8868)', () => {
   afterEach(() => jest.restoreAllMocks())
+
+  it('places a Warsaw all-day event on July 2 and gives its peek the same date', () => {
+    const timeZone = 'Europe/Warsaw'
+    const day = '2026-07-02'
+    const start = calendarDayStartInstant(day, timeZone)!
+    const end = calendarDayEndInstant(day, timeZone)!
+    const DateTimeFormat = Intl.DateTimeFormat
+    jest.spyOn(Intl, 'DateTimeFormat').mockImplementation((locale, options) => (
+      new DateTimeFormat(locale, { ...options, timeZone: options?.timeZone ?? 'America/New_York' })
+    ))
+    renderWithProviders(
+      <DateLocaleSettingsProvider value={resolveDateLocaleSettings({ tenant: { timeZone } })}>
+        <TimeGrid
+          days={1}
+          anchor={new Date('2026-07-02T12:00:00Z')}
+          items={[buildCalendarItem({ allDay: true, start, end })]}
+          conflictIds={new Set()}
+          showWeekends
+          showConflicts={false}
+          onItemClick={jest.fn()}
+          onJoin={jest.fn()}
+          onNavigate={jest.fn()}
+        />
+      </DateLocaleSettingsProvider>,
+      { locale: 'en-US' },
+    )
+    expect(screen.getByText('02 THURSDAY')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: /Quarterly review, All day/ }))
+    expect(screen.getByText('Thu, Jul 2')).toBeVisible()
+  })
 
   it.each([false, true])('opens phone Week events vertically (all day: %s)', (allDay) => {
     renderCalendar({ mobile: true, days: 7, allDay })
