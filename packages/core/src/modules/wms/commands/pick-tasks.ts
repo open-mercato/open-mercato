@@ -43,7 +43,7 @@ import {
   type ReservationAllocationBucket,
   type ReservationAllocationState,
 } from '../lib/reservationBuckets'
-import { withRequiredFeatures } from './featureGuard'
+import { assertCommandFeatures, withRequiredFeatures } from './featureGuard'
 import { returnAllocatedBucketsToReserved } from './inventory-actions'
 import {
   ensureOrganizationScope,
@@ -300,7 +300,7 @@ async function waveTasks(em: EntityManager, scope: Scope, waveId: string, curren
 const TERMINAL_PICK_STATUSES = new Set(['done', 'short', 'cancelled'])
 
 function recomputeWaveStatus(wave: PickWave, tasks: PickTask[], packingTasks: PackingTask[] = []) {
-  if (wave.status === 'draft' || wave.status === 'cancelled') return
+  if (wave.status === 'draft') return
   const active = tasks.filter((task) => !task.deletedAt)
   const livePacking = packingTasks.filter((task) => !task.deletedAt)
   if (active.length === 0 && livePacking.length === 0) return
@@ -314,7 +314,7 @@ function recomputeWaveStatus(wave: PickWave, tasks: PickTask[], packingTasks: Pa
     return
   }
   if (active.some((task) => task.status === 'open')) {
-    if (wave.status !== 'in_progress') wave.status = 'released'
+    wave.status = 'released'
     return
   }
   wave.status = 'completed'
@@ -648,6 +648,7 @@ async function writePickMovement(
     idempotencyKey: string
     performedBy: string
     reason?: string | null
+    reversed?: boolean
   },
 ) {
   const existing = await findMovementByKey(em, scope, input.idempotencyKey)
@@ -655,13 +656,15 @@ async function writePickMovement(
   const source = await lockBalance(em, scope, input.task.sourceBalanceId)
   const performedAt = new Date()
   const receivedAt = await resolveReceivedAt(em, scope, source, performedAt)
+  const fromLocationId = input.reversed ? input.packLocationId : input.task.sourceLocationId
+  const toLocationId = input.reversed ? input.task.sourceLocationId : input.packLocationId
   const movement = em.create(InventoryMovement, {
     id: randomUUID(),
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
     warehouse: em.getReference(Warehouse, input.warehouseId),
-    locationFrom: em.getReference(WarehouseLocation, input.task.sourceLocationId),
-    locationTo: em.getReference(WarehouseLocation, input.packLocationId),
+    locationFrom: em.getReference(WarehouseLocation, fromLocationId),
+    locationTo: em.getReference(WarehouseLocation, toLocationId),
     catalogVariantId: input.task.catalogVariantId,
     lot: input.task.lotId ? em.getReference(InventoryLot, input.task.lotId) : null,
     serialNumber: input.task.serialNumber ?? null,
@@ -674,7 +677,9 @@ async function writePickMovement(
     receivedAt,
     reason: input.reason ?? null,
     reasonCode: null,
-    metadata: { pickTaskId: input.task.id },
+    metadata: input.reversed
+      ? { pickTaskId: input.task.id, compensating: true }
+      : { pickTaskId: input.task.id },
     idempotencyKey: input.idempotencyKey,
   })
   em.persist(movement)
@@ -710,6 +715,265 @@ async function emitUpdated(
     indexer,
     events,
   })
+}
+
+function undoBlocked(): never {
+  throw new CrudHttpError(409, { error: 'pick_undo_blocked' })
+}
+
+function reservedQuantityOn(reservation: InventoryReservation, balanceId: string): number {
+  const { buckets, allocationState } = readBuckets(reservation)
+  return buckets
+    .filter((bucket) => bucket.balanceId === balanceId && bucketLedgerState(bucket, allocationState) === 'reserved')
+    .reduce((sum, bucket) => sum + bucket.quantity, 0)
+}
+
+function allocatedQuantityOn(reservation: InventoryReservation, balanceId: string): number {
+  const { buckets, allocationState } = readBuckets(reservation)
+  return buckets
+    .filter((bucket) => bucket.balanceId === balanceId && bucketLedgerState(bucket, allocationState) === 'allocated')
+    .reduce((sum, bucket) => sum + bucket.quantity, 0)
+}
+
+function writeBuckets(
+  reservation: InventoryReservation,
+  metadata: Record<string, JsonValue>,
+  buckets: ReservationAllocationBucket[],
+) {
+  reservation.metadata = {
+    ...metadata,
+    allocatedBuckets: buckets as unknown as JsonValue,
+    allocationState: recomputeAllocationState(buckets),
+  }
+}
+
+function reallocateReserved(reservation: InventoryReservation, source: InventoryBalance, quantity: number) {
+  if (quantity <= QUANTITY_EPSILON) return
+  const { metadata, buckets, allocationState } = readBuckets(reservation)
+  let remaining = quantity
+  const next: ReservationAllocationBucket[] = []
+  for (const bucket of buckets) {
+    const reservedHere = bucket.balanceId === source.id && bucketLedgerState(bucket, allocationState) === 'reserved'
+    if (!reservedHere || remaining <= QUANTITY_EPSILON) {
+      next.push(bucket)
+      continue
+    }
+    const taken = Math.min(bucket.quantity, remaining)
+    remaining -= taken
+    const leftover = bucket.quantity - taken
+    if (leftover > QUANTITY_EPSILON) next.push({ ...bucket, quantity: leftover, state: 'reserved' })
+    const allocated = next.find((candidate) =>
+      candidate.balanceId === source.id
+      && candidate.state === 'allocated'
+      && candidate.lotId === bucket.lotId
+      && (candidate.serialNumber ?? null) === (bucket.serialNumber ?? null),
+    )
+    if (allocated) allocated.quantity += taken
+    else next.push({ ...bucket, quantity: taken, state: 'allocated' })
+  }
+  if (remaining > QUANTITY_EPSILON) undoBlocked()
+  setNumeric(source as unknown as Record<string, unknown>, 'quantityReserved', toNumber(source.quantityReserved) - quantity)
+  setNumeric(source as unknown as Record<string, unknown>, 'quantityAllocated', toNumber(source.quantityAllocated) + quantity)
+  writeBuckets(reservation, metadata, next)
+}
+
+function returnPickedToSource(
+  reservation: InventoryReservation,
+  source: InventoryBalance,
+  pack: InventoryBalance,
+  sourceLocationId: string,
+  picked: number,
+) {
+  const { metadata, buckets, allocationState } = readBuckets(reservation)
+  let remaining = picked
+  const next: ReservationAllocationBucket[] = []
+  let template: ReservationAllocationBucket | null = null
+  for (const bucket of buckets) {
+    const onPack = bucket.balanceId === pack.id && bucketLedgerState(bucket, allocationState) === 'allocated'
+    if (!onPack || remaining <= QUANTITY_EPSILON) {
+      next.push(bucket)
+      continue
+    }
+    const taken = Math.min(bucket.quantity, remaining)
+    remaining -= taken
+    template = bucket
+    const leftover = bucket.quantity - taken
+    if (leftover > QUANTITY_EPSILON) next.push({ ...bucket, quantity: leftover, state: 'allocated' })
+  }
+  if (remaining > QUANTITY_EPSILON || !template) undoBlocked()
+  const movedFromPack = template
+  const allocated = next.find((candidate) =>
+    candidate.balanceId === source.id
+    && candidate.state === 'allocated'
+    && candidate.lotId === movedFromPack.lotId
+    && (candidate.serialNumber ?? null) === (movedFromPack.serialNumber ?? null),
+  )
+  if (allocated) allocated.quantity += picked
+  else next.push({
+    ...movedFromPack,
+    balanceId: source.id,
+    locationId: sourceLocationId,
+    quantity: picked,
+    state: 'allocated',
+  })
+  setNumeric(pack as unknown as Record<string, unknown>, 'quantityOnHand', toNumber(pack.quantityOnHand) - picked)
+  setNumeric(pack as unknown as Record<string, unknown>, 'quantityAllocated', toNumber(pack.quantityAllocated) - picked)
+  setNumeric(source as unknown as Record<string, unknown>, 'quantityOnHand', toNumber(source.quantityOnHand) + picked)
+  setNumeric(source as unknown as Record<string, unknown>, 'quantityAllocated', toNumber(source.quantityAllocated) + picked)
+  writeBuckets(reservation, metadata, next)
+}
+
+async function lockOrderPacking(em: EntityManager, scope: Scope, waveId: string, orderId: string) {
+  const listed = await loadWavePacking(em, scope, waveId)
+  const match = listed.find((task) => task.salesOrderId === orderId && !task.deletedAt)
+  if (!match) return null
+  return findOneWithDecryption(
+    em,
+    PackingTask,
+    { id: match.id, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+}
+
+async function softDeletePacking(em: EntityManager, scope: Scope, packing: PackingTask) {
+  const now = new Date()
+  packing.deletedAt = now
+  const lines = await findWithDecryption(
+    em,
+    PackingTaskLine,
+    { packingTask: packing.id, organizationId: scope.organizationId, deletedAt: null },
+    undefined,
+    scope,
+  )
+  for (const line of lines) line.deletedAt = now
+}
+
+type PickUndoKind = 'confirm' | 'short' | 'cancel'
+
+async function undoPickTask(kind: PickUndoKind, rawInput: unknown, ctx: CommandRuntimeContext) {
+  const schema = kind === 'short' ? pickTaskShortSchema : kind === 'confirm' ? pickTaskConfirmSchema : pickTaskCancelSchema
+  const parsed = schema.parse(rawInput ?? {})
+  ensureTenantScope(ctx, parsed.tenantId)
+  ensureOrganizationScope(ctx, parsed.organizationId)
+  await assertCommandFeatures(
+    ctx,
+    kind === 'cancel' ? [['wms.manage_pick_waves']] : [['wms.execute_picks'], ['wms.manage_pick_waves']],
+  )
+  const scope: Scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+  const em = resolveEm(ctx)
+  const outcome = await runInTransaction(em, async (trx) => {
+    const { wave, task } = await lockParentThenTask(trx, ctx, parsed.id, scope)
+    await enforceCommandOptimisticLockWithGuards(ctx.container, {
+      resourceKind: 'wms.pickTask',
+      resourceId: task.id,
+      current: task.updatedAt,
+      request: ctx.request ?? null,
+    })
+    const expected = kind === 'confirm' ? 'done' : kind === 'short' ? 'short' : 'cancelled'
+    if (task.status !== expected) undoBlocked()
+    if (kind !== 'cancel') await assertPickActor(ctx, task)
+    const packing = await lockOrderPacking(trx, scope, wave.id, task.salesOrderId)
+    const reservation = await findOneWithDecryption(
+      trx,
+      InventoryReservation,
+      { id: task.reservationId, deletedAt: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+      scope,
+    )
+    if (!reservation) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+    if (reservation.orderCancelledAt) undoBlocked()
+    const requested = toNumber(task.quantityRequested)
+    const picked = toNumber(task.quantityPicked)
+    const reservedQuantity = kind === 'cancel' ? requested : Math.max(0, requested - picked)
+    const warehouseId = relationId(task.warehouse)
+    if (!warehouseId) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
+    const packPreview = kind !== 'cancel' && picked > QUANTITY_EPSILON
+      ? await findPackBalance(trx, scope, {
+        warehouseId,
+        locationId: task.packLocationId,
+        catalogVariantId: task.catalogVariantId,
+        lotId: task.lotId ?? null,
+        serialNumber: task.serialNumber ?? null,
+      }, false)
+      : null
+    const balanceIds = [task.sourceBalanceId]
+    if (packPreview && packPreview.id !== task.sourceBalanceId) balanceIds.push(packPreview.id)
+    balanceIds.sort()
+    const lockedBalances = new Map<string, InventoryBalance>()
+    for (const balanceId of balanceIds) lockedBalances.set(balanceId, await lockBalance(trx, scope, balanceId))
+    const source = lockedBalances.get(task.sourceBalanceId)
+    if (!source) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+    const pack = packPreview ? lockedBalances.get(packPreview.id) ?? null : null
+    if (reservedQuantity > QUANTITY_EPSILON) {
+      if (toNumber(source.quantityReserved) + QUANTITY_EPSILON < reservedQuantity) undoBlocked()
+      if (reservedQuantityOn(reservation, source.id) + QUANTITY_EPSILON < reservedQuantity) undoBlocked()
+    }
+    if (picked > QUANTITY_EPSILON) {
+      if (!pack) undoBlocked()
+      if (toNumber(pack.quantityOnHand) + QUANTITY_EPSILON < picked) undoBlocked()
+      if (toNumber(pack.quantityAllocated) + QUANTITY_EPSILON < picked) undoBlocked()
+      if (allocatedQuantityOn(reservation, pack.id) + QUANTITY_EPSILON < picked) undoBlocked()
+    }
+    if (packing && packing.status !== 'open' && packing.status !== 'in_progress') undoBlocked()
+    reallocateReserved(reservation, source, reservedQuantity)
+    let movement: InventoryMovement | null = null
+    if (picked > QUANTITY_EPSILON && pack) {
+      returnPickedToSource(reservation, source, pack, task.sourceLocationId, picked)
+      movement = await writePickMovement(trx, scope, {
+        task,
+        warehouseId,
+        packLocationId: task.packLocationId,
+        quantity: picked,
+        idempotencyKey: `pick-undo:${task.id}:${task.movementAttempt}`,
+        performedBy: actorId(ctx),
+        reversed: true,
+      })
+    }
+    task.quantityPicked = canonicalQuantity(0)
+    task.status = 'open'
+    task.zeroShortResult = null
+    if (kind !== 'cancel') task.movementAttempt += 1
+    if (packing) await softDeletePacking(trx, scope, packing)
+    const tasks = await waveTasks(trx, scope, wave.id, task)
+    recomputeWaveStatus(wave, tasks, await loadWavePacking(trx, scope, wave.id))
+    await trx.flush()
+    return { wave, task, reservation, source, pack, movement, packing }
+  })
+  await emitUpdated(ctx, outcome.task, E.wms.pick_task)
+  await emitUpdated(ctx, outcome.wave, E.wms.pick_wave)
+  await emitUpdated(ctx, outcome.reservation, E.wms.inventory_reservation, inventoryReservationCrudIndexer, inventoryReservationCrudEvents)
+  await emitUpdated(ctx, outcome.source, E.wms.inventory_balance, inventoryBalanceCrudIndexer, inventoryBalanceCrudEvents)
+  if (outcome.pack) {
+    await emitUpdated(ctx, outcome.pack, E.wms.inventory_balance, inventoryBalanceCrudIndexer, inventoryBalanceCrudEvents)
+  }
+  const dataEngine = await dataEngineOf(ctx)
+  if (dataEngine && outcome.movement) {
+    await emitCrudSideEffects({
+      dataEngine,
+      action: 'created',
+      entity: outcome.movement,
+      identifiers: {
+        id: outcome.movement.id,
+        organizationId: outcome.movement.organizationId,
+        tenantId: outcome.movement.tenantId,
+      },
+      indexer: inventoryMovementCrudIndexer,
+      events: inventoryMovementCrudEvents,
+    })
+  }
+  if (dataEngine && outcome.packing) {
+    await emitCrudSideEffects({
+      dataEngine,
+      action: 'deleted',
+      entity: outcome.packing,
+      identifiers: {
+        id: outcome.packing.id,
+        organizationId: outcome.packing.organizationId,
+        tenantId: outcome.packing.tenantId,
+      },
+    })
+  }
 }
 
 async function lockParentThenTask(
@@ -847,7 +1111,10 @@ async function loadPickBalances(
 
 const confirmPickTaskCommand: CommandHandler<PickTaskConfirmInput, ConfirmResponse> = {
   id: 'wms.pick-tasks.confirm',
-  isUndoable: false,
+  isUndoable: true,
+  undo: async ({ input, ctx }) => {
+    await undoPickTask('confirm', input, ctx)
+  },
   async execute(rawInput, ctx) {
     const parsed = pickTaskConfirmSchema.parse(rawInput ?? {})
     if (parsed.quantityPicked !== undefined) {
@@ -974,7 +1241,10 @@ const confirmPickTaskCommand: CommandHandler<PickTaskConfirmInput, ConfirmRespon
 
 const shortPickTaskCommand: CommandHandler<PickTaskShortInput, ShortResponse> = {
   id: 'wms.pick-tasks.short',
-  isUndoable: false,
+  isUndoable: true,
+  undo: async ({ input, ctx }) => {
+    await undoPickTask('short', input, ctx)
+  },
   async execute(rawInput, ctx) {
     const parsed = pickTaskShortSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1147,7 +1417,10 @@ const shortPickTaskCommand: CommandHandler<PickTaskShortInput, ShortResponse> = 
 
 const cancelPickTaskCommand: CommandHandler<PickTaskCancelInput, { ok: true }> = {
   id: 'wms.pick-tasks.cancel',
-  isUndoable: false,
+  isUndoable: true,
+  undo: async ({ input, ctx }) => {
+    await undoPickTask('cancel', input, ctx)
+  },
   async execute(rawInput, ctx) {
     const parsed = pickTaskCancelSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)

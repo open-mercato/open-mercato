@@ -8,6 +8,7 @@ import {
   InventoryMovement,
   InventoryReservation,
   PackingTask,
+  PackingTaskLine,
   PickTask,
   PickWave,
   Warehouse,
@@ -212,6 +213,9 @@ function createStore(overrides: {
     if (entity === WarehouseLocation && where.code === 'PACK') return location
     if (entity === InventoryLot && where.lotNumber === 'LOT-1') return lot
     if (entity === InventoryReservation && where.id === RESERVATION_ID) return reservation
+    if (entity === PackingTask && typeof where.id === 'string') {
+      return packingTasks.find((item) => item.id === where.id && item.deletedAt == null) ?? null
+    }
     if (entity === InventoryBalance && typeof where.id === 'string') return balances.get(where.id) ?? null
     if (entity === InventoryBalance && where.location) {
       return [...balances.values()].find((balance) => {
@@ -226,7 +230,7 @@ function createStore(overrides: {
     }
     return null
   })
-  findWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: { pickWave?: string } = {}) => {
+  findWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: { pickWave?: string; packingTask?: string } = {}) => {
     if (entity === PickTask) {
       const listed = [task, ...extraTasks]
       if (!where.pickWave) return listed
@@ -235,7 +239,24 @@ function createStore(overrides: {
         return waveId === where.pickWave && item.deletedAt == null
       })
     }
-    if (entity === PackingTask) return packingTasks.filter((item) => item.deletedAt == null)
+    if (entity === PackingTask) {
+      return packingTasks.filter((item) => {
+        if (item.deletedAt != null) return false
+        if (!where.pickWave) return true
+        const waveId = typeof item.pickWave === 'string' ? item.pickWave : (item.pickWave as { id?: string } | null)?.id
+        return waveId === where.pickWave
+      })
+    }
+    if (entity === PackingTaskLine) {
+      return packingLines.filter((line) => {
+        if (line.deletedAt != null) return false
+        if (!where.packingTask) return true
+        const taskId = typeof line.packingTask === 'string'
+          ? line.packingTask
+          : (line.packingTask as { id?: string } | null)?.id
+        return taskId === where.packingTask
+      })
+    }
     return []
   })
 
@@ -630,5 +651,195 @@ describe('pick task assign, start, confirm, and short', () => {
     expect(store.packingTasks).toHaveLength(0)
     expect(store.wave.status).toBe('cancelled')
     expect(emitWmsEvent).not.toHaveBeenCalledWith('wms.packing.created', expect.anything())
+  })
+
+  function undo(store: ReturnType<typeof createStore>, commandId: string, extra: Record<string, unknown> = {}) {
+    return commandRegistry.get(commandId)!.undo!({
+      input: scoped(extra),
+      ctx: createCtx(store.em, store.grants) as never,
+      logEntry: { resourceId: TASK_ID, tenantId: TENANT, organizationId: ORG },
+    })
+  }
+
+  it('undoes a confirm while packing is open and lets the next confirm write a new movement', async () => {
+    const store = createStore()
+    const ctx = createCtx(store.em, store.grants)
+    const first = await commandRegistry.get('wms.pick-tasks.confirm')!.execute(scoped(), ctx as never) as { movementId: string }
+    const original = store.movements[0]
+    await undo(store, 'wms.pick-tasks.confirm')
+    expect(store.task.status).toBe('open')
+    expect(store.task.quantityPicked).toBe('0')
+    expect(store.task.movementAttempt).toBe(2)
+    expect(store.source.quantityOnHand).toBe('5')
+    expect(store.source.quantityAllocated).toBe('5')
+    expect(store.source.quantityReserved).toBe('0')
+    const pack = [...store.balances.values()].find((balance) => balance.id !== BALANCE_ID)
+    expect(pack).toEqual(expect.objectContaining({ quantityOnHand: '0', quantityAllocated: '0' }))
+    expect(store.movements).toHaveLength(2)
+    expect(store.movements[0]).toBe(original)
+    expect(store.movements[1]).toEqual(expect.objectContaining({
+      type: 'pick',
+      idempotencyKey: `pick-undo:${TASK_ID}:1`,
+      locationFrom: { id: PACK_LOCATION_ID },
+      locationTo: { id: LOCATION_A },
+    }))
+    expect(store.packingTasks[0]?.deletedAt).toEqual(expect.any(Date))
+    expect(store.packingLines[0]?.deletedAt).toEqual(expect.any(Date))
+    expect(store.wave.status).toBe('released')
+    const buckets = store.reservation.metadata.allocatedBuckets as Array<Record<string, unknown>>
+    expect(buckets).toEqual([
+      expect.objectContaining({ balanceId: BALANCE_ID, quantity: 5, state: 'allocated' }),
+    ])
+
+    const second = await commandRegistry.get('wms.pick-tasks.confirm')!.execute(scoped(), ctx as never) as { movementId: string }
+    expect(second.movementId).not.toBe(first.movementId)
+    expect(store.movements.map((movement) => movement.idempotencyKey)).toEqual([
+      `pick-confirm:${TASK_ID}:1`,
+      `pick-undo:${TASK_ID}:1`,
+      `pick-confirm:${TASK_ID}:2`,
+    ])
+    expect(store.packingTasks.filter((packing) => packing.deletedAt == null)).toHaveLength(1)
+  })
+
+  it('undoes a short while the remainder is still reserved and keeps the first movement', async () => {
+    const store = createStore()
+    const first = await commandRegistry.get('wms.pick-tasks.short')!.execute(
+      scoped({ quantityPicked: 2 }),
+      createCtx(store.em, store.grants) as never,
+    ) as { movementId: string }
+    await undo(store, 'wms.pick-tasks.short', { quantityPicked: 2 })
+    expect(store.task.status).toBe('open')
+    expect(store.task.quantityPicked).toBe('0')
+    expect(store.task.movementAttempt).toBe(2)
+    expect(store.source.quantityOnHand).toBe('5')
+    expect(store.source.quantityAllocated).toBe('5')
+    expect(store.source.quantityReserved).toBe('0')
+    expect(store.movements).toHaveLength(2)
+    expect(store.movements[0]?.id).toBe(first.movementId)
+    expect(store.packingTasks[0]?.deletedAt).toEqual(expect.any(Date))
+    const buckets = store.reservation.metadata.allocatedBuckets as Array<Record<string, unknown>>
+    expect(buckets).toEqual([
+      expect.objectContaining({ balanceId: BALANCE_ID, locationId: LOCATION_A, quantity: 5, state: 'allocated' }),
+    ])
+  })
+
+  it('undoes a zero short without a compensating movement', async () => {
+    const store = createStore()
+    await commandRegistry.get('wms.pick-tasks.short')!.execute(
+      scoped({ quantityPicked: 0 }),
+      createCtx(store.em, store.grants) as never,
+    )
+    await undo(store, 'wms.pick-tasks.short', { quantityPicked: 0 })
+    expect(store.movements).toHaveLength(0)
+    expect(store.task.status).toBe('open')
+    expect(store.task.movementAttempt).toBe(2)
+    expect(store.task.zeroShortResult).toBeNull()
+    expect(store.source.quantityAllocated).toBe('5')
+    expect(store.source.quantityReserved).toBe('0')
+    expect(store.source.quantityOnHand).toBe('5')
+    expect(store.wave.status).toBe('released')
+  })
+
+  it('blocks short undo when the reserved remainder is no longer on the source', async () => {
+    const store = createStore()
+    await commandRegistry.get('wms.pick-tasks.short')!.execute(
+      scoped({ quantityPicked: 2 }),
+      createCtx(store.em, store.grants) as never,
+    )
+    store.source.quantityReserved = '0'
+    const buckets = store.reservation.metadata.allocatedBuckets as Array<Record<string, unknown>>
+    const reserved = buckets.find((bucket) => bucket.state === 'reserved')
+    if (reserved) reserved.state = 'allocated'
+    await expect(undo(store, 'wms.pick-tasks.short', { quantityPicked: 2 })).rejects.toMatchObject({
+      status: 409,
+      body: { error: 'pick_undo_blocked' },
+    })
+    expect(store.task.status).toBe('short')
+    expect(store.task.movementAttempt).toBe(1)
+    expect(store.movements).toHaveLength(1)
+    expect(store.packingTasks[0]?.deletedAt ?? null).toBeNull()
+    expect(store.source.quantityOnHand).toBe('3')
+    expect(store.source.quantityReserved).toBe('0')
+  })
+
+  it('blocks confirm undo when packing is done or the order is cancelled', async () => {
+    const packed = createStore()
+    await commandRegistry.get('wms.pick-tasks.confirm')!.execute(scoped(), createCtx(packed.em, packed.grants) as never)
+    packed.packingTasks[0]!.status = 'done'
+    await expect(undo(packed, 'wms.pick-tasks.confirm')).rejects.toMatchObject({
+      status: 409,
+      body: { error: 'pick_undo_blocked' },
+    })
+    expect(packed.task.status).toBe('done')
+    expect(packed.task.movementAttempt).toBe(1)
+    expect(packed.movements).toHaveLength(1)
+    expect(packed.packingTasks[0]?.deletedAt ?? null).toBeNull()
+    expect(packed.source.quantityOnHand).toBe('0')
+
+    const cancelled = createStore()
+    await commandRegistry.get('wms.pick-tasks.confirm')!.execute(scoped(), createCtx(cancelled.em, cancelled.grants) as never)
+    cancelled.reservation.orderCancelledAt = new Date('2026-12-04T02:00:00.000Z')
+    await expect(undo(cancelled, 'wms.pick-tasks.confirm')).rejects.toMatchObject({
+      status: 409,
+      body: { error: 'pick_undo_blocked' },
+    })
+    expect(cancelled.task.status).toBe('done')
+    expect(cancelled.packingTasks[0]?.status).toBe('open')
+    expect(cancelled.packingTasks[0]?.deletedAt ?? null).toBeNull()
+    expect(cancelled.source.quantityOnHand).toBe('0')
+    const pack = [...cancelled.balances.values()].find((balance) => balance.id !== BALANCE_ID)
+    expect(pack).toEqual(expect.objectContaining({ quantityOnHand: '5', quantityAllocated: '5' }))
+  })
+
+  it('undoes a cancel while packing is open and reallocates the source bucket', async () => {
+    const store = createStore({
+      extraTasks: [siblingPick({ status: 'done', quantityPicked: '4' })],
+    })
+    await commandRegistry.get('wms.pick-tasks.cancel')!.execute(scoped(), createCtx(store.em, store.grants) as never)
+    expect(store.packingTasks).toHaveLength(1)
+    await undo(store, 'wms.pick-tasks.cancel')
+    expect(store.task.status).toBe('open')
+    expect(store.task.quantityPicked).toBe('0')
+    expect(store.task.movementAttempt).toBe(1)
+    expect(store.source.quantityAllocated).toBe('5')
+    expect(store.source.quantityReserved).toBe('0')
+    expect(store.movements).toHaveLength(0)
+    expect(store.packingTasks[0]?.deletedAt).toEqual(expect.any(Date))
+    expect(store.packingLines[0]?.deletedAt).toEqual(expect.any(Date))
+    expect(store.wave.status).toBe('released')
+  })
+
+  it('blocks cancel undo when the cancelled quantity is no longer reserved', async () => {
+    const store = createStore({
+      extraTasks: [siblingPick({ status: 'short', quantityPicked: '2' })],
+    })
+    await commandRegistry.get('wms.pick-tasks.cancel')!.execute(scoped(), createCtx(store.em, store.grants) as never)
+    store.source.quantityReserved = '1'
+    await expect(undo(store, 'wms.pick-tasks.cancel')).rejects.toMatchObject({
+      status: 409,
+      body: { error: 'pick_undo_blocked' },
+    })
+    expect(store.task.status).toBe('cancelled')
+    expect(store.packingTasks[0]?.deletedAt ?? null).toBeNull()
+    expect(store.source.quantityAllocated).toBe('0')
+    expect(store.wave.status).toBe('in_progress')
+  })
+
+  it('leaves another wave packing task in place when this wave undo deletes its own', async () => {
+    const store = createStore()
+    store.packingTasks.push({
+      id: 'other-wave-pack',
+      salesOrderId: ORDER_ID,
+      status: 'done',
+      deletedAt: null,
+      pickWave: { id: OTHER_WAVE },
+    })
+    await commandRegistry.get('wms.pick-tasks.confirm')!.execute(scoped(), createCtx(store.em, store.grants) as never)
+    await undo(store, 'wms.pick-tasks.confirm')
+    expect(store.packingTasks.find((packing) => packing.id === 'other-wave-pack')).toEqual(expect.objectContaining({
+      status: 'done',
+      deletedAt: null,
+    }))
+    expect(store.packingTasks.find((packing) => packing.id !== 'other-wave-pack')?.deletedAt).toEqual(expect.any(Date))
   })
 })
