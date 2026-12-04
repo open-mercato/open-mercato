@@ -130,6 +130,14 @@ Message action history and CSV exports now apply Messages visibility to saved sn
 
 If your resolver checks records that have per-user access rules, evaluate them for `scope.principal` and return `not_found`, with no version, for a record the principal cannot read. Otherwise the rule can tell an agent that a restricted record exists, and its version. When `principal` is absent, treat the lookup as a service call with no user. The shipped `attachments.document_section` resolver now does this: it applies the same attachment read check as the document-structure read path. No database migration or configuration change is required.
 
+## Durable staff login events (#8106)
+
+With `OM_AUTH_SIGN_IN_DURABLE_EVENTS=true`, staff password sign-in emits `auth.login.success` or `auth.login.failed` with an attempt UUID and event timestamp. Events retain their IDs and existing fields and add optional trusted-proxy IP and bounded user-agent fields. Known-account failures include resolved tenant, organization and user IDs. The wrong-role path adds the `role_denied` failure reason. The setting defaults to false, preserving legacy payloads and delivery on upgrade.
+
+Deploy the events worker and idempotent persistent consumers ahead of the producer. Persistent login subscribers run through queue dispatch in both single-delivery modes. They can run after the HTTP response and can be retried. Use the tenant and `attemptId` together as an idempotency key. Non-persistent subscribers retain inline delivery. Monitor oldest-job age, failed jobs and queue throughput after rollout.
+
+Before enabling the setting on the app, review exact and wildcard webhook subscriptions and approve the expanded payload for each recipient. Protect queue, webhook and backup storage as personal data, restrict access, and configure age-based cleanup to match the sign-in retention window. For removal or rollback, drain authorized work and purge expired or erased attempts from pending and failed jobs, webhook deliveries and recipient copies. Suppress replay for erased identities. Disable the setting to restore legacy delivery. Already queued payloads remain in place until processed or purged.
+
 ## Opt-in enterprise tenant RLS (#9424)
 
 Enterprise `tenant_boundaries` adds an optional database boundary. Existing installations

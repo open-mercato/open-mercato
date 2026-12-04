@@ -1,7 +1,8 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitMfaEmergencyBypassActiveWarning, readSecurityModuleConfig, requestMfaEmergencyBypassNotification } from './security-config'
-import { MFA_NO_METHODS_CONFIGURED_CODE } from './mfa-error-codes'
+import type { SignInMfaIdentity } from './sign-in-mfa-receipt'
+import { MFA_ENROLLMENT_REQUIRED_CODE, MFA_NO_METHODS_CONFIGURED_CODE } from './mfa-error-codes'
 import { issueStaffSessionToken, type StaffSessionIdentity } from '../../../lib/staffSessionToken'
 
 const logger = createLogger('security').child({ component: 'login-mfa-admission' })
@@ -10,6 +11,7 @@ export type LoginMfaChallengeMethod = { type: string; label: string; icon: strin
 
 export type LoginMfaAdmission =
   | { status: 'not_required' }
+  | { status: 'enrollment_required' }
   | { status: 'bypassed' }
   | {
       status: 'challenge'
@@ -23,7 +25,7 @@ export type LoginMfaAdmissionService = {
 }
 
 type MfaVerificationServiceLike = {
-  createChallenge: (userId: string) => Promise<{
+  createChallenge: (userId: string, signIn?: SignInMfaIdentity) => Promise<{
     challengeId: string
     availableMethods: LoginMfaChallengeMethod[]
   }>
@@ -83,7 +85,7 @@ function reportMfaLoginFailure(
 export async function resolveLoginMfaAdmission(
   container: ResolverLike,
   identity: StaffSessionIdentity,
-  options: { source?: string } = {},
+  options: { source?: string; signIn?: SignInMfaIdentity } = {},
 ): Promise<LoginMfaAdmission> {
   const source = options.source ?? 'auth/login'
   if (readSecurityModuleConfig().mfa.emergencyBypass) {
@@ -105,7 +107,9 @@ export async function resolveLoginMfaAdmission(
   }
 
   try {
-    const challenge = await mfaVerificationService.createChallenge(identity.subject)
+    const challenge = options.signIn
+      ? await mfaVerificationService.createChallenge(identity.subject, options.signIn)
+      : await mfaVerificationService.createChallenge(identity.subject)
     return {
       status: 'challenge',
       challengeId: challenge.challengeId,
@@ -113,6 +117,10 @@ export async function resolveLoginMfaAdmission(
       pendingToken: issueStaffSessionToken(identity, { stage: 'pending' }),
     }
   } catch (error) {
+    if (error instanceof Error && error.name === 'MfaVerificationServiceError'
+      && 'code' in error && error.code === MFA_ENROLLMENT_REQUIRED_CODE) {
+      return { status: 'enrollment_required' }
+    }
     if (isNoMfaMethodsConfiguredError(error)) return { status: 'not_required' }
     reportMfaLoginFailure(
       error,
