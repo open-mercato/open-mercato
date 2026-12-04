@@ -20,6 +20,7 @@ import { readCoverageSnapshot, refreshCoverageSnapshot } from './coverage'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { decryptIndexDocCustomFields } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { canResolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { decryptCustomEntityDocument, isCustomEntityDocumentCiphertext } from '@open-mercato/shared/lib/encryption/customEntityDoc'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
@@ -72,9 +73,11 @@ import {
   sortRowsInMemory,
 } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
+import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/lib/query/sort-fields'
 import { resolveCfDefIndexOrgCandidates } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createDefinitionsCacheTags } from '@open-mercato/core/modules/entities/api/definitions.cache'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
@@ -85,10 +88,32 @@ function resolveEntityTableName(em: EntityManager, entity: string): string {
 }
 
 const logger = createLogger('query_index').child({ component: 'engine' })
+const phoneCallLiteralSearchFields = ['external_call_id', 'external_conversation_id', 'provider_key']
 
 function customDocumentValue(row: Record<string, unknown>, field: string): unknown {
   const bare = field.replace(/^cf[:_]/, '')
   return row[field] ?? row[`cf_${bare.replace(/[^a-zA-Z0-9_]/g, '_')}`] ?? row[`cf:${bare}`] ?? row[bare]
+}
+
+const SEALED_DOCUMENT_SERVICE_ERROR_CODE = 'query_index.custom_entity_document_service_incompatible'
+
+/**
+ * A custom-entity document is opened with the tenant's read keys (`getReadDeks`, or the single
+ * `getDek` key of an older replacement), so an encryption
+ * service that offers neither leaves every protected value sealed. Returning those values would
+ * hand ciphertext to the caller as if it were the field's content, so the query fails instead. A
+ * service that reports encryption as switched off is exempt: sealed values are that state's
+ * expected reading.
+ */
+function createSealedDocumentServiceError(entity: string): Error {
+  const error = new Error('[internal] QueryEngine: tenantEncryptionService cannot open custom entity documents because it does not implement isEnabled() and either getReadDeks() or getDek()')
+  logger.error('Custom entity documents stay sealed: the registered tenantEncryptionService does not implement isEnabled() and either getReadDeks() or getDek()', { entity })
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'query_index', code: SEALED_DOCUMENT_SERVICE_ERROR_CODE, attributes: { entity } })
+  } catch (telemetryError) {
+    logger.warn('Failed to report an incompatible tenantEncryptionService', { entity, err: telemetryError })
+  }
+  return error
 }
 
 function assertCustomDocumentPlaintext(actual: unknown): void {
@@ -998,15 +1023,18 @@ export class HybridQueryEngine implements QueryEngine {
       for (const sort of opts.sort || []) {
         const field = String(sort.field)
         if (field.startsWith('cf:')) {
-          resolvedSorts.push({ ...sort, field })
+          resolvedSorts.push({ field, dir: sort.dir })
         } else {
           const baseField = resolveBaseColumn(field)
-          if (baseField) resolvedSorts.push({ ...sort, field: baseField })
+          if (!baseField) continue
+          resolvedSorts.push({
+            ...sort,
+            field: baseField,
+            fallbackFields: sort.fallbackFields?.map(resolveBaseColumn).filter((column) => column !== null),
+          })
         }
       }
-      const plainSortFields = resolvedSorts
-        .filter((sort) => !sort.field.startsWith('cf:'))
-        .map((sort) => sort.field)
+      const plainSortFields = getSortFields(resolvedSorts.filter((sort) => !sort.field.startsWith('cf:')))
       const encryptedFieldNames = await resolveEncryptedFieldNames(
         encSvc,
         entity,
@@ -1468,13 +1496,11 @@ export class HybridQueryEngine implements QueryEngine {
               next = next.orderBy(sql`${sortExpr} ${direction} NULLS LAST`)
             }
           } else {
-            const baseField = resolveBaseColumn(fieldName)
-            if (!baseField) continue
-            next = next.orderBy(qualify(baseField), s.dir ?? SortDir.Asc)
+            next = next.orderBy(resolveBaseSortExpression(s, qualify), s.dir ?? SortDir.Asc)
           }
         }
-        const lastSortField = resolvedSorts.length ? String(resolvedSorts[resolvedSorts.length - 1].field) : null
-        if (resolvedSorts.length && lastSortField !== 'id') {
+        const lastSort = resolvedSorts.at(-1)
+        if (lastSort && (lastSort.field !== 'id' || lastSort.fallbackFields?.length)) {
           next = next.orderBy(qualify('id'), SortDir.Asc)
         }
         return next
@@ -1600,7 +1626,7 @@ export class HybridQueryEngine implements QueryEngine {
           hasTenantColumn ? 'tenant_id' : null,
           hasOrganizationColumn ? 'organization_id' : null,
         ].filter((field): field is string => field !== null)
-        const sortFieldNames = Array.from(new Set(['id', ...scopeFieldNames, ...resolvedSorts.map((s) => String(s.field))]))
+        const sortFieldNames = Array.from(new Set(['id', ...scopeFieldNames, ...getSortFields(resolvedSorts)]))
         phase1 = applySelection(phase1, sortFieldNames)
         if (cap !== null) {
           // Probe one row past the cap: truncation is detected from the candidate
@@ -1958,7 +1984,11 @@ export class HybridQueryEngine implements QueryEngine {
       case 'nin': {
         const values = this.toArray(value)
         if (!values.length) return sql<boolean>`${textExpr} is not null`
-        const matches = values.map((val) => sql<boolean>`${textExpr} = ${val} or ${arrContains(val)}`)
+        // A null in the list adds nothing beyond "the field is set" (#10168), the same as
+        // the in-memory matcher; left in, it turns the whole predicate NULL and drops every row.
+        const nonNullValues = values.filter((val) => val != null)
+        if (!nonNullValues.length) return sql<boolean>`${textExpr} is not null`
+        const matches = nonNullValues.map((val) => sql<boolean>`${textExpr} = ${val} or ${arrContains(val)}`)
         return sql<boolean>`not (${sql.join(matches, sql` or `)})`
       }
       case 'like':
@@ -2121,9 +2151,11 @@ export class HybridQueryEngine implements QueryEngine {
               arrContains(value),
             ]))
       case 'ne':
+        // Same membership test as buildCfFilterExpression: a multi-value field holding the
+        // value is excluded, not compared as its serialized array text (#10168).
         return value === null
           ? q.where(sql<boolean>`${textExpr} is not null`)
-          : q.where(sql<boolean>`${textExpr} <> ${value}`)
+          : q.where(sql<boolean>`not (${textExpr} = ${value} or ${arrContains(value)})`)
       case 'in': {
         const vals = this.toArray(value)
         if (!vals.length) return q.where(sql<boolean>`false`)
@@ -2150,7 +2182,13 @@ export class HybridQueryEngine implements QueryEngine {
         // Empty list: `not in ()` is invalid SQL (#7637); exclude nothing, mirroring applyColumnFilter.
         const vals = this.toArray(value)
         if (vals.length === 0) return q.where(sql<boolean>`true`)
-        return q.where(sql<boolean>`${textExpr} not in (${sql.join(vals.map((v) => sql`${v}`), sql`, `)})`)
+        // A null in the list adds nothing beyond "the field is set" (#10168); see buildCfFilterExpression.
+        const nonNullVals = vals.filter((v) => v != null)
+        if (nonNullVals.length === 0) return q.where(sql<boolean>`${textExpr} is not null`)
+        // Scalar-or-array membership, as in buildCfFilterExpression: `not in` on the text
+        // value would compare a multi-value field's serialized array and let it through.
+        const matches = nonNullVals.map((v) => sql<boolean>`${textExpr} = ${v} or ${arrContains(v)}`)
+        return q.where(sql<boolean>`not (${sql.join(matches, sql` or `)})`)
       }
       case 'like':
         return q.where(sql<boolean>`${textExpr} like ${value}`)
@@ -2268,6 +2306,16 @@ export class HybridQueryEngine implements QueryEngine {
     if (!baseField) {
       // Doc-based filter via `ei` alias — returned as EXISTS where possible
       return this.buildIndexDocFilterExpression(eb, 'ei', entity, fieldName, filter.op, filter.value, 'b.id', searchRuntime)
+    }
+    if (
+      entity === 'phone_calls:phone_call' &&
+      phoneCallLiteralSearchFields.includes(baseField) &&
+      isSearchFilterOp(filter.op) &&
+      searchRuntime.config.useIlikeForNonEncryptedFields !== true &&
+      searchRuntime.knownEncryptedFields != null &&
+      !isEncryptedLikeField(searchRuntime.knownEncryptedFields, baseField)
+    ) {
+      return this.buildColumnFilterExpression(eb, qualify(baseField), filter.op, filter.value)
     }
     // For like/ilike with active search-tokens, route through hashed-token EXISTS subquery
     // so encrypted-at-rest columns can still be searched. Plaintext base columns keep exact
@@ -2425,8 +2473,8 @@ export class HybridQueryEngine implements QueryEngine {
 
     const normalizedFilters = normalizeFilters(opts.filters)
     const encryptionService = resolveDecryptEnabled(opts) ? this.getEncryptionService() : null
-    const documentEncryptionService = encryptionService && 'getDek' in encryptionService
-      && typeof encryptionService.getDek === 'function' && typeof encryptionService.isEnabled === 'function'
+    const documentEncryptionService = encryptionService && typeof encryptionService.isEnabled === 'function'
+      && canResolveServiceReadDeks(encryptionService as TenantKeyService)
       ? encryptionService as TenantDataEncryptionService
       : null
     const definitions = encryptionService ? await this.resolveCustomFieldDefs([entity], opts.tenantId, true) : []
@@ -2630,6 +2678,18 @@ export class HybridQueryEngine implements QueryEngine {
     const page = opts.page?.page ?? 1
     const pageSize = opts.page?.pageSize ?? 20
 
+    const serviceReportsDisabled = (): boolean =>
+      typeof encryptionService?.isEnabled === 'function' && encryptionService.isEnabled() === false
+    let sealedDocumentServiceError: Error | null = null
+    const assertDocumentOpened = (doc: Record<string, unknown>): void => {
+      if (documentEncryptionService || !encryptedKeys.size) return
+      const sealed = Object.entries(doc).some(([key, value]) => isProtected(key)
+        && (isCustomEntityDocumentCiphertext(value) || (Array.isArray(value) && value.some(isCustomEntityDocumentCiphertext))))
+      if (!sealed || serviceReportsDisabled()) return
+      sealedDocumentServiceError ??= createSealedDocumentServiceError(entity)
+      throw sealedDocumentServiceError
+    }
+
     const decryptRow = async (item: Record<string, unknown>): Promise<Record<string, unknown>> => {
       let next = item
       if (encryptionService) {
@@ -2643,6 +2703,7 @@ export class HybridQueryEngine implements QueryEngine {
         if (decision.decrypt) {
           const fields = Object.entries(resolveKinds(decision.organizationId, decision.tenantId)).map(([key, kind]) => ({ key, kind, encrypted: encryptedKeys.has(key) }))
           next = await decryptCustomEntityDocument(item, fields, decision.tenantId, documentEncryptionService)
+          assertDocumentOpened(next)
         }
       }
       const projected = { ...next }

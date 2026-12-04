@@ -1,3 +1,5 @@
+import { AI_CITATIONS_COMPONENT_ID } from '@open-mercato/shared/lib/ai/citations'
+import { AI_CITATIONS_STREAM_CHUNK_TYPE } from '../../../lib/task-plan-stream'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
 import { NextResponse, type NextRequest } from 'next/server'
@@ -281,6 +283,8 @@ function extractUiPartsFromToolOutput(output: unknown): unknown[] {
   return parts
 }
 
+const TURN_CITATIONS_PART_KEY = 'turn-citations'
+
 function extractAssistantSnapshot(
   raw: string,
   contentType: string | null,
@@ -301,6 +305,8 @@ function extractAssistantSnapshot(
         content += parsed.content
       } else if (parsed.type === 'tool-output-available') {
         uiParts.push(...extractUiPartsFromToolOutput(parsed.output))
+      } else if (parsed.type === AI_CITATIONS_STREAM_CHUNK_TYPE && parsed.data && typeof parsed.data === 'object') {
+        uiParts.push({ componentId: AI_CITATIONS_COMPONENT_ID, payload: parsed.data, key: TURN_CITATIONS_PART_KEY })
       }
     } catch {
       // Ignore SSE comments and malformed provider chunks.

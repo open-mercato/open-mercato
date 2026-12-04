@@ -567,7 +567,7 @@ console.log(instance.context)
 
 Context is updated automatically through:
 - Activity outputs (merged under `activities.<activityId>.output`)
-- Signal payloads (merged at root level)
+- Signal payloads (merged at root level). HTTP senders (`POST /api/workflows/instances/{id}/signal`, `POST /api/workflows/signals`) are refused with `400` when the payload carries an engine-reserved key (`__`-prefixed keys, `_pendingAsyncActivities` — code `RESERVED_SIGNAL_PAYLOAD_KEY`), when the signal name is engine-internal (`agent_orchestrator.proposal.ready`, `workflows.sub_workflow.completed` — `RESERVED_SIGNAL_NAME`), or when the run is parked on an INVOKE_AGENT or SUB_WORKFLOW step (`RESERVED_SIGNAL_TARGET`)
 - User task form data — only the fields the task's `formSchema` declares (merged at root level)
 
 For custom updates from outside the engine, patch the instance context over HTTP:
