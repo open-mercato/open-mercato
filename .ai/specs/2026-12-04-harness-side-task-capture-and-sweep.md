@@ -12,7 +12,7 @@ Agents working in Open Mercato and standalone apps would retain unrelated discov
 
 ## Overview
 
-This adapts SDRC's capture-and-sweep technique to development harnesses. It introduces no business module, orchestration service, dashboard, background scheduler, production dependency, or dependency on Cezar or a particular runner. The MVP is one lifecycle: capture → explicit retrieval → investigation → approved issue publication → recorded disposition. Root guidance contains only the capture rule, helper entry point and explicit sweep trigger.
+This introduces lightweight side-task capture and an explicit sweep workflow for development harnesses. It introduces no business module, orchestration service, dashboard, background scheduler, production dependency, or dependency on Cezar or a particular runner. The MVP is one lifecycle: capture → explicit retrieval → investigation → approved issue publication → recorded disposition. Root guidance contains only the capture rule, helper entry point and explicit sweep trigger.
 
 ## Resolved assumptions (autonomous defaults)
 
@@ -29,7 +29,7 @@ These are reversible design defaults for review. The accepted brief already deci
 
 ## Problem Statement
 
-The accepted brief records the user's successful SDRC experience and inspection of 279 observation records, with later resolution annotations. Those figures and issue outcomes are brief-supplied evidence, not independently verified here; this design neither accesses the private SDRC project nor copies its records. Today the target harnesses have no equivalent durable capture lifecycle. Findings disappear or distract the active task, and a growing in-repository queue would itself pollute agent context.
+The accepted brief identifies a recurring problem: useful discoveries made during focused development sessions are not durably retained for later triage. Today the target harnesses have no equivalent durable capture lifecycle. Findings disappear or distract the active task, and a growing in-repository queue would itself pollute agent context.
 
 Success means a finding survives its discovery session and worktree, can be recovered in a bounded sweep, and becomes a useful upstream draft without leaking private app evidence or publishing anything unapproved. The first experiment replays a small representative session set and records retained findings, useful proposals, duplicate consolidation and human triage time; it does not introduce a separate evaluation platform.
 
@@ -81,7 +81,7 @@ These are local harness records, not ORM entities. No database migration, tenant
 
 | Record | Required fields and semantics |
 |---|---|
-| Observation | `v: 1`, `kind: observation`, helper-generated UUID `id`, UTC `ts`, `main_task`, `observation`, `suggested_action`, boolean `blocking`; optional opaque `session_id`. Preserve SDRC field meanings. |
+| Observation | `v: 1`, `kind: observation`, helper-generated UUID `id`, UTC `ts`, `main_task`, `observation`, `suggested_action`, boolean `blocking`; optional opaque `session_id`. |
 | Disposition | `v`, `kind: disposition`, UUID `id`, `ts`, `observation_ids`, `state`, short sanitized `reason`; optional verified upstream `issue_url`. |
 | Publish intent/result | `v`, `kind: publication`, UUID `id`, `ts`, `draft_id`, `draft_hash`, `observation_ids`, `state: intent|published|unknown|definitely_failed`, optional verified `issue_url`. |
 
@@ -145,7 +145,7 @@ Local intent/approval bookkeeping is not cryptographic proof of a human decision
 
 ## Migration & Backward Compatibility
 
-Additive harness assets and one local record format; no existing module API, CLI command, schema, ACL, DI key, event, generated runtime registry or public package export changes. The implementation documents format v1 and preserves unknown records. No automatic import of SDRC queues or old private records. Future incompatible readers fail explicitly rather than reinterpret data.
+Additive harness assets and one local record format; no existing module API, CLI command, schema, ACL, DI key, event, generated runtime registry or public package export changes. The implementation documents format v1 and preserves unknown records. No automatic import of existing private records. Future incompatible readers fail explicitly rather than reinterpret data.
 
 Root guidance must stay within the existing instruction budget, including the standalone 12 KiB target. Follow the generated-asset discipline: sync the portable bundle and preserve current installer ownership/local-edit rules. No external official-module pointer, shared pipeline policy or release behavior changes. Existing clone relocation requires an explicit local store reattachment procedure, not guessed merging.
 
@@ -197,7 +197,7 @@ Internal consistency: capture never reads the journal; only sweep resolves histo
 
 ### 2026-12-04
 
-- Drafted from the accepted SDRC adaptation brief; resolved storage, context limits, source ownership, annotation policy and approval/reconciliation defaults.
+- Drafted from the accepted capture-and-sweep brief; resolved storage, context limits, source ownership, annotation policy and approval/reconciliation defaults.
 - Security: external private store, minimized inputs and explicit publication boundary specified. Performance: bounded scan/line/output contracts specified. Cache: disposable local projection only, no app cache. Commands: local helper operations defined. Risks: all local and remote writes covered. Independent scope review: approved after adding per-observation publication barriers and immutable attempt snapshots; no blocking findings remain. This is design review only.
 
 ## Phasing
