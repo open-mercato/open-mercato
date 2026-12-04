@@ -5,7 +5,7 @@ Extends: .ai/specs/2026-11-01-7231-compose-encryption-key.md
 Extends: .ai/specs/2026-11-06-setup-encryption-preflight.md
 Prerequisite of: .ai/specs/2026-11-25-pluggable-kms-drivers.md (#10670)
 
-Status: In progress — Phase 1 shipped in #10711 and #11251 and implemented in #11582 (open on 2026-12-03); Phases 2 and 3 not started.
+Status: In progress — Phase 1 shipped (#10711, #11251, #11582); Phases 2 and 3 not started.
 
 ## 📝 TLDR
 
