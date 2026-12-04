@@ -368,7 +368,12 @@ function DayCard({ day, isActive, isToday, busyness, label, dayName, onSelect }:
           : 'border-border bg-card hover:border-foreground/40',
       )}
     >
-      <span className="text-overline font-medium leading-none tracking-widest text-muted-foreground">
+      <span
+        className={cn(
+          'text-overline font-medium leading-none tracking-widest',
+          isActive ? 'text-background/70' : 'text-muted-foreground',
+        )}
+      >
         {dayName}
       </span>
       <div className="flex items-center gap-1">
@@ -392,7 +397,12 @@ function DayCard({ day, isActive, isToday, busyness, label, dayName, onSelect }:
           <BusySlot key={index} state={state} active={isActive} />
         ))}
       </div>
-      <span className="text-overline leading-3.5 font-normal whitespace-nowrap text-muted-foreground">
+      <span
+        className={cn(
+          'text-overline leading-tight font-normal whitespace-nowrap',
+          isActive ? 'text-background/70' : 'text-muted-foreground',
+        )}
+      >
         {label}
       </span>
     </Button>

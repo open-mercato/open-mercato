@@ -63,7 +63,7 @@ import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { buildContainmentPatterns } from '@open-mercato/shared/lib/search/containment'
 import { buildTokenContainmentPatterns, buildTokenContainmentPredicate } from '@open-mercato/shared/lib/search/tokenContainment'
 import { runBeforeQueryPipeline, runAfterQueryPipeline, type QueryExtensionContext } from '@open-mercato/shared/lib/query/query-extension-runner'
-import { warnOnCiphertextLikeFallback, type CiphertextSearchWarning } from '@open-mercato/shared/lib/query/ciphertext-search-warning'
+import { warnOnCiphertextLikeFallback, warnOnQueryCiphertextEqualityFilters, type CiphertextSearchWarning } from '@open-mercato/shared/lib/query/ciphertext-search-warning'
 import {
   matchEncryptedSortFields,
   resolveEncryptedFieldNames,
@@ -420,7 +420,7 @@ export class HybridQueryEngine implements QueryEngine {
   private autoReindexEnabled: boolean | null = null
   private autoReindexDebounceMs: number | null = null
   private coverageOptimizationEnabled: boolean | null = null
-  private pendingCoverageRefreshKeys = new Set<string>()
+  private pendingCoverageRefreshKeys = new Map<string, Promise<void>>()
   private searchAvailabilityInstance: SearchTokenAvailability | null = null
 
   constructor(
@@ -626,7 +626,7 @@ export class HybridQueryEngine implements QueryEngine {
           )
           if (gap) {
             if (!opts.skipAutoReindex) {
-              this.scheduleAutoReindex(entity, opts, gap.stats, coverageScope?.organizationId ?? null)
+              await this.scheduleAutoReindex(entity, opts, gap.stats, coverageScope?.organizationId ?? null)
             }
             const force = this.isForcePartialIndexEnabled()
             if (!force) {
@@ -738,7 +738,12 @@ export class HybridQueryEngine implements QueryEngine {
           searchEnabled: await this.searchAvailability().staticEnabled(), searchConfig, encryptedFields,
         }
       })
-      const { baseFilters, joinFilters, groupedJoinFilters } = partitionFilters(baseTable, normalizedFilters, joinMap)
+      const partitionedFilters = partitionFilters(baseTable, normalizedFilters, joinMap)
+      const { baseFilters, joinFilters, groupedJoinFilters } = partitionedFilters
+      await warnOnQueryCiphertextEqualityFilters({
+        ...partitionedFilters, entity, tenantId: opts.tenantId ?? null, joinMap,
+        getService: () => this.getEncryptionService(),
+      })
 
       const searchRuntimeBase = {
         enabled: false,
@@ -931,7 +936,7 @@ export class HybridQueryEngine implements QueryEngine {
             )
             if (!gap) continue
             if (!opts.skipAutoReindex) {
-              this.scheduleAutoReindex(targetEntity, opts, gap.stats, coverageScope?.organizationId ?? null)
+              await this.scheduleAutoReindex(targetEntity, opts, gap.stats, coverageScope?.organizationId ?? null)
             }
             partialIndexWarning = {
               entity: targetEntity,
@@ -1953,7 +1958,11 @@ export class HybridQueryEngine implements QueryEngine {
       case 'nin': {
         const values = this.toArray(value)
         if (!values.length) return sql<boolean>`${textExpr} is not null`
-        const matches = values.map((val) => sql<boolean>`${textExpr} = ${val} or ${arrContains(val)}`)
+        // A null in the list adds nothing beyond "the field is set" (#10168), the same as
+        // the in-memory matcher; left in, it turns the whole predicate NULL and drops every row.
+        const nonNullValues = values.filter((val) => val != null)
+        if (!nonNullValues.length) return sql<boolean>`${textExpr} is not null`
+        const matches = nonNullValues.map((val) => sql<boolean>`${textExpr} = ${val} or ${arrContains(val)}`)
         return sql<boolean>`not (${sql.join(matches, sql` or `)})`
       }
       case 'like':
@@ -2116,9 +2125,11 @@ export class HybridQueryEngine implements QueryEngine {
               arrContains(value),
             ]))
       case 'ne':
+        // Same membership test as buildCfFilterExpression: a multi-value field holding the
+        // value is excluded, not compared as its serialized array text (#10168).
         return value === null
           ? q.where(sql<boolean>`${textExpr} is not null`)
-          : q.where(sql<boolean>`${textExpr} <> ${value}`)
+          : q.where(sql<boolean>`not (${textExpr} = ${value} or ${arrContains(value)})`)
       case 'in': {
         const vals = this.toArray(value)
         if (!vals.length) return q.where(sql<boolean>`false`)
@@ -2145,7 +2156,13 @@ export class HybridQueryEngine implements QueryEngine {
         // Empty list: `not in ()` is invalid SQL (#7637); exclude nothing, mirroring applyColumnFilter.
         const vals = this.toArray(value)
         if (vals.length === 0) return q.where(sql<boolean>`true`)
-        return q.where(sql<boolean>`${textExpr} not in (${sql.join(vals.map((v) => sql`${v}`), sql`, `)})`)
+        // A null in the list adds nothing beyond "the field is set" (#10168); see buildCfFilterExpression.
+        const nonNullVals = vals.filter((v) => v != null)
+        if (nonNullVals.length === 0) return q.where(sql<boolean>`${textExpr} is not null`)
+        // Scalar-or-array membership, as in buildCfFilterExpression: `not in` on the text
+        // value would compare a multi-value field's serialized array and let it through.
+        const matches = nonNullVals.map((v) => sql<boolean>`${textExpr} = ${v} or ${arrContains(v)}`)
+        return q.where(sql<boolean>`not (${sql.join(matches, sql` or `)})`)
       }
       case 'like':
         return q.where(sql<boolean>`${textExpr} like ${value}`)
@@ -3009,7 +3026,7 @@ export class HybridQueryEngine implements QueryEngine {
       }
 
       if (this.isCoverageOptimizationEnabled()) {
-        this.scheduleCoverageRefresh(entity, tenantId, organizationId, withDeleted)
+        await this.scheduleCoverageRefresh(entity, tenantId, organizationId, withDeleted)
         if (!row) return null
         return { baseCount: row.baseCount, indexedCount: row.indexedCount }
       }
@@ -3044,7 +3061,7 @@ export class HybridQueryEngine implements QueryEngine {
     return Date.now() - refreshedAtMs <= this.coverageStatsTtlMs
   }
 
-  private scheduleAutoReindex(
+  private async scheduleAutoReindex(
     entity: string,
     opts: QueryOptions,
     stats?: { baseCount: number; indexedCount: number },
@@ -3068,32 +3085,30 @@ export class HybridQueryEngine implements QueryEngine {
       ? { entity, tenantId: payload.tenantId, organizationId: payload.organizationId, baseCount: stats.baseCount, indexedCount: stats.indexedCount }
       : { entity, tenantId: payload.tenantId, organizationId: payload.organizationId }
 
-    void Promise.resolve().then(async () => {
-      try {
-        await bus.emitEvent('query_index.reindex', payload, {
-          persistent: true,
-          tenantId: payload.tenantId,
-          organizationId: payload.organizationId,
-        })
-        if (this.isDebugVerbosity()) this.debug('query:auto-reindex:scheduled', context)
-      } catch (err) {
-        logger.warn('Failed to schedule auto reindex', { ...context, err })
-      }
-    })
+    try {
+      await bus.emitEvent('query_index.reindex', payload, {
+        persistent: true,
+        tenantId: payload.tenantId,
+        organizationId: payload.organizationId,
+      })
+      if (this.isDebugVerbosity()) this.debug('query:auto-reindex:scheduled', context)
+    } catch (err) {
+      logger.warn('Failed to schedule auto reindex', { ...context, err })
+    }
   }
 
-  private scheduleCoverageRefresh(
+  private async scheduleCoverageRefresh(
     entity: string,
     tenantId: string | null | undefined,
     organizationId: string | null | undefined,
     withDeleted: boolean
-  ): void {
+  ): Promise<void> {
     const bus = this.resolveEventBus()
     if (!bus) return
     const key = [entity, tenantId ?? '__tenant__', organizationId ?? '__org__', withDeleted ? '1' : '0'].join('|')
-    if (this.pendingCoverageRefreshKeys.has(key)) return
-    this.pendingCoverageRefreshKeys.add(key)
-    void Promise.resolve()
+    const existing = this.pendingCoverageRefreshKeys.get(key)
+    if (existing) return existing
+    const completion = Promise.resolve()
       .then(async () => {
         try {
           await bus.emitEvent('query_index.coverage.refresh', {
@@ -3116,6 +3131,8 @@ export class HybridQueryEngine implements QueryEngine {
         }
       })
       .finally(() => { this.pendingCoverageRefreshKeys.delete(key) })
+    this.pendingCoverageRefreshKeys.set(key, completion)
+    await completion
   }
 
   private resolveEventBus(): Pick<EventBus, 'emitEvent'> | null {
@@ -3546,7 +3563,7 @@ export class HybridQueryEngine implements QueryEngine {
 
     const snapshot = await this.getStoredCoverageSnapshot(entity, tenantId, organizationId, withDeleted)
     if (!snapshot) {
-      this.scheduleCoverageRefresh(entity, tenantId, organizationId, withDeleted)
+      await this.scheduleCoverageRefresh(entity, tenantId, organizationId, withDeleted)
       return { stats: undefined, scope: 'scoped' }
     }
 
