@@ -49,6 +49,34 @@ describe('DataTable SSR render', () => {
     }
   })
 
+  it('hides pagination from the last successful read while displaying a list error', () => {
+    const queryClient = new QueryClient()
+    const columns: ColumnDef<Row>[] = [{ accessorKey: 'name', header: 'Name' }]
+    const renderTable = (error?: string) => (
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider locale="en" dict={{}}>
+          <DataTable
+            columns={columns}
+            data={[{ id: 'test', name: 'Before refresh' }]}
+            pagination={{ page: 1, pageSize: 10, total: 1, totalPages: 1, onPageChange: jest.fn(), cacheStatus: 'hit' }}
+            error={error}
+          />
+        </I18nProvider>
+      </QueryClientProvider>
+    )
+    try {
+      const { rerender } = render(renderTable())
+      expect(screen.getByLabelText('Cache HIT')).toBeVisible()
+      rerender(renderTable('Unable to load list'))
+      expect(screen.getByRole('alert')).toHaveTextContent('Unable to load list')
+      expect(screen.queryByLabelText('Cache HIT')).toBeNull()
+      rerender(renderTable())
+      expect(screen.getByLabelText('Cache HIT')).toBeVisible()
+    } finally {
+      queryClient.clear()
+    }
+  })
+
   it('renders built-in FilterBar when search/filters provided', () => {
     const columns: ColumnDef<Row>[] = [
       { accessorKey: 'name', header: 'Name' },

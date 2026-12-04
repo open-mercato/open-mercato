@@ -13,8 +13,9 @@ for (const list of ['people', 'companies']) {
       }))
       await page.goto(`/backend/customers/${list}`)
       const table = page.getByRole('main').getByRole('table').first()
-      const error = table.getByText(`Unable to load ${list} list`)
+      const error = table.getByRole('alert')
       await expect(error).toBeVisible()
+      await expect(error).toHaveText(`Unable to load ${list} list`)
       const empty = table.getByText(`No ${list} yet`, { exact: true })
       await expect(empty).toHaveCount(0)
       if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
@@ -30,3 +31,32 @@ for (const list of ['people', 'companies']) {
     })
   }
 }
+
+test('a failed refresh hides the previous page and its cache status until recovery', async ({ page }) => {
+  await login(page, 'admin')
+  let unavailable = false
+  await page.route('**/api/customers/people?**', (route) => route.fulfill(unavailable
+    ? { status: 503, json: { error: 'Synthetic failure' } }
+    : {
+        headers: { 'x-om-cache': 'hit' },
+        json: { items: [{ id: '7dd35a7a-1e79-447a-b994-000000000001', display_name: 'Synthetic QA person' }], total: 1, totalPages: 1 },
+      }))
+  await page.goto('/backend/customers/people')
+  const main = page.getByRole('main')
+  const record = main.getByText('Synthetic QA person', { exact: true }).first()
+  const cacheStatus = main.getByLabel('Cache HIT', { exact: true })
+  const refresh = main.getByRole('button', { name: 'Refresh', exact: true })
+  await expect(record).toBeVisible()
+  await expect(cacheStatus).toBeVisible()
+
+  unavailable = true
+  await refresh.click()
+  await expect(main.getByText('Unable to load people list')).toBeVisible()
+  await expect(record).toHaveCount(0)
+  await expect(cacheStatus).toHaveCount(0)
+
+  unavailable = false
+  await refresh.click()
+  await expect(record).toBeVisible()
+  await expect(cacheStatus).toBeVisible()
+})
