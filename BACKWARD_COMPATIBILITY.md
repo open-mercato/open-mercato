@@ -846,6 +846,10 @@ STABLE HTTP private bytes require `attachments.view`; a bridge preserves the byp
 [Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
 
+## 2026-12-02 — #11545
+
+STABLE: message attachments require participant access. A bridge leaks private files. [Migration][up]. Named waiver pending.
+
 ## Eval regex (2026-11-15, #9160)
 
 STABLE config/verdicts: RE2. Bridge retains ReDoS. #9581 needs named human waiver. See `UPGRADE_NOTES.md`.
