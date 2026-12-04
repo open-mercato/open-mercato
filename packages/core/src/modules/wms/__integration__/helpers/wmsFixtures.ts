@@ -68,6 +68,7 @@ export type InventoryMovementListResponse = {
     type?: string | null
     reference_type?: string | null
     reference_id?: string | null
+    reason?: string | null
   }>
 }
 

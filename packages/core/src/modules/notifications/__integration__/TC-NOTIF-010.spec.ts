@@ -7,6 +7,8 @@ import {
   dismissNotificationIfExists,
 } from '@open-mercato/core/helpers/integration/notificationsFixtures'
 
+export const integrationMeta = { optionalModules: ['example'] }
+
 test.describe('TC-NOTIF-010: Notification action execution', () => {
   test('executes a notification action and returns result and resolved href', async ({ request }) => {
     const token = await getAuthToken(request, 'superadmin')

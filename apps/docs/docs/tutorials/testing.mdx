@@ -163,8 +163,10 @@ misbehaved. The **Mutation tests** workflow therefore accepts a manual dispatch:
 gh workflow run mutation-tests.yml -f package=shared -f mutate=src/lib/boolean.ts
 ```
 
-The selection is filtered by exactly the same allowlist, scope and path rules a diff-derived run
-uses, so a dispatch cannot mutate a package or a file the automatic path would have skipped.
+The selection uses the same allowlist, scope, and path rules as a pull request run. Each package
+job has a 240-minute limit that includes setup and report upload. If the deadline interrupts mutation
+testing, the job has no complete score. Open the `mutation-report-<package>` artifact when available
+for the full report.
 
 ### A surviving mutant is a question, not a verdict
 
@@ -230,6 +232,15 @@ Default test credentials come from initialization:
    - `getByPlaceholder`
 4. Keep each test independent (login and setup inside the test or `beforeEach`).
 5. If a markdown scenario exists, keep it in `.ai/qa/scenarios/TC-*.md` and align steps with the spec.
+6. When a test needs another module at runtime, declare it so discovery skips the test in apps where that module is disabled:
+
+   ```ts
+   export const integrationMeta = {
+     dependsOnModules: ['customers', 'catalog'],
+   }
+   ```
+
+   Declare a peer in `optionalModules` instead when the test checks behavior without that peer or mocks its routes. Discovery then still runs the test with the peer disabled, and the module coupling check recognizes the reference. Use `requiredEnvVars` for tests that only run when an environment variable is set, such as `OM_PRESET_BOOT` for standalone preset checks.
 
 Example skeleton:
 

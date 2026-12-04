@@ -1,0 +1,256 @@
+/** @jest-environment node */
+import { randomUUID } from 'node:crypto'
+import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
+import type { AwilixContainer } from 'awilix'
+import type { StartedTestContainer } from 'testcontainers'
+import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
+import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
+import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { createDerivedKeyKmsService, createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
+import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import * as customerEntities from '../../../data/entities'
+import { defaultEncryptionMaps } from '../../../encryption'
+import { PERSON_ENTITY_ID } from '../../../lib/customFieldRouting'
+import '../../../commands/people'
+import { GET } from '../[id]/route'
+import { POST, PUT } from '../route'
+import { startFakeVault, type FakeVault } from './fake-vault'
+
+type RequestContainer = { resolve: (name: string) => unknown }
+
+let mockRequestContainer: (() => RequestContainer) | null = null
+const mockActor = { sub: randomUUID(), tenantId: randomUUID(), orgId: randomUUID(), roles: ['admin'] }
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: async () => {
+    if (!mockRequestContainer) throw new Error('[internal] no app process is running')
+    return mockRequestContainer()
+  },
+}))
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: async () => mockActor,
+  getAuthFromCookies: async () => mockActor,
+}))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: async () => ({
+    selectedId: mockActor.orgId,
+    filterIds: [mockActor.orgId],
+    allowedIds: [mockActor.orgId],
+    tenantId: mockActor.tenantId,
+  }),
+}))
+
+const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
+
+const FALLBACK_SECRET = 'fallback-key-recovery-pg-secret'
+const VAULT_REQUEST_TIMEOUT_MS = 200
+const ENCRYPTED_ENTITY_IDS = ['customers:customer_entity', 'customers:customer_person_profile']
+
+type SealedUnder = 'vault' | 'derived' | 'plaintext' | 'unknown'
+
+describeWithPostgres('people sealed with the env fallback key during a Vault outage', () => {
+  const scope = { tenantId: mockActor.tenantId, organizationId: mockActor.orgId }
+  const processes: MikroORM<PostgreSqlDriver>[] = []
+  let postgres: StartedTestContainer | undefined
+  let vault: FakeVault | undefined
+  let ormConfig: Parameters<typeof MikroORM.init>[0]
+  let derivedKey: string
+
+  beforeAll(async () => {
+    vault = await startFakeVault()
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      TENANT_DATA_ENCRYPTION: 'yes',
+      VAULT_ADDR: vault.url,
+      VAULT_TOKEN: vault.token,
+      TENANT_DATA_ENCRYPTION_FALLBACK_KEY: FALLBACK_SECRET,
+      VAULT_REQUEST_TIMEOUT_MS: String(VAULT_REQUEST_TIMEOUT_MS),
+    })
+    registerEntityIds({
+      customers: {
+        customer_entity: 'customers:customer_entity',
+        customer_person_profile: 'customers:customer_person_profile',
+      },
+    } as never)
+    const { GenericContainer, Wait } = await import('testcontainers')
+    postgres = await new GenericContainer('postgres:16-alpine')
+      .withEnvironment({ POSTGRES_DB: 'fallback_test', POSTGRES_USER: 'fallback_test', POSTGRES_PASSWORD: 'fallback_test' })
+      .withExposedPorts(5432)
+      .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
+      .start()
+    ormConfig = {
+      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel],
+      host: postgres.getHost(),
+      port: postgres.getMappedPort(5432),
+      dbName: 'fallback_test',
+      user: 'fallback_test',
+      password: 'fallback_test',
+    }
+    const schemaOrm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
+    processes.push(schemaOrm)
+    await schemaOrm.schema.create()
+    const em = schemaOrm.em.fork()
+    for (const map of defaultEncryptionMaps.filter((entry) => ENCRYPTED_ENTITY_IDS.includes(entry.entityId))) {
+      em.create(EncryptionMap, { ...scope, entityId: map.entityId, fieldsJson: map.fields, isActive: true })
+    }
+    em.create(CustomFieldDef, { ...scope, entityId: PERSON_ENTITY_ID, key: 'protected', kind: 'text', configJson: { encrypted: true } })
+    await em.flush()
+    const derived = await createDerivedKeyKmsService(FALLBACK_SECRET).getTenantDek(scope.tenantId)
+    if (!derived) throw new Error('[internal] derived key fixture missing')
+    derivedKey = derived.key
+  }, 120_000)
+
+  afterAll(async () => {
+    mockRequestContainer = null
+    try {
+      for (const orm of processes) await orm.close(true)
+      await vault?.close()
+    } finally {
+      await postgres?.stop()
+      jest.restoreAllMocks()
+    }
+  })
+
+  async function startAppProcess() {
+    const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
+    processes.push(orm)
+    const kms = createKmsService()
+    const processEncryption = new TenantDataEncryptionService(orm.em, { kms })
+    processEncryption.invalidateDek(scope.tenantId)
+    registerTenantEncryptionSubscriber(orm.em, processEncryption)
+    const commandBus = new CommandBus()
+    mockRequestContainer = () => {
+      const em = orm.em.fork()
+      const encryption = new TenantDataEncryptionService(em, { kms })
+      const container: RequestContainer = {
+        resolve: (name: string) => {
+          switch (name) {
+            case 'em': return em
+            case 'dataEngine': return dataEngine
+            case 'tenantEncryptionService': return encryption
+            case 'eventBus': return { emitEvent: async () => undefined }
+            case 'crudMutationGuardService': return null
+            case 'rbacService': return {
+              userHasAllFeatures: async () => true,
+              getGrantedFeatures: async () => ['customers.people.view'],
+            }
+            case 'featureTogglesService': return null
+            case 'cache': return null
+            case 'commandBus': return commandBus
+            default: throw new Error(`[internal] unexpected resolve(${name})`)
+          }
+        },
+      }
+      const dataEngine = new DefaultDataEngine(em, container as unknown as AwilixContainer)
+      return container
+    }
+    return { orm, kms }
+  }
+
+  type AppProcess = Awaited<ReturnType<typeof startAppProcess>>
+
+  async function readPersonDetail(id: string) {
+    const response = await GET(new Request(`http://localhost/api/customers/people/${id}`), { params: { id } })
+    expect(response.status).toBe(200)
+    const { person, profile, customFields } = await response.json() as {
+      person: { displayName: string; primaryEmail: string }
+      profile: { firstName: string }
+      customFields: { protected?: string }
+    }
+    return {
+      displayName: person.displayName,
+      primaryEmail: person.primaryEmail,
+      firstName: profile.firstName,
+      protected: customFields.protected,
+    }
+  }
+
+  function sealedUnder(value: unknown): SealedUnder {
+    if (typeof value !== 'string' || !value.endsWith(':v1')) return 'plaintext'
+    const vaultKey = vault?.keyFor(scope.tenantId)
+    if (vaultKey && decryptWithAesGcm(value, vaultKey) !== null) return 'vault'
+    if (decryptWithAesGcm(value, derivedKey) !== null) return 'derived'
+    return 'unknown'
+  }
+
+  async function storedSealing({ orm }: AppProcess, id: string) {
+    const connection = orm.em.getConnection()
+    const [entity] = await connection.execute('select display_name, primary_email from customer_entities where id = ?', [id])
+    const [profile] = await connection.execute('select id, first_name from customer_people where entity_id = ?', [id])
+    const [field] = await connection.execute(
+      'select value_text from custom_field_values where record_id = ? and field_key = ?',
+      [profile.id, 'protected'],
+    )
+    return {
+      displayName: sealedUnder(entity.display_name),
+      primaryEmail: sealedUnder(entity.primary_email),
+      firstName: sealedUnder(profile.first_name),
+      protected: sealedUnder(field?.value_text),
+    }
+  }
+
+  const request = (method: 'POST' | 'PUT', body: Record<string, unknown>) => new Request('http://localhost/api/customers/people', {
+    method,
+    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json' },
+  })
+
+  async function createPerson(body: Record<string, unknown>): Promise<string> {
+    const response = await POST(request('POST', body))
+    expect(response.status).toBe(201)
+    const { id } = (await response.json()) as { id: string }
+    return id
+  }
+
+  it('reads outage-sealed values after Vault recovers, re-seals them on an unrelated edit, and does not wait on a hung Vault per read', async () => {
+    const beforeOutage = await startAppProcess()
+    expect(await beforeOutage.kms.createTenantDek(scope.tenantId)).toEqual(expect.objectContaining({ tenantId: scope.tenantId }))
+    const controlId = await createPerson({
+      firstName: 'Vera', lastName: 'Control', displayName: 'Vera Control', primaryEmail: 'vera@example.com', cf_protected: 'control secret',
+    })
+    expect(await storedSealing(beforeOutage, controlId)).toEqual({
+      displayName: 'vault', primaryEmail: 'vault', firstName: 'vault', protected: 'vault',
+    })
+
+    vault?.setMode('hang')
+    const duringOutage = await startAppProcess()
+    const outageId = await createPerson({
+      firstName: 'Bravo', lastName: 'Outage', displayName: 'Bravo Outage', primaryEmail: 'bravo@example.com', cf_protected: 'outage secret',
+    })
+    expect(await storedSealing(duringOutage, outageId)).toEqual({
+      displayName: 'derived', primaryEmail: 'derived', firstName: 'derived', protected: 'derived',
+    })
+
+    await startAppProcess()
+    const requestsBeforeReads = vault?.requestCount() ?? 0
+    for (let read = 0; read < 6; read += 1) {
+      expect(await readPersonDetail(outageId)).toEqual({
+        displayName: 'Bravo Outage', primaryEmail: 'bravo@example.com', firstName: 'Bravo', protected: 'outage secret',
+      })
+      const control = await readPersonDetail(controlId)
+      expect([control.displayName, control.primaryEmail, control.firstName].map(sealedUnder)).toEqual(['vault', 'vault', 'vault'])
+    }
+    expect((vault?.requestCount() ?? 0) - requestsBeforeReads).toBeLessThanOrEqual(1)
+
+    vault?.setMode('up')
+    const afterRecovery = await startAppProcess()
+    expect(await readPersonDetail(outageId)).toEqual({
+      displayName: 'Bravo Outage', primaryEmail: 'bravo@example.com', firstName: 'Bravo', protected: 'outage secret',
+    })
+    expect(await readPersonDetail(controlId)).toEqual({
+      displayName: 'Vera Control', primaryEmail: 'vera@example.com', firstName: 'Vera', protected: 'control secret',
+    })
+
+    const updated = await PUT(request('PUT', { id: outageId, source: 'referral' }))
+    expect(updated.status).toBe(200)
+    expect(await storedSealing(afterRecovery, outageId)).toMatchObject({ displayName: 'vault', primaryEmail: 'vault' })
+    expect(await readPersonDetail(outageId)).toEqual({
+      displayName: 'Bravo Outage', primaryEmail: 'bravo@example.com', firstName: 'Bravo', protected: 'outage secret',
+    })
+  }, 60_000)
+})

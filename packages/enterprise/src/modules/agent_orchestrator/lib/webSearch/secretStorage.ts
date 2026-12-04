@@ -31,12 +31,19 @@ import {
   resolveAdapterModules,
   type AdapterRegistryEntry,
 } from '@open-mercato/web-research'
-import { decryptWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import {
+  decryptWithAesGcm,
+  encryptWithAesGcm,
+  isEncryptedPayloadShape,
+} from '@open-mercato/shared/lib/encryption/aes'
 
 /** The subset of `TenantDataEncryptionService` this needs. */
 type EncryptionServiceLike = {
   isEnabled(): boolean
   getDek(tenantId: string | null | undefined): Promise<{ key: string } | null>
+  createDek(tenantId: string): Promise<{ key: string } | null>
+  /** Current key first, then any key still accepted for reads (mid-rotation). Optional on older services. */
+  getReadDeks?(keyId: string | null | undefined): Promise<Array<{ key: string }>>
 }
 
 export type AdapterSecretField = { name: string; secret?: boolean }
@@ -48,29 +55,72 @@ export type EncryptAdapterSecretsResult = {
   adapterOptions: Record<string, unknown>
   /** False when no DEK was available — the caller MUST surface this. */
   encrypted: boolean
+  /**
+   * Set when a RETAINED credential (one the caller did not replace) is sealed
+   * under a key no longer readable. Nothing was rewritten; the caller MUST refuse
+   * the save so the stored value stays intact (#10655).
+   */
+  unreadableStoredSecret?: true
 }
 
 function resolveEncryptionService(container: AwilixContainer): EncryptionServiceLike | null {
   try {
-    const service = container.resolve('tenantDataEncryptionService') as EncryptionServiceLike
+    const service = container.resolve('tenantEncryptionService') as EncryptionServiceLike
     return typeof service?.isEnabled === 'function' ? service : null
   } catch {
     return null
   }
 }
 
+/**
+ * `createIfMissing` provisions the tenant's DEK on first write, as every other
+ * write path does (`customEntityDoc`, the entity subscriber). Reads and the
+ * pre-save preview never provision: creating key material is a KMS state
+ * change, not a lookup (#5950).
+ */
 async function resolveDek(
   container: AwilixContainer,
   tenantId: string | null,
+  options: { createIfMissing: boolean } = { createIfMissing: false },
 ): Promise<string | null> {
   const service = resolveEncryptionService(container)
-  if (!service || !service.isEnabled()) return null
+  if (!service || !service.isEnabled() || !tenantId) return null
   try {
-    const dek = await service.getDek(tenantId)
-    return dek?.key ?? null
+    const existing = await service.getDek(tenantId)
+    if (existing?.key) return existing.key
+    if (!options.createIfMissing) return null
+    const created = await service.createDek(tenantId)
+    return created?.key ?? null
   } catch {
     return null
   }
+}
+
+/**
+ * Every key a stored value may have been sealed under: the current one first,
+ * then any older key the tenant still accepts for reads after a rotation. Never
+ * provisions.
+ */
+async function resolveReadDeks(container: AwilixContainer, tenantId: string | null): Promise<string[]> {
+  const service = resolveEncryptionService(container)
+  if (!service || !service.isEnabled() || !tenantId) return []
+  try {
+    if (typeof service.getReadDeks === 'function') {
+      return (await service.getReadDeks(tenantId)).map((dek) => dek.key).filter((key) => !!key)
+    }
+    const current = await service.getDek(tenantId)
+    return current?.key ? [current.key] : []
+  } catch {
+    return []
+  }
+}
+
+function decryptWithAny(value: string, keys: readonly string[]): string | null {
+  for (const key of keys) {
+    const plain = decryptWithAesGcm(value, key)
+    if (plain !== null) return plain
+  }
+  return null
 }
 
 function secretNames(fields: readonly AdapterSecretField[] | undefined): string[] {
@@ -80,18 +130,28 @@ function secretNames(fields: readonly AdapterSecretField[] | undefined): string[
 /**
  * Encrypt every declared-secret option value in place.
  *
- * A value that already decrypts under this DEK is left alone rather than
- * double-wrapped — the settings PUT restores unchanged secrets from the stored
- * row, so on every save most values arrive already encrypted.
+ * A value that already decrypts under the current DEK is left alone rather than
+ * double-wrapped. A value sealed under an older read key (a tenant key rotation)
+ * is re-sealed under the current one, so it keeps working after the old key goes.
+ *
+ * `retainedAdapterOptions` is what the caller restored from the stored row (as
+ * `decryptAdapterSecrets` returned it). A retained value that still has the
+ * ciphertext shape opened under NO read key cannot be re-sealed without wrapping
+ * the ciphertext itself — which would hand the adapter garbage as its key. The
+ * whole save is refused instead (`unreadableStoredSecret`) and nothing changes.
+ * An explicitly supplied replacement never matches the retained value, so it is
+ * always accepted.
  */
 export async function encryptAdapterSecrets(
   container: AwilixContainer,
   tenantId: string | null,
   adapterOptions: Record<string, unknown>,
   fieldsByAdapter: AdapterSecretFields,
+  retainedAdapterOptions: Record<string, unknown> = {},
 ): Promise<EncryptAdapterSecretsResult> {
-  const dek = await resolveDek(container, tenantId)
+  const dek = await resolveDek(container, tenantId, { createIfMissing: true })
   if (!dek) return { adapterOptions, encrypted: false }
+  const readKeys = [dek, ...(await resolveReadDeks(container, tenantId)).filter((key) => key !== dek)]
 
   const next: Record<string, unknown> = { ...adapterOptions }
   for (const [adapterId, rawOptions] of Object.entries(adapterOptions)) {
@@ -99,11 +159,22 @@ export async function encryptAdapterSecrets(
     const names = secretNames(fieldsByAdapter[adapterId])
     if (names.length === 0) continue
 
+    const retained = retainedAdapterOptions[adapterId]
+    const retainedOptions =
+      typeof retained === 'object' && retained !== null ? (retained as Record<string, unknown>) : {}
     const options = { ...(rawOptions as Record<string, unknown>) }
     for (const name of names) {
       const value = options[name]
       if (typeof value !== 'string' || value.length === 0) continue
       if (decryptWithAesGcm(value, dek) !== null) continue
+      const underOlderKey = decryptWithAny(value, readKeys)
+      if (underOlderKey !== null) {
+        options[name] = encryptWithAesGcm(underOlderKey, dek).value
+        continue
+      }
+      if (retainedOptions[name] === value && isEncryptedPayloadShape(value)) {
+        return { adapterOptions, encrypted: true, unreadableStoredSecret: true }
+      }
       options[name] = encryptWithAesGcm(value, dek).value
     }
     next[adapterId] = options
@@ -114,9 +185,11 @@ export async function encryptAdapterSecrets(
 /**
  * Decrypt every declared-secret option value.
  *
- * A value that does not decrypt is passed through unchanged: it is either a
- * plaintext key written before this shipped, or one written while encryption was
- * off. Dropping it would break a working adapter to prove a point.
+ * Every key the tenant still accepts for reads is tried, current first, so a
+ * credential sealed before a key rotation stays usable. A value that does not
+ * decrypt is passed through unchanged: it is either a plaintext key written
+ * before this shipped, one written while encryption was off, or one sealed under
+ * a key that is gone — `encryptAdapterSecrets` refuses to re-save that last kind.
  */
 export async function decryptAdapterSecrets(
   container: AwilixContainer,
@@ -124,8 +197,8 @@ export async function decryptAdapterSecrets(
   adapterOptions: Record<string, unknown>,
   fieldsByAdapter: AdapterSecretFields,
 ): Promise<Record<string, unknown>> {
-  const dek = await resolveDek(container, tenantId)
-  if (!dek) return adapterOptions
+  const readKeys = await resolveReadDeks(container, tenantId)
+  if (readKeys.length === 0) return adapterOptions
 
   const next: Record<string, unknown> = { ...adapterOptions }
   for (const [adapterId, rawOptions] of Object.entries(adapterOptions)) {
@@ -137,7 +210,7 @@ export async function decryptAdapterSecrets(
     for (const name of names) {
       const value = options[name]
       if (typeof value !== 'string' || value.length === 0) continue
-      const plain = decryptWithAesGcm(value, dek)
+      const plain = decryptWithAny(value, readKeys)
       if (plain !== null) options[name] = plain
     }
     next[adapterId] = options
@@ -171,7 +244,9 @@ export function adapterSecretFields(container: AwilixContainer): AdapterSecretFi
  *
  * Asked BEFORE a save so the settings page can warn while the operator is still
  * deciding whether to paste a key, rather than after the key is already on disk
- * in the clear.
+ * in the clear. It never provisions a DEK, so a tenant without one yet answers
+ * false here even though the save would create one — a spurious warning is
+ * recoverable, a false "encrypted" is not.
  */
 export async function canEncryptSecrets(
   container: AwilixContainer,

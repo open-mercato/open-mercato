@@ -59,7 +59,7 @@ async function addLine(page: Page, taxRateName: string, name: string) {
   await page.getByRole('option').filter({ hasText: taxRateName }).click()
   await dialog.getByPlaceholder('Optional line name', { exact: true }).fill(name)
   await dialog.getByRole('textbox', { name: '0.00', exact: true }).fill('50')
-  await dialog.getByRole('textbox', { name: '1', exact: true }).fill('2')
+  await dialog.getByRole('textbox', { name: 'Quantity', exact: true }).fill('2')
   await dialog.getByRole('button', { name: 'Add item', exact: true }).click()
   await expect(dialog).toBeHidden()
 }
@@ -83,8 +83,8 @@ async function addAdjustment(page: Page, input: {
   await page.getByRole('option').filter({ hasText: input.taxRateName }).click()
   await dialog.getByPlaceholder('e.g. Shipping fee', { exact: true }).fill(input.label)
   await dialog.getByRole('button', { name: 'Fixed amount', exact: true }).click()
-  await dialog.getByRole('textbox', { name: '0.00', exact: true }).nth(1).fill(String(input.net))
-  await dialog.getByRole('textbox', { name: '0.00', exact: true }).nth(2).fill(String(input.gross))
+  await dialog.getByRole('textbox', { name: 'Net amount *', exact: true }).fill(String(input.net))
+  await dialog.getByRole('textbox', { name: 'Gross amount', exact: true }).fill(String(input.gross))
   await dialog.getByRole('button', { name: 'Add adjustment', exact: true }).click()
   await expect(dialog).toBeHidden()
 }
@@ -113,6 +113,8 @@ export function expectConcurrentSurcharge(
 }
 
 test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions', () => {
+  test.describe.configure({ timeout: 60_000 })
+
   test('P0 immediately converts after adding a line, shipping and surcharge', async ({ page, request }, testInfo) => {
     const token = await getAuthToken(request, 'admin')
     const settingsToken = await getAuthToken(request, 'superadmin')
@@ -174,6 +176,44 @@ test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions',
       await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
       await deleteSalesEntityIfExists(request, token, '/api/sales/tax-rates', taxRateId)
       if (previousSettings) await saveRecordLockSettings(request, settingsToken, previousSettings)
+    }
+  })
+
+  test('can convert a fresh quote while another session for the same user is idle', async ({ baseURL, browser, page, request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const settingsToken = await getAuthToken(request, 'superadmin')
+    const previousSettings = await getRecordLockSettings(request, settingsToken)
+    const idleSession = await browser.newContext({ baseURL })
+    let quoteId: string | null = null
+    let orderId: string | null = null
+    try {
+      await saveRecordLockSettings(request, settingsToken, {
+        ...previousSettings, enabled: true, strategy: 'optimistic', enabledResources: ['sales.quote'],
+      })
+      const idlePage = await idleSession.newPage()
+      await login(idlePage, 'admin')
+      quoteId = await createRecord(request, token, '/api/sales/quotes', {
+        ...quoteInput(),
+        lines: [{
+          currencyCode: 'USD', name: 'Fresh quote item', quantity: 1, unitPriceNet: 10, unitPriceGross: 10,
+        }],
+      })
+      await login(page, 'admin')
+      await openQuote(page, quoteId)
+      const converted = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/sales/quotes/convert' && response.request().method() === 'POST',
+      )
+      await page.getByRole('button', { name: 'Actions', exact: true }).hover()
+      await page.getByRole('menuitem', { name: 'Convert to order', exact: true }).click()
+      const response = await converted
+      expect(response.status()).toBe(200)
+      orderId = expectId((await response.json() as { orderId?: unknown }).orderId, 'Conversion must return an order')
+      await expect(page.getByRole('dialog', { name: 'Conflict detected', exact: true })).toBeHidden()
+    } finally {
+      await idleSession.close()
+      await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
+      await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
+      await saveRecordLockSettings(request, settingsToken, previousSettings)
     }
   })
 
