@@ -15,6 +15,11 @@ test('does not borrow a version from the next tag or from code', () => {
   assert.equal(findDeprecations(`/** ${tag} Use b. */\nconst note = 'earliest-removal=0.13.0'`)[0].removal, null)
 })
 
+test('keeps reading past a wrapped package name', () => {
+  const content = `/**\n * ${tag} Import from\n * @open-mercato/core/x instead.\n * earliest-removal=0.13.0\n */`
+  assert.equal(findDeprecations(content)[0].removal, '0.13.0')
+})
+
 test('rejects incomplete versions and ignores string literals', () => {
   assert.equal(findDeprecations(`/** ${tag} earliest-removal=0.13 */`)[0].removal, null)
   assert.equal(findDeprecations(`const text = '${tag} in a string'`).length, 0)

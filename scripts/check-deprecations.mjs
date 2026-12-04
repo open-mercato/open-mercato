@@ -23,6 +23,7 @@ const SOURCE_PATHSPECS = ['packages', 'apps'].flatMap((dir) =>
 )
 const IGNORED = /(^|\/)(node_modules|dist|generated|__tests__|__mocks__|__integration__|template)\/|\.(test|spec)\.[a-z]+$|\.d\.ts$|\.generated\./
 const REMOVAL = /\bearliest-removal=(\d+\.\d+\.\d+)(?![\w.-]*\d)/
+const NEXT_TAG = /^@[a-zA-Z]+(?=[\s{]|$)/
 const COMMENT_TAG = /^\s*(?:\*|\/\*\*?|\/\/)\s*@deprecated\b|\/\*\*?[^'"`]*@deprecated\b/
 
 export function findDeprecations(content) {
@@ -37,7 +38,7 @@ export function findDeprecations(content) {
       const continuation = lineComment ? /^\s*\/\/(.*)$/.exec(lines[next]) : /^\s*\*(?!\/)(.*)$|^(.*?)\*\//.exec(lines[next])
       if (!continuation) break
       const text = (continuation[1] ?? continuation[2] ?? '').split('*/')[0].trim()
-      if (text.startsWith('@')) break
+      if (NEXT_TAG.test(text)) break
       parts.push(text)
       if (lines[next].includes('*/')) break
     }
