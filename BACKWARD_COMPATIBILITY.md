@@ -370,6 +370,7 @@ These records remain part of this contract: their surfaces, classifications and 
 - [Staff Logout Runs Without A Valid Access Token (2026-10-13)](UPGRADE_NOTES.md#staff-logout-runs-without-a-valid-access-token-2026-10-13)
 - [OAuth2 Grant Lifecycle Core (2026-10-12)](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)
 - [Staff Logout Uses Post/Redirect/Get (2026-11-05)](UPGRADE_NOTES.md#staff-logout-uses-postredirectget-2026-11-05)
+- [CRUD Enrichers Receive the Record Organization (2026-12-04)](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04)
 - [KMS-Unavailable Policy Phase 2 (2026-12-04)](UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04)
 
 ---
