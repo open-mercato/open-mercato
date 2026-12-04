@@ -1,6 +1,6 @@
 # Agent disposition bounded Work Inbox pagination
 
-Status: Draft — blocked by shared design and contract approval
+Status: Implemented (branch `sec/workflows-signals-inbox`, #8165) — pending the shared design's human confirmations
 Issue: https://github.com/open-mercato/open-mercato/issues/8165
 Extends: .ai/specs/enterprise/agent-orchestrator/2026-09-06-business-process-workflow-unification.md
 
@@ -126,3 +126,10 @@ disposition authorization change is included. No independent review claimed.
 ## Changelog
 
 - 2026-11-22: Drafted the enterprise adapter companion to #8165's shared proposal.
+- 2026-12-02: Implemented `agentDispositionWorkInboxBoundedSource`: `prepare`
+  returns `null` for narrowings the constant projection cannot satisfy, otherwise
+  the `buildAgentDispositionWhere` relation with `priority`/`dueAt` absent (rank
+  `medium`, undated); `hydrate` loads only the selected ids through
+  `findWithDecryption` and resolves agent labels for those proposals only. The
+  legacy `list` stays exported and `@deprecated`. Tests in
+  `__tests__/agent-disposition-work-inbox.test.ts`.

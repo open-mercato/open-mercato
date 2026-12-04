@@ -569,10 +569,26 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
     await page.goto(`/backend/agents/${encodeURIComponent(agentId)}?tab=evaluation&section=assertions`, {
       waitUntil: 'domcontentloaded',
     })
+    const scorerDescriptors = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/agent_orchestrator/eval-scorers' && !url.searchParams.has('agentDefinitionId')
+    })
     await page.getByRole('button', { name: 'New assertion' }).click()
+    expect((await scorerDescriptors).ok()).toBe(true)
+
     const drawer = page.getByRole('dialog')
-    await drawer.getByRole('combobox', { name: 'Scorer' }).click()
-    await page.getByRole('option', { name: 'LLM judge', exact: true }).click()
+    const scorerSelect = drawer.getByRole('combobox', { name: 'Scorer' })
+    const llmJudgeOption = page.getByRole('option', { name: 'LLM judge', exact: true })
+    await expect(async () => {
+      if (!(await llmJudgeOption.isVisible())) await scorerSelect.click()
+      await expect(llmJudgeOption).toBeVisible({ timeout: 1_000 })
+    }).toPass({ timeout: 10_000 })
+    const rubricLibrary = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/agent_orchestrator/eval-scorers' && url.searchParams.get('agentDefinitionId') === agentId
+    })
+    await llmJudgeOption.click()
+    expect((await rubricLibrary).ok()).toBe(true)
 
     const rubricField = drawer.getByRole('combobox', { name: 'Library rubric' })
     await rubricField.fill('Groundedness')

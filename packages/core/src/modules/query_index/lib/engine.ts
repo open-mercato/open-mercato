@@ -72,6 +72,7 @@ import {
   sortRowsInMemory,
 } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
+import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/lib/query/sort-fields'
 import { resolveCfDefIndexOrgCandidates } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -85,6 +86,7 @@ function resolveEntityTableName(em: EntityManager, entity: string): string {
 }
 
 const logger = createLogger('query_index').child({ component: 'engine' })
+const phoneCallLiteralSearchFields = ['external_call_id', 'external_conversation_id', 'provider_key']
 
 function customDocumentValue(row: Record<string, unknown>, field: string): unknown {
   const bare = field.replace(/^cf[:_]/, '')
@@ -998,15 +1000,18 @@ export class HybridQueryEngine implements QueryEngine {
       for (const sort of opts.sort || []) {
         const field = String(sort.field)
         if (field.startsWith('cf:')) {
-          resolvedSorts.push({ ...sort, field })
+          resolvedSorts.push({ field, dir: sort.dir })
         } else {
           const baseField = resolveBaseColumn(field)
-          if (baseField) resolvedSorts.push({ ...sort, field: baseField })
+          if (!baseField) continue
+          resolvedSorts.push({
+            ...sort,
+            field: baseField,
+            fallbackFields: sort.fallbackFields?.map(resolveBaseColumn).filter((column) => column !== null),
+          })
         }
       }
-      const plainSortFields = resolvedSorts
-        .filter((sort) => !sort.field.startsWith('cf:'))
-        .map((sort) => sort.field)
+      const plainSortFields = getSortFields(resolvedSorts.filter((sort) => !sort.field.startsWith('cf:')))
       const encryptedFieldNames = await resolveEncryptedFieldNames(
         encSvc,
         entity,
@@ -1468,13 +1473,11 @@ export class HybridQueryEngine implements QueryEngine {
               next = next.orderBy(sql`${sortExpr} ${direction} NULLS LAST`)
             }
           } else {
-            const baseField = resolveBaseColumn(fieldName)
-            if (!baseField) continue
-            next = next.orderBy(qualify(baseField), s.dir ?? SortDir.Asc)
+            next = next.orderBy(resolveBaseSortExpression(s, qualify), s.dir ?? SortDir.Asc)
           }
         }
-        const lastSortField = resolvedSorts.length ? String(resolvedSorts[resolvedSorts.length - 1].field) : null
-        if (resolvedSorts.length && lastSortField !== 'id') {
+        const lastSort = resolvedSorts.at(-1)
+        if (lastSort && (lastSort.field !== 'id' || lastSort.fallbackFields?.length)) {
           next = next.orderBy(qualify('id'), SortDir.Asc)
         }
         return next
@@ -1600,7 +1603,7 @@ export class HybridQueryEngine implements QueryEngine {
           hasTenantColumn ? 'tenant_id' : null,
           hasOrganizationColumn ? 'organization_id' : null,
         ].filter((field): field is string => field !== null)
-        const sortFieldNames = Array.from(new Set(['id', ...scopeFieldNames, ...resolvedSorts.map((s) => String(s.field))]))
+        const sortFieldNames = Array.from(new Set(['id', ...scopeFieldNames, ...getSortFields(resolvedSorts)]))
         phase1 = applySelection(phase1, sortFieldNames)
         if (cap !== null) {
           // Probe one row past the cap: truncation is detected from the candidate
@@ -2280,6 +2283,16 @@ export class HybridQueryEngine implements QueryEngine {
     if (!baseField) {
       // Doc-based filter via `ei` alias — returned as EXISTS where possible
       return this.buildIndexDocFilterExpression(eb, 'ei', entity, fieldName, filter.op, filter.value, 'b.id', searchRuntime)
+    }
+    if (
+      entity === 'phone_calls:phone_call' &&
+      phoneCallLiteralSearchFields.includes(baseField) &&
+      isSearchFilterOp(filter.op) &&
+      searchRuntime.config.useIlikeForNonEncryptedFields !== true &&
+      searchRuntime.knownEncryptedFields != null &&
+      !isEncryptedLikeField(searchRuntime.knownEncryptedFields, baseField)
+    ) {
+      return this.buildColumnFilterExpression(eb, qualify(baseField), filter.op, filter.value)
     }
     // For like/ilike with active search-tokens, route through hashed-token EXISTS subquery
     // so encrypted-at-rest columns can still be searched. Plaintext base columns keep exact
