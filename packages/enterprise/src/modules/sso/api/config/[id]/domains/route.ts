@@ -21,13 +21,9 @@ export async function GET(req: Request, ctx: RouteContext) {
 
     const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
-    const config = await service.getById(scope, id)
+    const state = await service.getDomainVerification(scope, id)
 
-    if (!config) {
-      return ssoErrorResponse('sso.admin.error.notFound', 'SSO configuration not found', 404)
-    }
-
-    return NextResponse.json({ domains: config.allowedDomains })
+    return NextResponse.json(state)
   } catch (err) {
     return handleSsoAdminApiError(err, 'SSO Config API')
   }
@@ -82,8 +78,9 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List allowed domains',
+      description: 'Returns the configured domains plus per-domain ownership proof state (`verification`) and whether ownership enforcement is active (`ownershipEnforced`).',
       tags: ['SSO'],
-      responses: [{ status: 200, description: 'List of allowed domains' }],
+      responses: [{ status: 200, description: 'List of allowed domains with verification state' }],
       errors: [{ status: 404, description: 'Config not found' }],
     },
     POST: {

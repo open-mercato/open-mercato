@@ -21,6 +21,10 @@ export const proposedActionSchema = z.object({
    * `notify` that emails ten thousand customers is not low risk, and a
    * `deleteDraft` is not high. Absent means `medium`, the conservative reading of
    * "nobody said".
+   *
+   * Model-authored, so UNTRUSTED: it can only raise the tier. The ceiling is
+   * checked against the server-side tier the owning module declares on its
+   * workflow-safe command (`resolveServerActionRisk`), undeclared meaning `high`.
    */
   risk: z.enum(['low', 'medium', 'high']).optional(),
 })
