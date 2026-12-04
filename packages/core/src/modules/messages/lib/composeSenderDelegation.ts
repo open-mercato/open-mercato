@@ -52,7 +52,7 @@ type SendAsUserService = (
     channelMetadata?: Record<string, unknown>
     composerPayload?: MailboxComposePayload
   },
-  draft?: DraftDelivery,
+  options?: { draft?: DraftDelivery },
 ) => Promise<SendAsUserResult>
 
 /** The composer field the selector renders, so a failure lands on that control. */

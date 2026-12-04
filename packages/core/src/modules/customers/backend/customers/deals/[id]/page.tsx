@@ -548,7 +548,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                 loadFailed={plannedLoadFailed}
                 onRetryLoad={() => { void loadPlannedActivities() }}
                 onComplete={canManageActivities ? (interactionId) => { void handleMarkDone(interactionId) } : undefined}
-                onSchedule={canManageActivities && selectedActivityEntity ? () => openSchedule(selectedActivityDay ?? undefined) : undefined}
+                onSchedule={canManageActivities && selectedActivityEntity ? () => (selectedActivityDay ? openSchedule(selectedActivityDay) : openSchedule()) : undefined}
                 onEdit={canManageActivities ? handleEditActivity : undefined}
                 onCancel={canManageActivities ? (interactionId) => { void handleCancelActivity(interactionId) } : undefined}
               />
