@@ -143,17 +143,17 @@ describe('CRUD factory enricher and interceptor context without an organization 
     }
   })
 
-  it('hands the empty sentinel for a tenant-less caller', async () => {
+  it('skips enrichment and hands interceptors the empty sentinel for a tenant-less caller', async () => {
     currentAuth = { sub: 'api_key:dddddddd-dddd-4ddd-8ddd-dddddddddddd', tenantId: null, orgId: null, isApiKey: true }
     currentScope = { selectedId: null, filterIds: null, allowedIds: null, tenantId: null }
 
     const res = await buildRoute().GET(new Request('http://x/api/example/todos?page=1&pageSize=10'))
 
     expect(res.status).toBe(200)
-    for (const context of [...enricherContexts, ...interceptorContexts]) {
-      expect(context.organizationId).toBe('')
-      expect(context.tenantId).toBe('')
-    }
+    expect(enricherContexts).toHaveLength(0)
+    expect(interceptorContexts).toHaveLength(1)
+    expect(interceptorContexts[0].organizationId).toBe('')
+    expect(interceptorContexts[0].tenantId).toBe('')
   })
 
   it('hands the selected organization when one is in scope', async () => {

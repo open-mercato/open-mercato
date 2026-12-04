@@ -1,10 +1,12 @@
 import { isRecord } from '../utils'
+import { mapWithConcurrency } from '../query/bounded-decrypt'
 import { getEnrichersForEntity } from './enricher-registry'
 import { applyResponseEnrichers } from './enricher-runner'
 import type { EnricherContext, EnrichmentResult } from './response-enricher'
 
 type RecordKey = { property: string; column: string }
 const recordScopeToken = Symbol('crudEnricherScope')
+export const ORGANIZATION_ENRICHER_CONCURRENCY = 4
 
 type RecordScopeOptions = {
   id: RecordKey
@@ -109,11 +111,11 @@ export async function applyOrganizationScopedEnrichers(
     batches.set(organizationId, batch)
   })
 
-  const results = await Promise.all(Array.from(batches, async ([organizationId, batch]) => {
+  const results = await mapWithConcurrency(Array.from(batches), ORGANIZATION_ENRICHER_CONCURRENCY, async ([organizationId, batch]) => {
     const context = await resolveContext(organizationId)
     const result = context && await applyResponseEnrichers(batch.records, targetEntity, context)
     return { batch, result }
-  }))
+  })
   const enrichedItems = items.slice()
   const enrichedBy = new Set<string>()
   const errors = new Set<string>()
