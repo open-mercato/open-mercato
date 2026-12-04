@@ -10,7 +10,7 @@ import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/he
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['auth', 'customers', 'directory'],
+  dependsOnModules: ['auth', 'customers', 'dashboards', 'directory'],
 }
 
 test('a viewer can read a person’s tasks without being offered write actions', async ({ page, request }, testInfo) => {

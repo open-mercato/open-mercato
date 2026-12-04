@@ -6,8 +6,6 @@ import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/qu
 
 export const integrationMeta = { dependsOnModules: ['search', 'catalog'] }
 
-export const integrationMeta = { dependsOnModules: ['customers'] }
-
 type IndexEntry = { entityId?: string; recordId?: string }
 type IndexResponse = { entries?: IndexEntry[]; limit?: number; offset?: number }
 
