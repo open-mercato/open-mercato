@@ -15,7 +15,7 @@ import type { AttachmentQuotaService } from '@open-mercato/core/modules/attachme
 import { S3StorageDriver } from '../../../../../lib/s3-driver'
 
 export const metadata = {
-  path: '/storage-providers/s3/signed-upload/:token',
+  path: '/storage-providers/s3/signed-upload/[token]',
   PUT: { requireAuth: false },
 }
 
