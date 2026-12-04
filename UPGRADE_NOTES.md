@@ -15,7 +15,10 @@ The service is not registered when the `RATE_LIMIT_*` configuration is invalid, 
 deployment with a broken rate-limit configuration now rejects pay-link payments and
 password checks until the configuration is fixed. The error log
 "Rate limiter service is not registered — check RATE_LIMIT_* configuration" names the
-cause.
+cause. A deployment that disables rate limiting on purpose (`RATE_LIMIT_ENABLED=false`)
+keeps serving these routes, even when another `RATE_LIMIT_*` setting such as
+`RATE_LIMIT_STRATEGY` is invalid. `@open-mercato/shared/lib/ratelimit/config` gains
+`readRateLimitEnabled()`, which reads that switch without validating the rest.
 
 **Action:** before upgrading, check that the app boots with a valid `RATE_LIMIT_*`
 configuration and registers `rateLimiterService` (the default memory strategy needs

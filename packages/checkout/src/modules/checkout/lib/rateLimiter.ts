@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { readEndpointRateLimitConfig, readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import { readEndpointRateLimitConfig, readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
 import {
   checkRateLimit,
   getClientIp,
@@ -109,7 +109,7 @@ export async function enforceCheckoutRateLimit(options: {
   try {
     const rateLimiter = resolveOptionalRateLimiter(container)
     if (!rateLimiter) {
-      if (posture === 'fail-closed' && readRateLimitConfig().enabled) {
+      if (posture === 'fail-closed' && readRateLimitEnabled()) {
         logger.error('Rate limiter service is not registered — check RATE_LIMIT_* configuration; rejecting fail-closed checkout request', {
           namespace,
           posture,

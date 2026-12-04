@@ -233,15 +233,88 @@ describe('enforceCheckoutRateLimit', () => {
     expect(response?.status).toBe(503)
   })
 
-  it('stays fail-open when no limiter is registered but rate limiting is disabled on purpose', async () => {
-    const previous = process.env.RATE_LIMIT_ENABLED
-    process.env.RATE_LIMIT_ENABLED = 'false'
-    try {
-      expect(await enforce(makeContainer(null), 'fail-closed')).toBeNull()
-    } finally {
-      if (previous === undefined) delete process.env.RATE_LIMIT_ENABLED
-      else process.env.RATE_LIMIT_ENABLED = previous
+  async function withRateLimitEnv<T>(env: Record<string, string | undefined>, run: () => Promise<T>): Promise<T> {
+    const names = ['RATE_LIMIT_ENABLED', 'RATE_LIMIT_STRATEGY', 'OM_INTEGRATION_TEST', ...Object.keys(env)]
+    const previous = new Map(names.map((name) => [name, process.env[name]]))
+    for (const name of names) delete process.env[name]
+    for (const [name, value] of Object.entries(env)) {
+      if (value !== undefined) process.env[name] = value
     }
+    try {
+      return await run()
+    } finally {
+      for (const [name, value] of previous) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+    }
+  }
+
+  it.each([
+    ['a valid default strategy', undefined],
+    ['an invalid strategy', 'not-a-strategy'],
+  ])('stays fail-open when no limiter is registered but rate limiting is disabled on purpose with %s', async (_label, strategy) => {
+    const response = await withRateLimitEnv(
+      { RATE_LIMIT_ENABLED: 'false', RATE_LIMIT_STRATEGY: strategy },
+      () => enforce(makeContainer(null), 'fail-closed'),
+    )
+
+    expect(response).toBeNull()
+  })
+
+  it('stays fail-open for the submit link budget when rate limiting is disabled on purpose with an invalid strategy', async () => {
+    const resolveResource = jest.fn()
+    const response = await withRateLimitEnv(
+      { RATE_LIMIT_ENABLED: 'false', RATE_LIMIT_STRATEGY: 'not-a-strategy' },
+      () => enforceCheckoutRateLimit({
+        req: new Request('https://merchant.example/api/checkout/pay/donate/submit', { method: 'POST' }),
+        container: makeContainer(null),
+        config: checkoutSubmitRateLimitConfig,
+        namespace: 'checkout-submit',
+        errorMessage: 'Too many payment attempts. Please try again later.',
+        posture: 'fail-closed',
+        checkoutSlug: 'donate',
+        resolveResource,
+      }),
+    )
+
+    expect(response).toBeNull()
+    expect(resolveResource).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['explicitly enabled', 'true'],
+    ['enabled by default', undefined],
+  ])('rejects with 503 when no limiter is registered, rate limiting is %s and the strategy is invalid', async (_label, enabled) => {
+    const response = await withRateLimitEnv(
+      { RATE_LIMIT_ENABLED: enabled, RATE_LIMIT_STRATEGY: 'not-a-strategy' },
+      () => enforce(makeContainer(null), 'fail-closed'),
+    )
+
+    expect(response?.status).toBe(503)
+    expect(await response?.json()).toEqual({
+      error: 'Service temporarily unavailable. Please try again later.',
+    })
+  })
+
+  it('keeps the integration-test opt-in: rate limiting counts as enabled only when the test mode asks for it', async () => {
+    const disabled = await withRateLimitEnv(
+      { OM_INTEGRATION_TEST: 'true', RATE_LIMIT_ENABLED: 'true', RATE_LIMIT_STRATEGY: 'not-a-strategy' },
+      () => enforce(makeContainer(null), 'fail-closed'),
+    )
+    const enabled = await withRateLimitEnv(
+      {
+        OM_INTEGRATION_TEST: 'true',
+        OM_TEST_MODE: '1',
+        OM_TEST_RATE_LIMIT_MODE: 'enabled',
+        RATE_LIMIT_ENABLED: 'false',
+        RATE_LIMIT_STRATEGY: 'not-a-strategy',
+      },
+      () => enforce(makeContainer(null), 'fail-closed'),
+    )
+
+    expect(disabled).toBeNull()
+    expect(enabled?.status).toBe(503)
   })
 
   it('localizes the 503 for the request locale when no limiter is registered', async () => {
