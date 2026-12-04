@@ -57,6 +57,22 @@
       "types": "./src/lib/auth/principal-service.ts",
       "default": "./dist/lib/auth/principal-service.js"
     },
+    "./lib/auth/readScope": {
+      "types": "./src/lib/auth/readScope.ts",
+      "default": "./dist/lib/auth/readScope.js"
+    },
+    "./lib/auth/superAdmin": {
+      "types": "./src/lib/auth/superAdmin.ts",
+      "default": "./dist/lib/auth/superAdmin.js"
+    },
+    "./lib/auth/readScopeUnsafe": {
+      "types": "./src/lib/auth/readScopeUnsafe.ts",
+      "default": "./dist/lib/auth/readScopeUnsafe.js"
+    },
+    "./lib/testing/readScope": {
+      "types": "./src/lib/testing/readScope.ts",
+      "default": "./dist/lib/testing/readScope.js"
+    },
     "./lib/webhooks": {
       "types": "./src/lib/webhooks/index.ts",
       "default": "./dist/lib/webhooks/index.js"

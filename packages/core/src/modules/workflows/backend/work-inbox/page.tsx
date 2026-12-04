@@ -466,7 +466,11 @@ export default function WorkInboxPage() {
             })
           }
 
-          return <RowActions items={items} />
+          return (
+            <div data-testid="work-inbox-task-actions">
+              <RowActions items={items} />
+            </div>
+          )
         },
       },
     ],

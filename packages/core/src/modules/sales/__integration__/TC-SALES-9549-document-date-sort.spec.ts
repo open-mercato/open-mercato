@@ -84,7 +84,12 @@ for (const resource of ['orders', 'quotes'] as const) {
         ['ascending', [...tied, created, placed]],
       ] as const) {
         for (let click = 0; click < 3 && await dateHeader.getAttribute('aria-sort') !== direction; click += 1) {
+          const response = page.waitForResponse((candidate) => {
+            const url = new URL(candidate.url())
+            return url.pathname === path && url.searchParams.get('search') === search
+          })
           await dateButton.click()
+          expect((await response).ok()).toBe(true)
         }
         await expect(dateHeader).toHaveAttribute('aria-sort', direction)
         await expect(documents).toHaveText(documentNumbers([...expected]))

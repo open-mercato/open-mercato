@@ -768,6 +768,7 @@ function resolveExportSections(
 // blow the table out horizontally.
 const COLUMN_MIN_WIDTH = 60
 const COLUMN_MAX_WIDTH = 900
+const PERSPECTIVE_MAX_PAGE_SIZE = 100
 
 // While a reload swaps the rows for a single loading row, the auto table layout
 // would re-derive column widths from header text alone and the headers would
@@ -910,7 +911,7 @@ export function sanitizePerspectiveSettings(source?: PerspectiveSettings | null)
   }
 
   if (typeof source.pageSize === 'number' && Number.isFinite(source.pageSize)) {
-    const pageSize = Math.max(1, Math.min(500, Math.floor(source.pageSize)))
+    const pageSize = Math.max(1, Math.min(PERSPECTIVE_MAX_PAGE_SIZE, Math.floor(source.pageSize)))
     result.pageSize = pageSize
   }
 
@@ -1304,6 +1305,18 @@ function ColumnResizeHandle({
       />
     </div>
   )
+}
+
+function collectStickyHeaderScrollAncestors(header: HTMLElement): HTMLElement[] {
+  const ancestors: HTMLElement[] = []
+  let ancestor = header.parentElement
+  while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
+    if (/(auto|scroll|hidden|overlay)/.test(getComputedStyle(ancestor).overflowY)) {
+      ancestors.push(ancestor)
+    }
+    ancestor = ancestor.parentElement
+  }
+  return ancestors
 }
 
 function SortableHeaderCell({ id, children, className, width, widthKey, ariaSort }: { id: string; children: React.ReactNode; className?: string; width?: number; widthKey?: string; ariaSort?: React.AriaAttributes['aria-sort'] }) {
@@ -3804,10 +3817,8 @@ function DataTableImpl<T extends RowData>({
   const headerContentClassName = 'flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between'
   const toolbarWrapperClassName = embedded ? 'mt-2' : 'mt-3 pt-3 border-t'
   // `isolate` keeps the z-index of pinned cells local to the table so they
-  // scroll beneath the sticky app top bar instead of over it. The table keeps a
-  // 640 px minimum width below md, so an embedded table needs its own
-  // horizontal scroller too; without one the page scrolls sideways.
-  const tableScrollWrapperClassName = embedded ? 'isolate overflow-x-auto' : 'isolate overflow-auto'
+  // scroll beneath the sticky app top bar instead of over it.
+  const tableScrollWrapperClassName = embedded ? 'isolate overflow-x-auto md:overflow-visible' : 'isolate overflow-auto'
   // Non-embedded tables sit on the `bg-card` container above; embedded ones
   // render on whatever surface hosts them, so they keep the page background.
   const stickySurfaceClass = embedded ? 'md:bg-background' : 'md:bg-card'
@@ -3837,18 +3848,30 @@ function DataTableImpl<T extends RowData>({
   React.useEffect(() => {
     const header = tableScrollEl?.querySelector('thead')
     if (!tableScrollEl || !header) return
-    const scrollAncestors: HTMLElement[] = []
-    let ancestor = header.parentElement
-    while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
-      if (/(auto|scroll|hidden|overlay)/.test(getComputedStyle(ancestor).overflowY)) {
-        scrollAncestors.push(ancestor)
-      }
-      ancestor = ancestor.parentElement
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => scheduleUpdate(true))
+    let scrollAncestors: HTMLElement[] = []
+    let scrollParent: HTMLElement | undefined
+    let ancestorsCollected = false
+    const refreshScrollAncestors = () => {
+      const next = collectStickyHeaderScrollAncestors(header)
+      const unchanged = next.length === scrollAncestors.length && next.every((element, index) => element === scrollAncestors[index])
+      if (ancestorsCollected && unchanged) return
+      ancestorsCollected = true
+      scrollAncestors = next
+      scrollParent = scrollAncestors[0]
+      if (!observer) return
+      observer.disconnect()
+      if (containerRef.current) observer.observe(containerRef.current)
+      scrollAncestors.forEach((element) => observer.observe(element))
     }
-    const scrollParent = scrollAncestors[0]
     let frame: number | undefined
+    let ancestorsStale = false
     const update = () => {
       frame = undefined
+      if (ancestorsStale) {
+        ancestorsStale = false
+        refreshScrollAncestors()
+      }
       const topbarHeight = Number.parseFloat(getComputedStyle(tableScrollEl).getPropertyValue('--topbar-height')) || 0
       const visibleTop = scrollAncestors.reduce(
         (top, element) => Math.max(top, element.getBoundingClientRect().top + element.clientTop),
@@ -3860,18 +3883,26 @@ function DataTableImpl<T extends RowData>({
       const scrollParentPadding = scrollParent ? Number.parseFloat(getComputedStyle(scrollParent).paddingTop) || 0 : 0
       header.style.top = `${Math.max(0, visibleTop - scrollParentTop) - scrollParentPadding}px`
     }
-    const scheduleUpdate = () => {
+    function scheduleUpdate(layoutChanged: boolean) {
+      if (layoutChanged) ancestorsStale = true
       if (frame === undefined) frame = requestAnimationFrame(update)
     }
+    const handleScroll = (event: Event) => {
+      const target = event.target
+      if (target instanceof Element) {
+        if (!target.contains(header)) return
+        if (!scrollAncestors.includes(target as HTMLElement)) ancestorsStale = true
+      }
+      scheduleUpdate(false)
+    }
+    const handleResize = () => scheduleUpdate(true)
+    refreshScrollAncestors()
     update()
-    window.addEventListener('scroll', scheduleUpdate, { capture: true, passive: true })
-    window.addEventListener('resize', scheduleUpdate)
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleUpdate)
-    if (containerRef.current) observer?.observe(containerRef.current)
-    scrollAncestors.forEach((element) => observer?.observe(element))
+    window.addEventListener('scroll', handleScroll, { capture: true, passive: true })
+    window.addEventListener('resize', handleResize)
     return () => {
-      window.removeEventListener('scroll', scheduleUpdate, true)
-      window.removeEventListener('resize', scheduleUpdate)
+      window.removeEventListener('scroll', handleScroll, true)
+      window.removeEventListener('resize', handleResize)
       observer?.disconnect()
       if (frame !== undefined) cancelAnimationFrame(frame)
       header.style.removeProperty('top')
@@ -4091,7 +4122,7 @@ function DataTableImpl<T extends RowData>({
                   const stickyClass = stickyFirstColumn && isFirstDataColumn ? ` md:sticky ${stickyFirstColumnLeftClass} md:z-10 ${stickyHeaderSurfaceClass} ${stickyLeftShadowClass}` : ''
                   const isColumnSortable = sortable && !!header.column.getCanSort?.()
                   const headerContent = header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())
-                  const headerSortState = isColumnSortable ? header.column.getIsSorted() : false
+                  const headerSortState = !header.isPlaceholder && isColumnSortable ? header.column.getIsSorted() : false
                   const headerAriaSort = headerSortState === 'asc' ? 'ascending' : headerSortState === 'desc' ? 'descending' : undefined
                   // Columns that can't be sorted (e.g. a manual "select" checkbox column) may render
                   // interactive controls (Checkbox, etc.) in their header. Wrapping those in a <Button>
