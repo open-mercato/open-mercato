@@ -16,6 +16,8 @@ Phase 2 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. N
 - Every process prints one startup line with the KMS mode (`vault`, `env-key`, `none`, `driver:<id>`) and the policy.
 - Fresh installs: when `.env` was copied from `.env.example`, `mercato init`, `yarn setup` and `yarn dev` write a generated key into the empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` line, but only outside production, with no Vault, no `OM_KMS_DRIVER`, no `ALLOW_DERIVED_KMS_FALLBACK=true`, and a database with no tenant. This is the one exception to "an existing `.env` is never modified". On a database that already holds data, set the key the data was written with.
 - Custom API routes that let the error escape answer `503` with the untranslated message key and no `Retry-After` (the API dispatcher does not forward error headers).
+- Clearing an encrypted value (an empty string, `{}` or `[]`) needs no key, so erasing integration credentials or disconnecting OAuth still works during an outage.
+- First-tenant setup (`mercato init`, onboarding verification) provisions the tenant key before it writes anything. With no usable key under `reject` it throws `ENCRYPTION_UNAVAILABLE` and leaves no tenant, organization or user row; onboarding redirects to its error page as before and can be retried after the key store recovers.
 
 **Module authors.**
 - New encrypt paths MUST call `tenantEncryptionService.requireWriteDek(keyId)` instead of skipping on `isEnabled()`. It returns the key, `null` when the value may be stored as is (encryption off, or `plaintext` policy), or throws `EncryptionUnavailableError` (from `@open-mercato/shared/lib/encryption/encryptionUnavailableError`). A repository test fails on new `isEnabled()` gates in front of encrypt paths.
