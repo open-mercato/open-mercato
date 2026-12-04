@@ -62,11 +62,12 @@ import {
   createAiApiOperationRunner,
   expectedRecordVersionFor,
   type AiToolExecutionContext,
-} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+} from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { CatalogProduct, CatalogProductPrice } from '../data/entities'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { filterAiToolAttachments } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
+import { isInAiToolScope, resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import {
-  assertTenantScope,
   type CatalogAiToolDefinition,
   type CatalogToolContext,
   type CatalogToolLoadBeforeRecord,
@@ -75,10 +76,6 @@ import {
 
 function resolveEm(ctx: CatalogToolContext): EntityManager {
   return ctx.container.resolve<EntityManager>('em')
-}
-
-function buildScope(ctx: CatalogToolContext, tenantId: string) {
-  return { tenantId, organizationId: ctx.organizationId }
 }
 
 function recordVersionFromUpdatedAt(updatedAt: Date | null | undefined): string | null {
@@ -90,22 +87,18 @@ function recordVersionFromUpdatedAt(updatedAt: Date | null | undefined): string 
 
 async function loadProductForScope(
   em: EntityManager,
-  ctx: CatalogToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   productId: string,
 ): Promise<CatalogProduct | null> {
-  const where: Record<string, unknown> = { id: productId, tenantId, deletedAt: null }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
+  if (scope.denyAll) return null
   const row = await findOneWithDecryption<CatalogProduct>(
     em,
     CatalogProduct,
-    where as any,
+    { ...scope.where, id: productId, deletedAt: null },
     undefined,
-    buildScope(ctx, tenantId),
+    scope,
   )
-  if (!row || row.tenantId !== tenantId) return null
-  if (ctx.organizationId && row.organizationId !== ctx.organizationId) return null
-  return row
+  return row && isInAiToolScope(row, scope) ? row : null
 }
 
 function productSnapshot(row: CatalogProduct): Record<string, unknown> {
@@ -149,7 +142,7 @@ async function validateProductPriceScope(
     const candidates = await findWithDecryption<CatalogProductPrice>(
       em,
       CatalogProductPrice,
-      { tenantId, product: productId } as any,
+      { tenantId, organizationId, product: productId },
       undefined,
       { tenantId, organizationId },
     )
@@ -196,10 +189,10 @@ const updateProductTool: CatalogAiToolDefinition = {
     rawInput,
     ctx,
   ): Promise<CatalogToolLoadBeforeSingleRecord | null> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input: UpdateProductInput = updateProductInput.parse(rawInput)
     const em = resolveEm(ctx)
-    const row = await loadProductForScope(em, ctx, tenantId, input.productId)
+    const row = await loadProductForScope(em, scope, input.productId)
     if (!row) return null
     return {
       recordId: row.id,
@@ -209,10 +202,11 @@ const updateProductTool: CatalogAiToolDefinition = {
     }
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    const { tenantId } = scope
     const input: UpdateProductInput = updateProductInput.parse(rawInput)
     const em = resolveEm(ctx)
-    const row = await loadProductForScope(em, ctx, tenantId, input.productId)
+    const row = await loadProductForScope(em, scope, input.productId)
     if (!row) {
       throw new Error(`Product "${input.productId}" is not accessible to the caller.`)
     }
@@ -258,7 +252,7 @@ const updateProductTool: CatalogAiToolDefinition = {
       throw error
     }
 
-    const after = await loadProductForScope(em, ctx, tenantId, row.id)
+    const after = await loadProductForScope(em, scope, row.id)
     return {
       recordId: row.id,
       commandName: 'catalog.products.update',
@@ -315,12 +309,12 @@ const bulkUpdateProductsTool: CatalogAiToolDefinition = {
   isMutation: true,
   isBulk: true,
   loadBeforeRecords: async (rawInput, ctx): Promise<CatalogToolLoadBeforeRecord[]> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input: BulkUpdateProductsInput = bulkUpdateProductsInput.parse(rawInput)
     const em = resolveEm(ctx)
     const rows: CatalogToolLoadBeforeRecord[] = []
     for (const entry of input.records) {
-      const product = await loadProductForScope(em, ctx, tenantId, entry.recordId)
+      const product = await loadProductForScope(em, scope, entry.recordId)
       if (!product) continue
       rows.push({
         recordId: product.id,
@@ -333,14 +327,15 @@ const bulkUpdateProductsTool: CatalogAiToolDefinition = {
     return rows
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    const { tenantId } = scope
     const input: BulkUpdateProductsInput = bulkUpdateProductsInput.parse(rawInput)
     const em = resolveEm(ctx)
     const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
     const results: BulkRecordResult[] = []
     const failedRecordIds: string[] = []
     for (const entry of input.records) {
-      const product = await loadProductForScope(em, ctx, tenantId, entry.recordId)
+      const product = await loadProductForScope(em, scope, entry.recordId)
       if (!product) {
         failedRecordIds.push(entry.recordId)
         results.push({
@@ -399,7 +394,7 @@ const bulkUpdateProductsTool: CatalogAiToolDefinition = {
           })
           continue
         }
-        const after = await loadProductForScope(em, ctx, tenantId, product.id)
+        const after = await loadProductForScope(em, scope, product.id)
         results.push({
           recordId: product.id,
           status: 'updated',
@@ -453,24 +448,19 @@ const applyAttributeExtractionInput = z
 type ApplyAttributeExtractionInput = z.infer<typeof applyAttributeExtractionInput>
 
 async function resolveAttributeKeyIndex(
-  ctx: CatalogToolContext,
-  tenantId: string,
+  em: EntityManager,
+  scope: AiToolScope,
+  organizationId: string,
 ): Promise<Set<string>> {
   try {
-    const em = resolveEm(ctx)
     const index = await loadCustomFieldDefinitionIndex({
       em,
       entityIds: E.catalog.catalog_product as string,
-      tenantId,
-      organizationIds: ctx.organizationId ? [ctx.organizationId] : null,
+      tenantId: scope.tenantId,
+      organizationIds: [organizationId],
+      requestScope: scope,
     })
-    const keys = new Set<string>()
-    if (index && typeof (index as any).keys === 'function') {
-      for (const key of (index as any).keys() as Iterable<string>) {
-        keys.add(String(key))
-      }
-    }
-    return keys
+    return new Set(index.keys())
   } catch {
     return new Set<string>()
   }
@@ -487,12 +477,12 @@ const applyAttributeExtractionTool: CatalogAiToolDefinition = {
   isMutation: true,
   isBulk: true,
   loadBeforeRecords: async (rawInput, ctx): Promise<CatalogToolLoadBeforeRecord[]> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input: ApplyAttributeExtractionInput = applyAttributeExtractionInput.parse(rawInput)
     const em = resolveEm(ctx)
     const rows: CatalogToolLoadBeforeRecord[] = []
     for (const entry of input.records) {
-      const product = await loadProductForScope(em, ctx, tenantId, entry.recordId)
+      const product = await loadProductForScope(em, scope, entry.recordId)
       if (!product) continue
       rows.push({
         recordId: product.id,
@@ -505,15 +495,15 @@ const applyAttributeExtractionTool: CatalogAiToolDefinition = {
     return rows
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    const { tenantId } = scope
     const input: ApplyAttributeExtractionInput = applyAttributeExtractionInput.parse(rawInput)
     const em = resolveEm(ctx)
     const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
-    const knownKeys = await resolveAttributeKeyIndex(ctx, tenantId)
     const results: BulkRecordResult[] = []
     const failedRecordIds: string[] = []
     for (const entry of input.records) {
-      const product = await loadProductForScope(em, ctx, tenantId, entry.recordId)
+      const product = await loadProductForScope(em, scope, entry.recordId)
       if (!product) {
         failedRecordIds.push(entry.recordId)
         results.push({
@@ -525,6 +515,8 @@ const applyAttributeExtractionTool: CatalogAiToolDefinition = {
         })
         continue
       }
+      const organizationId = product.organizationId
+      const knownKeys = await resolveAttributeKeyIndex(em, scope, organizationId)
       const attributeKeys = Object.keys(entry.attributes ?? {})
       const unknownKey = knownKeys.size > 0
         ? attributeKeys.find((key) => !knownKeys.has(key))
@@ -543,7 +535,6 @@ const applyAttributeExtractionTool: CatalogAiToolDefinition = {
         })
         continue
       }
-      const organizationId = product.organizationId
       const customFields: Record<string, unknown> = {}
       for (const [key, value] of Object.entries(entry.attributes ?? {})) {
         customFields[key] = value
@@ -632,25 +623,19 @@ type UpdateProductMediaDescriptionsInput = z.infer<typeof updateProductMediaDesc
 async function loadProductMediaForScope(
   em: EntityManager,
   ctx: CatalogToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   mediaId: string,
 ): Promise<Attachment | null> {
-  const where: Record<string, unknown> = {
-    id: mediaId,
-    tenantId,
-    entityId: E.catalog.catalog_product,
-  }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
+  if (scope.denyAll) return null
   const row = await findOneWithDecryption<Attachment>(
     em,
     Attachment,
-    where as any,
+    { ...scope.where, id: mediaId, entityId: E.catalog.catalog_product },
     undefined,
-    buildScope(ctx, tenantId),
+    scope,
   )
-  if (!row || row.tenantId !== tenantId) return null
-  if (ctx.organizationId && row.organizationId !== ctx.organizationId) return null
-  return row
+  const [visible] = await filterAiToolAttachments(ctx, scope, row ? [row] : [])
+  return visible ?? null
 }
 
 function mediaSnapshot(row: Attachment): Record<string, unknown> {
@@ -687,13 +672,13 @@ const updateProductMediaDescriptionsTool: CatalogAiToolDefinition = {
   isMutation: true,
   isBulk: true,
   loadBeforeRecords: async (rawInput, ctx): Promise<CatalogToolLoadBeforeRecord[]> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input: UpdateProductMediaDescriptionsInput =
       updateProductMediaDescriptionsInput.parse(rawInput)
     const em = resolveEm(ctx)
     const rows: CatalogToolLoadBeforeRecord[] = []
     for (const entry of input.mediaUpdates) {
-      const media = await loadProductMediaForScope(em, ctx, tenantId, entry.mediaId)
+      const media = await loadProductMediaForScope(em, ctx, scope, entry.mediaId)
       if (!media) continue
       const before = mediaSnapshot(media)
       rows.push({
@@ -708,7 +693,7 @@ const updateProductMediaDescriptionsTool: CatalogAiToolDefinition = {
     return rows
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input: UpdateProductMediaDescriptionsInput =
       updateProductMediaDescriptionsInput.parse(rawInput)
     const em = resolveEm(ctx)
@@ -716,7 +701,7 @@ const updateProductMediaDescriptionsTool: CatalogAiToolDefinition = {
     const failedRecordIds: string[] = []
     const touched: Array<{ row: Attachment; patch: { altText?: string; caption?: string }; before: Record<string, unknown> }> = []
     for (const entry of input.mediaUpdates) {
-      const media = await loadProductMediaForScope(em, ctx, tenantId, entry.mediaId)
+      const media = await loadProductMediaForScope(em, ctx, scope, entry.mediaId)
       if (!media) {
         failedRecordIds.push(entry.mediaId)
         results.push({

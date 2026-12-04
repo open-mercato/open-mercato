@@ -32,6 +32,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -43,7 +44,10 @@ import {
   StaffTimeProjectMember,
   StaffTimeTask,
 } from '../../../data/entities'
-import { computeProjectFinancials } from '../../../lib/timesheets-projects/computeProjectFinancials'
+import {
+  computeProjectFinancials,
+  resolveProjectAmountDecimalPlaces,
+} from '../../../lib/timesheets-projects/computeProjectFinancials'
 import { computeBudgetBurn } from '../../../lib/timesheets-projects/budgetBurn'
 import {
   addUtcDays,
@@ -53,6 +57,7 @@ import {
   toDateOnlyString,
 } from '../../../lib/timesheets-projects/dateBuckets'
 import { readTimeTrackingSettings } from '../../../lib/time-tracking/settings'
+import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { buildMyWorkKpis, pickRecentTaskIds, toMinutes, type MyWorkCapacity } from './myWorkAggregate'
 import { resolveCapacityForRange } from '../../../lib/time-tracking/capacityService'
 import {
@@ -62,6 +67,11 @@ import {
 
 const logger = createLogger('staff').child({ component: 'api/timesheets/my-work' })
 
+function toNullableExact(value: string | number | null | undefined): string | null {
+  const parsed = parseDecimal(value)
+  return parsed ? decimalToString(parsed) : null
+}
+
 const VIEW_FEATURE = 'staff.timesheets.view'
 const RATES_FEATURE = 'staff.timesheets.rates.view'
 const RECENT_TASK_LIMIT = 5
@@ -69,14 +79,6 @@ const MAX_PROJECTS = 50
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: [VIEW_FEATURE] },
-}
-
-type RbacServiceLike = {
-  userHasAllFeatures?: (
-    userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<boolean>
 }
 
 const entrySchema = z.object({
@@ -103,6 +105,7 @@ const projectSchema = z.object({
   myMinutes: z.number().int(),
   totalMinutes: z.number().int(),
   hourlyRate: z.number().nullable().optional(),
+  hourlyRateExact: z.string().nullable().optional(),
   currencyCode: z.string().nullable().optional(),
   budget: z
     .object({
@@ -224,9 +227,8 @@ export async function GET(req: Request) {
       })
     }
 
-    const rbac = container.resolve('rbacService') as RbacServiceLike
-    const canSeeMoney =
-      (await rbac?.userHasAllFeatures?.(auth.sub, [RATES_FEATURE], { tenantId, organizationId })) ?? false
+    const ratesAccess = await resolveFeatureAccess(container, auth.sub, [RATES_FEATURE], { tenantId, organizationId })
+    const canSeeMoney = ratesAccess.allowed
 
     const totalsRows = (await em.getConnection().execute(
       `
@@ -308,12 +310,13 @@ export async function GET(req: Request) {
           )
         : []
 
-    const hourlyRateByProjectId = new Map<string, number | null>(
-      projects.map((project) => [
-        project.id,
-        project.hourlyRate === null || project.hourlyRate === undefined ? null : Number(project.hourlyRate),
-      ]),
+    const hourlyRateByProjectId = new Map<string, string | null>(
+      projects.map((project) => [project.id, project.hourlyRate ?? null]),
     )
+    const amountDecimalPlacesByProjectId = await resolveProjectAmountDecimalPlaces(container, projects, {
+      tenantId,
+      organizationId,
+    })
     const [mine, everyone] = await Promise.all([
       computeProjectFinancials({
         em,
@@ -321,6 +324,7 @@ export async function GET(req: Request) {
         organizationId,
         projectIds: projects.map((project) => project.id),
         hourlyRateByProjectId,
+        amountDecimalPlacesByProjectId,
         staffMemberId: staffMember.id,
       }),
       computeProjectFinancials({
@@ -329,6 +333,7 @@ export async function GET(req: Request) {
         organizationId,
         projectIds: projects.map((project) => project.id),
         hourlyRateByProjectId,
+        amountDecimalPlacesByProjectId,
       }),
     ])
 
@@ -430,7 +435,9 @@ export async function GET(req: Request) {
           totalMinutes: allFinancials?.totalMinutes ?? 0,
           ...(canSeeMoney
             ? {
-                hourlyRate: hourlyRateByProjectId.get(project.id) ?? null,
+                hourlyRate:
+                  project.hourlyRate === null || project.hourlyRate === undefined ? null : Number(project.hourlyRate),
+                hourlyRateExact: toNullableExact(project.hourlyRate),
                 currencyCode: project.currencyCode ?? null,
               }
             : {}),

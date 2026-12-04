@@ -20,6 +20,7 @@ import { useAgentIconMap } from './useAgentIcons'
 import { proposalVerdict } from './cockpitStatus'
 import { proposalCaseStatusLabelKey, proposalCaseStatusVariant } from './proposalCaseStatus'
 import { humanizeKey } from './proposalFactsData'
+import { heldIntegrityRuleIds } from './guardrailEvidence'
 import {
   actionEditsToActions,
   deriveActionEdits,
@@ -337,11 +338,13 @@ export function ProposalCard({
         <section className="space-y-2">
           <SectionHeader title={t('agent_orchestrator.proposal.options.heading')} count={optionCount} />
           <ProposalOptionList
+            agentLabel={agentLabel ? { id: agentId, label: agentLabel } : undefined}
             payload={payload}
             selectedOptionId={selectedOptionId}
             onSelect={onSelectOption}
             disabled={busy || !canDispose || !isPending}
             autoDispositionBlock={proposal?.autoDispositionBlock ?? null}
+            heldRuleIds={heldIntegrityRuleIds(proposal?.guardResults ?? [])}
             showChooseHint={!!onSelectOption && isPending && optionCount > 1}
           />
         </section>
@@ -409,7 +412,7 @@ export function ProposalCard({
                       <p className="text-sm font-medium text-foreground">
                         {t('agent_orchestrator.proposal.edit.actionLabel', undefined, {
                           index: actionIndex + 1,
-                          type: humanizeKey(edit.type),
+                          type: t(`agent_orchestrator.actionType.${edit.type}`, humanizeKey(edit.type)),
                         })}
                       </p>
                       {edit.fields.length === 0 ? (

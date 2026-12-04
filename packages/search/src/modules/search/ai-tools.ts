@@ -1,19 +1,26 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { z } from 'zod'
 import type {
   SearchEntityConfig,
   SearchResult,
   SearchStrategyId,
+  SearchViewer,
 } from '@open-mercato/shared/modules/search'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import {
+  canReadSearchEntity,
   filterSearchResultsByEntityAccess,
   resolveReadableEntityTypes,
   type SearchEntityConfigLookup,
+  type SearchEntityDenyReason,
 } from './lib/entity-access'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { AwilixContainer } from 'awilix'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+
+const searchToolsLogger = createLogger('search.ai-tools')
+const API_KEY_SUBJECT_PREFIX = 'api_key:'
 
 /**
  * AI Tools definitions for the Search module.
@@ -41,6 +48,9 @@ type ToolContext = {
   }
   userFeatures: string[]
   isSuperAdmin: boolean
+  apiKeyId?: string | null
+  principalApiKeyId?: string | null
+  apiKeyUserId?: string | null
 }
 
 /**
@@ -95,25 +105,35 @@ function authorizeEntityAccess(entityType: string, ctx: ToolContext): SearchEnti
     )
   }
 
-  if (ctx.isSuperAdmin) return config
+  let denial: SearchEntityDenyReason | undefined
+  const allowed = canReadSearchEntity(
+    entityType,
+    searchIndexer,
+    { grantedFeatures: ctx.userFeatures, isSuperAdmin: ctx.isSuperAdmin },
+    {
+      onDeny: (_entityId, reason) => {
+        denial = reason
+      },
+    },
+  )
+  if (allowed) return config
 
-  const required = config.aclFeatures
-  if (!required || required.length === 0) {
+  if (denial === 'no-acl-features') {
     throw new SearchToolAuthorizationError(
       `[internal] Entity type "${entityType}" does not declare aclFeatures; access denied`
     )
   }
 
-  if (!authorizeFeatures(required, {
-    grantedFeatures: ctx.userFeatures,
-    unrestricted: ctx.isSuperAdmin,
-  })) {
+  if (denial === 'missing-result-filter') {
     throw new SearchToolAuthorizationError(
-      `[internal] Insufficient permissions for entity "${entityType}". Required: ${required.join(', ')}`
+      `[internal] Entity type "${entityType}" declares aclFeaturesMode "any" without filterResults; access denied`
     )
   }
 
-  return config
+  const required = config.aclFeatures ?? []
+  throw new SearchToolAuthorizationError(
+    `[internal] Insufficient permissions for entity "${entityType}". Required: ${required.join(', ')}`
+  )
 }
 
 /**
@@ -151,6 +171,82 @@ async function resolveActorOrganizationScope(ctx: ToolContext): Promise<{
     ? scope.selectedId.trim()
     : undefined
   return { organizationId, organizationIds: scopeFilter.organizationIds, denyAll }
+}
+
+/**
+ * The caller the search runs for, so entities with a per-record `filterResults`
+ * hook (e.g. document sections) apply their own open rule instead of dropping
+ * every hit. An API-key caller is the key itself (`api_key:<id>`, no user), so
+ * owner checks see the key's own ACL rather than its creator's. A session key is
+ * the key together with its verified user (`principalApiKeyId`, `apiKeyUserId`).
+ */
+function buildSearchViewer(ctx: ToolContext): SearchViewer | undefined {
+  if (!ctx.userId || !ctx.tenantId) return undefined
+  const principalApiKeyId = ctx.principalApiKeyId || null
+  const requesterApiKeyId = typeof ctx.apiKeyId === 'string' && ctx.apiKeyId.length > 0 ? ctx.apiKeyId : null
+  const subjectApiKeyId = ctx.userId.startsWith(API_KEY_SUBJECT_PREFIX)
+    ? ctx.userId.slice(API_KEY_SUBJECT_PREFIX.length)
+    : null
+  const apiKeyId = principalApiKeyId ?? requesterApiKeyId ?? subjectApiKeyId
+  const apiKeyUserId = principalApiKeyId ? ctx.apiKeyUserId ?? null : null
+  return {
+    auth: {
+      sub: apiKeyId ? `${API_KEY_SUBJECT_PREFIX}${apiKeyId}` : ctx.userId,
+      tenantId: ctx.tenantId,
+      orgId: ctx.organizationId ?? null,
+      features: [...ctx.userFeatures],
+      isSuperAdmin: ctx.isSuperAdmin === true,
+      ...(apiKeyId
+        ? { isApiKey: true, keyId: apiKeyId, ...(apiKeyUserId ? { userId: apiKeyUserId } : {}) }
+        : { userId: ctx.userId }),
+    },
+    container: ctx.container,
+  }
+}
+
+/**
+ * Apply an entity's per-record `filterResults` hook to records a data-returning
+ * tool reads directly through the query engine. Entities without the hook keep
+ * every record; with the hook, a missing viewer or a throw keeps none.
+ */
+async function filterRecordsByVisibility<TRecord extends Record<string, unknown>>(
+  entityType: string,
+  records: TRecord[],
+  config: SearchEntityConfig,
+  ctx: ToolContext,
+  organizationId: string | undefined,
+  organizationIds: string[] | null | undefined,
+): Promise<TRecord[]> {
+  const filterResults = config.filterResults
+  if (!filterResults || records.length === 0) return records
+  const viewer = buildSearchViewer(ctx)
+  if (!viewer || !ctx.tenantId) return []
+  const candidates: Array<{ record: TRecord; result: SearchResult }> = []
+  for (const record of records) {
+    const recordId = typeof record.id === 'string' ? record.id : null
+    if (!recordId) continue
+    candidates.push({ record, result: { entityId: entityType, recordId, score: 1, source: 'tokens' } })
+  }
+  if (!candidates.length) return []
+  try {
+    const visible = new Set(
+      await filterResults({
+        entityId: entityType,
+        results: candidates.map((candidate) => candidate.result),
+        tenantId: ctx.tenantId,
+        organizationId: organizationId ?? null,
+        organizationIds: organizationIds ?? null,
+        viewer,
+      }),
+    )
+    return candidates.filter((candidate) => visible.has(candidate.result)).map((candidate) => candidate.record)
+  } catch (error) {
+    searchToolsLogger.warn('Result visibility filter failed; returning no records', {
+      entityType,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return []
+  }
 }
 
 /**
@@ -256,6 +352,7 @@ Searches customers, products, orders, deals, and more in one call.`,
       entityTypes: readableEntityTypes,
       strategies: input.strategies as SearchStrategyId[],
       limit: input.limit,
+      viewer: buildSearchViewer(ctx),
     })
 
     const results = filterSearchResultsByEntityAccess(rawResults, searchIndexer, subject)
@@ -358,7 +455,14 @@ const searchGetTool: AiToolDefinition = {
       page: { page: 1, pageSize: 1 },
     })
 
-    const rawRecord = result.items[0] as Record<string, unknown> | undefined
+    const [rawRecord] = await filterRecordsByVisibility(
+      input.entityType,
+      result.items.slice(0, 1) as Record<string, unknown>[],
+      entityConfig,
+      ctx,
+      orgScope.organizationId,
+      orgScope.organizationIds,
+    )
     if (!rawRecord) {
       return {
         found: false,
@@ -384,7 +488,9 @@ const searchGetTool: AiToolDefinition = {
     // Build URL based on entity type
     let url: string | null = null
     const id = record.id ?? record.entity_id ?? input.recordId
-    if (input.entityType.includes('person')) {
+    if (hasEnabledModulesRegistry() && !isModuleEnabled('customers')) {
+      url = null
+    } else if (input.entityType.includes('person')) {
       url = `/backend/customers/people/${id}`
     } else if (input.entityType.includes('company')) {
       url = `/backend/customers/companies/${id}`
@@ -539,14 +645,22 @@ const searchAggregateTool: AiToolDefinition = {
       page: { page: 1, pageSize: 100 },
     })
 
+    const items = await filterRecordsByVisibility(
+      input.entityType,
+      result.items as Record<string, unknown>[],
+      entityConfig,
+      ctx,
+      orgScope.organizationId,
+      orgScope.organizationIds,
+    )
     const counts = new Map<string | null, number>()
-    for (const item of result.items as Record<string, unknown>[]) {
+    for (const item of items) {
       const value = item[input.groupBy]
       const key = value === null || value === undefined ? null : String(value)
       counts.set(key, (counts.get(key) ?? 0) + 1)
     }
 
-    const total = result.items.length
+    const total = items.length
     const buckets = Array.from(counts.entries())
       .map(([value, count]) => ({
         value,

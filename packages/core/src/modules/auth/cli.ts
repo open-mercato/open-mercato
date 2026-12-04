@@ -1,9 +1,10 @@
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { OM_LOG_LEVEL_ENV, resetLogLevelCache } from '@open-mercato/shared/lib/logger'
 import { resetServerLoggerCache } from '@open-mercato/shared/lib/logger'
-import { hash } from 'bcryptjs'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events/types'
 import { User, Role, UserRole } from '@open-mercato/core/modules/auth/data/entities'
@@ -21,9 +22,11 @@ import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { env } from 'process'
 import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import crypto from 'node:crypto'
-import { formatPasswordRequirements, getPasswordPolicy, validatePassword } from '@open-mercato/shared/lib/auth/passwordPolicy'
+import { buildPasswordSchema, formatPasswordRequirements, getPasswordPolicy, isWithinPasswordByteLimit } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { ENTER_MAINTENANCE_FLAG, EXIT_MAINTENANCE_FLAG, runEncryptionMaintenance } from '@open-mercato/shared/lib/maintenance/cli'
 import { getCliModules, type Module } from '@open-mercato/shared/modules/registry'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { lockUserRoleWriterAuthorizationState } from './lib/authorizationStateLocks'
 
 async function resolveTenantScopedRole(em: any, name: string, normalizedTenantId: string | null) {
@@ -35,6 +38,7 @@ async function resolveTenantScopedRole(em: any, name: string, normalizedTenantId
 }
 
 const addUser: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'add-user',
   async run(rest) {
     const args: Record<string, string> = {}
@@ -65,7 +69,7 @@ const addUser: ModuleCli = {
     if (!org) throw new Error('Organization not found')
     const orgTenantId = org.tenant?.id ? String(org.tenant.id) : null
     const normalizedTenantId = normalizeTenantId(orgTenantId ?? null) ?? null
-    const passwordHash = await hash(password, 10)
+    const passwordHash = await getPasswordHasher().hash(password)
     let createdUserId: string | null = null
     await em.transactional(async (tem: EntityManager) => {
       const user = tem.create(User, {
@@ -107,6 +111,8 @@ function normalizeKeyInput(value: string): string {
   return value.trim().replace(/(?:^['"]|['"]$)/g, '')
 }
 
+const OLD_ENCRYPTION_KEY_ENV = 'TENANT_DATA_ENCRYPTION_OLD_KEY'
+
 function hashSecret(value: string | null | undefined): string | null {
   if (!value) return null
   return crypto.createHash('sha256').update(normalizeKeyInput(value)).digest('hex').slice(0, 12)
@@ -114,8 +120,8 @@ function hashSecret(value: string | null | undefined): string | null {
 
 function ensurePasswordPolicy(password: string): boolean {
   const policy = getPasswordPolicy()
-  const result = validatePassword(password, policy)
-  if (result.ok) return true
+  const result = buildPasswordSchema({ policy }).safeParse(password)
+  if (result.success) return true
   const requirements = formatPasswordRequirements(policy, (_key, fallback) => fallback)
   const suffix = requirements ? `: ${requirements}` : ''
   console.error(`Password does not meet the requirements${suffix}.`)
@@ -177,6 +183,7 @@ function decryptWithOldKey(
 }
 
 const seedRoles: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'seed-roles',
   async run(rest) {
     const args: Record<string, string> = {}
@@ -209,25 +216,48 @@ const seedRoles: ModuleCli = {
 }
 
 const rotateEncryptionKey: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'rotate-encryption-key',
   async run(rest) {
     const args = parseArgs(rest)
     const tenantId = (args.tenantId as string) ?? (args.tenant as string) ?? (args.tenant_id as string) ?? null
     const organizationId = (args.organizationId as string) ?? (args.orgId as string) ?? (args.org as string) ?? null
-    const oldKey = (args['old-key'] as string) ?? (args.oldKey as string) ?? null
+    const rawOldKeyArgument = args['old-key'] ?? args.oldKey
+    const oldKeyArgument = typeof rawOldKeyArgument === 'string' ? normalizeKeyInput(rawOldKeyArgument) || null : null
+    if (rawOldKeyArgument !== undefined && !oldKeyArgument) {
+      throw new Error(`[internal] --old-key requires a value. Use ${OLD_ENCRYPTION_KEY_ENV} instead.`)
+    }
+    const rawOldKeyEnvironment = process.env[OLD_ENCRYPTION_KEY_ENV]
+    const oldKeyEnvironment = rawOldKeyEnvironment !== undefined ? normalizeKeyInput(rawOldKeyEnvironment) || null : null
+    if (rawOldKeyEnvironment !== undefined && !oldKeyEnvironment) {
+      throw new Error(`[internal] ${OLD_ENCRYPTION_KEY_ENV} is set but empty. Unset it or set it to the previous key.`)
+    }
+    if (oldKeyArgument && oldKeyEnvironment && oldKeyArgument !== oldKeyEnvironment) {
+      throw new Error(`[internal] --old-key and ${OLD_ENCRYPTION_KEY_ENV} contain different values. Remove --old-key and retry.`)
+    }
+    if (oldKeyArgument && parseBooleanToken(String(args['allow-unsafe-old-key'])) !== true) {
+      throw new Error(`[internal] --old-key is deprecated because process listings expose it. Use ${OLD_ENCRYPTION_KEY_ENV}; the compatibility bridge requires --allow-unsafe-old-key.`)
+    }
+    if (oldKeyArgument) {
+      console.warn(
+        `Passing key material through --old-key can expose it in shell history and process listings. Set ${OLD_ENCRYPTION_KEY_ENV} through your secret manager instead.`,
+      )
+    }
+    const oldKey = oldKeyEnvironment || oldKeyArgument
     const dryRun = Boolean(args['dry-run'] || args.dry)
     const debug = Boolean(args.debug)
     const rotate = Boolean(oldKey)
     if (rotate && !tenantId) {
       console.warn(
-        '⚠️  Rotating with --old-key across all tenants. A single old key should normally target one tenant; consider --tenant.',
+        '⚠️  Rotating with one previous key across all tenants. A single previous key should normally target one tenant; consider --tenant.',
       )
     }
     if (!isTenantDataEncryptionEnabled()) {
       console.error('TENANT_DATA_ENCRYPTION is disabled; aborting.')
       return
     }
-    const { resolve } = await createRequestContainer()
+    const container = await createRequestContainer()
+    const { resolve } = container
     const em = resolve<EntityManager>('em')
     const encryptionService = new TenantDataEncryptionService(em as any, { kms: createKmsService() })
     const oldKms = rotate && oldKey ? new DerivedKeyKmsService(oldKey) : null
@@ -252,138 +282,161 @@ const rotateEncryptionKey: ModuleCli = {
       console.error('Unable to access raw connection; aborting.')
       return
     }
-    const meta = (em as any)?.getMetadata?.()?.get?.(User)
-    const tableName = meta?.tableName || 'users'
-    const schema = meta?.schema
-    const qualifiedTable = schema ? `"${schema}"."${tableName}"` : `"${tableName}"`
-    const isEncryptedPayload = (value: unknown): boolean => {
-      if (typeof value !== 'string') return false
-      const parts = value.split(':')
-      return parts.length === 4 && parts[3] === 'v1'
-    }
-    const printedDek = new Set<string>()
-    const oldDekCache = new Map<string, TenantDek | null>()
-    const processScope = async (scopeTenantId: string, scopeOrganizationId: string): Promise<number> => {
-      if (debug && !printedDek.has(scopeTenantId)) {
-        printedDek.add(scopeTenantId)
-        const [oldDek, newDek] = await Promise.all([
-          oldKms?.getTenantDek(scopeTenantId) ?? Promise.resolve(null),
-          encryptionService.getDek(scopeTenantId),
-        ])
-        console.log('[rotate-encryption-key] dek fingerprints', {
-          tenantId: scopeTenantId,
-          oldKey: fingerprintDek(oldDek),
-          currentKey: fingerprintDek(newDek),
-        })
+    await runEncryptionMaintenance(
+      container,
+      {
+        operation: 'encryption.auth.rotate-encryption-key',
+        dryRun,
+        enterMaintenance: parseBooleanToken(String(args[ENTER_MAINTENANCE_FLAG] ?? '')) === true,
+        exitMaintenance: parseBooleanToken(String(args[EXIT_MAINTENANCE_FLAG] ?? '')) === true,
+      },
+      async (maintenance) => {
+      const meta = (em as any)?.getMetadata?.()?.get?.(User)
+      const tableName = meta?.tableName || 'users'
+      const schema = meta?.schema
+      const qualifiedTable = schema ? `"${schema}"."${tableName}"` : `"${tableName}"`
+      const isEncryptedPayload = (value: unknown): boolean => {
+        if (typeof value !== 'string') return false
+        const parts = value.split(':')
+        return parts.length === 4 && parts[3] === 'v1'
       }
-      const rawRows = await conn.execute(
-        `select id, email, email_hash from ${qualifiedTable} where tenant_id = ? and organization_id = ?`,
-        [scopeTenantId, scopeOrganizationId],
-      )
-      const rows = Array.isArray(rawRows) ? rawRows : []
-      const pending = rotate
-        ? rows
-        : rows.filter((row: any) => !isEncryptedPayload(row?.email))
-      if (!pending.length) return 0
-      console.log(
-        `Found ${pending.length} auth user records to process for org=${scopeOrganizationId}${dryRun ? ' (dry-run)' : ''}.`
-      )
-      if (dryRun) return 0
-      const ids = pending.map((row: any) => String(row.id))
-      const users = rotate
-        ? await em.find(
-          User,
-          { id: { $in: ids }, tenantId: scopeTenantId, organizationId: scopeOrganizationId },
+      const printedDek = new Set<string>()
+      const oldDekCache = new Map<string, TenantDek | null>()
+      const unrecoverableRows: Array<{ rowId: string; tenantId: string; organizationId: string }> = []
+      const reportUnrecoverableRows = (): void => {
+        if (!unrecoverableRows.length) return
+        const maxListed = 20
+        console.warn(
+          `[internal] ${unrecoverableRows.length} auth user email(s) could not be rotated: their ciphertext opens under neither the previous nor the current tenant key. Those rows were left untouched. Retain the previous keys and re-run with the key that sealed them.`,
         )
-        : await findWithDecryption(
-          em,
-          User,
-          { id: { $in: ids }, tenantId: scopeTenantId, organizationId: scopeOrganizationId },
-          {},
-          { tenantId: scopeTenantId, organizationId: scopeOrganizationId, encryptionService },
-        )
-      const usersById = new Map(users.map((user) => [String(user.id), user]))
-      let updated = 0
-      for (const row of pending) {
-        const user = usersById.get(String(row.id))
-        if (!user) continue
-        const rawEmail = typeof row.email === 'string' ? row.email : String(row.email ?? '')
-        if (!rawEmail) continue
-        if (rotate && (!isEncryptedPayload(rawEmail) || !oldKms)) {
-          continue
+        for (const row of unrecoverableRows.slice(0, maxListed)) {
+          console.warn(`[internal] auth:user.email row=${row.rowId} tenant=${row.tenantId} org=${row.organizationId}`)
         }
-        let plainEmail = rawEmail
-        if (rotate && isEncryptedPayload(rawEmail) && oldKms) {
-          if (debug) {
-            console.log('[rotate-encryption-key] decrypting', {
-              userId: row.id,
-              tenantId: scopeTenantId,
-              organizationId: scopeOrganizationId,
-            })
+        if (unrecoverableRows.length > maxListed) {
+          console.warn(`[internal] ... and ${unrecoverableRows.length - maxListed} more`)
+        }
+        throw new Error(`[internal] ${unrecoverableRows.length} auth user email(s) could not be rotated. The command did not complete successfully; earlier successful updates remain applied.`)
+      }
+      const processScope = async (scopeTenantId: string, scopeOrganizationId: string): Promise<number> => {
+        if (debug && !printedDek.has(scopeTenantId)) {
+          printedDek.add(scopeTenantId)
+          const [oldDek, newDek] = await Promise.all([
+            oldKms?.getTenantDek(scopeTenantId) ?? Promise.resolve(null),
+            encryptionService.getDek(scopeTenantId),
+          ])
+          console.log('[rotate-encryption-key] dek fingerprints', {
+            tenantId: scopeTenantId,
+            oldKey: fingerprintDek(oldDek),
+            currentKey: fingerprintDek(newDek),
+          })
+        }
+        const rawRows = await conn.execute(
+          `select id, email, email_hash from ${qualifiedTable} where tenant_id = ? and organization_id = ?`,
+          [scopeTenantId, scopeOrganizationId],
+        )
+        const rows: Array<{ id: string; email: string | null; email_hash: string | null }> = Array.isArray(rawRows) ? rawRows : []
+        const pending = rotate
+          ? rows
+          : rows.filter((row) => !isEncryptedPayload(row.email))
+        if (!pending.length) return 0
+        console.log(
+          `Found ${pending.length} auth user records to process for org=${scopeOrganizationId}${dryRun ? ' (dry-run)' : ''}.`
+        )
+        if (dryRun) return 0
+        let currentDek: TenantDek | null | undefined
+        let updated = 0
+        for (const row of pending) {
+          const rawEmail = typeof row.email === 'string' ? row.email : String(row.email ?? '')
+          if (!rawEmail) continue
+          if (rotate && (!isEncryptedPayload(rawEmail) || !oldKms)) {
+            continue
           }
-          let oldDek = oldDekCache.get(scopeTenantId) ?? null
-          if (!oldDekCache.has(scopeTenantId)) {
-            oldDek = await oldKms.getTenantDek(scopeTenantId)
-            oldDekCache.set(scopeTenantId, oldDek)
+          let plainEmail = rawEmail
+          if (rotate && isEncryptedPayload(rawEmail) && oldKms) {
+            if (debug) {
+              console.log('[rotate-encryption-key] decrypting', {
+                userId: row.id,
+                tenantId: scopeTenantId,
+                organizationId: scopeOrganizationId,
+              })
+            }
+            let oldDek = oldDekCache.get(scopeTenantId) ?? null
+            if (!oldDekCache.has(scopeTenantId)) {
+              oldDek = await oldKms.getTenantDek(scopeTenantId)
+              oldDekCache.set(scopeTenantId, oldDek)
+            }
+            const maybeEmail = decryptWithOldKey(rawEmail, oldDek)
+            if (typeof maybeEmail !== 'string' || isEncryptedPayload(maybeEmail)) {
+              if (currentDek === undefined) currentDek = await encryptionService.getDek(scopeTenantId)
+              if (currentDek && decryptWithAesGcm(rawEmail, currentDek.key) !== null) continue
+              unrecoverableRows.push({ rowId: row.id, tenantId: scopeTenantId, organizationId: scopeOrganizationId })
+              continue
+            }
+            plainEmail = maybeEmail
           }
-          const maybeEmail = decryptWithOldKey(rawEmail, oldDek)
-          if (typeof maybeEmail !== 'string' || isEncryptedPayload(maybeEmail)) continue
-          plainEmail = maybeEmail
+          if (!plainEmail) continue
+          const encrypted = await encryptionService.encryptEntityPayload(
+            'auth:user',
+            { email: plainEmail },
+            scopeTenantId,
+            scopeOrganizationId,
+          )
+          const nextEmail = encrypted.email as string | undefined
+          if (nextEmail && nextEmail !== rawEmail) {
+            const nextEmailHash = encrypted.emailHash ?? computeEmailHash(plainEmail)
+            const result = await conn.execute(
+              `UPDATE ${qualifiedTable} SET email = ?, email_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ? AND organization_id = ? AND email IS NOT DISTINCT FROM ? AND email_hash IS NOT DISTINCT FROM ? RETURNING id`,
+              [nextEmail, nextEmailHash, row.id, scopeTenantId, scopeOrganizationId, row.email, row.email_hash],
+            )
+            if (!Array.isArray(result) || result.length !== 1) {
+              throw new Error('[internal] A row changed concurrently during auth encryption maintenance. The conflicting row was not overwritten; retry after stopping writers.')
+            }
+            updated += 1
+          }
         }
-        if (!plainEmail) continue
-        const encrypted = await encryptionService.encryptEntityPayload(
-          'auth:user',
-          { email: plainEmail },
-          scopeTenantId,
-          scopeOrganizationId,
-        )
-        const nextEmail = encrypted.email as string | undefined
-        if (nextEmail && nextEmail !== user.email) {
-          user.email = nextEmail as any
-          user.emailHash = (encrypted as any).emailHash ?? computeEmailHash(plainEmail)
-          em.persist(user)
-          updated += 1
-        }
+        return updated
       }
-      if (updated > 0) {
-        await em.flush()
-      }
-      return updated
-    }
 
-    if (tenantId && organizationId) {
-      const updated = await processScope(String(tenantId), String(organizationId))
-      if (!updated) {
-        console.log('All auth user emails already encrypted for the selected scope.')
+      if (tenantId && organizationId) {
+        await maintenance.assertLive()
+        const updated = await processScope(String(tenantId), String(organizationId))
+        reportUnrecoverableRows()
+        if (!updated) {
+          console.log('All auth user emails already encrypted for the selected scope.')
+        } else {
+          console.log(`Encrypted ${updated} auth user email(s).`)
+        }
+        return
+      }
+
+      const organizations = await em.find(Organization, {})
+      if (!organizations.length) {
+        console.log('No organizations found; nothing to encrypt.')
+        return
+      }
+      let total = 0
+      for (const org of organizations) {
+        const scopeTenantId = org.tenant?.id ? String(org.tenant.id) : org.tenant.id ? String(org.tenant.id) : null
+        const scopeOrganizationId = org.id ? String(org.id) : null
+        if (!scopeTenantId || !scopeOrganizationId) continue
+        await maintenance.assertLive()
+        total += await processScope(scopeTenantId, scopeOrganizationId)
+      }
+      reportUnrecoverableRows()
+      if (total > 0) {
+        console.log(`Encrypted ${total} auth user email(s) across all organizations.`)
       } else {
-        console.log(`Encrypted ${updated} auth user email(s).`)
+        console.log('All auth user emails already encrypted across all organizations.')
       }
-      return
-    }
-
-    const organizations = await em.find(Organization, {})
-    if (!organizations.length) {
-      console.log('No organizations found; nothing to encrypt.')
-      return
-    }
-    let total = 0
-    for (const org of organizations) {
-      const scopeTenantId = org.tenant?.id ? String(org.tenant.id) : org.tenant.id ? String(org.tenant.id) : null
-      const scopeOrganizationId = org.id ? String(org.id) : null
-      if (!scopeTenantId || !scopeOrganizationId) continue
-      total += await processScope(scopeTenantId, scopeOrganizationId)
-    }
-    if (total > 0) {
-      console.log(`Encrypted ${total} auth user email(s) across all organizations.`)
-    } else {
-      console.log('All auth user emails already encrypted across all organizations.')
-    }
+      },
+    )
   },
 }
 
 // will be exported at the bottom with all commands
 
 const addOrganization: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'add-org',
   async run(rest) {
     const args: Record<string, string> = {}
@@ -418,6 +471,7 @@ const addOrganization: ModuleCli = {
 const SETUP_USAGE = 'Usage: mercato auth setup --orgName <name> --email <email> --password <password> [--orgSlug <slug>] [--roles superadmin,admin,employee] [--skip-password-policy] [--include-demo-users] [--with-examples] [--json]'
 
 const setupApp: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'setup',
   async run(rest) {
     const args = parseArgs(rest)
@@ -447,9 +501,11 @@ const setupApp: ModuleCli = {
       args.skipPasswordPolicy ??
       args['allow-weak-password'] ??
       args.allowWeakPassword
-    const skipPasswordPolicy = typeof skipPasswordPolicyRaw === 'boolean'
+    const requestedSkipPasswordPolicy = typeof skipPasswordPolicyRaw === 'boolean'
       ? skipPasswordPolicyRaw
       : parseBooleanToken(typeof skipPasswordPolicyRaw === 'string' ? skipPasswordPolicyRaw : null) ?? false
+    const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+    const skipPasswordPolicy = requestedSkipPasswordPolicy && !isProduction
     const withExamplesRaw = args['with-examples'] ?? args.withExamples
     const withExamples = typeof withExamplesRaw === 'boolean'
       ? withExamplesRaw
@@ -467,7 +523,7 @@ const setupApp: ModuleCli = {
       process.exitCode = 2
       return
     }
-    if (!skipPasswordPolicy && !ensurePasswordPolicy(password)) {
+    if ((!skipPasswordPolicy || !isWithinPasswordByteLimit(password)) && !ensurePasswordPolicy(password)) {
       process.exitCode = 2
       return
     }
@@ -511,10 +567,13 @@ const setupApp: ModuleCli = {
     try {
       const modules = getCliModules()
       const result = await setupInitialTenant(em, {
+        container,
         orgName,
         orgSlug,
         roleNames,
-        primaryUser: { email, password, confirm: true },
+        primaryUser: skipPasswordPolicy
+          ? { email, hashedPassword: await getPasswordHasher().hash(password), confirm: true }
+          : { email, password, confirm: true },
         // Derived admin/employee demo accounts only land when the operator
         // explicitly opts in via --include-demo-users. Default-deny prevents
         // production deployments from silently seeding well-known emails.
@@ -628,6 +687,7 @@ function pickAdminSnapshot(
 }
 
 const listOrganizations: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'list-orgs',
   async run() {
     const { resolve } = await createRequestContainer()
@@ -661,6 +721,7 @@ const listOrganizations: ModuleCli = {
 }
 
 const listTenants: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'list-tenants',
   async run() {
     const { resolve } = await createRequestContainer()
@@ -687,6 +748,7 @@ const listTenants: ModuleCli = {
 }
 
 const listUsers: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'list-users',
   async run(rest) {
     const args: Record<string, string> = {}
@@ -755,6 +817,7 @@ const listUsers: ModuleCli = {
 }
 
 const setPassword: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'set-password',
   async run(rest) {
     const args: Record<string, string> = {}
@@ -788,14 +851,12 @@ const setPassword: ModuleCli = {
       return
     }
 
-    user.passwordHash = await hash(password, 10)
+    user.passwordHash = await getPasswordHasher().hash(password)
     await em.persist(user).flush()
 
     console.log(`✅ Password updated successfully for user: ${email}`)
   },
 }
-
-const CUSTOMER_ACCOUNTS_MODULE_ID = 'customer_accounts'
 
 /**
  * The portal half of the same sync.
@@ -819,7 +880,7 @@ async function syncCustomerRoleAcls(
   tenantId: string,
   modules: Module[],
 ): Promise<{ updatedRoleSlugs: string[]; addedFeatures: string[] } | null> {
-  if (!modules.some((mod) => mod.id === CUSTOMER_ACCOUNTS_MODULE_ID)) return null
+  if (!isModuleEnabled('customer_accounts', modules)) return null
   // Imported lazily so a portal-less deployment never loads the module's entities.
   const { ensureDefaultCustomerRoleAcls } = await import(
     '@open-mercato/core/modules/customer_accounts/lib/customerRoleAcls'
@@ -827,7 +888,69 @@ async function syncCustomerRoleAcls(
   return ensureDefaultCustomerRoleAcls(em, tenantId, modules)
 }
 
+type TenantCacheInvalidator = { invalidateTenantCache?: (tenantId: string) => Promise<void> }
+type TagDeletingCache = { deleteByTags?: (tags: string[]) => Promise<unknown> }
+
+function resolveOptional<T>(resolve: (name: string) => unknown, name: string): T | null {
+  try {
+    return (resolve(name) as T | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
+async function runCacheInvalidation(tenantId: string, label: string, step: () => Promise<unknown>): Promise<void> {
+  try {
+    await step()
+  } catch (err) {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'auth',
+      code: 'auth.sync_role_acls_cache_invalidation_failed',
+      attributes: { tenantId, cache: label },
+    })
+    console.warn(
+      `⚠️  Role ACLs synced for tenant ${tenantId}, but the ${label} cache could not be invalidated; ` +
+        'run `mercato configs cache purge --all` or wait for the cache TTL.',
+      err,
+    )
+  }
+}
+
+/**
+ * The sync writes `role_acls` (and portal role ACLs) directly, outside the ACL
+ * commands, so it has to drop the cached grants itself — the same invalidation
+ * `auth.acl.updateRole` runs. Without it the running app keeps serving the old
+ * feature set until the RBAC entry expires.
+ *
+ * Each cache is invalidated on its own, so one failure does not skip the
+ * others. The portal cache is invalidated on every run while the portal module
+ * is enabled, not only when this run changed rows: a re-run must be able to
+ * repair grants that an earlier run committed but failed to invalidate.
+ */
+async function invalidateSyncedRoleAclCaches(
+  resolve: (name: string) => unknown,
+  tenantId: string,
+  portalEnabled: boolean,
+): Promise<void> {
+  const rbacService = resolveOptional<TenantCacheInvalidator>(resolve, 'rbacService')
+  if (typeof rbacService?.invalidateTenantCache === 'function') {
+    await runCacheInvalidation(tenantId, 'RBAC', () => rbacService.invalidateTenantCache!(tenantId))
+  }
+  // Sidebar nav caches are tagged by tenant RBAC, as in auth.acl.updateRole.
+  const cache = resolveOptional<TagDeletingCache>(resolve, 'cache')
+  if (typeof cache?.deleteByTags === 'function') {
+    await runCacheInvalidation(tenantId, 'navigation', () => cache.deleteByTags!([`rbac:tenant:${tenantId}`]))
+  }
+  if (portalEnabled) {
+    const customerRbacService = resolveOptional<TenantCacheInvalidator>(resolve, 'customerRbacService')
+    if (typeof customerRbacService?.invalidateTenantCache === 'function') {
+      await runCacheInvalidation(tenantId, 'portal RBAC', () => customerRbacService.invalidateTenantCache!(tenantId))
+    }
+  }
+}
+
 const syncRoleAcls: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'sync-role-acls',
   async run(rest) {
     const args: Record<string, string> = {}
@@ -881,16 +1004,38 @@ const syncRoleAcls: ModuleCli = {
       }
     }
 
+    const failedTenants: Array<{ tenantId: string; message: string }> = []
     for (const tenantId of targetTenantIds) {
-      await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
-      await ensureCustomRoleAcls(em, tenantId, modules)
-      const portal = await syncCustomerRoleAcls(em, tenantId, modules)
-      console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
-      if (portal && portal.addedFeatures.length) {
-        console.log(
-          `   ↳ portal roles ${portal.updatedRoleSlugs.join(', ')} gained ${portal.addedFeatures.join(', ')}`,
-        )
+      try {
+        await ensureDefaultRoleAcls(em, tenantId, modules, { includeSuperadminRole })
+        await ensureCustomRoleAcls(em, tenantId, modules)
+        const portal = await syncCustomerRoleAcls(em, tenantId, modules)
+        // `portal` is null only when customer_accounts is disabled.
+        await invalidateSyncedRoleAclCaches(resolve, tenantId, portal !== null)
+        console.log(`✅ Synced role ACLs for tenant ${tenantId}`)
+        if (portal && portal.addedFeatures.length) {
+          console.log(
+            `   ↳ portal roles ${portal.updatedRoleSlugs.join(', ')} gained ${portal.addedFeatures.join(', ')}`,
+          )
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        failedTenants.push({ tenantId, message })
+        console.error(`❌ Failed to sync role ACLs for tenant ${tenantId}: ${message}`)
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'auth',
+          code: 'auth.sync_role_acls_tenant_failed',
+          attributes: { tenantId },
+        })
+        em.clear()
       }
+    }
+    if (failedTenants.length) {
+      console.error(`❌ Role ACL sync failed for ${failedTenants.length} of ${targetTenantIds.length} tenant(s):`)
+      for (const failure of failedTenants) {
+        console.error(`   ↳ ${failure.tenantId}: ${failure.message}`)
+      }
+      process.exitCode = 1
     }
   },
 }

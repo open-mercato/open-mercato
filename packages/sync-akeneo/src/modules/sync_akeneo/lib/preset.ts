@@ -7,6 +7,7 @@ import type { CredentialsService } from '@open-mercato/core/modules/integrations
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
+import { areSalesChannelsAvailable } from './salesChannelsAvailability'
 import { createAkeneoClient } from './client'
 import { inferAkeneoProductMapping } from './inference'
 import {
@@ -382,15 +383,17 @@ async function loadLocalDiscoveryContext(em: EntityManager, scope: IntegrationSc
   priceKinds: PriceKindOption[]
 }> {
   const [channels, priceKinds] = await Promise.all([
-    findWithDecryption(em, SalesChannel, {
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      deletedAt: null,
-      isActive: true,
-    }, {
-      fields: ['code', 'name'],
-      orderBy: { name: 'asc' },
-    }, scope),
+    areSalesChannelsAvailable(em)
+      ? findWithDecryption(em, SalesChannel, {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+        isActive: true,
+      }, {
+        fields: ['code', 'name'],
+        orderBy: { name: 'asc' },
+      }, scope)
+      : Promise.resolve<SalesChannel[]>([]),
     findWithDecryption(em, CatalogPriceKind, {
       tenantId: scope.tenantId,
       deletedAt: null,

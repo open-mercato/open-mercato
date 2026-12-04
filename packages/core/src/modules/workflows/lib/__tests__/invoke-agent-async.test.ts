@@ -28,11 +28,18 @@ jest.mock('../workflow-executor', () => ({
 }))
 
 import {
+  executeActivity,
   executeInvokeAgent,
   INVOKE_AGENT_SIGNAL_NAME,
   type ActivityContext,
 } from '../activity-executor'
 import { handleInvokeAgentJob } from '../activity-worker-handler'
+import {
+  INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
+  INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+  INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+  resolveWorkflowFailureMessage,
+} from '../workflow-failure-message'
 import type { WorkflowActivityJobInvokeAgent } from '../activity-queue-types'
 import { StepInstance, WorkflowInstance } from '../../data/entities'
 import type { StepInstanceStatus } from '../../data/entities'
@@ -82,6 +89,26 @@ beforeEach(() => {
 })
 
 describe('executeInvokeAgent (enqueue + park)', () => {
+  it('does not retry an invoke-agent activity without a traceable principal', async () => {
+    const context = makeContext()
+    context.workflowInstance.metadata = {}
+    const em = { findOne: jest.fn().mockResolvedValue(null) } as unknown as EntityManager
+    const container = {
+      resolve: jest.fn((name: string) => name === 'em' ? em : {}),
+    } as unknown as AwilixContainer
+
+    const result = await executeActivity(em, container, {
+      activityId: 'invoke',
+      activityName: 'Invoke',
+      activityType: 'INVOKE_AGENT',
+      config: { agentId: 'claims.liability.policy_check', input: {}, onResult: { alwaysAsk: true } },
+      retryPolicy: { maxAttempts: 3, initialIntervalMs: 1, backoffCoefficient: 1, maxIntervalMs: 1 },
+    }, context)
+
+    expect(result).toMatchObject({ success: false, retryCount: 1, error: expect.stringContaining('no traceable user') })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
   it('enqueues an invoke_agent job and parks the step on the proposal-ready signal', async () => {
     const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
 
@@ -108,6 +135,108 @@ describe('executeInvokeAgent (enqueue + park)', () => {
     })
   })
 
+  it('passes business context to the generated single-agent activity and preserves explicitly mapped inputs', async () => {
+    const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
+    const context = { ...makeContext(), workflowContext: { claimId: 'claim-1', __trigger: { private: true } } }
+
+    await executeInvokeAgent(
+      { agentId: 'a', inputFromWorkflowContext: true, onResult: { alwaysAsk: true } },
+      context,
+      container,
+    )
+    await executeInvokeAgent(
+      { agentId: 'a', input: { orderId: 'mapped' }, inputFromWorkflowContext: true, onResult: { alwaysAsk: true } },
+      context,
+      container,
+    )
+    await executeInvokeAgent(
+      { agentId: 'a', input: {}, onResult: { alwaysAsk: true } },
+      context,
+      container,
+    )
+
+    expect(enqueueMock.mock.calls.map(([job]) => (job as WorkflowActivityJobInvokeAgent).input)).toEqual([
+      { claimId: 'claim-1' },
+      { orderId: 'mapped' },
+      {},
+    ])
+  })
+
+  it('refuses to queue an event-triggered activity without a workflow definition grant', async () => {
+    const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
+    const context = makeContext()
+    context.workflowInstance.metadata = {
+      initiatedBy: 'trigger:deal-created',
+      labels: { trigger_id: 'deal-created' },
+    }
+
+    await expect(executeInvokeAgent(
+      { agentId: 'a', input: {}, onResult: { alwaysAsk: true } },
+      context,
+      container,
+    )).rejects.toMatchObject({
+      code: INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
+      message: INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+    })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('carries the step callSettings on the job and omits them when the step declares none', async () => {
+    const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
+    await executeInvokeAgent(
+      {
+        agentId: 'claims.liability.policy_check',
+        input: {},
+        onResult: { alwaysAsk: true },
+        callSettings: { temperature: 0, seed: 9 },
+      },
+      makeContext(),
+      container,
+    )
+    await executeInvokeAgent(
+      { agentId: 'claims.liability.policy_check', input: {}, onResult: { alwaysAsk: true } },
+      makeContext(),
+      container,
+    )
+    const [withSettings] = enqueueMock.mock.calls[0] as [WorkflowActivityJobInvokeAgent]
+    const [withoutSettings] = enqueueMock.mock.calls[1] as [WorkflowActivityJobInvokeAgent]
+    expect(withSettings.callSettings).toEqual({ temperature: 0, seed: 9 })
+    expect(withoutSettings).not.toHaveProperty('callSettings')
+  })
+
+  it('passes callSettings to the bridge on the inline parallel-branch path', async () => {
+    const invokeAgentForWorkflow = jest.fn().mockResolvedValue({ kind: 'research', data: {} })
+    const container = {
+      resolve: jest.fn((name: string) => (name === 'agentWorkflowBridge' ? { invokeAgentForWorkflow } : {})),
+    } as unknown as AwilixContainer
+    await executeInvokeAgent(
+      { agentId: 'a', input: {}, onResult: { alwaysAsk: true }, callSettings: { topK: 40 } },
+      { ...makeContext(), branchInstanceId: 'branch-1' },
+      container,
+    )
+    expect(enqueueMock).not.toHaveBeenCalled()
+    const [args] = invokeAgentForWorkflow.mock.calls[0] as [{ ctx: Record<string, unknown> }]
+    expect(args.ctx.callSettings).toEqual({ topK: 40 })
+    expect(args.ctx.tenantId).toBe(tenantId)
+    expect(args.ctx.organizationId).toBe(organizationId)
+  })
+
+  it.each([
+    ['providerOptions', { providerOptions: { openai: { store: true } } }],
+    ['an unknown key', { notASetting: 1 }],
+    ['an out-of-range temperature', { temperature: 5 }],
+  ])('refuses a step whose callSettings carry %s, before enqueueing', async (_label, callSettings) => {
+    const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
+    await expect(
+      executeInvokeAgent(
+        { agentId: 'a', input: {}, onResult: { alwaysAsk: true }, callSettings },
+        makeContext(),
+        container,
+      ),
+    ).rejects.toThrow(/INVOKE_AGENT config invalid: callSettings/)
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
   it('fails fast when agent_orchestrator is not installed', async () => {
     const container = { resolve: jest.fn(() => { throw new Error('not registered') }) } as unknown as AwilixContainer
     await expect(
@@ -122,6 +251,26 @@ describe('executeInvokeAgent (enqueue + park)', () => {
 })
 
 describe('handleInvokeAgentJob (run agent off-transaction + resume)', () => {
+  it('fails a previously enqueued event-triggered job carrying a trigger marker instead of a grant principal', async () => {
+    const { em, container, invokeAgentForWorkflow } = makeDeps({
+      id: 'instance-1',
+      status: 'PAUSED',
+      currentStepId: stepId,
+      tenantId,
+      organizationId,
+    })
+    em.flush = jest.fn()
+    await handleInvokeAgentJob(em, container, { ...makeJob(), userId: 'trigger:deal-created' })
+
+    expect(invokeAgentForWorkflow).not.toHaveBeenCalled()
+    expect(completeWorkflowMock).toHaveBeenCalledWith(
+      em, container, 'instance-1', 'FAILED', {
+        error: `INVOKE_AGENT step ${stepId} failed: ${INVOKE_AGENT_TRIGGER_GRANT_FALLBACK}`,
+        details: { agentId: makeJob().agentId, stepId, code: INVOKE_AGENT_TRIGGER_GRANT_REQUIRED },
+      },
+    )
+  })
+
   function makeStepAttempt(status: StepInstanceStatus = 'ACTIVE') {
     return { id: 'step-instance-1', workflowInstanceId: 'instance-1', stepId, status }
   }
@@ -263,6 +412,18 @@ describe('handleInvokeAgentJob (run agent off-transaction + resume)', () => {
     expect(options.payload[`${stepId}_agent`]).toEqual({ coverage: 'OC' })
   })
 
+  it('forwards the job callSettings to the bridge ctx', async () => {
+    const { em, container, invokeAgentForWorkflow } = makeDeps(
+      { id: 'instance-1', currentStepId: stepId, status: 'PAUSED', tenantId, organizationId },
+      { kind: 'research', data: {} },
+    )
+    await handleInvokeAgentJob(em, container, { ...makeJob(), callSettings: { maxOutputTokens: 64 } })
+    const [args] = invokeAgentForWorkflow.mock.calls[0] as [{ ctx: Record<string, unknown> }]
+    expect(args.ctx.callSettings).toEqual({ maxOutputTokens: 64 })
+    expect(args.ctx.tenantId).toBe(tenantId)
+    expect(args.ctx.organizationId).toBe(organizationId)
+  })
+
   it('resumes via signal with the proposal payload for an auto_approved outcome', async () => {
     const { em, container } = makeDeps(
       { id: 'instance-1', currentStepId: stepId, status: 'PAUSED', tenantId, organizationId },
@@ -330,5 +491,53 @@ describe('handleInvokeAgentJob (run agent off-transaction + resume)', () => {
     const [, , instanceId, status] = completeWorkflowMock.mock.calls[0]
     expect(instanceId).toBe('instance-1')
     expect(status).toBe('FAILED')
+  })
+
+  it('records the typed reason of a coded agent failure on the failed step and instance', async () => {
+    const denial = Object.assign(new Error('[internal] invoker may not run agent "claims.liability.policy_check"'), {
+      code: 'agent_invoke_denied',
+      agentId: 'claims.liability.policy_check',
+    })
+    const invokeAgentForWorkflow = jest.fn().mockRejectedValue(denial)
+    const stepAttempt: Record<string, unknown> = makeStepAttempt()
+    const em = {
+      findOne: jest.fn(async (entity: unknown) => {
+        if (entity === StepInstance) return stepAttempt
+        return { id: 'instance-1', currentStepId: stepId, status: 'PAUSED', tenantId, organizationId }
+      }),
+      flush: jest.fn(),
+    } as unknown as EntityManager
+    const container = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'agentWorkflowBridge') return { invokeAgentForWorkflow }
+        throw new Error(`unexpected resolve(${name})`)
+      }),
+    } as unknown as AwilixContainer
+
+    await expect(handleInvokeAgentJob(em, container, makeJob())).resolves.toBeUndefined()
+    expect(stepAttempt.status).toBe('FAILED')
+    expect(stepAttempt.errorData).toMatchObject({ agentId: 'claims.liability.policy_check', code: 'agent_invoke_denied' })
+    const [, , , status, result] = completeWorkflowMock.mock.calls[0]
+    expect(status).toBe('FAILED')
+    expect(result).toMatchObject({ details: { code: 'agent_invoke_denied' } })
+  })
+})
+
+describe('workflow grant failure presentation', () => {
+  it('uses the viewer translation only for the known structured error', () => {
+    const translate = jest.fn(() => 'Translated grant guidance')
+    const raw = 'Activity failed: ' + INVOKE_AGENT_TRIGGER_GRANT_FALLBACK
+
+    expect(resolveWorkflowFailureMessage(raw, { code: INVOKE_AGENT_TRIGGER_GRANT_REQUIRED }, translate))
+      .toBe('Translated grant guidance')
+    expect(translate).toHaveBeenCalledWith(
+      INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
+      INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
+    )
+    expect(resolveWorkflowFailureMessage(raw, null, translate)).toBe(raw)
+    expect(resolveWorkflowFailureMessage(raw, { code: 'agent_invoke_denied' }, translate)).toBe(raw)
+    expect(resolveWorkflowFailureMessage(null, { code: INVOKE_AGENT_TRIGGER_GRANT_REQUIRED }, translate))
+      .toBeNull()
+    expect(translate).toHaveBeenCalledTimes(1)
   })
 })

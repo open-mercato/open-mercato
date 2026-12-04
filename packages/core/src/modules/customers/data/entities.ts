@@ -1,13 +1,21 @@
-import { Collection, OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, ManyToOne, OneToMany, OneToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Collection, DateType, OptionalProps, type EventArgs } from '@mikro-orm/core'
+import { BeforeCreate, BeforeUpdate, Entity, Index, ManyToOne, OneToMany, OneToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 import type { DictionaryEntrySortMode } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import type { CalendarEventTypeBehavior } from '../calendar-event-types'
+import type { InteractionBodyFormat } from './validators'
+import { hashPersonPhoneDigits } from '../lib/personPhoneLookup'
 
 export type CustomerEntityKind = 'person' | 'company'
 export type CustomerAddressFormat = 'line_first' | 'street_first'
 
 @Entity({ tableName: 'customer_entities' })
+@Index({ name: 'customer_entities_primary_email_hash_idx', properties: ['tenantId', 'organizationId', 'primaryEmailHash'] })
 @Index({ name: 'customer_entities_org_tenant_kind_idx', properties: ['organizationId', 'tenantId', 'kind'] })
+@Index({
+  name: 'customer_entities_phone_digits_hash_org_idx',
+  properties: ['primaryPhoneDigitsHash', 'organizationId'],
+})
 @Index({
   name: 'idx_ce_tenant_org_person_id',
   expression:
@@ -29,7 +37,7 @@ export type CustomerAddressFormat = 'line_first' | 'street_first'
     `create index "idx_ce_tenant_person_id" on "customer_entities" ("tenant_id", "id") where deleted_at is null and kind = 'person'`,
 })
 export class CustomerEntity {
-  [OptionalProps]?: 'isActive' | 'createdAt' | 'updatedAt' | 'deletedAt'
+  [OptionalProps]?: 'isActive' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'primaryEmailHash'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -52,11 +60,39 @@ export class CustomerEntity {
   @Property({ name: 'owner_user_id', type: 'uuid', nullable: true })
   ownerUserId?: string | null
 
+  @Property({ name: 'created_by_user_id', type: 'uuid', nullable: true })
+  createdByUserId?: string | null
+
   @Property({ name: 'primary_email', type: 'text', nullable: true })
   primaryEmail?: string | null
 
+  @Property({ name: 'primary_email_hash', type: 'text', nullable: true, hidden: true })
+  primaryEmailHash: string | null = null
+
   @Property({ name: 'primary_phone', type: 'text', nullable: true })
   primaryPhone?: string | null
+
+  @Property({ name: 'primary_phone_digits_hash', type: 'text', nullable: true, hidden: true })
+  primaryPhoneDigitsHash?: string | null
+
+  @BeforeCreate()
+  setPrimaryPhoneDigitsHash(): void {
+    this.primaryPhoneDigitsHash = this.kind === 'person'
+      ? hashPersonPhoneDigits(this.primaryPhone, this.organizationId)
+      : null
+  }
+
+  @BeforeUpdate()
+  updatePrimaryPhoneDigitsHash({ changeSet }: EventArgs<CustomerEntity>): void {
+    const payload = changeSet?.payload
+    if (payload && (
+      Object.hasOwn(payload, 'primaryPhone')
+      || Object.hasOwn(payload, 'organizationId')
+      || Object.hasOwn(payload, 'kind')
+    )) {
+      this.setPrimaryPhoneDigitsHash()
+    }
+  }
 
   @Property({ name: 'status', type: 'text', nullable: true })
   status?: string | null
@@ -215,7 +251,7 @@ export class CustomerPersonProfile {
     `create unique index "customer_person_company_links_active_unique" on "customer_person_company_links" ("person_entity_id", "company_entity_id") where "deleted_at" is null`,
 })
 export class CustomerPersonCompanyLink {
-  [OptionalProps]?: 'isPrimary' | 'createdAt' | 'updatedAt' | 'deletedAt'
+  [OptionalProps]?: 'isPrimary' | 'employmentStatus' | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -228,6 +264,12 @@ export class CustomerPersonCompanyLink {
 
   @Property({ name: 'is_primary', type: 'boolean', default: false })
   isPrimary: boolean = false
+
+  @Property({ name: 'employment_status', type: 'text', default: 'active' })
+  employmentStatus: 'active' | 'ended' = 'active'
+
+  @Property({ name: 'employment_ended_on', type: DateType, nullable: true })
+  employmentEndedOn?: string | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
@@ -246,14 +288,16 @@ export class CustomerPersonCompanyLink {
 }
 
 @Entity({ tableName: 'customer_companies' })
+@Index({ name: 'customer_companies_domain_hash_idx', properties: ['tenantId', 'organizationId', 'domainHash'] })
 @Index({ name: 'customer_companies_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
+@Index({ name: 'customer_companies_parent_company_idx', properties: ['parentCompanyId', 'tenantId', 'organizationId'] })
 @Index({
   name: 'idx_customer_companies_entity_id',
   expression:
     `create index "idx_customer_companies_entity_id" on "customer_companies" ("entity_id")`,
 })
 export class CustomerCompanyProfile {
-  [OptionalProps]?: 'createdAt' | 'updatedAt'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'domainHash'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -273,6 +317,9 @@ export class CustomerCompanyProfile {
   @Property({ name: 'domain', type: 'text', nullable: true })
   domain?: string | null
 
+  @Property({ name: 'domain_hash', type: 'text', nullable: true, hidden: true })
+  domainHash: string | null = null
+
   @Property({ name: 'website_url', type: 'text', nullable: true })
   websiteUrl?: string | null
 
@@ -282,7 +329,7 @@ export class CustomerCompanyProfile {
   @Property({ name: 'size_bucket', type: 'text', nullable: true })
   sizeBucket?: string | null
 
-  @Property({ name: 'annual_revenue', type: 'numeric', precision: 16, scale: 2, nullable: true })
+  @Property({ name: 'annual_revenue', type: ExactDecimalType, columnType: 'numeric', nullable: true })
   annualRevenue?: string | null
 
   @Property({ name: 'tax_id', type: 'text', nullable: true })
@@ -300,6 +347,14 @@ export class CustomerCompanyProfile {
   })
   entity!: CustomerEntity
 
+  @ManyToOne(() => CustomerEntity, {
+    fieldName: 'parent_company_id',
+    nullable: true,
+    mapToPk: true,
+    deleteRule: 'restrict',
+    updateRule: 'cascade',
+  })
+  parentCompanyId?: string | null
 }
 
 @Entity({ tableName: 'customer_deals' })
@@ -338,7 +393,7 @@ export class CustomerDeal {
   @Property({ name: 'pipeline_stage_id', type: 'uuid', nullable: true })
   pipelineStageId?: string | null
 
-  @Property({ name: 'value_amount', type: 'numeric', precision: 14, scale: 2, nullable: true })
+  @Property({ name: 'value_amount', type: ExactDecimalType, columnType: 'numeric', nullable: true })
   valueAmount?: string | null
 
   @Property({ name: 'value_currency', type: 'text', nullable: true })
@@ -352,6 +407,9 @@ export class CustomerDeal {
 
   @Property({ name: 'owner_user_id', type: 'uuid', nullable: true })
   ownerUserId?: string | null
+
+  @Property({ name: 'created_by_user_id', type: 'uuid', nullable: true })
+  createdByUserId?: string | null
 
   @Property({ name: 'source', type: 'text', nullable: true })
   source?: string | null
@@ -595,6 +653,9 @@ export class CustomerInteraction {
   @Property({ name: 'body', type: 'text', nullable: true })
   body?: string | null
 
+  @Property({ name: 'body_format', type: 'text', nullable: true })
+  bodyFormat?: InteractionBodyFormat | null
+
   /**
    * UUID pointing at `communication_channels.message_channel_link.id`.
    * Set only for rows where `interactionType === 'email'`.
@@ -785,6 +846,18 @@ export class CustomerAddress {
 
   @Property({ name: 'name', type: 'text', nullable: true })
   name?: string | null
+
+  /**
+   * Contact details that belong to the address book entry, additive per
+   * `.ai/specs/2026-08-10-address-contact-and-tax-fields.md` Phase 3: who to
+   * call about a delivery to this address. No tax-id column here — the
+   * customer entity stays master of that identifier.
+   */
+  @Property({ name: 'recipient_name', type: 'text', nullable: true })
+  recipientName?: string | null
+
+  @Property({ name: 'phone', type: 'text', nullable: true })
+  phone?: string | null
 
   @Property({ name: 'purpose', type: 'text', nullable: true })
   purpose?: string | null
