@@ -168,6 +168,42 @@ describe('TranslationManager guarded mutations (#3316)', () => {
       }) })))
   })
 
+  it.each(['PUT', 'DELETE'])('recovers the editor version when the first read after a successful %s fails', async (firstMethod) => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let version = 'initial'
+    let name = 'Original'
+    let failNextRead = false
+    const attempts: Array<[string, string]> = []
+    const fallback = apiCallMock.getMockImplementation()
+    apiCallMock.mockImplementation(async (url, init) => {
+      if (!url.startsWith('/api/translations/catalog')) return fallback?.(url, init)
+      if (!init?.method) {
+        if (failNextRead) { failNextRead = false; throw new Error('Read unavailable') }
+        return name ? { ok: true, result: { translations: { en: { name } }, editorVersion: version } }
+          : { ok: false, response: new Response(null, { status: 404 }) }
+      }
+      const submittedVersion = init.headers['x-om-translation-editor-version']
+      attempts.push([init.method, submittedVersion])
+      if (submittedVersion !== version) throw new Error('Stale editor version')
+      name = init.method === 'DELETE' ? '' : JSON.parse(init.body).en.name
+      version = name ? 'updated' : 'absent'
+      failNextRead = attempts.length === 1
+      return { ok: true }
+    })
+    renderWithProviders(<TranslationManager mode="embedded" entityType="catalog:product" recordId="rec-1"
+      translatableFields={['name']} />, { queryClient })
+    const input = await screen.findByDisplayValue('Original')
+    fireEvent.change(input, { target: { value: firstMethod === 'DELETE' ? '' : 'First edit' } })
+    fireEvent.click(screen.getByTestId('translations-save'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    const recovered = await screen.findByRole('textbox')
+    expect(recovered).toHaveValue(name)
+    fireEvent.change(recovered, { target: { value: 'Next edit' } })
+    fireEvent.click(screen.getByTestId('translations-save'))
+    await waitFor(() => expect(attempts).toEqual([[firstMethod, 'initial'], ['PUT', firstMethod === 'DELETE' ? 'absent' : 'updated']]))
+    expect(name).toBe('Next edit')
+  })
+
   it('refreshes the draft version after a transient error is retried by the guarded hook', async () => {
     mockUseRealGuard = true
     let retry: BackendMutationErrorEventDetail['retryMutation']

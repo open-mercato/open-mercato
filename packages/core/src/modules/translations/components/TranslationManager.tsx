@@ -331,8 +331,10 @@ export function TranslationManager({
         onSuccess: async () => {
           if (!isCurrentDraft()) return
           const refreshed = await refetchTranslation()
-          if (!isCurrentDraft() || refreshed.isError) return
-          persistedRef.current = refreshed.data ?? null
+          if (!isCurrentDraft()) return
+          // The write committed even if this GET failed. A clean editor can
+          // adopt the new baseline when the operator retries the failed read.
+          if (!refreshed.isError) persistedRef.current = refreshed.data ?? null
           hasUserEditedRef.current = false
           setHasUserEdited(false)
           flash(removed
