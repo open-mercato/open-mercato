@@ -1,5 +1,7 @@
 # CRM Company Relationships
 
+**Date:** 2026-10-26 · **Status:** Implemented (pending upstream review) · **Depends on:** `2026-10-22-crm-company-hierarchy.md` (#7700, shipped in #11578)
+
 ## 📝 TLDR
 
 Let CRM users record typed relationships between two companies. Each tenant/organization defines its own **relationship types**. A type has a name and a **dependency type**: `parent_child` (directional; each side has its own label, e.g. "Parent company" / "Subsidiary") or `equal` (symmetric, one label, e.g. "Partner"). A new **Relationships** tab on the v2 company detail page lists the company's direct relationships and lets users add, edit and remove them. Corporate parentage is **not** duplicated here: the single canonical parent is `CustomerCompanyProfile.parentCompanyId` from `2026-10-22-crm-company-hierarchy.md`, and the tab shows it read-only above the typed links. Everything stays inside the `customers` module.
@@ -9,6 +11,23 @@ Let CRM users record typed relationships between two companies. Each tenant/orga
 - **Module:** `packages/core/src/modules/customers` (the reference CRUD module).
 - **Surfaces touched:** two new entities plus migration, two CRUD APIs, one read API scoped to a company, one settings section, one new tab on `backend/customers/companies-v2/[id]`, and an extra blocker in the company delete command.
 - **Out of scope (deferred):** corporate/ownership hierarchy (owned by `2026-10-22-crm-company-hierarchy.md`; this spec only displays it read-only), hierarchy tree / corporate-group view, extra fields on a relationship (notes, dates, custom fields), the classic `companies/[id]` page, person↔person and person↔company relationships, AI tools, fulltext search over relationships.
+
+## Pre-implementation audit — 2026-12-02
+
+Audited against the hierarchy branch (stacked on `upstream/main` `8f477e3f83`). No open upstream PR or issue implements company relationships (#9503 merged this spec, #8007 was a closed spec PR). No entity, table, route, event or i18n key collides with `2026-10-22-crm-company-relationship-types.md` (`CustomerCompanyRelationshipType` is still unimplemented and unused). Verdict: **conditional** — implementable once the gaps below are closed; each one is resolved in this spec with a conservative default.
+
+| # | Finding | Resolution |
+|---|---|---|
+| A1 | The spec mixes two i18n namespaces (`customers.company_link_types.*` and `customers.companyLinkTypes.*`). | i18n keys use `customers.companyLinkTypes.*` and `customers.companyLinks.*` (the module's camelCase key style); command ids stay `customers.company_link_types.*` / `customers.company_links.*`, event ids `customers.company_link_type.*` / `customers.company_link.*`. |
+| A2 | `createCompanyCommand.undo` also hard-deletes the company row, but only `deleteCompanyCommand` was given the relationships blocker, so undoing a company create after a link was added would fail on the FK. | Both company-removing paths lock the company row, refuse while active relationships exist (`relationships` blocker) and hard-delete soft-deleted relationship rows in the same transaction. |
+| A3 | Error bodies had no machine-readable code. | Every relationship error returns `{ error: <translated>, code }` with a stable code (table under *API Contracts*). |
+| A4 | Undo of a create had no defined row fate. | Undo of a type or relationship create soft-deletes the row (type: refused with `inUse` while active relationships use it); redo restores the same id and re-runs every invariant under the same locks. |
+| A5 | The hierarchy branch already ships a dedicated **Hierarchy** tab, and the parent is edited in the details form. | The Relationships tab keeps a compact read-only *Corporate hierarchy* group (parent + first page of direct children) and its single action opens the existing Hierarchy tab, which links to the form. No second editor. |
+| A6 | TC-CRM-REL-011 asked for 1,001 links and a 2,001st insert (≈ 4,000 API fixtures) in an ephemeral run. | The integration case crosses one read batch with 260 links (batch size 250); the 2,000-link cap is proven by command unit tests with a stubbed count. |
+| A7 | `GET /company-links?companyId=` needs an OR across two columns that the query engine filter DSL cannot express. | The route narrows the list to the ids where the company is either side (at most `MAX_COMPANY_LINKS`, so bounded) before the generic list runs. |
+| A8 | `usageCount` semantics were implicit. | Counts active (not soft-deleted) relationships of the type in the caller's scope. |
+| A9 | `relationshipsCount` had no data source without an extra request on every page load. | The section reports its unfiltered `total` once loaded; the badge shows from then on (no extra request). |
+| A10 | Route hydration/keyboard tests, `yarn check:client-boundaries:fail` and production bundle comparison need a full app build. | Component tests cover keyboard submit/cancel; the bundle comparison and client-boundary check are listed as not run in the implementation report. |
 
 ## 📝 Problem Statement
 
@@ -24,7 +43,7 @@ The CRM links people to companies (`customer_person_company_links`) and deals to
    - **one parent per company per `parent_child` type**;
    - **no cycles** within a `parent_child` type;
    - both companies are in the same tenant and organization as the relationship.
-4. **Relationships tab** (v2 company page only): a flat list of the company's direct relationships, each shown from the viewed company's point of view ("Parent company: Acme Holding", "Subsidiary: Acme Retail", "Partner: Foo Ltd"), with search, a type filter and pagination over the complete set (no truncated candidate window — see the read contract below). Adding reuses `LinkEntityDialog` + `companyAdapter`; editing and deleting are row actions. Above the typed links, a read-only **Corporate hierarchy** group shows the canonical parent and direct children from `GET /api/customers/companies/{id}/hierarchy` (hierarchy spec), with a link to the company form that owns that field.
+4. **Relationships tab** (v2 company page only): a flat list of the company's direct relationships, each shown from the viewed company's point of view ("Parent company: Acme Holding", "Subsidiary: Acme Retail", "Partner: Foo Ltd"), with search, a type filter and pagination over the complete set (no truncated candidate window — see the read contract below). Adding reuses `LinkEntityDialog` + `companyAdapter`; editing and deleting are row actions. Above the typed links, a read-only **Corporate hierarchy** group shows the canonical parent and direct children from `GET /api/customers/companies/{id}/hierarchy` (hierarchy spec), with an "Open hierarchy" action that switches to the Hierarchy tab and a hint that the parent is set on the company form.
 5. **Seeded defaults** per tenant/org in `setup.ts` → `seedDefaults`: **"Partner"** (`equal`) only. There is no seeded "Corporate group" type: corporate parentage has exactly one home (`CustomerCompanyProfile.parentCompanyId`), and seeding a second, unrelated `parent_child` data path would let the hierarchy picker and this tab disagree. Names and labels are resolved through `resolveTranslations()` at seed time (locale keys under `customers.companyLinkTypes.defaults.*`); after seeding they are ordinary user-editable data, and tenants may add their own descriptive `parent_child` types (for example "Franchisor" / "Franchisee") that never write the corporate hierarchy.
 
 ### Alternatives considered
@@ -42,7 +61,7 @@ Two earlier CRM specs already own the concepts this feature might otherwise re-i
 - **Company classification (`2026-10-22-crm-company-relationship-types.md`, #7700)** already specifies `CustomerCompanyRelationshipType` / `customer_company_relationship_types` as a *per-company assignment* (`company_id` + dictionary token) used to classify an account as customer, supplier or partner. This spec therefore does **not** reuse that name: the tenant-level type dictionary here is `CustomerCompanyLinkType` / `customer_company_link_types`, the pair rows are `CustomerCompanyLink` / `customer_company_links`, and the routes, commands, events and i18n keys follow the same `Link*` identity (`/api/customers/company-link-types`, `/api/customers/company-links`, `customers.company_link_types.*`, `customers.company_link_type.*`). User-facing copy still says "relationship" / "relationship type"; only the implementation identity differs, which is what keeps entity discovery, migrations and readers of the classification spec unambiguous. This feature neither reads nor writes classification assignments, and the two capabilities can ship in either order.
 - **Corporate hierarchy (`2026-10-22-crm-company-hierarchy.md`, #7700)** already specifies the single canonical parent: `CustomerCompanyProfile.parentCompanyId` / `parent_company_id`, with its own parent picker, hierarchy route and list filter. This spec does not create a second one:
   - it seeds **no** corporate `parent_child` type and never writes `parentCompanyId` from the relationships API;
-  - the Relationships tab **consumes** the hierarchy — it renders the canonical parent and direct children read-only at the top of the tab from the existing `GET /api/customers/companies/{id}/hierarchy` route, and its only navigation action links to the company form where the field is edited. There is no Add/Edit/Remove control for corporate parentage in the tab;
+  - the Relationships tab **consumes** the hierarchy — it renders the canonical parent and direct children read-only at the top of the tab from the existing `GET /api/customers/companies/{id}/hierarchy` route, and its only action opens the company's Hierarchy tab; a hint points to the company form where the field is edited. There is no Add/Edit/Remove control for corporate parentage in the tab;
   - `parent_child` link types remain available for descriptive business relations (franchisor/franchisee, managed-by, referral), but their rows are labelled as a link and can never present themselves as the company's corporate parent, so the hierarchy picker and the tab can never disagree about who a company's parent is;
   - **ordering:** if this feature lands before the hierarchy column/route exists, the tab simply omits the corporate-hierarchy group and renders only the typed links — it never derives corporate parentage from links. When the hierarchy ships, the group appears with no schema change or data migration on this side.
 
@@ -66,9 +85,9 @@ Settings (config/customers)                  Company v2 detail page
 customer_company_link_types ◄──FK── customer_company_links ──FK──► customer_entities (×2)
 ```
 
-- **Reused:** `makeCrudRoute` with `indexer`, the undoable command pattern (`commands/pipelines.ts`, `commands/personCompanyLinks.ts`), `withAtomicFlush`, `emitCrudSideEffects` / `emitCrudUndoSideEffects`, `LinkEntityDialog` + `components/linking/adapters/companyAdapter.tsx` (with `renderLinkSettings` for type and direction), `useGuardedMutation`, `buildOptimisticLockHeader` / `surfaceRecordConflict`, `CompanyDetailTabs`.
+- **Reused:** `makeCrudRoute` with `indexer`, the undoable command pattern (`commands/pipelines.ts`, `commands/personCompanyLinks.ts`), `withAtomicFlush`, `emitCrudSideEffects` / `emitCrudUndoSideEffects`, `LinkEntityDialog` + `components/linking/adapters/companyAdapter.tsx` (with `renderLinkSettings` for type and direction, and a new optional `organizationId` option that the add dialog sets to the viewed company's organization; it is sent as the new optional `organizationId` query filter of `GET /api/customers/companies`, which narrows the list inside the caller's organization scope), `useGuardedMutation`, `buildOptimisticLockHeader` / `surfaceRecordConflict`, `CompanyDetailTabs`.
 - **New files** (under `customers/`): `commands/companyLinkTypes.ts`, `commands/companyLinks.ts`, `lib/companyLinks.ts` (invariant checks, canonical ordering, orientation helper), `api/company-link-types/route.ts`, `api/company-links/route.ts`, `api/companies/[id]/links/route.ts`, `components/CompanyLinkTypeSettings.tsx`, `components/detail/CompanyLinksSection.tsx`, `components/detail/CompanyLinkDialog.tsx`.
-- **ACL:** no new features. Types: read with `customers.companies.view`, write with `customers.settings.manage`. Relationships: read with `customers.companies.view`, write with `customers.companies.manage`. All three features already exist. With the default grants in `setup.ts`, only admins (via `customers.*`) can manage types; employees can view types and manage relationships if they hold `customers.companies.manage`.
+- **ACL:** no new features. Types: read with `customers.companies.view`, write with `customers.settings.manage`. Relationships: read with `customers.companies.view`, write with `customers.companies.manage`. All three features already exist. With the default grants in `setup.ts`, only admins (via `customers.*`) can manage types; employees can view types and manage relationships if they hold `customers.companies.manage`. The settings section is shown only to users who also hold `customers.companies.view`, because it reads the types through the `GET` above.
 - **Coupling:** everything is inside `customers`. ORM relations between these entities and `CustomerEntity` are allowed because they are in the same module. No other module is touched.
 
 ## 📝 Data Model
@@ -154,8 +173,11 @@ All routes are tenant/org scoped through the standard `withScopedPayload` / orga
   | `…errors.parentExists` | the child already has a parent of this type; the response includes `{ existingParent: { id, displayName } }` |
   | `…errors.cycle` | the new link would make the parent its own descendant |
   | `…errors.companyNotFound` | a company is missing, deleted, or in another scope; returned as `404` |
-  | `…errors.typeNotFound` | the type is missing, deleted, or in another scope; returned as `404` |
+  | `customers.companyLinkTypes.errors.notFound` (code `company_link_type_not_found`) | the type is missing, deleted, or in another scope; returned as `404` |
   | `…errors.cardinalityLimit` | adding the link would give one of the companies more than `MAX_COMPANY_LINKS` (2,000) active relationships; the response includes `{ limit }` |
+  | `…errors.pairChanged` | a `PUT` names a company outside the stored pair; returned as `400` (remove the relationship and add a new one instead) |
+  | `…errors.replayConflict` | undo or redo of an action whose row changed after the action was logged (or whose type changed its dependency type) |
+  | `…errors.changed` (code `company_link_changed`) | a `PUT` or `DELETE` sent without a version header races a concurrent type change of the same relationship |
 
 ### Relationships for one company — `GET /api/customers/companies/{id}/links`
 
@@ -209,19 +231,19 @@ These run inside `withAtomicFlush(em, …, { transaction: true })` in the create
 
 ### Settings: `CompanyLinkTypeSettings` in `CustomersConfigurationSections`
 
-- A table with columns Name, Dependency type ("Parent → child" / "Equal"), Labels ("Parent company / Subsidiary" or "—") and In use (count). Row actions: Edit, Delete. These labels are descriptive copy for the link type; none of them is the company's corporate parent, which stays in the hierarchy group and the company form.
-- The create/edit dialog has Name, Dependency type (radio) and, for `parent_child` only, Parent label and Child label, with a short preview line: "Acme Holding is the *Parent company* of Acme Retail; Acme Retail is a *Subsidiary* of Acme Holding".
+- A list where each row shows Name, Dependency type ("Parent → child" / "Equal"), Labels ("Parent company / Subsidiary", only for `parent_child`) and In use (count). Row actions: Edit, Delete. (Implemented as a bordered row list rather than a column table; the content is the same.) These labels are descriptive copy for the link type; none of them is the company's corporate parent, which stays in the hierarchy group and the company form.
+- The create/edit dialog has Name, Dependency type (radio) and, for `parent_child` only, Parent label and Child label, with a short preview line: "Acme Holding is the *Parent company* of Acme Retail; Acme Retail is a *Subsidiary* of Acme Holding". (Not implemented in this iteration; the labels are shown in the list row instead — see Implementation Status.)
 - The Dependency type radio is disabled while the type is in use, with a hint explaining why.
 - Delete on a type that's in use shows the `inUse` error through the standard flash; the button isn't hidden, so the reason is visible.
 - Non-`CrudForm` writes go through `useGuardedMutation` with optimistic-lock headers. Dialogs support `Cmd/Ctrl+Enter` to submit and `Escape` to cancel.
 
 ### Company v2 detail page: Relationships tab
 
-- **Tab registration:** `CompanyDetailTabs` gets a built-in `'relationships'` tab (icon `Network`, label `customers.companies.tabs.relationships`) placed after People and, once the hierarchy capability ships, after its `hierarchy` tab (icon `GitBranch`), with an optional additive `relationshipsCount` badge prop. The tab is shown to everyone with `customers.companies.view`. Add/Edit/Delete controls appear only with `customers.companies.manage`.
-- **Corporate hierarchy group (read-only):** above the typed list, the tab renders the canonical parent and the first page of direct children from `GET /api/customers/companies/{id}/hierarchy` (hierarchy spec), labelled "Parent company" / "Subsidiary" from the hierarchy's own fields. It has **no** Add/Edit/Remove action; one "Manage in company details" link opens the company form group that owns `parentCompanyId`. The group is hidden when the company has neither a parent nor children, and a failure there degrades to a compact inline error while the typed list still renders.
+- **Tab registration:** `CompanyDetailTabs` gets a built-in `'relationships'` tab (icon `Network`, label `customers.companies.detail.tabs.relationships`, next to the other company detail tab keys) placed right after the hierarchy capability's `hierarchy` tab (icon `GitBranch`), which itself follows People, with an optional additive `relationshipsCount` badge prop. The tab is shown to everyone with `customers.companies.view`. Add/Edit/Delete controls appear only with `customers.companies.manage`.
+- **Corporate hierarchy group (read-only):** above the typed list, the tab renders the canonical parent and the first page of direct children from `GET /api/customers/companies/{id}/hierarchy` (hierarchy spec), labelled "Parent company" / "Child companies (n)" from the hierarchy's own fields. It has **no** Add/Edit/Remove action; one "Open hierarchy" action switches to the company's Hierarchy tab, and a hint points to the company form's parent company field, which owns parent changes (audit A5). The group is hidden when the company has neither a parent nor children, and a failure there degrades to a compact inline error while the typed list still renders.
 - **`CompanyLinksSection`:** a flat list of typed links (never the corporate hierarchy) sorted by type name and then related company name. Each row shows:
   - the **label** chip (the link type's own label, e.g. "Partner", or the per-side label of a tenant-defined `parent_child` type);
-  - the related company name, linking to that company's v2 page;
+  - the related company name, linking to that company's v2 page on its Relationships tab (`?tab=relationships`);
   - the type name, as muted secondary text;
   - row actions: Edit, Remove (with a confirm dialog).
 
@@ -230,7 +252,7 @@ These run inside `withAtomicFlush(em, …, { transaction: true })` in the create
   - a **Type** select;
   - for `parent_child` types, a **"Selected company is"** toggle with the two labels as options ("Parent company" / "Subsidiary").
 
-  On confirm, the client sends one `POST` per company in `addedIds`. Successes and failures are reported separately: a success flash with the count, and one error line per failed company with the translated reason. When "Selected company is" is set to the parent side and more than one company is added, the confirm handler rejects before any `POST` with a translated local error (`createCrudFormError`), because the current company can have only one parent *of that link type*. This needs no change to the `LinkEntityDialog` contract and never touches the corporate hierarchy group.
+  On confirm, the client sends one `POST` per company in `addedIds`, carrying the viewed company's `organizationId` so the write is scoped to that company's organization rather than the caller's selected one (`withScopedPayload` still checks the caller can see it); the Type select lists only that organization's types. Successes and failures are reported separately: a success flash with the count, and one error line per failed company with the translated reason. When "Selected company is" is set to the parent side and more than one company is added, the confirm handler rejects before any `POST` with a translated local error (`createCrudFormError`), because the current company can have only one parent *of that link type*. This needs no change to the `LinkEntityDialog` contract and never touches the corporate hierarchy group.
 - **Edit:** `CompanyLinkDialog` changes the type and/or swaps the direction. The related company can't change; to point at another company, remove the relationship and add a new one. The `PUT` is wrapped in `withScopedApiRequestHeaders(buildOptimisticLockHeader(row.updatedAt), …)`, and conflicts go through `surfaceRecordConflict(err, t)`.
 - **States:** `LoadingMessage`, `ErrorMessage`, and an empty state with a short explanation plus an Add button (when permitted). An SSE event `customers.company_link.*` that involves this company triggers a refetch.
 - All strings come from the `customers` locale files. Only DS tokens are used, with no status colors (the label chip uses the neutral `Tag`/`Badge` variant).
@@ -286,7 +308,7 @@ Both surfaces live inside **existing client roots**: the settings page at `/back
 | Cross-tenant leak through the related company | High | security | Writes require both companies to match the relationship scope, reads filter by scope, and integration tests cover a cross-org attempt | Low |
 | Two sources of truth for corporate parentage | High | data integrity, hierarchy spec | `CustomerCompanyProfile.parentCompanyId` stays the only corporate parent: no corporate `parent_child` seed, no relationship write touches it, and the tab renders it read-only from the hierarchy route; descriptive `parent_child` link types are shown in a separate group | Low |
 | Entity/table identity collision with the classification spec | High | schema, entity discovery | This feature uses `CustomerCompanyLinkType` / `customer_company_link_types` and `CustomerCompanyLink` / `customer_company_links`; `CustomerCompanyRelationshipType` / `customer_company_relationship_types` remains owned by `2026-10-22-crm-company-relationship-types.md` | None |
-| Contract surfaces (`BACKWARD_COMPATIBILITY.md`) | Low | API, events, DB, UI | Everything is additive: new tables, routes and events; a new built-in tab id (`CompanyTabId` already accepts `string`); a new optional `relationshipsCount` prop on `CompanyDetailTabs` for the badge; no change to `LinkEntityDialog`; no existing route, event or ACL id changes | None |
+| Contract surfaces (`BACKWARD_COMPATIBILITY.md`) | Low | API, events, DB, UI | Everything is additive: new tables, routes and events; a new built-in tab id (`CompanyTabId` already accepts `string`); a new optional `relationshipsCount` prop on `CompanyDetailTabs` for the badge; no change to `LinkEntityDialog`; one existing route gains an optional query filter (`organizationId` on `GET /api/customers/companies`, which only narrows the caller's organization scope; a non-UUID value is now a `400` where it was ignored before) and `companyAdapter` gains an optional `organizationId` option; no existing event or ACL id changes | None |
 
 **Rollback:** turn off the UI by reverting the tab and settings section. The tables are additive and can stay. Reverting the migration drops both new tables and nothing else.
 
@@ -349,11 +371,36 @@ Both surfaces live inside **existing client roots**: the settings page at `/back
 - i18n for all strings; DS tokens only; dialog keyboard shortcuts: ✅
 - Additive contract changes only (`BACKWARD_COMPATIBILITY.md`): ✅
 - Distinct entity/table/route identities from the classification spec; no second corporate-parent source of truth: ✅
-- Frontend architecture contract (client leaves, server-side data owners, provider/dependency scope, client-root growth, bundle budgets, hydration/keyboard/client-boundary evidence): ✅
+- Frontend architecture contract (client leaves, server-side data owners, provider/dependency scope, client-root growth): ✅; bundle budgets, hydration and client-boundary evidence: ⚠️ not collected (needs a full production build, see audit A10)
 - Integration tests listed for every new API and UI path: ✅
+
+## Implementation Status
+
+| Phase | Status | Notes |
+|---|---|---|
+| Phase 1 — Relationship types | Done | Entity, migration `Migration20261202190419_customers`, validators, undoable commands, CRUD route with `usageCount`, events, "Partner" seed, settings section, i18n (en/pl/de/es/ko) |
+| Phase 2 — Relationships backend | Done | Entity with partial unique indexes and checks, lock-ordered commands with replay checks on undo/redo, CRUD route with `companyId` narrowing, oriented read route, company delete / create-undo blockers |
+| Phase 3 — Relationships tab | Done | Tab right after Hierarchy, read-only hierarchy summary that opens the Hierarchy tab, list with search / type filter / pagination, add through `LinkEntityDialog`, edit and remove dialogs |
+
+Integration specs: `TC-CRM-REL-company-relationships-{api,isolation,batch,ui}.spec.ts` cover TC-CRM-REL-001 to 012 (TC-CRM-REL-010's UI half is covered by component tests; TC-CRM-REL-011 uses 260 relationships per audit A6).
+
+Known gaps after the review loop (deliberately not done in this iteration):
+
+- the relationship-type settings use a row list instead of a column table, and the type dialog has no preview line;
+- `CompanyLinksSection` (~490 LOC) and `CompanyLinkTypeSettings` (~350 LOC) exceed the 300-LOC guidance; `CompanyLinkTypeSettings` does not abort in-flight loads on unmount;
+- the tab and settings load at most 100 relationship types (no paging in the selects);
+- existing tenants get no seeded "Partner" type (the seed runs on tenant/organization creation only);
+- undo of a relationship delete and redo of a relationship create lock the relationship row before the company rows, so a concurrent company delete can deadlock (`40P01` → 500, no data damage).
+
+Repo surfaces touched outside the module: the enterprise RLS table inventory lists both new tables as `deferred`, and the CLI module-facts fixture counts 28 customers entities and 57 events.
 
 ## Changelog
 
+- 2026-12-04: Review round 4 Lows. The Relationships tab count resets when the viewed company changes. TC-CRM-REL-005 checks that the companies `organizationId` filter never widens the caller scope. The relationship OpenAPI descriptions list `company_link_changed`. The settings placeholder shows only while the granted features are loading.
+- 2026-12-04: Review round 3 Lows. The company picker sends the organization to the server as the new optional `organizationId` filter of `GET /api/customers/companies` instead of filtering a page in the browser. Locked type rows are re-read from the database. A header-less edit that races a type change answers `company_link_changed` instead of the undo message. The relationship-type settings keep a placeholder while the granted features load, and the delete trigger uses the `destructive-ghost` button.
+- 2026-12-04: Remaining review Lows. The add dialog offers only companies from the viewed company's organization. A concurrent edit of a relationship answers the standard optimistic-lock conflict before the replay check. The type settings ignore a late answer from an earlier organization. The settings section is hidden without `customers.companies.view`. The remove row action uses the id `delete`.
+- 2026-12-02: Review loop follow-ups. Adding several companies reports each result. The add flow writes in the viewed company's organization and lists only that organization's types. Live events refresh the tab only when they involve its company. The hierarchy group is hidden when it is empty. Undo of a relationship delete after a company delete answers `companyNotFound`. Undo of a type create refuses after a later change. The body now matches the code: icon, tab key, type-not-found key, settings list and the "Open hierarchy" action. Known gaps are listed under Implementation Status.
+- 2026-12-02: Implemented all three phases (see Implementation Status). Pre-implementation audit added at the top; it settles the i18n/command/event namespaces, the error `code` field, undo-of-create semantics, the company create-undo lock, the hierarchy group in the tab, the TC-CRM-REL-011 fixture size and `usageCount` semantics. Also added `company_link_pair_changed` (a `PUT` that names companies outside the stored pair) and `company_link_replay_conflict` (undo or redo after the row changed since the logged action).
 - 2026-11-29: Aligned with the hierarchy spec revision: the Relationships tab sits after the hierarchy capability's `hierarchy` tab (icon `GitBranch`) when both ship; the read-only corporate group keeps consuming only the hierarchy GET contract.
 - 2026-11-14: Added the required frontend architecture contract for both UI routes (client leaves and their guardrails, server-side data owners, no new provider/dependency, client-root growth limits, 5/10 KiB gzip route budgets, hydration/keyboard tests, `yarn check:client-boundaries` and bundle evidence), and wired the checks into the Phase 1 and Phase 3 implementation steps.
 - 2026-11-14: Reconciled with the existing CRM specs (review findings on `:65–78` and `:28`): renamed the entities to `CustomerCompanyLinkType` / `customer_company_link_types` and `CustomerCompanyLink` / `customer_company_links` (with matching routes, commands, events, i18n and files), so nothing collides with the classification spec's `CustomerCompanyRelationshipType`; removed the "Corporate group" seed and made `CustomerCompanyProfile.parentCompanyId` the only corporate parent, which the tab now displays read-only from the hierarchy route, with descriptive `parent_child` link types kept separate. Added TC-CRM-REL-012 and the corresponding risk, edge-case and implementation-plan entries.

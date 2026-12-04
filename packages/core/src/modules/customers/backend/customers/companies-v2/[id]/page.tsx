@@ -42,6 +42,8 @@ import { usePeopleAccess } from '../../../../components/detail/usePeopleAccess'
 import { CompanyKpiBar } from '../../../../components/detail/CompanyKpiBar'
 import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../../components/detail/ScheduleActivityDialog'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
+import { CompanyLinksSection } from '../../../../components/detail/CompanyLinksSection'
+import { useCompanyManageAccess } from '../../../../components/detail/useCompanyManageAccess'
 import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
 import {
   buildCompanyEditPayload,
@@ -95,6 +97,11 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
   const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
   const { canViewPeople } = usePeopleAccess()
+  const { canManageCompanies } = useCompanyManageAccess()
+  const [relationshipsCount, setRelationshipsCount] = React.useState(0)
+  React.useEffect(() => {
+    setRelationshipsCount(0)
+  }, [id])
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)
@@ -536,6 +543,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 peopleCount={data.counts?.people ?? 0}
                 dealsCount={dealCount}
                 activitiesCount={data.counts?.activities ?? 0}
+                relationshipsCount={relationshipsCount}
                 sectionAction={sectionAction}
               >
                 {activeTab === 'people' && canViewPeople && (
@@ -568,6 +576,21 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
                 {activeTab === 'hierarchy' && (
                   <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={hierarchyRefreshKey} />
+                )}
+
+                {activeTab === 'relationships' && companyId && (
+                  <CompanyLinksSection
+                    key={companyId}
+                    companyId={companyId}
+                    companyName={companyDisplayName}
+                    companyOrganizationId={data.company.organizationId ?? null}
+                    canManage={canManageCompanies}
+                    hierarchyRefreshKey={hierarchyRefreshKey}
+                    onOpenHierarchy={() => handleTabChange('hierarchy')}
+                    onActionChange={setSectionAction}
+                    onTotalChange={setRelationshipsCount}
+                    runGuardedMutation={runMutationWithContext}
+                  />
                 )}
 
                 {activeTab === 'deals' && canViewDeals && (

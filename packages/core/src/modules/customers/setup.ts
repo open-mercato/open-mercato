@@ -11,6 +11,7 @@ import {
 import { ensureDictionaryEntry } from './commands/shared'
 import { DEFAULT_CUSTOMER_ROLE_TYPES } from './lib/customerRoleTypes'
 import { seedDealLossReasons } from './lib/dealLossReasons'
+import { seedDefaultCompanyLinkTypes } from './lib/companyLinks'
 
 const interactionFeatureToggles = [
   {
@@ -63,6 +64,7 @@ export const setup: ModuleSetupConfig = {
     await seedCurrencyDictionary(ctx.em, scope)
     await seedDealLossReasons(ctx.em, scope)
     await seedDefaultPipeline(ctx.em, scope)
+    await seedDefaultCompanyLinkTypes(ctx.em, scope)
     await ensureCustomerCustomFieldDefinitions(ctx.em, ctx.tenantId)
     await seedInteractionFeatureToggles(ctx.em)
     for (const entry of DEFAULT_CUSTOMER_ROLE_TYPES) {

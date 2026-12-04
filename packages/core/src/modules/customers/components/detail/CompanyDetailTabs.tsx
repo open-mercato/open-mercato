@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { Users, GitBranch, Handshake, Clock, History, Paperclip, MapPin } from 'lucide-react'
+import { Users, GitBranch, Handshake, Clock, History, Paperclip, MapPin, Network } from 'lucide-react'
 import type { SectionAction } from '@open-mercato/ui/backend/detail'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
@@ -11,11 +11,12 @@ import { useDealsAccess } from './useDealsAccess'
 import { usePeopleAccess } from './usePeopleAccess'
 import { DetailTabRail } from './DetailTabRail'
 
-export const COMPANY_DETAIL_TAB_IDS = ['people', 'hierarchy', 'deals', 'activity-log', 'changelog', 'files', 'addresses'] as const
+export const COMPANY_DETAIL_TAB_IDS = ['people', 'hierarchy', 'relationships', 'deals', 'activity-log', 'changelog', 'files', 'addresses'] as const
 
 export type CompanyTabId =
   | 'people'
   | 'hierarchy'
+  | 'relationships'
   | 'deals'
   | 'activity-log'
   | 'changelog'
@@ -43,6 +44,7 @@ export type CompanyDetailTabsProps = {
   dealsCount?: number
   activitiesCount?: number
   filesCount?: number
+  relationshipsCount?: number
   sectionAction?: SectionAction | null
   children: React.ReactNode
 }
@@ -78,6 +80,7 @@ function DefaultCompanyDetailTabs({
   dealsCount = 0,
   activitiesCount = 0,
   filesCount = 0,
+  relationshipsCount = 0,
   sectionAction = null,
   children,
 }: CompanyDetailTabsProps) {
@@ -101,6 +104,12 @@ function DefaultCompanyDetailTabs({
         id: 'hierarchy',
         label: t('customers.companies.detail.tabs.hierarchy', 'Hierarchy'),
         icon: <GitBranch className="size-4" aria-hidden />,
+      },
+      {
+        id: 'relationships',
+        label: t('customers.companies.detail.tabs.relationships', 'Relationships'),
+        icon: <Network className="size-4" aria-hidden />,
+        count: formatTabCount(relationshipsCount),
       },
       ...(canViewDeals
         ? [
@@ -136,7 +145,7 @@ function DefaultCompanyDetailTabs({
         icon: <MapPin className="size-4" />,
       },
     ],
-    [t, canViewPeople, canViewDeals, peopleCount, dealsCount, activitiesCount, filesCount],
+    [t, canViewPeople, canViewDeals, peopleCount, dealsCount, activitiesCount, filesCount, relationshipsCount],
   )
 
   const allTabs: TabDef[] = React.useMemo(() => {
