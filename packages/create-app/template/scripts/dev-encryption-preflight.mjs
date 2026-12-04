@@ -34,8 +34,13 @@ const FILE_KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCR
 function settingsFor(projectDir, envFiles, env) {
   const settings = {}
   for (const file of [...envFiles, path.join(projectDir, '.env')]) {
-    try { Object.assign(settings, parseEnv(fs.readFileSync(file, 'utf8'))) }
-    catch (error) { if (error.code !== 'ENOENT') throw new Error(FAILURE) }
+    let parsed
+    try { parsed = parseEnv(fs.readFileSync(file, 'utf8')) }
+    catch (error) { if (error.code !== 'ENOENT') throw new Error(FAILURE); continue }
+    for (const [key, value] of Object.entries(parsed)) {
+      if (FILE_KEY_NAMES.includes(key) && !(value ?? '').trim() && (settings[key] ?? '').trim()) continue
+      settings[key] = value
+    }
   }
   const merged = { ...settings, ...env }
   for (const key of FILE_KEY_NAMES) {
