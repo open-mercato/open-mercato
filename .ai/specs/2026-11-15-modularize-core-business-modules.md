@@ -163,9 +163,9 @@ platform abstraction (not extracted).
   Consumers: cart, sales
 
 * `ecommerce` → `@open-mercato/ecommerce`
-  `main` still declares catalog, sales, customer_accounts and customer_groups. The optional-peer
-  change is tracked in [#10115](https://github.com/open-mercato/open-mercato/pull/10115). Preserve
-  the scoped buyer-context contract in Specification II.
+  Requires Catalog and Sales. Customer Accounts and Customer Groups are optional providers
+  since [#10115](https://github.com/open-mercato/open-mercato/pull/10115). Preserve the scoped
+  buyer-context contract in Specification II.
   Consumers: apps
 
 * `shipping_carriers` → `@open-mercato/shipping-carriers`
@@ -239,11 +239,12 @@ November 30 review used [main at `2d1b3fbcf9`](https://github.com/open-mercato/o
 
 | Merged work used by this spec | Remaining proof or implementation |
 |---|---|
-| [#10129](https://github.com/open-mercato/open-mercato/pull/10129) and [#10540](https://github.com/open-mercato/open-mercato/pull/10540), which carried [#10542](https://github.com/open-mercato/open-mercato/pull/10542), established optional-module fallbacks, owner-provided instance defaults and the one-time API key provider for Workflows. | Migrate and test the remaining retained-to-domain imports. Workflows still declares Business Rules. Its app/template bootstrap import is tracked in [#11257](https://github.com/open-mercato/open-mercato/pull/11257). |
+| [#10129](https://github.com/open-mercato/open-mercato/pull/10129) and [#10540](https://github.com/open-mercato/open-mercato/pull/10540), which carried [#10542](https://github.com/open-mercato/open-mercato/pull/10542), established optional-module fallbacks, owner-provided instance defaults and the one-time API key provider for Workflows. | Migrate and test the remaining retained-to-domain imports. Workflows still declares Business Rules. Reuse the generated app/template registrar delivered in [#11257](https://github.com/open-mercato/open-mercato/pull/11257) and verify packed registration and boot parity with Workflows enabled and physically absent. |
 | [#9569](https://github.com/open-mercato/open-mercato/pull/9569), [#10650](https://github.com/open-mercato/open-mercato/pull/10650), [#9395](https://github.com/open-mercato/open-mercato/pull/9395), [#9381](https://github.com/open-mercato/open-mercato/pull/9381) and [#9534](https://github.com/open-mercato/open-mercato/pull/9534) added targeted fallback coverage for Translations, Query Index, Resources and Staff. | Carry the same tests through extraction. Extend them to builds with the optional provider packages physically absent. |
 | [#10277](https://github.com/open-mercato/open-mercato/pull/10277) and [#10111](https://github.com/open-mercato/open-mercato/pull/10111) added Communications Hub and Tillio unavailable-provider behavior. | Verify enabled-provider behavior and clean startup without optional provider packages. |
-| [#10153](https://github.com/open-mercato/open-mercato/pull/10153) removed Cart's Customer Groups requirement. [#10010](https://github.com/open-mercato/open-mercato/pull/10010) added trusted buyer resolution in Ecommerce. [#10718](https://github.com/open-mercato/open-mercato/pull/10718) reduced WMS's direct requirements to Catalog and Sales. | Preserve the merged contracts. Ecommerce's optional customer peers are still under review in [#10115](https://github.com/open-mercato/open-mercato/pull/10115). Audit WMS's transitive closure and Cart's Promotions dependency. |
-| [#8790](https://github.com/open-mercato/open-mercato/pull/8790) defined the dependency integrity design. [#7138](https://github.com/open-mercato/open-mercato/pull/7138) added standalone CI scaffolding and [#10079](https://github.com/open-mercato/open-mercato/pull/10079) added preset initialization coverage. | The dependency diagnostics, packed kernel proof and preset browser CI are in open [#11257](https://github.com/open-mercato/open-mercato/pull/11257). [#6863](https://github.com/open-mercato/open-mercato/pull/6863) remains open. Reuse the `optionalRequires` shape and module index that land on `main`. |
+| [#10153](https://github.com/open-mercato/open-mercato/pull/10153) removed Cart's Customer Groups requirement. [#10010](https://github.com/open-mercato/open-mercato/pull/10010) added trusted buyer resolution in Ecommerce. [#10718](https://github.com/open-mercato/open-mercato/pull/10718) reduced WMS's direct requirements to Catalog and Sales. | Preserve the merged contracts. Carry forward Ecommerce’s two-required, two-optional metadata and buyer-context regression coverage from [#10115](https://github.com/open-mercato/open-mercato/pull/10115). Prove the optional customer providers can be physically absent. Audit WMS's transitive closure and Cart's Promotions dependency. |
+| [#8790](https://github.com/open-mercato/open-mercato/pull/8790) defined the dependency integrity design. [#7138](https://github.com/open-mercato/open-mercato/pull/7138) added standalone CI scaffolding and [#10079](https://github.com/open-mercato/open-mercato/pull/10079) added preset initialization coverage. | Reuse the dependency diagnostics, packed kernel smoke, preset browser CI, `optionalRequires` metadata and module index delivered in [#11257](https://github.com/open-mercato/open-mercato/pull/11257). Extend those checks to the extracted tarballs and physical provider absence. [#6863](https://github.com/open-mercato/open-mercato/pull/6863) remains open. |
+| [#11257](https://github.com/open-mercato/open-mercato/pull/11257) made Upgrade Actions opt-in and kept the deprecated Configs endpoint. [#10475](https://github.com/open-mercato/open-mercato/pull/10475) delivered the shared compatibility facade, module-owned action catalog and operator CLI. | Prove catalog discovery across packed module boundaries, compatibility endpoint parity, and marker and retry behavior after extraction. Verify kernel boot with Upgrade Actions and the domain packages physically absent. |
 | [#10766](https://github.com/open-mercato/open-mercato/pull/10766) added release cuts from green tags. | The package publisher still updates npm one package at a time. Complete the staged publication prerequisite before the first extraction release. |
 
 Phase 0 must classify module directories added since the original audit, including `ledger` and
@@ -298,11 +299,12 @@ A missing or unresolved classification blocks the affected extraction. Check ret
 providers and external/provider/enterprise consumers too, including their transitive package closure.
 
 **Retained platform edges to clear:** instance defaults use the owner-provided seam from #10540.
-`configs/lib/upgrade-actions.ts` still loads domain actions through core paths on `main`. Adopt
-the owner-provided catalog and operator CLI proposed in
-[#10475](https://github.com/open-mercato/open-mercato/pull/10475) once merged. Coordinate it with
-the optional Upgrade Actions package and compatibility endpoint in #11257. Verify existing
-upgrade markers and retry semantics when enabled. Audit Auth and Forms → Customer Accounts,
+Configs already delegates through the shared compatibility facade. Reuse the optional Upgrade Actions
+package and deprecated Configs endpoint from #11257, plus the owner-provided catalog and operator CLI
+from [#10475](https://github.com/open-mercato/open-mercato/pull/10475). In packed installs, verify that
+the catalog discovers enabled owners’ actions, the CLI and compatibility endpoint preserve action
+IDs, upgrade markers and retry semantics, and the kernel boots with Upgrade Actions and the domain
+packages physically absent. Audit Auth and Forms → Customer Accounts,
 Entities → Currencies, Translations → Catalog/Customers/Resources and the shared UI NotesSection →
 Customers. For each, replace implementation ownership with a platform primitive, scoped capability
 or consumer contribution. A shared UI or bootstrap import must not indirectly load an absent domain.
@@ -322,7 +324,7 @@ app and physically absent in the kernel-only app.
 | customers | Confirm currencies for CRM money fields, communication_channels for channel UI, and dashboards for registered dashboard consumers. Keep the declared dictionaries/feature_toggles/progress and other proven host requirements. | Isolate communication and dashboard UI contributions behind their existing extension points where possible. Preserve exact currency normalization through scoped provider access. Keep workflow examples, AI and inbox collaboration optional. |
 | dashboards | Keep host authorization, directory and widget storage capabilities; verify which commerce/CRM imports are needed by the base UI. | Catalog, Customers and Sales should own their metrics/widgets and register contributions into Dashboards. Remove mutual imports with those domains before claiming a dashboards-only install. |
 | devices | No confirmed domain prerequisite. Declare required Auth and verify Directory. | Phone and push provider glue belongs to the consumers. Move the device encryption upgrade hook behind enabled-module discovery with the same retry/completion semantics. |
-| ecommerce | On `main`, keep declared Catalog, Sales, Customer Accounts and Customer Groups until #10115 lands with guest-storefront and domain-binding proof. | Preserve `storeContextService.resolveForBuyer` from #10010 and its tenant/organization refusals. Audit Customers and Availability reads. Cart visibility and Ecommerce must not form a package cycle. |
+| ecommerce | Keep Catalog and Sales in `requires` and Customer Accounts and Customer Groups in `optionalRequires`. The two optional edges stay out of automatic installation and activation closure. | Carry forward `module-requires-optional-peers.test.ts` and `buyerContext.test.ts`. In a packed app with both optional providers physically absent, prove startup, guest storefront and hostname/channel binding. With providers enabled, preserve scoped buyer resolution and its tenant/organization refusals. Audit Customers and Availability reads. Cart visibility and Ecommerce must not form a package cycle. |
 | eudr | Verify Catalog/Sales document lookups and command guards in actual compliance paths. Declare providers where the action cannot work without them. | Keep product/order widgets optional where the compliance record works alone. Move command integration to the owning consumer with the same deny and rollback behavior. |
 | inbox_ops | Keep AI Assistant where extraction needs it; verify host messages, notifications and entity capabilities. | CRM/Sales/Catalog adapters, widgets and enrichers should be injection contributions or optional service lookups. Missing target disables that extraction action; intake and independent routing remain usable where supported. |
 | phone_calls | No current hard Customers/Devices declaration. Verify the base call log and assignment paths. | Keep Tillio and device/CRM links as consumer-owned integrations by ID when possible; move the phone-call encryption upgrade hook behind enabled-module discovery. |
@@ -348,12 +350,12 @@ together. Preserve existing IDs, execution state transitions, idempotency, timer
 compensation and command actor/tenant/organization context. Keep code workflow declaration types on
 the existing shared contract. Do not duplicate the code registry or the evaluator.
 
-- Remove the static `registerCodeWorkflows` import and call from both app and create-app
-  `bootstrap-common.ts` through the generated/module registration path. With Workflows enabled the
-  registry must load all enabled contributors exactly once before execution. Without it, generic app
-  boot, generators, workers and CLI must succeed with the package physically absent. Contributing
-  Catalog, Customers and Sales `workflows.ts` files must rely on shared contracts and avoid loading
-  the engine during discovery.
+- Reuse the generated registrar already loaded by the app and create-app `bootstrap-common.ts`
+  files. The generator emits the engine registration only when Workflows is enabled. Verify in both
+  packed app configurations that enabled contributors register exactly once before execution, and
+  that app boot, generators, workers and CLI succeed with Workflows physically absent. Preserve the
+  data-only registry for CLI and workers. Contributing Catalog, Customers and Sales `workflows.ts`
+  files must rely on shared contracts and avoid loading the engine during discovery.
 - Move the Sales-specific order-approval refresh out of the engine package without changing the
   workflow/widget IDs, existing permission gates or refresh behavior. Keep portal task access
   fail-closed and the same URLs. Replace direct CustomerUser ORM use with a scoped account service.
@@ -936,3 +938,9 @@ root `AGENTS.md`, `.ai/specs/AGENTS.md`, `packages/core/AGENTS.md`, `packages/cl
 * Defined the shared installer lock, stale-preview rejection and interrupted-apply recovery.
 * Added a staged package publication and interrupted-promotion release gate without changing the
   approved version policy or authorizing release automation changes.
+
+### 2026-12-04 — Dependency baseline review
+
+* Aligned Ecommerce’s installer dependency floor with the merged two-required, two-optional contract.
+* Recorded the delivered Upgrade Actions and Workflows seams and the packed extraction checks that
+  still need to run.
