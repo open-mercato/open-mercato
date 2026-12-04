@@ -9,7 +9,6 @@
 
 import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
-import { AttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments'
 
 const sendSignalMock = jest.fn<Promise<void>, [unknown, unknown, unknown]>()
 const completeWorkflowMock = jest.fn<Promise<void>, [unknown, unknown, string, string, unknown?]>()
@@ -79,12 +78,35 @@ beforeEach(() => {
 
 describe('handleInvokeAgentJob retryable-error classification', () => {
   it.each(['partition_missing', 'invalid_config'] as const)('records typed storage %s at the owning job boundary', async (reason) => {
-    const { em, container } = makeDeps(new AttachmentStorageConfigurationError(reason))
+    const error = Object.assign(new Error('provider detail must stay redacted'), {
+      [Symbol.for('@open-mercato/AttachmentStorageConfigurationError')]: true,
+      code: 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID',
+      reason,
+    })
+    const { em, container } = makeDeps(error)
     await expect(handleInvokeAgentJob(em, container, makeJob())).resolves.toBeUndefined()
     expect(sendSignalMock).not.toHaveBeenCalled()
     expect(completeWorkflowMock).toHaveBeenCalledWith(
       em, container, 'instance-1', 'FAILED', expect.objectContaining({
         error: `INVOKE_AGENT step ${stepId} failed: ATTACHMENT_STORAGE_CONFIGURATION_INVALID: ${reason}`,
+      }),
+    )
+  })
+
+  it.each([
+    { code: 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID', reason: 'provider reason must stay redacted' },
+    { code: 'provider code must stay redacted', reason: 'invalid_config' },
+  ])('redacts a malformed branded storage error', async ({ code, reason }) => {
+    const { em, container } = makeDeps(Object.assign(new Error('provider message must stay redacted'), {
+      [Symbol.for('@open-mercato/AttachmentStorageConfigurationError')]: true,
+      code,
+      reason,
+    }))
+
+    await expect(handleInvokeAgentJob(em, container, makeJob())).resolves.toBeUndefined()
+    expect(completeWorkflowMock).toHaveBeenCalledWith(
+      em, container, 'instance-1', 'FAILED', expect.objectContaining({
+        error: `INVOKE_AGENT step ${stepId} failed: ATTACHMENT_STORAGE_CONFIGURATION_INVALID`,
       }),
     )
   })
