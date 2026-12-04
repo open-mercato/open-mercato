@@ -55,6 +55,8 @@ Phase 2 of the spec, Steps 1–13 including 10a. The spec's Phase 2 section is a
 
 ## Progress
 
+PR: #11616
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Foundations
