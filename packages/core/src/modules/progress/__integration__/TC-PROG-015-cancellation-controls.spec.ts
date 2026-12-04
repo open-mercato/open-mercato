@@ -84,11 +84,11 @@ test('TC-PROG-015: job cancellation controls follow the current user’s capabil
       await expect(card).toBeVisible()
       return { page, card, control: card.getByRole('button', { name: locale === 'pl' ? 'Anuluj' : 'Cancel', exact: true }) }
     }
-    const [ownerView, viewerView, managerView] = await Promise.all([
-      openJob(owner, 'pl'),
-      openJob(viewer, 'en'),
-      openJob(manager, 'en'),
-    ])
+    const openings = [openJob(owner, 'pl'), openJob(viewer, 'en'), openJob(manager, 'en')]
+    const [ownerView, viewerView, managerView] = await Promise.all(openings).catch(async (error) => {
+      await Promise.allSettled(openings)
+      throw error
+    })
 
     await expect(ownerView.control).toBeVisible()
     await expect(viewerView.control).toHaveCount(0)
