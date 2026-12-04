@@ -45,8 +45,8 @@ Three tiers scale the level of service with company size. Every tier includes th
 | Capability | Basic | Medium | Enterprise |
 |---|---|---|---|
 | Company revenue band | below $25M | $25M–$250M | above $250M |
-| [Enterprise Security Bundle](#enterprise-security-bundle) | Included | Included | Included |
-| [Enterprise Maintenance and Deployment Toolkit](#enterprise-maintenance-and-deployment-toolkit), including database backup and restore and protected key rotation | Included | Included | Included |
+| [Enterprise Security Bundle](#enterprise-security-bundle), including MFA, SSO, record locking, and PostgreSQL row-level security (RLS) | Included | Included | Included |
+| [Enterprise Maintenance and Deployment Toolkit](#enterprise-maintenance-and-deployment-toolkit), including encrypted database backup and restore, safe (protected) key rotation, maintenance mode, and Database Usage | Included | Included | Included |
 | [Enterprise AI Toolkit](#enterprise-ai-toolkit) | Included | Included | Included |
 | Unlimited users & servers (per project / monorepo) | Included | Included | Included |
 | Project sandboxes — *time-limited offer* (dev/staging + prod env, CI/CD, AI SDLC pipeline, 7-day restore) | 1 active project | 3 active projects | 10 active projects |
@@ -90,33 +90,42 @@ Every Enterprise subscription includes the proprietary modules in `@open-mercato
 
 - **Multi-factor authentication** — Protect sign-in with authenticator apps (TOTP), WebAuthn passkeys, or email one-time codes. Set enforcement policies, track enrollment, and support account recovery with backup codes and administrator resets. [MFA administration](../../apps/docs/docs/enterprise/security/mfa-admin.mdx)
 - **Step-up authentication** — Require users to verify their identity again before sensitive actions such as an administrator resetting MFA. [Step-up authentication](../../apps/docs/docs/enterprise/security/sudo.mdx)
-- **Single sign-on and directory sync** — Connect each organization to its OIDC identity provider. Provision users through SCIM 2.0 or at first sign-in, and map directory groups to application roles. [SSO and directory sync](../../apps/docs/docs/enterprise/sso/index.mdx)
-- **Self-service password changes** — Let users change their passwords with current-password verification, password policy checks, and a change notification. [Password changes](../../apps/docs/docs/enterprise/security/change-password.mdx)
+- **MFA emergency bypass alerts** — Audit every use of the MFA emergency bypass and notify MFA administrators in the affected organization, at most once per day. [Specification](../../.ai/specs/enterprise/2026-10-18-mfa-emergency-bypass-notification.md)
+- **Single sign-on and directory sync** — Connect each organization to its OIDC identity provider. Provision users through SCIM 2.0 or at first sign-in, and map directory groups to application roles. [SSO and directory sync](../../apps/docs/docs/enterprise/sso/index.mdx) · setup guides for [Microsoft Entra ID](../../apps/docs/docs/enterprise/sso/entra-id-setup.mdx), [Google Workspace](../../apps/docs/docs/enterprise/sso/google-workspace-setup.mdx), and [Zitadel](../../apps/docs/docs/enterprise/sso/zitadel-setup.mdx)
+- **Self-service password changes** — Let users change their passwords with current-password verification, password policy checks, and a change notification. Other sessions and outstanding reset links are revoked when the password changes. [Password changes](../../apps/docs/docs/enterprise/security/change-password.mdx)
 - **Record locking** — Prevent accidental overwrites when teams edit the same records. Choose optimistic or exclusive locking, see who is editing, resolve field-level conflicts, and let authorized administrators release locks. [Record locking](../../apps/docs/docs/enterprise/record-locks.mdx)
+- **PostgreSQL row-level security (RLS)** — Enforce an opt-in database-level tenant boundary (`tenant_boundaries`, `OM_TENANT_RLS=on`) alongside application tenant filters, RBAC, encryption, and optimistic locking. Uses a restricted runtime login, a separate privileged maintenance role, and a reviewed table manifest with `FORCE ROW LEVEL SECURITY` (starting with the `customer_entities` canary). [Tenant RLS operations](#tenant-rls-operations) · [Specification](../../.ai/specs/enterprise/2026-11-12-row-level-security.md)
 
 ### Enterprise Maintenance and Deployment Toolkit
 
-- **Maintenance Mode** — schedule an instance-wide window that serves a branded HTTP 503 page, pauses background work, and lets operators drain in-flight work before backups or key rotation. Supports temporary operator bypass for ordinary windows. See the [maintenance mode guide](../../apps/docs/docs/enterprise/maintenance-mode.mdx).
-- **Enterprise Database Backup and Restore** — Create resumable PostgreSQL backups, verify archive integrity, and restore into an isolated database. Archives are encrypted by default. Run a recovery exercise with retained application keys. [Backup and restore operator guide](../../apps/docs/docs/deployment/enterprise-backup-recovery.mdx)
-- **Protected Key Rotation and Data Verification** — Rotate between environment-derived keys and Vault KV v2, or replace keys within either provider. The command creates and verifies an encrypted backup before rotation and compares persisted data against the original values afterward. [Key rotation operator guide](../../apps/docs/docs/user-guide/key-rotation-protection.mdx)
+- **Maintenance Mode** — Schedule an instance-wide window that serves a branded HTTP 503 page, pauses background work, and lets operators drain in-flight work before backups or key rotation. Supports temporary operator bypass for ordinary windows. [Maintenance mode guide](../../apps/docs/docs/enterprise/maintenance-mode.mdx)
+- **Enterprise Database Backup and Restore** — Create resumable PostgreSQL backups encrypted by default, verify archive integrity, and restore or run recovery exercises into an isolated database with retained application keys. [Backup and restore operator guide](../../apps/docs/docs/deployment/enterprise-backup-recovery.mdx)
+- **Protected (Safe) Key Rotation and Data Verification** — Safely rotate tenant encryption keys offline between environment-derived keys and Vault KV v2, or replace keys within either provider, for one or an explicitly selected all-tenant scope. The command creates and verifies an encrypted backup before rewriting data and independently compares persisted data against the original baseline afterward. [Key rotation operator guide](../../apps/docs/docs/user-guide/key-rotation-protection.mdx)
+- **Database Usage** — See installation-wide PostgreSQL storage and estimated live rows by module. Installation superadmins can inspect table details and read-only retention guidance. [Database Usage guide](../../apps/docs/docs/enterprise/database-usage.mdx)
 - **Edition and version visibility** — See the Enterprise edition and running application version in System Status when verifying a deployment or troubleshooting an environment.
 
-Both capabilities use the Enterprise `backups` module. Enable `OM_ENABLE_ENTERPRISE_MODULES`
-and `OM_ENABLE_ENTERPRISE_MODULES_BACKUPS`, and attest commercial rights to run the
+Backup, restore, and protected key rotation use the Enterprise `backups` module. Enable `OM_ENABLE_ENTERPRISE_MODULES`,
+`OM_ENABLE_ENTERPRISE_MODULES_BACKUPS`, and `OM_ENTERPRISE_COMMERCIAL_RIGHTS_ATTESTED=true` to run the
 protected commands. Keep recovery artifacts and keys in operator-controlled storage.
+Maintenance mode uses the Enterprise `maintenance` module and needs only `OM_ENABLE_ENTERPRISE_MODULES`.
 
 ### Enterprise AI Toolkit
 
-- **Agent Orchestrator** — Run in-process or OpenCode agents that return research, propose actions, or produce artifacts. Start agent-powered workflows manually, on a schedule, or from events, and track progress through business milestones.
+- **Agent Orchestrator** — Run in-process or OpenCode agents that return research, propose actions, or produce artifacts. Start agent-powered workflows manually, on a schedule, or from events, and track progress through business milestones. [AI agents](../../apps/docs/docs/framework/ai-assistant/agents.mdx)
 - **Human review and approvals** — Give operators a shared caseload to review, edit, approve, or reject agent proposals. Capture reviewer decisions, reasons, and corrections, and use policy rules for routine approvals.
 - **Agent access controls and safeguards** — Scope agent identities and tool permissions, revoke delegated access, and screen inputs and outputs with configurable guardrails.
-- **Governed web research** — Configure search providers, allowed domains, and search and fetch budgets for agents that use the web.
-- **Run traces and observability** — Inspect agent runs, tool calls, token usage, and costs in the operator console. Export traces through OpenTelemetry.
-- **Evaluations and release checks** — Replay evaluation suites, compare results across runs, and gate releases on regression checks in CI.
+- **Governed web research** — Configure search providers, allowed domains, and search and fetch budgets for agents that use the web. [Web research](../../apps/docs/docs/framework/ai-assistant/web-research.mdx)
+- **Run traces and observability** — Inspect agent runs, tool calls, token usage, and costs in the operator console. Export traces through OpenTelemetry. [Trace capture](../../apps/docs/docs/framework/ai-assistant/agent-trace-capture.mdx) · [OpenTelemetry export](../../apps/docs/docs/framework/ai-assistant/agent-trace-otel-export.mdx)
+- **Evaluations and release checks** — Replay evaluation suites, compare results across runs, and gate releases on regression checks in CI. [Agent evals in CI](../../apps/docs/docs/framework/ai-assistant/agent-eval-ci.mdx)
+- **Production scaling and recovery** — Run agent jobs on dedicated worker processes with tunable concurrency. Queue workers recover process starts that were committed but interrupted before execution began. [Agent orchestration scaling](../../apps/docs/docs/deployment/agent-orchestration-scaling.mdx)
 
 Enable the Agent Orchestrator with `OM_ENABLE_ENTERPRISE_MODULES` and `OM_ENABLE_ENTERPRISE_MODULES_AGENTS`.
 
-See the [Enterprise roadmap](ROADMP.md) for upcoming features, including the Scalability Toolkit and Compliance Bundle.
+### Enterprise Scalability Toolkit
+
+- **Managed cloud cache providers** — Implemented as opt-in Enterprise adapters for Azure Managed Redis, Amazon ElastiCache (node-based Valkey) and Google Cloud Memorystore (Valkey cluster). All three passed container preflight. Live qualification and production support are pending for each profile. [Managed cache provider setup and profile matrix](https://docs.openmercato.com/architecture/cache-providers#enterprise-managed-cloud-cache-providers)
+
+See the [Enterprise roadmap](ROADMP.md) for the remaining Scalability Toolkit work and upcoming Compliance Bundle features.
 
 ## Sandboxes
 
