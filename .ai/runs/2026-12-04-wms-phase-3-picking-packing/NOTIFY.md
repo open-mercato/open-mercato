@@ -13,3 +13,14 @@
 - Draft PR opened: https://github.com/open-mercato/open-mercato/pull/11674
 - Atomic claim did not acquire. Creating a git commit on `open-mercato/open-mercato` returns HTTP 404. Authenticated user `mkadziolka` has `pull: true` and `push: false` on that repo.
 - No `in-progress` label, assignee, or claim comment was posted. Implementation has not started.
+
+## 2026-12-04T15:20:00Z — claim on fork, step 1.1 in the worktree
+- Lock acquired: `mkadziolka/open-mercato` `refs/om-locks/pr-11674` @ `9430eedda665fa681d14021db04901e5139a6817`, run `20ede4b6-e9c1-44dd-8314-8c9d1888bc8a`.
+- Comment: https://github.com/open-mercato/open-mercato/pull/11674#issuecomment-7415297159
+- Upstream assignee and `in-progress` returned 403.
+- Step 1.1 is uncommitted. Validator and warehouse-dialog tests passed. Command tests cannot import `@open-mercato/kms-driver-vault/client`.
+
+## 2026-12-04T15:30:00Z — step 1.1 landed
+- Commit `5020f21` stores `pack_location_id`, rejects a non-staging location on update, and adds the warehouse edit field with an on-hand warning.
+- Targeted tests: validators, WarehouseEditDialog, configuration.primaryWarehouse, configuration.packLocation — all passed.
+- Next: step 1.2, reject that location in ASN receive.

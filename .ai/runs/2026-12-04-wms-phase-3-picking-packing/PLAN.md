@@ -10,7 +10,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Add pack_location_id to warehouse validators, CRUD, and the warehouse form | inline | todo | — |
+| 1 | 1.1 | Add pack_location_id to warehouse validators, CRUD, and the warehouse form | inline | done | 5020f21 |
 | 1 | 1.2 | Reject the pack location in ASN receive | inline | todo | — |
 | 1 | 1.3 | Add wave and pick-task entities, list/detail, and draft CRUD | dispatch | todo | — |
 | 1 | 1.4 | Add wave release and cancel, and the allocate bucket filter | dispatch:capable | todo | — |
