@@ -268,4 +268,3 @@ describe('enforcement policy audience validation', () => {
     expect(updateEnforcementPolicySchema.safeParse({ audience: 'backoffice' }).success).toBe(true)
   })
 })
-
