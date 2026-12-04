@@ -1,4 +1,4 @@
-import { decryptWithAesGcm } from '../aes'
+import { decryptWithAesGcm, encryptWithAesGcm } from '../aes'
 import { encryptCustomEntityDocument } from '../customEntityDoc'
 import { decryptCustomFieldValue, encryptCustomFieldValue } from '../customFieldValues'
 import type { TenantDataEncryptionService } from '../tenantDataEncryptionService'
@@ -25,23 +25,23 @@ describe('a replacement encryption service that only implements getDek', () => {
     else process.env.TENANT_DATA_ENCRYPTION = originalToggle
   })
 
-  it('round-trips a custom field value', async () => {
-    const service = getDekOnlyService()
-    const sealed = await encryptCustomFieldValue('hello', 'tenant-a', service)
+  it('still decrypts a custom field value through getDek', async () => {
+    const sealed = encryptWithAesGcm('hello', key).value as string
+    expect(decryptWithAesGcm(sealed, key)).not.toBeNull()
 
-    expect(decryptWithAesGcm(String(sealed), key)).not.toBeNull()
-    await expect(decryptCustomFieldValue(sealed, 'tenant-a', service, undefined, { kind: 'text' })).resolves.toBe('hello')
+    await expect(decryptCustomFieldValue(sealed, 'tenant-a', getDekOnlyService(), undefined, { kind: 'text' })).resolves.toBe('hello')
   })
 
-  it('seals a custom entity document', async () => {
-    const sealed = await encryptCustomEntityDocument(
+  it('refuses a custom field write and names the missing requireWriteDek', async () => {
+    await expect(encryptCustomFieldValue('hello', 'tenant-a', getDekOnlyService())).rejects.toThrow(/requireWriteDek/)
+  })
+
+  it('refuses a custom entity document write and names the missing requireWriteDek', async () => {
+    await expect(encryptCustomEntityDocument(
       { note: 'hello' },
       [{ key: 'note', kind: 'text', encrypted: true }],
       'tenant-a',
       getDekOnlyService(),
-    )
-
-    expect(sealed.note).not.toBe('hello')
-    expect(decryptWithAesGcm(String(sealed.note), key)).not.toBeNull()
+    )).rejects.toThrow(/requireWriteDek/)
   })
 })

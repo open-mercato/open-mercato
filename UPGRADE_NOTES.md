@@ -21,7 +21,7 @@ Phase 2 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. N
 
 **Module authors.**
 - New encrypt paths MUST call `tenantEncryptionService.requireWriteDek(keyId)` instead of skipping on `isEnabled()`. It returns the key, `null` when the value may be stored as is (encryption off, or `plaintext` policy), or throws `EncryptionUnavailableError` (from `@open-mercato/shared/lib/encryption/encryptionUnavailableError`). A repository test fails on new `isEnabled()` gates in front of encrypt paths.
-- A replacement `tenantEncryptionService` registered in DI must implement `requireWriteDek` and `runWithPinnedWriteDek`; calling a missing method throws an `[internal]` error naming it.
+- A replacement `tenantEncryptionService` registered in DI must implement `requireWriteDek` and `runWithPinnedWriteDek`; calling a missing method throws an `[internal]` error naming it. This ends the Phase 1 write fallback for a replacement that only implements `getDek()`: custom-field, custom-entity and web-search secret writes now need `requireWriteDek`; reads still fall back to `getDek()` until it is removed.
 - Commands run with `auth: null` (workers, subscribers, CLIs) should set `ctx.tenantId` (new, optional on `CommandRuntimeContext`) or `organizationScope.tenantId`, so the command takes and pins the tenant key; without either the bus warns once per command id. The audit entry of such a command is now written under that tenant instead of tenant-less.
 - Code that runs a command inside its own transaction lifetime must hold the write-key pin around it (`runWithPinnedWriteDek`).
 - `CrudHttpError` accepts an optional `headers` option; `makeCrudRoute` forwards them.
