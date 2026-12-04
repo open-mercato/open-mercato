@@ -3949,6 +3949,12 @@ neither revoke a session nor clear the user's cookies. The route stays POST-only
 **Action for integrators:** none, unless a client treated a `401` from logout as "already signed
 out". It now receives the `307` redirect instead.
 
+### Refresh logout (#7380)
+
+A staff logout after access-token expiry now emits `auth.logout` if the refresh session is eligible and this request deletes it. The payload uses the session user's tenant and organization, with `sessionRevoked: true`. When refresh-only requests race, only the request that deletes the session emits the event. An already-revoked session or a failed deletion emits no refresh-only event. Verified staff access-token logout keeps its existing behavior.
+
+Workflow triggers, webhooks and custom subscribers listening to `auth.logout` receive these additional successful logouts. Check any downstream action that assumed an access token was still valid, and use the event's user and scope fields to process it. This change uses the existing database schema.
+
 ### Warranty claim undo refusals return a localized `error` plus a `code`; claim-line undos refuse stale state
 
 Undoing a `warranty_claims` claim command through `POST /api/audit_logs/audit-logs/actions/undo` used to
@@ -8236,7 +8242,7 @@ API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` r
 |---|---|---|
 |API route gating|`requireAuth` `true` → `false`; the handler revokes only the sessions its own cookies identify|⚠️ Narrow relaxation: missing/unverifiable token or no cookie got `401`, now `307` (UPGRADE_NOTES.md)|
 |URL, method, response shape|Unchanged|✓ n/a|
-|`auth.logout` event|Emitted only for a verified staff `auth_token` (now incl. MFA-pending); `session_token`-only revocation emits none|✓ No ID or payload change|
+|`auth.logout` event|Verified staff access (including MFA-pending) or [successful eligible refresh revocation](#refresh-logout-7380)|✓ Stable ID and payload|
 |Database schema, ACL features, DI names, CLI commands|No change|✓ n/a|
 
 **Migration**: none. A client that read a logout `401` as "already signed out" gets the redirect instead.
