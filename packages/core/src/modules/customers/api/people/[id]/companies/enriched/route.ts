@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -9,10 +10,12 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import {
   CustomerEntity,
   CustomerCompanyProfile,
   CustomerPersonCompanyLink,
+  CustomerPersonProfile,
   CustomerAddress,
   CustomerCompanyBilling,
   CustomerPersonCompanyRole,
@@ -50,6 +53,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Get enriched company data for a person\'s linked companies',
+      description: 'Requires company view access. Active deals and customer lifetime value require deal view access.',
       query: querySchema,
       responses: [
         {
@@ -116,6 +120,9 @@ export const openApi: OpenApiRouteDoc = {
           }),
         },
       ],
+      errors: [
+        { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
+      ],
     },
   },
 }
@@ -134,6 +141,22 @@ function buildSubtitle(industry: string | null | undefined, address: CustomerAdd
     if (locationParts.length > 0) parts.push(locationParts.join(', '))
   }
   return parts.length > 0 ? parts.join(', ') : null
+}
+
+type PersonCompanyRow = {
+  linkId: string
+  company: CustomerEntity
+  isPrimary: boolean
+}
+
+function resolveProfileCompany(
+  profile: CustomerPersonProfile | null,
+  person: CustomerEntity,
+): CustomerEntity | null {
+  const company = profile?.company && typeof profile.company !== 'string' ? profile.company : null
+  if (!company || company.kind !== 'company' || company.deletedAt) return null
+  if (company.tenantId !== person.tenantId || company.organizationId !== person.organizationId) return null
+  return company
 }
 
 function matchesSearch(item: Record<string, unknown>, query: string): boolean {
@@ -186,11 +209,17 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     }
 
     const entityScope = { tenantId: auth.tenantId, organizationId: person.organizationId }
+    const rbac = container.resolve<RbacService>('rbacService')
+    const subject = { grantedFeatures: await rbac.getGrantedFeatures(auth.sub, entityScope) }
+    if (!authorizeFeatures(['customers.companies.view'], subject)) {
+      throw new CrudHttpError(403, { error: translate('customers.errors.access_denied', 'Access denied') })
+    }
+    const canViewDeals = authorizeFeatures(['customers.deals.view'], subject)
     const linkWhere = await withActiveCustomerPersonCompanyLinkFilter(
       em,
       {
         person,
-        tenantId: auth.tenantId,
+        ...entityScope,
       },
       'customers.people.companiesEnriched.GET',
     )
@@ -204,7 +233,29 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       ),
     )
 
-    const companyIds = links.map((link) => (link.company as CustomerEntity).id)
+    const rows: PersonCompanyRow[] = links.map((link) => ({
+      linkId: link.id,
+      company: link.company as CustomerEntity,
+      isPrimary: Boolean(link.isPrimary),
+    }))
+
+    const personProfile = await findOneWithDecryption(
+      em,
+      CustomerPersonProfile,
+      { entity: person, tenantId: auth.tenantId, organizationId: person.organizationId },
+      { populate: ['company'] },
+      entityScope,
+    )
+    const profileCompany = resolveProfileCompany(personProfile ?? null, person)
+    if (profileCompany && !rows.some((row) => row.company.id === profileCompany.id)) {
+      rows.push({
+        linkId: profileCompany.id,
+        company: profileCompany,
+        isPrimary: !rows.some((row) => row.isPrimary),
+      })
+    }
+
+    const companyIds = rows.map((row) => row.company.id)
 
     if (companyIds.length === 0) {
       return NextResponse.json({
@@ -226,7 +277,9 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
         findWithDecryption(em, CustomerPersonCompanyRole, { personEntity: person, companyEntity: { $in: companyIds }, ...tenantScope }, {}, entityScope),
         // CustomerDealCompanyLink is a pure junction table without tenantId/organizationId columns;
         // scoping flows transitively through the already-tenant-scoped `company` filter.
-        findWithDecryption(em, CustomerDealCompanyLink, { company: { $in: companyIds } }, { populate: ['deal'] }, entityScope),
+        canViewDeals
+          ? findWithDecryption(em, CustomerDealCompanyLink, { company: { $in: companyIds } }, { populate: ['deal'] }, entityScope)
+          : [],
         findWithDecryption(em, CustomerInteraction, {
           entity: { $in: companyIds },
           occurredAt: { $ne: null },
@@ -271,8 +324,8 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       }
     }
 
-    const items = links.map((link) => {
-      const company = link.company as CustomerEntity
+    const items = rows.map((row) => {
+      const company = row.company
       const companyId = company.id
       const profile = profileByCompany.get(companyId) ?? null
       const primaryAddress = addressByCompany.get(companyId) ?? null
@@ -307,10 +360,10 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       }
 
       return {
-        linkId: link.id,
+        linkId: row.linkId,
         companyId,
         displayName: company.displayName,
-        isPrimary: Boolean(link.isPrimary),
+        isPrimary: row.isPrimary,
         subtitle: buildSubtitle(profile?.industry, primaryAddress),
         profile: profile
           ? {

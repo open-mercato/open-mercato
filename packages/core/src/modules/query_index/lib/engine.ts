@@ -85,6 +85,7 @@ function resolveEntityTableName(em: EntityManager, entity: string): string {
 }
 
 const logger = createLogger('query_index').child({ component: 'engine' })
+const phoneCallLiteralSearchFields = ['external_call_id', 'external_conversation_id', 'provider_key']
 
 function customDocumentValue(row: Record<string, unknown>, field: string): unknown {
   const bare = field.replace(/^cf[:_]/, '')
@@ -1958,7 +1959,11 @@ export class HybridQueryEngine implements QueryEngine {
       case 'nin': {
         const values = this.toArray(value)
         if (!values.length) return sql<boolean>`${textExpr} is not null`
-        const matches = values.map((val) => sql<boolean>`${textExpr} = ${val} or ${arrContains(val)}`)
+        // A null in the list adds nothing beyond "the field is set" (#10168), the same as
+        // the in-memory matcher; left in, it turns the whole predicate NULL and drops every row.
+        const nonNullValues = values.filter((val) => val != null)
+        if (!nonNullValues.length) return sql<boolean>`${textExpr} is not null`
+        const matches = nonNullValues.map((val) => sql<boolean>`${textExpr} = ${val} or ${arrContains(val)}`)
         return sql<boolean>`not (${sql.join(matches, sql` or `)})`
       }
       case 'like':
@@ -2121,9 +2126,11 @@ export class HybridQueryEngine implements QueryEngine {
               arrContains(value),
             ]))
       case 'ne':
+        // Same membership test as buildCfFilterExpression: a multi-value field holding the
+        // value is excluded, not compared as its serialized array text (#10168).
         return value === null
           ? q.where(sql<boolean>`${textExpr} is not null`)
-          : q.where(sql<boolean>`${textExpr} <> ${value}`)
+          : q.where(sql<boolean>`not (${textExpr} = ${value} or ${arrContains(value)})`)
       case 'in': {
         const vals = this.toArray(value)
         if (!vals.length) return q.where(sql<boolean>`false`)
@@ -2150,7 +2157,13 @@ export class HybridQueryEngine implements QueryEngine {
         // Empty list: `not in ()` is invalid SQL (#7637); exclude nothing, mirroring applyColumnFilter.
         const vals = this.toArray(value)
         if (vals.length === 0) return q.where(sql<boolean>`true`)
-        return q.where(sql<boolean>`${textExpr} not in (${sql.join(vals.map((v) => sql`${v}`), sql`, `)})`)
+        // A null in the list adds nothing beyond "the field is set" (#10168); see buildCfFilterExpression.
+        const nonNullVals = vals.filter((v) => v != null)
+        if (nonNullVals.length === 0) return q.where(sql<boolean>`${textExpr} is not null`)
+        // Scalar-or-array membership, as in buildCfFilterExpression: `not in` on the text
+        // value would compare a multi-value field's serialized array and let it through.
+        const matches = nonNullVals.map((v) => sql<boolean>`${textExpr} = ${v} or ${arrContains(v)}`)
+        return q.where(sql<boolean>`not (${sql.join(matches, sql` or `)})`)
       }
       case 'like':
         return q.where(sql<boolean>`${textExpr} like ${value}`)
@@ -2268,6 +2281,16 @@ export class HybridQueryEngine implements QueryEngine {
     if (!baseField) {
       // Doc-based filter via `ei` alias — returned as EXISTS where possible
       return this.buildIndexDocFilterExpression(eb, 'ei', entity, fieldName, filter.op, filter.value, 'b.id', searchRuntime)
+    }
+    if (
+      entity === 'phone_calls:phone_call' &&
+      phoneCallLiteralSearchFields.includes(baseField) &&
+      isSearchFilterOp(filter.op) &&
+      searchRuntime.config.useIlikeForNonEncryptedFields !== true &&
+      searchRuntime.knownEncryptedFields != null &&
+      !isEncryptedLikeField(searchRuntime.knownEncryptedFields, baseField)
+    ) {
+      return this.buildColumnFilterExpression(eb, qualify(baseField), filter.op, filter.value)
     }
     // For like/ilike with active search-tokens, route through hashed-token EXISTS subquery
     // so encrypted-at-rest columns can still be searched. Plaintext base columns keep exact

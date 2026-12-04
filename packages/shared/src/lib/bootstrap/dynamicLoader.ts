@@ -14,6 +14,16 @@ import {
   type CacheProviderRegistration,
 } from '../cache/providers'
 import {
+  KmsDriverError,
+  prepareKmsDriver,
+  readKmsDriverManifest,
+  readSelectedKmsDriverId,
+  setKmsDriverManifestLoader,
+  setKmsDriverRegistrations,
+  type KmsDriverManifest,
+  type PreparedKmsDriver,
+} from '../encryption/kms-driver'
+import {
   applyModuleOverridesFromEnabledModules,
   type ModuleEntryWithOverrides,
 } from '../../modules/overrides'
@@ -831,6 +841,54 @@ export async function loadCacheProviderManifestFromAppRoot(
   return registrations
 }
 
+const KMS_DRIVERS_GENERATED_FILE = 'kms-drivers.generated.ts'
+
+type NodeKmsManifestOptions = { generatedDir?: string; format?: 'esm' | 'cjs' }
+
+async function readNodeKmsManifest(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeKmsManifestOptions = {},
+): Promise<KmsDriverManifest> {
+  const manifestPath = path.join(generatedDir, KMS_DRIVERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return { kmsDrivers: [] }
+
+  const outFile = path.join(generatedDir, `kms-drivers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`)
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      return requireManifest(outFile)
+    }
+    return await compileAndImport(manifestPath, { appRoot: appDir, outFile, allowRecovery: false, silent: true })
+  } catch (error) {
+    throw new KmsDriverError(
+      'load_failed',
+      '[internal] The KMS driver manifest could not be loaded. Check src/providers/kms.ts.',
+      { cause: error },
+    )
+  }
+}
+
+/** Load and register the generated manifest explicitly, including for CommonJS consumers. */
+export async function loadKmsDriverManifestFromAppRoot(appDir: string, options?: NodeKmsManifestOptions): Promise<unknown[]> {
+  const registrations = readKmsDriverManifest(await readNodeKmsManifest(appDir, options))
+  setKmsDriverRegistrations(registrations)
+  return registrations
+}
+
+/**
+ * Early KMS provider phase for processes that consume tenant keys without the full app bootstrap
+ * (the encryption preflight child process, key-consuming maintenance commands). Loads the app
+ * registrations only when `OM_KMS_DRIVER` is set, then starts the selected driver.
+ */
+export async function prepareKmsDriverFromAppRoot(appRoot?: string): Promise<PreparedKmsDriver> {
+  if (!readSelectedKmsDriverId(process.env)) return { kind: 'legacy' }
+  const resolved = resolveAppRootOrThrow(appRoot)
+  setKmsDriverManifestLoader(() => readNodeKmsManifest(resolved.appDir, { generatedDir: resolved.generatedDir }))
+  return prepareKmsDriver()
+}
+
 /**
  * Dynamically load bootstrap data from a resolved app directory.
  *
@@ -886,12 +944,19 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
       crudFormSectionServerModules: [],
     }),
   ])
-  const entities = crudFormSectionModule.crudFormSectionOrmEntities
-    ?? (await compileAndImport(path.join(generatedDir, 'entities.generated.ts'))).entities
+  const entitiesModule = crudFormSectionModule.crudFormSectionOrmEntities
+    ? null
+    : await compileAndImport(path.join(generatedDir, 'entities.generated.ts'))
+  const entities = crudFormSectionModule.crudFormSectionOrmEntities ?? entitiesModule?.entities
+  const entityOwnershipEntries = (
+    crudFormSectionModule.crudFormSectionOrmEntityOwnership
+    ?? entitiesModule?.entityOwnershipEntries
+  ) as BootstrapData['entityOwnershipEntries'] | undefined
 
   return {
     modules: modulesModule.modules as BootstrapData['modules'],
     entities: entities as BootstrapData['entities'],
+    ...(Array.isArray(entityOwnershipEntries) ? { entityOwnershipEntries } : {}),
     diRegistrars: [
       ...(diModule.diRegistrars as BootstrapData['diRegistrars']),
       appValueRegistrar('webResearchAdapterEntries', webResearchModule.webResearchAdapterEntries ?? []),
@@ -954,6 +1019,7 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
     if (readSelectedCacheProviderId(process.env)) {
       await loadCacheProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
     }
+    await prepareKmsDriverFromAppRoot(resolved.appDir)
     const data = await loadBootstrapData(resolved.appDir)
     const [appDiRegistrar, bootstrapRegistrationsModule] = await Promise.all([
       loadAppDiRegistrar(resolved.appDir),

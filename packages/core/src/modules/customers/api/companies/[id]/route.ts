@@ -57,6 +57,7 @@ import {
   type CompanyPersonUnionEntry,
 } from '../../../lib/personCompanies'
 import { normalizeCustomerDetailCustomFields } from '../../detailCustomFields'
+import { companyRefSchema, serializeCompanyRef } from '../payload'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { resolveOptionalBaseCurrencyCode } from '../../../lib/optionalBaseCurrency'
 import { runWithCacheTenant } from '@open-mercato/cache'
@@ -151,6 +152,7 @@ function buildCompanyDetailCacheKey(parts: {
   interactionMode: string
   includeTokens: string[]
   cacheAccess: string
+  parentCompanyId: string | null
 }): string {
   const sortKeys = (values: string[]): string[] =>
     [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
@@ -170,6 +172,7 @@ function buildCompanyDetailCacheKey(parts: {
     `mode:${parts.interactionMode}`,
     `include:${includeTokens}`,
     `view:${parts.cacheAccess}`,
+    `hierarchy:${parts.parentCompanyId ?? 'root'}`,
   ].join('|')
 }
 
@@ -520,10 +523,27 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     tenantId: companyScope.tenantId,
     organizationId: companyScope.organizationId,
   }
-  const [companyShareGrants, companySharedChannelIds] = await Promise.all([
+  const hierarchyScope = { tenantId: company.tenantId, organizationId: company.organizationId }
+  const parentCompanyId = company.companyProfile?.parentCompanyId ?? null
+  const [companyShareGrants, companySharedChannelIds, [parent]] = await Promise.all([
     listGrantsForViewer(em, companyEmailScope, viewerUserId),
     listSharedChannelIds(em, companyEmailScope, viewerUserId),
+    parentCompanyId
+      ? findWithDecryption(
+          em,
+          CustomerEntity,
+          { ...hierarchyScope, id: { $in: [parentCompanyId] }, kind: 'company', deletedAt: null },
+          { fields: ['id', 'displayName', 'isActive', 'updatedAt', 'tenantId', 'organizationId'] },
+          hierarchyScope,
+        )
+      : [],
   ])
+  const parentCompany = parent ? serializeCompanyRef(parent) : null
+  const respond = async (basePayload: Record<string, unknown>) => {
+    const served = await applyBaseCurrencyFallback(basePayload, container, companyScope.tenantId, companyScope.organizationId)
+    const detail = parentCompany ? { ...served, parentCompany } : served
+    return NextResponse.json(await enrichCustomerDetailResponse(detail, 'company', { auth, container, em, ...companyScope }))
+  }
   const emailVisibilityFilter = buildEmailVisibilityMikroFilter({
     currentUserId: viewerUserId,
     userFeatures: undefined,
@@ -550,14 +570,12 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         interactionMode,
         includeTokens: Array.from(include),
         cacheAccess,
+        parentCompanyId,
       })
     : null
   if (cache && cacheKey) {
     const cached = await runWithCacheTenant(cacheTenantId, () => cache.get(cacheKey))
-    if (cached) {
-      const served = await applyBaseCurrencyFallback(cached as Record<string, unknown>, container, companyScope.tenantId, companyScope.organizationId)
-      return NextResponse.json(await enrichCustomerDetailResponse(served, 'company', { auth, container, em, tenantId: companyScope.tenantId, organizationId: companyScope.organizationId }))
-    }
+    if (cached) return respond(cached as Record<string, unknown>)
   }
 
   const shouldLoadCanonicalInteractions = includeInteractions || includeActivities || includeTodos
@@ -994,6 +1012,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
 
   const payload = {
     interactionMode,
+    parentCompanyId,
+    parentCompany: null,
     company: {
       id: company.id,
       displayName: company.displayName,
@@ -1029,6 +1049,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           sizeBucket: profile.sizeBucket,
           annualRevenue: profile.annualRevenue,
           taxId: profile.taxId ?? null,
+          parentCompanyId: profile.parentCompanyId ?? null,
         }
       : null,
     customFields,
@@ -1046,6 +1067,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       ? addresses.map((address) => ({
           id: address.id,
           name: address.name,
+          recipientName: address.recipientName ?? null,
+          phone: address.phone ?? null,
           purpose: address.purpose,
           addressLine1: address.addressLine1,
           addressLine2: address.addressLine2,
@@ -1218,8 +1241,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     }
   }
 
-  const served = await applyBaseCurrencyFallback(payload, container, companyScope.tenantId, companyScope.organizationId)
-  return NextResponse.json(await enrichCustomerDetailResponse(served, 'company', { auth, container, em, tenantId: companyScope.tenantId, organizationId: companyScope.organizationId }))
+  return respond(payload)
 }
 
 const companyDetailQuerySchema = z.object({
@@ -1231,6 +1253,8 @@ const companyDetailQuerySchema = z.object({
 
 const companyDetailResponseSchema = z.object({
   interactionMode: z.enum(['canonical', 'legacy']),
+  parentCompanyId: z.string().uuid().nullable(),
+  parentCompany: companyRefSchema.nullable(),
   company: z.object({
     id: z.string().uuid(),
     displayName: z.string().nullable().optional(),
@@ -1270,6 +1294,7 @@ const companyDetailResponseSchema = z.object({
       sizeBucket: z.string().nullable().optional(),
       annualRevenue: z.number().nullable().optional(),
       taxId: z.string().nullable().optional(),
+      parentCompanyId: z.string().uuid().nullable().optional(),
     })
     .nullable(),
   customFields: z.record(z.string(), z.unknown()),
@@ -1284,6 +1309,8 @@ const companyDetailResponseSchema = z.object({
     z.object({
       id: z.string().uuid(),
       name: z.string().nullable().optional(),
+      recipientName: z.string().nullable().optional(),
+      phone: z.string().nullable().optional(),
       purpose: z.string().nullable().optional(),
       addressLine1: z.string().nullable().optional(),
       addressLine2: z.string().nullable().optional(),

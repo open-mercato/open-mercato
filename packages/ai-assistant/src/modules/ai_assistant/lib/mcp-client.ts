@@ -1,4 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -119,6 +120,7 @@ export class McpClient implements McpClientInterface {
     const transport = new StreamableHTTPClientTransport(
       new URL(options.url),
       {
+        fetch: fetchWithApiKeyVerificationRetry,
         requestInit: {
           headers: {
             'x-api-key': options.apiKeySecret,

@@ -1,7 +1,18 @@
 // Note: Generated files and DI container are imported statically to avoid ESM/CJS interop issues.
 // Commands that need to run before generation (e.g., `init`) handle missing modules gracefully.
 
-import { registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
+import { getQueueProviderManifestPaths } from './lib/generators/queue-providers'
+import { resolveQueueStrategySetting } from '@open-mercato/queue'
+import {
+  closeQueueProviders,
+  describeQueueRouting,
+  getExternalQueueStatus,
+  isExternalQueueSelected,
+  redriveExternalQueue,
+  resolveQueueSelection,
+} from '@open-mercato/queue/driver-runtime'
+import { QueueDriverError } from '@open-mercato/queue/driver'
+import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
@@ -13,7 +24,7 @@ import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
-import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { formatInitSummary } from './lib/init-summary'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
 import { createInitTranslator } from './lib/init-i18n'
@@ -126,6 +137,26 @@ export function resolveQueueAbandonHook(
     )
   }
   return declaring[0]?.onJobAbandoned
+}
+
+async function stopFailedWorkerGroup(): Promise<void> {
+  const { setTimeout } = await import('node:timers/promises')
+  const timer = new AbortController()
+  const close = (async () => {
+    try {
+      await closeManagedQueueWorkers()
+    } finally {
+      await closeQueueProviders()
+    }
+  })()
+  try {
+    await Promise.race([
+      close.catch(() => undefined),
+      setTimeout(12_000, undefined, { signal: timer.signal }),
+    ])
+  } finally {
+    timer.abort()
+  }
 }
 
 function shouldEmbedLocalSchedulerInSharedWorker(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -303,8 +334,13 @@ function formatInitFailureMessage(error: unknown): string {
   return fallbackMessage
 }
 
-async function ensureDatabaseExists(dbUrl: string): Promise<boolean> {
+// `create: false` only probes `pg_database` and never issues `CREATE DATABASE` — used by
+// the ordinary (non-reinstall) init flow to decide *whether* a fresh database is about to
+// be created, before credentials are validated. Creating eagerly there would persist a new
+// database for a rejected fresh init with a missing/placeholder production password (#8974).
+async function ensureDatabaseExists(dbUrl: string, options: { create?: boolean } = {}): Promise<boolean> {
   if (isDatabaseRuntimeEnabled()) return true
+  const { create = true } = options
   let parsed: URL
   try {
     parsed = new URL(dbUrl)
@@ -326,6 +362,7 @@ async function ensureDatabaseExists(dbUrl: string): Promise<boolean> {
 
     const result = await adminClient.query('SELECT 1 FROM pg_database WHERE datname = $1', [dbName])
     if (result.rows.length > 0) return true
+    if (!create) return false
 
     console.log(`   Database "${dbName}" does not exist. Attempting to create it...`)
     try {
@@ -917,6 +954,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getOpenApiWatchInputs },
     { getWebResearchAdapterWatchInputs },
     { getCacheProviderManifestPaths },
+    { getKmsDriverManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -926,6 +964,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/openapi'),
     import('./lib/generators/web-research-adapters'),
     import('./lib/generators/cache-providers'),
+    import('./lib/generators/kms-drivers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -971,6 +1010,8 @@ async function createGenerateWatchRuntime(quiet = false) {
       webResearchAdapterInputs: adapterInputs.manifestPaths,
       webResearchAdapterFullReasons: adapterInputs.fullReasons,
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
+      kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
+      queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1118,7 +1159,15 @@ export async function run(argv = process.argv) {
         delete process.env.OM_INIT_REINSTALL
       }
       const skipIfInitialized = initArgs.includes('--skip-if-initialized')
-      const credentials = skipIfInitialized && !reinstall ? undefined : resolveInitSuperadminCredentials(initArgs)
+      // Only --reinstall needs credentials resolved up front, since it drops every table
+      // before this point is reached. Ordinary init (with or without --skip-if-initialized)
+      // defers credential resolution until after the existing-users check below ONLY when the
+      // target database already exists, so a preserved production database without its init
+      // marker still reaches the recoverable "existing user(s)" abort instead of failing on a
+      // missing/placeholder password first. A genuinely fresh database (one that does not
+      // exist yet) still validates credentials before anything is created — see the
+      // non-creating ensureDatabaseExists probe below.
+      let credentials = reinstall ? resolveInitSuperadminCredentials(initArgs) : undefined
       const skipExamples = initArgs.includes('--no-examples')
       const skipDemoUsers = initArgs.includes('--no-demo-users')
       const stressTestEnabled =
@@ -1173,6 +1222,10 @@ export async function run(argv = process.argv) {
       if (reinstall) {
         // Load env variables so DATABASE_URL is available
         await ensureEnvLoaded()
+        const selection = resolveQueueSelection()
+        if (selection.mode === 'npm') {
+          throw new Error('[internal] Database reinstall is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
+        }
         console.log('♻️  Reinstall mode enabled: dropping all database tables...')
         const dbUrl = process.env.DATABASE_URL
         if (!dbUrl) {
@@ -1262,8 +1315,20 @@ export async function run(argv = process.argv) {
           return 1
         }
 
-        const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
-        if (!dbExists) return 1
+        // Read-only probe first: a database that already exists may hold the preserved
+        // production data this flow needs to recover (the existing-users check below), so
+        // credential validation stays deferred for it. A database that does NOT exist yet is
+        // a genuinely fresh init — validate credentials before creating anything, so a
+        // rejected fresh init (missing/placeholder production password) never leaves a new
+        // empty database behind (#8974).
+        if (!ephemeralDatabaseGuard) {
+          const databaseAlreadyExists = await ensureDatabaseExists(dbUrl, { create: false })
+          if (!databaseAlreadyExists) {
+            credentials = resolveInitSuperadminCredentials(initArgs)
+            const created = await ensureDatabaseExists(dbUrl, { create: true })
+            if (!created) return 1
+          }
+        }
         const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()
@@ -1306,7 +1371,7 @@ export async function run(argv = process.argv) {
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1315,6 +1380,8 @@ export async function run(argv = process.argv) {
       await generateModulePackageSources({ resolver, quiet: true })
       await generateWebResearchAdapters({ resolver, quiet: true })
       await generateCacheProviders({ resolver, quiet: true })
+      await generateKmsDrivers({ resolver, quiet: true })
+      await generateQueueProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -1956,7 +2023,10 @@ export async function run(argv = process.argv) {
 
             console.log(`[worker] Starting workers for all queues: ${discoveredQueues.join(', ')}`)
 
-            // Start all queue workers in background mode
+            // An external consumer can exit independently of the shared worker process.
+            // Forward that exit so the supervisor can restart the entire cohort.
+            const unexpectedStop = Promise.withResolvers<never>()
+            void unexpectedStop.promise.catch(() => undefined)
             const workerPromises = discoveredQueues.map(async (queue) => {
               const queueWorkers = allWorkers.filter((w) => w.queue === queue)
               const concurrency =
@@ -1969,23 +2039,27 @@ export async function run(argv = process.argv) {
 
               console.log(`[worker] Starting "${queue}" with ${queueWorkers.length} handler(s), concurrency: ${concurrency}`)
 
-              const queueRedisUrl = getRedisUrl('QUEUE')
               await runWorker({
                 queueName: queue,
-                connection: queueRedisUrl ? { url: queueRedisUrl } : undefined,
                 concurrency,
                 lockDuration,
                 maxStalledCount,
                 onJobAbandoned,
                 background: true,
+                onUnexpectedStop: unexpectedStop.reject,
                 handler: createPerJobWorkerHandler(queueWorkers, createRequestContainer),
               })
             })
 
-            await Promise.all(workerPromises)
+            try {
+              await Promise.race([Promise.all(workerPromises), unexpectedStop.promise])
+            } catch (error) {
+              await stopFailedWorkerGroup()
+              throw error
+            }
 
             if (runSchedulerInWorker) {
-              const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+              const queueStrategy = resolveQueueStrategySetting()
               if (queueStrategy !== 'local') {
                 throw new Error('[worker] --with-scheduler is supported only with QUEUE_STRATEGY=local.')
               }
@@ -2025,8 +2099,11 @@ export async function run(argv = process.argv) {
 
             console.log('[worker] All workers started. Press Ctrl+C to stop')
 
-            // Keep the process alive
-            await new Promise(() => {})
+            try {
+              await unexpectedStop.promise
+            } finally {
+              await stopFailedWorkerGroup()
+            }
           } else {
             // Find workers for this specific queue
             const queueWorkers = allWorkers.filter((w) => w.queue === queueName)
@@ -2045,10 +2122,8 @@ export async function run(argv = process.argv) {
 
               console.log(`[worker] Found ${queueWorkers.length} worker(s) for queue "${queueName}"`)
 
-              const queueRedisUrl = getRedisUrl('QUEUE')
               await runWorker({
                 queueName: queueName!,
-                connection: queueRedisUrl ? { url: queueRedisUrl } : undefined,
                 concurrency,
                 lockDuration,
                 maxStalledCount,
@@ -2073,14 +2148,12 @@ export async function run(argv = process.argv) {
             return
           }
 
-          const strategyEnv = process.env.QUEUE_STRATEGY || 'local'
-          const { createQueue } = await import('@open-mercato/queue')
-
-          const queue = strategyEnv === 'async'
-            ? createQueue(queueName, 'async', {
-                connection: { url: getRedisUrlOrThrow('QUEUE') },
-              })
-            : createQueue(queueName, 'local')
+          if (isExternalQueueSelected(queueName)) {
+            await closeQueueProviders()
+            throw new QueueDriverError('unsupported_operation', { queueName })
+          }
+          const { createQueue, resolveQueueStrategy } = await import('@open-mercato/queue')
+          const queue = createQueue(queueName, resolveQueueStrategy())
 
           const res = await queue.clear()
           await queue.close()
@@ -2096,14 +2169,22 @@ export async function run(argv = process.argv) {
             return
           }
 
-          const strategyEnv = process.env.QUEUE_STRATEGY || 'local'
-          const { createQueue } = await import('@open-mercato/queue')
-
-          const queue = strategyEnv === 'async'
-            ? createQueue(queueName, 'async', {
-                connection: { url: getRedisUrlOrThrow('QUEUE') },
-              })
-            : createQueue(queueName, 'local')
+          if (isExternalQueueSelected(queueName)) {
+            try {
+              const status = await getExternalQueueStatus(queueName)
+              if (!status) throw new QueueDriverError('not_ready', { queueName })
+              console.log(`Queue "${status.queueName}" status (${status.packageName}):`)
+              if (!Object.keys(status.metrics).length) console.log('  Metrics: unavailable')
+              for (const [metric, value] of Object.entries(status.metrics)) {
+                console.log(`  ${metric}: ${value ?? 'unavailable'}`)
+              }
+              return
+            } finally {
+              await closeQueueProviders()
+            }
+          }
+          const { createQueue, resolveQueueStrategy } = await import('@open-mercato/queue')
+          const queue = createQueue(queueName, resolveQueueStrategy())
 
           const counts = await queue.getJobCounts()
           console.log(`Queue "${queueName}" status:`)
@@ -2112,6 +2193,33 @@ export async function run(argv = process.argv) {
           console.log(`  Completed: ${counts.completed}`)
           console.log(`  Failed:    ${counts.failed}`)
           await queue.close()
+        },
+      },
+      {
+        command: 'routing',
+        run: async () => {
+          try {
+            const queues = [...new Set(getRegisteredCliWorkers().map((worker) => worker.queue))]
+            console.log(JSON.stringify(await describeQueueRouting(queues), null, 2))
+          } finally {
+            await closeQueueProviders()
+          }
+        },
+      },
+      {
+        command: 'redrive',
+        run: async (args: string[]) => {
+          const [queueName, limitText = '10'] = args
+          const limit = Number(limitText)
+          if (!queueName || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+            throw new Error('[internal] Usage: mercato queue redrive <queueName> [limit 1–100]')
+          }
+          try {
+            const moved = await redriveExternalQueue(queueName, limit)
+            console.log(`Redrove ${moved} jobs for queue "${queueName}"`)
+          } finally {
+            await closeQueueProviders()
+          }
         },
       },
     ],
@@ -2547,7 +2655,7 @@ export async function run(argv = process.argv) {
               // they agree.
               applyEventsSingleDeliveryGuard({ processEnv: process.env, runtimeEnv, autoSpawnWorkersMode })
               const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
-              const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+              const queueStrategy = resolveQueueStrategySetting()
               const schedulerStartStatus = devSupervisorManifest?.schedulerStartStatus
                 ?? lookupModuleCommand(getCliModules(), 'scheduler', 'start').status
               const embedSchedulerInSharedWorker =
@@ -2730,7 +2838,7 @@ export async function run(argv = process.argv) {
           const processes: ChildProcess[] = []
           const autoSpawnWorkersMode = resolveAutoSpawnWorkersMode(process.env)
           const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
-          const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+          const queueStrategy = resolveQueueStrategySetting()
           const runtimeEnv = buildServerProcessEnvironment(process.env)
           // Guard the default-on events single-delivery (see the dev `server`
           // command): fall back to safe inline dual-dispatch when this process
