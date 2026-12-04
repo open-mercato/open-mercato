@@ -50,5 +50,5 @@ Stop a stale Settings → Search page from silently overwriting another admin's 
 
 ### Phase 2: Page and integration test
 
-- [ ] 2.1 Page sends the lock header and surfaces conflicts
-- [ ] 2.2 Integration test for a stale write
+- [x] 2.1 Page sends the lock header and surfaces conflicts — d727ca6f15
+- [x] 2.2 Integration test for a stale write — cbb4da1890
