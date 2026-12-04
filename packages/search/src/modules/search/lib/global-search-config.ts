@@ -1,4 +1,4 @@
-import type { ConfigScope, ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
+import type { ConfigScope, ModuleConfigRecord, ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import type { SearchStrategyId } from '@open-mercato/shared/modules/search'
 
 export const GLOBAL_SEARCH_STRATEGIES_KEY = 'global_search_strategies'
@@ -47,7 +47,7 @@ export async function saveGlobalSearchStrategies(
   resolver: Resolver,
   strategies: SearchStrategyId[],
   options?: { scope?: ConfigScope },
-): Promise<void> {
+): Promise<ModuleConfigRecord | null> {
   let service: ModuleConfigService
   try {
     service = resolver.resolve<ModuleConfigService>('moduleConfigService')
@@ -69,7 +69,7 @@ export async function saveGlobalSearchStrategies(
     throw new Error('At least one valid search strategy must be enabled')
   }
 
-  await service.setValue('search', GLOBAL_SEARCH_STRATEGIES_KEY, validStrategies, options?.scope)
+  return service.setValue('search', GLOBAL_SEARCH_STRATEGIES_KEY, validStrategies, options?.scope)
 }
 
 export type GlobalSearchSource = 'tenant' | 'instance' | 'env'
@@ -77,25 +77,26 @@ export type GlobalSearchSource = 'tenant' | 'instance' | 'env'
 /**
  * Resolve the enabled strategies together with their source discriminator:
  * `tenant` (own scoped row), `instance` (inherited global row), or `env`
- * (no stored row -> default strategies).
+ * (no stored row -> default strategies), and the `updatedAt` of the row the
+ * value came from (`null` for `env`), used as the optimistic-lock version.
  */
 export async function resolveGlobalSearchStrategiesResult(
   resolver: Resolver,
   options?: { defaultValue?: SearchStrategyId[]; scope?: ConfigScope },
-): Promise<{ strategies: SearchStrategyId[]; source: GlobalSearchSource }> {
+): Promise<{ strategies: SearchStrategyId[]; source: GlobalSearchSource; updatedAt: string | null }> {
   const fallback = options?.defaultValue ?? DEFAULT_GLOBAL_SEARCH_STRATEGIES
   let service: ModuleConfigService
   try {
     service = resolver.resolve<ModuleConfigService>('moduleConfigService')
   } catch {
-    return { strategies: fallback, source: 'env' }
+    return { strategies: fallback, source: 'env', updatedAt: null }
   }
   try {
     const record = await service.getRecord('search', GLOBAL_SEARCH_STRATEGIES_KEY, options?.scope)
     const value = record?.value
-    if (Array.isArray(value) && value.length > 0) {
-      return { strategies: value as SearchStrategyId[], source: record!.source }
+    if (record && Array.isArray(value) && value.length > 0) {
+      return { strategies: value as SearchStrategyId[], source: record.source, updatedAt: record.updatedAt ?? null }
     }
   } catch {}
-  return { strategies: fallback, source: 'env' }
+  return { strategies: fallback, source: 'env', updatedAt: null }
 }
