@@ -351,6 +351,29 @@ describe('read keys while Vault hangs, across services that each build their own
       .toEqual({ secret: 'sealed by vault', note: 'sealed during the outage' })
   })
 
+  it('reads Vault-sealed values again once the Vault recovery cooldown passes, without invalidating the key', async () => {
+    configureVaultWithFallback()
+    process.env.VAULT_REQUEST_TIMEOUT_MS = '20'
+    process.env.VAULT_RECOVERY_COOLDOWN_MS = '50'
+    const tenantId = 'fallback-read-hanging-vault-recovery-no-invalidate'
+    let paused = true
+    installHangingVault({ [tenantId]: vaultKey }, () => paused)
+    const derived = await derivedKeyFor(tenantId)
+    const vaultSealed = encryptWithAesGcm('sealed by vault', vaultKey).value
+    const outageSealed = encryptWithAesGcm('sealed during the outage', derived).value
+
+    const duringOutage = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
+    expect(await duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId)).toEqual({ secret: vaultSealed })
+    expect((await duringOutage.getDek(tenantId))?.key).toBe(derived)
+
+    paused = false
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    const afterRecovery = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
+
+    expect(await afterRecovery.decryptEntityPayload(entityId, { secret: vaultSealed, note: outageSealed }, tenantId))
+      .toEqual({ secret: 'sealed by vault', note: 'sealed during the outage' })
+  })
+
   it('does not cache a read-key list whose lookup was still pending when the tenant key was invalidated', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     const tenantId = 'fallback-read-invalidated-mid-lookup'

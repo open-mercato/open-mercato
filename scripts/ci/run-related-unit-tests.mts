@@ -61,6 +61,7 @@ export type PlanRelatedUnitTestsInput = {
   repoRoot: string
   changedFiles: readonly string[]
   areaModules?: readonly string[]
+  onlyWorkspace?: string
 }
 
 type DiscoveredWorkspace = {
@@ -479,7 +480,38 @@ function normalizeAreaModules(areaModules: readonly string[] | undefined): strin
   return [...unique].sort(compareStrings)
 }
 
-export function planRelatedUnitTests({
+export function planRelatedUnitTests(input: PlanRelatedUnitTestsInput): UnitTestPlan {
+  const plan = planAllRelatedUnitTests(input)
+  if (!input.onlyWorkspace) return plan
+  const workspaceDir = normalizePath(input.onlyWorkspace).replace(/\/+$/, '')
+  if (plan.fullSuite) {
+    const workspace = discoverWorkspaces(input.repoRoot).get(workspaceDir)
+    if (!workspace || !workspace.hasJestConfig) return { fullSuite: false, jestRuns: [], nonJestWorkspaces: [] }
+    return {
+      fullSuite: false,
+      jestRuns: [
+        {
+          workspaceDir,
+          packageName: workspace.packageName,
+          mode: 'full',
+          files: [],
+          areaModulePaths: [],
+          guardTestPaths: [],
+          extraRoots: [],
+          forceExit: workspaceDir === 'packages/ai-assistant',
+        },
+      ],
+      nonJestWorkspaces: [],
+    }
+  }
+  return {
+    fullSuite: false,
+    jestRuns: plan.jestRuns.filter((run) => run.workspaceDir === workspaceDir),
+    nonJestWorkspaces: [],
+  }
+}
+
+function planAllRelatedUnitTests({
   repoRoot,
   changedFiles,
   areaModules,
@@ -637,6 +669,7 @@ export function planRelatedUnitTests({
 type CliOptions = {
   changedFilesFile: string | null
   areaModules: string[]
+  onlyWorkspace: string | undefined
   dryRun: boolean
   repoRoot: string
 }
@@ -644,6 +677,7 @@ type CliOptions = {
 function parseCliArgs(argv: readonly string[], defaultRepoRoot: string): CliOptions {
   let changedFilesFile: string | null = null
   let areaModules: string[] = []
+  let onlyWorkspace: string | undefined
   let dryRun = false
   let repoRoot = defaultRepoRoot
 
@@ -669,6 +703,13 @@ function parseCliArgs(argv: readonly string[], defaultRepoRoot: string): CliOpti
         .split(',')
         .map((item) => item.trim())
         .filter(Boolean)
+    } else if (arg === '--workspace') {
+      const value = argv[i + 1]
+      if (!value) throw new Error('--workspace requires a workspace directory argument')
+      onlyWorkspace = value
+      i += 1
+    } else if (arg.startsWith('--workspace=')) {
+      onlyWorkspace = arg.slice('--workspace='.length)
     } else if (arg === '--repo-root') {
       const value = argv[i + 1]
       if (!value) throw new Error('--repo-root requires a path argument')
@@ -681,7 +722,7 @@ function parseCliArgs(argv: readonly string[], defaultRepoRoot: string): CliOpti
     }
   }
 
-  return { changedFilesFile, areaModules, dryRun, repoRoot }
+  return { changedFilesFile, areaModules, onlyWorkspace, dryRun, repoRoot }
 }
 
 function loadChangedFiles(repoRoot: string, changedFilesFile: string | null): string[] {
@@ -735,6 +776,7 @@ function runCli(): void {
     repoRoot: options.repoRoot,
     changedFiles,
     areaModules: options.areaModules,
+    onlyWorkspace: options.onlyWorkspace,
   })
 
   if (options.dryRun) {

@@ -14,7 +14,7 @@ const productionFiles = [
   'packages/create-app/template/docker-compose.fullapp.yml',
 ]
 const consumers = ['app', 'mcp', 'documents-collab']
-const cleanEnv = { PATH: process.env.PATH, JWT_SECRET: randomBytes(32).toString('hex'), APP_URL: 'https://app.example.test' }
+const cleanEnv = { PATH: process.env.PATH, OPENCODE_PASSWORD: randomBytes(32).toString('hex'), JWT_SECRET: randomBytes(32).toString('hex'), APP_URL: 'https://app.example.test' }
 const dockerAvailable = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8', timeout: 10_000 }).status === 0
 const publishedDevelopmentKey = fs.readFileSync(path.join(root, 'starters/docker/compose.fullapp.dev.yml'), 'utf8')
   .match(/TENANT_DATA_ENCRYPTION_FALLBACK_KEY:\s*\$\{TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-([^}]+)\}/)?.[1]
@@ -38,7 +38,24 @@ function rendered(filename, overrides) {
 function preflight(config) {
   const service = config.services['encryption-preflight']
   return spawnSync(process.execPath, [...service.entrypoint.slice(1), ...service.command], {
-    env: { PATH: process.env.PATH, ...service.environment }, encoding: 'utf8', timeout: 10_000,
+    env: { PATH: process.env.PATH, ...Object.fromEntries(Object.entries(service.environment).filter(([, value]) => value != null)) }, encoding: 'utf8', timeout: 10_000,
+  })
+}
+
+const developmentFiles = productionFiles.map(filename => filename.replace('.yml', '.dev.yml'))
+
+for (const filename of [...productionFiles, ...developmentFiles]) {
+  test(`${filename}: all encryption consumers receive the selected driver and its settings`, { skip: !dockerAvailable }, () => {
+    const settings = {
+      OM_KMS_DRIVER: 'open-mercato/vault', OM_KMS_DRIVER_PROBE_TIMEOUT_MS: '1200',
+      VAULT_ADDR: 'https://vault.example.test', VAULT_TOKEN: randomBytes(32).toString('hex'),
+    }
+    const selected = rendered(filename, settings)
+    const legacy = rendered(filename)
+    for (const name of consumers) {
+      for (const [key, value] of Object.entries(settings)) assert.equal(selected.services[name].environment[key], value)
+      assert.equal(legacy.services[name].environment.OM_KMS_DRIVER ?? null, null)
+    }
   })
 }
 
@@ -98,6 +115,12 @@ for (const filename of productionFiles) {
       }
     })
   }
+
+  test(`${filename}: explicitly registered drivers can supply keys independently of legacy Vault`, { skip: !dockerAvailable }, () => {
+    const settings = { OM_KMS_DRIVER: 'example/test', LOOKUP_HASH_PEPPER: randomBytes(32).toString('hex') }
+    assert.equal(preflight(rendered(filename, settings)).status, 0)
+    assert.notEqual(preflight(rendered(filename, { ...settings, LOOKUP_HASH_PEPPER: '' })).status, 0)
+  })
 
   test(`${filename}: configured Vault works without injecting credentials into a derived key`, { skip: !dockerAvailable }, () => {
     const settings = { VAULT_ADDR: 'https://vault.example.test', VAULT_TOKEN: randomBytes(32).toString('hex'),
