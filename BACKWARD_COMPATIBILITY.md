@@ -849,3 +849,7 @@ Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull
 ## 2026-12-02 — #11545
 
 STABLE: message attachments require participant access. A bridge leaks private files. [Migration][up]. Named waiver pending.
+
+## 2026-12-03 — #11603
+
+STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
