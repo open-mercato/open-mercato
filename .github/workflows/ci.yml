@@ -383,14 +383,20 @@ jobs:
             process.exit(0)
           }
 
+          const areaModules = (env.SCOPE_AREA_MODULES ?? '').split(',').filter(Boolean)
           const workspaceManifest = /^(apps|packages)\/[^/]+\/package\.json$/
           let changedFiles, basePaths, workspaces
           try {
             changedFiles = paths(git('diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', 'HEAD^1', 'HEAD', '--'))
-            basePaths = new Set(paths(git('ls-tree', '-r', '-t', '--name-only', '-z', 'HEAD^1', '--', 'apps', 'packages')))
-            workspaces = [...basePaths]
-              .filter((file) => workspaceManifest.test(file))
-              .map((file) => ({ name: JSON.parse(git('show', `HEAD^1:${file}`)).name, path: file.slice(0, -'/package.json'.length) }))
+            const workspacePaths = paths(git('ls-tree', '-d', '--name-only', '-z', 'HEAD^1', '--', 'apps/', 'packages/'))
+            const manifests = workspacePaths.map((workspace) => `${workspace}/package.json`)
+            const moduleDirectories = areaModules.length > 0
+              ? workspacePaths.map((workspace) => `${workspace}/src/modules/`)
+              : []
+            basePaths = new Set(paths(git('ls-tree', '--name-only', '-z', 'HEAD^1', '--', ...manifests, ...moduleDirectories)))
+            workspaces = workspacePaths
+              .filter((workspace) => basePaths.has(`${workspace}/package.json`))
+              .map((workspace) => ({ name: JSON.parse(git('show', `HEAD^1:${workspace}/package.json`)).name, path: workspace }))
           } catch {
             report('Package-scoped jobs: all run · Git scope data unavailable')
             process.exit(0)
@@ -402,7 +408,6 @@ jobs:
             process.exit(0)
           }
 
-          const areaModules = (env.SCOPE_AREA_MODULES ?? '').split(',').filter(Boolean)
           const areaPackages = workspaces
             .filter((workspace) => areaModules.some((moduleId) => basePaths.has(`${workspace.path}/src/modules/${moduleId}`)))
             .map((workspace) => workspace.name)
