@@ -17,7 +17,9 @@ function buildService(options: { enabled?: boolean; missingKey?: boolean; cannot
   let current = options.missingKey ? null : dek
   const mock = {
     isEnabled: () => options.enabled !== false,
-    getDek: jest.fn(async () => current),
+    getWriteDek: jest.fn(async () => current),
+    getCurrentReadDek: jest.fn(async () => current),
+    getReadDeks: jest.fn(async () => (current ? [current] : [])),
     createDek: jest.fn(async () => {
       current = options.cannotCreate ? null : dek
       return current
@@ -95,7 +97,7 @@ describe('custom entity document encryption', () => {
     expect(await encryptCustomEntityDocument({ title: 'public' }, fields, tenantId, service)).toEqual({ title: 'public' })
     process.env.TENANT_DATA_ENCRYPTION = 'no'
     expect(await encryptCustomEntityDocument({ code: 'private' }, fields, tenantId, service)).toEqual({ code: 'private' })
-    expect(mock.getDek).not.toHaveBeenCalled()
+    expect(mock.getWriteDek).not.toHaveBeenCalled()
     expect(mock.createDek).not.toHaveBeenCalled()
   })
 })

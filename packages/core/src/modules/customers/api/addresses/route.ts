@@ -54,6 +54,8 @@ const crud = makeCrudRoute({
       'id',
       'entity_id',
       'name',
+      'recipient_name',
+      'phone',
       'purpose',
       'company_name',
       'address_line1',
@@ -99,7 +101,7 @@ const crud = makeCrudRoute({
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
         return addressUpdateSchema.parse(withScopedPayload(raw ?? {}, ctx, translate, {
-          organizationForbiddenError: () => notFound('Address not found'),
+          organizationForbiddenError: () => notFound(translate('customers.errors.address_not_found', 'Address not found')),
         }))
       },
       response: () => ({ ok: true }),
@@ -131,6 +133,8 @@ const addressListItemSchema = z.object({
   id: z.string().uuid(),
   entity_id: z.string().uuid(),
   name: z.string().nullable().optional(),
+  recipient_name: z.string().nullable().optional(),
+  phone: z.string().nullable().optional(),
   purpose: z.string().nullable().optional(),
   company_name: z.string().nullable().optional(),
   address_line1: z.string().nullable().optional(),

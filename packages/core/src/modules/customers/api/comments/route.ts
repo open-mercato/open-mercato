@@ -99,7 +99,7 @@ const crud = makeCrudRoute({
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
         return commentUpdateSchema.parse(withScopedPayload(raw ?? {}, ctx, translate, {
-          organizationForbiddenError: () => notFound('Comment not found'),
+          organizationForbiddenError: () => notFound(translate('customers.errors.comment_not_found', 'Comment not found')),
         }))
       },
       response: ({ result }) => ({ ok: true, updatedAt: result?.updatedAt }),

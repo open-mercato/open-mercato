@@ -121,7 +121,7 @@ const crud = makeCrudRoute({
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
         const parsed = parseScopedCommandInput(interactionUpdateSchema, raw ?? {}, ctx, translate, {
-          organizationForbiddenError: () => notFound('Interaction not found'),
+          organizationForbiddenError: () => notFound(translate('customers.errors.interaction_not_found', 'Interaction not found')),
         })
         // Bridge legacy `customer_activities` rows into `customer_interactions`
         // before the canonical update runs so historical activities (#1807)

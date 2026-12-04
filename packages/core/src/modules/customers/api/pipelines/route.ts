@@ -168,7 +168,7 @@ export async function PUT(req: Request) {
     }
     const body = await req.json().catch(() => ({}))
     const scoped = withScopedPayload(body, ctx, translate, {
-      organizationForbiddenError: () => notFound('Pipeline not found'),
+      organizationForbiddenError: () => notFound(translate('customers.errors.pipeline_not_found', 'Pipeline not found')),
     })
     let input = pipelineUpdateSchema.parse(scoped)
 
@@ -236,7 +236,7 @@ export async function DELETE(req: Request) {
     }
     const body = await req.json().catch(() => ({}))
     const scoped = withScopedPayload(body, ctx, translate, {
-      organizationForbiddenError: () => notFound('Pipeline not found'),
+      organizationForbiddenError: () => notFound(translate('customers.errors.pipeline_not_found', 'Pipeline not found')),
     })
     const input = pipelineDeleteSchema.parse(scoped)
 

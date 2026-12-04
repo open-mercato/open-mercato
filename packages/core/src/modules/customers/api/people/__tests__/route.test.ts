@@ -1,8 +1,10 @@
 /** @jest-environment node */
 
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import polish from '../../../i18n/pl.json'
 
 const mockFindWithDecryption = jest.fn()
+const mockTranslate = jest.fn((key: string, fallback?: string) => fallback ?? key)
 let capturedCrudOptions: Record<string, any> | null = null
 
 jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
@@ -22,7 +24,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
+  resolveTranslations: async () => ({ translate: mockTranslate }),
 }))
 
 describe('customers people route', () => {
@@ -32,9 +34,16 @@ describe('customers people route', () => {
 
   beforeEach(() => {
     mockFindWithDecryption.mockReset()
+    mockTranslate.mockReset().mockImplementation((key, fallback) => fallback ?? key)
   })
 
-  it('keeps the record-not-found response for a denied update scope', async () => {
+  it.each([
+    ['English', 'Person not found'],
+    ['Polish', polish['customers.errors.person_not_found']],
+  ])('keeps the localized record-not-found response for a denied update scope in %s', async (_locale, message) => {
+    mockTranslate.mockImplementation((key, fallback) =>
+      key === 'customers.errors.person_not_found' ? message : fallback ?? key,
+    )
     const tenantId = '11111111-1111-4111-8111-111111111111'
     const organizationId = '22222222-2222-4222-8222-222222222222'
     const ctx: CrudCtx = {
@@ -51,7 +60,7 @@ describe('customers people route', () => {
 
     await expect(capturedCrudOptions?.actions.update.mapInput({ raw, ctx })).rejects.toMatchObject({
       status: 404,
-      body: { error: 'Person not found' },
+      body: { error: message },
     })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })

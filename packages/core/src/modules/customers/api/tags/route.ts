@@ -77,7 +77,7 @@ const crud = makeCrudRoute({
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
         return tagUpdateSchema.parse(withScopedPayload(raw ?? {}, ctx, translate, {
-          organizationForbiddenError: () => notFound('Tag not found'),
+          organizationForbiddenError: () => notFound(translate('customers.errors.tag_not_found', 'Tag not found')),
         }))
       },
       response: () => ({ ok: true }),

@@ -422,7 +422,7 @@ const crud = makeCrudRoute({
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
         const scoped = withScopedPayload(raw ?? {}, ctx, translate, {
-          organizationForbiddenError: () => notFound('Company not found'),
+          organizationForbiddenError: () => notFound(translate('customers.errors.company_not_found', 'Company not found')),
         })
         const normalized = normalizeCompanyProfilePayload(scoped, translate)
         const { base, custom } = splitCustomFieldPayload(normalized)
