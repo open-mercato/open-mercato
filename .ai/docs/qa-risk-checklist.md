@@ -29,6 +29,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - Run a negative control, so that "still visible" proves something.
 - A new role feature reaches existing tenants only after sync.
 - A security fix needs a test that failed before the fix, not a random token.
+- Internal message attachments: a same-organization user who is neither sender nor recipient (even with `attachments.view` or `attachments.manage`) must not download (`/api/attachments/file/:id`), list (`/api/attachments/library`), or re-link the file.
 - Compare organization list views with the switcher for a restricted role, and verify that partition codes can be reused by independent owners.
 - For tenant RLS, follow the documented migration command in a database with no pending migrations. Confirm the canary policy is enabled and forced, then complete self-service company onboarding as a restricted runtime user.
 
