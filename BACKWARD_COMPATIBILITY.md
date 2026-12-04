@@ -239,6 +239,7 @@ Module code resolves services by name from the Awilix container. Renaming a DI r
 - MAY add optional methods to existing service interfaces
 - `calendarEventTypeRegistry` (Customers): the registration key and the `upsert`, `replace`, `patch`, `remove`, `removeSource`, and `snapshot` operations are STABLE additive contracts. Contributor modules may resolve it softly when Customers is optional.
 - `databaseUsageRetentionProvider:<moduleId>` (`shared/lib/db/retentionProvider`): STABLE, additive.
+- `tenantEncryptionService` ([record](UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04)): with encryption on and no usable key, encrypt and decrypt paths throw `EncryptionUnavailableError` (503 `ENCRYPTION_UNAVAILABLE`) instead of writing plaintext or returning ciphertext, unless `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` allows the write. A replacement registration that implements only `getDek`/`createDek` or `getWriteDek` stays supported through the `serviceKeys.ts` bridge until `getDek` is removed; callers MUST go through that bridge rather than require the Phase 2 methods.
 
 **OAuth2 grant core** ([full record](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)):
 
@@ -369,6 +370,7 @@ These records remain part of this contract: their surfaces, classifications and 
 - [Staff Logout Runs Without A Valid Access Token (2026-10-13)](UPGRADE_NOTES.md#staff-logout-runs-without-a-valid-access-token-2026-10-13)
 - [OAuth2 Grant Lifecycle Core (2026-10-12)](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)
 - [Staff Logout Uses Post/Redirect/Get (2026-11-05)](UPGRADE_NOTES.md#staff-logout-uses-postredirectget-2026-11-05)
+- [KMS-Unavailable Policy Phase 2 (2026-12-04)](UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04)
 
 ---
 
@@ -600,10 +602,6 @@ STABLE: message attachments require participant access. A bridge leaks private f
 ## 2026-12-03 — #11582
 
 STABLE credentials service throws for a blob no key opens, not `{}`; a bridge would keep callers overwriting unreadable secrets. Steps 1–3 [waived by @kmrosiek (PR author)](https://github.com/open-mercato/open-mercato/pull/11582#issuecomment-7384840166). Not covered by the waiver: a replacement `tenantEncryptionService` with only `getDek` keeps working through a bridge. [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).
-
-## 2026-12-03 — KMS-unavailable policy Phase 2 (#11616)
-
-STABLE encrypted writes with no usable key return 503 `ENCRYPTION_UNAVAILABLE` instead of plaintext; supersedes the classification of 2026-11-25 Encrypted custom field writes. Bridge: `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext`. Replacement `tenantEncryptionService` needs `requireWriteDek`, `runWithPinnedWriteDek`. [Guide](UPGRADE_NOTES.md#kms-unavailable-phase2-policy). Named waiver pending.
 
 ## 2026-12-03 — #11603
 

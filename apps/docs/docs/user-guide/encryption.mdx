@@ -56,7 +56,9 @@ What the rule covers:
 - **Clearing a value** (empty string, `{}` or `[]`) needs no key, so erasing credentials works during an outage.
 - **New tenants** get their key before anything is written; without a key under `reject`, tenant creation and first-tenant setup fail and leave no rows.
 - **Rows with no tenant** (system records written before a tenant exists) are not covered: they have no tenant key and stay as they are today.
-- **Public sign-in routes** (staff login, customer signup, onboarding) keep their generic error during a key outage, so the answer never reveals whether an account exists. The cause is logged.
+- **Public sign-in routes** keep their generic error during a key outage, so the answer never reveals whether an account exists: staff login, staff password reset, customer portal login and customer signup answer HTTP 500 with the generic sign-in message and no `code`; onboarding start answers its own generic error. The cause is logged and reported. Under a selected KMS driver one gap remains: when the tenant key is cold, staff login, portal login and staff reset answer the generic error for an existing account but their normal answer for an unknown address, and onboarding start does the same.
+- **Search** fails as a whole with 503 `ENCRYPTION_UNAVAILABLE` when any part of it needs a key it cannot get (a strategy, a visibility filter or the messages access check); it never returns partial results or ciphertext. Other search errors still degrade as before.
+- **API keys** of a user whose tenant key is unavailable get the retryable 503 `Service temporarily unavailable` (with `Retry-After`, no `code`) instead of 401.
 - **Custom API routes** that let the error escape answer 503 with the untranslated message key and without `Retry-After`; only CRUD routes and routes that build their own response forward the header.
 - **Background jobs** that hit the error fail like any other job error and follow the queue's normal retry rules; there is no dedicated back-off yet.
 
@@ -77,6 +79,13 @@ A failed check exits with code 78 and names the failed check and the fix under `
 ### Fresh installs fill the key
 
 `.env.example` ships an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` line. When you copy it to `.env`, `mercato init`, `yarn setup` and `yarn dev` write a generated key into that line, but only when all of these hold: the key is empty in the file and the environment, `NODE_ENV` is not `production`, neither Vault nor `OM_KMS_DRIVER` is configured, `ALLOW_DERIVED_KMS_FALLBACK` is not on, and the database holds no tenant. No other line changes and nothing is appended; this is the only change these tools make to an existing `.env`. On a database that already has data no key is generated, because a new key would change the lookup hashes of the existing rows. Keep the generated key: data encrypted with it cannot be read without it.
+
+- A quoted empty value (`TENANT_DATA_ENCRYPTION_FALLBACK_KEY=""` or `''`) counts as no key line: nothing is written and `init` exits 78, asking for an unquoted empty line. A defined but blank `OM_KMS_DRIVER` is a configuration error: nothing is filled and `init` exits 78 with that error.
+- `yarn dev:greenfield` and standalone `yarn setup --reinstall` on a keyless database that already holds tenant data stop at the encryption preflight and write or drop nothing. Set the key the data was written with in the app `.env` and run the command again. `yarn reinstall` and `mercato init --reinstall` fill the key before they drop the tables.
+- After every `initialize` stage the launchers re-read the app `.env`, so a key filled by `init` reaches the server, workers and scheduler. A key already set in the environment is never replaced.
+- In the monorepo, `yarn initialize`, `yarn reinstall` and `yarn db:migrate` pass the encryption variables (`TENANT_DATA_ENCRYPTION*`, `VAULT_*`, `OM_KMS_*`, `OM_ENCRYPTION_*`, `ALLOW_DERIVED_KMS_FALLBACK`, `LOOKUP_HASH_PEPPER`) from your shell to `init`, so `init` uses the same key as the server.
+- `yarn dev:ephemeral` uses a generated in-memory key when your `apps/mercato/.env` has none and never writes that file.
+- The devcontainer keeps `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `TENANT_DATA_ENCRYPTION_KEY` and `LOOKUP_HASH_PEPPER` from the existing `apps/mercato/.env` when it regenerates the file on a rebuild. Set the key in `.env`, not in `.env.local`: an empty key line in `.env` hides a key set in `.env.local`.
 
 ## Vault setup (KMS)
 

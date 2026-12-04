@@ -90,3 +90,11 @@ PR: #11616
 ### Phase 6: Docs and agent rules
 
 - [x] 6.1 Docs, upgrade notes, BC entry and shared agent rules — f1172bc4f5, 9070ae77c3
+
+### Phase 7: Sync with the spec revised on #11602 (after `cb598f2ecb`)
+
+- [x] 7.1 D41 `strictProvider` and D42 reversal (`serviceKeys.ts` write bridge, read gate accepts `getDek`)
+- [x] 7.2 Read side: D37 widened, D48 search 503, Step 13a `readKeyListingIsComplete`
+- [x] 7.3 D45 public auth routes and Step 8 signup / selected-driver pg tests
+- [x] 7.4 D39, D40, D44, D46, D47 launchers, `turbo.json`, `dev-ephemeral`, devcontainer
+- [x] 7.5 Docs, upgrade notes, compatibility change record (#11665 location)
