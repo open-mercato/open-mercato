@@ -66,6 +66,25 @@ function normalizeOrganizationList(values: unknown): string[] | null {
   return result
 }
 
+async function loadActorOrganizationIds(ctx: SecurityUsersRequestContext): Promise<string[] | null> {
+  const rbacService = ctx.container.resolve<RbacService>('rbacService')
+  const acl = await rbacService.loadAcl(ctx.auth.sub, {
+    tenantId: normalizeNullableString(ctx.auth.tenantId),
+    organizationId: normalizeNullableString(ctx.auth.orgId),
+  })
+  const organizations = normalizeOrganizationList(acl?.organizations)
+  if (organizations === null || organizations.includes('__all__')) return null
+  return organizations
+}
+
+export async function resolveActorAllowedOrganizationIds(
+  ctx: SecurityUsersRequestContext,
+  isSuperAdmin: boolean,
+): Promise<string[] | null> {
+  if (isSuperAdmin) return null
+  return loadActorOrganizationIds(ctx)
+}
+
 export async function assertActorCanAccessSecurityUserTarget(
   ctx: SecurityUsersRequestContext,
   targetUserId: string,
@@ -91,13 +110,8 @@ export async function assertActorCanAccessSecurityUserTarget(
     throw new CrudHttpError(404, { error: 'User not found' })
   }
 
-  const rbacService = ctx.container.resolve<RbacService>('rbacService')
-  const acl = await rbacService.loadAcl(ctx.auth.sub, {
-    tenantId: actorTenantId,
-    organizationId: normalizeNullableString(ctx.auth.orgId),
-  })
-  const organizations = normalizeOrganizationList(acl?.organizations)
-  if (organizations !== null && !organizations.includes('__all__')) {
+  const organizations = await loadActorOrganizationIds(ctx)
+  if (organizations !== null) {
     const targetOrganizationId = normalizeNullableString((target as { organizationId?: string | null }).organizationId)
     if (!targetOrganizationId || !organizations.includes(targetOrganizationId)) {
       throw forbidden('Not authorized to access this user.')

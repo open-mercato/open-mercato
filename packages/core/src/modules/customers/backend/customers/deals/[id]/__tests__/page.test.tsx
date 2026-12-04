@@ -2,9 +2,10 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import DealDetailPage from '../page'
+import { metadata } from '../page.meta'
 
 const readApiResultOrThrowMock = jest.fn()
 const updateCrudMock = jest.fn()
@@ -15,34 +16,42 @@ const inlineActivityComposerMock = jest.fn(
   ({
     entityType,
     entityId,
-    onScheduleRequested,
   }: {
     entityType: string
     entityId: string
-    onScheduleRequested?: () => void
   }) => (
     <div data-testid="inline-activity-composer">
-      {entityType}:{entityId}:{onScheduleRequested ? 'schedule-enabled' : 'schedule-disabled'}
+      {entityType}:{entityId}
     </div>
   ),
 )
+const activitiesSectionMock = jest.fn(
+  (_props: { onDataRefresh?: () => void; refreshKey?: number }) => <div>activities</div>,
+)
+type PlannedActivitiesProps = React.ComponentProps<typeof import('../../../../../components/detail/PlannedActivitiesSection')['PlannedActivitiesSection']>
 const plannedActivitiesSectionMock = jest.fn(
-  ({ onSchedule }: { onSchedule?: () => void }) => (
+  ({ onSchedule }: PlannedActivitiesProps) => (
     <div data-testid="planned-activities-section">
       {onSchedule ? 'schedule-enabled' : 'schedule-disabled'}
+      {onSchedule ? <button type="button" onClick={onSchedule}>Schedule planned</button> : null}
     </div>
   ),
 )
 const dealFormMock = jest.fn(() => <div>form</div>)
+const customFieldDisplayMock = jest.fn(
+  (_entityId: string, _options: { includeDictionaryEntries: boolean }) => ({ definitions: [], dictionaryMapsByKey: {} }),
+)
 const collapsibleZoneLayoutMock = jest.fn(
   ({ zone1, zone2 }: { zone1: React.ReactNode; zone2: React.ReactNode }) => <div>{zone1}{zone2}</div>,
 )
 const dealDetailTabsPropsCapture: {
   current: { injectedTabs?: Array<{ id: string; label: string; priority?: number }> } | null
 } = { current: null }
+let grantedFeatures: string[] = []
 let activeTabParam: string | null = 'activities'
 let detailRequestCount = 0
 let injectedTabWidgets: Array<Record<string, unknown>> = []
+const guardedMutationContextIds = new Set<string>()
 
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -60,6 +69,14 @@ jest.mock('next/navigation', () => ({
   usePathname: () => '/backend/customers/deals/test',
 }))
 
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ payload: { grantedFeatures }, isReady: true }),
+}))
+
+jest.mock('../../../../../components/detail/hooks/useCustomFieldDisplay', () => ({
+  useCustomFieldDisplay: (entityId: string, options: { includeDictionaryEntries: boolean }) => customFieldDisplayMock(entityId, options),
+}))
+
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -71,19 +88,21 @@ jest.mock('@open-mercato/ui/backend/detail', () => ({
     recordId,
     title,
     description,
+    readOnly,
   }: {
     entityId: string
     recordId: string | null
     title?: string
     description?: string
+    readOnly?: boolean
   }) => (
-    <div data-testid="attachments-section">
+    <div data-testid="attachments-section" data-read-only={readOnly}>
       {entityId}:{recordId}:{title}:{description}
     </div>
   ),
   ErrorMessage: ({ label }: { label: string }) => <div>{label}</div>,
   LoadingMessage: ({ label }: { label: string }) => <div>{label}</div>,
-  NotesSection: () => <div>notes</div>,
+  NotesSection: ({ readOnly }: { readOnly?: boolean }) => <div data-testid="notes-section" data-read-only={readOnly}>notes</div>,
 }))
 
 jest.mock('@open-mercato/ui/primitives/button', () => ({
@@ -115,10 +134,13 @@ jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
-  useGuardedMutation: () => ({
-    runMutation: async <T,>({ operation }: { operation: () => Promise<T> }) => operation(),
-    retryLastMutation: async () => true,
-  }),
+  useGuardedMutation: (options: { contextId: string }) => {
+    guardedMutationContextIds.add(options.contextId)
+    return {
+      runMutation: async <T,>({ operation }: { operation: () => Promise<T> }) => operation(),
+      retryLastMutation: async () => true,
+    }
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
@@ -141,7 +163,7 @@ jest.mock('#generated/entities.ids.generated', () => ({
 }), { virtual: true })
 
 jest.mock('../../../../../components/detail/DealDetailHeader', () => ({
-  DealDetailHeader: ({ deal }: { deal: { title: string } }) => <div>{deal.title}</div>,
+  DealDetailHeader: ({ deal, secondaryActions }: { deal: { title: string }; secondaryActions?: React.ReactNode }) => <div>{deal.title}{secondaryActions}</div>,
 }))
 
 jest.mock('../../../../../components/detail/DealDetailTabs', () => ({
@@ -235,7 +257,7 @@ jest.mock('../../../../../components/detail/DealPeopleSection', () => ({
 }))
 
 jest.mock('../../../../../components/detail/PipelineStepper', () => ({
-  PipelineStepper: ({ footer }: { footer?: React.ReactNode }) => <div>pipeline{footer}</div>,
+  PipelineStepper: () => <div>pipeline</div>,
 }))
 
 jest.mock('../../../../../components/detail/DealClosureActionBar', () => ({
@@ -272,29 +294,36 @@ jest.mock('../../../../../components/detail/DealLostSummaryDialog', () => ({
 }))
 
 jest.mock('../../../../../components/detail/ActivitiesSection', () => ({
-  ActivitiesSection: () => <div>activities</div>,
+  ActivitiesSection: (props: { onDataRefresh?: () => void; refreshKey?: number }) => activitiesSectionMock(props),
 }))
 
 jest.mock('../../../../../components/detail/InlineActivityComposer', () => ({
   InlineActivityComposer: (props: {
     entityType: string
     entityId: string
-    onScheduleRequested?: () => void
   }) => inlineActivityComposerMock(props),
 }))
 
 jest.mock('../../../../../components/detail/PlannedActivitiesSection', () => ({
-  PlannedActivitiesSection: (props: { onSchedule?: () => void }) => plannedActivitiesSectionMock(props),
+  PlannedActivitiesSection: (props: PlannedActivitiesProps) => plannedActivitiesSectionMock(props),
 }))
 
 jest.mock('../../../../../components/detail/ScheduleActivityDialog', () => ({
   ScheduleActivityDialog: ({
     entityType,
     entityId,
+    open,
+    editData,
   }: {
     entityType: string
     entityId: string
-  }) => <div data-testid="schedule-activity-dialog">{entityType}:{entityId}</div>,
+    open: boolean
+    editData: { id: string } | null
+  }) => (
+    <div data-testid="schedule-activity-dialog" data-open={open} data-preset={editData ? 'preset' : 'default'}>
+      {entityType}:{entityId}
+    </div>
+  ),
 }))
 
 jest.mock('../../../../../components/detail/ChangelogTab', () => ({
@@ -324,7 +353,7 @@ function createDealPayload(closureOutcome: 'won' | 'lost' | null = null) {
     deal: {
       id: 'deal-1',
       title: 'Expansion renewal',
-      description: null,
+      description: 'The renewal includes an expanded rollout.',
       status: 'qualified',
       pipelineStage: 'Discovery',
       pipelineId: 'pipeline-1',
@@ -365,7 +394,7 @@ function createDealPayload(closureOutcome: 'won' | 'lost' | null = null) {
       people: 1,
       companies: 1,
     },
-    customFields: {},
+    customFields: { contract_tier: 'Enterprise tier' },
     viewer: {
       userId: 'user-1',
       name: 'Viewer User',
@@ -375,6 +404,7 @@ function createDealPayload(closureOutcome: 'won' | 'lost' | null = null) {
       { id: 'stage-1', label: 'Discovery', order: 1, color: '#2563eb', icon: 'search' },
     ],
     pipelineName: 'Enterprise pipeline',
+    pipelineStageProbabilitiesEnabled: true,
     stageTransitions: [
       {
         stageId: 'stage-1',
@@ -393,6 +423,7 @@ function createDealPayload(closureOutcome: 'won' | 'lost' | null = null) {
 
 describe('DealDetailPage', () => {
   beforeEach(() => {
+    grantedFeatures = ['customers.deals.view', 'customers.deals.manage', 'customers.interactions.view', 'customers.interactions.manage']
     activeTabParam = 'activities'
     detailRequestCount = 0
     injectedTabWidgets = []
@@ -407,9 +438,12 @@ describe('DealDetailPage', () => {
     })
     pushMock.mockReset()
     inlineActivityComposerMock.mockClear()
+    activitiesSectionMock.mockClear()
     plannedActivitiesSectionMock.mockClear()
     dealFormMock.mockClear()
+    customFieldDisplayMock.mockClear()
     collapsibleZoneLayoutMock.mockClear()
+    guardedMutationContextIds.clear()
 
     updateCrudMock.mockResolvedValue(undefined)
     deleteCrudMock.mockResolvedValue(undefined)
@@ -484,6 +518,20 @@ describe('DealDetailPage', () => {
     })
   })
 
+  it('opens the default schedule dialog from a planned-activity button click (#7478)', async () => {
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    const scheduleButton = await screen.findByRole('button', { name: 'Schedule planned' })
+    expect(screen.getByTestId('schedule-activity-dialog')).toHaveAttribute('data-open', 'false')
+
+    fireEvent.click(scheduleButton)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('schedule-activity-dialog')).toHaveAttribute('data-open', 'true')
+    })
+    expect(screen.getByTestId('schedule-activity-dialog')).toHaveAttribute('data-preset', 'default')
+  })
+
   it('keeps an injected tab active when it is selected from another built-in tab (#4379)', async () => {
     activeTabParam = 'people'
     injectedTabWidgets = [{
@@ -542,14 +590,98 @@ describe('DealDetailPage', () => {
 
   it('renders the attachments section on the files tab', async () => {
     activeTabParam = 'files'
+    grantedFeatures.push('attachments.view', 'attachments.manage')
 
     renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
 
     await waitFor(() => {
       expect(screen.getByTestId('attachments-section')).toHaveTextContent(
-        'customer_deal:deal-1:Files:Upload and manage files linked to this deal.',
+        'customer_deal:deal-1:Files:',
       )
     })
+  })
+
+  it('renders notes in read-only mode with notes view access', async () => {
+    activeTabParam = 'notes'
+    grantedFeatures = ['customers.deals.view', 'customers.activities.view']
+
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    expect(await screen.findByTestId('notes-section')).toHaveAttribute('data-read-only', 'true')
+  })
+
+  it('renders attachments in read-only mode with attachment view access', async () => {
+    activeTabParam = 'files'
+    grantedFeatures = ['customers.deals.view', 'attachments.view']
+
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    expect(await screen.findByTestId('attachments-section')).toHaveAttribute('data-read-only', 'true')
+  })
+
+  it('does not mount attachments from a direct tab URL without attachment view access', async () => {
+    activeTabParam = 'files'
+    grantedFeatures = ['customers.deals.view']
+
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    expect(await screen.findByText('The renewal includes an expanded rollout.')).toBeVisible()
+    expect(screen.queryByTestId('attachments-section')).not.toBeInTheDocument()
+  })
+
+  it('requires view access for the detail page', () => {
+    expect(metadata.requireFeatures).toEqual(['customers.deals.view'])
+  })
+
+  it('shows a deal and its custom values without mounting edit controls for a viewer', async () => {
+    grantedFeatures = ['customers.deals.view']
+
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    expect(await screen.findByText('The renewal includes an expanded rollout.')).toBeVisible()
+    expect(screen.getByText('Enterprise tier')).toBeVisible()
+    expect(customFieldDisplayMock).toHaveBeenCalledWith('customer_deal', { includeDictionaryEntries: false })
+    expect(screen.queryByRole('button', { name: 'Won' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Lost' })).not.toBeInTheDocument()
+    expect(dealFormMock).not.toHaveBeenCalled()
+    expect(collapsibleZoneLayoutMock).not.toHaveBeenCalled()
+    const requestedUrls = readApiResultOrThrowMock.mock.calls.map(([url]) => url)
+    expect(requestedUrls).not.toEqual(expect.arrayContaining([expect.stringMatching(/^\/api\/customers\/interactions/)]))
+  })
+
+  it('shows activity history without edit controls for a deal viewer with activity read access', async () => {
+    grantedFeatures = ['customers.deals.view', 'customers.interactions.view']
+
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    expect(await screen.findByText('activities')).toBeVisible()
+    expect(screen.getByTestId('planned-activities-section')).toHaveTextContent('schedule-disabled')
+    expect(plannedActivitiesSectionMock.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+      onComplete: undefined,
+      onSchedule: undefined,
+      onEdit: undefined,
+      onCancel: undefined,
+    }))
+    expect(inlineActivityComposerMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { role: 'viewer', canManage: false, canReopen: true, showsReopen: false },
+    { role: 'manager without reopen access', canManage: true, canReopen: false, showsReopen: false },
+    { role: 'manager with reopen access', canManage: true, canReopen: true, showsReopen: true },
+  ])('shows the closed deal reopen action only with both permissions for a $role', async ({ canManage, canReopen, showsReopen }) => {
+    grantedFeatures = canManage ? ['customers.deals.view', 'customers.deals.manage'] : ['customers.deals.view']
+    const closedDeal = createDealPayload('won')
+    readApiResultOrThrowMock.mockResolvedValueOnce({
+      ...closedDeal,
+      viewer: { ...closedDeal.viewer, canReopenDeal: canReopen },
+    })
+
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    expect(await screen.findByText(closedDeal.deal.title)).toBeVisible()
+    expect(screen.queryAllByRole('button', { name: 'Reopen deal' })).toHaveLength(showsReopen ? 1 : 0)
+    expect(screen.queryByRole('button', { name: 'Won' })).not.toBeInTheDocument()
   })
 
   it('seeds the embedded deal form with loaded pipeline metadata', async () => {
@@ -561,11 +693,28 @@ describe('DealDetailPage', () => {
 
     expect(dealFormMock).toHaveBeenLastCalledWith(expect.objectContaining({
       initialPipelineOptions: [
-        { id: 'pipeline-1', name: 'Enterprise pipeline', isDefault: false },
+        { id: 'pipeline-1', name: 'Enterprise pipeline', isDefault: false, stageProbabilitiesEnabled: true },
       ],
       initialPipelineStageOptions: [
         { id: 'stage-1', label: 'Discovery', order: 1, color: '#2563eb', icon: 'search' },
       ],
+    }))
+  })
+
+  it('gives the embedded deal form the page mutation context id, so header saves and the form share one record-lock state (#9379)', async () => {
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    await waitFor(() => {
+      expect(dealFormMock).toHaveBeenCalled()
+    })
+
+    // The stage button, Won/Lost and delete run through the page's guarded mutation
+    // context. The record_locks widget keeps its baseline per form id, so the form must
+    // use that same id: with its own id it never hears about those saves and its next
+    // save looks like someone else's edit ("Conflict detected").
+    expect(guardedMutationContextIds).toContain('customer-deal:deal-1')
+    expect(dealFormMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      formId: 'customer-deal:deal-1',
     }))
   })
 
@@ -748,8 +897,32 @@ describe('DealDetailPage', () => {
     fireEvent.change(selector, { target: { value: 'company-1' } })
 
     await waitFor(() => {
-      expect(screen.getByTestId('inline-activity-composer')).toHaveTextContent('company:company-1:schedule-enabled')
+      expect(screen.getByTestId('inline-activity-composer')).toHaveTextContent('company:company-1')
     })
     expect(screen.getByTestId('planned-activities-section')).toHaveTextContent('schedule-enabled')
+    expect(plannedActivitiesSectionMock.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+      onComplete: expect.any(Function),
+      onSchedule: expect.any(Function),
+      onEdit: expect.any(Function),
+      onCancel: expect.any(Function),
+    }))
+  })
+
+  it('refreshes the composer week strip with the timeline after an activity is deleted (#9487)', async () => {
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    await waitFor(() => expect(activitiesSectionMock).toHaveBeenCalled())
+    await waitFor(() => expect(inlineActivityComposerMock).toHaveBeenCalled())
+    const readComposerRefreshKey = () =>
+      (inlineActivityComposerMock.mock.calls.at(-1)?.[0] as { refreshKey?: number } | undefined)?.refreshKey
+    const refreshKeyBeforeDelete = readComposerRefreshKey()
+    expect(typeof refreshKeyBeforeDelete).toBe('number')
+
+    await act(async () => {
+      activitiesSectionMock.mock.calls.at(-1)?.[0].onDataRefresh?.()
+    })
+
+    await waitFor(() => expect(readComposerRefreshKey()).toBe((refreshKeyBeforeDelete ?? 0) + 1))
+    expect(activitiesSectionMock.mock.calls.at(-1)?.[0].refreshKey).toBe(readComposerRefreshKey())
   })
 })
