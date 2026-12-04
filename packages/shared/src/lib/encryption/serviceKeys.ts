@@ -67,7 +67,6 @@ export async function resolveServiceCurrentReadDek(
  * Callers go through the helpers below instead of requiring those methods.
  */
 export type WriteKeyService = TenantKeyService & {
-  isEnabled?(): boolean
   createDek?(keyId: string): Promise<TenantDek | null>
   requireWriteDek?(keyId: string | null | undefined, options?: RequireWriteDekOptions): Promise<TenantDek | null>
   runWithPinnedWriteDek?<T>(keyId: string | null | undefined, fn: () => Promise<T> | T): Promise<T>
@@ -76,7 +75,7 @@ export type WriteKeyService = TenantKeyService & {
 /**
  * The key a write for `keyId` seals under, with the answer of `requireWriteDek`: the service's own
  * `requireWriteDek` when it has one; otherwise `getWriteDek`/`getDek`, then `createDek` when that
- * found nothing, the service reports enabled and provisioning is allowed. A throw counts as no key.
+ * found nothing and provisioning is allowed (not a preview). A throw counts as no key.
  * With no usable key: `null` for a preview (`createIfMissing: false`), `EncryptionUnavailableError`
  * under `reject` (or for a secret, or a selected KMS driver), `null` with the warning under `plaintext`.
  */
@@ -97,7 +96,7 @@ export async function requireServiceWriteDek(
   }
   const found = dek !== null && dek !== undefined
   if (!isUsableWriteDek(dek)) dek = null
-  if (!found && cause === undefined && !preview && typeof service.createDek === 'function' && service.isEnabled?.() !== false) {
+  if (!found && cause === undefined && !preview && typeof service.createDek === 'function') {
     try {
       dek = await service.createDek(keyId)
     } catch (err) {

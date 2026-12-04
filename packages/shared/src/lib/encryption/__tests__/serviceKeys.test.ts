@@ -84,13 +84,6 @@ describe('requireServiceWriteDek and runWithServiceWritePin (D42 write bridge)',
     expect(createDek).not.toHaveBeenCalled()
   })
 
-  it('does not provision while the service reports itself disabled', async () => {
-    const createDek = jest.fn(async (keyId: string) => usable(keyId))
-    await expect(requireServiceWriteDek({ isEnabled: () => false, getDek: async () => null, createDek }, 't'))
-      .rejects.toMatchObject({ status: 503 })
-    expect(createDek).not.toHaveBeenCalled()
-  })
-
   it('treats a key that is not 32 bytes as no key', async () => {
     await expect(requireServiceWriteDek({ getDek: async () => ({ tenantId: 't', key: 'short', fetchedAt: 0 }) }, 't'))
       .rejects.toMatchObject({ status: 503 })
