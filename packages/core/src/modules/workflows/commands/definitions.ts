@@ -186,7 +186,7 @@ async function writeCodeOverride(
     workflowName: codeDefinition.workflowName,
     description: codeDefinition.description,
     version: codeDefinition.version,
-    definition: input.definition ?? codeDefinition.definition,
+    definition: input.definition ?? (codeDefinition.definition as WorkflowDefinition['definition']),
     metadata: codeDefinition.metadata ?? null,
     enabled: input.enabled ?? codeDefinition.enabled,
     updatedBy: userId,
