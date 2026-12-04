@@ -55,6 +55,14 @@ In practice, reconstructing the original text from embeddings is difficult, but 
 
 Both app templates register the packaged Vault driver in `src/providers/kms.ts`. Leaving `OM_KMS_DRIVER` unset keeps the behavior above. Upgraded deployments need no key rotation; verify that previously encrypted records still read before accepting writes.
 
+If the deployment ran with Vault and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, anything written while Vault was unreachable is sealed with the fallback-derived key. An explicit driver never reads that key, so those records show as ciphertext after the switch. Move them onto the Vault key first, with Vault up, `OM_KMS_DRIVER` still unset and writers paused:
+
+1. Take a recoverable database backup.
+2. Run `TENANT_DATA_ENCRYPTION_OLD_KEY=<fallback secret> yarn mercato entities rotate-encryption-key --tenant <tenantId> --dry-run`, then the same command without `--dry-run`. Pass the secret through your secret manager, never on the command line. The command currently stops on some stock encryption maps and does not re-seal everything ([#11662](https://github.com/open-mercato/open-mercato/issues/11662)).
+3. Re-enter, in full, the integration credentials saved during an outage. The rotation does not re-seal their inner blob, so under the driver they report `storedCredentialsUnreadable: true`.
+4. Run `yarn mercato query_index reindex`.
+5. Enable the driver, then check that people, companies and integration credentials read in clear before accepting writes. Keep the fallback secret until they do: unsetting `OM_KMS_DRIVER` returns to the previous mode, where those records read again.
+
 To make Vault (or another installed driver) authoritative with no fallback:
 
 1. Install the driver package as a direct app dependency and add its documented registration to `src/providers/kms.ts` (the Vault registration ships by default).
