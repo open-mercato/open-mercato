@@ -46,12 +46,13 @@ const DATABASE_NAME = 'ingest_race_test'
 const DATABASE_USER = 'ingest_race'
 const DATABASE_PASSWORD = 'ingest_race'
 const CASE_TIMEOUT_MS = 30_000
+const CRM_SENDER_EMAIL = 'alice@example.com'
 
 type TestOrm = MikroORM<PostgreSqlDriver, EntityManager<PostgreSqlDriver>>
 
 type Deferred = { promise: Promise<void>; resolve: () => void }
 
-type Seed = { tenantId: string; organizationId: string; channelId: string; conversationId: string }
+type Seed = { tenantId: string; organizationId: string; channelId: string; conversationId: string; contactPersonId: string }
 
 function createDeferred(): Deferred {
   let resolve: () => void = () => undefined
@@ -97,7 +98,7 @@ describeWithPostgres('ingest_inbound races on real PostgreSQL (#11164)', () => {
     return orm.em.fork()
   }
 
-  function commandCtx(commandBus: unknown) {
+  function commandCtx(commandBus: unknown, target: Seed) {
     const root = rootEm()
     return {
       auth: null,
@@ -109,6 +110,12 @@ describeWithPostgres('ingest_inbound races on real PostgreSQL (#11164)', () => {
           if (name === 'em') return root
           if (name === 'channelAdapterRegistry') return { get: () => ({ providerKey: 'gmail', capabilities: {} }) }
           if (name === 'commandBus') return commandBus
+          if (name === 'inboundEmailContactLookup') {
+            return async (address: string, scope: IngestInboundMessageInput['scope']) => {
+              const matchesScope = scope.tenantId === target.tenantId && scope.organizationId === target.organizationId
+              return matchesScope && address === CRM_SENDER_EMAIL ? target.contactPersonId : undefined
+            }
+          }
           throw new Error(`[internal] unexpected resolve ${name}`)
         },
       },
@@ -135,7 +142,7 @@ describeWithPostgres('ingest_inbound races on real PostgreSQL (#11164)', () => {
       organizationId,
     } as never)
     await em.flush()
-    return { tenantId, organizationId, channelId: channel.id, conversationId: conversation.id }
+    return { tenantId, organizationId, channelId: channel.id, conversationId: conversation.id, contactPersonId: randomUUID() }
   }
 
   function input(target: Seed, externalMessageId: string): IngestInboundMessageInput {
@@ -147,7 +154,7 @@ describeWithPostgres('ingest_inbound races on real PostgreSQL (#11164)', () => {
       message: {
         externalMessageId,
         externalConversationId: 'gmail-thread-1',
-        senderIdentifier: 'alice@example.com',
+        senderIdentifier: CRM_SENDER_EMAIL,
         subject: 'Quote',
         body: `Body of ${externalMessageId}`,
         bodyFormat: 'text',
@@ -179,9 +186,9 @@ describeWithPostgres('ingest_inbound races on real PostgreSQL (#11164)', () => {
     secondId: string,
   ): Promise<{ first: IngestInboundMessageResult; second: IngestInboundMessageResult; composedByKey: Map<string, string> }> {
     const compose = createParkedCompose(2)
-    const first = ingestInboundMessageCommand.execute(input(target, firstId) as never, commandCtx(compose.commandBus))
+    const first = ingestInboundMessageCommand.execute(input(target, firstId) as never, commandCtx(compose.commandBus, target))
     await compose.reached[0].promise
-    const second = ingestInboundMessageCommand.execute(input(target, secondId) as never, commandCtx(compose.commandBus))
+    const second = ingestInboundMessageCommand.execute(input(target, secondId) as never, commandCtx(compose.commandBus, target))
     await compose.reached[1].promise
     compose.release[0].resolve()
     const firstResult = await first
