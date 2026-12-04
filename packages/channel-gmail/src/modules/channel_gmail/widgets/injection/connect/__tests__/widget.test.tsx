@@ -64,11 +64,15 @@ describe('Connect Gmail provider readiness', () => {
     mockApiCall.mockRejectedValueOnce(new Error('Network unavailable'))
       .mockResolvedValueOnce({ ok: true, result: { configured: true } })
 
-    renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
+    await act(async () => {
+      renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
+    })
 
-    expect(await screen.findByText('Could not check provider setup.')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Connect Gmail' })).toBeEnabled())
+    expect(screen.getByText('Could not check provider setup.')).toBeInTheDocument()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    })
+    expect(screen.getByRole('button', { name: 'Connect Gmail' })).toBeEnabled()
   })
 
   it('uses guarded OAuth and gives mailbox owners guidance when setup disappears before initiation', async () => {
