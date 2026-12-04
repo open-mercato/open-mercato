@@ -1,4 +1,5 @@
 import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { raw, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
@@ -300,7 +301,7 @@ export class ActionLogService {
 
       return merged as T
     } catch (err) {
-      if (options?.throwOnFailure) throw err
+      if (options?.throwOnFailure || isEncryptionUnavailableError(err)) throw err
       if (!decryptionWarningLogged) {
         decryptionWarningLogged = true
         logger.warn('Failed to decrypt action log entry', { err })
@@ -1030,7 +1031,8 @@ export class ActionLogService {
         snapshotBefore: readAuditHistoryRecord(decrypted.snapshotBefore),
         snapshotAfter: readAuditHistoryRecord(decrypted.snapshotAfter),
       }
-    } catch {
+    } catch (err) {
+      if (isEncryptionUnavailableError(err)) throw err
       getTelemetryRuntime()?.reportError(new Error('[internal] Audit history payload could not be decrypted'), {
         module: 'audit_logs',
         code: 'audit_logs.history_decryption_failed',
