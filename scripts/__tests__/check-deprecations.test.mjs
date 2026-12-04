@@ -20,6 +20,12 @@ test('keeps reading past a wrapped package name', () => {
   assert.equal(findDeprecations(content)[0].removal, '0.13.0')
 })
 
+test('reads CRLF files and single-line comments containing quotes', () => {
+  assert.equal(findDeprecations(`/**\r\n * ${tag} Use b.\r\n * earliest-removal=0.13.0\r\n */`)[0].removal, '0.13.0')
+  assert.equal(findDeprecations(`/** Don't use. ${tag} */`).length, 1)
+  assert.equal(findDeprecations(`  /** The \`x\` alias. ${tag} */`).length, 1)
+})
+
 test('rejects incomplete versions and ignores string literals', () => {
   assert.equal(findDeprecations(`/** ${tag} earliest-removal=0.13 */`)[0].removal, null)
   assert.equal(findDeprecations(`const text = '${tag} in a string'`).length, 0)

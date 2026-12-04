@@ -75,12 +75,6 @@
   "packages/core/src/modules/communication_channels/lib/thread-matcher.ts": [
     "@deprecated Ignored by the matcher; retained for backward compatibility."
   ],
-  "packages/core/src/modules/configs/api/openapi.ts": [
-    "@deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later.",
-    "@deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later.",
-    "@deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later.",
-    "@deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later."
-  ],
   "packages/core/src/modules/configs/api/upgrade-actions/route.ts": [
     "@deprecated Use /api/upgrade_actions/actions when upgrade_actions is enabled.",
     "@deprecated Use /api/upgrade_actions/actions when upgrade_actions is enabled."
@@ -391,9 +385,6 @@
   "packages/ui/src/ai/citations/merge.ts": [
     "@deprecated Use `collectMessageCitations`, which merges every citations part of a message (not only consecutive ones) and places the block after the other parts. Kept as an alias for one minor version."
   ],
-  "packages/ui/src/backend/AppShell.tsx": [
-    "@deprecated Register the optional upgrade_actions module in the app instead. Removal is planned for v0.12 or later."
-  ],
   "packages/ui/src/backend/DataTable.tsx": [
     "@deprecated Legacy flat `AdvancedFilterState` shape. Convert to the v2 tree shape above before the next minor version. The bridge will be removed per the deprecation protocol in `BACKWARD_COMPATIBILITY.md`."
   ],
@@ -415,9 +406,6 @@
     "@deprecated Prefer the DS `RichEditor` primitive from `@open-mercato/ui/primitives/rich-editor` for any new rich-text input. `RichEditor` produces sanitized HTML (with the DS toolbar, color palette, Figma-aligned styling, and auto-overflow toolbar variants). The DS direction is to consolidate on a single rich-text format (HTML) so that user-authored content renders consistently across email, exports, and the customer portal. `SwitchableMarkdownInput` is kept as a backward-compatibility shim for existing Markdown-backed surfaces (notably `customers` Notes). It will be removed once those surfaces migrate their storage format from Markdown to sanitized HTML — track the migration in the spec referenced from `customers/AGENTS.md`. Migration: ```diff - import { SwitchableMarkdownInput } from '@open-mercato/ui/backend/inputs/SwitchableMarkdownInput' - <SwitchableMarkdownInput value={md} onChange={setMd} isMarkdownEnabled={enabled} /> + import { RichEditor } from '@open-mercato/ui/primitives/rich-editor' + <RichEditor value={html} onChange={setHtml} variant=\"basic\" /> ``` For surfaces that genuinely need plain Markdown storage (e.g. agent prompts, code-adjacent docs), keep using `SwitchableMarkdownInput` until a Markdown mode lands on `RichEditor` — but do NOT introduce new Markdown surfaces.",
     "@deprecated See module-level JSDoc.",
     "@deprecated Use `RichEditor` from `@open-mercato/ui/primitives/rich-editor` for new code. See module JSDoc."
-  ],
-  "packages/ui/src/backend/upgrades/UpgradeActionBanner.tsx": [
-    "@deprecated Register the optional upgrade_actions module in the app instead. Removal is planned for v0.12 or later."
   ],
   "packages/ui/src/backend/utils/api.ts": [
     "@deprecated Renamed to {@link notifyForbiddenAccess}. The previous name implied a `/login` redirect that no longer happens (see GH #2070). Kept as an exported alias for one minor version so third-party module imports keep building; update imports to `notifyForbiddenAccess`."

@@ -4,7 +4,7 @@
  * `earliest-removal=X.Y.Z` (BACKWARD_COMPATIBILITY.md, Deprecation Protocol step 2).
  *
  * Tags written before the rule are pinned in scripts/deprecation-allowlist.json by
- * file and tag text, so moving code does not matter. The list may only shrink.
+ * file and tag text, so moving code does not matter. Do not add entries by hand; the list is meant to shrink.
  *
  * Usage:
  *   node scripts/check-deprecations.mjs                      # check (exit 1 on failure)
@@ -24,10 +24,10 @@ const SOURCE_PATHSPECS = ['packages', 'apps'].flatMap((dir) =>
 const IGNORED = /(^|\/)(node_modules|dist|generated|__tests__|__mocks__|__integration__|template)\/|\.(test|spec)\.[a-z]+$|\.d\.ts$|\.generated\./
 const REMOVAL = /\bearliest-removal=(\d+\.\d+\.\d+)(?![\w.-]*\d)/
 const NEXT_TAG = /^@[a-zA-Z]+(?=[\s{]|$)/
-const COMMENT_TAG = /^\s*(?:\*|\/\*\*?|\/\/)\s*@deprecated\b|\/\*\*?[^'"`]*@deprecated\b/
+const COMMENT_TAG = /^\s*(?:\*|\/\*\*?|\/\/)\s*@deprecated\b|^\s*\/\*(?:(?!\*\/).)*@deprecated\b|^[^'"`]*\/\*(?:(?!\*\/).)*@deprecated\b/
 
 export function findDeprecations(content) {
-  const lines = content.split('\n')
+  const lines = content.split(/\r?\n/)
   const found = []
   lines.forEach((line, index) => {
     if (!COMMENT_TAG.test(line)) return
@@ -105,8 +105,14 @@ function main(args) {
   const sources = readSources()
   const { violations, stale, dated } = evaluate(sources, allowlist)
 
-  const report = args.find((arg) => arg.startsWith('--report='))?.split('=')[1]
-  if (report) {
+  const reportArg = args.find((arg) => arg.startsWith('--report'))
+  if (reportArg) {
+    const report = /^--report=(\d+\.\d+\.\d+)$/.exec(reportArg)?.[1]
+    if (!report) {
+      console.error('Usage: --report=X.Y.Z')
+      process.exitCode = 1
+      return
+    }
     const due = dated.filter((tag) => compareVersions(tag.removal, report) <= 0)
     for (const tag of due) console.log(`${tag.file}:${tag.line} ${tag.text}`)
     console.log(`${due.length} removable in ${report}; ${Object.values(allowlist).flat().length} tags have no machine-readable version.`)
