@@ -32,7 +32,7 @@ co miesiąc."* Filed under "New relative to current scope — to consider
 in future phases": **"Harmonogram rozliczania przychodu w czasie
 (subskrypcje/POC) — własny spec."**
 
-Today, `sales_invoice_gl_posting` posts a `SalesInvoiceLine`'s full
+Today, `sales_invoices_gl_posting` posts a `SalesInvoiceLine`'s full
 `totalNetAmount` straight to whatever `LedgerAccount` the accountant
 picked in `lineAccounts` at posting time (recorded per line in
 `SalesInvoiceLineRevenueAccount`) — there is no mechanism, anywhere in
@@ -136,7 +136,7 @@ independent implementations of the same pattern, not a shared library
    entry — the only new tenant configuration this module needs is the
    credit side, `deferredRevenueLiabilityAccountId`, via its own
    `ModuleConfigService` entry (reject-if-unset, the same posture
-   `accounts_payable`/`sales_invoice_gl_posting`/`posting_rules` all
+   `accounts_payable`/`sales_invoices_gl_posting`/`posting_rules` all
    already use for a required-but-unseeded account).
 6. **Early stop recognizes the remainder immediately; it does not
    refund — confirmed by the spec author, 2026-09-25.** The wall names
@@ -309,7 +309,8 @@ independent implementations of the same pattern, not a shared library
     every command that touches a given `RevenueDeferral`'s schedule —
     `accrueRevenueRecognition`, per entry, and
     `stopRevenueRecognitionSchedule`, for its own final step — opens
-    `em.transactional()` and, as its **first** statement, `SELECT ...
+    a `withAtomicFlush(..., { transaction: true })` phase and, as its
+    **first** statement inside that transaction, uses `SELECT ...
     FOR UPDATE` the parent `RevenueDeferral` row by id. This is the one
     lock-acquisition site both commands share, so an `/accrue` call
     processing one entry of a deferral and a `/stop` call finalizing
@@ -326,46 +327,57 @@ independent implementations of the same pattern, not a shared library
     query and its lock acquisition — that entry is reported `skipped`,
     not `failed`, the same three-bucket posture Design decision 1
     already borrows from `accrueDepreciation`). Only then does the
-    transaction call `commandBus.execute('ledger.postJournalEntry',
-    { input, ctx: { ...ctx, transactionalEm: em } })` — passing the
-    callback's **own transaction-bound `EntityManager` explicitly** as
-    `ctx.transactionalEm` — and set
-    `accruedAt`/`journalEntryReferenceId` on the entry, **inside the
-    same `em.transactional()` callback**.
+    transaction calls the ledger command, then sets `accruedAt` and
+    `journalEntryReferenceId` on the same manager before the outer flush and
+    commit.
 
-    **Corrected 2026-11-18 (review round, Blocker).** The earlier text
-    claimed a nested `commandBus.execute()` call joins the caller's
-    `em.transactional()` block "for free". It does not. The shared
-    contract makes `transactionalEm` an opt-in the caller must set
-    (`packages/shared/src/lib/commands/types.ts:63-69`: "When set,
-    command handlers that support it MUST run their writes within this
-    existing transactional EntityManager … instead of opening their own
-    transaction"). Without that manager, the pinned ledger handler's
-    `withPostingTransaction` forks the context's manager and opens its
-    own transaction (see Pinned ledger contract below). Left
-    implicit, that fork commits the journal independently of the
-    deferral marker: a crash between the two commits leaves a posted
-    journal entry with `accruedAt` still null, and the retry posts a
-    second time.
+    **Owned transaction and command lifetime.** Each posting unit opens its
+    transaction with `withAtomicFlush(em, phases, { transaction: true })` from
+    `packages/shared/src/lib/commands/flush.ts`. Inside the phase, obtain the
+    exact token with `getTransactionLifetime(em)` from
+    `packages/shared/src/lib/commands/transaction-lifetime.ts`. Abort before
+    calling the ledger if the token is missing. Pass both values explicitly
+    on the nested call:
 
-    **Rule.** Every ledger call this module makes —
-    `ledger.postJournalEntry` from `deferRevenueRecognition`,
-    `accrueRevenueRecognition` and `stopRevenueRecognitionSchedule`,
-    and `ledger.reverseJournalEntry` from `cancelRevenueDeferral` — runs
-    on the transaction callback's `EntityManager` and passes it as
-    `ctx.transactionalEm`. No command may rely on ambient joining, and
-    none may call a ledger command after its own callback has returned.
+    ```ts
+    await commandBus.execute(commandId, {
+      input,
+      ctx: { ...ledgerCtx, transactionalEm: em, transactionLifetime },
+    })
+    ```
 
-    **Shipped ledger contract.** PR #9860 merged the ledger implementation
-    in `fdc0bb3d77`. Its `withPostingTransaction` helper in
-    `packages/core/src/modules/ledger/commands/postJournalEntry.ts` uses
-    the supplied `ctx.transactionalEm` for the posting writes and row locks.
-    Without that manager, it opens a transaction on a fork. Both
-    `postJournalEntry` and `reverseJournalEntry` suppress their own
-    `ledger.journal_entry.posted` emission when composed, so **the composing
-    caller emits it after its own commit**. This module owns that emission
-    for the four commands (Phase 1 declares no events of its own, Canonical
-    Mechanisms).
+    `ledgerCtx` carries the authorized tenant, organization and actor scope.
+    Validate the outer command's input through its own mutation guard. The
+    nested command bus checks the ledger input in its separate scoped context.
+
+    This applies to `ledger.postJournalEntry` from `deferRevenueRecognition`,
+    `accrueRevenueRecognition` and `stopRevenueRecognitionSchedule`, and
+    to `ledger.reverseJournalEntry` from `cancelRevenueDeferral`. The outer
+    helper owns lifetime completion after its actual commit or rollback.
+    `CommandBus.execute` writes its action log inside the transaction and
+    schedules after-execute interceptors, cache invalidation and buffered CRUD
+    effects for commit. Rollback discards those effects and the audit row.
+    The EntityManager alone makes ledger data writes atomic with their markers
+    but leaves the bus on its ordinary immediate completion path. See
+    `CommandRuntimeContext.transactionLifetime` and `BACKWARD_COMPATIBILITY.md`.
+
+    **Ledger implementation prerequisite.** PR #9860 (`fdc0bb3d77`) shipped
+    `withPostingTransaction`, which reuses the supplied manager, and the
+    caller-owned event contract. The two ledger handlers also need an additive
+    ambient-execution adapter for this design: inside `withPostingTransaction`,
+    each calls `ctx.beforeTransactionalWrite(em, input)` with its final,
+    validated input and the supplied manager before reading or writing posting
+    records, including the original journal in the reversal path.
+    The current command bus requires that check for the owned lifetime. Keep
+    ordinary and existing composed consumers on their current paths when no
+    lifetime is supplied. Implementation step 3 proves this prerequisite before
+    using the two handlers from `deferred_revenue`.
+
+    The ledger commands suppress `ledger.journal_entry.posted` for composed
+    calls. The deferral command is the sole publisher for each committed
+    posting or reversal, using the existing ledger event contract after the
+    outer transaction commits. The nested bus's commit-only completion and this
+    event both follow the real commit. Phase 1 declares no events of its own.
 
     With the propagation explicit, the finding's required
     transaction/recovery boundary holds: a crash between the ledger
@@ -412,7 +424,7 @@ independent implementations of the same pattern, not a shared library
     `stopDate` period, already cleared in step 1) is skipped and
     reported, not silently absorbed, matching `disposeAsset`'s own
     distinction between the two; (3) **then**, in one final
-    `em.transactional()` block that re-acquires the same
+    `withAtomicFlush` transaction with its own lifetime that re-acquires the same
     `SELECT ... FOR UPDATE` lock on `RevenueDeferral` (Design decision
     12) held across catch-up's last entry: post the final recognition
     `JournalEntry` for the remaining schedule balance, delete the
@@ -507,7 +519,7 @@ independent implementations of the same pattern, not a shared library
     reconciliation (adjusting the remaining schedule to match a partial
     credit) is out of scope for Phase 1: there is no signal for the
     correct treatment in the source material, and `sales` and
-    `sales_invoice_gl_posting` are soft, read-only dependencies with no
+    `sales_invoices_gl_posting` are soft, read-only dependencies with no
     event this module could subscribe to yet.
 
     **The match key.** The first version of this decision read "any
@@ -560,6 +572,20 @@ independent implementations of the same pattern, not a shared library
       back and returns 409 `STOP_CATCH_UP_INCOMPLETE`, not
       `DEFERRED_REVENUE_CORRECTION_EXISTS`, because catch-up has
       already run and its per-entry commits stay posted.
+
+    **Correction read unavailable.** A scheduled post can proceed when the
+    registered sales capability successfully reports no match. A known,
+    intentionally disabled `sales` module follows the optional-module behavior
+    in Architecture. When `sales` is registered, missing or incompatible
+    metadata/schema, an unavailable source lookup, and query failures mean
+    the check failed. Abort the current posting transaction and report the
+    error at the command boundary after rollback. `defer` and `stop` preflight
+    or finalization return **503 `DEFERRED_REVENUE_CORRECTION_CHECK_UNAVAILABLE`**.
+    An affected catch-up or accrual row counts as `failed`. The stop catch-up
+    gate returns its existing `409 STOP_CATCH_UP_INCOMPLETE` on such a row.
+    A failure in finalization leaves prior catch-up commits intact and the
+    remaining schedule active. Only an observed correction sets
+    `correctionDetectedAt` or contributes to `blockedByCorrection`.
 
     **The blocked state is recorded, not noted.** The first version said
     the deferral stays `ACTIVE` "with a note that it needs manual
@@ -621,7 +647,7 @@ independent implementations of the same pattern, not a shared library
     defined (Design decision 11); these were not.
     - **Reclassification entry (`deferRevenueRecognition`).** Its
       `operationDate` is the invoice's `issueDate` — the date
-      `sales_invoice_gl_posting` used for the original revenue posting
+      `sales_invoices_gl_posting` used for the original revenue posting
       (`operationDate: invoice.issueDate`), and the date on which Odoo
       books its own reclassification (see Literature & Prior Art, Step
       3) — so the amount moves out of income in the period that booked
@@ -688,7 +714,7 @@ independent implementations of the same pattern, not a shared library
     never be deferred again. Design: a command `cancelRevenueDeferral`
     (route `POST /api/deferred_revenue/deferrals/:id/cancel`, feature
     `deferred_revenue.deferrals.manage`, the same optimistic-lock header
-    as `stop`). In one `em.transactional()` block, first taking Design
+    as `stop`). In one `withAtomicFlush` transaction, first taking Design
     decision 12's `SELECT ... FOR UPDATE` on the `RevenueDeferral` row,
     it re-checks `status === 'ACTIVE'` and that **no** schedule row has
     `accruedAt IS NOT NULL`; calls `ledger.reverseJournalEntry` on
@@ -724,9 +750,8 @@ independent implementations of the same pattern, not a shared library
   MUST run the correction guard (Design decision 14) before any post
   in `defer`, `accrue` and `stop`.
 - **Depends on**: `ledger` (hard — posts `JournalEntry`), `sales` and
-  `sales_invoice_gl_posting` (soft — direct `entityManager` reads only,
-  no ORM relations, the same cross-module read posture Cash & Bank
-  Management already established for reading `SalesInvoice`).
+  `sales_invoices_gl_posting` (soft). The deferral module owns the optional
+  read adapter and uses IDs and scoped reads, without cross-module ORM relations.
 
 ### Access Control
 
@@ -780,9 +805,20 @@ the last part.
 
 | Touchpoint | Mechanism | Owner | Module-absent behavior |
 |---|---|---|---|
-| `sales.SalesInvoiceLine` / `SalesInvoiceLineRevenueAccount` | Direct `entityManager` read, scoped by `organizationId`/`tenantId`, no ORM relation | `deferred_revenue` (this module owns the read; neither `sales` nor `sales_invoice_gl_posting` is aware of it) | If `sales_invoice_gl_posting` is not installed, no `SalesInvoiceLineRevenueAccount` row can exist for any line, so `POST .../deferrals` always resolves its existing **404** ("no `SalesInvoiceLineRevenueAccount` row for this line") — the same response an installed-but-not-yet-posted line already produces; no new failure mode, and `deferred_revenue` never appears in either module's own `requires` |
-| `sales.SalesCreditMemo`, `SalesCreditMemoLine`, `SalesReturnLine`, and `sales.SalesInvoiceLine.order_line_id` (Design decision 14) | Direct `entityManager` read, scoped identically. No `sales` row references `SalesInvoiceLine.id`, so the match key is `SalesCreditMemo.invoice_id` (header-level) and the `order_line_id` of credit-memo and return lines — see Design decision 14 for what stays uncovered | `deferred_revenue` | If the table doesn't exist (module not installed or the correction feature not yet shipped), the read returns no matching rows, the same as "no correction exists yet", so the guard stays silent; a future version of `sales` changing the entity shape, or adding a direct invoice-line link, is the real risk (see Risks) |
-| `ledger.postJournalEntry` / `ledger.reverseJournalEntry` | `commandBus.execute(..., { ctx: { ...ctx, transactionalEm: em } })` — the caller's transaction-bound `EntityManager` is passed **explicitly**; a nested execute does not join the caller's transaction on its own (Design decision 12, corrected 2026-11-18). The composing caller emits `ledger.journal_entry.posted` after its own commit because a composed posting suppresses its own emission | `ledger` (hard `requires`, Design decision 12; contract shipped in PR #9860) | N/A — hard dependency, module absence is not a supported configuration |
+| `sales.SalesInvoiceLine` and its parent `SalesInvoice` | Read through the deferral module's optional source adapter, with the permission and visibility checks above | `deferred_revenue` | With `sales` disabled, the adapter makes no invoice query. The authorized preview/create source lookup returns its usual 404 when the line is unavailable |
+| `sales_invoices_gl_posting.SalesInvoiceLineRevenueAccount` | Scoped lookup after the posting module registration is confirmed | `deferred_revenue` | With posting disabled, preview/create return the same 404 as a line without a posting record, without querying the absent module. A registered module with a broken lookup returns the standard scoped API error path |
+| `sales.SalesCreditMemo`, `SalesCreditMemoLine`, `SalesReturnLine` and `SalesInvoiceLine.order_line_id` | The correction adapter reads the scoped match keys from Design decision 14 on the supplied manager | `deferred_revenue` | When `sales` is intentionally disabled, skip peer queries and retain existing correction holds. A registered peer must provide a successful correction read before posting. Unavailable schema or a failed read blocks the posting unit (Design decision 14) |
+| `ledger.postJournalEntry` / `ledger.reverseJournalEntry` | Nested `commandBus.execute` with the outer `transactionalEm` and its owned `transactionLifetime`. The composing caller emits `ledger.journal_entry.posted` after commit (Design decision 12) | `ledger` owns the command and event contracts. `deferred_revenue` owns composition | Hard `requires` on `ledger` |
+
+Before any optional ORM read, the adapter checks the active registry via
+`getModules()` (`@open-mercato/shared/lib/modules/registry`). Only confirmed
+absence of the relevant module takes its disabled path. If registration is
+present, check that the required ORM metadata is registered before constructing
+queries. Use `findWithDecryption` / `findOneWithDecryption` for scoped entity
+reads. Missing metadata, a missing PostgreSQL relation or column, and other
+read errors are failures. Propagate them out of the posting transaction and
+report them after rollback. A successful scoped query with no matching row is
+an ordinary empty result.
 
 ### Tenant & Organization Scoping
 
@@ -938,6 +974,9 @@ a preview-before-commit schedule with no backing read contract).
   review round** (Design decision 14) — a `SalesCreditMemo` or
   credit-memo/return line already corrects this invoice or its order
   line.
+- **503 `DEFERRED_REVENUE_CORRECTION_CHECK_UNAVAILABLE`**: the registered sales
+  correction check could not complete. Preview returns the same error. Create
+  writes no deferral, schedule or journal entry.
 - **201**: `{ deferralId, reclassificationJournalEntryId, scheduleEntryCount, reclassificationDated }`, where `reclassificationDated` is `'INVOICE_DATE'` or `'CURRENT_DATE'` (Design decision 15).
 
 ### `GET /api/deferred_revenue/deferrals`
@@ -972,7 +1011,8 @@ found or out of scope for the caller's organization/tenant.
   reconciliation" (`blockedByCorrection`), and "broke, investigate"
   (`failed`). The match key is Design decision 14's. A deferral whose
   last schedule row this call posts becomes `COMPLETED` (Design
-  decision 15).
+  decision 15). A correction read failure rolls back the affected row and
+  contributes to `failed` (Design decision 14).
 
 ### `POST /api/deferred_revenue/deferrals/:id/stop`
 
@@ -1009,6 +1049,10 @@ found or out of scope for the caller's organization/tenant.
   blockedByCorrection, skippedPeriods, correctionHeldPeriods }`, the
   last two giving the period of every skipped and every
   correction-held row.
+- **503 `DEFERRED_REVENUE_CORRECTION_CHECK_UNAVAILABLE`**: the correction
+  check in the preflight or final step failed. No final journal entry or
+  schedule change is committed. Previously committed catch-up entries remain
+  posted (Design decision 14).
 - **200**: `{ catchUpAccrued: number, finalRecognitionJournalEntryId:
   string, remainingScheduleEntriesVoided: number }` — returned only
   after the final step has committed, so both fields are always
@@ -1058,7 +1102,57 @@ is set (Design decision 14). The locked-period `Alert` lists the two choices
 the module offers and names the third, a manual correction through prior years'
 result for a material error (Design decision 15).
 
+### Frontend Architecture Contract
+
+| Route / surface | Server root and data owner | Client island |
+|---|---|---|
+| Posted invoice line | The owning invoice surface supplies the scoped line ID and posting state. Preview and create routes enforce both operation and invoice permissions and resolve the source on the server | A deferral-owned injection action opens the preview dialog and calls the existing preview/create APIs |
+| `/backend/deferred-revenue/deferrals` | Module `backend/deferred-revenue/deferrals/page.tsx` is a server component. The scoped list API owns filtering/pagination | `DeferralsTableClient` renders the shared `DataTable` and manages filters and pagination |
+| `/backend/deferred-revenue/deferrals/:id` | Module `backend/deferred-revenue/deferrals/[id]/page.tsx` is a server component. The scoped detail API owns the schedule and version; command routes own correction, period and version checks | `DeferralScheduleClient` loads the details and renders the shared schedule UI, with route-local stop/cancel dialogs |
+
+The current `sales` order/quote detail host does not expose invoice-line
+injection, as the [Sales Invoice GL Posting spec](2026-08-18-sales-invoice-gl-posting.md#backend-pages)
+records. The implementation must confirm the owning invoice route and a
+registered invoice-line action spot with its owner before wiring the preview
+widget. The API and deferral list/detail implementation can proceed while the
+host is pending. The invoice action and its acceptance test are required before
+claiming the end-to-end UI is complete.
+
+| Planned `"use client"` file | Reason and importer | Dependencies and hydration |
+|---|---|---|
+| `defer-recognition/widget.client.tsx` | The invoice-line injection binding mounts a leaf that tracks the preview form, changing date inputs, request results and focus | Shared form, dialog and table primitives. Load preview only after the user opens the action and has valid dates. Ignore stale responses after a date change or close |
+| `DeferralsTableClient.tsx` | The server list root imports this leaf for filter and paging state and row navigation | Shared `DataTable` only. Render the standard loading and empty states consistently |
+| `DeferralScheduleClient.tsx` | The server detail root imports this leaf to manage the detail query, dialog triggers, and refetch after a completed or conflicting write | Shared detail/table primitives. Load each confirmation dialog only when opened |
+| `StopDeferralDialogClient.tsx` | The detail leaf mounts it for date selection, guarded submit, validation and confirmation focus | Shared dialog, inputs and guarded mutation. Read `updatedAt` from the current detail data |
+| `CancelDeferralDialogClient.tsx` | The detail leaf mounts it for confirmation focus, guarded submit and conflict recovery | Shared dialog and guarded mutation. Read `updatedAt` from the current detail data |
+
+Reuse the existing backoffice providers and route-local widget injection. No
+new provider or feature bootstrap runs globally. Keep route roots on the
+server, keep new client leaves at or below 300 lines, and split the table or
+form when it outgrows its leaf. Introduce zero new heavy browser libraries
+and zero feature imports into shared page/provider roots. The invoice route
+must defer loading the preview dialog until the action opens. The list and
+schedule routes budget one initial data request each, with no change to the
+existing invoice route's initial requests from the preview feature. Record a
+before/after build or route-bundle comparison to verify the existing invoice
+route and global shell incur no eager dialog bundle or new provider cost. No
+new app process or worker is needed for these screens.
+
+Before merging the implementation, attach `yarn check:client-boundaries`
+output and a production-build or route-bundle comparison. Run hydration
+smoke tests on the invoice host, list and schedule with no hydration errors.
+Exercise opening and submitting preview, list filtering/paging, and opening,
+cancelling and submitting the schedule dialogs via keyboard and pointer.
+The flow tests in Testing Strategy cover financial data, authorization and
+conflict recovery with self-contained fixtures.
+
 ## Edge Cases & Failure Scenarios
+
+- **Correction read fails for a registered sales module.** Report the scoped
+  failure after rollback. Affected rows stay pending, the guard records no
+  correction hold, and no new ledger entry is posted for the failed unit.
+  Stop preserves any independently committed catch-up rows and reports the
+  documented 503 or incomplete-catch-up response (Design decision 14).
 
 - **A customer cancels and is refunded.** Confirmed 2026-10-16 (Design
   decision 6): do **not** use `stop`. Issue the credit note first;
@@ -1238,12 +1332,13 @@ detection discussion.
   duration is the direct signal; the same threshold Fixed Assets
   already names (move to a background worker once volume makes the
   in-request scan unreliable) applies here unchanged.
-- **No code exists yet for `deferred_revenue`, `sales_invoice_gl_posting`,
-  or `ledger`** — this spec's integration points
-  (`SalesInvoiceLineRevenueAccount`, `ledger.postJournalEntry`) are
-  checked against sibling specs' text, not a running system.
-  **Severity: N/A** — a specification-stage fact, not a runtime risk.
-  **Detection: N/A.**
+- **Integration prerequisites.** Ledger posting and reversal have shipped in
+  #9860, and the Sales Invoice GL Posting module and revenue-account entity are
+  registered in `sales_invoices_gl_posting`. Deferred revenue still needs the
+  ledger ambient-command adapter, the posting read path and the invoice action
+  host in its implementation. Verify those dependencies and the failed-read
+  behavior before enabling the feature (Design decisions 12 and 14, Frontend
+  Architecture Contract).
 
 ## Alternatives considered
 
@@ -1310,9 +1405,11 @@ risked rebuilding commands, API, and UI if the answer differed.
 2. Scaffold `deferred_revenue`: entities (including
    `deferredRevenueLiabilityAccountId`, `currencyCode`, `updatedAt` —
    Design decisions 9/10 and Data Model), `AGENTS.md`, module
-   registration, `ledger`/`sales`/`sales_invoice_gl_posting` dependency
-   declarations, Access Control feature list.
-3. Implement `deferRevenueRecognition` (reclassification post +
+   registration, a hard `ledger` dependency, registration-gated reads for
+   optional peers, and the Access Control feature list.
+3. Add and verify ambient-write support in both ledger handlers (Design
+   decision 12), including standalone and transaction-manager-only compatibility.
+   Implement `deferRevenueRecognition` (reclassification post +
    schedule generation), including the base-currency rejection (Design
    decision 10), the anniversary-month schedule rule (Design decision
    11), the reclassification date and period check (Design decision 15)
@@ -1329,25 +1426,26 @@ risked rebuilding commands, API, and UI if the answer differed.
    partial unique index (Design decision 16).
 6. Implement the read routes (`GET .../deferrals/preview`, `GET
    .../deferrals`, `GET .../deferrals/:id`).
-7. Build the preview-before-commit and schedule-view UI.
-8. Execute the Testing Strategy's concurrency and integration cases
-   (two-contender accrue, accrue-vs-stop, crash-after-post retry,
-   locked-period preflight, the correction guard in all three
-   commands, `stop` with a skipped catch-up row, cancel) before merge.
+7. Build the deferrals list and schedule UI, and wire the preview into the
+   confirmed posted-invoice host. Follow the Frontend Architecture Contract.
+8. Run the Testing Strategy's concurrency and integration cases, the client
+   boundary check, per-route hydration smoke tests and bundle comparison before
+   merging the implementation.
 
 ## Migration & Backward Compatibility
 
 **New section, added maintainer-review round** (finding 6 / Backward
 compatibility note — the initial draft had none).
 
-- **No existing API, event, entity, or dependency changes.** This is a
-  wholly new module plus one additive patch (the `840` account) to
-  `2026-09-15-default-chart-of-accounts.md`; nothing already running
-  is touched.
-- **Dependency/activation order.** `deferred_revenue` depends on
-  `ledger` (hard) and `sales`/`sales_invoice_gl_posting` (soft); it
-  must activate after all three exist, matching the dependency
-  direction already declared in Architecture. Account `840` existing in
+- **Additive ambient support.** The ledger handlers adopt the framework's
+  existing `beforeTransactionalWrite` contract when given the owned
+  transaction lifetime. Ordinary and manager-only callers keep their
+  established behavior. Existing API, event and entity shapes are preserved.
+  The `840` chart-of-accounts template entry has already shipped.
+- **Dependency/activation order.** `deferred_revenue` requires `ledger` and
+  detects `sales` and `sales_invoices_gl_posting` as optional peers. Creating a
+  deferral requires a scoped posted invoice line from both peers. Saved schedules
+  remain readable when a peer is disabled. Account `840` existing in
   the tenant's chart (next bullet) is a prerequisite for enabling
   `deferred_revenue` for that tenant — `deferRevenueRecognition`
   otherwise fails closed with **422 `DEFERRED_REVENUE_ACCOUNT_UNSET`**
@@ -1375,7 +1473,7 @@ compatibility note — the initial draft had none).
   tenant that has never run this module.
 - **Unconfigured-module behavior.** With
   `deferredRevenueLiabilityAccountId` unset, every
-  `deferRevenueRecognition` call rejects (**422**); `sales_invoice_gl_posting`
+  `deferRevenueRecognition` call rejects (**422**); `sales_invoices_gl_posting`
   keeps posting full revenue at invoice time exactly as it does today
   — the module is fully opt-in per tenant, and its absence changes no
   existing posting behavior.
@@ -1408,8 +1506,8 @@ review's own framing).
 |---|---|---|
 | 1 | Two concurrent `POST /accrue` calls both select the same due entry | Second call blocks on the `RevenueDeferral` row lock, re-reads `accruedAt IS NULL` as false, skips — exactly one `JournalEntry` posted |
 | 2 | `POST /accrue` racing `POST .../stop` on the same deferral | Whichever acquires the lock first completes; the other re-reads the now-current `status`/`accruedAt` state and reacts accordingly (accrue skips an entry `stop` already caught up or voided; stop's catch-up step correctly picks up an entry `accrue` just posted) — never a double-post, never a lost update |
-| 3 | Composed-path rollback: the outer command throws (or is killed) after `ledger.postJournalEntry` returns but before its own `em.transactional()` callback commits (**revised 2026-11-18**) | No journal entry, no `accruedAt`/`journalEntryReferenceId` write and **no `ledger.journal_entry.posted` event** survive; the event is emitted only after the outer commit (Design decision 12). Exercised through the real composed command with the ledger call passed `ctx.transactionalEm`, not by unit-testing `postJournalEntry`. The earlier wording here ("not reachable") was wrong: reachability depends on that explicit propagation, which a nested `execute` does not do on its own |
-| 4 | Retry after case 3 | Re-running `/accrue` with the same `asOf` posts exactly once — the entry is still `accruedAt IS NULL`, and exactly one journal entry and one `ledger.journal_entry.posted` event exist after the retry |
+| 3 | In each real composed posting and reversal path, inject a failure after the ledger command returns and before outer commit | A separate manager sees no journal, deferral change or child action-log row before commit or after rollback. No after-execute interceptor, cache invalidation, buffered CRUD effect or `ledger.journal_entry.posted` runs. Exercise defer, accrue, stop finalization and cancel |
+| 4 | Retry after case 3 | The retry posts once. A separate manager sees the journal, deferral marker and child audit row together after commit. After-execute interceptors, cache invalidation, buffered effects and the ledger event run once after commit |
 | 5 | `POST .../stop` with a locked `stopDate` period, after some catch-up entries already exist as `ACTIVE`-period entries | Rejects **409 `FISCAL_PERIOD_LOCKED`** before any catch-up posting — no catch-up entries exist afterward that wouldn't have existed before the call |
 | 6 | Partial catch-up failure inside `stop` (one entry's `ledger.postJournalEntry` throws an unexpected error) | **409 `STOP_CATCH_UP_INCOMPLETE`** with the counts; the final recognition step does not run; the deferral stays `ACTIVE`; retrying `/stop` with the same `stopDate` is safe and does not re-post entries that already posted |
 | 7 | `stop` where catch-up skips a row because its period is locked (**added 2026-10-15**) | **409 `STOP_CATCH_UP_INCOMPLETE`**; the skipped row's amount is not moved into the `stopDate` period; no row voided; status stays `ACTIVE` |
@@ -1424,7 +1522,9 @@ review's own framing).
 | 16 | The same call repeated with `reclassificationDate: 'CURRENT_DATE'` (**added 2026-10-15**) | Today's period open: succeeds, dated today, `reclassificationDated` is `CURRENT_DATE`, schedule generated as usual. Today's period locked or missing too: **409 `FISCAL_PERIOD_LOCKED`**, nothing written |
 | 17 | `stop` where a matching `SalesCreditMemo` commits **between the correction preflight and catch-up** (**added 2026-11-18**) | Catch-up holds the affected row as `blockedByCorrection` and sets `correctionDetectedAt`; step 3's gate rejects it → **409 `STOP_CATCH_UP_INCOMPLETE`** with the correction count; no row voided, status stays `ACTIVE` |
 | 18 | `stop` where a matching `SalesCreditMemo` commits **between catch-up and step 3's final post** (**added 2026-11-18**) | Step 3's under-lock re-read of `correctionDetectedAt` and the match queries aborts before posting: the transaction rolls back, no final `JournalEntry` is posted, no row is voided, status stays `ACTIVE`, **409 `STOP_CATCH_UP_INCOMPLETE`** |
-| 19 | `defer`, `accrue`, `stop` and `cancel` each call the ledger with the callback's `EntityManager` as `ctx.transactionalEm` (**added 2026-11-18**) | A ledger command invoked without `transactionalEm` opens its own transaction (fork); the tests assert each of the four commands propagates it, so the journal and the module's own marker share one commit boundary |
+| 19 | Each financial command passes the `withAtomicFlush` manager and the exact `getTransactionLifetime(em)` token | Ledger checks final input on that manager before posting. Missing or mismatched lifetime is refused for this composition path. Ordinary and manager-only ledger callers keep their existing behavior |
+| 20 | Disable `sales` or `sales_invoices_gl_posting` individually | The adapter performs no reads against the disabled peer. Authorized preview/create receives its usual 404 for the unavailable source/posting row. Scoped saved schedules remain readable. Previously recorded correction holds remain effective |
+| 21 | A registered sales module lacks metadata or a required correction table, or its correction query fails | Preview/create or stop preflight returns the documented 503. During accrual or catch-up the affected row counts as `failed`. A stop finalization failure rolls back that step and retains committed catch-up. No ledger write or `correctionDetectedAt` is created for the failed unit |
 
 ### Integration matrix (finding 6)
 
@@ -1432,7 +1532,8 @@ review's own framing).
 |---|---|
 | Competing accrue/accrue requests | Concurrency #1 |
 | Competing accrue/stop requests | Concurrency #2 |
-| Interrupted posting + retry | Concurrency #3/#4 |
+| Interrupted posting, completion timing and retry | Concurrency #3/#4/#19 |
+| Optional peers disabled or registered with missing schema / failed correction reads | Concurrency #20/#21 |
 | Rounding (12-period, non-divisible amount) | Design decision 11 worked example |
 | Locked periods (accrue) | Edge Cases — skipped, not failed |
 | Locked periods (stop) | Concurrency #5 |
@@ -1458,11 +1559,11 @@ HTTP status, not just the UI state:
 
 | Route / path | Cases |
 |---|---|
-| `GET /api/deferred_revenue/deferrals/preview` | 200 for a caller with both deferral view and invoice access on a scoped, posted line without an existing deferral. Each single-feature role receives 403 for a known line and an unknown ID, without schedule amounts. Unauthenticated requests receive 401. With both features, an unknown line, a deleted parent invoice and a line from another organization or tenant return the same 404. |
-| `POST /api/deferred_revenue/deferrals` | 201 and a persisted schedule with both deferral management and invoice access. Each single-feature role receives 403 and creates no deferral or journal entry. Unauthenticated requests receive 401. With both features, an unknown or out-of-scope source or a missing GL posting returns 404. Invalid service dates and a duplicate live deferral return 400. An unset account, correction or unsupported currency returns its documented 422. A locked fiscal period returns 409. |
+| `GET /api/deferred_revenue/deferrals/preview` | 200 for a caller with both deferral view and invoice access on a scoped, posted line without an existing deferral. Each single-feature role receives 403 for a known line and an unknown ID, without schedule amounts. Unauthenticated requests receive 401. With both features, an unknown line, a deleted parent invoice and a line from another organization or tenant return the same 404. Disabled source/posting peers return 404 where applicable. A failed correction read for a registered sales peer returns 503. |
+| `POST /api/deferred_revenue/deferrals` | 201 and a persisted schedule with both deferral management and invoice access. Each single-feature role receives 403 and creates no deferral or journal entry. Unauthenticated requests receive 401. With both features, an unknown or out-of-scope source or a missing GL posting returns 404. Invalid service dates and a duplicate live deferral return 400. An unset account, correction or unsupported currency returns its documented 422. A locked fiscal period returns 409. Test 404 for the disabled posting peer and 503 for a failed correction read. |
 | `GET /api/deferred_revenue/deferrals` and `/:id` | 200 for deferral view with `updatedAt` present, including for a reader without invoice access. Missing deferral view returns 403. The list omits other organizations' deferrals and detail returns 404 for their IDs. |
-| `POST /api/deferred_revenue/accrue` | 200 with `accrued`, `skipped`, `blockedByCorrection` and `failed`. Missing `deferred_revenue.accrue` returns 403. Concurrent runs post each due row once (case 1). |
-| `POST /api/deferred_revenue/deferrals/:id/stop` | 200 with `finalRecognitionJournalEntryId`. Missing management access returns 403. A date outside the service period returns 400. A date before the last accrual returns 409 `STOP_DATE_BEFORE_LAST_ACCRUAL`. Exercise the documented 409s for terminal status, locked periods, existing corrections and incomplete catch-up. A stale supplied version returns 409 with no change. |
+| `POST /api/deferred_revenue/accrue` | 200 with `accrued`, `skipped`, `blockedByCorrection` and `failed`. Missing `deferred_revenue.accrue` returns 403. Concurrent runs post each due row once (case 1). A failed correction read counts as `failed` and leaves the row pending. |
+| `POST /api/deferred_revenue/deferrals/:id/stop` | 200 with `finalRecognitionJournalEntryId`. Missing management access returns 403. A date outside the service period returns 400. A date before the last accrual returns 409 `STOP_DATE_BEFORE_LAST_ACCRUAL`. Exercise the documented 409s for terminal status, locked periods, existing corrections and incomplete catch-up. A stale supplied version returns 409 with no change. Force correction read failure in the preflight and final step for the 503 cases, and in catch-up for the incomplete-catch-up 409. |
 | `POST /api/deferred_revenue/deferrals/:id/cancel` | 200 with the reversal entry ID. Missing management access returns 403. Exercise the documented 409s for terminal or cancelled deferrals, accrued rows and a locked fiscal period. A stale supplied version returns 409 with no change. |
 
 UI acceptance cases (Playwright, same self-contained fixtures):
@@ -1496,7 +1597,7 @@ Review Heuristic 6.
 - **CRUD routes**: none — every write is a custom command route
   (`deferRevenueRecognition`, `accrueRevenueRecognition`,
   `stopRevenueRecognitionSchedule`), matching
-  `sales_invoice_gl_posting`'s own precedent for a posting action that
+  `sales_invoices_gl_posting`'s own precedent for a posting action that
   isn't a `makeCrudRoute` list/detail surface. The two list/detail read
   routes (`GET .../deferrals`, `GET .../deferrals/:id`) use
   `makeCrudRoute`'s read side with `indexer: { entityType:
@@ -1515,7 +1616,7 @@ Review Heuristic 6.
   affected `deferralId` and the list tag.
 - **Events**: none declared in Phase 1 — no downstream consumer named
   yet, the same explicit "named, not silently skipped" posture
-  `sales_invoice_gl_posting` already adopted for the identical
+  `sales_invoices_gl_posting` already adopted for the identical
   situation.
 - **Design System**: the schedule preview/read views use `DataTable`
   for the row list, `StatusBadge` for `RevenueDeferral.status`, and
@@ -1539,7 +1640,8 @@ and confirmation-dialog copy, `RevenueDeferral.status` display labels
 error code's user-facing message (`DEFERRED_REVENUE_ACCOUNT_UNSET`,
 `DEFERRED_REVENUE_CURRENCY_UNSUPPORTED`, `DEFERRED_REVENUE_CORRECTION_EXISTS`,
 `STOP_CATCH_UP_INCOMPLETE`, `STOP_DATE_BEFORE_LAST_ACCRUAL`,
-`DEFERRAL_HAS_ACCRUALS`, `FISCAL_PERIOD_LOCKED`, the
+`DEFERRED_REVENUE_CORRECTION_CHECK_UNAVAILABLE`, `DEFERRAL_HAS_ACCRUALS`,
+`FISCAL_PERIOD_LOCKED`, the
 `409` "already `STOPPED`/`COMPLETED`" message, and the optimistic-lock
 conflict message). No new locale infrastructure — this module adds
 translation keys under its own namespace, following the same
@@ -1713,11 +1815,11 @@ missing `840` account (Design decision 8).
 
 | Rule Source | Rule | Status | Notes |
 |-------------|------|--------|-------|
-| root AGENTS.md | No direct ORM relationships between modules | Compliant | `deferred_revenue` reads `SalesInvoiceLineRevenueAccount`/`SalesInvoice`/`SalesCreditMemo`/`SalesReturn` via direct `entityManager` reads only, no ORM relations (Architecture, Design decision 14) |
+| root AGENTS.md | No direct ORM relationships between modules | Compliant by design | `deferred_revenue` owns registration-gated, scoped source/correction lookups and stores cross-module IDs (Architecture, Design decision 14) |
 | root AGENTS.md | Filter by organization_id / tenant_id | Compliant | All entities carry both (Data Model); Tenant & Organization Scoping (Architecture) states every command/query and cross-module read is scoped by both |
 | root AGENTS.md (Design System Rules) | No hardcoded Tailwind status colors / arbitrary text sizes; semantic tokens | Compliant | Canonical Mechanisms — `StatusBadge` for `status`, `Alert` for blocked/locked states |
 | `.ai/ds-rules.md` + `.ai/ui-components.md` | Shared UI primitives; dialog Cmd/Ctrl+Enter + Escape; `aria-label` on icon-only buttons | Compliant | Canonical Mechanisms — `DataTable`, Stop dialog contract |
-| packages/core/AGENTS.md → API Routes | CRUD routes use `makeCrudRoute` with `indexer: { entityType }` | Compliant | Canonical Mechanisms — read routes only; writes are custom command routes, matching `sales_invoice_gl_posting`'s own precedent |
+| packages/core/AGENTS.md → API Routes | CRUD routes use `makeCrudRoute` with `indexer: { entityType }` | Compliant | Canonical Mechanisms — read routes only; writes are custom command routes, matching `sales_invoices_gl_posting`'s own precedent |
 | packages/core/AGENTS.md → Encryption | Sensitive/GDPR fields declared in `encryption.ts`, read via `findWithDecryption` | N/A | No PII/GDPR/free-text-about-people fields — `RevenueDeferral`/`RevenueRecognitionScheduleEntry` are pure financial/date/amount records, same posture as `DepreciationScheduleEntry` |
 | packages/ui/AGENTS.md | Backend forms use `CrudForm`; lists use `DataTable`; non-`CrudForm` writes use `useGuardedMutation` | Compliant | Canonical Mechanisms |
 | packages/ui/src/backend/AGENTS.md | All HTTP via `apiCall`/`apiCallOrThrow` | Compliant | Canonical Mechanisms |
@@ -1730,7 +1832,9 @@ missing `840` account (Design decision 8).
 | packages/core/AGENTS.md | API routes MUST export `openApi` | Compliant | **Added, spec-checklist pass, 2026-09-21** — Access Control (Architecture) now states this per route; missing from the first compliance pass |
 | packages/core/AGENTS.md | `metadata` export with per-method `requireAuth`/`requireFeatures` | Compliant | **Added, spec-checklist pass** — Access Control (Architecture); missing from the first compliance pass |
 | packages/core/AGENTS.md → API Routes | Custom (non-`makeCrudRoute`) write routes use the mutation guard registry | Compliant | **Added, spec-checklist pass** — Access Control (Architecture) now names the `create`/`update` mapping for the four command routes (`cancelRevenueDeferral` added 2026-10-15); missing from the first compliance pass |
-| packages/core/AGENTS.md | Cross-module touchpoints name mechanism, owner, and module-absent behavior | Compliant | **Added, spec-checklist pass** — new Cross-module touchpoints table (Architecture); the first compliance pass named the mechanism but not module-absent behavior |
+| packages/core/AGENTS.md | Cross-module touchpoints name mechanism, owner, and module-absent behavior | Compliant by design | The optional read adapter checks active registration before accessing metadata. Registered-peer read failures block posts (Architecture, Design decision 14) |
+| `BACKWARD_COMPATIBILITY.md` | Ambient command completion uses the owned manager and lifetime | Compliant by design | Framework completion is tied to actual commit or rollback. The ledger write-hook prerequisite and composed tests are specified in Design decision 12 |
+| Frontend Architecture Contract | Server/client boundaries, client ledger, scoped providers, budgets and evidence | Compliant by design | The invoice action awaits a confirmed host. Step 8 requires the static check, route hydration and bundle/build evidence for the implementation |
 | root AGENTS.md → UI & HTTP | `pageSize` at or below 100 | Compliant | **Added, spec-checklist pass** — `GET .../deferrals` (API Contracts) now states the cap; missing from the first compliance pass |
 | root AGENTS.md | i18n keys planned for user-facing strings | Compliant | **Added, spec-checklist pass** — new Internationalization section; missing entirely from the first compliance pass |
 | root AGENTS.md (soft-delete column convention) | Mutable/removable entities carry `deletedAt` where the project's own sibling entities do | Compliant | **Added, spec-checklist pass** — `RevenueDeferral.deletedAt` (Data Model), matching `FixedAsset.deletedAt`'s exact shape; `RevenueRecognitionScheduleEntry` deliberately has none, confirmed correct against `DepreciationScheduleEntry`'s identical hard-delete-while-unposted precedent (Data Model) |
@@ -1789,8 +1893,8 @@ its latest full read.
 
 ### Re-check — 2026-10-15 (review round, head `b0536e298`)
 
-Re-run after this round's edits, by reading the spec against itself (no
-code exists to check). Every new error code
+Re-run after this round's edits by checking the proposed deferred-revenue
+design against itself. Every new error code
 (`DEFERRED_REVENUE_CORRECTION_EXISTS`, `STOP_CATCH_UP_INCOMPLETE`,
 `STOP_DATE_BEFORE_LAST_ACCRUAL`, `DEFERRAL_HAS_ACCRUALS`) appears in API
 Contracts, Edge Cases, Testing Strategy and i18n; the new command,
@@ -1802,6 +1906,15 @@ compliant**, with one autonomous default awaiting confirmation
 Design decisions 15 and 16 were decided by the spec author on
 2026-10-15) and one open attribution (the business owner of Design
 decision 6).
+
+### Re-check — 2026-12-04 (PR #9790 review)
+
+The current design traces composed writes through the shipped ledger manager
+contract and the framework-owned lifetime. The implementation still needs to
+prove the additive ledger write hook and its rollback/commit behavior. Optional
+reads distinguish missing registrations from broken schema or queries, and the
+frontend contract records the outstanding invoice host dependency and required
+implementation evidence. This review round updates the specification only.
 
 ## Changelog
 
@@ -2009,3 +2122,10 @@ documented create, accrue, stop and cancel responses.
 
 PR #9860 superseded #6340 and shipped the transaction and event contract on
 `main`. Design decision 12 now references the merged implementation.
+
+### 2026-12-04 — Completed the transaction, optional-read and frontend design
+
+Documented the owned command lifetime and ledger write-hook prerequisite,
+fail-closed correction checks for registered peers, and the frontend boundaries,
+invoice host dependency, budgets and implementation evidence requested in the
+[PR #9790 review](https://github.com/open-mercato/open-mercato/pull/9790#pullrequestreview-6173907214).
