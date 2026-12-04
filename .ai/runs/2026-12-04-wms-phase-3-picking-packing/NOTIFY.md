@@ -72,3 +72,10 @@
 - Targeted tests: packing-tasks, featureGuard, setup, invalidate-enricher-cache-coverage — 60 passed.
 - Plan row 2.5 was still `todo` after its docs commit. It is now `f6b90fd`.
 - Next: step 3.2, sales subscriber creates or claims a shipment and links it.
+
+## 2026-12-04T19:10:00Z — step 3.2 landed
+- Commit `46d94a8` creates or claims one sales shipment from `wms.packing.completed` and links it with `wms.packing-tasks.link-shipment`.
+- Public metadata edits do not clear `wms_packing_task_id`. Replay returns the existing shipment and does not insert another or change fulfilled quantities again.
+- Targeted tests: packingShipmentLink, shipments.packing-link, packing-tasks.link-shipment, registration, packing-tasks — 34 passed, then 20 after the emit tweak.
+- `yarn db:generate` again emitted the unrelated forms drop and the pre-existing WMS idempotency migration. Both were discarded. Sales snapshot gained only `wms_packing_task_id` plus index, with a small collation rewrite from the generator.
+- Next: step 3.3, ship writes type `ship` and fulfills the reservation portion.
