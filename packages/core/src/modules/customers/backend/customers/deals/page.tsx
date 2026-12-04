@@ -378,7 +378,10 @@ export default function CustomersDealsPage() {
         const fallback: DealsResponse = { items: [], total: 0, totalPages: 1 }
         const call = await apiCall<DealsResponse>(`/api/customers/deals?${queryParams}`, undefined, { fallback })
         if (!call.ok) {
-          if (!cancelled) setLoadFailed(true)
+          if (cancelled) return
+          setLoadFailed(true)
+          const payload = call.result as { error?: string } | undefined
+          flash(typeof payload?.error === 'string' ? payload.error : t('customers.deals.list.error.load'), 'error')
           return
         }
         const payload = call.result ?? fallback
@@ -393,8 +396,11 @@ export default function CustomersDealsPage() {
         setTotal(typeof payload.total === 'number' ? payload.total : mapped.length)
         setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : 1)
         setTotalIsCapped(payload.totalIsCapped === true)
-      } catch {
-        if (!cancelled) setLoadFailed(true)
+      } catch (err) {
+        if (!cancelled) {
+          setLoadFailed(true)
+          flash(err instanceof Error ? err.message : t('customers.deals.list.error.load'), 'error')
+        }
       } finally {
         if (!cancelled) setIsLoading(false)
       }

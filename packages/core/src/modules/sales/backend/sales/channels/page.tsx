@@ -152,7 +152,9 @@ export default function SalesChannelsPage() {
     } catch (err) {
       if (signal.aborted) return
       logger.error('sales.channels.list', { err })
-      setLoadError(t('sales.channels.table.errors.load', 'Failed to load channels.'))
+      const message = t('sales.channels.table.errors.load', 'Failed to load channels.')
+      setLoadError(message)
+      flash(message, 'error')
     } finally {
       if (!signal.aborted) setLoading(false)
     }
