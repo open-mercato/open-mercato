@@ -23,7 +23,7 @@
 | 3 | 3.2 | Sales subscriber creates or claims a shipment and links it | dispatch:capable | done | 46d94a8 |
 | 3 | 3.3 | Ship writes type ship and fulfills the reservation portion | dispatch:capable | done | 7031fae |
 | 3 | 3.4 | Block delete and item changes after a shipment is claimed | dispatch:capable | done | 0885c1e |
-| 4 | 4.1 | Request a label and record printed or failed for that request id | dispatch | todo | — |
+| 4 | 4.1 | Request a label and record printed or failed for that request id | dispatch | done | 210dcf1 |
 | 4 | 4.2 | Project fulfillment summary and the picking and packing queues | dispatch | todo | — |
 | 5 | 5.1 | Cover release and confirm idempotency (INT-01, INT-02, INT-03, INT-11) | dispatch | todo | — |
 | 5 | 5.2 | Cover short, packing complete, and ship (INT-04, INT-05, INT-07, INT-08) | dispatch | todo | — |

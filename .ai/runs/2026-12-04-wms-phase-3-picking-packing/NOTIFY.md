@@ -92,3 +92,10 @@
 - The rejection writes nothing, so fulfilled quantities stay. Notes, tracking, dictionary status, and metadata still save when items are omitted or match the stored lines and quantities. The column stays.
 - Targeted tests: shipments.packing-link, shipments.service-lines, optimistic-lock, orderCancellation.bypass-guard, shipments.undo — 37 passed.
 - Next: step 4.1, request a label and record printed or failed for that request id.
+
+## 2026-12-04T20:05:00Z — step 4.1 landed
+- Commit `210dcf1` requests a label for a done or shipped packing task that already has a sales shipment.
+- The shipping toggle gates emission of `wms.packing.label_requested`. A replay of `requested` or `printed` returns the stored id and emits nothing. A callback whose `labelRequestId` is not current writes nothing.
+- `shipping_carriers` claims the request once and calls mark-printed or mark-failed. It no-ops when those commands or the shipping service are absent. An ambiguous carrier response stays `requested`.
+- Targeted tests: packing-tasks.request-label, featureGuard, setup, wmsIntegrationToggles, invalidate-enricher-cache-coverage, label-purchase, wms-packing-label-requested — 74 passed.
+- Next: step 4.2, project fulfillment summary and the picking and packing queues.
