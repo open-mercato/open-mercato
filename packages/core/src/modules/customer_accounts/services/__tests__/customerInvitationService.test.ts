@@ -229,6 +229,29 @@ describe('CustomerInvitationService.acceptInvitation — role lookup batching', 
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
   })
 
+  it('rejects an outstanding privileged invitation after the inviter loses the grant', async () => {
+    const invitedByUserId = 'inviter-1'
+    const invitation = {
+      id: 'inv-privileged',
+      email: 'new@example.com',
+      tenantId,
+      organizationId,
+      roleIdsJson: [roleIds[0]],
+      invitedByUserId,
+      expiresAt: new Date(Date.now() + 60_000),
+      acceptedAt: null,
+      cancelledAt: null,
+    }
+    mockEm.findOne.mockImplementation(async (entity) => entity === CustomerUserInvitation ? invitation : null)
+    mockEm.find.mockResolvedValue([{ id: roleIds[0], customerAssignable: false }])
+    const authorize = jest.fn(async () => false)
+
+    await expect(service.acceptInvitation('sample-invite', 'SamplePassword12!', 'New User', authorize)).resolves.toBeNull()
+    expect(authorize).toHaveBeenCalledWith(invitedByUserId, { tenantId, organizationId }, mockEm)
+    expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+    expect(mockEm.persist).not.toHaveBeenCalled()
+  })
+
   it('uses a single CustomerRole $in query for all invitation roleIds (not per-role findOne)', async () => {
     const invitation = {
       id: 'inv-1',
@@ -528,7 +551,12 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
   })
 
-  it('reuses an existing pending invitation instead of inserting a new row', async () => {
+  const personEntityId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+
+  it.each([
+    { existingPersonEntityId: null, requestedPersonEntityId: personEntityId },
+    { existingPersonEntityId: personEntityId, requestedPersonEntityId: personEntityId.toUpperCase() },
+  ])('reuses a pending invitation linked to $existingPersonEntityId', async ({ existingPersonEntityId, requestedPersonEntityId }) => {
     const existing = {
       id: 'inv-existing',
       email: 'old@example.com',
@@ -537,6 +565,7 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
       emailHash: 'email-hash',
       token: 'old-hashed-token',
       customerEntityId: null,
+      personEntityId: existingPersonEntityId,
       roleIdsJson: ['old-role'],
       invitedByUserId: null,
       invitedByCustomerUserId: null,
@@ -551,12 +580,11 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
       return null
     })
 
-    const personEntityId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
     const beforeExpiresAt = existing.expiresAt.getTime()
     const result = await service.createInvitation(
       ' New@Example.COM ',
       { tenantId, organizationId },
-      { roleIds, personEntityId, invitedByUserId: 'inviter-1', displayName: 'Refreshed Name' },
+      { roleIds, personEntityId: requestedPersonEntityId, invitedByUserId: 'inviter-1', displayName: 'Refreshed Name' },
     )
 
     expect(mockEm.create).not.toHaveBeenCalled()
@@ -592,6 +620,34 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
     expect(dedupeFinds[0][1].expiresAt).toHaveProperty('$gt')
     expect(dedupeFinds[0][2]).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
     expect(mockEm.transactional).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a different person without changing the existing pending invitation', async () => {
+    const existing = {
+      id: 'inv-existing',
+      email: 'shared@example.com',
+      tenantId,
+      organizationId,
+      personEntityId,
+      token: 'original-hashed-token',
+      roleIdsJson: ['original-role'],
+      displayName: 'Original Recipient',
+      expiresAt: new Date(Date.now() + 60_000),
+      acceptedAt: null,
+      cancelledAt: null,
+    }
+    const original = { ...existing }
+    ;(mockEm.findOne as jest.Mock).mockResolvedValue(existing)
+
+    await expect(service.createInvitation(
+      existing.email,
+      { tenantId, organizationId },
+      { roleIds, personEntityId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', displayName: 'Other Recipient' },
+    )).rejects.toMatchObject({ status: 409 })
+
+    expect(existing).toEqual(original)
+    expect(mockEm.create).not.toHaveBeenCalled()
+    expect(mockEm.flush).not.toHaveBeenCalled()
   })
 
   // #5499: re-inviting the same address from a surface that only knows the company

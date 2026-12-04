@@ -174,6 +174,8 @@ MCP exposes context, Code Mode discovery, and typed module tools subject to the 
 | **Code Mode meta-tools** | `search`, `execute` | `ai_assistant.view` | Discover the documented API surface. Explicit direct mode also allows calls through `execute`. |
 | **Module tool packs** | 67 typed tools | per-tool `requiredFeatures` | Typed `defineAiTool` tools such as `customers.list_people`, `customers.list_companies`, `customers.list_deals`, `catalog.list_products`, `catalog.list_offers`, `catalog.search_products`, `search.hybrid_search`, `search.get_record_context`, `attachments.list_record_attachments`, `attachments.read_attachment`, `meta.list_agents`, `meta.describe_agent`, and more. |
 
+With Enterprise modules enabled, the read-only `database_usage.get_summary`, `database_usage.list_entities` and `database_usage.get_entity` tools expose installation-wide PostgreSQL storage figures. They require `database_usage.view` plus `database_usage.automation`, and each call also verifies that the key's bound user is a live installation superadmin — see [Database usage → MCP tools](../../enterprise/database-usage.mdx#mcp-tools).
+
 Each module tool declares its own `requiredFeatures`, so a tool appears only if the caller's ACL covers it and the [exposure config](#exposure-config) lets it through. In dev the tool list is filtered by the key's features at startup; in production `tools/list` is filtered per request and every call is checked again. Wildcard grants (`module.*`, `*`) match concrete required features. The counts above are for an unrestricted exposure config.
 
 ### Reaching any API endpoint

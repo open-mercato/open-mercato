@@ -38,6 +38,7 @@ function createService(
     persist: jest.fn(),
     flush: jest.fn(),
     transactional: jest.fn(),
+    execute,
     getConnection: jest.fn(() => connection),
   } as any
   em.transactional.mockImplementation(async (cb: (tx: typeof em) => Promise<unknown>) => cb(em))
@@ -214,6 +215,129 @@ describe('RecordLockService.validateMutation', () => {
       },
     ])
     expect(serviceAny.createConflict).toHaveBeenCalledTimes(1)
+  })
+
+  test.each([
+    {
+      changesJson: null,
+      resourceKind: 'customers.company',
+      baseSnapshot: { profile: null },
+      incomingSnapshot: { profile: { legalName: 'Incoming Ltd' } },
+      mutationPayload: { legalName: 'My Company Ltd' },
+      changes: [{ field: 'profile.legalName', baseValue: null, incomingValue: 'Incoming Ltd', mineValue: 'My Company Ltd' }],
+    },
+    {
+      changesJson: null,
+      resourceKind: 'customers.person',
+      baseSnapshot: null,
+      incomingSnapshot: {
+        profile: { firstName: 'Incoming', alias: 'Public' },
+        contacts: { alias: 'Private' },
+      },
+      mutationPayload: { firstName: 'My Name', alias: 'Ambiguous' },
+      changes: [{ field: 'profile.firstName', baseValue: null, incomingValue: 'Incoming', mineValue: 'My Name' }],
+    },
+    {
+      changesJson: null,
+      resourceKind: 'customers.deal',
+      baseSnapshot: { deal: { expectedCloseAt: new Date('2026-11-05T00:00:00Z') } },
+      incomingSnapshot: { deal: { expectedCloseAt: new Date('2026-11-09T00:00:00Z') } },
+      mutationPayload: { expectedCloseAt: '2026-11-12' },
+      changes: [{
+        field: 'deal.expectedCloseAt',
+        baseValue: new Date('2026-11-05T00:00:00Z'),
+        incomingValue: new Date('2026-11-09T00:00:00Z'),
+        mineValue: '2026-11-12',
+      }],
+    },
+    {
+      changesJson: null,
+      resourceKind: 'customers.company',
+      baseSnapshot: null,
+      incomingSnapshot: { profile: { legalName: 'Incoming Ltd' } },
+      mutationPayload: { profile: null },
+      changes: [{ field: 'profile', baseValue: null, incomingValue: { legalName: 'Incoming Ltd' }, mineValue: null }],
+    },
+    {
+      changesJson: null,
+      resourceKind: 'customers.company',
+      baseSnapshot: { profile: { legalName: 'Original Ltd' } },
+      incomingSnapshot: { profile: null },
+      mutationPayload: { profile: null },
+      changes: [{ field: 'profile.legalName', baseValue: 'Original Ltd', incomingValue: null, mineValue: null }],
+    },
+    {
+      changesJson: null,
+      resourceKind: 'customers.person',
+      baseSnapshot: { entity: { name: 'Original entity' }, profile: { name: 'Original profile' } },
+      incomingSnapshot: { entity: { name: 'Incoming entity' }, profile: { name: 'Incoming profile' } },
+      mutationPayload: { name: 'Ambiguous' },
+      changes: [
+        { field: 'entity.name', baseValue: 'Original entity', incomingValue: 'Incoming entity', mineValue: 'Original entity' },
+        { field: 'profile.name', baseValue: 'Original profile', incomingValue: 'Incoming profile', mineValue: 'Original profile' },
+      ],
+    },
+    {
+      changesJson: { title: { from: 'Intermediate title', to: 'Incoming title' } },
+      resourceKind: 'catalog.product',
+      baseSnapshot: { title: 'Original title' },
+      incomingSnapshot: { title: 'Incoming title', sku: 'New SKU' },
+      mutationPayload: { title: 'My title' },
+      changes: [{ field: 'title', baseValue: 'Original title', incomingValue: 'Incoming title', mineValue: 'My title' }],
+    },
+  ])('builds accurate field-level conflicts for scoped $resourceKind writes', async ({
+    resourceKind, baseSnapshot, incomingSnapshot, mutationPayload, changesJson, changes,
+  }) => {
+    const lock = buildLock({ resourceKind })
+    const scope = {
+      tenantId: lock.tenantId,
+      organizationId: lock.organizationId,
+      userId: lock.lockedByUserId,
+      resourceKind,
+      resourceId: lock.resourceId,
+    }
+    const baseEntry: AuditHistoryEntry = {
+      id: lock.baseActionLogId,
+      actorUserId: lock.lockedByUserId,
+      createdAt: lock.lockedAt,
+      changesJson: null,
+      snapshotBefore: null,
+      snapshotAfter: baseSnapshot,
+    }
+    const incomingEntry: AuditHistoryEntry = {
+      id: '80000000-0000-4000-8000-000000000001',
+      actorUserId: '90000000-0000-4000-8000-000000000001',
+      createdAt: new Date('2026-11-27T10:00:00Z'),
+      changesJson,
+      snapshotBefore: baseSnapshot,
+      snapshotAfter: incomingSnapshot,
+    }
+    const historyById = new Map([baseEntry, incomingEntry].map((entry) => [entry.id, entry]))
+    const auditHistory = {
+      findLatestResourceHistory: jest.fn().mockResolvedValue(incomingEntry),
+      findResourceHistoryById: jest.fn(async (_scope: unknown, id: string) => historyById.get(id) ?? null),
+    }
+    const { service, em } = createService({ ...DEFAULT_SETTINGS, enabledResources: [resourceKind] }, auditHistory)
+    em.find.mockResolvedValue([lock])
+    em.create.mockImplementation((_entity: unknown, data: Record<string, unknown>) => ({
+      ...data, id: 'a0000000-0000-4000-8000-000000000001',
+    }))
+
+    const result = await service.validateMutation({
+      ...scope,
+      method: 'PUT',
+      headers: { token: lock.token, baseLogId: lock.baseActionLogId },
+      mutationPayload,
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 409,
+      code: 'record_lock_conflict',
+      conflict: {
+        changes: changes.map((change) => ({ ...change, displayValue: change.baseValue })),
+      },
+    })
   })
 
   test('returns 409 conflict when optimistic base log is stale from another session of same user', async () => {
@@ -618,13 +742,19 @@ describe('RecordLockService.acquire', () => {
     )
   })
 
-  test('rejects new lock acquisition when the user active-lock quota is reached', async () => {
+  test('locks quota through the transaction manager before rejecting a reached quota', async () => {
     const cappedSettings = {
       ...DEFAULT_SETTINGS,
       strategy: 'pessimistic',
       maxActiveLocksPerUser: 2,
     } as RecordLockSettings & { maxActiveLocksPerUser: number }
     const { service, em } = createService(cappedSettings)
+    const transactionExecute = jest.fn().mockResolvedValue([])
+    em.transactional.mockImplementation(async (callback: (transaction: typeof em) => Promise<unknown>) => callback({
+      ...em,
+      execute: transactionExecute,
+      getConnection: () => { throw new Error('[internal] Transaction must retain its existing connection') },
+    }))
     const serviceAny = service as any
 
     serviceAny.findLatestActionLog = jest.fn().mockResolvedValue(null)
@@ -653,7 +783,7 @@ describe('RecordLockService.acquire', () => {
     expect(result.error).toBe('Active record lock limit reached')
     expect(result.lock).toBeNull()
     expect(em.transactional).toHaveBeenCalledTimes(1)
-    expect(em.getConnection().execute).toHaveBeenCalledWith(
+    expect(transactionExecute).toHaveBeenCalledWith(
       'select pg_advisory_xact_lock(hashtext(?))',
       ['record_locks:quota:60000000-0000-4000-8000-000000000001:70000000-0000-4000-8000-000000000001:40000000-0000-4000-8000-000000000001'],
     )
@@ -1487,5 +1617,20 @@ describe('legacy Record Locks construction with a bound Audit Logs owner', () =>
       : { ok: true, latestActionLogId: null })
     expect(findLatestResourceHistory).toHaveBeenCalledTimes(registered ? 1 : 0)
     await scope.dispose()
+  })
+})
+
+describe('post-mutation lock ownership for API keys (#8884)', () => {
+  it('does not query user-owned locks using an API-key subject', async () => {
+    const { service, em } = createService()
+    await service.releaseAfterMutation({
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      userId: 'api_key:33333333-3333-4333-8333-333333333333',
+      resourceKind: 'sales.quote',
+      resourceId: '44444444-4444-4444-8444-444444444444',
+    })
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
   })
 })

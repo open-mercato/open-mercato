@@ -1,5 +1,5 @@
 import { OptionalProps } from '@mikro-orm/core'
-import { Check, Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Check, Entity, Index, ManyToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 
 /**
  * Hub entities for the Communication Channels module.
@@ -167,6 +167,15 @@ export class CommunicationChannel {
   lastPolledAt?: Date | null
 
   /**
+   * When a connect last created, healed or adopted this row (`createConnectedChannelRow`).
+   * Delete undo compares it with `deleted_at` to tell a reconnect that reused an
+   * older row from a row that only lived next to the deleted one. NULL on rows
+   * last connected before the column existed; `created_at` stands in for them.
+   */
+  @Property({ name: 'connected_at', type: Date, nullable: true })
+  connectedAt?: Date | null
+
+  /**
    * Per-channel lifecycle status. See {@link CommunicationChannelStatus}.
    * Migration sets `status = 'connected'` for all existing active channels (default value).
    */
@@ -201,6 +210,28 @@ export class CommunicationChannel {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+}
+
+@Entity({ tableName: 'communication_channel_folder_cursors' })
+@Unique({ name: 'communication_channel_folder_cursors_channel_folder_uq', properties: ['channelId', 'folderId'] })
+export class CommunicationChannelFolderCursor {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @ManyToOne(() => CommunicationChannel, { fieldName: 'channel_id', deleteRule: 'cascade', mapToPk: true })
+  channelId!: string
+
+  @Property({ name: 'folder_id', type: 'text', collation: 'C' })
+  folderId!: string
+
+  @Property({ type: 'text' })
+  cursor!: string
+
+  @Property({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  version!: string
+
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()' })
+  updatedAt!: Date
 }
 
 // ── ExternalConversation ──────────────────────────────────────
@@ -574,4 +605,91 @@ export class ChannelIngestDeadLetter {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+}
+
+// ── SystemEmailDelivery ───────────────────────────────────────
+
+export type SystemEmailDeliveryStatus = 'pending' | 'sent' | 'failed'
+
+/**
+ * A system email accepted in `OM_SYSTEM_EMAIL_DELIVERY=queued` mode. The queue job carries only this
+ * row's id, so one-time links in the rendered body never reach the queue backend. Content columns are
+ * encrypted at rest (`encryption.ts`) and purged once the row reaches `sent` or `failed`.
+ *
+ * See `.ai/specs/2026-10-29-queued-system-email-delivery.md`.
+ */
+@Entity({ tableName: 'system_email_deliveries' })
+@Index({ name: 'system_email_deliveries_status_idx', properties: ['tenantId', 'status', 'createdAt'] })
+export class SystemEmailDelivery {
+  [OptionalProps]?:
+    | 'createdAt'
+    | 'updatedAt'
+    | 'organizationId'
+    | 'status'
+    | 'attempts'
+    | 'recipient'
+    | 'subject'
+    | 'htmlBody'
+    | 'textBody'
+    | 'attachments'
+    | 'replyTo'
+    | 'fromIsInstanceDefault'
+    | 'providerKey'
+    | 'lastError'
+    | 'sentAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+
+  @Property({ name: 'status', type: 'text', default: 'pending' })
+  status: SystemEmailDeliveryStatus = 'pending'
+
+  @Property({ name: 'attempts', type: 'int', default: 0 })
+  attempts: number = 0
+
+  @Property({ name: 'recipient', type: 'text', nullable: true })
+  recipient?: string | null
+
+  @Property({ name: 'subject', type: 'text', nullable: true })
+  subject?: string | null
+
+  @Property({ name: 'html_body', type: 'text', nullable: true })
+  htmlBody?: string | null
+
+  @Property({ name: 'text_body', type: 'text', nullable: true })
+  textBody?: string | null
+
+  /** JSON-serialized `EmailAttachment[]`; stored as text so the whole value is encrypted. */
+  @Property({ name: 'attachments', type: 'text', nullable: true })
+  attachments?: string | null
+
+  @Property({ name: 'from_address', type: 'text' })
+  fromAddress!: string
+
+  @Property({ name: 'from_is_instance_default', type: 'boolean', default: false })
+  fromIsInstanceDefault: boolean = false
+
+  @Property({ name: 'reply_to', type: 'text', nullable: true })
+  replyTo?: string | null
+
+  @Property({ name: 'provider_key', type: 'text', nullable: true })
+  providerKey?: string | null
+
+  @Property({ name: 'last_error', type: 'text', nullable: true })
+  lastError?: string | null
+
+  @Property({ name: 'sent_at', type: Date, nullable: true })
+  sentAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 }

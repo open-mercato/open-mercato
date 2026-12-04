@@ -1,3 +1,4 @@
+import { AI_ASSISTANT_VIEW_FEATURE } from '@open-mercato/shared/lib/ai/availability'
 import type { InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
 import DealAnalyzerTriggerWidget from './widget.client'
 
@@ -24,7 +25,8 @@ const widget: InjectionWidgetModule<Record<string, unknown>, Record<string, unkn
     title: 'Deal Analyzer Trigger',
     description:
       'Renders an AI button in the deals list search-trailing slot that opens a sheet embedding the deal analyzer agent.',
-    features: ['customers.deals.view', 'ai_assistant.view'],
+    features: ['customers.deals.view', AI_ASSISTANT_VIEW_FEATURE],
+    requiredModules: ['ai_assistant'],
     priority: 90,
     enabled: true,
   },
