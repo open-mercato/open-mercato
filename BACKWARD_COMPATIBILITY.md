@@ -828,6 +828,10 @@ STABLE APIs §7 require org grants (403 for explicitly empty scope). Grant scope
 
 STABLE PATCH/DELETE. Backports need a named waiver.
 
+## Sync Excel upload access (2026-11-19, #8763)
+
+STABLE break: generic routes bypassed `sync_excel.view`; bridge retains disclosure. [Migration](UPGRADE_NOTES.md#sync-excel-attachments-enforce-upload-view-permission-8763). Steps 1–3 waiver PENDING.
+
 ## #10788 (2026-11-26)
 
 STABLE audit scope. Bridge leaks. Waived by @kmrosiek. [Guide](UPGRADE_NOTES.md#audit-log-scope-10788).
