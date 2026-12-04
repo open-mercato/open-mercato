@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { expect, test } from '@playwright/test'
+import { expect } from '@playwright/test'
 import { withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import {
-  chromeWindows, createActivityFixture, expectActivityCount, expectLoginToken, getActivity, signIn,
+  chromeWindows, createActivityFixture, expectActivityCount, expectLoginToken, getActivity, signIn, signInActivityTest as test,
 } from './helpers/signInActivityFixtures'
 import { enrollTotp, fetchJson, verifyTotpChallenge } from './helpers/securityFixtures'
 

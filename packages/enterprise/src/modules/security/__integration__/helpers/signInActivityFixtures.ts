@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, type APIRequestContext } from '@playwright/test'
+import { expect, test as base, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken, postForm, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import {
   createOrganizationFixture,
@@ -13,6 +13,15 @@ import {
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+
+export const signInActivityTest = base.extend<Record<never, never>, { prepareSignInEventQueue: void }>({
+  prepareSignInEventQueue: [async ({}, use) => {
+    const managedWorkers = parseBooleanWithDefault(process.env.AUTO_SPAWN_WORKERS ?? process.env.OM_AUTO_SPAWN_WORKERS, true)
+    if (!managedWorkers) await drainIntegrationQueue('events')
+    await use()
+  }, { scope: 'worker', auto: true, timeout: 60_000 }],
+})
 
 export const firefoxLinux = 'Firefox/132 on Linux'
 export const chromeWindows = 'Mozilla/5.0 (Windows NT 10.0) Chrome/131.0.0.0 Safari/537.36'
