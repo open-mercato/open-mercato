@@ -66,8 +66,12 @@ This is an **intentional security narrowing**: a caller who could previously rea
 
 - Contract surfaces touched: database (additive jsonb data backfill only, no column/shape change), module convention file (new, additive `data/attachment-access.ts`). No API route URL, event ID, DI name, ACL feature ID, or generated-file shape changed.
 - Tests: new unit tests for the resolver (`sync_excel/__tests__/attachment-access.test.ts`) and the upload-time durable sync call (`sync_excel/lib/__tests__/upload-storage.test.ts`); full `packages/core` test suite green.
+- Integration coverage:
+  - `sync_excel/__integration__/TC-SX-010.spec.ts` — a narrow actor holding only generic attachment features is denied `GET /api/attachments?entityId=sync_excel:upload&recordId=…`, `GET /api/attachments/library` (list), `GET /api/attachments/library/:id` (metadata), `GET /api/attachments/file/:id` and `GET /api/attachments/image/:id` for an upload stored by `POST /api/sync_excel/upload` (and for an image attached to the same upload); granting `sync_excel.view` restores access with the original bytes. Controls: an own-scope attachment pointing at a missing upload or at an upload row in another organization, copies of the real attachment in another organization and in another tenant, and the original after its upload row is deleted all stay denied, even for the admin on the live-row check. It also asserts the owning `privateAttachments` partition carries the durable requirement.
+  - `attachments/migrations/__tests__/sync-excel-upload-protection.pg.test.ts` (runs with `OM_ATTACHMENTS_MIGRATION_PG_URL`) — the backfill protects only partitions holding `sync_excel:upload` rows (whitespace-tolerant), unions with and preserves unrelated owners' requirements, skips already-protected partitions, is idempotent across reruns, and leaves malformed (non-array) policy data untouched.
 - Outstanding: named maintainer acknowledgment of the Emergency Security Exception waiver (see Migration & Backward Compatibility).
 
 ## 📝 Changelog
 
 - 2026-11-19: Initial spec, implementing #8763.
+- 2026-12-04: Added integration coverage for the generic-route boundary and the partition backfill.
