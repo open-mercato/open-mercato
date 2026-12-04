@@ -10,7 +10,7 @@ import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/he
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['auth', 'customers', 'directory'],
+  dependsOnModules: ['auth', 'customers', 'dashboards', 'directory'],
 }
 
 test('a viewer can read a person’s tasks without being offered write actions', async ({ page, request }, testInfo) => {
@@ -63,10 +63,7 @@ test('a viewer can read a person’s tasks without being offered write actions',
     await expect(task.getByRole('checkbox')).toBeDisabled()
     await expect(task.getByRole('button', { name: /^(Edit|Delete|Cancel task)$/ })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Add task', exact: true })).toHaveCount(0)
-    await expect(page.getByRole('link', { name: 'Go to all tasks' })).toHaveAttribute(
-      'href',
-      `/backend/customer-tasks?customerId=${encodeURIComponent(personId)}`,
-    )
+    await expect(page.getByRole('link', { name: 'Go to all tasks' })).toHaveAttribute('href', `/backend/customer-tasks?customerId=${personId}`)
 
     const viewerToken = await withCredentialIsolatedRequest((loginRequest) => getAuthToken(loginRequest, email, password))
     const denied = await apiRequest(request, 'PUT', '/api/customers/interactions', {

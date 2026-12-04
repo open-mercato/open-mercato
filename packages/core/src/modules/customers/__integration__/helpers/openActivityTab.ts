@@ -1,9 +1,5 @@
 import { expect, type Page } from '@playwright/test'
 
-export function activityComposerHeading(page: Page) {
-  return page.getByRole('heading', { name: 'Add activity', level: 3, exact: true })
-}
-
 export async function openActivityTab(page: Page, surface: 'companies' | 'people' | 'deals') {
   if (surface === 'people') {
     const activityZone = page.getByRole('tablist', { name: 'Zone selector' })
@@ -17,7 +13,7 @@ export async function openActivityTab(page: Page, surface: 'companies' | 'people
     }
   }
 
-  const heading = activityComposerHeading(page)
+  const heading = page.getByRole('heading', { name: 'Add activity', level: 3, exact: true })
   const name = surface === 'companies' ? /^Activity log/ : /^Activities\b/
   const tab = page.getByRole('tab', { name })
   const more = page.getByTestId('detail-tabs-more')

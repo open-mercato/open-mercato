@@ -7,7 +7,7 @@ import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integr
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createInteractionFixture, listInteractionsInWindow, type InteractionFixtureInput } from './helpers/calendarFixtures'
 import { authenticateCrm, cleanupCrmFixtures } from './helpers/umesFixtures'
-import { activityComposerHeading, openActivityTab } from './helpers/openActivityTab'
+import { openActivityTab } from './helpers/openActivityTab'
 
 const scheduledAt = '2026-11-03T23:30:00.000Z'
 type CalendarAccount = { request: APIRequestContext; token: string }
@@ -90,7 +90,7 @@ async function withCalendar(
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
     }))
     await openActivityTab(page, kind)
-    const card = activityComposerHeading(page).locator('../..')
+    const card = page.getByRole('heading', { name: 'Add activity', level: 3, exact: true }).locator('../..')
     const showPreview = card.getByRole('button', { name: 'Show week preview', exact: true })
     if (await showPreview.isVisible()) await showPreview.click()
     const dates = card.getByRole('group', { name: /November 2026$/ })
