@@ -44,9 +44,9 @@ Stop a stale Settings → Search page from silently overwriting another admin's 
 
 ### Phase 1: Server
 
-- [ ] 1.1 Return updatedAt from the config resolver and save helper
-- [ ] 1.2 Enforce the lock in POST and document 409
-- [ ] 1.3 Route unit tests
+- [x] 1.1 Return updatedAt from the config resolver and save helper — 7d6688b21b
+- [x] 1.2 Enforce the lock in POST and document 409 — aa741082a2
+- [x] 1.3 Route unit tests — 7e65d23417
 
 ### Phase 2: Page and integration test
 
