@@ -53,6 +53,8 @@ const EVENTS_WITHOUT_ENRICHED_DATA = new Set([
   // inventory_movement events, which already invalidate the enrichers.
   'wms.packing.completed',
   'wms.packing.shipped',
+  // Label status is not an enriched inventory field.
+  'wms.packing.label_requested',
 ])
 
 describe('WMS inventory enricher cache invalidation coverage', () => {

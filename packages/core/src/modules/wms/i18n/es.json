@@ -60,6 +60,7 @@
   "wms.audit.packingTask.start": "Iniciar tarea de empaque",
   "wms.audit.packingTask.complete": "Completar tarea de empaque",
   "wms.audit.packingTask.ship": "Enviar tarea de empaque",
+  "wms.audit.packingTask.requestLabel": "Solicitar etiqueta de empaque",
   "wms.backend.asns.actions.create": "Crear aviso de envío",
   "wms.backend.asns.actions.open": "Abrir recepción",
   "wms.backend.asns.actions.putawayQueue": "Cola de ubicación",

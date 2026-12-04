@@ -15,7 +15,7 @@ export const WMS_INTEGRATION_TOGGLES = [
   {
     identifier: 'wms_integration_shipping_shipments',
     name: 'Shipping Shipment Coordination',
-    description: 'Allows WMS to react to shipping shipment lifecycle events when shipment orchestration is enabled.',
+    description: 'Gates emission of wms.packing.label_requested. Does not allocate stock.',
     category: 'wms',
     type: 'boolean' as const,
     defaultValue: true,
@@ -43,7 +43,15 @@ export async function seedWmsIntegrationToggles(em: EntityManager): Promise<void
       identifier: toggle.identifier,
       deletedAt: null,
     })
-    if (existing) continue
+    if (existing) {
+      if (
+        toggle.identifier === 'wms_integration_shipping_shipments' &&
+        existing.description !== toggle.description
+      ) {
+        existing.description = toggle.description
+      }
+      continue
+    }
     em.persist(
       em.create(FeatureToggle, {
         identifier: toggle.identifier,

@@ -86,4 +86,23 @@ describe('wmsIntegrationToggles', () => {
     expect(enabled).toBe(false)
     expect(getBoolConfig).toHaveBeenCalledTimes(1)
   })
+
+  it('rewrites the shipping toggle description to the label-emission kill switch', async () => {
+    const shipping = {
+      identifier: 'wms_integration_shipping_shipments',
+      description: 'Allows WMS to react to shipping shipment lifecycle events when shipment orchestration is enabled.',
+    }
+    const other = { identifier: 'wms_integration_sales_order_inventory', description: 'keep' }
+    findOneWithDecryptionMock.mockImplementation(async (_em, _entity, where: { identifier?: string }) => {
+      if (where.identifier === shipping.identifier) return shipping
+      return other
+    })
+    const em = { persist: jest.fn(), create: jest.fn(), flush: jest.fn().mockResolvedValue(undefined) }
+
+    await seedWmsIntegrationToggles(em as never)
+
+    expect(shipping.description).toBe('Gates emission of wms.packing.label_requested. Does not allocate stock.')
+    expect(other.description).toBe('keep')
+    expect(em.create).not.toHaveBeenCalled()
+  })
 })

@@ -875,6 +875,15 @@ export const packingTaskShipSchema = scopedSchema.extend({
   id: uuid(),
 })
 
+export const packingTaskRequestLabelSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
+export const packingTaskMarkLabelSchema = scopedSchema.extend({
+  id: uuid(),
+  labelRequestId: uuid(),
+})
+
 export const packingTaskLinkShipmentSchema = scopedSchema.extend({
   id: uuid(),
   salesShipmentId: uuid(),
@@ -892,6 +901,8 @@ export const packingTaskRecordLinkBlockSchema = scopedSchema.extend({
 export type PackingTaskStartInput = z.infer<typeof packingTaskStartSchema>
 export type PackingTaskCompleteInput = z.infer<typeof packingTaskCompleteSchema>
 export type PackingTaskShipInput = z.infer<typeof packingTaskShipSchema>
+export type PackingTaskRequestLabelInput = z.infer<typeof packingTaskRequestLabelSchema>
+export type PackingTaskMarkLabelInput = z.infer<typeof packingTaskMarkLabelSchema>
 export type PackingTaskLinkShipmentInput = z.infer<typeof packingTaskLinkShipmentSchema>
 export type PackingTaskShipmentLinksInput = z.infer<typeof packingTaskShipmentLinksSchema>
 export type PackingTaskRecordLinkBlockInput = z.infer<typeof packingTaskRecordLinkBlockSchema>

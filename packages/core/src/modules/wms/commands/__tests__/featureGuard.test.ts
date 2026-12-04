@@ -179,6 +179,7 @@ describe('wms command in-command feature guard (#7673)', () => {
     ['wms.pick-tasks.apply-order-cancellation', 'wms.manage_pick_waves'],
     ['wms.packing-tasks.start', 'wms.manage_packing'],
     ['wms.packing-tasks.complete', 'wms.manage_packing'],
+    ['wms.packing-tasks.request-label', 'wms.print_labels'],
     ['wms.putaway-tasks.assign', 'wms.manage_putaway'],
     ['wms.putaway-tasks.complete', 'wms.adjust_inventory'],
     ['wms.sales-order.assign-warehouse', 'wms.manage_reservations'],

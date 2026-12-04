@@ -60,6 +60,7 @@
   "wms.audit.packingTask.start": "Start packing task",
   "wms.audit.packingTask.complete": "Complete packing task",
   "wms.audit.packingTask.ship": "Ship packing task",
+  "wms.audit.packingTask.requestLabel": "Request packing label",
   "wms.backend.asns.actions.create": "Create ASN",
   "wms.backend.asns.actions.open": "Open receiving",
   "wms.backend.asns.actions.putawayQueue": "Putaway queue",

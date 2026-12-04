@@ -30,6 +30,7 @@ export const WMS_MANAGE_FEATURES = [
 export const WMS_SUPERVISOR_FEATURES = [
   ...WMS_OPERATOR_FEATURES,
   'wms.import',
+  'wms.print_labels',
   ...WMS_MANAGE_FEATURES,
 ] as const
 

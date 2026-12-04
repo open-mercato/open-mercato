@@ -143,6 +143,7 @@ describe('wms setup role mappings', () => {
       'wms.manage_pick_waves',
       'wms.execute_picks',
       'wms.manage_packing',
+      'wms.print_labels',
     ])
   })
 

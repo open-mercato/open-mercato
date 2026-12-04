@@ -9,6 +9,7 @@ import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/l
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { FeatureTogglesService } from '@open-mercato/core/modules/feature_toggles/lib/feature-flag-check'
 import type { JsonValue } from '@open-mercato/shared/lib/json'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { E } from '#generated/entities.ids.generated'
@@ -27,18 +28,23 @@ import {
 import {
   packingTaskCompleteSchema,
   packingTaskLinkShipmentSchema,
+  packingTaskMarkLabelSchema,
   packingTaskRecordLinkBlockSchema,
+  packingTaskRequestLabelSchema,
   packingTaskShipmentLinksSchema,
   packingTaskShipSchema,
   packingTaskStartSchema,
   type PackingTaskCompleteInput,
   type PackingTaskLinkShipmentInput,
+  type PackingTaskMarkLabelInput,
   type PackingTaskRecordLinkBlockInput,
+  type PackingTaskRequestLabelInput,
   type PackingTaskShipmentLinksInput,
   type PackingTaskShipInput,
   type PackingTaskStartInput,
 } from '../data/validators'
 import { emitWmsEvent } from '../events'
+import { resolveWmsIntegrationToggleEnabled } from '../lib/wmsIntegrationToggles'
 import {
   bucketLedgerState,
   recomputeAllocationState,
@@ -900,9 +906,147 @@ const shipPackingTaskCommand: CommandHandler<PackingTaskShipInput, ShipResponse>
   },
 }
 
+type LabelRequestResponse = { ok: true; labelStatus: 'requested'; labelRequestId: string }
+type LabelMarkResponse = { ok: true; labelStatus: PackingTask['labelStatus'] }
+
+async function labelEmissionEnabled(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  tenantId: string,
+): Promise<boolean> {
+  let featureTogglesService: FeatureTogglesService
+  try {
+    featureTogglesService = ctx.container.resolve('featureTogglesService') as FeatureTogglesService
+  } catch {
+    return true
+  }
+  return resolveWmsIntegrationToggleEnabled(
+    featureTogglesService,
+    em,
+    'wms_integration_shipping_shipments',
+    tenantId,
+  )
+}
+
+const requestPackingLabelCommand: CommandHandler<PackingTaskRequestLabelInput, LabelRequestResponse> = {
+  id: 'wms.packing-tasks.request-label',
+  isUndoable: false,
+  async execute(rawInput, ctx) {
+    const parsed = packingTaskRequestLabelSchema.parse(rawInput ?? {})
+    ensureTenantScope(ctx, parsed.tenantId)
+    ensureOrganizationScope(ctx, parsed.organizationId)
+    const scope: Scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const em = resolveEm(ctx)
+    const outcome = await runInTransaction(em, async (trx) => {
+      const locked = await lockWaveThenPackingTask(trx, ctx, parsed.id, scope)
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'wms.packingTask',
+        resourceId: locked.task.id,
+        current: locked.task.updatedAt,
+        request: ctx.request ?? null,
+      })
+      if (locked.task.status !== 'done' && locked.task.status !== 'shipped') {
+        throw new CrudHttpError(409, { error: 'label_requires_packed' })
+      }
+      if (!locked.task.salesShipmentId) throw new CrudHttpError(409, { error: 'shipment_link_missing' })
+      const currentStatus = locked.task.labelStatus
+      const currentRequestId = locked.task.labelRequestId ?? null
+      if (currentStatus === 'requested' || currentStatus === 'printed') {
+        if (!currentRequestId) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+        return { task: locked.task, response: replayLabel(currentRequestId), emit: null }
+      }
+      if (currentStatus !== 'none' && currentStatus !== 'failed') {
+        throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+      }
+      const enabled = await labelEmissionEnabled(ctx, trx, scope.tenantId)
+      if (!enabled) throw new CrudHttpError(409, { error: 'label_integration_disabled' })
+      const labelRequestId = randomUUID()
+      locked.task.labelRequestId = labelRequestId
+      locked.task.labelStatus = 'requested'
+      locked.task.updatedAt = new Date()
+      await trx.flush()
+      return {
+        task: locked.task,
+        response: { ok: true as const, labelStatus: 'requested' as const, labelRequestId },
+        emit: {
+          packingTaskId: locked.task.id,
+          labelRequestId,
+          salesOrderId: locked.task.salesOrderId,
+          salesShipmentId: locked.task.salesShipmentId,
+          warehouseId: relationId(locked.task.warehouse),
+          tenantId: locked.task.tenantId,
+          organizationId: locked.task.organizationId,
+        },
+      }
+    })
+    if (outcome.emit) {
+      await emitUpdated(ctx, outcome.task)
+      await emitWmsEvent('wms.packing.label_requested', outcome.emit).catch(() => undefined)
+    }
+    return outcome.response
+  },
+  buildLog: async ({ input, ctx }) => {
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('wms.audit.packingTask.requestLabel', 'Request packing label'),
+      resourceKind: 'wms.packingTask',
+      resourceId: input?.id ?? null,
+      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+    }
+  },
+}
+
+function replayLabel(labelRequestId: string): LabelRequestResponse {
+  return { ok: true, labelStatus: 'requested', labelRequestId }
+}
+
+async function markLabel(
+  rawInput: unknown,
+  ctx: CommandRuntimeContext,
+  apply: 'printed' | 'failed',
+): Promise<LabelMarkResponse> {
+  assertSystemDispatch(ctx)
+  const parsed = packingTaskMarkLabelSchema.parse(rawInput ?? {})
+  ensureTenantScope(ctx, parsed.tenantId)
+  ensureOrganizationScope(ctx, parsed.organizationId)
+  const scope: Scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+  const em = resolveEm(ctx)
+  const outcome = await runInTransaction(em, async (trx) => {
+    const locked = await lockWaveThenPackingTask(trx, ctx, parsed.id, scope)
+    const task = locked.task
+    const sameRequest = task.labelRequestId === parsed.labelRequestId
+    if (!sameRequest || (task.labelStatus !== apply && task.labelStatus !== 'requested')) {
+      return { task, changed: false }
+    }
+    if (task.labelStatus === apply) return { task, changed: false }
+    task.labelStatus = apply
+    task.updatedAt = new Date()
+    await trx.flush()
+    return { task, changed: true }
+  })
+  if (outcome.changed) await emitUpdated(ctx, outcome.task)
+  return { ok: true, labelStatus: outcome.task.labelStatus }
+}
+
+const markPackingLabelPrintedCommand: CommandHandler<PackingTaskMarkLabelInput, LabelMarkResponse> = {
+  id: 'wms.packing-tasks.mark-label-printed',
+  isUndoable: false,
+  execute: (rawInput, ctx) => markLabel(rawInput, ctx, 'printed'),
+}
+
+const markPackingLabelFailedCommand: CommandHandler<PackingTaskMarkLabelInput, LabelMarkResponse> = {
+  id: 'wms.packing-tasks.mark-label-failed',
+  isUndoable: false,
+  execute: (rawInput, ctx) => markLabel(rawInput, ctx, 'failed'),
+}
+
 registerCommand(withRequiredFeatures(startPackingTaskCommand, [['wms.manage_packing']]))
 registerCommand(withRequiredFeatures(completePackingTaskCommand, [['wms.manage_packing']]))
 registerCommand(withRequiredFeatures(shipPackingTaskCommand, [['wms.manage_packing']]))
+registerCommand(withRequiredFeatures(requestPackingLabelCommand, [['wms.print_labels']]))
 registerCommand(linkPackingShipmentCommand)
 registerCommand(packingShipmentLinksCommand)
 registerCommand(recordPackingLinkBlockCommand)
+registerCommand(markPackingLabelPrintedCommand)
+registerCommand(markPackingLabelFailedCommand)

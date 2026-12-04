@@ -60,6 +60,7 @@
   "wms.audit.packingTask.start": "Packaufgabe starten",
   "wms.audit.packingTask.complete": "Packaufgabe abschließen",
   "wms.audit.packingTask.ship": "Packaufgabe versenden",
+  "wms.audit.packingTask.requestLabel": "Paketetikett anfordern",
   "wms.backend.asns.actions.create": "Lieferavis erstellen",
   "wms.backend.asns.actions.open": "Wareneingang öffnen",
   "wms.backend.asns.actions.putawayQueue": "Einlagerungswarteschlange",
