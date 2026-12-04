@@ -106,3 +106,11 @@
 - `/backend/wms/picking` and `/backend/wms/packing` are the queues. Short picks use the warning status token. Ship stays hidden until a shipment is linked.
 - Targeted tests: fulfillmentSummary, queueStatusFilter, fulfillmentQueueStatus, enrichers.fulfillment, enrichers.read-through-cache, sales-order stock widget, useWmsInventoryMutationAccess — 31 passed.
 - Next: step 5.1, cover release and confirm idempotency (INT-01, INT-02, INT-03, INT-11).
+
+## 2026-12-04T21:30:00Z — step 5.1 landed
+- Commit `349e1d8` covers INT-01, INT-02, INT-03, and INT-11 in `TC-WMS-P3-INT-01-02-03-11`.
+- Release of two reserved orders creates one task per bucket, allocates those buckets, and replays the same key. A release without that key is `409 wave_already_released`. An order with no reservation is `422 order_not_reserved` and writes nothing.
+- Confirm relocates on-hand to the pack location, leaves the total unchanged, and a retry returns the original movement id. A `wms.view` caller is rejected for release, confirm, ship, and request-label.
+- `a7a1a94` unblocks the app typecheck so the ephemeral production build can start.
+- Ephemeral Playwright: `yarn test:integration:ephemeral --filter TC-WMS-P3-INT-01-02-03-11` — 4 passed.
+- Next: step 5.2, cover short, packing complete, and ship (INT-04, INT-05, INT-07, INT-08).
