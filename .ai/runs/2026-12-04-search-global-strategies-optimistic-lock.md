@@ -40,6 +40,8 @@ Stop a stale Settings → Search page from silently overwriting another admin's 
 
 ## Progress
 
+PR: #11682
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Server
