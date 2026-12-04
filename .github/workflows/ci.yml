@@ -571,7 +571,11 @@ jobs:
         # distDir is .mercato/next (set in apps/mercato/next.config.ts).
         # Skipped for CI/docs-only PRs where integration is also skipped — no
         # shard will download the artifact, so there is nothing to produce.
+        # Stopgap: the Next.js type-check outgrew build-next.mjs's 8 GB default
+        # heap on 2026-12-04. The runner (blacksmith-4vcpu) has 16 GB of RAM.
         if: steps.integration-scope.outputs.skip != 'true'
+        env:
+          OM_BUILD_NODE_OPTIONS: --max-old-space-size=12288
         run: yarn build:app
 
       - name: Record integration build environment
