@@ -352,6 +352,14 @@ Routes and response fields remain unchanged. Canonical lists, compatibility acti
 
 Regression coverage: `TC-CRM-7531-interaction-user-scope.spec.ts` exercises canonical and legacy writes across two tenants and multiple organizations, plus poisoned canonical/legacy rows on list and person/company detail reads. Focused command tests cover missing/deleted new assignments, same-tenant cross-organization delegation and implicit actors, null/omitted updates, historical offboarding through update/delete undo and create redo, and poisoned foreign-tenant snapshots. Command and HTTP regressions also exercise offboarded legacy promotion through canonical and compatibility edits/deletes, unchanged reference resubmission, rejected deleted-user assignments, and adapter-source spoofing. Mixed-scope and HTTP read tests cover same-tenant cross-organization and offboarded attribution alongside foreign-tenant isolation.
 
+### Migration & Backward Compatibility — legacy activity write permissions (#9158)
+
+The STABLE legacy activity API returns HTTP 403 for updates or deletes of visible canonical interactions outside the legacy activity bridge when the principal lacks `customers.interactions.manage` in the record's organization. A fallback that accepts only `customers.activities.manage` on those records would preserve the authorization bypass. The legacy permission still covers writes to bridged activities, including historical records promoted through the adapter.
+
+Legacy creates and type changes accept built-in non-task activity types and custom activity types configured in the record's organization or inherited from an ancestor. Task types and unconfigured types return HTTP 400 so the legacy activity grant covers only valid legacy activity types. An ordinary edit can retain a bridged historical activity's existing type. Clients should use the canonical interaction API for canonical writes and task types, and configure legitimate custom activity types before using them on the legacy route. Operators should audit integrations, effective permissions by organization, and historical canonical writes before rollout. See the [client and operator upgrade instructions](../../../UPGRADE_NOTES.md#legacy-crm-activity-write-permissions-9158).
+
+The emergency security exception for deprecation steps 1–3 requires named human maintainer approval on [PR #10205](https://github.com/open-mercato/open-mercato/pull/10205).
+
 ### Migration plan
 1. Create `customer_interactions`.
 2. Backfill from `customer_activities`:
@@ -607,6 +615,9 @@ Large tenants may face expensive initial recompute. Mitigation: batch recompute 
 - **Fully compliant**: Approved for implementation planning.
 
 ## Changelog
+### 2026-12-04
+- Document the legacy activity API's authorization and type-validation changes, client and operator migration, and pending compatibility waiver (#9158).
+
 ### 2026-11-25
 - Record the format when the activity dialog writes a note body and apply it in legacy and V2 activity previews (#10328). Browser coverage checks a Markdown edit, trailing whitespace, and literal entity text across person, company, and deal views.
 

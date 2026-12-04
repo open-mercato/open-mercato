@@ -845,3 +845,7 @@ STABLE `PUT /api/auth/profile`: a sensitive change (real email change or new pas
 STABLE HTTP private bytes require `attachments.view`; a bridge preserves the bypass.
 [Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
+
+## Legacy CRM activity write permissions (2026-12-04, #9158)
+
+STABLE `POST/PUT/DELETE /api/customers/activities` narrows accepted writes. Canonical interaction updates and deletes outside the bridge require `customers.interactions.manage`; a fallback accepting only the legacy activity grant would retain the authorization bypass. The adapter rejects task and unconfigured types on creates and type changes. Use canonical interaction routes for those records and verify scoped grants. Named maintainer waiver pending. [Upgrade instructions](UPGRADE_NOTES.md#legacy-crm-activity-write-permissions-9158) · [Spec](.ai/specs/implemented/SPEC-046b-2026-02-27-customers-interactions-unification.md#migration--backward-compatibility--legacy-activity-write-permissions-9158).
