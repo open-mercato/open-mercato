@@ -353,7 +353,7 @@ function InventoryDataTableSection<T extends RowData>({
         titleHeadingLevel={2}
         columns={columns}
         data={query.data?.items ?? []}
-        isLoading={query.isLoading}
+        isLoading={query.isLoading || (query.isPlaceholderData && query.isFetching)}
         error={query.isError ? t(errorKey, errorFallback) : null}
         entityId={entityId}
         searchValue={search}

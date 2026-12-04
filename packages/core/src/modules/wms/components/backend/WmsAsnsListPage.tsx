@@ -345,7 +345,7 @@ export default function WmsAsnsListPage() {
               title={title}
               columns={columns}
               data={asnsQuery.data.items}
-              isLoading={asnsQuery.isLoading}
+              isLoading={asnsQuery.isLoading || (asnsQuery.isPlaceholderData && asnsQuery.isFetching)}
               entityId={E.wms.asn}
               searchValue={search}
               onSearchChange={(value) => {

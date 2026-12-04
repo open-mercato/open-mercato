@@ -266,7 +266,7 @@ export default function WmsLotsListPage() {
               titleHeadingLevel={2}
               columns={columns}
               data={lotsQuery.data.items}
-              isLoading={lotsQuery.isLoading}
+              isLoading={lotsQuery.isLoading || (lotsQuery.isPlaceholderData && lotsQuery.isFetching)}
               entityId={E.wms.inventory_lot}
               searchValue={search}
               onSearchChange={(value) => {

@@ -164,6 +164,7 @@ describe('WMS list pages background refetch', () => {
 
     await waitFor(() => expect(queryClient.isFetching()).toBeGreaterThan(0))
     expect(screen.getByTestId('data-table')).toBeInTheDocument()
+    expect(screen.getByTestId('data-table')).toHaveAttribute('data-loading', 'true')
     expect(dataTableMountCount).toBe(1)
 
     await act(async () => {
@@ -171,7 +172,9 @@ describe('WMS list pages background refetch', () => {
       await pendingSortQuery.promise
     })
 
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0))
     expect(screen.getByTestId('data-table')).toBeInTheDocument()
+    expect(screen.getByTestId('data-table')).toHaveAttribute('data-loading', 'false')
     expect(dataTableMountCount).toBe(1)
   })
 })
