@@ -203,6 +203,43 @@ describe('DataTable SSR render', () => {
     }
   })
 
+  it.each([false, true])('retains stable expansion in a mixed tree (controlled: %s)', async (controlled) => {
+    type TreeRow = { id?: string; name: string; children?: TreeRow[] }
+    const columns: ColumnDef<TreeRow>[] = [{ accessorKey: 'name', header: 'Name' }]
+    const client = new QueryClient()
+    function MixedTree({ version }: { version: number }) {
+      const [expanded, setExpanded] = React.useState<import('@tanstack/react-table').ExpandedState>({})
+      const data = React.useMemo(() => [
+        { id: 'stable', name: 'Stable parent', children: [{ name: `Stable child ${version}` }] },
+        { name: 'Positional parent', children: [{ name: `Positional child ${version}` }] },
+      ], [version])
+      return (
+        <QueryClientProvider client={client}>
+          <I18nProvider locale="en" dict={{}}>
+            <DataTable<TreeRow>
+              columns={columns}
+              data={data}
+              getSubRows={(row) => row.children}
+              {...(controlled ? { expanded, onExpandedChange: setExpanded } : {})}
+            />
+          </I18nProvider>
+        </QueryClientProvider>
+      )
+    }
+    try {
+      const { rerender } = render(<MixedTree version={1} />)
+      for (const toggle of screen.getAllByRole('button', { name: /expand row/i })) fireEvent.click(toggle)
+      expect(screen.getByText('Stable child 1')).toBeVisible()
+      expect(screen.getByText('Positional child 1')).toBeVisible()
+      rerender(<MixedTree version={2} />)
+      await act(async () => { await Promise.resolve() })
+      expect(screen.getByText('Stable child 2')).toBeVisible()
+      expect(screen.queryByText('Positional child 2')).toBeNull()
+    } finally {
+      client.clear()
+    }
+  })
+
   it('uses controlled expanded state and reports changes for lazy loading', () => {
     type TreeRow = { id: string; name: string; children?: TreeRow[] }
     const columns: ColumnDef<TreeRow>[] = [{ accessorKey: 'name', header: 'Name' }]

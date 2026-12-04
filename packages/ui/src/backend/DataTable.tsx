@@ -226,8 +226,8 @@ function getDataTableRecordId(row: unknown): string | undefined {
   return undefined
 }
 
-function resolveDataTableRowId<T>(row: T, index: number): string {
-  return getDataTableRecordId(row) ?? String(index)
+function resolveDataTableRowId<T>(row: T, index: number, parent?: { id: string }): string {
+  return getDataTableRecordId(row) ?? (parent ? `${parent.id}.${index}` : String(index))
 }
 
 type PageRowSelection<T> = {
@@ -2071,16 +2071,6 @@ function DataTableImpl<T extends RowData>({
   // existing tables keep their exact row model and rendering.
   const expansionEnabled = getSubRows !== undefined || expandable !== undefined
   const [internalExpanded, setInternalExpanded] = React.useState<ExpandedState>({})
-  const stableExpansionIds = React.useMemo(() => {
-    if (!expansionEnabled) return false
-    const hasStableId = (row: T): boolean =>
-      getDataTableRecordId(row) !== undefined && (getSubRows?.(row)?.every(hasStableId) ?? true)
-    return clientFilteredData.every(hasStableId)
-  }, [clientFilteredData, expansionEnabled, getSubRows])
-  const previousStableExpansionIds = React.useRef(stableExpansionIds)
-  React.useEffect(() => {
-    previousStableExpansionIds.current = stableExpansionIds
-  }, [stableExpansionIds])
   const expandedState = expandedProp !== undefined ? expandedProp : internalExpanded
   const handleExpandedChange = React.useCallback<OnChangeFn<ExpandedState>>((updater) => {
     if (onExpandedChange) {
@@ -2097,7 +2087,7 @@ function DataTableImpl<T extends RowData>({
     ...(expansionEnabled ? {
       getSubRows: getSubRows as ((row: T) => T[] | undefined) | undefined,
       getExpandedRowModel: getExpandedRowModel(),
-      autoResetExpanded: !stableExpansionIds || !previousStableExpansionIds.current,
+      autoResetExpanded: false,
       getRowCanExpand: (row) => {
         if (typeof expandable === 'function') return expandable(row.original as T)
         if (expandable === true) return true
@@ -2133,6 +2123,29 @@ function DataTableImpl<T extends RowData>({
     },
   })
   React.useEffect(() => { if (sortingProp) setSorting(sortingProp) }, [sortingProp])
+  const expansionRows = expansionEnabled ? table.getCoreRowModel().flatRows : undefined
+  const previousExpansionRows = React.useRef(expansionRows)
+  React.useLayoutEffect(() => {
+    const previous = previousExpansionRows.current
+    previousExpansionRows.current = expansionRows
+    // Explicit expand-all stays expand-all. Individual positional keys cannot
+    // identify the same record after a refetch, even if the new row has an ID.
+    if (!previous || !expansionRows || previous === expansionRows || expandedState === true) return
+    if (Object.keys(expandedState).length === 0) return
+    const positionalIds = new Set<string>()
+    for (const rows of [previous, expansionRows]) {
+      for (const row of rows) {
+        if (getDataTableRecordId(row.original) === undefined && expandedState[row.id]) positionalIds.add(row.id)
+      }
+    }
+    if (positionalIds.size === 0) return
+    handleExpandedChange((current) => {
+      if (current === true) return current
+      const retained = { ...current }
+      for (const id of positionalIds) delete retained[id]
+      return retained
+    })
+  }, [expandedState, expansionRows, handleExpandedChange])
   const allRows = table.getRowModel().rows
   const selectionInScope = hasInjectedBulkActions && selection?.page === pagination?.page &&
     (selection?.scopeKey === undefined || selectionScopeKey === undefined || selection.scopeKey === selectionScopeKey)
