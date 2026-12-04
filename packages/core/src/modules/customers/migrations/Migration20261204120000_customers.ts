@@ -16,7 +16,7 @@ export class Migration20261204120000_customers extends Migration {
 
   override up(): void {
     this.addSql('drop index concurrently if exists "customer_interactions_deal_idx";')
-    this.addSql('create index concurrently "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deleted_at" is null;')
+    this.addSql('create index concurrently "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deal_id" is not null and "deleted_at" is null;')
     this.addSql('drop index concurrently if exists "customer_addresses_located_idx";')
     this.addSql('create index concurrently "customer_addresses_located_idx" on "customer_addresses" ("tenant_id", "organization_id", "entity_id") where "latitude" is not null and "longitude" is not null;')
   }

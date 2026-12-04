@@ -155,7 +155,7 @@ describe('hot-path indexes (#2966)', () => {
     it('declares both partial indexes on the customers entities', () => {
       const source = readEntities('customers')
       expect(source).toContain(
-        'create index "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deleted_at" is null',
+        'create index "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deal_id" is not null and "deleted_at" is null',
       )
       expect(source).toContain(
         'create index "customer_addresses_located_idx" on "customer_addresses" ("tenant_id", "organization_id", "entity_id") where "latitude" is not null and "longitude" is not null',
@@ -165,7 +165,7 @@ describe('hot-path indexes (#2966)', () => {
     it('creates both indexes concurrently in a customers migration', () => {
       const sql = readAllMigrationSql('customers')
       expect(sql).toContain(
-        'create index concurrently "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deleted_at" is null',
+        'create index concurrently "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deal_id" is not null and "deleted_at" is null',
       )
       expect(sql).toContain(
         'create index concurrently "customer_addresses_located_idx" on "customer_addresses" ("tenant_id", "organization_id", "entity_id") where "latitude" is not null and "longitude" is not null',
