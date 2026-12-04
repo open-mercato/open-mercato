@@ -37,6 +37,7 @@ export OM_SSO_TEST_KEYCLOAK_ORIGIN="https://$(docker port "$container" 8443/tcp)
 export OM_SSO_OIDC_PRIVATE_ORIGIN_ALLOWLIST="$OM_SSO_TEST_KEYCLOAK_ORIGIN"
 export NODE_EXTRA_CA_CERTS="$fixture/ca.pem"
 export OM_SSO_TEST_BROWSER_HOME="$fixture/browser"
+export OM_TEST_EMAIL_CAPTURE_PATH="$fixture/captured-emails.jsonl"
 export OM_AUTOLOGIN_EMAIL="autologin-$(openssl rand -hex 12)@example.test"
 export OM_AUTOLOGIN_PASSWORD="Qa1!$(openssl rand -hex 24)"
 unset OM_AUTOLOGIN_TENANT
@@ -49,4 +50,5 @@ for ((attempt = 0; attempt < 60; attempt++)); do
 done
 curl --silent --show-error --fail --max-time 5 --cacert "$NODE_EXTRA_CA_CERTS" "$ready_url" >/dev/null
 
-yarn mercato test:integration TC-SSO-UI-002-keycloak --no-reuse-env "$@"
+export OM_INTEGRATION_SPECS=packages/enterprise/src/modules/sso/__integration__/ui/TC-SSO-UI-002-keycloak.spec.ts
+yarn mercato test:integration "$OM_INTEGRATION_SPECS" --no-reuse-env "$@"

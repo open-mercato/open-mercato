@@ -168,8 +168,9 @@ test.describe('TC-SSO-UI-002 Keycloak sign-in', () => {
           await expect(page).toHaveURL(/\/login\?mfa=sso&challengeId=/)
           const panel = page.getByTestId('security-mfa-challenge-panel')
           await expect(panel).toBeVisible()
-          expect((await page.context().cookies()).find(({ name }) => name === 'auth_token')?.secure).toBe(true)
-          await assertNoSession(page)
+          const pendingCookies = await page.context().cookies()
+          expect(pendingCookies.find(({ name }) => name === 'auth_token')?.secure).toBe(true)
+          expect(pendingCookies.find(({ name }) => name === 'session_token')).toBeUndefined()
 
           const now = Date.now()
           const codes = [-30_000, 0, 30_000].map((delta) => generateTotpCode(secret, now + delta))
@@ -184,11 +185,14 @@ test.describe('TC-SSO-UI-002 Keycloak sign-in', () => {
             await expect(page).toHaveURL(/\/backend(?:\/|\?|$)/)
             await assertProfile(page, email)
           } else {
-            expect((await verification).status()).toBe(401)
+            const denied = await verification
+            expect(denied.status()).toBe(401)
+            expect(await denied.json()).toMatchObject({ error: 'Invalid MFA verification code.' })
             await expect(panel).toBeVisible()
-            await assertNoSession(page)
+            expect((await page.context().cookies()).find(({ name }) => name === 'session_token')).toBeUndefined()
             await page.goto('/api/auth/session/refresh?redirect=%2Fbackend', { waitUntil: 'domcontentloaded' })
             await expect(page).toHaveURL(/\/login\?redirect=%2Fbackend$/)
+            await assertNoSession(page)
           }
         }
       } finally {
