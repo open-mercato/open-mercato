@@ -112,9 +112,10 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - `BackendChromePayload`: `groups`, `settingsSections`, `settingsPathPrefixes`, `profileSections`, `profilePathPrefixes`, `grantedFeatures`, `roles` — MUST NOT remove. `currentOrganization?` (`BackendChromeCurrentOrganization | null`) was added 2026-07-30 as an additive optional field (see [spec](.ai/specs/2026-07-30-backend-chrome-current-organization.md)); it is `null` under an all-organizations selection, when no organization is in scope, and when the lookup fails, so consumers MUST treat `null` as "unknown" rather than "no organization". `brand?` is **unchanged** and remains the branding channel — it populates only when the organization has a `logoUrl`, and `currentOrganization` does not supersede it.
 - `KanbanView`/`DEALS_VIEWS` (deals `ViewTabsRow`): **ADDITIVE-ONLY union**; append only.
 - `@open-mercato/queue/driver` v1 is additive.
-- `DataSyncAdapter.supportsStartControl?` is optional. Only an explicit `false` hides a start control; a throwing predicate counts as *applies*. It governs what the dashboard offers, never what the run API accepts. Run's `fullSync: true` and retry's `fromBeginning: true` MUST behave identically; tightening either endpoint needs §7 deprecation. `ResumePoint` `noCommittedBatch` means only "this run committed nothing", never a retry position.
-- `CommandHandler.atomicReplay` is opt-in: handlers that omit it keep the prior replay flow. An opting-in handler does all replay database work through `ctx.transactionalEm`.
-- Money: every public `number` amount stays, filled with a float copy of its optional `<field>Exact` decimal string.
+- `DataSyncAdapter.supportsStartControl?` is optional. Only an explicit `false` hides a start control; a throwing predicate counts as *applies*. It governs what the dashboard offers, never what the run API accepts; that separation MUST hold for any future change. Run's `fullSync: true` and retry's `fromBeginning: true` MUST behave identically; tightening either endpoint needs §7 deprecation. `ResumePoint` `noCommittedBatch` means only "this run committed nothing", never a retry position (only a future additive `retryStartCursor` field could supply one).
+- `CommandHandler.atomicReplay` is opt-in: handlers that omit it keep the prior replay flow. An opting-in handler MUST do all replay database work through `ctx.transactionalEm`.
+- Money: every public `number` amount stays, filled with a float copy of its optional `<field>Exact` decimal string, except the built-in provider settings schemas (`sales/lib/providers/defaultProviders.ts`), which output decimal strings. Number-only calculation hooks keep working: when a hook changes only a float, `<field>Exact` is re-derived and rounded to the amount precision.
+- `integration_logs` errors reported to telemetry never include `payload`.
 
 **STABLE field shape, changed value semantics in 0.6.8:** each entry in `BackendChromePayload.settingsSections` keeps its `id`, `label`, `labelKey`, `order`, and `items` fields, but `id` is now the section's **untranslated group id** (the page's `pageGroupKey`, e.g. `settings.sections.moduleConfigs`) instead of a slug of the rendered group label. The old value was locale-dependent, so it could not be targeted reliably (see [#4843](https://github.com/open-mercato/open-mercato/issues/4843)). Consumers matching a settings section — notably injected `menuItems[].groupId` — MUST use the group id, which is the form the widget-injection documentation already prescribes. `buildSettingsSections`' `sectionOrder` parameter keeps a deprecated fallback lookup on the old label slug for at least one minor release.
 
@@ -172,6 +173,8 @@ Signatures MUST NOT change incompatibly. New optional parameters may be added.
 
 Payment gateway `CaptureAmounts`, `resolveCaptureAmounts`, `assertCaptureWithinRemaining`, `reserveCaptureAmount`, `settleCapturedAmount`, `releaseCaptureAmount`, `parseAmountUnits` and `formatAmountUnits` keep their four-decimal bigint contracts as deprecated bridges until no earlier than 0.11.0.
 
+`isEncryptedPayloadShape` is a structural check, not an "is this encrypted" oracle: when the encrypt path runs with a DEK, a forged envelope in a mapped field is encrypted or rejected, never stored verbatim.
+
 ### 4. Import Paths (STABLE)
 
 All documented import paths in the "When You Need an Import" table and in package AGENTS.md files are public API. If a module is moved internally, the old import path MUST be re-exported for backward compatibility with a `@deprecated` annotation.
@@ -197,7 +200,7 @@ Spot IDs are the addresses where external modules inject UI. Renaming or removin
 - MAY add new spot IDs to new or existing pages
 - MAY add new optional context fields to existing spots
 - Wildcard spots (`crud-form:*`, `data-table:*`) MUST continue to match as documented
-- `CrudForm.legacyInjectionSpotId` bridges `crud-form:customers.customer_entity`; remove only after at least one minor version
+- The sales quick-create dialogs keep bridging `crud-form:customers.customer_entity` through `legacyInjectionSpotId` for at least one minor version. That window does not allow removing the `CrudForm` prop, which follows §3
 
 ### 7. API Route URLs (STABLE)
 
@@ -239,12 +242,14 @@ Module code resolves services by name from the Awilix container. Renaming a DI r
 
 **OAuth2 grant core** ([full record](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)):
 
+- Binding: every surface in the record's table, with the class given there — import paths, types, functions, response and widget context fields, and DI `integrationOAuthGrantService` (DI overrides of `integrationCredentialsService` don't apply to grant rows).
+- Reserved: third-party modules MUST NOT register an integration or bundle id ending in `__oauth_grant`.
 - FROZEN for every existing Grant Owner: the lock key `oauth_grant:<integrationId>:<tenantId>:<organizationId>:<userId or ->`, its `pg_try_advisory_xact_lock(hashtextextended(key, 0))` mapping and the `Symbol.for` brand keys. Other persisted formats are ADDITIVE-ONLY.
-- Log codes `integrations.oauth_*` and `OAUTH_HEALTH_CODES` are STABLE once released, additive-only. OAuth closed unions and `OAuthStateError.code` are additive-only.
-- `IntegrationOAuthGrantService` is a type to call, not to implement.
+- Log codes `integrations.oauth_*` and `OAUTH_HEALTH_CODES` are STABLE once released, additive-only. OAuth closed unions and `OAuthStateError.code` are additive-only, so consumers keep a default branch.
+- `IntegrationOAuthGrantService` is a type to call, not to implement: adding a method is additive.
 - STABLE from `communication_channels/lib/oauth-state`: `createOAuthState`, `verifyOAuthState`, `consumeOAuthStateOnce`, `OAuthStatePayload`, `OAuthStateConsumeStore`, `OAuthStateError`. Its other exports are not covered.
-- STABLE testing contract: with `OM_ENABLE_TEST_OAUTH_GRANTS` on (or outside production) a descriptor may use `http:` loopback endpoints; otherwise `https:` only.
-- Not contracts: `@internal` exports and the test-only route, flag and integration listed in the record.
+- STABLE testing contract: with `OM_ENABLE_TEST_OAUTH_GRANTS` on (or outside production) a descriptor may use `http:` loopback endpoints; otherwise `https:` only. The flag enables nothing else for providers.
+- Not contracts: everything the record lists as not covered (`@internal` exports and the named parameters and options), and the test-only route, helper, integration and flag (apart from the testing contract).
 
 ### 10. ACL Feature IDs (FROZEN)
 
@@ -344,7 +349,7 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 
 ## Change Records
 
-Full records are in [UPGRADE_NOTES.md](UPGRADE_NOTES.md#compatibility-change-records). Add new ones there; Emergency Security Exception entries still go at the end of this document.
+These records remain part of this contract: their surfaces, classifications and commitments stay binding. Full text is in [UPGRADE_NOTES.md](UPGRADE_NOTES.md#compatibility-change-records). For a new record, add it there, add an index line here, and state every lasting rule in its category above. Emergency Security Exception entries still go at the end of this document.
 
 - [Per-User Integration Credentials (2026-05-26)](UPGRADE_NOTES.md#per-user-integration-credentials-2026-05-26)
 - [Spec C — Provider Push Delivery (2026-05-27)](UPGRADE_NOTES.md#spec-c--provider-push-delivery-2026-05-27)
