@@ -11,6 +11,8 @@ import { restoreDateLocaleSettingsAfterEach } from '@open-mercato/core/helpers/i
  * root layout. The backend layout's own settings provider must still hand the page the tenant's
  * zone and pattern, without a reload. Restores the tenant settings and the personal zone.
  */
+export const integrationMeta = { dependsOnModules: ['configs'] }
+
 const SETTINGS_PATH = '/api/configs/date-locale'
 const MARKER = 'omtz'
 

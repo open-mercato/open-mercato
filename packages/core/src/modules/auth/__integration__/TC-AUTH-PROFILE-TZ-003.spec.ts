@@ -11,6 +11,8 @@ import { restoreDateLocaleSettingsAfterEach } from '@open-mercato/core/helpers/i
  * switching back to "Organization default" clears it. The tenant pattern ends in the zone offset
  * (`XXX`), so the preview names the zone it renders in. Restores the profile and tenant settings.
  */
+export const integrationMeta = { dependsOnModules: ['configs'] }
+
 const SETTINGS_PATH = '/api/configs/date-locale'
 const PROFILE_PATH = '/api/auth/profile'
 

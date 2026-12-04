@@ -120,7 +120,7 @@ About 400 call sites format dates directly; ten files used the shared helpers. C
 - Customer portal page rendering in its tenant's zone and pattern (`TC-CONF-014`).
 - Personal time zone: API override (`TC-AUTH-PROFILE-TZ-001`), settings applied after a form login (`TC-AUTH-PROFILE-TZ-002`), picking, saving, reloading and clearing it on the profile page (`TC-AUTH-PROFILE-TZ-003`), and a stale second tab getting the conflict bar (`TC-AUTH-PROFILE-TZ-004`).
 - DataTable date column formatting with env fallback and persisted settings fallback.
-- DatePicker and DateRangePicker display formatting with locale-derived fallback (unit tests), and a backend DatePicker showing the tenant pattern and week start (`TC-CONF-013`).
+- DatePicker and DateRangePicker display formatting with locale-derived fallback (unit tests), and a backend DatePicker showing the tenant pattern and week start (`TC-CONF-016`). The settings page preview and save flow is covered by `TC-CONF-013`.
 - `OM_DB_DEFAULT_TIMEZONE`: `TC-CONF-DB-TZ` opens real PostgreSQL connections with and without the startup option. It verifies `SHOW TimeZone`, `date_trunc` on both sides of local midnight, timestamp-to-date casts, and `CURRENT_DATE` in a non-UTC zone. Unit tests cover connection option wiring in the ORM, CLI, events bridge, pgvector and scheduler probe.
 - `TC-AUTH-PROFILE-TZ-MIGRATION` runs the nullable `users.timezone` migration up and down against a temporary users table and verifies that existing rows survive.
 - Standalone app integration build/typecheck with `date-fns` available as a direct dependency.

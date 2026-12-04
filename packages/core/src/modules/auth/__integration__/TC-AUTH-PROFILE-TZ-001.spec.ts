@@ -2,6 +2,8 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { restoreDateLocaleSettingsAfterEach } from '@open-mercato/core/helpers/integration/dateLocaleFixtures'
 
+export const integrationMeta = { dependsOnModules: ['configs'] }
+
 /**
  * TC-AUTH-PROFILE-TZ-001: Personal time zone overrides the tenant default
  * Source: `.ai/specs/2026-05-18-date-locale-settings.md` (Q2 — user override is timezone only)
