@@ -540,6 +540,7 @@ Neither adds copy: both reuse `api.errors.serviceUnavailable` and the components
 - **#10711:** async, once-per-tenant derived key; `getCachedTenantDek`.
 - **#11251:** `getTenantReadDeks`/`getReadDeks`; dual-key read and re-seal for entity fields, custom-field values and custom-entity documents; the pinned-key rule; the fake-Vault integration test for customers.
 - **#11582:** `getWriteDek` and the deprecation bridge; the moved `getDek()` callers; the raw-KMS readers (credentials split, API keys, entities CLI, preflight scripts, `pin-tenant-dek.ts`); the search-token guard status signal (D18); Step 4. The Changelog entry of 2026-12-03 lists what differs from the plan.
+  - Review follow-up (2026-12-04): a replacement `tenantEncryptionService` with only `getDek()`/`createDek()` is bridged by `shared/lib/encryption/serviceKeys.ts`; `getWriteDek()`/`getCurrentReadDek()` honor a subclass `getDek()` override; the `storage-s3` routes also answer 409 for `sealed-while-disabled`, with their own code `CREDENTIALS_SEALED_WHILE_DISABLED` and a message that sends the admin to the system operator. This supersedes the "production code gets no `getDek()` fallback branch" rule below and in Proposed Solution 2: `serviceKeys.ts` is the one allowed service-level `getDek()` caller, it is exempted in `encryption-key-getter-callers.test.ts`, and it stays until `getDek()` is removed (not before 0.14.0).
 
 Moved to Phase 2 by D25 (2026-12-03): the read gates on the toggle, the cache-only read keys and the query helpers (Phase 2 Step 13).
 

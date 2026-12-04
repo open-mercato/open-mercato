@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import type { AwilixContainer } from 'awilix'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
+import { API_KEY_ACTOR_PREFIX } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import type {
   ActionLogHistoryService,
   ActionLogService,
@@ -1198,6 +1199,7 @@ export class RecordLockService {
   }
 
   async releaseAfterMutation(input: RecordLockReleaseInput): Promise<void> {
+    if (input.userId.startsWith(API_KEY_ACTOR_PREFIX)) return
     const releaseResult = await this.release({
       ...input,
       reason: input.reason ?? 'saved',

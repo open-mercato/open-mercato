@@ -351,11 +351,34 @@ describe('adapter secret storage key selection', () => {
     expect(createDek).not.toHaveBeenCalled()
   })
 
-  it('fails the save instead of storing plaintext when the service has no getWriteDek', async () => {
+  it('keeps encrypting and decrypting through a replacement that only implements getDek and createDek', async () => {
     const getDek = jest.fn(async () => ({ key: writeKey }))
     const createDek = jest.fn(async () => ({ key: writeKey }))
+    const container = containerWithService({ getDek, createDek })
+
+    await expect(canEncryptSecrets(container, 'tenant-1')).resolves.toBe(true)
+    const sealed = await encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-plain' } }, FIELDS)
+    expect(sealed.encrypted).toBe(true)
+    expect(JSON.stringify(sealed.adapterOptions)).not.toContain('sk-plain')
+    await expect(decryptAdapterSecrets(container, 'tenant-1', sealed.adapterOptions, FIELDS))
+      .resolves.toEqual({ serp: { apiKey: 'sk-plain' } })
+    expect(createDek).not.toHaveBeenCalled()
+  })
+
+  it('provisions through createDek when a getDek-only replacement has no key yet', async () => {
+    const createDek = jest.fn(async () => ({ key: writeKey }))
+    const container = containerWithService({ getDek: async () => null, createDek })
+
+    await expect(canEncryptSecrets(container, 'tenant-1')).resolves.toBe(false)
+    expect(createDek).not.toHaveBeenCalled()
+    const sealed = await encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-plain' } }, FIELDS)
+    expect(sealed.encrypted).toBe(true)
+    expect(createDek).toHaveBeenCalledWith('tenant-1')
+  })
+
+  it('fails the save instead of storing plaintext when the service has no key accessor', async () => {
+    const createDek = jest.fn(async () => ({ key: writeKey }))
     const container = containerWithService({
-      getDek,
       getReadDeks: async () => [{ key: writeKey }],
       createDek,
     })
@@ -364,7 +387,6 @@ describe('adapter secret storage key selection', () => {
       encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-plain' } }, FIELDS),
     ).rejects.toThrow(/getWriteDek/)
     expect(createDek).not.toHaveBeenCalled()
-    expect(getDek).not.toHaveBeenCalled()
     await expect(canEncryptSecrets(container, 'tenant-1')).resolves.toBe(false)
   })
 

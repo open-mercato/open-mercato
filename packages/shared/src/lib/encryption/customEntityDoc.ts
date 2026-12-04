@@ -2,6 +2,7 @@ import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDa
 import { decryptCustomFieldValue, decryptWithOtherReadKeys, encryptCustomFieldValue, seedWriteKeyCache } from './customFieldValues'
 import type { TenantDataEncryptionService } from './tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from './toggles'
+import { resolveServiceWriteDek } from './serviceKeys'
 
 /** @internal */
 export type CustomEntityDocumentField = { key: string; kind: string | null; encrypted: boolean }
@@ -29,7 +30,7 @@ export async function encryptCustomEntityDocument(
   if (!tenantId || !service?.isEnabled()) {
     throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] Custom entity encryption requires an available tenant key')
   }
-  const dek = await service.getWriteDek(tenantId) ?? await service.createDek(tenantId)
+  const dek = await resolveServiceWriteDek(service, tenantId) ?? await service.createDek(tenantId)
   if (!dek) {
     throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] Custom entity encryption key is unavailable')
   }

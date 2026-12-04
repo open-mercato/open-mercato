@@ -20,6 +20,7 @@ import { readCoverageSnapshot, refreshCoverageSnapshot } from './coverage'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { decryptIndexDocCustomFields } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { canResolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { decryptCustomEntityDocument, isCustomEntityDocumentCiphertext } from '@open-mercato/shared/lib/encryption/customEntityDoc'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
@@ -72,6 +73,7 @@ import {
   sortRowsInMemory,
 } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
+import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/lib/query/sort-fields'
 import { resolveCfDefIndexOrgCandidates } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -96,15 +98,16 @@ function customDocumentValue(row: Record<string, unknown>, field: string): unkno
 const SEALED_DOCUMENT_SERVICE_ERROR_CODE = 'query_index.custom_entity_document_service_incompatible'
 
 /**
- * A custom-entity document is opened with the tenant's read keys (`getReadDeks`), so an encryption
- * service that cannot list them leaves every protected value sealed. Returning those values would
+ * A custom-entity document is opened with the tenant's read keys (`getReadDeks`, or the single
+ * `getDek` key of an older replacement), so an encryption
+ * service that offers neither leaves every protected value sealed. Returning those values would
  * hand ciphertext to the caller as if it were the field's content, so the query fails instead. A
  * service that reports encryption as switched off is exempt: sealed values are that state's
  * expected reading.
  */
 function createSealedDocumentServiceError(entity: string): Error {
-  const error = new Error('[internal] QueryEngine: tenantEncryptionService cannot open custom entity documents because it does not implement getReadDeks() and isEnabled()')
-  logger.error('Custom entity documents stay sealed: the registered tenantEncryptionService does not implement getReadDeks() and isEnabled()', { entity })
+  const error = new Error('[internal] QueryEngine: tenantEncryptionService cannot open custom entity documents because it does not implement isEnabled() and either getReadDeks() or getDek()')
+  logger.error('Custom entity documents stay sealed: the registered tenantEncryptionService does not implement isEnabled() and either getReadDeks() or getDek()', { entity })
   try {
     getTelemetryRuntime()?.reportError(error, { module: 'query_index', code: SEALED_DOCUMENT_SERVICE_ERROR_CODE, attributes: { entity } })
   } catch (telemetryError) {
@@ -1020,15 +1023,18 @@ export class HybridQueryEngine implements QueryEngine {
       for (const sort of opts.sort || []) {
         const field = String(sort.field)
         if (field.startsWith('cf:')) {
-          resolvedSorts.push({ ...sort, field })
+          resolvedSorts.push({ field, dir: sort.dir })
         } else {
           const baseField = resolveBaseColumn(field)
-          if (baseField) resolvedSorts.push({ ...sort, field: baseField })
+          if (!baseField) continue
+          resolvedSorts.push({
+            ...sort,
+            field: baseField,
+            fallbackFields: sort.fallbackFields?.map(resolveBaseColumn).filter((column) => column !== null),
+          })
         }
       }
-      const plainSortFields = resolvedSorts
-        .filter((sort) => !sort.field.startsWith('cf:'))
-        .map((sort) => sort.field)
+      const plainSortFields = getSortFields(resolvedSorts.filter((sort) => !sort.field.startsWith('cf:')))
       const encryptedFieldNames = await resolveEncryptedFieldNames(
         encSvc,
         entity,
@@ -1490,13 +1496,11 @@ export class HybridQueryEngine implements QueryEngine {
               next = next.orderBy(sql`${sortExpr} ${direction} NULLS LAST`)
             }
           } else {
-            const baseField = resolveBaseColumn(fieldName)
-            if (!baseField) continue
-            next = next.orderBy(qualify(baseField), s.dir ?? SortDir.Asc)
+            next = next.orderBy(resolveBaseSortExpression(s, qualify), s.dir ?? SortDir.Asc)
           }
         }
-        const lastSortField = resolvedSorts.length ? String(resolvedSorts[resolvedSorts.length - 1].field) : null
-        if (resolvedSorts.length && lastSortField !== 'id') {
+        const lastSort = resolvedSorts.at(-1)
+        if (lastSort && (lastSort.field !== 'id' || lastSort.fallbackFields?.length)) {
           next = next.orderBy(qualify('id'), SortDir.Asc)
         }
         return next
@@ -1622,7 +1626,7 @@ export class HybridQueryEngine implements QueryEngine {
           hasTenantColumn ? 'tenant_id' : null,
           hasOrganizationColumn ? 'organization_id' : null,
         ].filter((field): field is string => field !== null)
-        const sortFieldNames = Array.from(new Set(['id', ...scopeFieldNames, ...resolvedSorts.map((s) => String(s.field))]))
+        const sortFieldNames = Array.from(new Set(['id', ...scopeFieldNames, ...getSortFields(resolvedSorts)]))
         phase1 = applySelection(phase1, sortFieldNames)
         if (cap !== null) {
           // Probe one row past the cap: truncation is detected from the candidate
@@ -2469,8 +2473,8 @@ export class HybridQueryEngine implements QueryEngine {
 
     const normalizedFilters = normalizeFilters(opts.filters)
     const encryptionService = resolveDecryptEnabled(opts) ? this.getEncryptionService() : null
-    const documentEncryptionService = encryptionService && 'getReadDeks' in encryptionService
-      && typeof encryptionService.getReadDeks === 'function' && typeof encryptionService.isEnabled === 'function'
+    const documentEncryptionService = encryptionService && typeof encryptionService.isEnabled === 'function'
+      && canResolveServiceReadDeks(encryptionService as TenantKeyService)
       ? encryptionService as TenantDataEncryptionService
       : null
     const definitions = encryptionService ? await this.resolveCustomFieldDefs([entity], opts.tenantId, true) : []

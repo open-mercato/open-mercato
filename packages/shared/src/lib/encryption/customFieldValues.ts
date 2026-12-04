@@ -4,6 +4,7 @@ import { createLogger } from '../logger'
 import { encryptWithAesGcm, decryptWithAesGcm, isEncryptedPayloadShape } from './aes'
 import { TenantDataEncryptionService, type DecryptStatus } from './tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from './toggles'
+import { resolveServiceCurrentReadDek, resolveServiceWriteDek } from './serviceKeys'
 
 const logger = createLogger('shared').child({ component: 'encryption' })
 
@@ -74,9 +75,7 @@ async function resolveReadDekKey(
   const scopedTenantId = tenantId ?? null
   if (!service || !service.isEnabled() || !scopedTenantId) return null
   if (cache?.has(scopedTenantId)) return cache.get(scopedTenantId) ?? null
-  const current = typeof service.getCurrentReadDek === 'function'
-    ? await service.getCurrentReadDek(scopedTenantId)
-    : (await service.getReadDeks(scopedTenantId))[0]
+  const current = await resolveServiceCurrentReadDek(service, scopedTenantId)
   const key = current?.key ?? null
   cache?.set(scopedTenantId, key)
   return key
@@ -94,7 +93,7 @@ async function resolveWriteDekKey(
     const cached = cache.get(cacheEntry) ?? null
     if (isUsableDekKey(cached)) return cached
   }
-  const dek = await service.getWriteDek(scopedTenantId)
+  const dek = await resolveServiceWriteDek(service, scopedTenantId)
   let key = dek?.key ?? null
   if (!key && typeof service.createDek === 'function') {
     const created = await service.createDek(scopedTenantId)
