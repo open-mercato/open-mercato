@@ -861,9 +861,16 @@ async function softDeletePacking(em: EntityManager, scope: Scope, packing: Packi
 
 type PickUndoKind = 'confirm' | 'short' | 'cancel'
 
+function replayInput(rawInput: unknown): unknown {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return rawInput
+  const record = rawInput as Record<string, unknown>
+  if ('__redoInput' in record) return record.__redoInput
+  return rawInput
+}
+
 async function undoPickTask(kind: PickUndoKind, rawInput: unknown, ctx: CommandRuntimeContext) {
   const schema = kind === 'short' ? pickTaskShortSchema : kind === 'confirm' ? pickTaskConfirmSchema : pickTaskCancelSchema
-  const parsed = schema.parse(rawInput ?? {})
+  const parsed = schema.parse(replayInput(rawInput) ?? {})
   ensureTenantScope(ctx, parsed.tenantId)
   ensureOrganizationScope(ctx, parsed.organizationId)
   await assertCommandFeatures(

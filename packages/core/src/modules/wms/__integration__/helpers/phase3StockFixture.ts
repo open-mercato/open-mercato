@@ -38,6 +38,8 @@ export const PHASE3_ADMIN_FEATURES = [
   'wms.execute_picks',
   'wms.manage_packing',
   'wms.print_labels',
+  'audit_logs.view_self',
+  'audit_logs.undo_self',
 ]
 
 export type Phase3Scope = { organizationId: string; tenantId: string; userId: string }
