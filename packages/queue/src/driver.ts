@@ -157,3 +157,11 @@ export class QueueDriverError extends Error {
     this.code = code
   }
 }
+
+export class QueueProducerRouteError extends QueueDriverError {
+  constructor(queueName: string) {
+    super('invalid_route', { queueName })
+    this.name = 'QueueProducerRouteError'
+    this.message = `[internal] Queue "${queueName}" is routed to an external driver, but its producer uses createModuleQueue. Publish with createRoutedQueueProducer or remove the queue from QUEUE_ROUTES.`
+  }
+}
