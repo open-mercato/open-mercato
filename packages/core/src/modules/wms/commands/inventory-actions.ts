@@ -98,6 +98,7 @@ type AllocationBucket = {
   lotId: string | null
   serialNumber: string | null
   quantity: number
+  idempotencyKeyVersion?: 2
 }
 
 type ReservationMetadata = {
@@ -263,6 +264,7 @@ async function findExistingActiveReservationByIdempotencyKey(
     InventoryReservation,
     {
       organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
       idempotencyKey,
       status: 'active',
       deletedAt: null,
@@ -345,7 +347,7 @@ async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, w
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { id: warehouseId, deletedAt: null },
+    { id: warehouseId, ...resolvedScope, deletedAt: null },
     { lockMode: LockMode.PESSIMISTIC_WRITE },
     resolvedScope,
   )
@@ -508,6 +510,7 @@ async function listCandidateBalances(
   scope: Scope,
 ) {
   const where: Record<string, unknown> = {
+    ...scope,
     warehouse: input.warehouseId,
     catalogVariantId: input.catalogVariantId,
     deletedAt: null,
@@ -699,6 +702,7 @@ async function findExactBalanceForUpdate(
     em,
     InventoryBalance,
     {
+      ...scope,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -970,18 +974,37 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
       await requireWarehouse(trx, ctx, input.warehouseId, scope)
-      const reservationIdempotencyKey = buildReservationIdempotencyKey({
-        sourceType: input.sourceType,
-        sourceId: input.sourceId,
-        catalogVariantId: input.catalogVariantId,
-        warehouseId: input.warehouseId,
-        quantity: input.quantity,
-      })
-      const existingReservation = await findExistingActiveReservationByIdempotencyKey(
-        trx,
-        scope,
-        reservationIdempotencyKey,
-      )
+      const { lotId, serialNumber, ...untargetedInput } = input
+      const targetLotId = lotId?.toLowerCase()
+      const reservationIdempotencyKey = buildReservationIdempotencyKey(input)
+      const legacyKey = targetLotId || serialNumber ? buildReservationIdempotencyKey(untargetedInput) : null
+      const findReplay = async () => {
+        const reservation = await findExistingActiveReservationByIdempotencyKey(
+          trx,
+          scope,
+          reservationIdempotencyKey,
+        )
+        if (reservation || !legacyKey) return reservation
+        const legacyReservation = await findExistingActiveReservationByIdempotencyKey(
+          trx,
+          scope,
+          legacyKey,
+        )
+        if (!legacyReservation) return null
+        const { allocatedBuckets } = extractReservationMetadata(legacyReservation)
+        const matchesTargets = Array.isArray(allocatedBuckets) && allocatedBuckets.length > 0 && allocatedBuckets.every(
+          (bucket) => bucket && bucket.idempotencyKeyVersion === undefined &&
+            (!targetLotId || bucket.lotId === targetLotId) &&
+            (!serialNumber || bucket.serialNumber === serialNumber),
+        )
+        return matchesTargets ? legacyReservation : null
+      }
+      let existingReservation = await findReplay()
+      let lockedBalances: InventoryBalance[] | undefined
+      if (!existingReservation && legacyKey) {
+        lockedBalances = await listCandidateBalances(trx, ctx, input, scope)
+        existingReservation = await findReplay()
+      }
       if (existingReservation) {
         const metadata = extractReservationMetadata(existingReservation)
         const buckets = Array.isArray(metadata.allocatedBuckets)
@@ -1001,7 +1024,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         }
       }
       const strategy = await resolveReservationStrategy(trx, ctx, input, scope)
-      const balances = await listCandidateBalances(trx, ctx, input, scope)
+      const balances = lockedBalances ?? await listCandidateBalances(trx, ctx, input, scope)
       const receiptMap = await loadReceivedAtByBucket(trx, balances, scope)
       const now = new Date()
       const ordered = sortBalancesForStrategy(
@@ -1044,6 +1067,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           lotId,
           serialNumber: balance.serialNumber ?? null,
           quantity,
+          idempotencyKeyVersion: 2,
         })
         remaining -= quantity
       }
