@@ -86,7 +86,12 @@ describe('WarehouseEditDialog', () => {
     )
     const editFields = capturedCrudFormProps?.fields as Array<{ id: string; type: string }>
     expect(capturedCrudFormProps?.entityId).toBe(E.wms.warehouse)
-    expect(editFields.map((field) => field.id)).toEqual(createFields.map((field) => field.id))
+    expect(editFields.map((field) => field.id)).toEqual([
+      ...createFields.map((field) => field.id).filter((id) => id !== 'isPrimary' && id !== 'isActive'),
+      'packLocationId',
+      'isPrimary',
+      'isActive',
+    ])
     expect(capturedCrudFormProps?.optimisticLockUpdatedAt).toBe('2026-08-17T10:00:00.000Z')
   })
 

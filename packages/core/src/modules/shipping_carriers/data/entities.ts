@@ -122,3 +122,47 @@ export class CarrierShipmentIdempotencyKey {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 }
+
+export type LabelPurchaseOutcome = 'claimed' | 'completed' | 'declined' | 'ambiguous'
+
+@Entity({ tableName: 'carrier_label_purchase_attempts' })
+@Unique({
+  name: 'carrier_label_purchase_attempts_scope_unique',
+  properties: ['organizationId', 'tenantId', 'packingTaskId', 'labelRequestId'],
+})
+export class CarrierLabelPurchaseAttempt {
+  [OptionalProps]?: 'providerKey' | 'requestInput' | 'shipmentId' | 'outcome' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'packing_task_id', type: 'uuid' })
+  packingTaskId!: string
+
+  @Property({ name: 'label_request_id', type: 'uuid' })
+  labelRequestId!: string
+
+  @Property({ name: 'provider_key', type: 'text', nullable: true })
+  providerKey?: string | null
+
+  @Property({ name: 'request_input', type: 'jsonb', nullable: true })
+  requestInput?: Record<string, unknown> | null
+
+  @Property({ name: 'shipment_id', type: 'uuid', nullable: true })
+  shipmentId?: string | null
+
+  @Property({ name: 'outcome', type: 'text', default: 'claimed' })
+  outcome: LabelPurchaseOutcome = 'claimed'
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}

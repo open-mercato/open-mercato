@@ -79,6 +79,30 @@ describe('wms validator rules', () => {
     ).toThrow(z.ZodError)
   })
 
+  it('accepts a nullable pack location on warehouse create and update', () => {
+    const packLocationId = '44444444-4444-4444-8444-444444444444'
+    expect(
+      warehouseCreateSchema.parse({
+        ...scoped,
+        name: 'Pack DC',
+        code: 'PACK',
+        packLocationId: null,
+      }).packLocationId,
+    ).toBeNull()
+    expect(
+      warehouseUpdateSchema.parse({
+        id: '33333333-3333-4333-8333-333333333333',
+        packLocationId,
+      }).packLocationId,
+    ).toBe(packLocationId)
+    expect(() =>
+      warehouseUpdateSchema.parse({
+        id: '33333333-3333-4333-8333-333333333333',
+        packLocationId: 'not-a-uuid',
+      }),
+    ).toThrow(z.ZodError)
+  })
+
   it('rejects inactive warehouses marked as primary', () => {
     expect(() =>
       warehouseCreateSchema.parse({

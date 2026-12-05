@@ -34,6 +34,14 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitWmsEvent } from '../events'
+import { findNonCancelledPickTasks } from '../lib/livePickTasks'
+import { resolveReceivedAtForBalance } from '../lib/movementReceipt'
+import {
+  bucketLedgerState,
+  recomputeAllocationState,
+  type ReservationAllocationBucket,
+  type ReservationAllocationState,
+} from '../lib/reservationBuckets'
 import { E } from '#generated/entities.ids.generated'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import {
@@ -92,17 +100,11 @@ import {
 } from './shared'
 
 type Scope = { tenantId: string; organizationId: string }
-type AllocationBucket = {
-  balanceId: string
-  locationId: string
-  lotId: string | null
-  serialNumber: string | null
-  quantity: number
-}
+type AllocationBucket = ReservationAllocationBucket
 
 type ReservationMetadata = {
   allocatedBuckets?: AllocationBucket[]
-  allocationState?: 'reserved' | 'allocated'
+  allocationState?: ReservationAllocationState
   strategy?: InventoryStrategy
   releasedReason?: string
   releasedAt?: string
@@ -791,37 +793,6 @@ async function upsertBalanceBucket(
   return { balance, created: true }
 }
 
-async function resolveReceivedAtForBalance(
-  em: EntityManager,
-  balance: InventoryBalance | null,
-  scope: Scope,
-  fallback: Date,
-): Promise<Date> {
-  if (!balance) return fallback
-  const warehouseId = typeof balance.warehouse === 'string' ? balance.warehouse : balance.warehouse.id
-  const locationId = typeof balance.location === 'string' ? balance.location : balance.location.id
-  const lotIdRaw = balance.lot ?? null
-  const lotId = typeof lotIdRaw === 'string' ? lotIdRaw : lotIdRaw?.id ?? null
-  const movement = await findOneWithDecryption(
-    em,
-    InventoryMovement,
-    {
-      warehouse: warehouseId,
-      catalogVariantId: balance.catalogVariantId,
-      lot: lotId,
-      serialNumber: balance.serialNumber ?? null,
-      deletedAt: null,
-      $or: [
-        { locationFrom: locationId },
-        { locationTo: locationId },
-      ],
-    },
-    { orderBy: { receivedAt: 'asc' } },
-    scope,
-  )
-  return movement?.receivedAt ?? fallback
-}
-
 async function createMovement(
   em: EntityManager,
   scope: Scope,
@@ -1167,9 +1138,16 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
       if (reservation.status !== 'active') {
         throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
       }
+      const livePicks = await findNonCancelledPickTasks(trx, scope, { reservationId: reservation.id })
+      if (livePicks.length > 0) {
+        throw new CrudHttpError(409, { error: 'release_blocked_by_wave' })
+      }
+      if (input.reason === 'sales.order.cancelled' && !reservation.orderCancelledAt) {
+        reservation.orderCancelledAt = new Date()
+      }
       const metadata = extractReservationMetadata(reservation)
       const buckets = Array.isArray(metadata.allocatedBuckets) ? (metadata.allocatedBuckets as AllocationBucket[]) : []
-      const allocationState = metadata.allocationState ?? 'reserved'
+      const allocationState = metadata.allocationState
       const touchedBalances: InventoryBalance[] = []
       for (const bucket of buckets) {
         const balance = await findReservationBucketBalance(
@@ -1179,23 +1157,14 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
           bucket,
         )
         if (!balance) continue
-        if (allocationState === 'allocated') {
-          enforceNonNegativeBalance(
-            balance,
-            'quantityAllocated',
-            toNumber(balance.quantityAllocated) - bucket.quantity,
-            reservation.id,
-            scope,
-          )
-        } else {
-          enforceNonNegativeBalance(
-            balance,
-            'quantityReserved',
-            toNumber(balance.quantityReserved) - bucket.quantity,
-            reservation.id,
-            scope,
-          )
-        }
+        const field = bucketLedgerState(bucket, allocationState) === 'allocated' ? 'quantityAllocated' : 'quantityReserved'
+        enforceNonNegativeBalance(
+          balance,
+          field,
+          toNumber(balance[field]) - bucket.quantity,
+          reservation.id,
+          scope,
+        )
         touchedBalances.push(balance)
       }
       reservation.status = 'released'
@@ -1249,7 +1218,246 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
     }),
 }
 
-const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAllocateInput, { reservationId: string; allocationState: 'allocated' }> = {
+const QUANTITY_EPSILON = 0.000001
+
+export type ReservationBucketFilter = { balanceId: string; quantity: number }
+
+type BucketPlan = {
+  reservation: InventoryReservation
+  metadata: ReservationMetadata
+  buckets: AllocationBucket[]
+  selected: AllocationBucket[]
+}
+
+function cloneAllocationBuckets(metadata: ReservationMetadata): AllocationBucket[] {
+  const raw = Array.isArray(metadata.allocatedBuckets) ? metadata.allocatedBuckets : []
+  return raw.map((bucket) => ({
+    balanceId: bucket.balanceId,
+    locationId: bucket.locationId,
+    lotId: bucket.lotId ?? null,
+    serialNumber: bucket.serialNumber ?? null,
+    quantity: toNumber(bucket.quantity),
+    ...(bucket.state === 'reserved' || bucket.state === 'allocated' ? { state: bucket.state } : {}),
+  }))
+}
+
+function selectBuckets(
+  buckets: AllocationBucket[],
+  allocationState: ReservationMetadata['allocationState'],
+  filter: ReservationBucketFilter[] | null,
+): AllocationBucket[] {
+  const reserved = buckets.filter(
+    (bucket) => bucketLedgerState(bucket, allocationState) === 'reserved' && bucket.quantity > QUANTITY_EPSILON,
+  )
+  if (filter === null) return reserved
+  const used = new Set<AllocationBucket>()
+  const selected: AllocationBucket[] = []
+  for (const entry of filter) {
+    const match = reserved.find(
+      (bucket) =>
+        !used.has(bucket) &&
+        bucket.balanceId === entry.balanceId &&
+        Math.abs(bucket.quantity - entry.quantity) <= QUANTITY_EPSILON,
+    )
+    if (!match) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+    used.add(match)
+    selected.push(match)
+  }
+  return selected
+}
+
+function fillMissingBucketStates(buckets: AllocationBucket[], allocationState: ReservationMetadata['allocationState']) {
+  for (const bucket of buckets) {
+    if (bucket.state === 'reserved' || bucket.state === 'allocated') continue
+    bucket.state = bucketLedgerState(bucket, allocationState)
+  }
+}
+
+async function lockBalancesById(
+  em: EntityManager,
+  scope: Scope,
+  balanceIds: string[],
+): Promise<Map<string, InventoryBalance>> {
+  const balances = new Map<string, InventoryBalance>()
+  for (const balanceId of [...new Set(balanceIds)].sort()) {
+    const balance = await findOneWithDecryption(
+      em,
+      InventoryBalance,
+      { id: balanceId, deletedAt: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+      scope,
+    )
+    if (!balance) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+    balances.set(balanceId, balance)
+  }
+  return balances
+}
+
+function writeAllocationMetadata(plan: BucketPlan, allocationState: ReservationAllocationState) {
+  plan.reservation.metadata = {
+    ...plan.metadata,
+    allocatedBuckets: plan.buckets,
+    allocationState,
+    ...(allocationState === 'reserved' ? {} : { allocatedAt: new Date().toISOString() }),
+  }
+}
+
+function moveReservedToAllocated(plan: BucketPlan, balances: Map<string, InventoryBalance>, touched: InventoryBalance[]) {
+  const seen = new Set(touched.map((balance) => balance.id))
+  fillMissingBucketStates(plan.buckets, plan.metadata.allocationState)
+  for (const bucket of plan.selected) {
+    const balance = bucket.balanceId ? balances.get(bucket.balanceId) : undefined
+    if (!balance || toNumber(balance.quantityReserved) < bucket.quantity - QUANTITY_EPSILON) {
+      throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+    }
+    setNumeric(
+      balance as unknown as Record<string, unknown>,
+      'quantityReserved',
+      toNumber(balance.quantityReserved) - bucket.quantity,
+    )
+    setNumeric(
+      balance as unknown as Record<string, unknown>,
+      'quantityAllocated',
+      toNumber(balance.quantityAllocated) + bucket.quantity,
+    )
+    bucket.state = 'allocated'
+    if (!seen.has(balance.id)) {
+      seen.add(balance.id)
+      touched.push(balance)
+    }
+  }
+  writeAllocationMetadata(plan, recomputeAllocationState(plan.buckets))
+}
+
+function planBucketAllocation(
+  reservation: InventoryReservation,
+  filter: ReservationBucketFilter[] | null,
+): BucketPlan {
+  const metadata = extractReservationMetadata(reservation)
+  const buckets = cloneAllocationBuckets(metadata)
+  const selected = selectBuckets(buckets, metadata.allocationState, filter)
+  if (selected.some((bucket) => !bucket.balanceId)) {
+    throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+  }
+  return { reservation, metadata, buckets, selected }
+}
+
+export async function allocateReservationBuckets(
+  em: EntityManager,
+  reservation: InventoryReservation,
+  scope: Scope,
+  filter: ReservationBucketFilter[] | null,
+): Promise<{
+  allocationState: ReservationAllocationState
+  touchedBalances: InventoryBalance[]
+  allocatedBuckets: AllocationBucket[]
+}> {
+  const plan = planBucketAllocation(reservation, filter)
+  if (plan.selected.length === 0) {
+    return {
+      allocationState: plan.metadata.allocationState ?? 'reserved',
+      touchedBalances: [],
+      allocatedBuckets: [],
+    }
+  }
+  const balances = await lockBalancesById(
+    em,
+    scope,
+    plan.selected.map((bucket) => bucket.balanceId!),
+  )
+  const touchedBalances: InventoryBalance[] = []
+  moveReservedToAllocated(plan, balances, touchedBalances)
+  return {
+    allocationState: recomputeAllocationState(plan.buckets),
+    touchedBalances,
+    allocatedBuckets: plan.selected,
+  }
+}
+
+export async function allocateAllReservedBuckets(
+  em: EntityManager,
+  reservations: InventoryReservation[],
+  scope: Scope,
+): Promise<{
+  allocations: Array<{ reservation: InventoryReservation; buckets: AllocationBucket[] }>
+  touchedBalances: InventoryBalance[]
+}> {
+  const plans = reservations
+    .map((reservation) => planBucketAllocation(reservation, null))
+    .filter((plan) => plan.selected.length > 0)
+  const balances = await lockBalancesById(
+    em,
+    scope,
+    plans.flatMap((plan) => plan.selected.map((bucket) => bucket.balanceId!)),
+  )
+  const touchedBalances: InventoryBalance[] = []
+  for (const plan of plans) moveReservedToAllocated(plan, balances, touchedBalances)
+  return {
+    allocations: plans.map((plan) => ({ reservation: plan.reservation, buckets: plan.selected })),
+    touchedBalances,
+  }
+}
+
+export async function returnAllocatedBucketsToReserved(
+  em: EntityManager,
+  reservations: Array<{ reservation: InventoryReservation; requests: ReservationBucketFilter[] }>,
+  scope: Scope,
+): Promise<InventoryBalance[]> {
+  const plans: BucketPlan[] = reservations.map(({ reservation, requests }) => {
+    const metadata = extractReservationMetadata(reservation)
+    const buckets = cloneAllocationBuckets(metadata)
+    const used = new Set<AllocationBucket>()
+    const selected: AllocationBucket[] = []
+    for (const request of requests) {
+      const match = buckets.find(
+        (bucket) =>
+          !used.has(bucket) &&
+          bucket.balanceId === request.balanceId &&
+          bucketLedgerState(bucket, metadata.allocationState) === 'allocated' &&
+          Math.abs(bucket.quantity - request.quantity) <= QUANTITY_EPSILON,
+      )
+      if (!match?.balanceId) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+      used.add(match)
+      selected.push(match)
+    }
+    return { reservation, metadata, buckets, selected }
+  })
+  const balances = await lockBalancesById(
+    em,
+    scope,
+    plans.flatMap((plan) => plan.selected.map((bucket) => bucket.balanceId!)),
+  )
+  const touched: InventoryBalance[] = []
+  const seen = new Set<string>()
+  for (const plan of plans) {
+    fillMissingBucketStates(plan.buckets, plan.metadata.allocationState)
+    for (const bucket of plan.selected) {
+      const balance = balances.get(bucket.balanceId!)
+      if (!balance || toNumber(balance.quantityAllocated) < bucket.quantity - QUANTITY_EPSILON) {
+        throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+      }
+      setNumeric(
+        balance as unknown as Record<string, unknown>,
+        'quantityAllocated',
+        toNumber(balance.quantityAllocated) - bucket.quantity,
+      )
+      setNumeric(
+        balance as unknown as Record<string, unknown>,
+        'quantityReserved',
+        toNumber(balance.quantityReserved) + bucket.quantity,
+      )
+      bucket.state = 'reserved'
+      if (!seen.has(balance.id)) {
+        seen.add(balance.id)
+        touched.push(balance)
+      }
+    }
+    writeAllocationMetadata(plan, recomputeAllocationState(plan.buckets))
+  }
+  return touched
+}
+
+const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAllocateInput, { reservationId: string; allocationState: ReservationAllocationState }> = {
   id: 'wms.inventory.allocate',
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
@@ -1264,62 +1472,18 @@ const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAl
       if (reservation.status !== 'active') {
         throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
       }
-      const metadata = extractReservationMetadata(reservation)
-      if (metadata.allocationState === 'allocated') {
-        return {
-          reservationId: reservation.id,
-          allocationState: 'allocated' as const,
-          warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
-          catalogVariantId: reservation.catalogVariantId,
-          quantity: reservation.quantity,
-          tenantId: reservation.tenantId,
-          organizationId: reservation.organizationId,
-          reservationEntity: reservation,
-          touchedBalances: [] as InventoryBalance[],
-        }
-      }
-      const buckets = Array.isArray(metadata.allocatedBuckets) ? (metadata.allocatedBuckets as AllocationBucket[]) : []
-      const touchedBalances: InventoryBalance[] = []
-      for (const bucket of buckets) {
-        const balance = await findReservationBucketBalance(
-          trx,
-          scope,
-          reservation,
-          bucket,
-        )
-        if (!balance) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
-        if (toNumber(balance.quantityReserved) < bucket.quantity - 0.000001) {
-          throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
-        }
-        // Guard above ensures the subtraction is non-negative within numeric(16,4) precision.
-        setNumeric(
-          balance as unknown as Record<string, unknown>,
-          'quantityReserved',
-          toNumber(balance.quantityReserved) - bucket.quantity,
-        )
-        setNumeric(
-          balance as unknown as Record<string, unknown>,
-          'quantityAllocated',
-          toNumber(balance.quantityAllocated) + bucket.quantity,
-        )
-        touchedBalances.push(balance)
-      }
-      reservation.metadata = {
-        ...metadata,
-        allocationState: 'allocated',
-        allocatedAt: new Date().toISOString(),
-      }
-      await trx.flush()
+      const applied = await allocateReservationBuckets(trx, reservation, scope, input.buckets ?? null)
+      if (applied.touchedBalances.length > 0) await trx.flush()
       return {
         reservationId: reservation.id,
-        allocationState: 'allocated' as const,
+        allocationState: applied.allocationState,
         warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
         catalogVariantId: reservation.catalogVariantId,
         quantity: reservation.quantity,
         tenantId: reservation.tenantId,
         organizationId: reservation.organizationId,
         reservationEntity: reservation,
-        touchedBalances,
+        touchedBalances: applied.touchedBalances,
       }
     })
     await emitInventorySideEffects(ctx, {

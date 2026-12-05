@@ -15,7 +15,7 @@ jest.mock('../../events', () => ({
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { InventoryBalance, InventoryReservation } from '../../data/entities'
+import { InventoryBalance, InventoryReservation, PickTask } from '../../data/entities'
 import { emitWmsEvent } from '../../events'
 import { loadExplicitWarehouseIdForOrder } from '../salesOrderWarehouseAssignment'
 import {
@@ -363,11 +363,17 @@ describe('releaseInventoryForCancelledOrder', () => {
   })
 
   it('continues releasing remaining reservations when one was already released', async () => {
-    findWithDecryptionMock.mockResolvedValue([
-      { id: 'reservation-already-released' } as InventoryReservation,
-      { id: 'reservation-still-active' } as InventoryReservation,
-    ])
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation) {
+        return [
+          { id: 'reservation-already-released' } as InventoryReservation,
+          { id: 'reservation-still-active' } as InventoryReservation,
+        ]
+      }
+      return []
+    })
     execute
+      .mockResolvedValueOnce({ result: {} })
       .mockRejectedValueOnce(new CrudHttpError(409, { error: 'invalid_reservation_state' }))
       .mockResolvedValueOnce({ result: {} })
 
@@ -395,13 +401,88 @@ describe('releaseInventoryForCancelledOrder', () => {
       ),
     ).resolves.toBeUndefined()
 
-    expect(execute).toHaveBeenCalledTimes(2)
+    expect(execute).toHaveBeenCalledTimes(3)
     expect(emitWmsEventMock).not.toHaveBeenCalled()
+    expect(execute).toHaveBeenNthCalledWith(
+      1,
+      'wms.pick-tasks.apply-order-cancellation',
+      expect.objectContaining({
+        input: expect.objectContaining({ orderId: 'order-1' }),
+      }),
+    )
     expect(execute).toHaveBeenLastCalledWith(
       'wms.inventory.release',
       expect.objectContaining({
         input: expect.objectContaining({ reservationId: 'reservation-still-active' }),
       }),
     )
+  })
+
+  it('does not blind-release a reservation whose pick is already done', async () => {
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation) {
+        return [{ id: 'reservation-picked', status: 'active' } as InventoryReservation]
+      }
+      if (entity === PickTask) return [{ id: 'pick-1', status: 'done' }]
+      return []
+    })
+    const em = { fork: () => ({}) }
+    const featureTogglesService = {
+      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+    }
+
+    await expect(
+      releaseInventoryForCancelledOrder(
+        { orderId: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+        {
+          resolve: (name: string) => {
+            if (name === 'em') return em
+            if (name === 'commandBus') return { execute }
+            if (name === 'featureTogglesService') return featureTogglesService
+            throw new Error(`Unexpected resolve: ${name}`)
+          },
+        },
+      ),
+    ).resolves.toBeUndefined()
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledWith(
+      'wms.pick-tasks.apply-order-cancellation',
+      expect.objectContaining({ input: expect.objectContaining({ orderId: 'order-1' }) }),
+    )
+    expect(execute).not.toHaveBeenCalledWith('wms.inventory.release', expect.anything())
+  })
+
+  it('retries while an open pick is still visible and then fails closed', async () => {
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation) {
+        return [{ id: 'reservation-open', status: 'active' } as InventoryReservation]
+      }
+      if (entity === PickTask) return [{ id: 'pick-1', status: 'open' }]
+      return []
+    })
+    const em = { fork: () => ({}) }
+    const featureTogglesService = {
+      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+    }
+
+    await expect(
+      releaseInventoryForCancelledOrder(
+        { orderId: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+        {
+          resolve: (name: string) => {
+            if (name === 'em') return em
+            if (name === 'commandBus') return { execute }
+            if (name === 'featureTogglesService') return featureTogglesService
+            throw new Error(`Unexpected resolve: ${name}`)
+          },
+        },
+      ),
+    ).rejects.toThrow('[internal] sales.order.cancelled could not settle open pick tasks')
+
+    expect(execute).toHaveBeenCalledTimes(3)
+    expect(execute).not.toHaveBeenCalledWith('wms.inventory.release', expect.anything())
   })
 })

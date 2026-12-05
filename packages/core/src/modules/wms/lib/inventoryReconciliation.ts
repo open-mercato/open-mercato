@@ -6,6 +6,7 @@ import {
   InventoryReservation,
   type InventoryLot,
 } from '../data/entities'
+import { bucketLedgerState } from './reservationBuckets'
 
 type Scope = {
   tenantId: string
@@ -18,11 +19,12 @@ type AllocationBucket = {
   lotId: string | null
   serialNumber: string | null
   quantity: number
+  state?: 'reserved' | 'allocated'
 }
 
 type ReservationMetadata = {
   allocatedBuckets?: AllocationBucket[]
-  allocationState?: 'reserved' | 'allocated'
+  allocationState?: 'reserved' | 'partial' | 'allocated'
 }
 
 export type BalanceBucketKey = {
@@ -136,7 +138,7 @@ function recomputeReservedAllocatedFromReservations(
         lotId: bucket.lotId ?? null,
         serialNumber: bucket.serialNumber ?? null,
       })
-      if (allocationState === 'allocated') {
+      if (bucketLedgerState(bucket, allocationState) === 'allocated') {
         allocatedByBucket.set(key, (allocatedByBucket.get(key) ?? 0) + toNumber(bucket.quantity))
       } else {
         reservedByBucket.set(key, (reservedByBucket.get(key) ?? 0) + toNumber(bucket.quantity))

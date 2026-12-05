@@ -37,6 +37,24 @@ const EVENTS_WITHOUT_ENRICHED_DATA = new Set([
   'wms.putaway.started',
   'wms.putaway.completed',
   'wms.putaway.cancelled',
+  // Pick and wave status is not an enriched inventory field. Quantity moves
+  // emit inventory_balance, inventory_reservation, and inventory_movement.
+  'wms.pick_wave.released',
+  'wms.pick_wave.cancelled',
+  'wms.pick_wave.completed',
+  'wms.pick_task.created',
+  'wms.pick_task.started',
+  'wms.pick_task.completed',
+  'wms.pick_task.shorted',
+  'wms.pick_task.cancelled',
+  'wms.packing.created',
+  // Complete sets packed quantity and emits lines. It does not move stock.
+  // Ship moves stock through inventory_balance, inventory_reservation, and
+  // inventory_movement events, which already invalidate the enrichers.
+  'wms.packing.completed',
+  'wms.packing.shipped',
+  // Label status is not an enriched inventory field.
+  'wms.packing.label_requested',
 ])
 
 describe('WMS inventory enricher cache invalidation coverage', () => {

@@ -17,7 +17,7 @@ export async function POST(request: Request) {
       resourceKind: 'wms.inventoryReservation',
       resourceId: input.reservationId,
     }),
-    mapSuccess: (result: { allocationState: 'allocated' }) => ({
+    mapSuccess: (result: { allocationState: 'reserved' | 'partial' | 'allocated' }) => ({
       ok: true,
       allocationState: result.allocationState,
     }),
@@ -26,7 +26,7 @@ export async function POST(request: Request) {
 
 const successSchema = z.object({
   ok: z.literal(true),
-  allocationState: z.literal('allocated'),
+  allocationState: z.enum(['reserved', 'partial', 'allocated']),
 })
 const errorSchema = z.object({ error: z.string() })
 
@@ -36,7 +36,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Allocate reservation',
-      description: 'Converts a reservation from reserved quantity into allocated quantity on the selected stock buckets.',
+      description: 'Moves still-reserved buckets to allocated. An optional buckets list limits the move to those balance quantities; omitted, every still-reserved bucket is allocated.',
       requestBody: { contentType: 'application/json', schema: inventoryReservationAllocateSchema },
       responses: [{ status: 200, description: 'Reservation allocated', schema: successSchema }],
       errors: [

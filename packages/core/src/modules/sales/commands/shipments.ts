@@ -4,7 +4,8 @@ import { randomUUID } from 'crypto'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fields/normalize'
@@ -12,8 +13,12 @@ import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/h
 import { E } from '#generated/entities.ids.generated'
 import { SalesOrder, SalesOrderLine, SalesShipment, SalesShipmentItem, SalesShippingMethod } from '../data/entities'
 import {
+  shipmentClaimForPackingSchema,
+  shipmentCreateForPackingSchema,
   shipmentCreateSchema,
   shipmentUpdateSchema,
+  type ShipmentClaimForPackingInput,
+  type ShipmentCreateForPackingInput,
   type ShipmentCreateInput,
   type ShipmentUpdateInput,
 } from '../data/validators'
@@ -39,6 +44,7 @@ import {
 import {
   DEFAULT_AMOUNT_DECIMAL_PLACES,
   countDecimalPlaces,
+  decimalToString,
   parseDecimal,
   toDecimal,
   withExactAmounts,
@@ -742,6 +748,53 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
   },
 }
 
+function shipmentQuantityKey(value: unknown): string {
+  return decimalToString(parseDecimal(value) ?? 0)
+}
+
+function shipmentOrderLineId(item: { orderLine?: unknown; orderLineId?: unknown }): string | null {
+  if (typeof item.orderLine === 'string') return item.orderLine
+  if (item.orderLine && typeof item.orderLine === 'object' && 'id' in item.orderLine) {
+    const id = (item.orderLine as { id?: unknown }).id
+    if (typeof id === 'string') return id
+  }
+  return typeof item.orderLineId === 'string' ? item.orderLineId : null
+}
+
+function shipmentLineQuantityKey(item: { orderLine?: unknown; orderLineId?: unknown; quantity: unknown }): string {
+  return `${shipmentOrderLineId(item) ?? ''}\u0000${shipmentQuantityKey(item.quantity)}`
+}
+
+function shipmentLineQuantitiesDiffer(
+  submitted: Array<{ orderLineId?: string | null; quantity: unknown }>,
+  stored: Array<{ orderLine?: unknown; orderLineId?: unknown; quantity: unknown }>,
+): boolean {
+  const submittedKeys = submitted.map((item) => shipmentLineQuantityKey(item)).sort()
+  const storedKeys = stored.map((item) => shipmentLineQuantityKey(item)).sort()
+  if (submittedKeys.length !== storedKeys.length) return true
+  return submittedKeys.some((key, index) => key !== storedKeys[index])
+}
+
+async function assertShipmentItemChangeAllowed(
+  em: EntityManager,
+  shipment: SalesShipment,
+  items: Array<{ orderLineId?: string | null; quantity: unknown }> | undefined,
+): Promise<void> {
+  if (!items) return
+  const scope = { tenantId: shipment.tenantId, organizationId: shipment.organizationId }
+  const stored = await findWithDecryption(em, SalesShipmentItem, { shipment }, {}, scope)
+  if (!shipmentLineQuantitiesDiffer(items, stored)) return
+  const locked = await findOneWithDecryption(
+    em,
+    SalesShipment,
+    { id: shipment.id },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+  if (!locked) throw notFound('sales.shipments.not_found')
+  if (locked.wmsPackingTaskId) throw new CrudHttpError(409, { error: 'shipment_claimed' })
+}
+
 const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: string }> = {
   id: 'sales.shipments.update',
   async prepare(rawInput, ctx) {
@@ -778,6 +831,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       if (input.orderId && input.orderId !== order.id) {
         throw new CrudHttpError(400, { error: 'sales.shipments.invalid_order' })
       }
+      await assertShipmentItemChangeAllowed(tx, shipmentEntity, input.items)
       // Guard the parent order's aggregate version (Gap B): updating a shipment
       // recalculates the order's fulfilled quantities, so a stale parent must 409
       // before we touch it.
@@ -1090,7 +1144,7 @@ const deleteShipmentCommand: CommandHandler<
         tx,
         SalesShipment,
         { id: payload.id },
-        { populate: ['order'] },
+        { populate: ['order'], lockMode: LockMode.PESSIMISTIC_WRITE },
         { tenantId: payload.tenantId, organizationId: payload.organizationId },
       )
       if (!shipmentEntity || !shipmentEntity.order) {
@@ -1111,6 +1165,9 @@ const deleteShipmentCommand: CommandHandler<
       const order = shipmentEntity.order as SalesOrder
       if (order.id !== payload.orderId) {
         throw new CrudHttpError(400, { error: translate('sales.shipments.invalid_order', 'Shipment does not belong to this order') })
+      }
+      if (shipmentEntity.wmsPackingTaskId) {
+        throw new CrudHttpError(409, { error: 'shipment_claimed' })
       }
       // Guard the parent order's aggregate version (Gap B): deleting a shipment
       // recalculates the order's fulfilled quantities, so a stale parent must 409
@@ -1194,8 +1251,165 @@ const deleteShipmentCommand: CommandHandler<
   },
 }
 
+const PACKING_TASK_SHIPMENT_INDEX = 'sales_shipments_org_packing_task_unique_idx'
+
+function assertPackingSystemDispatch(ctx: { auth?: unknown }): void {
+  if (ctx.auth) throw new CrudHttpError(403, { error: 'sales.shipments.system_only' })
+}
+
+async function findShipmentForPackingTask(
+  em: EntityManager,
+  packingTaskId: string,
+  scope: { tenantId: string; organizationId: string },
+): Promise<SalesShipment | null> {
+  return findOneWithDecryption(
+    em,
+    SalesShipment,
+    { wmsPackingTaskId: packingTaskId, deletedAt: null, ...scope },
+    {},
+    scope,
+  )
+}
+
+const createShipmentForPackingCommand: CommandHandler<ShipmentCreateForPackingInput, { shipmentId: string }> = {
+  id: 'sales.shipments.create-for-packing',
+  isUndoable: false,
+  async execute(rawInput, ctx) {
+    assertPackingSystemDispatch(ctx)
+    const input = shipmentCreateForPackingSchema.parse(rawInput ?? {})
+    ensureTenantScope(ctx, input.tenantId)
+    ensureOrganizationScope(ctx, input.organizationId)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    let created = false
+    let shipment: SalesShipment
+    try {
+      const inserted = await em.transactional(async (tx) => {
+        const existing = await findShipmentForPackingTask(tx, input.packingTaskId, scope)
+        if (existing) return { shipment: existing, created: false as const }
+        const order = await loadOrder(tx, input.orderId, scope)
+        ensureSameScope(order, input.organizationId, input.tenantId)
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: SALES_RESOURCE_KIND_ORDER,
+          resourceId: order.id,
+          current: order.updatedAt,
+          expected: input.expectedUpdatedAt,
+          request: ctx.request ?? null,
+        })
+        const { items: normalizedItems, lineMap } = await validateShipmentItems({
+          em: tx,
+          order,
+          items: input.items,
+          lockOrderLines: true,
+        })
+        const entity = tx.create(SalesShipment, {
+          id: randomUUID(),
+          order,
+          organizationId: input.organizationId,
+          tenantId: input.tenantId,
+          currencyCode: order.currencyCode ?? null,
+          wmsPackingTaskId: input.packingTaskId,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        const createdItems: SalesShipmentItem[] = []
+        normalizedItems.forEach((item) => {
+          const shipmentItem = tx.create(SalesShipmentItem, {
+            id: randomUUID(),
+            shipment: entity,
+            orderLine: tx.getReference(SalesOrderLine, item.orderLineId),
+            organizationId: input.organizationId,
+            tenantId: input.tenantId,
+            quantity: item.quantity.toString(),
+            metadata: item.metadata ? cloneJson(item.metadata) : null,
+          })
+          createdItems.push(shipmentItem)
+          tx.persist(shipmentItem)
+        })
+        tx.persist(entity)
+        await refreshShipmentItemsSnapshot(tx, entity, { items: createdItems, lineMap })
+        await tx.flush()
+        await recomputeFulfilledQuantities(tx, order)
+        await tx.flush()
+        return { shipment: entity, created: true as const }
+      })
+      shipment = inserted.shipment
+      created = inserted.created
+    } catch (error) {
+      if (!isUniqueViolation(error, PACKING_TASK_SHIPMENT_INDEX)) throw error
+      const raced = await findShipmentForPackingTask(em, input.packingTaskId, scope)
+      if (!raced) throw error
+      shipment = raced
+      created = false
+    }
+    if (!created) return { shipmentId: shipment.id }
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
+    await emitCrudSideEffects({
+      dataEngine,
+      action: 'created',
+      entity: shipment,
+      identifiers: {
+        id: shipment.id,
+        organizationId: shipment.organizationId,
+        tenantId: shipment.tenantId,
+      },
+      indexer: { entityType: E.sales.sales_shipment },
+      events: shipmentCrudEvents,
+    })
+    return { shipmentId: shipment.id }
+  },
+}
+
+const claimShipmentForPackingCommand: CommandHandler<ShipmentClaimForPackingInput, { shipmentId: string }> = {
+  id: 'sales.shipments.claim-for-packing',
+  isUndoable: false,
+  async execute(rawInput, ctx) {
+    assertPackingSystemDispatch(ctx)
+    const input = shipmentClaimForPackingSchema.parse(rawInput ?? {})
+    ensureTenantScope(ctx, input.tenantId)
+    ensureOrganizationScope(ctx, input.organizationId)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const shipment = await em.transactional(async (tx) => {
+      const existing = await findOneWithDecryption(
+        tx,
+        SalesShipment,
+        { id: input.shipmentId, deletedAt: null, ...scope },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        scope,
+      )
+      if (!existing) throw notFound('sales.shipments.not_found')
+      ensureSameScope(existing, input.organizationId, input.tenantId)
+      if (existing.wmsPackingTaskId === input.packingTaskId) return existing
+      if (existing.wmsPackingTaskId) {
+        throw new CrudHttpError(409, { error: 'shipment_already_linked' })
+      }
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'sales.shipment',
+        resourceId: existing.id,
+        current: existing.updatedAt,
+        expected: input.expectedUpdatedAt,
+        request: ctx.request ?? null,
+      })
+      existing.wmsPackingTaskId = input.packingTaskId
+      existing.updatedAt = new Date()
+      await tx.flush()
+      return existing
+    })
+    return { shipmentId: shipment.id }
+  },
+}
+
 registerCommand(createShipmentCommand)
 registerCommand(updateShipmentCommand)
 registerCommand(deleteShipmentCommand)
+registerCommand(createShipmentForPackingCommand)
+registerCommand(claimShipmentForPackingCommand)
 
-export const shipmentCommands = [createShipmentCommand, updateShipmentCommand, deleteShipmentCommand]
+export const shipmentCommands = [
+  createShipmentCommand,
+  updateShipmentCommand,
+  deleteShipmentCommand,
+  createShipmentForPackingCommand,
+  claimShipmentForPackingCommand,
+]

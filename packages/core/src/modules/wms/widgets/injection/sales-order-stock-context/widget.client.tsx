@@ -17,6 +17,7 @@ import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
+import { fulfillmentWaveStatusVariant } from '../../../components/backend/fulfillmentQueueStatus'
 import { useWmsInventoryMutationAccess } from '../../../components/backend/useWmsInventoryMutationAccess'
 import { loadWarehouseOptions } from '../../../components/backend/wmsLookupLoaders'
 import {
@@ -52,6 +53,12 @@ type SalesOrderWmsPayload = {
       variantName?: string | null
       variantSku?: string | null
     }>
+  }
+  fulfillmentSummary?: {
+    waveStatus?: string | null
+    pickedQuantity?: string
+    packedQuantity?: string
+    shippedQuantity?: string
   }
 }
 
@@ -308,11 +315,16 @@ export default function SalesOrderStockContextWidget(
   }, [orderId, organizationId, router, t, tenantId])
 
   if (!wms) return null
+  const fulfillment = wms.fulfillmentSummary
+  const hasStockContext = wms.reservationSummary != null || Array.isArray(wms.stockSummary)
+  if (!hasStockContext && !fulfillment) return null
 
   const reservationStatus = wms.reservationSummary?.status ?? 'unreserved'
 
   return (
     <div className="rounded-lg border bg-card px-4 py-3 space-y-4">
+      {hasStockContext ? (
+      <>
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-1">
           <p className="text-sm font-medium">
@@ -478,7 +490,57 @@ export default function SalesOrderStockContextWidget(
           </div>
         </div>
       ) : null}
+      </>
+      ) : null}
 
+      {fulfillment ? (
+        <div className="space-y-2">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <p className="text-sm font-medium">
+                {t('wms.widgets.sales.fulfillmentSummary.title', 'Fulfillment')}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  'wms.widgets.sales.fulfillmentSummary.description',
+                  'Picked, packed, and shipped quantities for this order. Cancelled picks are excluded.',
+                )}
+              </p>
+            </div>
+            <StatusBadge variant={fulfillmentWaveStatusVariant(fulfillment.waveStatus)} dot>
+              {t(
+                fulfillment.waveStatus
+                  ? `wms.widgets.sales.fulfillmentSummary.waveStatus.${fulfillment.waveStatus}`
+                  : 'wms.widgets.sales.fulfillmentSummary.waveStatus.none',
+                fulfillment.waveStatus ?? 'No wave',
+              )}
+            </StatusBadge>
+          </div>
+          <dl className="grid gap-3 text-sm sm:grid-cols-3">
+            <div className="space-y-1">
+              <dt className="text-xs text-muted-foreground">
+                {t('wms.widgets.sales.fulfillmentSummary.picked', 'Picked')}
+              </dt>
+              <dd className="font-medium">{formatQuantity(fulfillment.pickedQuantity)}</dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-xs text-muted-foreground">
+                {t('wms.widgets.sales.fulfillmentSummary.packed', 'Packed')}
+              </dt>
+              <dd className="font-medium">{formatQuantity(fulfillment.packedQuantity)}</dd>
+            </div>
+            <div className="space-y-1">
+              <dt className="text-xs text-muted-foreground">
+                {t('wms.widgets.sales.fulfillmentSummary.shipped', 'Shipped')}
+              </dt>
+              <dd className="font-medium">{formatQuantity(fulfillment.shippedQuantity)}</dd>
+            </div>
+          </dl>
+        </div>
+      ) : null}
+
+      {hasStockContext ? (
+      <>
       <div className="flex flex-wrap gap-2">
         {reservationStatus !== 'fully_reserved' && access.canRelease && orderId && !isCancelledOrder(data) ? (
           <Button
@@ -526,6 +588,8 @@ export default function SalesOrderStockContextWidget(
             router.refresh()
           }}
         />
+      ) : null}
+      </>
       ) : null}
     </div>
   )

@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { Asn, PutawayTask, ReceivingLine, WarehouseLocation } from '../../data/entities'
+import { Asn, PutawayTask, ReceivingLine, Warehouse, WarehouseLocation } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -175,6 +175,44 @@ describe('wms.asns.receive-line serial identity', () => {
       expect(em.create).not.toHaveBeenCalled()
     },
   )
+
+  it('rejects the warehouse pack location before any receipt write', async () => {
+    const em = createEm()
+    const receivingLine = line()
+    findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
+      if (entity === Asn) return asn()
+      if (entity === ReceivingLine) return receivingLine
+      if (entity === WarehouseLocation) {
+        return {
+          id: (where as { id?: string }).id,
+          tenantId: TENANT,
+          organizationId: ORG,
+          warehouse: { id: WH_ID },
+          type: 'staging',
+          isActive: true,
+        }
+      }
+      if (entity === Warehouse) {
+        return {
+          id: WH_ID,
+          tenantId: TENANT,
+          organizationId: ORG,
+          packLocationId: LOC_ID,
+        }
+      }
+      return null
+    })
+
+    const handler = commandRegistry.get('wms.asns.receive-line')
+    await expect(
+      handler!.execute(receiveInput(), createCtx(em) as never),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'pack_location_not_inbound' } })
+
+    expect(applyInventoryReceiveInTransaction).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.create).not.toHaveBeenCalled()
+    expect(receivingLine.receivedQty).toBe('0')
+  })
 
   it('creates one quantity-one putaway task per serial', async () => {
     const em = createEm()

@@ -43,6 +43,10 @@ export function useWmsInventoryMutationAccess() {
               'wms.manage_locations',
               'wms.manage_warehouses',
               'wms.manage_zones',
+              'wms.manage_pick_waves',
+              'wms.execute_picks',
+              'wms.manage_packing',
+              'wms.print_labels',
             ],
           }),
         })
@@ -89,5 +93,9 @@ export function useWmsInventoryMutationAccess() {
     canManageWarehouses: hasFeature(granted, 'wms.manage_warehouses'),
     canManageZones: hasFeature(granted, 'wms.manage_zones'),
     canManageLots: hasFeature(granted, 'wms.manage_inventory'),
+    canManagePickWaves: hasFeature(granted, 'wms.manage_pick_waves'),
+    canExecutePicks: hasFeature(granted, 'wms.execute_picks'),
+    canManagePacking: hasFeature(granted, 'wms.manage_packing'),
+    canPrintLabels: hasFeature(granted, 'wms.print_labels'),
   }
 }
