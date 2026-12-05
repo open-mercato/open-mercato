@@ -1385,6 +1385,11 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
         return settleTokenError(error, call)
       }
       if (evaluation.kind === 'settled') return settleTokenOutcome(evaluation.outcome, owner)
+      try {
+        await requireGrantWriteDek(call.pin, owner)
+      } catch (error) {
+        return settleTokenError(error, call)
+      }
 
       let outcome: TokenOutcome
       try {

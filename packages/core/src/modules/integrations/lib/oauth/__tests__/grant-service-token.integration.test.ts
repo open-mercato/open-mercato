@@ -1452,6 +1452,66 @@ describeWithPostgres('integrationOAuthGrantService.getAccessToken against real P
       expect(reportedCodes()).toEqual([PLATFORM_UNAVAILABLE])
     }, CASE_TIMEOUT_MS)
 
+    it('resolves the write key before taking the Grant Lock, so a slow key lookup never holds it (D56)', async () => {
+      const owner = createOwner()
+      await connectOwner(owner)
+      await expireStoredGrant(owner)
+      mockWithAdvisoryXactLock.mockClear()
+      const lockCallsAtLookup: number[] = []
+      const requireWriteDek = jest.fn(async (tenantId: string | null | undefined) => {
+        lockCallsAtLookup.push(mockWithAdvisoryXactLock.mock.calls.length)
+        return tenantId ? activeKms.getTenantDek(tenantId) : null
+      })
+
+      const token = await getToken(owner, {
+        deps: { kms: activeKms, encryptionService: { invalidateMap: async () => undefined, requireWriteDek } },
+      })
+
+      expect(token.degraded).toBe(false)
+      expect(requireWriteDek).toHaveBeenCalledTimes(1)
+      expect(requireWriteDek).toHaveBeenCalledWith(owner.tenantId, { secret: true })
+      expect(lockCallsAtLookup).toEqual([0])
+      expect(refreshCalls()).toBe(1)
+    }, CASE_TIMEOUT_MS)
+
+    it('answers platform_unavailable without the Grant Lock or a token call when the write key is unavailable (D55, D56)', async () => {
+      const owner = createOwner()
+      await connectOwner(owner)
+      const expired = await expireStoredGrant(owner)
+      mockWithAdvisoryXactLock.mockClear()
+      const requireWriteDek = jest.fn(async () => {
+        throw new Error('[internal] vault unreachable')
+      })
+
+      await expectGrantError(
+        getToken(owner, { deps: { kms: activeKms, encryptionService: { invalidateMap: async () => undefined, requireWriteDek } } }),
+        'platform_unavailable',
+      )
+
+      expect(mockWithAdvisoryXactLock).not.toHaveBeenCalled()
+      expect(refreshCalls()).toBe(0)
+      expect(await readStoredGrant(owner)).toEqual(expired)
+      expect(reportedCodes()).toEqual([PLATFORM_UNAVAILABLE])
+    }, CASE_TIMEOUT_MS)
+
+    it('answers a still valid stored token without resolving a write key while the write key is unavailable (D56)', async () => {
+      const owner = createOwner()
+      await connectOwner(owner)
+      mockWithAdvisoryXactLock.mockClear()
+      const requireWriteDek = jest.fn(async () => {
+        throw new Error('[internal] vault unreachable')
+      })
+
+      const token = await getToken(owner, {
+        deps: { kms: activeKms, encryptionService: { invalidateMap: async () => undefined, requireWriteDek } },
+      })
+
+      expect(token.degraded).toBe(false)
+      expect(requireWriteDek).not.toHaveBeenCalled()
+      expect(mockWithAdvisoryXactLock).not.toHaveBeenCalled()
+      expect(refreshCalls()).toBe(0)
+    }, CASE_TIMEOUT_MS)
+
     it('lists the read key once and resolves the write key once while it backs off several times behind a held Grant Lock (A23, D56)', async () => {
       const owner = createOwner()
       await connectOwner(owner)

@@ -23,6 +23,7 @@ import * as aes from '@open-mercato/shared/lib/encryption/aes'
 import { generateDek, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import * as telemetryRuntime from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   createApiKey,
   createSessionApiKey,
@@ -351,10 +352,19 @@ describe('session secret through the encryption service (D55)', () => {
       throw new EncryptionUnavailableError({ retryAfterSeconds: 30 })
     })
     const { em, created } = buildEm()
+    const reported = jest.spyOn(telemetryRuntime, 'reportTelemetryError')
 
-    await createSessionApiKey(em as never, sessionInput, { encryptionService: { requireWriteDek } })
+    try {
+      await createSessionApiKey(em as never, sessionInput, { encryptionService: { requireWriteDek } })
 
-    expect(created[0].sessionSecretEncrypted).toBeNull()
+      expect(created[0].sessionSecretEncrypted).toBeNull()
+      expect(reported).toHaveBeenCalledWith(
+        expect.any(EncryptionUnavailableError),
+        expect.objectContaining({ module: 'api_keys', code: 'api_keys.session_secret_key_unavailable' }),
+      )
+    } finally {
+      reported.mockRestore()
+    }
   })
 
   it('stores the secret as is without asking the service while encryption is off', async () => {

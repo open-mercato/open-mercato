@@ -87,6 +87,7 @@ async function requireSessionSecretWriteDek(
     if (dek?.key) return dek
   } catch (err) {
     warnSessionSecretNotStored(tenantId, err)
+    reportTelemetryError(err, { module: 'api_keys', code: 'api_keys.session_secret_key_unavailable', attributes: { tenantId } })
     return null
   }
   warnSessionSecretNotStored(tenantId)
