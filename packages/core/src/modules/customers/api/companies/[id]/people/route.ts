@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
+import { SortDir, type QueryEngine, type QueryOptions } from '@open-mercato/shared/lib/query/types'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -51,12 +53,23 @@ type CompanyPersonItem = {
   employmentEndedOn?: string
 }
 
-async function loadFormerEmployees(em: EntityManager, company: CustomerEntity): Promise<CompanyPersonItem[]> {
+function formerEmployeeFilter(company: CustomerEntity) {
   const scope = { tenantId: company.tenantId, organizationId: company.organizationId }
+  return {
+    ...scope, company, deletedAt: null, employmentStatus: 'ended' as const,
+    employmentEndedOn: { $ne: null },
+    person: { ...scope, kind: 'person' as const, deletedAt: null },
+  }
+}
+
+async function loadFormerEmployees(em: EntityManager, company: CustomerEntity, page: { limit: number; offset: number }, selection?: { id: { $in: string[] } } | { personIds: string[] }): Promise<Array<CompanyPersonItem & { historyLinkId: string }>> {
+  const scope = { tenantId: company.tenantId, organizationId: company.organizationId }
+  const filter = formerEmployeeFilter(company)
+  const where = selection && 'personIds' in selection ? { ...filter, person: { ...filter.person, id: { $in: selection.personIds } } }
+    : selection && 'id' in selection ? { ...filter, id: selection.id } : filter
   const links = await findWithDecryption(
-    em, CustomerPersonCompanyLink,
-    { ...scope, company, deletedAt: null, employmentStatus: 'ended', person: { ...scope, kind: 'person', deletedAt: null } },
-    { populate: ['person'] }, scope,
+    em, CustomerPersonCompanyLink, where,
+    { populate: ['person'], orderBy: [{ employmentEndedOn: 'desc' }, { id: 'asc' }], ...page }, scope,
   )
   return links.flatMap((link) => {
     const person = typeof link.person === 'string' ? null : link.person
@@ -64,6 +77,7 @@ async function loadFormerEmployees(em: EntityManager, company: CustomerEntity): 
       || person.organizationId !== scope.organizationId || !link.employmentEndedOn || link.deletedAt
       || link.employmentStatus !== 'ended') return []
     return [{
+      historyLinkId: link.id,
       id: person.id,
       displayName: person.displayName || person.id,
       primaryEmail: null,
@@ -190,10 +204,54 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       if (!authorizeFeatures(['customers.people.view'], { grantedFeatures })) {
         throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
       }
+      const pageSize = query.pageSize
+      let total: number
+      let items: Array<CompanyPersonItem & { historyLinkId: string }>
+      if (query.sort === 'recent' && !query.search?.trim()) {
+        total = await em.count(CustomerPersonCompanyLink, formerEmployeeFilter(company))
+        const page = Math.min(query.page, Math.max(1, Math.ceil(total / pageSize)))
+        items = total ? await loadFormerEmployees(em, company, { limit: pageSize, offset: (page - 1) * pageSize }) : []
+      } else {
+        const engine = container.resolve<QueryEngine>('queryEngine')
+        const byDate = query.sort === 'recent'
+        const linkPrefix = byDate ? '' : 'employment.'
+        const personPrefix = byDate ? 'employee.' : ''
+        const options: QueryOptions = {
+          ...entityScope,
+          fields: ['id'],
+          joins: [byDate
+            ? { alias: 'employee', entityId: 'customers:customer_entity', table: 'customer_entities', from: { field: 'person_entity_id' }, to: { field: 'id' }, type: 'inner' }
+            : { alias: 'employment', entityId: 'customers:customer_person_company_link', table: 'customer_person_company_links', from: { field: 'id' }, to: { field: 'person_entity_id' }, type: 'inner' }],
+          filters: {
+            [`${personPrefix}kind`]: 'person',
+            [`${personPrefix}deleted_at`]: { $exists: false },
+            [`${linkPrefix}company_entity_id`]: company.id,
+            [`${linkPrefix}deleted_at`]: { $exists: false },
+            [`${linkPrefix}employment_status`]: 'ended',
+            [`${linkPrefix}employment_ended_on`]: { $exists: true },
+            ...(query.search?.trim() ? { [`${personPrefix}display_name`]: { $ilike: buildIlikeTerm(query.search.trim()) } } : {}),
+          },
+          sort: [
+            { field: byDate ? 'employment_ended_on' : 'display_name', dir: query.sort === 'name-asc' ? SortDir.Asc : SortDir.Desc },
+            { field: 'id', dir: SortDir.Asc },
+          ],
+        }
+        const entity = byDate ? 'customers:customer_person_company_link' : 'customers:customer_entity'
+        const readPage = (page: number) => engine.query<{ id: string }>(entity, { ...options, page: { page, pageSize } })
+        let result = await readPage(query.page)
+        const lastPage = Math.max(1, Math.ceil(result.total / pageSize))
+        if (result.total && query.page > lastPage) result = await readPage(lastPage)
+        total = result.total
+        const ids = result.items.map((row) => row.id)
+        const selected = ids.length ? await loadFormerEmployees(em, company, { limit: pageSize, offset: 0 },
+          byDate ? { id: { $in: ids } } : { personIds: ids }) : []
+        const selectedById = new Map(selected.map((item) => [byDate ? item.historyLinkId : item.id, item]))
+        items = ids.flatMap((id) => selectedById.get(id) ?? [])
+      }
+      const totalPages = Math.max(1, Math.ceil(total / pageSize))
+      return NextResponse.json({ items: items.map(({ historyLinkId, ...item }) => item), total, page: Math.min(query.page, totalPages), pageSize, totalPages })
     }
-    const items = query.employmentStatus === 'ended'
-      ? await loadFormerEmployees(em, company)
-      : await loadActivePeople(em, company)
+    const items = await loadActivePeople(em, company)
 
     const filtered = query.search?.trim().length ? items.filter((item) => matchesSearch(item, query.search ?? '')) : items
     const sorted = sortItems(filtered, query.sort)
