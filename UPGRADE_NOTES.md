@@ -4,16 +4,25 @@
 
 Run `yarn db:migrate`. A user-owned channel (`communication_channels.user_id` set) now stores its credentials in its own `integration_credentials` row (new nullable column `credential_key`, the channel id) and reads and refreshes them only through `communication_channels.credentials_ref`. Before, all mailboxes of one user and provider shared one row, so connecting a second mailbox overwrote the first. Spec: `.ai/specs/2026-12-05-per-channel-mailbox-credentials.md`.
 
-**Users.** Channels of different mailboxes that already share a row are set to `requires_reauth`, inactive, with `credentials_ref` cleared and `last_error = credentials_shared_reconnect_required`. Reconnect each of them, including the one that still worked: the stored row holds only one mailbox's secrets and the database cannot tell whose. Channels that do not share a row keep working unchanged. Nothing else needs reconnecting.
+**Users.** A one-time migration affects only users who ever connected two different mailboxes of the same provider (for example two IMAP accounts), including a mailbox they later disconnected or deleted. All their channels of that provider that still hold credentials are set to `requires_reauth`, inactive, with `credentials_ref` cleared and `last_error = credentials_shared_reconnect_required`. Reconnect each of them, including one that still worked: the database cannot tell whose secrets a shared row holds, so some of these reconnects are precautionary. Everyone else keeps working unchanged. Channels without a mailbox address (Discord) count as different channels.
 
-**Operators.** Upgrade web, worker and scheduler processes together. Code from before this change cannot read the rows of mailboxes connected after it.
+**Operators.** Stop every web, worker and scheduler process of the previous version before the new version accepts connections; do not run a rolling upgrade. Previous code treats the new rows as duplicates of the user's shared row: a connect or token refresh there blanks them permanently. For the same reason, never roll back the code without first running the `integrations` down migration, which blanks and retires the per-channel rows; those mailboxes must then be connected again.
+
+Do not undo a channel disconnect made before the upgrade: undo restores the old reference to the shared row. Reconnect the mailbox instead.
 
 **Module authors.**
+- Channel providers that read a user-owned channel's credentials themselves must use `resolveChannelCredentials` (`communication_channels/lib/channel-credentials`).
 - `integrationCredentialsService.resolve/getRaw/save` no longer see instance rows, so they no longer return the credentials of a mailbox connected or reconnected after the upgrade. Read them with `resolveById(channel.credentialsRef, 'channel_<provider>', { tenantId, organizationId, userId })`.
 - New service methods: `resolveById`, `saveById`, `saveInstance`. A DI replacement of `integrationCredentialsService` must implement them, or user-owned channels get no credentials.
 - Pass the new optional `credentialsRef` to `refreshCredentialsIfNeeded` for user-owned channels; without it refreshed tokens are not stored.
 - `buildCredentialsFilter` now also filters on `credentialKey: null`.
 - Tenant-wide channels (`user_id` null) are unchanged.
+
+## MCP reports unavailable encryption separately from an expired session (#11701)
+
+An MCP `tools/call` whose `_sessionToken` cannot be verified because tenant encryption is unavailable now returns `code: ENCRYPTION_UNAVAILABLE` (audit outcome `error`) instead of `SESSION_EXPIRED` (`denied`). The call is still refused. Expired and revoked sessions, and the `x-om-session-token` header (HTTP 401), behave as before. Clients that treat every non-`SESSION_EXPIRED` code as fatal should treat this one as retryable.
+
+`lookupSessionApiKeyWithSecret` is a new export of `api_keys/services/apiKeyService` that reports `ok`, `rejected` or `unavailable`. `findSessionApiKeyWithSecret` is unchanged. Code that mocks or wraps the old function to affect the MCP HTTP server must target the new one.
 
 ## `createModuleQueue` rejects `enqueue` for an externally routed queue (#11711)
 
