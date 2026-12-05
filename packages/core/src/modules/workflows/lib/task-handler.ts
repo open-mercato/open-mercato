@@ -284,6 +284,7 @@ export async function completeUserTask(
       organizationId: scope.organizationId,
       status: { $in: ['PENDING', 'IN_PROGRESS'] },
       assignedTo: task.assignedTo ?? null,
+      assignedToRoles: task.assignedToRoles == null ? null : { $eq: task.assignedToRoles },
       claimedBy: task.claimedBy ?? null,
     },
     {
