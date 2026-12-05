@@ -603,7 +603,7 @@ STABLE: message attachments require participant access. A bridge leaks private f
 
 ## Eval regex (2026-11-15, #9160)
 
-STABLE config/verdicts: RE2. Bridge retains ReDoS. #9581 needs named human waiver. See `UPGRADE_NOTES.md`.
+STABLE config/verdicts: RE2. A bridge retains ReDoS. Named waiver pending (#9581). [Migration][up].
 
 ## 2026-12-03 — #11582
 
