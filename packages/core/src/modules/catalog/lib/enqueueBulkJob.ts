@@ -6,7 +6,8 @@ import type { ProgressService, ProgressServiceContext } from '../../progress/lib
 const logger = createLogger('catalog')
 
 type EnqueueBulkJobInput = {
-  queue: Pick<Queue<Record<string, unknown>>, 'name' | 'enqueue'>
+  queueName: string
+  getQueue: (name: string) => Pick<Queue<Record<string, unknown>>, 'enqueue'>
   payload: Record<string, unknown> & { progressJobId: string }
   progressService: ProgressService
   progressContext: ProgressServiceContext
@@ -14,17 +15,18 @@ type EnqueueBulkJobInput = {
 }
 
 export async function enqueueBulkJob({
-  queue,
+  queueName,
+  getQueue,
   payload,
   progressService,
   progressContext,
   failureMessage,
 }: EnqueueBulkJobInput): Promise<boolean> {
   try {
-    await queue.enqueue(payload)
+    await getQueue(queueName).enqueue(payload)
     return true
   } catch (enqueueError) {
-    const context = { queueName: queue.name, progressJobId: payload.progressJobId }
+    const context = { queueName, progressJobId: payload.progressJobId }
     logger.error('Catalog bulk job could not be queued', { ...context, err: enqueueError })
     getTelemetryRuntime()?.reportError(enqueueError, {
       module: 'catalog',

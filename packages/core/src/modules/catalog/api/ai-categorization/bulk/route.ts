@@ -146,7 +146,8 @@ export async function POST(req: Request) {
       'Bulk AI categorization could not be queued',
     )
     const queued = await enqueueBulkJob({
-      queue: getCatalogQueue(CATALOG_PRODUCT_AI_CATEGORIZE_QUEUE),
+      queueName: CATALOG_PRODUCT_AI_CATEGORIZE_QUEUE,
+      getQueue: getCatalogQueue,
       payload,
       progressService,
       progressContext: { tenantId: auth.tenantId, organizationId, userId: auth.sub },

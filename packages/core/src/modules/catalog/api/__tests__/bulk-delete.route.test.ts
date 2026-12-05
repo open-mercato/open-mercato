@@ -25,6 +25,7 @@ jest.mock('../../lib/bulkDelete', () => ({
 
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { getCatalogQueue } from '../../lib/bulkDelete'
 import { POST } from '../bulk-delete/route'
 
 function request(body: unknown) {
@@ -71,10 +72,15 @@ describe('catalog bulk-delete route — organization scoping', () => {
     )
   })
 
-  it('fails the progress job and answers 500 when the job cannot be queued', async () => {
+  it.each(['construction', 'enqueue'])('fails the progress job and answers 500 when queue %s fails', async (failure) => {
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home' })
     ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue(null)
-    enqueue.mockRejectedValueOnce(new Error('[internal] broker detail'))
+    const queueError = new Error('[internal] broker detail')
+    if (failure === 'construction') {
+      jest.mocked(getCatalogQueue).mockImplementationOnce(() => { throw queueError })
+    } else {
+      enqueue.mockRejectedValueOnce(queueError)
+    }
 
     const response = await POST(request({
       confirm: true,

@@ -2245,7 +2245,20 @@ export async function run(argv = process.argv) {
         run: async () => {
           try {
             const queues = [...new Set(getRegisteredCliWorkers().map((worker) => worker.queue))]
-            console.log(JSON.stringify(await describeQueueRouting(queues), null, 2))
+            const routing = await describeQueueRouting(queues)
+            console.log(JSON.stringify(routing, null, 2))
+            if (routing.selection.mode === 'npm') {
+              const externalQueues = routing.routes
+                .filter((route) => route.transport === routing.selection.packageName)
+                .map((route) => route.queueName)
+              if (externalQueues.length > 0) {
+                console.error(
+                  `Verify producers for external queues (${externalQueues.join(', ')}) before cutover. ` +
+                  'Publish with createRoutedQueueProducer. A createModuleQueue producer will reject enqueue; ' +
+                  'remove its route from QUEUE_ROUTES if it still uses the baseline producer.',
+                )
+              }
+            }
           } finally {
             await closeQueueProviders()
           }

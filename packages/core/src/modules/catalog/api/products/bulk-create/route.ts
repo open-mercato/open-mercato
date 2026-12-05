@@ -129,7 +129,8 @@ export async function POST(req: Request) {
 
   const { translate } = await resolveTranslations()
   const queued = await enqueueBulkJob({
-    queue: getCatalogQueue(CATALOG_PRODUCT_BULK_CREATE_QUEUE),
+    queueName: CATALOG_PRODUCT_BULK_CREATE_QUEUE,
+    getQueue: getCatalogQueue,
     payload: {
       progressJobId: progressJob.id,
       items,
