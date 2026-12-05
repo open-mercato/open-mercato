@@ -581,6 +581,7 @@ Neither adds copy: both reuse `api.errors.serviceUnavailable` and the components
   - Under `OM_KMS_DRIVER=open-mercato/vault` a misrouted 404 throws (503) instead of returning `null` and attempting a write.
   - `getWriteDek`, `requireWriteDek` and `encryptEntityPayload` stop returning the derived key when Vault is configured; their JSDoc ("until the strict write resolver ships") is updated.
   - New 503s on Vault+fallback installs during an outage (Edge Cases); the D54 exception for the `getDek` bridges; the deprecation warning log line.
+  - `createKmsService()` with a non-empty `VAULT_ADDR` and an empty `VAULT_TOKEN` returns `FallbackKmsService` (no write key) instead of the bare `DerivedKmsService`; `describeMode()` reports `vault+env-fallback` instead of `env-key` and the banner reports the configuration error (D64).
   - Output of `entities rotate-encryption-key --dry-run` ("no write key available (Vault key missing or unreachable)").
   - Surfaces Phase 2 shipped without a record and Phase 3 builds on: `KmsService.describeMode?`, the `KmsMode` type, `describeKmsMode`/`buildKmsBootBannerLines`/`writeKmsBootBanner`, `VaultKmsClient.isConfigured`/`preflight` with `VaultPreflightResult`, `runWithSealedReadsKept`, `isReadKeyUnavailable`.
 
