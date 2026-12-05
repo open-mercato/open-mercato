@@ -8,6 +8,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { enqueueBulkJob } from '../../../lib/enqueueBulkJob'
 import {
   CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS,
   resolveCatalogProgressService,
@@ -140,26 +141,22 @@ export async function POST(req: Request) {
         userId: auth.sub,
       },
     }
-    try {
-      await getCatalogQueue(CATALOG_PRODUCT_AI_CATEGORIZE_QUEUE).enqueue(payload)
-    } catch (enqueueError) {
-      await progressService
-        .failJob(
-          progressJob.id,
-          { errorMessage: translate('catalog.aiCategorization.bulk.errors.enqueueFailed', 'Bulk AI categorization could not be queued') },
-          { tenantId: auth.tenantId, organizationId, userId: auth.sub },
-        )
-        .catch((failError: unknown) => {
-          logger.error('catalog.ai_categorization.bulk.POST could not fail the orphaned progress job', {
-            progressJobId: progressJob.id,
-            err: failError,
-          })
-          getTelemetryRuntime()?.reportError(failError, {
-            module: 'catalog',
-            code: 'catalog.ai_categorization_bulk_fail_job_failed',
-          })
-        })
-      throw enqueueError
+    const enqueueFailureMessage = translate(
+      'catalog.aiCategorization.bulk.errors.enqueueFailed',
+      'Bulk AI categorization could not be queued',
+    )
+    const queued = await enqueueBulkJob({
+      queue: getCatalogQueue(CATALOG_PRODUCT_AI_CATEGORIZE_QUEUE),
+      payload,
+      progressService,
+      progressContext: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+      failureMessage: enqueueFailureMessage,
+    })
+    if (!queued) {
+      return NextResponse.json(
+        responseSchema.parse({ ok: false, progressJobId: progressJob.id, message: enqueueFailureMessage }),
+        { status: 500 },
+      )
     }
 
     return NextResponse.json(

@@ -2,6 +2,7 @@
 
 const createJob = jest.fn(async () => ({ id: '22222222-2222-4222-8222-222222222222' }))
 const enqueue = jest.fn(async () => undefined)
+const failJob = jest.fn(async () => undefined)
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -9,7 +10,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: (token: string) => (token === 'progressService' ? { createJob } : null),
+    resolve: (token: string) => (token === 'progressService' ? { createJob, failJob } : null),
   })),
 }))
 
@@ -67,6 +68,30 @@ describe('catalog bulk-delete route — organization scoping', () => {
       expect.objectContaining({
         scope: expect.objectContaining({ organizationId: 'org-selected', tenantId: 'tenant-1' }),
       }),
+    )
+  })
+
+  it('fails the progress job and answers 500 when the job cannot be queued', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home' })
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue(null)
+    enqueue.mockRejectedValueOnce(new Error('[internal] broker detail'))
+
+    const response = await POST(request({
+      confirm: true,
+      ids: ['11111111-1111-4111-8111-111111111111'],
+      scope: 'selected',
+    }))
+
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      progressJobId: '22222222-2222-4222-8222-222222222222',
+      message: 'The bulk operation could not be queued',
+    })
+    expect(failJob).toHaveBeenCalledWith(
+      '22222222-2222-4222-8222-222222222222',
+      { errorMessage: 'The bulk operation could not be queued' },
+      { tenantId: 'tenant-1', organizationId: 'org-home', userId: 'user-1' },
     )
   })
 
