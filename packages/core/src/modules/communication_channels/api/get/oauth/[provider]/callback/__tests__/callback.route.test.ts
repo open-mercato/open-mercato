@@ -169,6 +169,7 @@ describe('GET /api/communication_channels/oauth/[provider]/callback', () => {
     mockExchangeOAuthCode.mockResolvedValueOnce({
       credentials: { access_token: 'tok' },
       externalIdentifier,
+      initialChannelState: { cursor: 'at-connect' },
     })
     jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ id: 'saved-credentials' })
     const credentialsService = { save: jest.fn().mockResolvedValue(undefined) }
@@ -194,6 +195,7 @@ describe('GET /api/communication_channels/oauth/[provider]/callback', () => {
       externalIdentifier: externalIdentifier ?? null,
       scope: { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
       adoptUnidentifiedChannel,
+      initialChannelState: { cursor: 'at-connect' },
     }))
   })
 

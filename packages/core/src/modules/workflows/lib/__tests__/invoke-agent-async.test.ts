@@ -28,6 +28,7 @@ jest.mock('../workflow-executor', () => ({
 }))
 
 import {
+  executeActivity,
   executeInvokeAgent,
   INVOKE_AGENT_SIGNAL_NAME,
   type ActivityContext,
@@ -88,6 +89,26 @@ beforeEach(() => {
 })
 
 describe('executeInvokeAgent (enqueue + park)', () => {
+  it('does not retry an invoke-agent activity without a traceable principal', async () => {
+    const context = makeContext()
+    context.workflowInstance.metadata = {}
+    const em = { findOne: jest.fn().mockResolvedValue(null) } as unknown as EntityManager
+    const container = {
+      resolve: jest.fn((name: string) => name === 'em' ? em : {}),
+    } as unknown as AwilixContainer
+
+    const result = await executeActivity(em, container, {
+      activityId: 'invoke',
+      activityName: 'Invoke',
+      activityType: 'INVOKE_AGENT',
+      config: { agentId: 'claims.liability.policy_check', input: {}, onResult: { alwaysAsk: true } },
+      retryPolicy: { maxAttempts: 3, initialIntervalMs: 1, backoffCoefficient: 1, maxIntervalMs: 1 },
+    }, context)
+
+    expect(result).toMatchObject({ success: false, retryCount: 1, error: expect.stringContaining('no traceable user') })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
   it('enqueues an invoke_agent job and parks the step on the proposal-ready signal', async () => {
     const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
 

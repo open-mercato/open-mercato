@@ -6,7 +6,7 @@ Supersedes: .ai/specs/enterprise/implemented/SPEC-ENT-004-2026-02-19-sso-directo
 
 Extends: .ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md
 
-Status: Proposed for acceptance
+Status: Implemented (pending maintainer acceptance of the rollout default — see Implementation Status)
 
 Refs [#10684](https://github.com/open-mercato/open-mercato/issues/10684)
 
@@ -20,7 +20,8 @@ An organization administrator proves control of an email domain with a DNS TXT r
 | --- | --- | --- |
 | Existing active domains and recovery | Ship additive proof management before changing discovery. Gate the first discovery and initiation cutover on verified domains, tested independent recovery and a documented legacy-client migration decision. Historical domains start unverified. | The preparation-first rollout is recommended. Human maintainer acceptance remains required for retiring unsupported legacy calls and for the release scope. |
 | Anonymous sign-in | Offer verified SSO as a separate action. Keep local controls available and preserve current password authentication. A tenant selection narrows candidates. It does not establish account membership or authorization. | Proposed for review. This avoids requiring an anonymous account-existence signal. |
-| Legacy clients | Offer a temporary, default-off `OM_SSO_LEGACY_INITIATION` bridge for the existing configuration-ID request shape after verified discovery. | The bridge enforces the same ownership and scope checks as explicit bound initiation. |
+| Legacy clients | Offer a temporary, default-off `OM_SSO_LEGACY_INITIATION` bridge for the existing configuration-ID request shape after verified discovery. | The bridge enforces the same ownership and scope checks as explicit bound initiation. Supported window: the release that ships enforcement plus one minor release. |
+| SSO-only password policy | The built-in `POST /api/auth/login` handler does not consult `ssoRequired`; this spec preserves that behavior exactly and adds no SSO-only enforcement. | Resolved (review finding 3): deployment-specific restrictions keep their own enforcement point; acceptance SSO-D4a exercises direct password submission. |
 | Outstanding claims | Pending challenges have no exclusivity. The first currently valid proof wins the verified claim. Handle disputes through an audited platform-operator process with fresh proof, rather than an organization-level override. | Proposed for review. A change in ownership requires a separately authorized, audited action. |
 | Domain ownership enforcement | An unset or empty `OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION` enforces ownership at cutover. | Explicitly setting `true` preserves pre-cutover behavior for the SSO flows in this spec. |
 
@@ -199,9 +200,28 @@ In enforcement mode, `OM_SSO_LEGACY_INITIATION` defaults to off. Operators can e
 
 3.2 Record shipped version and verified release coverage in the issue and release records. Archive the spec only after the implementation is deployed and evidence is present.
 
+## Implementation Status
+
+Implemented on branch `sec/sso-assurance-domains` (2026-12-02) for #10684. Resolution of the review findings on spec PR #10805:
+
+1. **Recovery before the first cutover (major).** Phase 1 (proof management) and Phase 2 (enforcement) ship in one release, but the cutover is operator-controlled: `OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION=true` is the preparation mode (pre-cutover discovery, activation and `configId` initiation; proof management fully available; nothing auto-verified or removed). `UPGRADE_NOTES.md` and the Enterprise SSO guide carry the readiness checklist: inventory, a named operator who can reach SSO settings without SSO (password login is never hidden any more, so a local administrator is a working recovery route), verification on every instance, then clearing the flag. **The shipped default is enforcement on** (the security posture this spec requires); maintainer acceptance of that default versus a default-on compatibility window remains the open release decision, together with the legacy-initiation retirement window.
+2. **Exclusivity moved to verified claims (major).** Under enforcement `SsoConfigService.addDomain` and `activate` no longer call `assertActiveDomainAvailability`; activation requires at least one unreleased verified claim owned by the configuration for a domain it still lists. Uniqueness is the partial index `sso_domain_proofs_verified_domain_uq` (one verified, unreleased claim per normalized domain) plus a transactional re-check under the existing advisory locks; a losing verification receives the generic `409 sso.errors.domainVerificationConflict`. Deactivation retains claims; reactivation reuses them; domain removal, configuration deletion and operator release set `released_at`, after which routing needs a fresh proof. Covered by `services/__tests__/domain-verification.test.ts` (two active configurations requesting proof for the same candidate, retained claim across deactivation/reactivation, release) and `TC-SSO-009`.
+3. **Password policy (minor).** Stated explicitly above: `POST /api/auth/login` is unchanged and `ssoRequired` is not enforced by it. The login widget no longer hides password, remember-me or forgot-password; SSO is a separate action rendered by the widget itself (no change to the `auth.login:form` contract or `AuthOverride`).
+
+Implementation notes and deviations:
+
+- Proof record: `SsoDomainProof` / `sso_domain_proofs` with `challenge_issued_at` as the challenge version. The public TXT value is **re-derived** (HMAC over proof id, configuration, tenant, organization, domain and version with a dedicated HKDF key from `SSO_DOMAIN_VERIFICATION_SECRET` → `SSO_STATE_SECRET` → `JWT_SECRET`), so no raw or digested challenge is stored. Record name `_om-sso-challenge.<domain>`, value `om-sso-domain-verification=<token>`, 7-day validity, exact match over joined split TXT strings, at most 50 records, 5 s bounded lookup, DNS errors never establish ownership, one in-flight check per proof per process, route rate limits.
+- Optimistic locking for the operator edit is the challenge version: `POST .../domains/verify` accepts `challengeVersion`; a rotated or removed challenge returns `409 sso.errors.domainProofStale` and the UI reloads.
+- HRD binding: a 5-minute HMAC-signed handoff `{configId, domain, tenantId}`; initiation stores domain and tenant in the encrypted flow state and the callback re-runs the shared eligibility rule (`lib/domain-proofs.ts#findEligibleConfigForDomain`).
+- Operator release: `POST /api/sso/domains/release` (requires `sso.config.manage` and an authoritative `rbacService.loadAcl(...).isSuperAdmin`), mandatory reason, structured log and `sso.domain.released` event.
+- The tenant selector is the login page's existing `tenantId`; it narrows candidates only and is never treated as identity.
+- Not implemented: periodic re-verification (deferred by this spec) and a dedicated operator UI for release (API only).
+
+Integration coverage: `packages/enterprise/src/modules/sso/__integration__/api/TC-SSO-009-domain-ownership.spec.ts` (unverified claim never routes even when forced active, challenge issue + pending check, activation refusal, same domain listed by two configurations, verified owner routes with handoff, tenant narrowing, bare and foreign-handoff initiation refused, tenant-admin release refused, operator release). Existing fixtures seed verified proofs through the disposable database because a test cannot publish DNS.
+
 ## Final Compliance Report
 
-Design review covers scoped reads and writes, repository compatibility, additive database and API surfaces, guard reuse, localization, accessible keyboard operation, migration and integration coverage. The cutover and legacy initiation decision still requires human acceptance. No production migrations or authentication changes are included in this PR.
+Design review covers scoped reads and writes, repository compatibility, additive database and API surfaces, guard reuse, localization, accessible keyboard operation, migration and integration coverage. The cutover and legacy initiation decision still requires human acceptance. The implementation adds migration `Migration20261202110000_sso_domain_proofs` and changes SSO discovery, initiation and callback as described in Implementation Status.
 
 ## Changelog
 
@@ -212,3 +232,5 @@ Design review covers scoped reads and writes, repository compatibility, additive
 - 2026-11-27 — Specified a default-off bridge for legacy browser initiation and its verified-discovery requirement.
 
 - 2026-12-02 — Defined the deployment compatibility flag, empty enforcement default, and official documentation deliverables.
+
+- 2026-12-02 — Implemented (#10684): resolved the three review findings (operator-controlled cutover with compatibility mode and readiness checklist, exclusivity moved to verified claims with retention on deactivation, explicit unchanged password policy), chose deterministic challenge re-derivation, and recorded the shipped enforcement-on default for maintainer acceptance.

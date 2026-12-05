@@ -48,6 +48,7 @@ describe('database_usage API routes', () => {
       ok: true,
       auth: { sub: 'u1' } as never,
       ownerTenantId: 't1',
+      principalKind: 'interactive',
       container: { resolve: () => service } as never,
     })
 
@@ -63,6 +64,7 @@ describe('database_usage API routes', () => {
       ok: true,
       auth: { sub: 'u1' } as never,
       ownerTenantId: 't1',
+      principalKind: 'interactive',
       container: { resolve: () => service } as never,
     })
 
@@ -83,6 +85,7 @@ describe('database_usage API routes', () => {
       ok: true,
       auth: { sub: 'u1' } as never,
       ownerTenantId: 't1',
+      principalKind: 'interactive',
       container: { resolve: () => service } as never,
     })
 
@@ -111,6 +114,7 @@ describe('database_usage API routes', () => {
       ok: true,
       auth: { sub: 'u1' } as never,
       ownerTenantId: 't1',
+      principalKind: 'interactive',
       container: { resolve: () => service } as never,
     })
 
@@ -140,6 +144,7 @@ describe('database_usage API routes', () => {
       ok: true,
       auth: { sub: 'u1' } as never,
       ownerTenantId: 't1',
+      principalKind: 'interactive',
       container: { resolve: () => service } as never,
     })
 

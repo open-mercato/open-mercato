@@ -507,7 +507,7 @@ test('capability joins come from the example surface inventory, not from the top
       'src/modules/example/references/surface-inventory.json',
       'src/modules/example/references/surface-map.md',
       'src/providers/cache.ts',
-      'src/providers/kms.example.ts',
+      'src/providers/kms.ts',
       'src/providers/queue.example.ts',
     ],
   )

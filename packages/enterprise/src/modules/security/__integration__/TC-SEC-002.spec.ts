@@ -10,7 +10,7 @@ import {
   deleteUserFixture,
   enrollTotp,
   fetchJson,
-  generateTotpCode,
+  generateNextTotpCode,
   loginViaApi,
   setAuthCookie,
   verifyTotpChallenge,
@@ -224,7 +224,7 @@ for (const messages of outageLocales) {
       expect(await pending.json()).toMatchObject({ mfa_required: true, challenge_id: expect.any(String) })
       const codeInput = page.getByLabel(messages.code, { exact: true })
       await expect(codeInput).toBeVisible()
-      await codeInput.fill(generateTotpCode(secret))
+      await codeInput.fill(generateNextTotpCode(secret))
       await codeInput.press('Enter')
       await expect(page).toHaveURL(/\/backend(?:[/?#]|$)/)
     } finally {

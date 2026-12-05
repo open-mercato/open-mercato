@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 type FormValues = Record<string, unknown>
 type SubmitHandler = (values: FormValues) => Promise<void>
@@ -42,6 +43,7 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({
 }))
 
 jest.mock('../optimisticLock', () => ({
+  ...jest.requireActual('../optimisticLock'),
   handleSectionMutationError: (...args: unknown[]) => mockHandleConflict(...args),
 }))
 
@@ -74,7 +76,7 @@ jest.mock('@open-mercato/ui/primitives/select', () => {
     __esModule: true,
     Select: ({ children }: ChildrenProps) => <div>{children}</div>,
     SelectTrigger: ({ children, ...props }: TriggerProps) => (
-      <button type="button" role="combobox" {...props}>
+      <button type="button" role="combobox" aria-controls="test-options" aria-expanded={false} {...props}>
         {children}
       </button>
     ),
@@ -192,54 +194,57 @@ describe('LineItemDialog conflict recovery', () => {
     expect(payloads[2]).toEqual(payloads[0])
   })
 
-  it.each(['order', 'quote'] as const)('retries one rejected %s write with the authoritative parent version after Keep Mine', async (kind) => {
-    const staleVersion = '2026-11-04T06:00:00.000Z'
-    const currentVersion = '2026-11-04T06:01:00.000Z'
-    let resolutionArmed = true
-    mockTriggerEvent.mockImplementation(async (event: string) => {
-      if (event !== 'onBeforeSave') return { ok: true }
-      if (!resolutionArmed) return { ok: false, message: 'Record conflict detected' }
-      resolutionArmed = false
-      return { ok: true, requestHeaders: { 'x-om-record-lock-resolution': 'accept_mine',
-        'x-om-record-lock-kind': `sales.${kind}`, 'x-om-record-lock-resource-id': 'doc-1' } }
+  it.each(['order', 'quote'] as const)('preserves the %s draft when the reviewed version is stale on retry', async (kind) => {
+    const loadedVersion = '2026-11-04T06:00:00.000Z'
+    const reviewedVersion = '2026-11-04T06:01:00.000Z'
+    const laterVersion = '2026-11-04T06:02:00.000Z'
+    const conflict = Object.assign(new Error('record_modified'), {
+      status: 409,
+      body: {
+        error: 'record_modified',
+        code: 'optimistic_lock_conflict',
+        currentUpdatedAt: laterVersion,
+        expectedUpdatedAt: reviewedVersion,
+      },
     })
-    const observedHeaders: Record<string, string>[] = []
     mockCreateCrud.mockImplementation(async () => {
-      observedHeaders.push({ ...mockRequestHeaders })
-      if (mockRequestHeaders['x-om-ext-optimistic-lock-expected-updated-at'] === staleVersion) {
-        throw Object.assign(new Error('record_modified'), {
-          status: 409,
-          body: {
-            error: 'record_modified', code: 'optimistic_lock_conflict',
-            currentUpdatedAt: currentVersion, expectedUpdatedAt: staleVersion,
-          },
-        })
-      }
-      return { ok: true }
+      expect(mockRequestHeaders[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(reviewedVersion)
+      throw conflict
     })
     const onOpenChange = jest.fn()
     render(<LineItemDialog open kind={kind} documentId="doc-1" currencyCode="PLN"
-      documentUpdatedAt={staleVersion}
+      documentUpdatedAt={loadedVersion}
       organizationId="org-1" tenantId="tenant-1" onOpenChange={onOpenChange} />)
-    fireEvent.change(screen.getByRole('textbox', { name: 'Line name' }), { target: { value: 'Karta B' } })
-    const form = document.getElementById(`record-lock:sales.${kind}:doc-1`) as HTMLFormElement
-    await act(async () => { form.requestSubmit() })
-    await waitFor(() => expect(mockCreateCrud).toHaveBeenCalledTimes(2))
-    expect(mockTriggerEvent).toHaveBeenCalledTimes(1)
-    expect(mockTriggerEvent).toHaveBeenCalledWith('onBeforeSave', expect.any(Object), {
-      formId: `record-lock:sales.${kind}:doc-1`, resourceKind: `sales.${kind}`, resourceId: 'doc-1',
+    const draft = screen.getByRole('textbox', { name: 'Line name' })
+    fireEvent.change(draft, { target: { value: 'Karta B' } })
+    await act(async () => {
+      await expect(mockWithHeaders({
+        'x-om-record-lock-resolution': 'accept_mine',
+        'x-om-record-lock-kind': `sales.${kind}`,
+        'x-om-record-lock-resource-id': 'doc-1',
+        'x-om-record-lock-conflict-id': 'reviewed-conflict',
+        [OPTIMISTIC_LOCK_HEADER_NAME]: reviewedVersion,
+      }, async () => capturedSubmit?.(customLineValues('Karta B')))).rejects.toBe(conflict)
     })
-    const resolutionHeaders = {
-      'x-om-record-lock-resolution': 'accept_mine',
-      'x-om-record-lock-kind': `sales.${kind}`,
-      'x-om-record-lock-resource-id': 'doc-1',
-    }
-    expect(observedHeaders).toEqual([staleVersion, currentVersion].map((version) => ({
-      ...resolutionHeaders,
-      'x-om-ext-optimistic-lock-expected-updated-at': version,
-    })))
-    expect(mockCreateCrud.mock.calls[1]?.[1]).toEqual(mockCreateCrud.mock.calls[0]?.[1])
-    expect(onOpenChange).toHaveBeenCalledWith(false)
+    expect(mockCreateCrud).toHaveBeenCalledTimes(1)
+    expect(draft).toHaveValue('Karta B')
+    expect(onOpenChange).not.toHaveBeenCalled()
   })
 
+  it('refuses to submit an accepted resolution without a reviewed parent version', async () => {
+    mockCreateCrud.mockResolvedValue({ ok: true })
+    render(<LineItemDialog open kind="order" documentId="doc-1" currencyCode="PLN"
+      documentUpdatedAt="2026-11-04T06:00:00.000Z"
+      organizationId="org-1" tenantId="tenant-1" onOpenChange={jest.fn()} />)
+
+    await act(async () => {
+      await expect(mockWithHeaders({
+        'x-om-record-lock-resolution': 'accept_mine',
+        'x-om-record-lock-kind': 'sales.order',
+        'x-om-record-lock-resource-id': 'doc-1',
+        'x-om-record-lock-conflict-id': 'reviewed-conflict',
+      }, async () => capturedSubmit?.(customLineValues('Karta B')))).rejects.toThrow('Could not confirm conflict details')
+    })
+    expect(mockCreateCrud).not.toHaveBeenCalled()
+  })
 })
