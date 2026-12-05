@@ -8,7 +8,7 @@ import type { AiToolDefinition, McpServerConfig, McpToolDefinition } from '../ty
 
 const mockRegisteredTools = new Map<string, McpToolDefinition>()
 const mockFindApiKeyBySecret = jest.fn()
-const mockFindSessionApiKeyWithSecret = jest.fn()
+const mockLookupSessionApiKey = jest.fn()
 const mockKnownAgents = new Set<string>()
 let mockDispatcher: { owns: (agentId: string) => boolean; isAvailable: () => Promise<boolean>; runObject: () => void } | null =
   null
@@ -28,10 +28,20 @@ jest.mock('../tool-loader', () => ({
   loadAllModuleTools: jest.fn(),
   indexToolsForSearch: jest.fn(),
 }))
+jest.mock('@open-mercato/core/modules/api_keys/services/sessionKeyRoles', () => ({
+  resolveVerifiedSessionKeyUserId: async (_em: unknown, key: { sessionUserId?: string | null }) =>
+    key.sessionUserId ?? null,
+}))
 jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
   findApiKeyBySecret: (...args: unknown[]) => mockFindApiKeyBySecret(...args),
-  findSessionApiKeyWithSecret: (...args: unknown[]) => mockFindSessionApiKeyWithSecret(...args),
+  lookupSessionApiKeyWithSecret: (...args: unknown[]) => mockLookupSessionApiKey(...args),
 }))
+
+jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
+  isStaffTenantActive: jest.fn(async () => true),
+}))
+
+const originalDelegationKey = process.env.MCP_SERVER_API_KEY
 
 type AclFixture = { features: string[]; isSuperAdmin: boolean }
 
@@ -104,10 +114,11 @@ async function listTools(
 
 describe('MCP HTTP server — tools/list filtered per principal', () => {
   beforeEach(() => {
+    process.env.MCP_SERVER_API_KEY = SERVER_SECRET
     mockRegisteredTools.clear()
     aclBySubject.clear()
     mockFindApiKeyBySecret.mockReset()
-    mockFindSessionApiKeyWithSecret.mockReset()
+    mockLookupSessionApiKey.mockReset()
     mockKnownAgents.clear()
     mockKnownAgents.add('catalog.catalog_assistant')
     mockDispatcher = null
@@ -129,19 +140,22 @@ describe('MCP HTTP server — tools/list filtered per principal', () => {
         ? { id: SERVER_KEY_ID, tenantId: 'tenant-1', organizationId: 'org-1', createdBy: 'user-1', keyPrefix: 'omk_serv' }
         : null,
     )
-    mockFindSessionApiKeyWithSecret.mockImplementation(async (_em: unknown, token: string) =>
+    mockLookupSessionApiKey.mockImplementation(async (_em: unknown, token: string) =>
       token === SESSION_TOKEN
         ? {
+            status: 'ok',
             key: { id: SESSION_KEY_ID, tenantId: 'tenant-1', organizationId: 'org-1', sessionUserId: 'user-2' },
             secret: 'omk_session_secret',
           }
-        : null,
+        : { status: 'rejected' },
     )
     aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['customers.*'], isSuperAdmin: false })
     aclBySubject.set(`api_key:${SESSION_KEY_ID}`, { features: ['catalog.products.view'], isSuperAdmin: false })
   })
 
   afterEach(async () => {
+    if (originalDelegationKey === undefined) delete process.env.MCP_SERVER_API_KEY
+    else process.env.MCP_SERVER_API_KEY = originalDelegationKey
     if (activeServer) {
       await new Promise<void>((resolve) => activeServer?.close(() => resolve()))
       activeServer = null
@@ -153,6 +167,15 @@ describe('MCP HTTP server — tools/list filtered per principal', () => {
     const result = await listTools(baseUrl)
     expect(result.status).toBe(200)
     expect(result.names).toEqual(['context_whoami', 'customers.list_people', 'customers.update_person'])
+  })
+
+  it('refuses a session header presented with an unrelated transport key', async () => {
+    process.env.MCP_SERVER_API_KEY = 'different-configured-key'
+    const baseUrl = await startHandler({ ...DEFAULT_MCP_EXPOSURE_CONFIG })
+    const result = await listTools(baseUrl, { 'x-om-session-token': SESSION_TOKEN })
+
+    expect(result.status).toBe(401)
+    expect(result.names).toEqual([])
   })
 
   it('narrows the list to the session user ACL when the session token header is sent', async () => {
@@ -199,6 +222,21 @@ describe('MCP HTTP server — tools/list filtered per principal', () => {
     const baseUrl = await startHandler(exposureConfig)
     const result = await listTools(baseUrl)
     expect(result.names).toEqual(['customers.list_people'])
+  })
+
+  it.each([false, true])('lists Code Mode execution only with explicit direct mode (%s)', async (explicitMode) => {
+    registerTool({ name: 'search' })
+    registerTool({
+      name: 'execute',
+      isMutation: true,
+      mcp: { approvalMode: 'refuse', explicitDirectOnly: true },
+    })
+    const baseUrl = await startHandler(resolveMcpExposureConfig(explicitMode ? { OM_MCP_MUTATION_MODE: 'direct' } : {}))
+    const result = await listTools(baseUrl)
+
+    expect(result.names).toContain('search')
+    expect(result.names).toContain('customers.list_people')
+    expect(result.names.includes('execute')).toBe(explicitMode)
   })
 
   it('hides mutation tools when the mutation mode is deny', async () => {

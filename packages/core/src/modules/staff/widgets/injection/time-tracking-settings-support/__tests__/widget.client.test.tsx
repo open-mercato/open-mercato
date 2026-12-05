@@ -4,7 +4,7 @@
 import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
-import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
+import { deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import SupportSettingsTab from '../widget.client'
@@ -32,6 +32,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeDetail: () => ({ tenantId: 'tenant-a' }),
   useOrganizationScopeVersion: () => 1,
 }))
 
@@ -180,6 +181,21 @@ beforeEach(() => {
   mockSurfaceConflict.mockImplementation(() => false)
 })
 
+it('writes only the reference prefix for the tenant whose settings are displayed', async () => {
+  previews = [snapshot({ projectId: PROJECT_X, version: VERSION_X })]
+  renderTab()
+  fireEvent.change(await screen.findByLabelText('Reference prefix'), { target: { value: 'HELP' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+  await waitFor(() => expect(mockApiCall).toHaveBeenCalledWith(
+    '/api/staff/timesheets/settings?changedKeys=support.referencePrefix&expectedTenantId=tenant-a',
+    expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({ support: { referencePrefix: 'HELP' } }),
+    }),
+  ))
+})
+
 describe('support routing settings optimistic lock', () => {
   it('reads rule versions from the preview snapshot instead of a separate request', async () => {
     previews = [snapshot({ projectId: PROJECT_X, version: VERSION_X })]
@@ -199,6 +215,38 @@ describe('support routing settings optimistic lock', () => {
     const [, body, options] = mockUpdateCrud.mock.calls[0]
     expect(body).toEqual({ id: BILLING_RULE, isActive: false })
     expect(options?.headers).toEqual(buildOptimisticLockHeader(VERSION_X))
+  })
+
+  it('prevents a second rule action until the toggle returns the refreshed version', async () => {
+    previews = [snapshot({ projectId: PROJECT_X, version: VERSION_X })]
+    let finishUpdate!: () => void
+    const pending = new Promise<void>((resolve) => { finishUpdate = resolve })
+    const update = mockUpdateCrud.getMockImplementation()!
+    mockUpdateCrud.mockImplementationOnce(async (...args) => {
+      await pending
+      return update(...args)
+    })
+    renderTab()
+    fireEvent.click(await screen.findByRole('switch', { name: 'Active' }))
+    const deletion = screen.getByRole('button', { name: 'Delete' })
+    expect(deletion).toBeDisabled()
+    fireEvent.click(deletion)
+    expect(deleteCrud).not.toHaveBeenCalled()
+
+    let finishRefresh!: () => void
+    const refresh = new Promise<void>((resolve) => { finishRefresh = resolve })
+    mockReadApiResult.mockImplementationOnce(async () => {
+      await refresh
+      return snapshot({ projectId: PROJECT_X, version: VERSION_Y }) as never
+    })
+    await act(async () => { finishUpdate() })
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
+    await act(async () => { finishRefresh() })
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(deleteCrud).toHaveBeenCalledWith(
+      'staff/timesheets/support-routing-rules', BILLING_RULE,
+      expect.objectContaining({ headers: buildOptimisticLockHeader(VERSION_Y) }),
+    ))
   })
 
   it('rebases an open edit dialog onto the refreshed values and token after a conflict', async () => {
