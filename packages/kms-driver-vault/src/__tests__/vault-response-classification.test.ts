@@ -52,6 +52,7 @@ const breakerOpeningCases: Array<[string, () => Response, VaultKmsErrorCode]> = 
   ['404 no handler for route', () => recorded(vault222Responses.noHandlerForRoute), 'bad_route'],
   ['404 KV v2 invalid path warning', () => recorded(vault222Responses.kvV2InvalidPath), 'bad_route'],
   ['404 with an unknown error', () => json(404, { errors: ['something else'] }), 'bad_route'],
+  ['404 with an empty JSON object (a proxy, not Vault)', () => json(404, {}), 'bad_route'],
   ['404 with a body that is not JSON', () => new Response('<html>not found</html>', { status: 404 }), 'bad_route'],
 ]
 

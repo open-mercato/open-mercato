@@ -12,8 +12,10 @@ export type FakeVault = {
   setCapabilities(capabilities: string[]): void
   setAcceptedToken(token: string): void
   deleteKey(tenantId: string, opts?: { destroyed?: boolean }): void
+  restoreKey(tenantId: string): void
   requestCount(): number
   keyRequestCount(): number
+  keyWriteCount(): number
   keyFor(tenantId: string): string | null
   keyIds(): string[]
   close(): Promise<void>
@@ -50,6 +52,7 @@ export async function startFakeVault(): Promise<FakeVault> {
   let capabilities = ['create', 'read', 'update']
   let requests = 0
   let keyRequests = 0
+  let keyWrites = 0
 
   const server = createServer(async (req, res) => {
     requests += 1
@@ -87,6 +90,7 @@ export async function startFakeVault(): Promise<FakeVault> {
       return reply(res, 200, { data: { data: { key: stored.key } } })
     }
     if (req.method === 'POST') {
+      keyWrites += 1
       const body = JSON.parse(await readBody(req)) as { data?: { key?: string }; options?: { cas?: number } }
       if (body.options?.cas === 0 && stored) return replyRecorded(res, vault222Responses.casConflict)
       if (!body.data?.key) return reply(res, 400, { errors: ['missing key'] })
@@ -110,7 +114,12 @@ export async function startFakeVault(): Promise<FakeVault> {
       const stored = keys.get(tenantId)
       if (stored) stored.deleted = { destroyed: opts?.destroyed === true }
     },
+    restoreKey: (tenantId) => {
+      const stored = keys.get(tenantId)
+      if (stored) stored.deleted = null
+    },
     requestCount: () => requests,
+    keyWriteCount: () => keyWrites,
     keyRequestCount: () => keyRequests,
     keyFor: (tenantId) => {
       const stored = keys.get(tenantId)

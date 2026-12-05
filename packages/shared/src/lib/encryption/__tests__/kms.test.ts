@@ -233,7 +233,7 @@ describe('kms self-healing circuit breaker (#2661)', () => {
       const method = (init?.method || 'GET').toUpperCase()
       if (method === 'GET') {
         // KV v2 returns 404 for a not-yet-created tenant key — Vault is reachable.
-        return Promise.resolve({ ok: false, status: 404, json: async () => ({}) })
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({ errors: [] }) })
       }
       return Promise.resolve({ ok: true, status: 200, json: async () => ({}) })
     })

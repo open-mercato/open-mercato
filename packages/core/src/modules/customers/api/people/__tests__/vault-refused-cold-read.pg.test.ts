@@ -220,6 +220,8 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
     }))
     expect(created.status).toBe(201)
     const { id } = (await created.json()) as { id: string }
+    const [stored] = await seeded.orm.em.getConnection().execute('select display_name from customer_entities where id = ?', [id])
+    const ciphertext = String(stored.display_name)
 
     vault?.setAcceptedToken('rotated-token')
     let now = Date.now()
@@ -231,18 +233,55 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
         { params: { id } },
       ))
       expect(denied.status).toBe(503)
+      const deniedBody = JSON.stringify(await denied.json())
+      expect(deniedBody).toContain('ENCRYPTION_UNAVAILABLE')
+      expect(deniedBody).not.toContain(ciphertext)
 
       vault?.setAcceptedToken(vault.token)
       now += 600_000
+      const keyRequestsBeforeRecovery = vault?.keyRequestCount() ?? 0
       const recovered = await answerLikeTheDispatcher(() => GET_DETAIL(
         new Request(`http://localhost/api/customers/people/${id}`),
         { params: { id } },
       ))
       expect(recovered.status).toBe(200)
       expect(JSON.stringify(await recovered.json())).toContain('Tom Token')
+      expect(vault?.keyRequestCount()).toBe(keyRequestsBeforeRecovery + 1)
     } finally {
       clock.mockRestore()
       vault?.setAcceptedToken(vault.token)
     }
+  }, 60_000)
+
+  it.each([false, true])('a deleted tenant key (destroyed: %s) is key_deleted: a create answers 503, no key is created, the breaker stays closed, no write request and a fixed read cost per write', async (destroyed) => {
+    vault?.setMode('up')
+    const seeded = await startAppProcess()
+    await seeded.kms.createTenantDek(scope.tenantId)
+    const originalKey = vault?.keyFor(scope.tenantId)
+    expect(originalKey).toBeTruthy()
+    vault?.deleteKey(scope.tenantId, { destroyed })
+    const refused = await startAppProcess()
+    const keyWritesBefore = vault?.keyWriteCount() ?? 0
+    const before = await refused.orm.em.getConnection().execute('select count(*)::int as count from customer_entities where tenant_id = ?', [scope.tenantId])
+
+    for (const attempt of [1, 2]) {
+      const keyRequestsBefore = vault?.keyRequestCount() ?? 0
+      const rejected = await POST(new Request('http://localhost/api/customers/people', {
+        method: 'POST',
+        body: JSON.stringify({ firstName: 'Del', lastName: 'Eted', displayName: `Del Eted ${destroyed} ${attempt}` }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(rejected.status).toBe(503)
+      expect(await rejected.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+      expect(vault?.keyRequestCount()).toBe(keyRequestsBefore + 2)
+      expect(refused.kms.isHealthy()).toBe(true)
+    }
+    expect(vault?.keyWriteCount()).toBe(keyWritesBefore)
+
+    const after = await refused.orm.em.getConnection().execute('select count(*)::int as count from customer_entities where tenant_id = ?', [scope.tenantId])
+    expect(Number(after[0].count)).toBe(Number(before[0].count))
+    expect(vault?.keyFor(scope.tenantId)).toBeNull()
+    vault?.restoreKey(scope.tenantId)
+    expect(vault?.keyFor(scope.tenantId)).toBe(originalKey)
   }, 60_000)
 })

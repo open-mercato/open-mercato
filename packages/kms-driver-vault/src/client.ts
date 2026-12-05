@@ -120,8 +120,7 @@ function classifyNotFoundBody(body: unknown): VaultNotFoundKind {
   }
   if (containsText(record.errors, NO_HANDLER_FOR_ROUTE)) return 'bad_route'
   if (containsText(record.warnings, KV_V2_INVALID_PATH_WARNING)) return 'bad_route'
-  if (record.errors === undefined || (Array.isArray(record.errors) && record.errors.length === 0)) return 'absent'
-  return 'bad_route'
+  return Array.isArray(record.errors) && record.errors.length === 0 ? 'absent' : 'bad_route'
 }
 
 async function readJsonBody(res: Response, signal: AbortSignal): Promise<unknown> {
@@ -131,6 +130,11 @@ async function readJsonBody(res: Response, signal: AbortSignal): Promise<unknown
     if (signal.aborted) throw err
     return null
   }
+}
+
+async function discardBody(res: Response): Promise<null> {
+  await res.body?.cancel().catch(() => undefined)
+  return null
 }
 
 const NOOP_LOGGER: VaultKmsLogger = { info: () => undefined, warn: () => undefined }
@@ -305,7 +309,7 @@ export class VaultKmsClient {
           signal: requestSignal,
         })
         if (!res.ok) {
-          const body = res.status === 404 ? await readJsonBody(res, requestSignal) : null
+          const body = res.status === 404 ? await readJsonBody(res, requestSignal) : await discardBody(res)
           return this.classifyFailedRead(path, res.status, body)
         }
         const body = await res.json() as VaultReadResponse
