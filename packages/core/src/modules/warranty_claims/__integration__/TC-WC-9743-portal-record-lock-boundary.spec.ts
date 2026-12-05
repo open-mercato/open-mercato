@@ -97,8 +97,6 @@ async function runCleanup(steps: Array<() => Promise<unknown>>): Promise<void> {
 }
 
 test.describe('TC-WC-9743: feature-gated injected widgets are excluded outside backend chrome', () => {
-  test.describe.configure({ timeout: 180_000 })
-
   test('portal-only buyer posts a claim comment without dispatching the staff record-locking widget', async ({ browser, request }, testInfo) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
     const adminToken = await getAuthToken(request, 'admin')

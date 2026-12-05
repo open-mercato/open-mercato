@@ -50,7 +50,6 @@ test.describe('TC-AI-INJECT-010: portal AiChat injection', () => {
   });
 
   test('profile Ask AI trigger renders for a portal.account.manage customer and stays hidden without it (#9743)', async ({ browser, request }, testInfo) => {
-    test.setTimeout(120_000);
     const adminToken = await getAuthToken(request, 'admin');
     const { tenantId, organizationId } = getTokenContext(adminToken);
     const baseURL = testInfo.project.use.baseURL!;
