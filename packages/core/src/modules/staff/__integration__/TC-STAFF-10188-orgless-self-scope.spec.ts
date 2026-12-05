@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, retryApiKeyVerification, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import {
   createRoleFixture,
   createUserFixture,
@@ -70,7 +70,8 @@ async function call(
   path: string,
   options: { data?: unknown; selectedOrgId?: string } = {},
 ) {
-  return request.fetch(path, { method, headers: buildHeaders(credential, options.selectedOrgId), data: options.data })
+  const send = () => request.fetch(path, { method, headers: buildHeaders(credential, options.selectedOrgId), data: options.data })
+  return credential.kind === 'apiKey' ? retryApiKeyVerification(send) : send()
 }
 
 async function listEntryIds(
