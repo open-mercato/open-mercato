@@ -42,7 +42,7 @@ The Open Questions gate was answered with conservative defaults because this spe
 | Q3 | Where does the text "what is lost without the peer" live? | An i18n key `<moduleId>.optionalRequires.<peerId>` in the declaring module's locale files. The coupling check requires it for every `optionalRequires` entry. | No further change to `ModuleInfo`, the text is translatable, and the CLI reads the `en` value statically. | ok |
 | Q4 | Which rules block? | R1 (declaration) and R5 (direction) block from day one against a committed baseline. R2 (guard evidence) blocks from day one, because every `optionalRequires` entry is new. R4 (test metadata) blocks for modules in shipped presets once Phase 2 lands and is advisory elsewhere. | `yarn check:pagination-capped` and `yarn check:time-bombs:fail` are the precedents: a script, an allowlist file and a dedicated CI step. | ok |
 | Q5 | How are presets booted, and when? | A real standalone scaffold through Verdaccio, in a preset mode of `scripts/test-create-app-integration.ts`. A new workflow runs it nightly on `main`, on pull requests that touch preset definitions or module metadata, and on manual dispatch. | The failures happen in standalone apps built from compiled packages. Pull requests that change module code are covered by the static check; the boot suite is the behavioral backstop. | ok |
-| Q6 | Which permission guards the Modules page? | The existing `configs.system_status.view`. | No new FROZEN feature ID and no ACL sync for existing tenants. | ok |
+| Q6 | Which permission guards the Modules page? | A dedicated `configs.modules.view` feature, granted to superadmins by default. | This leaves System status access in place for tenant admins and allows explicit delegation through RBAC. | Confirmed by the maintainer on #11257. |
 | Q7 | Does anything name a module that is not enabled at request time? | No. Neither the API dispatcher nor `apiCall` changes. | A path-prefix guess is unreliable (`api_docs` serves `/api/version`), and the dispatcher has a byte-identical template mirror. `module doctor` covers the need. | ok |
 | Q8 | How does this relate to per-tenant module availability (PR #7148)? | This spec covers deployment-level enablement only. UI that depends on a peer module gates on one of the peer's features, which composes with #7148 because both mechanisms deny the peer's features. | A module can be enabled in the deployment and unavailable for one tenant. | ok |
 | Q9 | Who owns the module index, the resolver and the preset closure test? | The module-sets spec owns the index and the resolver. Whichever work lands first creates `packages/cli/src/lib/module-index.ts` in the shape that spec defines and replaces the regex closure test; the other extends it. Both specs carry a changelog note. | One enumeration of installed modules, one closure algorithm, one preset test. | ok |
@@ -203,7 +203,7 @@ The rule engine reads the value from `extension-points.ts` with the static reade
 
 `scripts/test-create-app-integration.ts` gains a preset mode, `--preset <id>`. In that mode it passes the preset to `create-mercato-app` and skips the steps that only make sense for `classic`: adding the enterprise dependency, the `OM_ENABLE_ENTERPRISE_MODULES*` flags and the example-module activation. It builds once, initializes and starts the app, and sets `OM_PRESET_BOOT=<id>`. For each of `empty`, `crm` and `wms` it runs three layers:
 
-1. **The backend crawl**, `TC-CONF-007`, in `packages/core/src/modules/configs/__integration__/` (`configs` is in every preset). Its metadata declares `requiredEnvVars: ['OM_PRESET_BOOT']`, so the normal integration job never runs it. It signs in as the admin, reads `groups`, `settingsSections` and `profileSections` from `/api/auth/admin/nav`, opens every listed page, and fails on an `/api/**` response with status `404` or `5xx`, an uncaught page error, or a console error outside a short allowlist.
+1. **The backend crawl**, `TC-CONF-8784`, in `packages/core/src/modules/configs/__integration__/` (`configs` is in every preset). Its metadata declares `requiredEnvVars: ['OM_PRESET_BOOT']`, so the normal integration job never runs it. It signs in as the admin, reads `groups`, `settingsSections` and `profileSections` from `/api/auth/admin/nav`, opens every listed page, and fails on an `/api/**` response with status `404` or `5xx`, an uncaught page error, or a console error outside a short allowlist.
 2. **Preset golden paths**, one spec per preset, also gated on `OM_PRESET_BOOT`. Each performs the preset's primary user actions and creates fixtures only through the APIs of modules in the preset. For `crm` (`TC-CRM-8784` in `customers/__integration__/`): create a company, a person and a deal; move the deal to another stage; mark it lost with a reason; schedule an activity and add every offered link type; open the dictionary entries editor; open the communication-channels profile page. For `empty`: create a role and a user, upload an organization logo, open global search. For `wms`: the primary flow of `catalog`, `sales` and `wms`, defined in the Phase 1 PR.
 3. **The module suites.** The standard discovered integration suite runs for the preset. Specs are excluded by their `dependsOnModules` metadata when a module is absent.
 
@@ -277,7 +277,7 @@ Both are static: they read `src/modules.ts`, installed package sources and modul
 - `module doctor` prints six groups, each finding with its file and line where one exists:
   1. Kernel modules that are not enabled.
   2. Missing hard dependencies, including transitive ones in a single run.
-  3. Inactive optional capabilities, each with the capability text and the exact `yarn mercato module enable <package> --module <id>` command.
+  3. Inactive optional capabilities, each with the capability text and the exact enable command when the provider is installed. It offers install guidance for locators whose packages are absent.
   4. Undeclared references and upstream references to modules that are not enabled.
   5. Hosts with fewer contributions than `minContributions`.
   6. Dangling references.
@@ -301,7 +301,7 @@ The blocking form runs as its own step in `.github/workflows/ci.yml`, next to `y
 
 `GET /api/configs/modules` in `packages/core/src/modules/configs/api/modules/route.ts`.
 
-- `metadata`: `GET: { requireAuth: true, requireFeatures: ['configs.system_status.view'] }`. The route exports `openApi`.
+- `metadata`: `GET: { requireAuth: true, requireFeatures: ['configs.modules.view'] }`. The route exports `openApi`.
 - No query parameters and no request body.
 - `200` response, with its zod schema beside the other configs schemas in `configs/api/openapi.ts`:
 
@@ -342,7 +342,7 @@ export function useModuleEnabled(moduleId: string): boolean | null
 
 ## UI/UX
 
-**Modules page** — `/backend/config/modules`, in the System group of settings next to System status, guarded by `configs.system_status.view`.
+**Modules page** — `/backend/config/modules`, in the System group of settings next to System status, guarded by `configs.modules.view`. The default tenant admin and employee roles do not receive this permission.
 
 ```text
 Modules                                   [ ] Only modules with inactive integrations
@@ -350,7 +350,7 @@ Modules                                   [ ] Only modules with inactive integra
 | Module                | Requires                | Optional integrations      | Required by |
 +-----------------------+-------------------------+----------------------------+-------------+
 | Customers             | progress, dictionaries, | staff       (inactive)     | sales, wms  |
-| customers             | feature_toggles         | resources   (inactive)     |             |
+| customers             | feature_toggles         | ✓ communication_channels |             |
 | Communication channels| progress                | scheduler   (inactive)     | -           |
 +-----------------------+-------------------------+----------------------------+-------------+
   v Communication channels
@@ -359,7 +359,7 @@ Modules                                   [ ] Only modules with inactive integra
 ```
 
 - The list is a `DataTable` with `extensionTableId` `configs.modules`, declared as a host in `configs/extension-points.ts`. It is paginated on the client with a page size of 50, uses the table's expandable rows, and has no export, perspective or row actions.
-- Each optional peer is a `StatusBadge` (active or inactive) using semantic status tokens. The expanded row shows the capability text and a copyable command; the copy control is an `IconButton` with an `aria-label`.
+- Each optional peer is a `StatusBadge`. Active integrations show a check icon with a localized accessible name next to the module ID. Inactive integrations retain the localized Inactive text. The expanded row shows the capability text and a copyable command; the copy control is an `IconButton` with an `aria-label`.
 - Loading and failure use `LoadingMessage` and `ErrorMessage`. The filter with no match uses the table's empty state. The table itself is never empty.
 - The page has no write action and therefore no dialog, no `useGuardedMutation` and no optimistic locking.
 
@@ -418,14 +418,31 @@ All changes are additive except the E1 fix (#8801), which deprecates one import 
 | 4. Import paths (STABLE) | New `@open-mercato/ui/backend/modules/useModuleEnabled`. E1 (#8801): `backfillDealLossReasonDictionary` and `BackfillDealLossReasonDictionaryResult` move to `@open-mercato/core/modules/customers/lib/dealLossReasons`. | New path. The old exports in `sales/lib/dictionaries` stay as `@deprecated` aliases since 0.10.0, removal no earlier than 0.12.0; recorded in `UPGRADE_NOTES.md`. |
 | 6. Widget injection spot IDs (FROZEN) | New spot ids: `data-table:configs.modules:*`, and the hosts added by the resolution table (link types, the two Translate hosts). | Additive; existing ids are unchanged. Each new id is frozen once shipped and is named in the PR that adds it. |
 | 7. API route URLs (STABLE) | New `GET /api/configs/modules`; one optional response field on `GET /api/auth/admin/nav`. | Additive. The dispatcher is unchanged. |
-| 10. ACL feature IDs (FROZEN) | None. | The page reuses `configs.system_status.view`. |
+| 10. ACL feature IDs (FROZEN) | Add `configs.modules.view` for the new page and API. | Superadmins receive access by default. Existing feature IDs and their default grants carry forward. |
 | 13. CLI commands (STABLE) | New `module list` and `module doctor`; one informational line in `mercato generate`. | Existing commands, flags and exit codes are unchanged. |
 | 14. Generated file contracts (STABLE) | Module facts gain content: the `optionalRequires` fact (PR #6863), new `requires` values, the new configs route and page, the new hosts. | No export or shape change. |
 | 1, 5, 8, 9, 11, 12 | No change. | — |
 
+### Translate action hosts (#8803)
+
+The E3 fix adds these exact render-widget hosts. Existing hosts and the translations API remain unchanged:
+
+| Host | Mounted at | Context | Without `translations` |
+|---|---|---|---|
+| `dictionaries:entry:actions` | Each writable dictionary entry, between Edit and Delete | `{ dictionaryId: string, entry: DictionaryEntryRecord }` | No contributed Translate action; inherited read-only entries never mount the host. |
+| `entities:field-definition:actions` | Each field-definition card in the entity definitions editor (including the system-entity page that reuses it) | `{ entityId: string, definition: FieldDefinition }` | No contributed Translate action. |
+
+`translations.injection.dictionary-entry-translation` and `translations.injection.field-definition-translation` own the buttons and dialogs. Both require `translations.manage` and their host module. They reuse `TranslationManager`, preserving the dictionary entry UUID, the `${entityId}:${fieldKey}` custom-field record ID, the label/description/option translation keys, mutation guards and optimistic locking. `FieldDefinitionsEditorProps.renderFieldActions` is an optional generic renderer; the existing `onTranslate` callback remains supported unchanged.
+
+With All organizations selected, the dictionary-entry dialog prompts the user to choose a specific organization in the header before opening the translation editor. Tenant-wide field definitions retain their existing translation behavior. An embedded editor whose request scope has changed requires reopening before it can load or save translations.
+
+Regression coverage: dictionary and entity `8803-optional-translations` integration specs run without a translations module dependency and assert absent actions when its route is absent. `TC-TRANS-019` verifies the organization prompt, denied dictionary translation API reads and writes in All organizations, and persisted translations in the selected organization. `TC-TRANS-021` verifies saved field-definition translations. Component tests cover how both dialogs respond to All organizations, real host mounts, custom-field option mapping and the legacy editor callback.
+
 **Behavior that can newly fail.** Declaring a missing hard dependency in a module's `requires` makes `yarn generate` reject an app that enabled that module without the dependency. Each such addition is listed in `UPGRADE_NOTES.md` with the module to enable, following the precedent of the Catalog change. A reference is declared hard only when the code cannot run without the peer.
 
 **Behavior that moves.** The resolution table moves the seeding of one dictionary from `sales` to `customers` and moves sales-specific dashboard widgets to `sales`. Widget ids, dictionary keys and stored data are unchanged. In an app with all modules enabled nothing visible changes.
+
+**Schedule link types (#8802).** The additive, frozen host `schedule:customers.link-types` uses the `customers.schedule.link-types.v1` data contract, exported as `ScheduleLinkTypeDefinition` and `ScheduleLinkTypeWidget` from `customers/components/detail/schedule/linkTypes`. Definitions provide an existing schedule link id (`company`, `deal`, or `offer`), translated label, optional icon, search URL builder, and result-label resolver. This is a headless registry contribution host; visual widgets are not rendered. Adding a new persisted link kind remains a separate API-contract change. Company and Deal remain built in; `sales.injection.schedule-offer-link` contributes Offer with the existing `sales.quotes.view` permission. The injection loader filters disabled modules and the UI hook applies wildcard-aware grants. Providers load asynchronously while built-in types remain available. `LinkedEntity.type`, stored `company`, `deal`, and `offer` values, and saved labels are unchanged. Historical links remain visible and removable without their provider. No API, schema, event, or ACL id changes.
 
 **Monorepo and template.** No file under `apps/mercato/src/app/**` or `apps/mercato/src/i18n/**` changes, so the template sync checklist in `packages/create-app/AGENTS.md` is not triggered. `packages/create-app/template/AGENTS.md` and the standalone harness are refreshed with the `module doctor` command through `om-refresh-standalone-harness`.
 
@@ -436,7 +453,7 @@ Each phase is delivered as one or more implementation PRs, and each PR leaves a 
 ### Phase 1 — Preset boot suite
 
 1. Add the preset mode to `scripts/test-create-app-integration.ts` and `--preset` to `scripts/test-create-app.ts`; the default behavior is unchanged.
-2. Add the crawl spec `TC-CONF-007` with its `OM_PRESET_BOOT` gate and console-error allowlist.
+2. Add the crawl spec `TC-CONF-8784` with its `OM_PRESET_BOOT` gate and console-error allowlist.
 3. Add the golden-path specs. Steps that fail on E1 to E3 land with the fixes for those defects.
 4. Sweep the integration specs of modules in the three presets and add `dependsOnModules` wherever a spec uses a module outside its module's `requires` closure.
 5. Add `.github/workflows/preset-boot.yml` with a `[empty, crm, wms]` matrix: nightly on `main` (all three layers), pull requests matching `packages/create-app/src/lib/starter-presets.ts`, `packages/*/src/modules/*/index.ts`, `packages/create-app/template/src/modules.ts` and the gated specs (layers 1 and 2), and manual dispatch. Add the failure-issue step.
@@ -448,7 +465,7 @@ Exit: layers 1 and 2 are green for all three presets, and the nightly run is gre
 
 Tooling (one PR):
 
-1. Land `optionalRequires` (PR #6863 merged, or the same change as the first commit; see Q2).
+1. Land `optionalRequires` using the same additive type and facts as PR #6863.
 2. Add `isModuleEnabled`, `useModuleEnabled` and the `enabledModuleIds` payload field with unit tests; move `customers/backend/calendar/page.tsx` and `useAiAssistantAvailable` onto them.
 3. Add the coupling extractor and rule engine with unit tests over fixture modules for every reference kind, type-only imports, template literals, dangling paths, structural contributions, kernel references and upstream references.
 4. Confirm the kernel list from the extractor's first report, add `yarn check:module-coupling`, generate `.ai/module-coupling-baseline.json`, and add the CI step.
@@ -473,7 +490,7 @@ Exit: a fixture app produces a finding in each of the six groups.
 
 ### Phase 4 — Visibility
 
-1. Generate `preset-inventory.json` in the `create-mercato-app` build with a freshness test; print it after preset selection and store it in `.mercato/starter-preset.json`.
+1. Generate `dist/preset-inventory.json` in the `create-mercato-app` build with a freshness test; print it after preset selection and store it in `.mercato/starter-preset.json`.
 2. Add `GET /api/configs/modules`, the page, the client table, the host declaration and the locale keys.
 3. Refresh the standalone harness guidance.
 
@@ -491,12 +508,12 @@ All specs are self-contained, create what they need through the API and clean up
 
 | Path | Spec | Covers |
 |---|---|---|
-| Preset apps (`empty`, `crm`, `wms`) | `TC-CONF-007` | Sign-in; every sidebar, settings and profile page loads without a failed API call, page error or console error. |
+| Preset apps (`empty`, `crm`, `wms`) | `TC-CONF-8784` | Sign-in; every sidebar, settings and profile page loads without a failed API call, page error or console error. |
 | `crm` preset | `TC-CRM-8784` | The golden path above, including: a deal is marked lost with a reason (E1); the activity link types offered are exactly those of enabled modules (E2); the dictionary entries editor shows no Translate action (E3); the communication-channels profile page offers at least one provider. |
 | `empty` and `wms` presets | one golden-path spec each | The preset's primary actions. |
 | Monorepo app, all modules enabled | additions to the existing customers, dictionaries and entities specs | The Offer link type and the Translate actions are still present when `sales` and `translations` are enabled. |
 | Preset apps, nightly | the discovered module suites, gated by `dependsOnModules` | Each enabled module's own flows on the preset's module set. |
-| `GET /api/configs/modules` | `TC-CONF-008` | `401` without a session, `403` without the feature, response shape, `requires` and `requiredBy` consistency. In the `crm` preset run: an inactive `communication_channels` → `scheduler` entry. |
+| `GET /api/configs/modules` | `TC-CONF-008` | `401` without a session, `403` for default tenant admins and employees, `200` for superadmins, response shape, `requires` and `requiredBy` consistency. The stock CRM run reports inactive Staff and Resources capabilities. A custom CRM fixture with Scheduler removed reports inactive mailbox polling. |
 | `/backend/config/modules` | `TC-CONF-009` | Route load and hydration, the filter, row expansion, the copy control. |
 | `mercato module list` / `doctor` | a CLI integration test beside `TC-INT-007` and `TC-INT-008` in `packages/cli/src/lib/__integration__/` | A fixture app produces a finding in each of the six groups; `--strict` and `--json` behave as specified. |
 | `create-mercato-app --preset crm` | an addition to `starter-preset-example-delivery.test.ts` | The inactive-capability list is printed and stored. |
@@ -569,10 +586,10 @@ The tooling, the endpoint and the page perform no writes and read no tenant data
 - **Residual risk**: Existing CRM-only tenants receive the default loss reasons on the next default seeding.
 
 #### The Modules page reveals deployment composition
-- **Scenario**: A user with `configs.system_status.view` learns which modules are enabled.
+- **Scenario**: A user with `configs.modules.view` learns which modules are enabled.
 - **Severity**: Low
 - **Affected area**: Admin settings.
-- **Mitigation**: The same permission already exposes the environment snapshot on System status. The enabled module ids already ship in the client bundle.
+- **Mitigation**: The same dedicated feature gates the navigation item, server-rendered page and API. Superadmins receive it by default. Explicit grants permit intentional delegation.
 - **Residual risk**: None beyond what is exposed today.
 
 #### Published packages without readable sources
@@ -645,6 +662,19 @@ None against AGENTS rules. The scope-cohesion review returned SPLIT (Q1); the sp
 
 ## Changelog
 
+### 2026-11-30 — Preset verification and capability visibility
+
+- Give Modules its own permission with a superadmin-only default. Active integrations use a check icon and an accessible status label.
+- Run the reduced starter presets through the packed standalone runner. The workflow exercises the navigation crawl and golden paths on relevant PRs and adds the discovered module suites nightly. `TC-CONF-8784` identifies the crawl because the cache provider integration already uses `TC-CONF-007`.
+- Verify concrete preset requirements and connection-widget providers using the shared module index and scanner. Integration discovery recognizes required metadata before execution. The coupling scanner also recognizes `optionalModules` for explicit absence probes, which stay discoverable in reduced deployments.
+- Report inactive optional features in the scaffolder, the module CLI and the Modules settings page. The stock CRM preset enables Scheduler. The Scheduler omission case uses a custom module set.
+- Discover ten `dashboards.analytics.*` widgets from their data owners. Widget IDs, `dashboards:<slug>:widget` loader keys, catalog owner IDs and legacy import paths remain supported. The existing `dashboards seed-analytics` and `debug-analytics` flags resolve an enabled module's example-data provider. `AnalyticsModuleConfig.exampleData` is additive, and the existing Dashboard formatter and notice paths forward to shared UI implementations.
+- Keep the prior locale and workflow-safe command entry points as compatibility re-exports of shared implementations. Gmail and IMAP now declare the Communications Hub and Integrations as required modules, which their presets already include.
+
+### 2026-11-15 — Schedule link ownership (#8802)
+- Implemented resolution-table row E2 independently: customers declares `schedule:customers.link-types`; sales owns the Offer endpoint, label resolution, and translations.
+- Added regression coverage for absent and asynchronously loaded providers, quote labels/search, pagination, and historical links, plus module-aware customers integration and all-modules sales coverage.
+
 ### 2026-11-05
 - Initial specification for #8784. Open Questions Q1 to Q10 resolved with autonomous defaults; Q1 and Q10 are flagged for the maintainer.
 - Grounded against `main` at `797e0e2a37`: the generators' `requires` check, `create-mercato-app` presets and their tests, the injection loader and extension-surface facts, and a source audit of the `crm` preset's modules.
@@ -664,8 +694,16 @@ None against AGENTS rules. The scope-cohesion review returned SPLIT (Q1); the sp
 ### 2026-11-05 — Q10 decided
 - The maintainer confirmed the platform kernel (Q10) with the seed `auth`, `directory` and `api_keys`. No maintainer decision remains open, and the spec PR leaves draft.
 
+### 2026-11-15 — E3 / #8803
+- Moved dictionary-entry and field-definition translation controls into translations-owned widgets at the two documented additive hosts. Preserved the legacy shared-editor callback and translation record identities.
+- Added absent-module browser regression specs and enabled-module save coverage, plus focused host/component tests. Runtime browser validation remains dependent on a runnable test environment.
+
 ### 2026-11-15 — Deal loss reasons (#8801)
 - Implemented resolution-table row E1 independently: `customers/lib/dealLossReasons.ts` owns the `sales.deal_loss_reason` dictionary, its defaults and the backfill helper, and `customers` seeds it in `seedDefaults`. `sales` no longer seeds it (`seedSalesStatusDictionaries` and `mercato sales seed-statuses` included) and keeps `backfillDealLossReasonDictionary` as a deprecated re-export, so `mercato sales backfill-deal-loss-reasons` is unchanged.
 - Existing tenants without `sales` get the dictionary with `mercato seed:defaults --module customers`; the seed is idempotent, reuses a dictionary that `sales` created earlier and revives a soft-deleted one instead of failing on `dictionaries_scope_key_unique`.
 - Added unit coverage for idempotent seeding and for `sales` no longer seeding the key, plus `TC-CRM-8801`, which marks a deal lost with a reason and declares no `sales` dependency.
 - Review follow-up: the `customers.seed-deal-loss-reasons` upgrade action (0.10.0) seeds existing tenants; reseeding keeps tenant-set colors and icons on default entries and only fills missing ones; the backfill reports `revivedDictionary` (optional on the exported type, so the published five-field shape still compiles — first added as required, corrected after review); the deprecated `sales` exports carry since/removal versions. Seeding restores a soft-deleted loss-reason dictionary on purpose, because the deal-lost dialog cannot confirm without it. Migration & BC table updated (categories 2, 3 and 4).
+
+### 2026-11-21 — E3 bundled QA repairs (#10129)
+- Carried the four focused #9569 UI repairs into the kernel bundle: non-submit field-editor controls, serialized translation saves through version refresh, visible/retryable non-404 load failures and localized built-in property captions. Existing mutation guards, translation-row optimistic headers and legacy editor callbacks remain.
+- Included enclosing-form, duplicate mouse/keyboard save, failed-load/retry and Polish-caption regressions. When All Organizations is selected, dictionary translation asks the user to choose one organization in the existing switcher before opening the editor. The scoped flow uses the existing translation authorization and storage rules.

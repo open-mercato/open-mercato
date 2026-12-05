@@ -26,6 +26,7 @@ import { LockMode } from '@mikro-orm/core'
 import { randomUUID } from 'crypto'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { withRequiredFeatures } from './featureGuard'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -338,13 +339,14 @@ async function buildMutationLog(input: MutationLogInput) {
   }
 }
 
+/** Locks the warehouse row: every caller here mutates inventory balances in the same transaction, and archiving a warehouse (configuration.ts) takes this same PESSIMISTIC_WRITE lock before checking for live stock, so the two serialize instead of racing. */
 async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, warehouseId: string, scope?: Scope) {
   const resolvedScope = scope ?? resolveScope(ctx)
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
     { id: warehouseId, deletedAt: null },
-    undefined,
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
     resolvedScope,
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
@@ -2097,10 +2099,10 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
     }),
 }
 
-registerCommand(reserveInventoryCommand)
-registerCommand(releaseInventoryReservationCommand)
-registerCommand(allocateInventoryReservationCommand)
-registerCommand(adjustInventoryCommand)
-registerCommand(receiveInventoryCommand)
-registerCommand(moveInventoryCommand)
-registerCommand(cycleCountInventoryCommand)
+registerCommand(withRequiredFeatures(reserveInventoryCommand, [['wms.manage_reservations']]))
+registerCommand(withRequiredFeatures(releaseInventoryReservationCommand, [['wms.manage_reservations']]))
+registerCommand(withRequiredFeatures(allocateInventoryReservationCommand, [['wms.manage_reservations']]))
+registerCommand(withRequiredFeatures(adjustInventoryCommand, [['wms.adjust_inventory'], ['wms.import']]))
+registerCommand(withRequiredFeatures(receiveInventoryCommand, [['wms.receive_inventory']]))
+registerCommand(withRequiredFeatures(moveInventoryCommand, [['wms.adjust_inventory']]))
+registerCommand(withRequiredFeatures(cycleCountInventoryCommand, [['wms.cycle_count']]))

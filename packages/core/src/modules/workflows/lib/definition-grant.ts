@@ -172,7 +172,7 @@ export class WorkflowExecutionPrincipalMissingError extends Error {
 export async function syncWorkflowDefinitionPrincipal(
   container: AwilixContainer,
   definition: WorkflowDefinitionGrantLike,
-  options?: { previousFeatures?: string[] | null },
+  options?: { previousFeatures?: string[] | null; transactionalEm?: EntityManager },
 ): Promise<void> {
   const features = normalizeGrantedFeatures(definition.grantedFeatures)
   const previous = normalizeGrantedFeatures(options?.previousFeatures)
@@ -185,6 +185,7 @@ export async function syncWorkflowDefinitionPrincipal(
       principalKey: workflowPrincipalKey(definition.id),
       displayName: `Workflow ${definition.workflowId ?? definition.id}`,
       features,
+      ...(options?.transactionalEm && { transactionalEm: options.transactionalEm }),
     },
   )
 }

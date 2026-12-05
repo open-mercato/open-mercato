@@ -27,6 +27,10 @@ jest.mock('../tool-executor', () => ({
   }),
 }))
 
+jest.mock('../tool-loader', () => ({
+  ensureModuleToolsLoaded: async () => undefined,
+}))
+
 import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
 import {
@@ -43,7 +47,6 @@ import {
   seedAgentRegistryForTests,
 } from '../agent-registry'
 import { registerMcpTool, toolRegistry } from '../tool-registry'
-import { ensureModuleToolsLoaded } from '../tool-loader'
 import type {
   AiPendingActionStatus,
   AiPendingActionQueueMode,
@@ -271,6 +274,36 @@ describe('prepareMutation', () => {
     expect(userOne).not.toBe(userTwo)
     expect(userOne).not.toBe(legacy)
     expect(legacy).toBe('c73137f41fa5cebcde57f785ed225f1ee5410f51d169b825f509295eb41bd3af')
+  })
+
+  it('hands the key principal to the preview loader and drops a verified user that comes without a key', async () => {
+    const seen: Array<Record<string, unknown>> = []
+    const tool = makeTool({
+      name: 'catalog.products.update',
+      isMutation: true,
+      loadBeforeRecord: async (_input: unknown, ctx: Record<string, unknown>) => {
+        seen.push({ ...ctx })
+        return { recordId: 'p-1', entityType: 'catalog.product', recordVersion: 'v-1', before: { name: 'old' } }
+      },
+    })
+    const input = {
+      agent: makeAgent({ id: 'catalog.merch' }),
+      tool,
+      toolCallArgs: { productId: 'p-1', patch: { name: 'new' } },
+    }
+
+    await prepareMutation(
+      { ...input, conversationId: 'conv-key' },
+      { ...baseCtx, principalApiKeyId: 'session-key-1', apiKeyUserId: 'session-user-1', container: makeContainer(mockEm()) },
+    )
+    await prepareMutation(
+      { ...input, conversationId: 'conv-user' },
+      { ...baseCtx, apiKeyUserId: 'session-user-1', container: makeContainer(mockEm()) },
+    )
+
+    expect(seen[0]).toMatchObject({ principalApiKeyId: 'session-key-1', apiKeyUserId: 'session-user-1' })
+    expect(seen[1]).not.toHaveProperty('principalApiKeyId')
+    expect(seen[1]).not.toHaveProperty('apiKeyUserId')
   })
 
   it('single-record happy path: emits mutation-preview-card with pendingActionId and a computed fieldDiff', async () => {
@@ -700,6 +733,135 @@ describe('prepareMutation', () => {
     expect(em.__store.length).toBe(1)
   })
 
+  it('reuses an approval when patch keys are reordered', async () => {
+    const container = makeContainer(mockEm())
+    const tool = makeTool({
+      name: 'catalog.update_product',
+      isMutation: true,
+      loadBeforeRecord: async () => ({
+        recordId: 'p-1',
+        entityType: 'catalog.product',
+        recordVersion: 'v-1',
+        before: { title: 'Old title', sku: 'OLD' },
+      }),
+    })
+    const agent = makeAgent({ id: 'catalog.merch' })
+    const first = await prepareMutation({
+      agent, tool, toolCallArgs: { productId: 'p-1', patch: { title: 'New title', sku: 'NEW' } },
+    }, { ...baseCtx, container })
+    const second = await prepareMutation({
+      agent, tool, toolCallArgs: { productId: 'p-1', patch: { sku: 'NEW', title: 'New title' } },
+    }, { ...baseCtx, container })
+    expect(second.pendingAction.id).toBe(first.pendingAction.id)
+  })
+
+  it.each([false, true])('creates a fresh approval after the record changes (bulk=%s)', async (isBulk) => {
+    const em = mockEm()
+    const container = makeContainer(em)
+    let recordVersion = 'v-1'
+    let title = 'Bug Alpha'
+    const tool = makeTool({
+      name: isBulk ? 'catalog.bulk_update_products' : 'catalog.update_product',
+      isMutation: true,
+      isBulk,
+      loadBeforeRecord: async () => {
+        const record = {
+          recordId: 'p-1',
+          entityType: 'catalog.product',
+          recordVersion,
+          before: { title },
+        }
+        return record
+      },
+      loadBeforeRecords: async () => [{
+        recordId: 'p-1',
+        entityType: 'catalog.product',
+        label: title,
+        recordVersion,
+        before: { title },
+      }],
+    })
+    const agent = makeAgent({ id: 'catalog.merch' })
+    const patch = { title: 'Bug Alpha SINGLE' }
+    const toolCallArgs = isBulk
+      ? { records: [{ recordId: 'p-1', patch }] }
+      : { productId: 'p-1', patch }
+    const input = { agent, tool, toolCallArgs }
+    const ctx = { ...baseCtx, container }
+    const first = await prepareMutation(input, ctx)
+    const originalKey = first.pendingAction.idempotencyKey
+
+    recordVersion = 'v-2'
+    title = 'Bug Alpha MANUAL'
+    const second = await prepareMutation(input, ctx)
+    const retry = await prepareMutation(input, ctx)
+
+    expect(second.pendingAction.id).not.toBe(first.pendingAction.id)
+    expect(second.pendingAction.idempotencyKey).toBe(originalKey)
+    expect(first.pendingAction.idempotencyKey).toBe(`${originalKey}:superseded:${first.pendingAction.id}`)
+    expect(second.pendingAction.normalizedInput).toEqual(toolCallArgs)
+    const diff = isBulk ? second.pendingAction.records?.[0].fieldDiff : second.pendingAction.fieldDiff
+    expect(diff).toEqual([{ field: 'title', before: 'Bug Alpha MANUAL', after: 'Bug Alpha SINGLE' }])
+    expect(isBulk ? second.pendingAction.records?.[0].recordVersion : second.pendingAction.recordVersion).toBe('v-2')
+    expect(retry.pendingAction.id).toBe(second.pendingAction.id)
+    expect(em.__store).toHaveLength(2)
+    // The superseded approval is no longer executable: its id can never be
+    // confirmed after the replacement took over the idempotency key.
+    expect(first.pendingAction.status).toBe('cancelled')
+    const firstRow = em.__store.find((row) => row.id === first.pendingAction.id)
+    expect(firstRow?.status).toBe('cancelled')
+  })
+
+  it.each([
+    { isBulk: false, status: 'confirmed' },
+    { isBulk: true, status: 'confirmed' },
+    { isBulk: false, status: 'executing' },
+    { isBulk: true, status: 'executing' },
+  ] as const)('reuses $status mutations after the preview changes (bulk=$isBulk)', async ({ isBulk, status }) => {
+    const em = mockEm()
+    const container = makeContainer(em)
+    let recordVersion = 'v-1'
+    let title = 'Old title'
+    const loadRecord = () => ({
+      recordId: 'p-1',
+      entityType: 'catalog.product',
+      recordVersion,
+      before: { title },
+    })
+    const tool = makeTool({
+      name: isBulk ? 'catalog.bulk_update_products' : 'catalog.update_product',
+      isMutation: true,
+      isBulk,
+      loadBeforeRecord: async () => loadRecord(),
+      loadBeforeRecords: async () => [{ ...loadRecord(), label: title }],
+    })
+    const agent = makeAgent({ id: 'catalog.merch' })
+    const patch = { title: 'New title' }
+    const toolCallArgs = isBulk
+      ? { records: [{ recordId: 'p-1', patch }] }
+      : { productId: 'p-1', patch }
+    const input = { agent, tool, toolCallArgs, conversationId: 'conv-1' }
+    const ctx = { ...ownerCtx, container }
+    const first = await prepareMutation(input, ctx)
+    const repo = new AiPendingActionRepository(em)
+    await repo.setStatus(first.pendingAction.id, 'confirmed', ownerCtx, {
+      executionResult: { recordId: 'p-1' },
+    })
+    if (status === 'executing') {
+      await repo.setStatus(first.pendingAction.id, 'executing', ownerCtx)
+    }
+
+    recordVersion = 'v-2'
+    title = 'New title'
+    const second = await prepareMutation(input, ctx)
+
+    expect(second.reused).toBe(true)
+    expect(second.pendingAction.id).toBe(first.pendingAction.id)
+    expect(second.pendingAction.status).toBe(status)
+    expect(second.pendingAction.executionResult).toEqual({ recordId: 'p-1' })
+    expect(em.__store).toHaveLength(1)
+  })
+
   it('enforces tenant scoping: persisted row carries ctx.tenantId + ctx.organizationId', async () => {
     const em = mockEm()
     const container = makeContainer(em)
@@ -801,26 +963,9 @@ describe('prepareMutation', () => {
 })
 
 describe('resolveAiAgentTools mutation interception (Step 5.6)', () => {
-  let warnSpy: jest.Mock
-
-  // `resolveAiAgentTools` populates the tool registry on first use, which
-  // compiles and imports the generated ai-tools registry. On a cold CI runner
-  // that one-time cost lands inside whichever test happens to run first and
-  // blows the default 5s per-test budget; the loader memoizes, so paying it
-  // here keeps every test below on the default timeout.
-  beforeAll(async () => {
-    await ensureModuleToolsLoaded()
-  }, 120_000)
-
   beforeEach(() => {
     resetAgentRegistryForTests()
     toolRegistry.clear()
-    warnSpy = testLogger.warn
-    warnSpy.mockClear()
-  })
-
-  afterEach(() => {
-    warnSpy.mockRestore()
   })
 
   afterAll(() => {

@@ -161,6 +161,61 @@ describe('runRouteMutationGuards', () => {
     )
   })
 
+  it.each([['create', 'create', 'create'], ['custom', 'custom', 'update'], ['custom', 'create', 'create']] as const)(
+    'preserves legacy %s while route %s runs registry %s with the committed resource ID',
+    async (legacyOperation, routeOperation, operation) => {
+      const service = {
+        validateMutation: jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true }),
+        afterMutationSuccess: jest.fn(),
+      }
+      const guard = makeGuard({
+        id: 'registry',
+        validate: jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true }),
+        afterSuccess: jest.fn(),
+      })
+      registerStoreGuards([guard])
+      const result = await runRouteMutationGuards({
+        container: makeContainer({ crudMutationGuardService: service }),
+        req: makeRequest(),
+        auth: baseAuth,
+        input: { ...baseInput, operation: routeOperation },
+        legacyOperation,
+      })
+      expect(service.validateMutation).toHaveBeenCalledWith(expect.objectContaining({ operation: legacyOperation }))
+      expect(guard.validate).toHaveBeenCalledWith(expect.objectContaining({ operation }))
+      if (!result.ok) throw new Error('expected passed result')
+      await result.runAfterSuccess('committed-id')
+      expect(service.afterMutationSuccess).toHaveBeenCalledWith(expect.objectContaining({ operation: legacyOperation, resourceId: 'committed-id' }))
+      expect(guard.afterSuccess).toHaveBeenCalledWith(expect.objectContaining({ operation, resourceId: 'committed-id' }))
+    },
+  )
+
+  it('keeps the legacy callback resource identity when a create guard receives the committed ID', async () => {
+    const service = {
+      validateMutation: jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true }),
+      afterMutationSuccess: jest.fn(),
+    }
+    const guard = makeGuard({
+      id: 'registry',
+      validate: jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true }),
+      afterSuccess: jest.fn(),
+    })
+    registerStoreGuards([guard])
+    const result = await runRouteMutationGuards({
+      container: makeContainer({ crudMutationGuardService: service }),
+      req: makeRequest(),
+      auth: baseAuth,
+      input: { ...baseInput, resourceId: 'legacy-organization-id', operation: 'create' },
+      legacyOperation: 'create',
+    })
+
+    if (!result.ok) throw new Error('expected passed result')
+    await result.runAfterSuccess('committed-label-id', 'legacy-organization-id')
+
+    expect(service.afterMutationSuccess).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'legacy-organization-id' }))
+    expect(guard.afterSuccess).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'committed-label-id' }))
+  })
+
   it('swallows afterSuccess callback errors so a committed write still succeeds', async () => {
     loggerError.mockClear()
     const guard = makeGuard({
@@ -227,6 +282,32 @@ describe('runRouteMutationGuards', () => {
 
     expect(getGrantedFeatures).toHaveBeenCalledWith('user-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
     expect(result.ok).toBe(false)
+  })
+
+  it('matches guards against the authenticated subject while keeping the callback actor', async () => {
+    const getGrantedFeatures = jest.fn(async (subject: string) =>
+      subject === 'api_key:staff' ? ['keys.lock'] : ['staff.lock'],
+    )
+    const keyGuard = makeGuard({
+      id: 'key-guard',
+      features: ['keys.lock'],
+      validate: jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: true }),
+      afterSuccess: jest.fn(),
+    })
+    const staffGuard = makeGuard({ id: 'staff-guard', features: ['staff.lock'] })
+    registerStoreGuards([keyGuard, staffGuard])
+    const result = await runRouteMutationGuards({
+      container: makeContainer({ rbacService: { getGrantedFeatures } }),
+      req: makeRequest(),
+      auth: { userId: 'staff', featurePrincipalId: 'api_key:staff', tenantId: 'tenant', organizationId: 'org' },
+      input: baseInput,
+    })
+    expect(getGrantedFeatures).toHaveBeenCalledWith('api_key:staff', { tenantId: 'tenant', organizationId: 'org' })
+    expect(keyGuard.validate).toHaveBeenCalledWith(expect.objectContaining({ userId: 'staff' }))
+    expect(staffGuard.validate).not.toHaveBeenCalled()
+    if (!result.ok) throw new Error('expected passed result')
+    await result.runAfterSuccess()
+    expect(keyGuard.afterSuccess).toHaveBeenCalledWith(expect.objectContaining({ userId: 'staff' }))
   })
 
   it('maps a custom operation to update so update-scoped guards run', async () => {

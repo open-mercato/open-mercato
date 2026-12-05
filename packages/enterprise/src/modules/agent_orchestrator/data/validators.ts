@@ -21,6 +21,10 @@ export const proposedActionSchema = z.object({
    * `notify` that emails ten thousand customers is not low risk, and a
    * `deleteDraft` is not high. Absent means `medium`, the conservative reading of
    * "nobody said".
+   *
+   * Model-authored, so UNTRUSTED: it can only raise the tier. The ceiling is
+   * checked against the server-side tier the owning module declares on its
+   * workflow-safe command (`resolveServerActionRisk`), undeclared meaning `high`.
    */
   risk: z.enum(['low', 'medium', 'high']).optional(),
 })
@@ -210,7 +214,7 @@ export function normalizeAgentPrincipalDeclaration(
  * Trace-list filter facets (trace-eval overlay). `needs-review` is the union
  * facet the traces list tabs use: failed eval OR low confidence.
  */
-export const runFilterFacet = z.enum(['overridden', 'low-confidence', 'eval-fail', 'needs-review'])
+export const runFilterFacet = z.enum(['overridden', 'low-confidence', 'eval-fail', 'needs-review', 'not-applicable'])
 export type RunFilterFacet = z.infer<typeof runFilterFacet>
 
 /** Relative time windows for trace/metrics queries. */
@@ -586,6 +590,14 @@ export const traceSpanIngestSchema = z.object({
 })
 export type TraceSpanIngest = z.infer<typeof traceSpanIngestSchema>
 
+/**
+ * Upper bound for an ingested run's `costMinor` (minor currency units). Ingested
+ * cost feeds process-cost rollups and production metrics, so an unbounded value
+ * let one trace inflate any total (GHSA-xch5-xj47-xcxm). 1e9 minor units is far
+ * above any plausible single-run cost while keeping the field a safe integer.
+ */
+export const TRACE_INGEST_MAX_COST_MINOR = 1_000_000_000
+
 /** The run envelope POSTed to /trace/ingest. */
 export const traceIngestSchema = z.object({
   runtime: z.string().min(1),
@@ -597,10 +609,10 @@ export const traceIngestSchema = z.object({
   workflowInstanceId: z.string().uuid().nullable().optional(),
   stepId: z.string().nullable().optional(),
   proposalId: z.string().uuid().nullable().optional(),
-  confidence: z.number().optional(),
+  confidence: z.number().min(0).max(1).optional(),
   inputTokens: z.number().int().nonnegative().optional(),
   outputTokens: z.number().int().nonnegative().optional(),
-  costMinor: z.number().int().nonnegative().optional(),
+  costMinor: z.number().int().nonnegative().max(TRACE_INGEST_MAX_COST_MINOR).optional(),
   currency: z.string().length(3).optional(),
   latencyMs: z.number().int().nonnegative().optional(),
   input: z.unknown().optional(),
@@ -609,6 +621,14 @@ export const traceIngestSchema = z.object({
   contextRouting: z.unknown().optional(),
   spans: z.array(traceSpanIngestSchema).optional(),
   manifest: traceManifestIngestSchema.optional(),
+}).superRefine((value, ctx) => {
+  if (value.workflowInstanceId == null && value.stepId != null) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['stepId'],
+      message: '[internal] stepId requires workflowInstanceId',
+    })
+  }
 })
 export type TraceIngest = z.infer<typeof traceIngestSchema>
 
@@ -1346,6 +1366,8 @@ export const abstainOrReviewNotApplicableSchema = z
   .object({
     when: z.array(abstainOrReviewSignalSchema).min(1).max(20),
     set: abstainOrReviewSetSchema,
+    /** Opt-in: `review` emits `agent_orchestrator.run.review_requested` for the abstention; the run stays `not_applicable`. */
+    route: z.enum(['review']).optional(),
   })
   .strict()
 
@@ -1472,7 +1494,7 @@ export const integrityEvidenceSchema = guardrailEvidenceSchema.extend({
   outcome: z.enum(['none', 'not_applicable', 'needs_review']).optional(),
   /** `abstain_or_review`: stable reason codes (signal names and rule ids), never input text. */
   reasons: z.array(z.string().min(1).max(200)).max(100).optional(),
-  /** `abstain_or_review` needs review: how the run is routed. */
+  /** `abstain_or_review`: how the run is routed (needs review, or an opted-in not applicable). */
   route: z.enum(['flag', 'review']).optional(),
 })
 export type IntegrityEvidence = z.infer<typeof integrityEvidenceSchema>
@@ -2286,6 +2308,7 @@ export const evalSetExportVersionSchema = z.union([
 export const evalSetExportQuerySchema = z.object({
   agentDefinitionId: z.string().min(1).max(100),
   format: z.enum(EVAL_SET_TEXT_FORMATS).default('json'),
+  includeCaseVersions: queryBooleanSchema,
 })
 export type EvalSetExportQuery = z.infer<typeof evalSetExportQuerySchema>
 
