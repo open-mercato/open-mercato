@@ -113,6 +113,8 @@ skills-lock.json
 .ai/qa/test-env.lock/
 .ai/qa/test-env-boot.log
 .ai/qa/artifacts_*/
+# mail captured by `yarn test:integration:ephemeral` (OM_TEST_EMAIL_CAPTURE_PATH)
+.ai/qa/email-capture.jsonl
 .ai/qa/ephemeral*
 # entrypoint scripts om-prepare-test-env compiles are bound to the machine that
 # generated them (ports, process tools, shell) — keep them local, never commit
