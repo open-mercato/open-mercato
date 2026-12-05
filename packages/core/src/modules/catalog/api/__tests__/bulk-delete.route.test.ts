@@ -95,6 +95,26 @@ describe('catalog bulk-delete route — organization scoping', () => {
     )
   })
 
+  it('still answers with the progress job id when marking it failed also throws', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-home' })
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue(null)
+    enqueue.mockRejectedValueOnce(new Error('[internal] broker detail'))
+    failJob.mockRejectedValueOnce(new Error('[internal] database detail'))
+
+    const response = await POST(request({
+      confirm: true,
+      ids: ['11111111-1111-4111-8111-111111111111'],
+      scope: 'selected',
+    }))
+
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      progressJobId: '22222222-2222-4222-8222-222222222222',
+      message: 'The bulk operation could not be queued',
+    })
+  })
+
   it('falls back to the home organization when none is selected', async () => {
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
       sub: 'user-1',

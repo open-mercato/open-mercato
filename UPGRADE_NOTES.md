@@ -4,6 +4,14 @@
 
 `enqueue` on a queue created with `createModuleQueue` now throws `QueueProducerRouteError` (a `QueueDriverError`, code `invalid_route`) when `QUEUE_ROUTES` routes that queue to an external driver. Before, the job was written to Local or BullMQ, where no worker consumed it. Publish with `createRoutedQueueProducer`, or remove the queue from `QUEUE_ROUTES`. Drain old Local or BullMQ jobs before routing a queue: a handler that re-enqueues to its own queue with `createModuleQueue` throws while the route is set. `createQueue` is unchanged and is not checked.
 
+## Request-container memo flag compatibility (#2977)
+
+`OM_REQUEST_CONTAINER_MEMO=on` now selects the audited process DI root from #8989 when `OM_PROCESS_CONTAINER_ROOT` is unset. An explicitly configured `OM_PROCESS_CONTAINER_ROOT` takes precedence, including `off`. Both options default to off. To use the alias with a copied `.env.example`, remove the explicit `OM_PROCESS_CONTAINER_ROOT=off` entry; otherwise that entry intentionally keeps the optimization disabled.
+
+Registration definitions and audited infrastructure are reused across the process, including HTTP, CLI, workers and server-rendered pages. Every `createRequestContainer()` caller still receives its own EntityManager, query/data engines and command bus; caller-local registrations and units of work are never shared. Unmarked custom registrars, module DI overrides and custom event buses retain the complete legacy builder.
+
+This replaces the unsafe prototype that shared one initialized container per HTTP request. `createRequestContainer({ fresh: true })` remains accepted; every call now provides that isolation without the option. Prefer `OM_PROCESS_CONTAINER_ROOT` for new deployments. No database migration, route, event or DI-key change is required.
+
 <a id="kms-unavailable-phase2-policy"></a>
 
 ## Tenant data encryption: no silent plaintext when no key is available

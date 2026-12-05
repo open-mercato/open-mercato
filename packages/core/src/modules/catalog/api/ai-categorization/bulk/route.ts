@@ -193,6 +193,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: responseSchema },
         { status: 409, description: 'AI categorization is disabled or unavailable', schema: unavailableSchema },
         { status: 422, description: 'Blocked by a mutation guard or rejected organization selection' },
+        { status: 500, description: 'The bulk run could not be queued', schema: responseSchema },
         { status: 503, description: 'The progress module is not enabled', schema: responseSchema },
       ],
     },
