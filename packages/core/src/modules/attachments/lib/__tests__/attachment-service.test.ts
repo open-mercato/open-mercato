@@ -1169,6 +1169,18 @@ describe('DefaultAttachmentService.readScopedForOwner', () => {
     expect(factory.resolveForPartition).not.toHaveBeenCalled()
   })
 
+  it('reports a configuration failure when the verified attachment has no visible partition', async () => {
+    const { service, em, factory } = createHarness()
+    em.findOne.mockResolvedValueOnce(ownedAttachment()).mockResolvedValueOnce(null)
+
+    await expect(service.readScopedForOwner(ownerInput)).rejects.toMatchObject({
+      status: 500,
+      body: { error: '[internal] Attachment partition is not configured' },
+    })
+    expect(em.findOne).toHaveBeenCalledTimes(2)
+    expect(factory.resolveForPartition).not.toHaveBeenCalled()
+  })
+
   it('refuses a partition owned by another tenant', async () => {
     const { service, factory } = createHarness({
       attachment: ownedAttachment(),
