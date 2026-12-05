@@ -25,6 +25,7 @@ import { collectCredentialUrlValidationErrors } from '../../../lib/credentials-f
 import {
   MASKED_SECRET_VALUE,
   maskSecretCredentials,
+  SECRET_CREDENTIAL_FIELD_TYPES,
   mergeMaskedSecretCredentials,
   MaskedSecretDestinationChangedError,
 } from '../../../lib/credentials-masking'
@@ -129,7 +130,7 @@ function isFullCredentialsReplacement(
   if (!fields.some(isEntered)) return false
   const shownFields = fields.filter((field) => isCredentialFieldShown(field, credentials))
   if (!fields.some((field) => field.required)) {
-    const shownSecrets = shownFields.filter((field) => field.type === 'secret')
+    const shownSecrets = shownFields.filter((field) => SECRET_CREDENTIAL_FIELD_TYPES.has(field.type))
     return shownSecrets.length === 0 || shownSecrets.some(isEntered)
   }
   return shownFields.every((field) => !field.required || isEntered(field))

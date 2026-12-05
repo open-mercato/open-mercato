@@ -462,6 +462,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const [credentialsUpdatedAt, setCredentialsUpdatedAt] = React.useState<string | null>(null)
   const [credentialsFormKey, setCredentialsFormKey] = React.useState(0)
   const [credentialsReadState, setCredentialsReadState] = React.useState<CredentialsReadState | null>(null)
+  const [loadedCredentialsId, setLoadedCredentialsId] = React.useState<string | null>(null)
   const [isSavingCredentials, setIsSavingCredentials] = React.useState(false)
 
   const [logs, setLogs] = React.useState<LogEntry[]>([])
@@ -530,7 +531,8 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
       { headers: credentialsRequestHeaders },
       { fallback: null },
     )
-    setCredentialsReadState(resolveCredentialsReadState(call))
+    if (call.ok || call.status === 503) setCredentialsReadState(resolveCredentialsReadState(call))
+    if (call.ok) setLoadedCredentialsId(integrationId)
     if (call.ok && call.result) {
       setCredentialsUpdatedAt(call.result.updatedAt ?? null)
       setSecretFieldsConfigured(call.result.secretFieldsConfigured ?? {})
@@ -1316,7 +1318,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                     icon={<Key className="h-8 w-8" aria-hidden="true" />}
                     title={t('integrations.detail.credentials.noPermission', 'You do not have permission to manage credentials for this integration.')}
                   />
-                ) : credentialsReadState === 'unavailable' ? (
+                ) : credentialsReadState === 'unavailable' && loadedCredentialsId !== integrationId ? (
                   <CredentialsReadStateBanner state={credentialsReadState} />
                 ) : (
                   <>

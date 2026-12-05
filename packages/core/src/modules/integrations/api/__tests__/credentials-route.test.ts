@@ -561,6 +561,20 @@ describe('integrations credentials route — full replacement, unreadable flag a
     expect(withSecret.status).toBe(200)
   })
 
+  it.each(['oauth', 'ssh_keypair'] as const)('PUT counts a %s field as a secret', async (type) => {
+    schema = {
+      fields: [
+        { key: 'label', label: 'Label', type: 'text', required: false },
+        { key: 'credential', label: 'Credential', type, required: false },
+      ],
+    }
+    resolveMock.mockRejectedValue(undecryptable())
+
+    const response = await PUT(buildRequest({ label: 'only' }), { params: { id: integrationId } })
+
+    expect(response.status).toBe(409)
+  })
+
   it('PUT accepts any declared value when no field is required and none is secret', async () => {
     schema = { fields: [{ key: 'notify', label: 'Notify', type: 'boolean', required: false }] }
     resolveMock.mockRejectedValue(undecryptable())

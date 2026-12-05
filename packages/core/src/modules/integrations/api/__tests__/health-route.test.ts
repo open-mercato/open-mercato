@@ -121,6 +121,10 @@ describe('integrations health POST route — mutation guard contract', () => {
     const response = await POST(buildRequest(), { params: { id: 'sync_akeneo' } })
 
     expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toEqual({
+      error: 'integrations.credentials.errors.unavailable',
+      code: 'ENCRYPTION_UNAVAILABLE',
+    })
     expect(runIntegrationMutationGuardAfterSuccess).not.toHaveBeenCalled()
   })
 
