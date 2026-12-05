@@ -86,6 +86,16 @@ const EMPTY_FORM: MoveFormValues = {
   notes: '',
 }
 
+type SourceLot = {
+  catalogVariantId: string
+  lotId: string
+}
+
+function resolveSourceLotId(sourceLot: SourceLot | null, catalogVariantId: string): string | undefined {
+  if (!sourceLot || sourceLot.catalogVariantId.toLowerCase() !== catalogVariantId.trim().toLowerCase()) return undefined
+  return sourceLot.lotId
+}
+
 function parseQuantityInputForSubmit(value: string): number | null {
   const trimmed = value.trim()
   if (!trimmed || trimmed === '-' || trimmed === '+') return null
@@ -108,7 +118,7 @@ export function MoveInventoryDialog({
 }: MoveInventoryDialogProps) {
   const t = useT()
   const queryClient = useQueryClient()
-  const lotIdRef = React.useRef<string | undefined>(undefined)
+  const sourceLotRef = React.useRef<SourceLot | null>(null)
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     retryLastMutation: () => Promise<boolean>
   }>({
@@ -210,7 +220,7 @@ export function MoveInventoryDialog({
     setLoadingPreview(false)
     setSubmitting(false)
     setOptionLabelByValue({})
-    lotIdRef.current = undefined
+    sourceLotRef.current = null
   }, [])
 
   const closeDialog = React.useCallback(() => {
@@ -233,7 +243,7 @@ export function MoveInventoryDialog({
     const warehouseId = initialWarehouseId?.trim() ?? ''
     const fromLocationId = initialFromLocationId?.trim() ?? ''
     const lotId = initialLotId?.trim()
-    lotIdRef.current = lotId || undefined
+    sourceLotRef.current = lotId ? { catalogVariantId, lotId } : null
     if (!catalogVariantId && !warehouseId && !fromLocationId) return
 
     const presetQuantity =
@@ -318,7 +328,7 @@ export function MoveInventoryDialog({
       warehouseId: form.warehouseId.trim(),
       locationId: form.fromLocationId.trim(),
       catalogVariantId: form.catalogVariantId.trim(),
-      lotId: lotIdRef.current,
+      lotId: resolveSourceLotId(sourceLotRef.current, form.catalogVariantId),
     })
       .then((value) => {
         if (cancelled) return
@@ -518,7 +528,8 @@ export function MoveInventoryDialog({
           performedBy: access.userId,
           type: movementType,
         }
-        if (lotIdRef.current) payload.lotId = lotIdRef.current
+        const lotId = resolveSourceLotId(sourceLotRef.current, parsed.data.catalogVariantId)
+        if (lotId) payload.lotId = lotId
         if (notes) payload.metadata = { notes }
 
         await runMutation({
@@ -807,7 +818,7 @@ export function MoveInventoryDialog({
                 <div className="mt-2 flex items-center gap-2">
                   <ArrowLeftRight className="size-4 text-muted-foreground" aria-hidden="true" />
                   {previewError ? (
-                    <p className="text-sm text-status-warning-fg">{previewError}</p>
+                    <p className="text-sm text-status-warning-text">{previewError}</p>
                   ) : loadingPreview && available == null ? (
                     <p className="text-sm text-muted-foreground">
                       {t('wms.backend.inventory.move.preview.loading', 'Refreshing availability…')}
@@ -848,7 +859,7 @@ export function MoveInventoryDialog({
                     ) : destCapacity?.capacityUnits != null ? (
                       <p
                         className={`mt-1 text-sm tabular-nums ${
-                          destCapacityExcess > 0 ? 'text-status-warning-fg' : 'text-muted-foreground'
+                          destCapacityExcess > 0 ? 'text-status-warning-text' : 'text-muted-foreground'
                         }`}
                       >
                         {t(
@@ -870,7 +881,7 @@ export function MoveInventoryDialog({
                       </p>
                     ) : null}
                     {destCapacityExcess > 0 ? (
-                      <p className="mt-1 text-sm text-status-warning-fg">
+                      <p className="mt-1 text-sm text-status-warning-text">
                         {t(
                           'wms.backend.inventory.move.preview.capacityExceeded',
                           'This move would exceed the destination capacity by {quantity} unit(s).',

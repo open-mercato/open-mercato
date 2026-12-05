@@ -1,4 +1,4 @@
-import { readRateLimitConfig } from '../config'
+import { readRateLimitConfig, readRateLimitEnabled } from '../config'
 
 describe('readRateLimitConfig', () => {
   const originalEnv = { ...process.env }
@@ -68,5 +68,35 @@ describe('explicit integration rate-limit verification', () => {
     process.env.OM_TEST_RATE_LIMIT_MODE = 'enabled'
     process.env.RATE_LIMIT_ENABLED = 'false'
     expect(readRateLimitConfig().enabled).toBe(false)
+  })
+})
+
+describe('readRateLimitEnabled', () => {
+  const originalEnv = { ...process.env }
+  afterEach(() => { process.env = { ...originalEnv } })
+
+  it('reads RATE_LIMIT_ENABLED=false without validating an unused invalid strategy', () => {
+    delete process.env.OM_INTEGRATION_TEST
+    process.env.RATE_LIMIT_ENABLED = 'false'
+    process.env.RATE_LIMIT_STRATEGY = 'not-a-strategy'
+    expect(readRateLimitEnabled()).toBe(false)
+    expect(() => readRateLimitConfig()).toThrow('Invalid RATE_LIMIT_STRATEGY')
+  })
+
+  it('reports enabled for an enabled deployment whose strategy is invalid', () => {
+    delete process.env.OM_INTEGRATION_TEST
+    delete process.env.RATE_LIMIT_ENABLED
+    process.env.RATE_LIMIT_STRATEGY = 'not-a-strategy'
+    expect(readRateLimitEnabled()).toBe(true)
+  })
+
+  it.each([
+    [{ OM_INTEGRATION_TEST: 'true', RATE_LIMIT_ENABLED: 'true' }, false],
+    [{ OM_INTEGRATION_TEST: 'true', OM_TEST_MODE: '1', OM_TEST_RATE_LIMIT_MODE: 'enabled', RATE_LIMIT_ENABLED: 'false' }, true],
+  ])('keeps the integration-test opt-in semantics for %j', (env, expected) => {
+    delete process.env.OM_TEST_MODE
+    delete process.env.OM_TEST_RATE_LIMIT_MODE
+    Object.assign(process.env, env)
+    expect(readRateLimitEnabled()).toBe(expected)
   })
 })
