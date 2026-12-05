@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import {
+  buildCycleCountIdempotencyKey,
   buildMovementIdempotencyKey,
   buildReservationIdempotencyKey,
 } from '../inventoryIdempotency'
@@ -49,5 +50,35 @@ describe('inventoryIdempotency', () => {
     })
     expect(key).toContain('reservation|order|')
     expect(key).toContain('|5')
+  })
+
+  it('keys a cycle count on the request, including the counted quantity, apart from legacy movement keys', () => {
+    const count = {
+      referenceId: '88888888-8888-4888-8888-888888888888',
+      warehouseId: '55555555-5555-4555-8555-555555555555',
+      locationId: '66666666-6666-4666-8666-666666666666',
+      catalogVariantId: '77777777-7777-4777-8777-777777777777',
+      serialNumber: 'SN-1',
+      countedQuantity: 8,
+    }
+    const key = buildCycleCountIdempotencyKey(count)
+    expect(key).toBe(
+      'cycle_count|88888888-8888-4888-8888-888888888888|55555555-5555-4555-8555-555555555555|66666666-6666-4666-8666-666666666666|77777777-7777-4777-8777-777777777777||SN-1|8',
+    )
+    expect(buildCycleCountIdempotencyKey({ ...count, referenceId: count.referenceId.toUpperCase() })).toBe(key)
+    expect(buildCycleCountIdempotencyKey({ ...count, countedQuantity: 11 })).not.toBe(key)
+    expect(buildCycleCountIdempotencyKey({ ...count, serialNumber: 'sn-1' })).not.toBe(key)
+    expect(
+      buildMovementIdempotencyKey({
+        referenceType: 'manual',
+        referenceId: count.referenceId,
+        type: 'cycle_count',
+        warehouseId: count.warehouseId,
+        locationToId: count.locationId,
+        catalogVariantId: count.catalogVariantId,
+        serialNumber: count.serialNumber,
+        quantity: 8,
+      }),
+    ).not.toBe(key)
   })
 })
