@@ -228,6 +228,12 @@ export const guards: MutationGuard[] = [
 
 ## Integration Tests
 
+### Custom dictionary and bulk deal writes (#11491)
+
+The customer dictionary entry upsert selects `create` or `update` after looking up the entry in the command's write scope. The dictionaries update and delete routes and both bulk deal enqueue routes run registered guards through the shared wrapper, including the legacy bridge. Guard rejection stops the write or enqueue. Rewritten values pass the existing input validators before use.
+
+The route and command suites exercise guard selection on upsert, registry rejection before enqueue, transformed values and the legacy lifecycle. The established dictionary and bulk deal integration scenarios continue to cover the normal API workflows.
+
 ### TC-UMES-ML01: Guard registry blocks create when todo limit reached
 
 **Type**: API (Playwright)

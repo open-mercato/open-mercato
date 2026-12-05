@@ -4,10 +4,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { ProgressService } from '../../../../progress/lib/progressService'
 import {
   CUSTOMERS_DEALS_BULK_UPDATE_STAGE_QUEUE,
@@ -57,38 +54,26 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     )
   }
 
-  const ids = Array.from(new Set(parsed.data.ids))
+  const requestedIds = Array.from(new Set(parsed.data.ids))
   const container = await createRequestContainer()
-
-  // Mutation-guard contract for custom write routes — lets injection modules (record-lock
-  // conflict handling, scoped headers, undo-history reconciliation) run `onBeforeSave` /
-  // `onAfterSave` for non-`makeCrudRoute` writes. Per-record locks are enforced by the
-  // worker (the worker calls `customers.deals.update` per id, which itself goes through
-  // the single-record route + guard). The guard at the bulk-entry point is best-effort:
-  // it gives lock-aware modules a chance to register a bulk activity log, but failures
-  // (e.g. a guard that expects a single-record id, or transient lock-table errors) must
-  // NOT take the whole bulk enqueue down. Swallow the error so the bulk job still gets
-  // queued and per-record enforcement happens downstream.
-  let guardResult: Awaited<ReturnType<typeof validateCrudMutationGuard>> = null
-  try {
-    guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-      userId: auth.sub,
+  const guard = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId: auth.tenantId, organizationId: auth.orgId, userId: auth.sub },
+    input: {
       resourceKind: 'customers.deal',
-      resourceId: ids.join(','),
+      resourceId: requestedIds.join(','),
       operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: { ids, pipelineStageId: parsed.data.pipelineStageId },
-    })
-  } catch (guardError) {
-    logger.warn('mutation-guard skipped', { component: 'deals.bulk-update-stage', err: guardError })
-    guardResult = null
+      mutationPayload: { ids: requestedIds, pipelineStageId: parsed.data.pipelineStageId },
+    },
+    legacyOperation: 'custom',
+  })
+  if (!guard.ok) {
+    return NextResponse.json(guard.errorBody, { status: guard.errorStatus })
   }
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
-  }
+
+  const payload = requestSchema.parse(guard.modifiedPayload ?? parsed.data)
+  const ids = Array.from(new Set(payload.ids))
 
   let progressService: ProgressService
   try {
@@ -118,7 +103,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
         cancellable: false,
         meta: {
           source: 'customers.deals.bulk-update-stage',
-          pipelineStageId: parsed.data.pipelineStageId,
+          pipelineStageId: payload.pipelineStageId,
         },
       },
       {
@@ -139,7 +124,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     await queue.enqueue({
       progressJobId: progressJob.id,
       ids,
-      pipelineStageId: parsed.data.pipelineStageId,
+      pipelineStageId: payload.pipelineStageId,
       scope: {
         organizationId: auth.orgId,
         tenantId: auth.tenantId,
@@ -172,24 +157,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     throw error
   }
 
-  // After-success half of the mutation-guard contract — fires `onAfterSave` injection
-  // hooks. We invoke it here because enqueue succeeded; the worker takes over from here.
-  // If an injection-side after-handler needs the bulk job's actual completion (rather than
-  // enqueue), it should subscribe to the progress event stream — beyond the scope of the
-  // synchronous guard contract.
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-      userId: auth.sub,
-      resourceKind: 'customers.deal',
-      resourceId: ids.join(','),
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guard.runAfterSuccess(ids.join(','))
 
   return NextResponse.json(
     responseSchema.parse({
@@ -205,11 +173,6 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
   )
 }
 
-// Outer wrapper: every uncaught error from `postImpl` becomes a controlled 500 with
-// diagnostic JSON instead of Next.js's default HTML error page. Routes that throw
-// produced opaque 500s in CI integration tests (no body, no message), making the
-// root cause invisible. With this wrapper the operator sees the actual error string
-// in the response body and the server log, and the test framework can surface it.
 export async function POST(req: Request) {
   const { translate } = await resolveTranslations()
   try {
@@ -220,10 +183,7 @@ export async function POST(req: Request) {
       responseSchema.parse({
         ok: false,
         progressJobId: null,
-        message:
-          error instanceof Error
-            ? error.message
-            : translate('customers.errors.bulk_enqueue_failed', 'Failed to enqueue bulk job'),
+        message: translate('customers.errors.bulk_enqueue_failed', 'Failed to enqueue bulk job'),
       }),
       { status: 500 },
     )

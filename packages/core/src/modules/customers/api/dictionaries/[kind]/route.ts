@@ -9,7 +9,6 @@ import {
   assertCustomerDictionaryReadAccess,
   mapDictionaryKind,
   paramsSchema,
-  resolveDictionaryActorId,
   resolveDictionaryRouteContext,
 } from '../context'
 import { createDictionaryCacheKey, createDictionaryCacheTags, invalidateDictionaryCache, DICTIONARY_CACHE_TTL_MS } from '../cache'
@@ -21,7 +20,6 @@ import {
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { loadRoleTypeUsageMap, resolveRoleTypeUsageKey } from '../../../lib/roleTypeUsage'
-import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -230,30 +228,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
       throw new CrudHttpError(400, { error: context.translate('customers.errors.organization_required', 'Organization context is required') })
     }
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
-    let body = postSchema.parse(await readJsonSafe(req, {}))
-    const guardUserId = resolveDictionaryActorId(context.auth)
-    const guardResult = await runRouteMutationGuards({
-      container: context.container,
-      req,
-      auth: {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-      },
-      input: {
-        resourceKind: 'customers.dictionary_entry',
-        resourceId: '',
-        operation: 'create',
-        mutationPayload: body,
-      },
-      legacyOperation: 'create',
-    })
-    if (!guardResult.ok) {
-      return guardResult.response
-    }
-    if (guardResult.modifiedPayload) {
-      body = postSchema.parse(guardResult.modifiedPayload)
-    }
+    const body = postSchema.parse(await readJsonSafe(req, {}))
     const commandBus = (context.container.resolve('commandBus') as CommandBus)
     const { result, logEntry } =
       (await commandBus.execute('customers.dictionaryEntries.create', {
@@ -280,8 +255,6 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
       mappedKind,
       organizationIds: [entry.organizationId],
     })
-
-    await guardResult.runAfterSuccess(entry.id)
 
     const response = NextResponse.json(
       {

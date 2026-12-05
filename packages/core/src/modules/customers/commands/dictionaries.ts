@@ -28,7 +28,9 @@ import {
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { buildOptimisticLockConflictBody, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { calendarEventTypeBehaviorSchema, type CalendarEventTypeBehavior } from '../calendar-event-types'
+import { resolveDictionaryActorId } from '../api/dictionaries/context'
 
 const logger = createLogger('customers')
 const dictionaryEntryResourceKind = 'customers.dictionary_entry'
@@ -181,17 +183,46 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const value = normalizeValue(parsed.value)
-    const label = parsed.label?.trim() || value.value
-    const color = normalizeDictionaryEntryColor(parsed.kind, parsed.color)
-    const icon = sanitizeIcon(parsed.icon)
-    const behavior = parsed.behavior
-    const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
-    const entryFilter = { ...scope, kind: parsed.kind, normalizedValue: value.normalized }
+    const { tenantId, organizationId, kind, ...candidatePayload } = parsed
+    const scope = { tenantId, organizationId }
+    const originalValue = normalizeValue(parsed.value)
+    const entryFilter = { ...scope, kind, normalizedValue: originalValue.normalized }
     const existing = await findOneWithDecryption(em, CustomerDictionaryEntry, entryFilter, {}, scope)
+    const operation = existing && !parsed.createOnly ? 'update' : 'create'
+    const guard = ctx.request && ctx.auth
+      ? await runRouteMutationGuards({
+          container: ctx.container,
+          req: ctx.request,
+          auth: { ...scope, userId: resolveDictionaryActorId(ctx.auth) },
+          input: {
+            resourceKind: dictionaryEntryResourceKind,
+            resourceId: operation === 'update' ? existing?.id : null,
+            operation,
+            mutationPayload: Object.fromEntries(
+              Object.entries(candidatePayload).filter(([, value]) => value !== undefined),
+            ),
+          },
+          legacyOperation: operation,
+        })
+      : null
+    if (guard && !guard.ok) throw new CrudHttpError(guard.errorStatus, guard.errorBody)
+    const payload = guard?.modifiedPayload
+      ? customerDictionaryEntryCreateSchema.parse({
+          ...parsed,
+          ...guard.modifiedPayload,
+          ...scope,
+          kind,
+          createOnly: parsed.createOnly || guard.modifiedPayload.createOnly,
+        })
+      : parsed
+    const value = existing ? originalValue : normalizeValue(payload.value)
+    const label = payload.label?.trim() || value.value
+    const color = normalizeDictionaryEntryColor(parsed.kind, payload.color)
+    const icon = sanitizeIcon(payload.icon)
+    const behavior = payload.behavior
 
     if (existing) {
-      if (parsed.createOnly) throw activityTypeCreateConflict(existing)
+      if (payload.createOnly) throw activityTypeCreateConflict(existing)
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: dictionaryEntryResourceKind,
         resourceId: existing.id,
@@ -201,7 +232,7 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
       const before = toSnapshot(existing)
       let changed = false
 
-      if (parsed.label !== undefined && existing.label !== label) {
+      if (payload.label !== undefined && existing.label !== label) {
         existing.label = label
         changed = true
       }
@@ -222,20 +253,14 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
         existing.updatedAt = new Date()
         await em.flush()
         await invalidateCache(ctx, toSnapshot(existing))
-        return {
-          entryId: existing.id,
-          tenantId: parsed.tenantId,
-          organizationId: parsed.organizationId,
-          mode: 'updated',
-          before,
-        }
       }
 
+      await guard?.runAfterSuccess(existing.id)
       return {
         entryId: existing.id,
         tenantId: parsed.tenantId,
         organizationId: parsed.organizationId,
-        mode: 'unchanged',
+        mode: changed ? 'updated' : 'unchanged',
         before,
       }
     }
@@ -255,13 +280,16 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
     try {
       await em.flush()
     } catch (error) {
-      if (parsed.createOnly && isUniqueViolation(error, 'customer_dictionary_entries_unique')) {
-        const winner = await findOneWithDecryption(em.fork(), CustomerDictionaryEntry, entryFilter, {}, scope)
+      if (payload.createOnly && isUniqueViolation(error, 'customer_dictionary_entries_unique')) {
+        const winner = await findOneWithDecryption(
+          em.fork(), CustomerDictionaryEntry, { ...entryFilter, normalizedValue: value.normalized }, {}, scope,
+        )
         if (winner) throw activityTypeCreateConflict(winner)
       }
       throw error
     }
     await invalidateCache(ctx, toSnapshot(entry))
+    await guard?.runAfterSuccess(entry.id)
 
     return {
       entryId: entry.id,
