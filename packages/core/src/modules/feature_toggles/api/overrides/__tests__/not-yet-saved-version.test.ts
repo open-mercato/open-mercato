@@ -231,6 +231,25 @@ describe('feature_toggles overrides — reserved not-yet-saved version', () => {
     expect(mockNativeDelete).not.toHaveBeenCalled()
   })
 
+  it('does not make the winner replayable when it commits after a no-op removal', async () => {
+    const handler = commandRegistry.get('feature_toggles.overrides.changeState')
+    if (!handler?.prepare || !handler.buildLog) throw new Error('[internal] Missing override command hooks')
+    const input = { toggleId: TOGGLE_ID, tenantId: TENANT_ID, isOverride: false }
+    const ctx = {
+      container: mockContainer,
+      request: putRequest(OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION, false),
+    } as unknown as CommandRuntimeContext
+    const snapshots = await handler.prepare(input, ctx)
+    const result = await handler.execute(input, ctx)
+
+    state.committed = winnerRow()
+    const log = await handler.buildLog({ snapshots: snapshots ?? {}, result, input, ctx })
+
+    expect(log).toEqual({ replayable: false, tenantId: TENANT_ID })
+    expect(mockEm.fork).not.toHaveBeenCalled()
+    expect(state.committed).toMatchObject({ id: WINNER_ID, value: 'winner' })
+  })
+
   it('keeps a competing insert when a reserved-version removal saw no row in the route', async () => {
     commitWinnerAfterRouteRead()
     const res = await PUT(putRequest(OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION, false))
