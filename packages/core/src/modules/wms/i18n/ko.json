@@ -1099,6 +1099,7 @@
   "wms.backend.pickWaves.create.dialog.submit": "초안 만들기",
   "wms.backend.pickWaves.create.dialog.title": "피킹 웨이브 초안",
   "wms.backend.pickWaves.create.dialog.warehouse": "창고",
+  "wms.backend.pickWaves.create.errors.priority": "우선순위는 정수여야 합니다.",
   "wms.backend.pickWaves.create.errors.required": "이름과 창고는 필수입니다.",
   "wms.backend.pickWaves.description": "초안 웨이브는 릴리스가 예약된 주문을 할당하기 전까지 수정할 수 있습니다.",
   "wms.backend.pickWaves.empty.description": "초안 웨이브를 만든 뒤 주문이 예약되면 릴리스하세요.",

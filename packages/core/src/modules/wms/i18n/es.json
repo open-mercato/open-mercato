@@ -1099,6 +1099,7 @@
   "wms.backend.pickWaves.create.dialog.submit": "Crear borrador",
   "wms.backend.pickWaves.create.dialog.title": "Crear ola en borrador",
   "wms.backend.pickWaves.create.dialog.warehouse": "Almacén",
+  "wms.backend.pickWaves.create.errors.priority": "La prioridad debe ser un número entero.",
   "wms.backend.pickWaves.create.errors.required": "El nombre y el almacén son obligatorios.",
   "wms.backend.pickWaves.description": "Los borradores se pueden editar hasta que la liberación asigne los pedidos reservados.",
   "wms.backend.pickWaves.empty.description": "Cree una ola en borrador y libérela cuando los pedidos estén reservados.",

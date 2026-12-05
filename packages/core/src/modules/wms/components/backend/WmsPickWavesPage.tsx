@@ -87,7 +87,13 @@ export default function WmsPickWavesPage() {
   const access = useWmsInventoryMutationAccess()
   const queryClient = useQueryClient()
   const { post, resolveUpdatedAt } = useScopedTaskPost(QUERY_KEY)
-  const { runMutation } = useGuardedMutation<Record<string, unknown>>({ contextId: QUERY_KEY })
+  const { runMutation, retryLastMutation } = useGuardedMutation<{
+    retryLastMutation: () => Promise<boolean>
+  }>({ contextId: QUERY_KEY })
+  const mutationContext = React.useMemo(
+    () => ({ retryLastMutation }),
+    [retryLastMutation],
+  )
   const [page, setPage] = React.useState(1)
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'createdAt', desc: true }])
   const [creating, setCreating] = React.useState(false)
@@ -263,7 +269,7 @@ export default function WmsPickWavesPage() {
                 }
                 return call.result ?? {}
               },
-              context: {},
+              context: mutationContext,
               mutationPayload: body,
             })
             flash(t('wms.backend.pickWaves.flash.created', 'Draft wave created'), 'success')
@@ -345,7 +351,7 @@ function CreatePickWaveDialog({
     }
     const priorityNumber = priority.trim().length > 0 ? Number(priority) : undefined
     if (priorityNumber !== undefined && !Number.isInteger(priorityNumber)) {
-      setError(t('wms.backend.pickWaves.create.errors.required', 'Name and warehouse are required.'))
+      setError(t('wms.backend.pickWaves.create.errors.priority', 'Priority must be a whole number.'))
       return
     }
     setSubmitting(true)

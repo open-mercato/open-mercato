@@ -19,10 +19,21 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
 }))
 
+let lastMutationContext: { retryLastMutation?: unknown } | undefined
+
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
-    runMutation: async ({ operation }: { operation: () => Promise<unknown> }) => operation(),
-    retryLastMutation: jest.fn(),
+    runMutation: async ({
+      operation,
+      context,
+    }: {
+      operation: () => Promise<unknown>
+      context?: { retryLastMutation?: unknown }
+    }) => {
+      lastMutationContext = context
+      return operation()
+    },
+    retryLastMutation: jest.fn(async () => true),
   }),
 }))
 
@@ -96,6 +107,7 @@ describe('parsePickWaveOrderIds', () => {
 describe('WmsPickWavesPage', () => {
   beforeEach(() => {
     mockApiCall.mockReset()
+    lastMutationContext = undefined
   })
 
   it('lists waves and releases a draft with the entered orders', async () => {
@@ -163,6 +175,29 @@ describe('WmsPickWavesPage', () => {
       expect(body.name).toBe('Afternoon')
       expect(body.warehouseId).toBe('33333333-3333-4333-8333-333333333333')
       expect(body.status).toBeUndefined()
+      expect(typeof lastMutationContext?.retryLastMutation).toBe('function')
     })
+  })
+
+  it('rejects a non-integer priority before creating the draft', async () => {
+    mockApiCall.mockImplementation(async (path: string) => {
+      if (path.startsWith('/api/wms/pick-waves?')) {
+        return { ok: true, result: { items: [], total: 0, totalPages: 1 } }
+      }
+      return { ok: false, status: 500, result: null, response: {} }
+    })
+
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Create draft' }))
+    const dialog = await screen.findByRole('dialog')
+    const [nameInput, priorityInput] = dialog.querySelectorAll('input')
+    if (!nameInput || !priorityInput) throw new Error('create inputs missing')
+    fireEvent.change(nameInput, { target: { value: 'Afternoon' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Pick warehouse' }))
+    fireEvent.change(priorityInput, { target: { value: '1.5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create draft' }))
+
+    expect(await screen.findByText('Priority must be a whole number.')).toBeTruthy()
+    expect(mockApiCall.mock.calls.some((call) => call[1]?.method === 'POST')).toBe(false)
   })
 })

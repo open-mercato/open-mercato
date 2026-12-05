@@ -1099,6 +1099,7 @@
   "wms.backend.pickWaves.create.dialog.submit": "Entwurf anlegen",
   "wms.backend.pickWaves.create.dialog.title": "Entwurf einer Welle",
   "wms.backend.pickWaves.create.dialog.warehouse": "Lager",
+  "wms.backend.pickWaves.create.errors.priority": "Die Priorität muss eine ganze Zahl sein.",
   "wms.backend.pickWaves.create.errors.required": "Name und Lager sind erforderlich.",
   "wms.backend.pickWaves.description": "Entwürfe bleiben änderbar, bis die Freigabe reservierte Aufträge zuteilt.",
   "wms.backend.pickWaves.empty.description": "Legen Sie einen Entwurf an und geben Sie ihn frei, wenn Aufträge reserviert sind.",
