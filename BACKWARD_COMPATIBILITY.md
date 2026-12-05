@@ -239,6 +239,7 @@ Module code resolves services by name from the Awilix container. Renaming a DI r
 - MAY add optional methods to existing service interfaces
 - `calendarEventTypeRegistry` (Customers): the registration key and the `upsert`, `replace`, `patch`, `remove`, `removeSource`, and `snapshot` operations are STABLE additive contracts. Contributor modules may resolve it softly when Customers is optional.
 - `databaseUsageRetentionProvider:<moduleId>` (`shared/lib/db/retentionProvider`): STABLE, additive.
+- `tenantEncryptionService` ([record](UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04)): with encryption on and no usable key, encrypt and decrypt paths throw `EncryptionUnavailableError` (503 `ENCRYPTION_UNAVAILABLE`) instead of writing plaintext or returning ciphertext, unless `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` allows the write. A replacement registration that implements only `getDek`/`createDek` or `getWriteDek` stays supported through the `serviceKeys.ts` bridge until `getDek` is removed; callers MUST go through that bridge rather than require the Phase 2 methods.
 
 **OAuth2 grant core** ([full record](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)):
 
@@ -305,6 +306,7 @@ To retire an AI agent or tool: deprecate it, keep the old ID available or bridge
 
 - MUST NOT rename or remove existing CLI commands or their required flags
 - MAY add new commands or optional flags freely
+- `mercato init` exits 78 before any write when no encryption key is usable, and on a fresh non-production install with an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` line it fills a generated key into the app `.env` (Phase 2 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`; record in `UPGRADE_NOTES.md`)
 
 ### 14. Generated File Contracts (STABLE)
 
@@ -370,6 +372,7 @@ These records remain part of this contract: their surfaces, classifications and 
 - [OAuth2 Grant Lifecycle Core (2026-10-12)](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)
 - [Staff Logout Uses Post/Redirect/Get (2026-11-05)](UPGRADE_NOTES.md#staff-logout-uses-postredirectget-2026-11-05)
 - [CRUD Enrichers Receive the Record Organization (2026-12-04)](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04)
+- [KMS-Unavailable Policy Phase 2 (2026-12-04)](UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04)
 
 ---
 

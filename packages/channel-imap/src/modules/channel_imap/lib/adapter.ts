@@ -252,7 +252,11 @@ class ImapChannelAdapter implements ChannelAdapter {
       // Fetch up to HARD_CAP + 1 so we can detect whether more remain
       // without paying for an extra round-trip later.
       const probeLimit = HARD_CAP + 1
-      const raw = await imap.fetchUidRange(connection, range, { limit: probeLimit })
+      // `<n>:*` also matches the highest existing message when its UID is below
+      // `n`, which would import mail from before the cursor.
+      const raw = (await imap.fetchUidRange(connection, range, { limit: probeLimit })).filter(
+        (item) => item.uid >= Number(previousUidNext),
+      )
       if (raw.length > HARD_CAP) {
         fetched = raw.slice(0, HARD_CAP)
         hasMore = true
