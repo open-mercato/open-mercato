@@ -60,6 +60,13 @@ test('requires access to both mailboxes to read a mixed-channel thread', async (
     return apiRequest(request, 'GET', `/api/messages/${messageId}?skipMarkRead=1`, { token })
   }
 
+  async function inboxIds(conversationId: string, token: string) {
+    const response = await apiRequest(request, 'GET', `/api/messages?folder=inbox&sourceEntityId=${conversationId}`, { token })
+    expect(response.status()).toBe(200)
+    const body = await readJsonSafe<{ items: Array<{ id: string }> }>(response)
+    return body?.items.map((message) => message.id)
+  }
+
   try {
     roleId = await createRoleFixture(request, adminToken, { name: `qa-mailbox-reader-${threadId}`, tenantId })
     await setRoleAclFeatures(request, adminToken, {
@@ -93,6 +100,7 @@ test('requires access to both mailboxes to read a mixed-channel thread', async (
     expect(shared.rowCount).toBe(1)
     sharedMessage = await seedMessage(mailboxOwnerToken, sharedChannelId, 'Shared mailbox message')
     await useInboundMessageSource(sharedMessage)
+    expect(await inboxIds(sharedMessage.conversationId, teammateToken)).toEqual([sharedMessage.messageId])
     expect((await getDetail(sharedMessage.messageId, teammateToken)).status()).toBe(200)
 
     personalChannelId = await seedConnectedChannel(request, mailboxOwnerToken, {
@@ -101,6 +109,9 @@ test('requires access to both mailboxes to read a mixed-channel thread', async (
     personalMessage = await seedMessage(mailboxOwnerToken, personalChannelId, 'Personal mailbox message')
     await useInboundMessageSource(personalMessage)
 
+    expect(await inboxIds(sharedMessage.conversationId, teammateToken)).toEqual([])
+    expect(await inboxIds(personalMessage.conversationId, teammateToken)).toEqual([])
+    expect(await inboxIds(sharedMessage.conversationId, mailboxOwnerToken)).toEqual([sharedMessage.messageId])
     expect((await getDetail(sharedMessage.messageId, teammateToken)).status()).toBe(403)
     expect((await getDetail(personalMessage.messageId, teammateToken)).status()).toBe(403)
 
