@@ -319,8 +319,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
  * The transition advanced the cursor and the target step failed on entry, so
  * the run now sits at a failed step. Apply the engine's failure contract (error
  * route, handler step, failure-queue park, else FAILED) exactly as the executor
- * loop and every out-of-band resume do. Returns true when an authored recovery
- * moved the run on, so the caller continues it like a successful advance.
+ * loop and every out-of-band resume do. The recovery route evaluates against
+ * the instance's latest context (the transition already stored its activity
+ * outputs), keeping this request's user and trigger data. Returns true when an
+ * authored recovery moved the run on, so the caller continues it like a
+ * successful advance.
  */
 async function applyExecutedStepFailure(
   workflowExecutor: typeof WorkflowExecutor,
@@ -332,7 +335,7 @@ async function applyExecutedStepFailure(
   selectedTransition: { fromStepId: string; toStepId: string },
 ): Promise<boolean> {
   const failure = await workflowExecutor.handleTransitionFailure(em, container, instance, transitionResult, {
-    evalContext: execContext,
+    evalContext: { ...execContext, workflowContext: instance.context || {} },
     fromStepId: selectedTransition.fromStepId,
     toStepId: selectedTransition.toStepId,
     source: 'manual-advance',

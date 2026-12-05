@@ -1320,6 +1320,13 @@ function mergeFailureDetails(
  * route a `{ success: false }` through here, or the step instance ends FAILED
  * while the run sits non-terminal with no error to act on (#8791).
  *
+ * Recovery evaluates against the instance's LATEST context, never the
+ * caller's `evalContext.workflowContext`: callers build that before the
+ * transition ran, and the rejected transition may already have stored its
+ * activity outputs (a SET_VARIABLE overwrite included). Routing on the snapshot
+ * would let the error route write the old values back. The caller's user and
+ * trigger data are kept.
+ *
  * `errorRouted` / `errorHandlerStarted` mean the run moved on and the caller
  * continues executing it; `parked` and `failed` are terminal for the call.
  * `notes` carries the routing attempts that could not be completed.
@@ -1335,6 +1342,7 @@ export async function handleTransitionFailure(
   const notes: string[] = []
   const failedStepId = transitionResult.failedStepId
   const failureDetails = mergeFailureDetails(transitionResult.details, transitionResult.errorCode)
+  const recoveryContext = { ...options.evalContext, workflowContext: instance.context || {} }
 
   if (transitionResult.errorRoute && failedStepId) {
     const routed = await followErrorRoute(
@@ -1344,7 +1352,7 @@ export async function handleTransitionFailure(
       failedStepId,
       transitionResult.errorRoute,
       rejectionMessage,
-      options.evalContext
+      recoveryContext
     )
     if (routed) {
       return {
