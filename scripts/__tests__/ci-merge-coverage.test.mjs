@@ -82,15 +82,29 @@ test('integration steps read the shard from env, never by interpolating it into 
   }
 })
 
-test('the auth rate-limit check runs on exactly one shard of any matrix', () => {
+function evaluateRateLimitCondition(shard, { runAuthRateLimit = 'true' } = {}) {
   const condition = integrationStep('Verify staff and portal auth rate limits').if
+  const expression = condition
+    .replace(/steps\.shard-meta\.outputs\.shard_index/g, JSON.stringify(runShardMeta(shard).shard_index))
+    .replace(/==/g, '===')
+    .replace(/!=/g, '!==')
+  return vm.runInNewContext(expression, {
+    needs: { prepare: { outputs: { run_auth_rate_limit: runAuthRateLimit } } },
+  }, { timeout: 1000 })
+}
+
+test('the auth rate-limit check runs on exactly one shard of any matrix', () => {
   for (const count of [1, 4, 15]) {
-    const matches = Array.from({ length: count }, (_, index) => `${index + 1}/${count}`).filter((shard) => {
-      const expression = condition.replace(/steps\.shard-meta\.outputs\.shard_index/g, JSON.stringify(runShardMeta(shard).shard_index)).replace(/==/g, '===')
-      return vm.runInNewContext(expression, {}, { timeout: 1000 })
-    })
+    const matches = Array.from({ length: count }, (_, index) => `${index + 1}/${count}`).filter((shard) => evaluateRateLimitCondition(shard))
     assert.deepEqual(matches, [`1/${count}`])
   }
+})
+
+test('the auth rate-limit check respects run_auth_rate_limit and fails open when unset', () => {
+  assert.equal(evaluateRateLimitCondition('1/1', { runAuthRateLimit: 'false' }), false)
+  assert.equal(evaluateRateLimitCondition('1/1', { runAuthRateLimit: 'true' }), true)
+  assert.equal(evaluateRateLimitCondition('1/1', { runAuthRateLimit: '' }), true)
+  assert.equal(evaluateRateLimitCondition('2/2', { runAuthRateLimit: 'true' }), false)
 })
 
 test('no integration step special-cases an unsharded run', () => {
@@ -151,7 +165,15 @@ test('CI orchestration changes select the full integration suite without includi
   }
 })
 
-function runValidationSteps({ eventName = 'pull_request', changedPath = 'README.md', createParent = true, fullSuite = false, stdout = [] } = {}) {
+function runValidationSteps({
+  eventName = 'pull_request',
+  changedPath = 'README.md',
+  createParent = true,
+  fullSuite = false,
+  runFullUnitTests = false,
+  areaModules = '',
+  stdout = [],
+} = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-validation-scope-'))
   try {
     const git = (...argumentsList) => {
@@ -165,6 +187,11 @@ function runValidationSteps({ eventName = 'pull_request', changedPath = 'README.
     git('init', '--quiet')
     fs.mkdirSync(path.join(root, '.github/workflows'), { recursive: true })
     fs.writeFileSync(path.join(root, '.github/workflows/ci.yml'), 'baseline\n')
+    fs.mkdirSync(path.join(root, 'scripts/ci'), { recursive: true })
+    fs.writeFileSync(
+      path.join(root, 'scripts/ci/run-related-unit-tests.mts'),
+      'import fs from "node:fs"\nfs.appendFileSync(process.env.YARN_CALLS_FILE, `run-related-unit-tests ${process.argv.slice(2).join(" ")}\\n`)\n',
+    )
     git('add', '.')
     git('commit', '--quiet', '-m', 'initial fixture')
     if (createParent) {
@@ -186,7 +213,14 @@ function runValidationSteps({ eventName = 'pull_request', changedPath = 'README.
       const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
         cwd: root,
         encoding: 'utf8',
-        env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}`, YARN_CALLS_FILE: callsFile, FORCE_FULL_SUITE: String(fullSuite) },
+        env: {
+          ...process.env,
+          PATH: `${binDir}${path.delimiter}${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}`,
+          YARN_CALLS_FILE: callsFile,
+          FORCE_FULL_SUITE: String(fullSuite),
+          RUN_FULL_UNIT_TESTS: String(runFullUnitTests),
+          AREA_MODULES: areaModules,
+        },
         timeout: 10000,
       })
       assert.equal(result.status, 0, `${stepName}: ${result.stderr}`)
@@ -202,13 +236,26 @@ test('CI workflow edits run full typecheck and unit gates', () => {
   assert.deepEqual(runValidationSteps({ changedPath: '.github/workflows/ci.yml' }), ['typecheck', 'test'])
 })
 
-test('documentation and module PRs preserve affected-package validation', () => {
+test('documentation and module PRs run affected typecheck and related unit tests', () => {
   const rootPackage = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
   assert.match(rootPackage.scripts.typecheck, /--concurrency=1/)
   for (const changedPath of ['README.md', 'packages/core/src/modules/customers/index.ts']) {
     assert.deepEqual(runValidationSteps({ changedPath }), [
       'typecheck --filter=[HEAD^1]...',
-      'turbo run test --filter=[HEAD^1]...',
+      'run-related-unit-tests --area-modules',
+    ])
+  }
+  assert.deepEqual(runValidationSteps({ changedPath: 'packages/core/src/modules/customers/index.ts', areaModules: 'customer_accounts,portal' }), [
+    'typecheck --filter=[HEAD^1]...',
+    'run-related-unit-tests --area-modules customer_accounts,portal',
+  ])
+})
+
+test('RUN_FULL_UNIT_TESTS=true or empty fails open to full yarn test on scoped PRs', () => {
+  for (const runFullUnitTests of [true, '']) {
+    assert.deepEqual(runValidationSteps({ changedPath: 'packages/core/src/modules/customers/index.ts', runFullUnitTests }), [
+      'typecheck --filter=[HEAD^1]...',
+      'test',
     ])
   }
 })

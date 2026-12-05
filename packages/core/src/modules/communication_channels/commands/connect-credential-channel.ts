@@ -106,6 +106,7 @@ const connectCredentialChannelCommand: CommandHandler<
 
     // Optional credential validation.
     let adapterIdentifier: string | null = null
+    let initialChannelState: Record<string, unknown> | undefined
     if (typeof adapter.validateCredentials === 'function') {
       const validation = await adapter.validateCredentials({
         providerKey: input.providerKey,
@@ -125,6 +126,7 @@ const connectCredentialChannelCommand: CommandHandler<
       if (typeof validation.externalIdentifier === 'string' && validation.externalIdentifier.length > 0) {
         adapterIdentifier = validation.externalIdentifier
       }
+      initialChannelState = validation.initialChannelState
     }
 
     // Persist credentials best-effort.
@@ -243,6 +245,7 @@ const connectCredentialChannelCommand: CommandHandler<
         },
         pollIntervalSeconds: input.pollIntervalSeconds,
         adoptUnidentifiedChannel: adapterIdentifier !== null,
+        initialChannelState,
       })
     } catch (err) {
       // Same mailbox already connected via another provider — reject so we don't

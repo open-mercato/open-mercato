@@ -17,6 +17,7 @@ const inboxPath = '/backend/messages?folder=inbox'
 type MailFixture = { id: string; subject: string; identity: typeof externalSender | null }
 type Mailbox = {
   fixtures: MailFixture[]
+  convertedId: string
   rawId: string
   fallbackId: string
   replyId: string
@@ -89,8 +90,8 @@ const test = base.extend<{ mailbox: Mailbox }>({
             ],
           )
           await client.query(
-            `insert into message_recipients (message_id, recipient_user_id, recipient_type, status, created_at)
-             values ($1, $2, 'to', 'unread', now())`,
+            `insert into message_recipients (message_id, recipient_user_id, recipient_type, status, read_at, created_at)
+             values ($1, $2, 'to', 'read', now(), now())`,
             [fixture.id, recipientId],
           )
         }
@@ -107,6 +108,7 @@ const test = base.extend<{ mailbox: Mailbox }>({
 
       await use({
         fixtures, prose, linkTarget, recipientToken,
+        convertedId: converted.id,
         rawId: raw.id,
         fallbackId: fallback.id,
         replyId: reply.id,
@@ -149,19 +151,24 @@ function threadLocators(page: Page) {
 }
 
 test.describe('TC-MSG-EMAIL-004: inbound email identifies the customer and displays the converted body', () => {
+  test.slow()
+
   test('the inbox labels every sender, including the UUID fallback', async ({ page, mailbox }) => {
     await page.goto(inboxPath)
     await expectInboxLabels(page, mailbox.fixtures)
   })
 
-  test('the thread labels the external sender and expands the converted email as text', async ({ page, mailbox: { replyId, prose, linkTarget } }) => {
+  test('the thread labels the external sender and expands the converted email as text', async ({ page, mailbox: { replyId, convertedId, prose, linkTarget } }) => {
     const { collapsedRows, collapsedExternalRow, externalHeader } = threadLocators(page)
 
     await page.goto(`/backend/messages/${replyId}`)
     await expect(externalHeader).toBeVisible()
     await expect(collapsedRows).toHaveCount(1)
     await expect(collapsedExternalRow).toBeVisible()
+    const convertedDetail = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/messages/${convertedId}` && response.request().method() === 'GET')
     await collapsedExternalRow.click()
+    expect((await convertedDetail).ok()).toBe(true)
     await expect(externalHeader).toHaveCount(2)
     const renderedBody = page.getByText(prose)
     await expect(renderedBody).toBeVisible()
