@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { IsolationLevel } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -26,8 +27,8 @@ const paramsSchema = z.object({
 })
 
 const querySchema = z.object({
-  page: z.coerce.number().min(1).default(1),
-  pageSize: z.coerce.number().min(1).max(100).default(20),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
   search: z.string().optional(),
   sort: z.enum(['name-asc', 'name-desc', 'recent']).default('name-asc'),
   employmentStatus: z.enum(['active', 'ended']).default('active'),
@@ -190,10 +191,13 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       if (!authorizeFeatures(['customers.people.view'], { grantedFeatures })) {
         throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
       }
-      const { personIds, ...pagination } = await selectFormerEmployeePage(em, company, query)
-      const rows = personIds.length ? await loadFormerEmployees(em, company, personIds) : []
-      const byId = new Map(rows.map((item) => [item.id, item]))
-      return NextResponse.json({ ...pagination, items: personIds.flatMap((id) => byId.get(id) ?? []) })
+      const result = await em.transactional(async (reader) => {
+        const { personIds, ...pagination } = await selectFormerEmployeePage(reader, company, query)
+        const rows = personIds.length ? await loadFormerEmployees(reader, company, personIds) : []
+        const byId = new Map(rows.map((item) => [item.id, item]))
+        return { ...pagination, items: personIds.flatMap((id) => byId.get(id) ?? []) }
+      }, { isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true })
+      return NextResponse.json(result)
     }
     const items = await loadActivePeople(em, company)
 

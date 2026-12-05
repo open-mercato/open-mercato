@@ -131,6 +131,34 @@ describeWithPostgres('scoped employment history on disposable PostgreSQL', () =>
     const expectedNames = former.map((person) => person.displayName || person.id)
       .sort((left, right) => left.localeCompare(right, undefined, { sensitivity: 'base' }))
     expect(byName.body.items.map((row: { displayName: string }) => row.displayName)).toEqual(expectedNames)
-    expect({ first: first.statements, second: second.statements, search: unnamed.statements }).toEqual({ first: 5, second: 6, search: 3 })
+    expect({ first: first.statements, second: second.statements, search: unnamed.statements }).toEqual({ first: 7, second: 8, search: 5 })
   })
+  it('selects deep pages of a multi-batch equal-date history in each supported order', async () => {
+    const { scope, company } = await fixture(mockActor.tenantId, mockActor.orgId, 'Active')
+    const em = orm.em.fork()
+    const size = 1601
+    const names = Array.from({ length: size }, (_, index) => `Former ${String((index * 97) % size).padStart(4, '0')}`)
+    for (const displayName of names) {
+      const person = em.create(entities.CustomerEntity, { ...scope, kind: 'person', displayName })
+      em.create(entities.CustomerPersonCompanyLink, {
+        ...scope, person, company: company.id, employmentStatus: 'ended', employmentEndedOn: '2024-02-01',
+      })
+    }
+    await em.flush()
+    const sorted = [...names].sort((left, right) => left.localeCompare(right))
+    for (const { query, expected, page } of [
+      { query: 'sort=name-asc&page=67', expected: sorted.slice(660, 670), page: 67 },
+      { query: 'sort=recent&page=67', expected: sorted.slice(660, 670), page: 67 },
+      { query: 'sort=name-desc&search=former&page=67', expected: [...sorted].reverse().slice(660, 670), page: 67 },
+      { query: 'sort=recent&page=999999', expected: sorted.slice(1600), page: 161 },
+    ]) {
+      sql.length = 0
+      const response = await read(company.id, `${query}&pageSize=10`)
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body).toMatchObject({ total: size, page, totalPages: 161 })
+      expect(body.items.map((row: { displayName: string }) => row.displayName)).toEqual(expected)
+    }
+  }, 60_000)
+
 })

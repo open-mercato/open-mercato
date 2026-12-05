@@ -5,12 +5,84 @@ import { CustomerPersonCompanyLink, type CustomerEntity } from '../data/entities
 type HistoryQuery = { sort: 'recent' | 'name-asc' | 'name-desc'; search?: string; page: number; pageSize: number }
 type HistoryKey = { personId: string; displayName: string; endedOn: string }
 const batchSize = 100
+const nameCollator = new Intl.Collator(undefined, { sensitivity: 'base' })
 
 function compareKeys(left: HistoryKey, right: HistoryKey, sort: HistoryQuery['sort']) {
   if (sort === 'recent') return right.endedOn.localeCompare(left.endedOn)
     || left.displayName.localeCompare(right.displayName) || left.personId.localeCompare(right.personId)
-  const names = left.displayName.localeCompare(right.displayName, undefined, { sensitivity: 'base' })
+  const names = nameCollator.compare(left.displayName, right.displayName)
   return (sort === 'name-desc' ? -names : names) || left.personId.localeCompare(right.personId)
+}
+
+type Compare = (left: HistoryKey, right: HistoryKey) => number
+
+class KeySample {
+  readonly keys: HistoryKey[] = []
+  count = 0
+
+  add(key: HistoryKey) {
+    this.count += 1
+    if (this.keys.length < batchSize) {
+      this.keys.push(key)
+      return
+    }
+    const slot = Math.floor(Math.random() * this.count)
+    if (slot < batchSize) this.keys[slot] = key
+  }
+}
+
+function retainFirst(keys: HistoryKey[], key: HistoryKey, limit: number, compare: Compare) {
+  keys.push(key)
+  if (keys.length >= limit + batchSize) {
+    keys.sort(compare)
+    keys.length = limit
+  }
+}
+
+function bucketFor(key: HistoryKey, dividers: HistoryKey[], compare: Compare) {
+  let left = 0
+  let right = dividers.length
+  while (left < right) {
+    const middle = Math.floor((left + right) / 2)
+    if (compare(key, dividers[middle]) <= 0) right = middle
+    else left = middle + 1
+  }
+  return left
+}
+
+async function selectRankedPage(readKeys: () => AsyncIterable<HistoryKey>, compare: Compare, sample: KeySample, offset: number, limit: number) {
+  let lower: HistoryKey | undefined
+  let upper: HistoryKey | undefined
+  if (offset >= sample.count) return []
+  let suffix: HistoryKey[] = []
+  while (sample.count > batchSize) {
+    const dividers = sample.keys.sort(compare).filter((_, index) => index % 4 === 3 && index < batchSize - 1)
+    const buckets = Array.from({ length: dividers.length + 1 }, () => ({ sample: new KeySample(), first: [] as HistoryKey[] }))
+    for await (const key of readKeys()) {
+      if ((lower && compare(key, lower) <= 0) || (upper && compare(key, upper) > 0)) continue
+      const bucket = buckets[bucketFor(key, dividers, compare)]
+      bucket.sample.add(key)
+      retainFirst(bucket.first, key, batchSize, compare)
+    }
+    let index = 0
+    while (offset >= buckets[index].sample.count) {
+      offset -= buckets[index].sample.count
+      index += 1
+    }
+    const selected = buckets[index]
+    const following: HistoryKey[] = []
+    for (let next = index + 1; next < buckets.length && following.length < limit; next += 1) {
+      following.push(...buckets[next].first.sort(compare).slice(0, limit - following.length))
+    }
+    suffix = [...following, ...suffix].slice(0, limit)
+    if (offset + limit <= batchSize) {
+      return [...selected.first.sort(compare).slice(offset, offset + limit), ...suffix].slice(0, limit)
+    }
+    lower = dividers[index - 1] ?? lower
+    upper = dividers[index] ?? upper
+    sample = selected.sample
+  }
+  return [...sample.keys.sort(compare).slice(offset, offset + limit), ...suffix].slice(0, limit)
 }
 
 function pagination(total: number, query: HistoryQuery) {
@@ -44,36 +116,39 @@ export async function selectFormerEmployeePage(em: EntityManager, company: Custo
     if (offset > 0) preceding = await em.count(CustomerPersonCompanyLink, { ...filter, employmentEndedOn: { $gt: newest } })
   }
 
-  const keys: HistoryKey[] = []
-  const compare = (left: HistoryKey, right: HistoryKey) => compareKeys(left, right, query.sort)
-  const keep = Math.ceil(Math.max(query.pageSize, query.page * query.pageSize - preceding))
-  let matches = 0
-  let after: string | undefined
-  for (;;) {
-    const where: FilterQuery<CustomerPersonCompanyLink> = after ? { $and: [candidates, { id: { $gt: after } }] } : candidates
-    const rows = await findWithDecryption(em, CustomerPersonCompanyLink, where, {
-      fields: ['id', 'employmentEndedOn', 'person.id', 'person.displayName', 'person.tenantId', 'person.organizationId'],
-      populate: ['person'], orderBy: { id: 'asc' }, limit: batchSize, disableIdentityMap: true,
-    }, scope)
-    for (const row of rows) {
-      const person = row.person
-      if (!person || typeof person === 'string' || person.tenantId !== scope.tenantId
-        || person.organizationId !== scope.organizationId || !row.employmentEndedOn) continue
-      const displayName = person.displayName || person.id
-      if (!search || displayName.toLowerCase().includes(search)) {
-        matches += 1
-        keys.push({ personId: person.id, displayName, endedOn: row.employmentEndedOn })
+  async function* readKeys(): AsyncGenerator<HistoryKey> {
+    let after: string | undefined
+    for (;;) {
+      const where: FilterQuery<CustomerPersonCompanyLink> = after ? { $and: [candidates, { id: { $gt: after } }] } : candidates
+      const rows = await findWithDecryption(em, CustomerPersonCompanyLink, where, {
+        fields: ['id', 'employmentEndedOn', 'person.id', 'person.displayName', 'person.tenantId', 'person.organizationId'],
+        populate: ['person'], orderBy: { id: 'asc' }, limit: batchSize, disableIdentityMap: true,
+      }, scope)
+      for (const row of rows) {
+        const person = row.person
+        if (!person || typeof person === 'string' || person.tenantId !== scope.tenantId
+          || person.organizationId !== scope.organizationId || !row.employmentEndedOn) continue
+        const displayName = person.displayName || person.id
+        if (!search || displayName.toLowerCase().includes(search)) {
+          yield { personId: person.id, displayName, endedOn: row.employmentEndedOn }
+        }
       }
+      if (rows.length < batchSize) break
+      after = rows[rows.length - 1].id
     }
-    if (keys.length > keep + batchSize) {
-      keys.sort(compare)
-      keys.length = keep
-    }
-    if (rows.length < batchSize) break
-    after = rows[rows.length - 1].id
   }
-  keys.sort(compare)
-  const page = pagination(total ?? matches, query)
+
+  const compare = (left: HistoryKey, right: HistoryKey) => compareKeys(left, right, query.sort)
+  const sample = new KeySample()
+  const first: HistoryKey[] = []
+  for await (const key of readKeys()) {
+    sample.add(key)
+    if (query.page === 1) retainFirst(first, key, query.pageSize, compare)
+  }
+  const page = pagination(total ?? sample.count, query)
   const start = Math.max(0, (page.page - 1) * page.pageSize - preceding)
-  return { ...page, personIds: keys.slice(start, start + page.pageSize).map((key) => key.personId) }
+  const selected = query.page === 1
+    ? first.sort(compare).slice(0, page.pageSize)
+    : await selectRankedPage(readKeys, compare, sample, start, page.pageSize)
+  return { ...page, personIds: selected.map((key) => key.personId) }
 }
