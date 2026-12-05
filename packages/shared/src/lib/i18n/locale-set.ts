@@ -1,4 +1,4 @@
-import { locales, type Locale } from './config'
+import { defaultLocale, locales, type Locale } from './config'
 
 // The read side of the locale registry, kept in its own module with no imports
 // beyond `./config` so it is safe — and cheap — to pull into a client bundle.
@@ -16,10 +16,12 @@ import { locales, type Locale } from './config'
 // `./dictionary-cache.ts`.
 const GLOBAL_KEY = '__openMercatoI18nLocaleRegistry__'
 const CACHE_KEY = '__openMercatoI18nSupportedLocales__'
+const RESTRICTION_KEY = '__openMercatoI18nLocaleRestriction__'
 
 type LocaleSetGlobalScope = typeof globalThis & {
   [GLOBAL_KEY]?: Set<string>
   [CACHE_KEY]?: readonly Locale[] | null
+  [RESTRICTION_KEY]?: ReadonlySet<string> | null
 }
 
 function globalScope(): LocaleSetGlobalScope {
@@ -41,9 +43,13 @@ export function normalizeLocaleCode(value: string): string {
 
 /**
  * Every locale this application can serve: the platform baseline plus anything
- * registered by the app. The single runtime authority on the locale set — prefer
- * it over importing `locales` directly anywhere a user-supplied value is being
+ * registered by the app, narrowed to the app's allow-list when it set one with
+ * `restrictLocales`. The single runtime authority on the locale set — prefer it
+ * over importing `locales` directly anywhere a user-supplied value is being
  * validated or a locale list is being rendered.
+ *
+ * The allow-list never removes `defaultLocale`: `detectLocale` falls back to it,
+ * so it has to stay servable. Filtering keeps the platform's ordering.
  *
  * Memoized so the returned array keeps a stable identity between mutations.
  * `useSupportedLocales()` hands this straight to callers, and a fresh array on
@@ -55,9 +61,13 @@ export function getSupportedLocales(): readonly Locale[] {
   if (cached) return cached
 
   const registered = getRegistered()
-  // With nothing registered this is `locales` itself, not a copy, so the common
-  // case allocates nothing and callers can compare by identity.
-  const resolved = registered.size === 0 ? locales : ([...locales, ...registered] as Locale[])
+  // With nothing registered or restricted this is `locales` itself, not a copy,
+  // so the common case allocates nothing and callers can compare by identity.
+  const available = registered.size === 0 ? locales : ([...locales, ...registered] as Locale[])
+  const restriction = scope[RESTRICTION_KEY]
+  const resolved = restriction
+    ? available.filter((locale) => locale === defaultLocale || restriction.has(locale))
+    : available
   scope[CACHE_KEY] = resolved
   return resolved
 }
@@ -94,5 +104,29 @@ export function clearRegisteredLocaleSet(): boolean {
   if (registered.size === 0) return false
   registered.clear()
   globalScope()[CACHE_KEY] = null
+  return true
+}
+
+/** The app's locale allow-list, or `null` when it set none. Test seam. */
+export function getLocaleRestriction(): readonly string[] | null {
+  const restriction = globalScope()[RESTRICTION_KEY]
+  return restriction ? [...restriction] : null
+}
+
+/**
+ * Replace the app's locale allow-list with already-normalized, already-validated
+ * codes, or lift it with `null`. Returns whether the allow-list actually changed.
+ * Internal to `./locale-registry` — applications call `restrictLocales`.
+ */
+export function setLocaleRestriction(normalized: readonly string[] | null): boolean {
+  const scope = globalScope()
+  const current = scope[RESTRICTION_KEY] ?? null
+  const next = normalized ? new Set(normalized) : null
+  const unchanged =
+    current === next ||
+    (current !== null && next !== null && current.size === next.size && [...next].every((code) => current.has(code)))
+  if (unchanged) return false
+  scope[RESTRICTION_KEY] = next
+  scope[CACHE_KEY] = null
   return true
 }
