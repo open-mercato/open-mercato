@@ -89,6 +89,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 
 let envLoaded = false
+let loadedEnvFilePath: string | null = null
 const initialProcessEnvironmentEntries = Object.entries(process.env)
 
 async function runWithCapturedExitCode(action: () => Promise<void>): Promise<number> {
@@ -438,6 +439,7 @@ async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boo
     if (fs.existsSync(envPath)) {
       const dotenv = await import('dotenv')
       dotenv.config({ path: envPath, quiet: quietDotenv })
+      loadedEnvFilePath = envPath
       return
     }
   } catch {
@@ -457,6 +459,44 @@ async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boo
       else process.env.DOTENV_CONFIG_QUIET = previousDotenvQuiet
     }
   }
+}
+
+/** The app `.env` that {@link ensureEnvLoaded} loaded, or null when it fell back to the cwd `dotenv/config`. */
+export function getLoadedEnvFilePath(): string | null {
+  return loadedEnvFilePath
+}
+
+/**
+ * `mercato init` tenant-key gate: fills an empty key on a fresh install (D31, D40), then checks
+ * the key source (Step 10). Returns an exit code to stop with, or null to continue.
+ */
+async function runInitEncryptionGate(options: { reinstall: boolean }): Promise<number | null> {
+  const { fillFreshInstallEncryptionKey } = await import('./lib/fresh-install-encryption-key')
+  const fill = await fillFreshInstallEncryptionKey({ envPath: loadedEnvFilePath, reinstall: options.reinstall })
+  const [{ resolveEncryptionUnavailablePolicy }, { runInitEncryptionPreflight }, { HashicorpVaultKmsService }] = await Promise.all([
+    import('@open-mercato/shared/lib/encryption/toggles'),
+    import('./lib/init-encryption-preflight'),
+    import('@open-mercato/shared/lib/encryption/kms'),
+  ])
+  const result = await runInitEncryptionPreflight({
+    policy: resolveEncryptionUnavailablePolicy(),
+    envPath: loadedEnvFilePath,
+    fill,
+    prepareDriver: async () => {
+      const [{ createResolver }, { generateKmsDrivers }, { prepareKmsDriverFromAppRoot }] = await Promise.all([
+        import('./lib/resolver'),
+        import('./lib/generators'),
+        import('@open-mercato/shared/lib/bootstrap/dynamicLoader'),
+      ])
+      const resolver = createResolver()
+      await generateKmsDrivers({ resolver, quiet: true })
+      await prepareKmsDriverFromAppRoot(resolver.getAppDir())
+    },
+    createVaultClient: () => new HashicorpVaultKmsService(),
+  })
+  const print = result.status === 'abort' ? console.error : result.status === 'warn' ? console.warn : console.log
+  for (const line of result.lines) print(line)
+  return result.status === 'abort' ? result.exitCode : null
 }
 
 function resolveInstalledBinary(baseDirs: string[], relativeBinPath: string): string {
@@ -1226,7 +1266,6 @@ export async function run(argv = process.argv) {
         if (selection.mode === 'npm') {
           throw new Error('[internal] Database reinstall is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
         }
-        console.log('♻️  Reinstall mode enabled: dropping all database tables...')
         const dbUrl = process.env.DATABASE_URL
         if (!dbUrl) {
           console.error('DATABASE_URL is not set. Aborting reinstall.')
@@ -1234,6 +1273,9 @@ export async function run(argv = process.argv) {
         }
         const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
         if (!dbExists) return 1
+        const reinstallEncryptionExit = await runInitEncryptionGate({ reinstall: true })
+        if (reinstallEncryptionExit !== null) return reinstallEncryptionExit
+        console.log('♻️  Reinstall mode enabled: dropping all database tables...')
         const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()
@@ -1364,6 +1406,8 @@ export async function run(argv = process.argv) {
             await client.end()
           } catch {}
         }
+        const encryptionExit = await runInitEncryptionGate({ reinstall: false })
+        if (encryptionExit !== null) return encryptionExit
       }
 
       const { email, password, skipPasswordPolicy } = credentials ?? resolveInitSuperadminCredentials(initArgs)

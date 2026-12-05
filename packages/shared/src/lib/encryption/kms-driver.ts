@@ -298,8 +298,8 @@ export function readKmsDriverManifest(manifest: KmsDriverManifest): unknown[] {
 
 class SelectedKmsDriverService implements KmsService {
   private closed = false
-  readonly readKeyListingIsComplete = true
   readonly getTenantReadDeks?: KmsService['getTenantReadDeks']
+  readonly readKeyListingIsComplete = true
 
   constructor(
     private readonly driverId: string,

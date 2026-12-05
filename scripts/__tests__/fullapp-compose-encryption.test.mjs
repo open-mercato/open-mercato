@@ -263,3 +263,18 @@ test('Compose prevents a dependent application process from starting after a fai
     }
   }
 })
+
+test('every fullapp compose file passes OM_ENCRYPTION_UNAVAILABLE_POLICY to the encryption consumers', () => {
+  const mapping = /^\s+OM_ENCRYPTION_UNAVAILABLE_POLICY: \$\{OM_ENCRYPTION_UNAVAILABLE_POLICY:-\}$/gm
+  for (const file of productionFiles) {
+    const source = fs.readFileSync(path.join(root, file), 'utf8')
+    const anchor = source.slice(0, source.indexOf('\nservices:'))
+    assert.equal(anchor.match(mapping)?.length, 1, `${file} maps the policy in its tenant encryption anchor`)
+  }
+  for (const file of ['starters/docker/compose.fullapp.dev.yml', 'docker-compose.fullapp.dev.yml', 'packages/create-app/template/docker-compose.fullapp.dev.yml']) {
+    const source = fs.readFileSync(path.join(root, file), 'utf8')
+    const keyLists = source.match(/^\s+TENANT_DATA_ENCRYPTION_KEY: \$\{TENANT_DATA_ENCRYPTION_KEY:-\}$/gm)?.length ?? 0
+    assert.ok(keyLists > 0, `${file} lists tenant encryption settings`)
+    assert.equal(source.match(mapping)?.length, keyLists, `${file} passes the policy wherever it passes the tenant key`)
+  }
+})

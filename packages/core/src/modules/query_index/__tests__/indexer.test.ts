@@ -7,6 +7,8 @@ import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import handleDeleteOne from '../subscribers/delete_one'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 
 jest.mock('@open-mercato/shared/lib/indexers/error-log', () => ({
   recordIndexerError: jest.fn(async () => undefined),
@@ -346,6 +348,51 @@ describe('Indexer', () => {
     expect(fake.inserts.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
     expect(fake.updates.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
     expect(fake.deletes.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
+  })
+
+  describe('with a real encryption service and no tenant key', () => {
+    const originalEnv = { ...process.env }
+    const unhealthyKms: KmsService = {
+      isHealthy: () => false,
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+      getCachedTenantDek: () => null,
+    }
+    const mapEm = {
+      execute: async (_sql: string, params: unknown[]) => [
+        { entity_id: params[0], tenant_id: null, organization_id: null, fields_json: [{ field: 'title' }] },
+      ],
+      getComparator: () => undefined,
+      getMetadata: () => undefined,
+    }
+
+    beforeEach(() => {
+      process.env.TENANT_DATA_ENCRYPTION = 'yes'
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+      delete process.env.OM_KMS_DRIVER
+      resolveEncryptionMock.mockReturnValue(
+        new TenantDataEncryptionService(mapEm as never, { kms: unhealthyKms, isolatedKeyCache: true }),
+      )
+    })
+
+    afterAll(() => {
+      process.env = { ...originalEnv }
+    })
+
+    test('upsertIndexRow writes no row under reject and never a plaintext document', async () => {
+      const fake = createFakeKysely({
+        baseTable: 'todos',
+        baseRows: [{ id: '1', title: 'Sensitive', organization_id: 'org1', tenant_id: 't1' }],
+        cfValues: [],
+      })
+      const em: any = { getKysely: () => fake.db }
+      await expect(
+        upsertIndexRow(em, { entityType: 'example:todo', recordId: '1', organizationId: 'org1', tenantId: 't1' }),
+      ).rejects.toMatchObject({ status: 503, code: 'ENCRYPTION_UNAVAILABLE' })
+      expect(fake.inserts.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
+      expect(fake.updates.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
+      expect(JSON.stringify(fake.inserts)).not.toContain('Sensitive')
+    })
   })
 
   test('buildIndexDoc surfaces an aggregate-search-field failure instead of skipping encryption', async () => {
