@@ -31,6 +31,7 @@
   "wms.audit.packingTask.requestLabel": "Solicitar etiqueta de empaque",
   "wms.audit.packingTask.ship": "Enviar tarea de empaque",
   "wms.audit.packingTask.start": "Iniciar tarea de empaque",
+  "wms.audit.pickTask.applyOrderCancellation": "Aplicar la cancelación del pedido a la preparación",
   "wms.audit.pickTask.assign": "Asignar tarea de picking",
   "wms.audit.pickTask.cancel": "Cancelar tarea de picking",
   "wms.audit.pickTask.confirm": "Confirmar tarea de picking",

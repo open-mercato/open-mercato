@@ -31,6 +31,7 @@
   "wms.audit.packingTask.requestLabel": "Request packing label",
   "wms.audit.packingTask.ship": "Ship packing task",
   "wms.audit.packingTask.start": "Start packing task",
+  "wms.audit.pickTask.applyOrderCancellation": "Apply sales order cancellation to picks",
   "wms.audit.pickTask.assign": "Assign pick task",
   "wms.audit.pickTask.cancel": "Cancel pick task",
   "wms.audit.pickTask.confirm": "Confirm pick task",

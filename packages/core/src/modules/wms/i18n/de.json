@@ -31,6 +31,7 @@
   "wms.audit.packingTask.requestLabel": "Paketetikett anfordern",
   "wms.audit.packingTask.ship": "Packaufgabe versenden",
   "wms.audit.packingTask.start": "Packaufgabe starten",
+  "wms.audit.pickTask.applyOrderCancellation": "Verkaufsauftragsstornierung auf Kommissionierungen anwenden",
   "wms.audit.pickTask.assign": "Kommissionieraufgabe zuweisen",
   "wms.audit.pickTask.cancel": "Kommissionieraufgabe stornieren",
   "wms.audit.pickTask.confirm": "Kommissionieraufgabe bestätigen",

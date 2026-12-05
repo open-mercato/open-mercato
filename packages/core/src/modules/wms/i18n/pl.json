@@ -31,6 +31,7 @@
   "wms.audit.packingTask.requestLabel": "Zamów etykietę pakowania",
   "wms.audit.packingTask.ship": "Wyślij zadanie pakowania",
   "wms.audit.packingTask.start": "Rozpocznij zadanie pakowania",
+  "wms.audit.pickTask.applyOrderCancellation": "Zastosuj anulowanie zamówienia do kompletacji",
   "wms.audit.pickTask.assign": "Przypisz zadanie kompletacji",
   "wms.audit.pickTask.cancel": "Anuluj zadanie kompletacji",
   "wms.audit.pickTask.confirm": "Potwierdź zadanie kompletacji",

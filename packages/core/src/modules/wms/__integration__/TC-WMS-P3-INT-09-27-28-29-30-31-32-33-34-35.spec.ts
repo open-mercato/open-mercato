@@ -477,11 +477,10 @@ test.describe('WMS phase 3 order cancellation and label races', () => {
         const tasks = await listedPicks(request, fixture, waveId)
         return tasks.find((task) => task.id === pickTaskId)?.status ?? null
       }, { timeout: 12_000, intervals: [250, 500, 1_000] }).toBe('cancelled')
-      let reservation: ReservationRow | null = null
       await expect.poll(async () => {
-        reservation = await reservationRow(orderId, fixture.variantId)
-        return reservation?.status ?? null
+        return (await reservationRow(orderId, fixture.variantId))?.status ?? null
       }, { timeout: 12_000, intervals: [250, 500, 1_000] }).toBe('released')
+      const reservation = await reservationRow(orderId, fixture.variantId)
       expect(reservation?.quantity).toBe(0)
       expect(reservation?.cancelled).toBe(true)
       const after = balanceSnapshot(await variantBalances(request, fixture, fixture.variantId), fixture)
@@ -765,11 +764,11 @@ test.describe('WMS phase 3 order cancellation and label races', () => {
       const secondUndo = expectId(shortedSecond.undoToken, 'Short did not issue an undo token')
 
       for (const orderId of [firstOrderId, secondOrderId]) {
-        let reservation: ReservationRow | null = null
         await expect.poll(async () => {
-          reservation = await reservationRow(orderId, fixture.variantId)
-          return reservation?.cancelled === true && reservation.quantity === picked
+          const current = await reservationRow(orderId, fixture.variantId)
+          return current?.cancelled === true && current.quantity === picked
         }, { timeout: 12_000, intervals: [250, 500, 1_000] }).toBe(true)
+        const reservation = await reservationRow(orderId, fixture.variantId)
         expect(reservation?.status).toBe('active')
       }
       const balances = balanceSnapshot(await variantBalances(request, fixture, fixture.variantId), fixture)

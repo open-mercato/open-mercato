@@ -31,6 +31,7 @@
   "wms.audit.packingTask.requestLabel": "포장 라벨 요청",
   "wms.audit.packingTask.ship": "포장 작업 출고",
   "wms.audit.packingTask.start": "포장 작업 시작",
+  "wms.audit.pickTask.applyOrderCancellation": "판매 주문 취소를 피킹에 적용",
   "wms.audit.pickTask.assign": "피킹 작업 배정",
   "wms.audit.pickTask.cancel": "피킹 작업 취소",
   "wms.audit.pickTask.confirm": "피킹 작업 확정",
