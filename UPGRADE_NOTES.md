@@ -1,5 +1,11 @@
 # Upgrade Notes
 
+## MCP reports unavailable encryption separately from an expired session (#11701)
+
+An MCP `tools/call` whose `_sessionToken` cannot be verified because tenant encryption is unavailable now returns `code: ENCRYPTION_UNAVAILABLE` (audit outcome `error`) instead of `SESSION_EXPIRED` (`denied`). The call is still refused. Expired and revoked sessions, and the `x-om-session-token` header (HTTP 401), behave as before. Clients that treat every non-`SESSION_EXPIRED` code as fatal should treat this one as retryable.
+
+`lookupSessionApiKeyWithSecret` is a new export of `api_keys/services/apiKeyService` that reports `ok`, `rejected` or `unavailable`. `findSessionApiKeyWithSecret` is unchanged. Code that mocks or wraps the old function to affect the MCP HTTP server must target the new one.
+
 ## Request-container memo flag compatibility (#2977)
 
 `OM_REQUEST_CONTAINER_MEMO=on` now selects the audited process DI root from #8989 when `OM_PROCESS_CONTAINER_ROOT` is unset. An explicitly configured `OM_PROCESS_CONTAINER_ROOT` takes precedence, including `off`. Both options default to off. To use the alias with a copied `.env.example`, remove the explicit `OM_PROCESS_CONTAINER_ROOT=off` entry; otherwise that entry intentionally keeps the optimization disabled.

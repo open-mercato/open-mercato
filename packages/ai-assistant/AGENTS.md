@@ -1259,7 +1259,7 @@ const sessionKey = await findApiKeyBySessionToken(em, sessionToken)
 // Returns null if: not found, deleted, or expired
 ```
 
-MUST handle `null` return — return a `SESSION_EXPIRED` error.
+MUST handle `null` return — return a `SESSION_EXPIRED` error. `resolveSessionContext` uses `lookupSessionApiKeyWithSecret`, which separates `rejected` (`SESSION_EXPIRED`) from `unavailable` (`ENCRYPTION_UNAVAILABLE`).
 
 ### Step 3: Load ACL
 
@@ -1427,7 +1427,8 @@ Guide: `mcp.mdx` → "Agent tools". Publish agents only via `defineAgentTool` or
 
 | Code | Message | When returned |
 |------|---------|---------------|
-| `SESSION_EXPIRED` | "Your chat session has expired..." | When the session token has expired |
+| `SESSION_EXPIRED` | "Your chat session has expired..." | When the session token has expired, is revoked or is otherwise refused |
+| `ENCRYPTION_UNAVAILABLE` | "Encryption is temporarily unavailable..." or "...started while encryption was unavailable..." | When tenant encryption cannot be used to verify the session (audit outcome `error`) |
 | `UNAUTHORIZED` | "Session token required" | When `_sessionToken` is missing from args |
 | `UNAUTHORIZED` | "Insufficient permissions" | When user lacks required features for the tool |
 
