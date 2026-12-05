@@ -414,6 +414,12 @@ STABLE `PUT /api/security/mfa/provider/passkey`: unverified keys bypass verifica
 
 Clients use WebAuthn; operators audit key provenance, re-enroll with recovery. [Spec](.ai/specs/enterprise/2026-10-01-passkey-enrollment-require-webauthn-attestation.md); [migration](UPGRADE_NOTES.md#090--091-unreleased).
 
+## Attachment image errors (2026-10-07)
+
+Decode errors now return 422. Other errors still return 500. [Upgrade notes][up].
+
+---
+
 ## Discord AI Proposals (2026-10-13)
 
 [Waiver](UPGRADE_NOTES.md#discord-proposals)
