@@ -522,6 +522,15 @@ export async function lookupSessionApiKeyWithSecret(
   sessionToken: string,
   options: SessionSecretOptions = {},
 ): Promise<SessionApiKeyLookup> {
+  return resolveSessionApiKeySecret(em, sessionToken, options, true)
+}
+
+async function resolveSessionApiKeySecret(
+  em: EntityManager,
+  sessionToken: string,
+  options: SessionSecretOptions,
+  diagnoseMissingSecret: boolean,
+): Promise<SessionApiKeyLookup> {
   const record = await findApiKeyBySessionToken(em, sessionToken)
   if (!record) return { status: 'rejected' }
 
@@ -529,7 +538,7 @@ export async function lookupSessionApiKeyWithSecret(
   const storedSecret = record.sessionSecretEncrypted
   if (!storedSecret) {
     logger.warn('Session key has no encrypted secret', { apiKeyId: record.id })
-    return lookupWithoutStoredSecret(em, record, options)
+    return diagnoseMissingSecret ? lookupWithoutStoredSecret(em, record, options) : { status: 'rejected' }
   }
 
   const tenantId = record.tenantId ?? null
@@ -560,7 +569,7 @@ export async function findSessionApiKeyWithSecret(
   sessionToken: string,
   options: SessionSecretOptions = {},
 ): Promise<{ key: ApiKey; secret: string } | null> {
-  const lookup = await lookupSessionApiKeyWithSecret(em, sessionToken, options)
+  const lookup = await resolveSessionApiKeySecret(em, sessionToken, options, false)
   return lookup.status === 'ok' ? { key: lookup.key, secret: lookup.secret } : null
 }
 

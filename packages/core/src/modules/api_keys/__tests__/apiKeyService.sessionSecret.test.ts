@@ -439,6 +439,18 @@ describe('session key lookup reasons', () => {
     await expect(lookup(em, kmsWith(generateDek()))).resolves.toEqual({ status: 'rejected' })
   })
 
+  it('returns null from the legacy lookup without probing KMS when the stored secret is missing', async () => {
+    const { em } = await mint(kmsWith(null))
+    const isHealthy = jest.fn(() => {
+      throw new EncryptionUnavailableError()
+    })
+
+    await expect(findSessionApiKeyWithSecret(em as never, 'sess_alice', {
+      kms: kmsWith(null, { isHealthy }),
+    })).resolves.toBeNull()
+    expect(isHealthy).not.toHaveBeenCalled()
+  })
+
   it('rejects a missing secret whose owner is gone even while the key is unreachable', async () => {
     const { em, owner } = await mint(kmsWith(null))
     owner.isConfirmed = false
