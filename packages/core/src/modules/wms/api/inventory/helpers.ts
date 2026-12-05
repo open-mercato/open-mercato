@@ -7,6 +7,7 @@ import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/di
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope } from '@open-mercato/shared/lib/commands/scope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -27,6 +28,35 @@ type ExecuteWmsCustomPostRouteOptions<TInput, TResult> = {
   commandId: string
   describeResource: (input: TInput) => ResourceDescriptor
   mapSuccess: (result: TResult) => Record<string, unknown>
+}
+
+type OperationLogEntry = {
+  id?: string | null
+  undoToken?: string | null
+  commandId?: string | null
+  actionLabel?: string | null
+  resourceKind?: string | null
+  resourceId?: string | null
+  createdAt?: Date | string | null
+}
+
+function attachOperationHeader(response: NextResponse, logEntry: OperationLogEntry | null | undefined): NextResponse {
+  if (!logEntry?.id || !logEntry.undoToken || !logEntry.commandId) return response
+  const executedAt = logEntry.createdAt instanceof Date
+    ? logEntry.createdAt.toISOString()
+    : typeof logEntry.createdAt === 'string' && logEntry.createdAt.trim().length > 0
+      ? logEntry.createdAt
+      : new Date().toISOString()
+  response.headers.set('x-om-operation', serializeOperationMetadata({
+    id: logEntry.id,
+    undoToken: logEntry.undoToken,
+    commandId: logEntry.commandId,
+    actionLabel: logEntry.actionLabel ?? null,
+    resourceKind: logEntry.resourceKind ?? null,
+    resourceId: logEntry.resourceId ?? null,
+    executedAt,
+  }))
+  return response
 }
 
 function resolveBodyOrganizationId(body: Record<string, unknown>): string | null {
@@ -138,7 +168,10 @@ export async function executeWmsCustomPostRoute<TInput, TResult>(
     if (!intercepted.ok) {
       return NextResponse.json(intercepted.body, { status: intercepted.statusCode })
     }
-    return NextResponse.json(intercepted.body, { status: intercepted.statusCode })
+    return attachOperationHeader(
+      NextResponse.json(intercepted.body, { status: intercepted.statusCode }),
+      execution.logEntry as OperationLogEntry | null,
+    )
   } catch (error) {
     if (error instanceof CrudHttpError) {
       return NextResponse.json(error.body, { status: error.status })

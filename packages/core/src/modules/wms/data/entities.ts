@@ -28,6 +28,10 @@ export type InventoryMovementReferenceType = 'po' | 'so' | 'transfer' | 'manual'
 export type AsnStatus = 'draft' | 'in_transit' | 'received' | 'closed'
 export type ReceivingLineQcStatus = 'pending' | 'passed' | 'failed'
 export type PutawayTaskStatus = 'open' | 'in_progress' | 'done' | 'cancelled'
+export type PickWaveStatus = 'draft' | 'released' | 'in_progress' | 'completed' | 'cancelled'
+export type PickTaskStatus = 'open' | 'in_progress' | 'done' | 'short' | 'cancelled'
+export type PackingTaskStatus = 'open' | 'in_progress' | 'done' | 'shipped'
+export type PackingLabelStatus = 'none' | 'requested' | 'printed' | 'failed'
 type WmsOptionalProps = 'createdAt' | 'updatedAt' | 'deletedAt' | 'metadata'
 
 abstract class WmsScopedEntity {
@@ -66,7 +70,7 @@ abstract class WmsScopedEntity {
     'create unique index "wms_warehouses_org_primary_unique_idx" on "wms_warehouses" ("organization_id") where deleted_at is null and is_primary = true',
 })
 export class Warehouse extends WmsScopedEntity {
-  [OptionalProps]?: WmsOptionalProps | 'isActive' | 'isPrimary' | 'addressLine1' | 'city' | 'postalCode' | 'country' | 'timezone'
+  [OptionalProps]?: WmsOptionalProps | 'isActive' | 'isPrimary' | 'addressLine1' | 'city' | 'postalCode' | 'country' | 'timezone' | 'packLocationId'
 
   @Property({ type: 'text' })
   name!: string
@@ -94,6 +98,9 @@ export class Warehouse extends WmsScopedEntity {
 
   @Property({ type: 'text', nullable: true })
   timezone?: string | null
+
+  @Property({ name: 'pack_location_id', type: 'uuid', nullable: true })
+  packLocationId?: string | null
 
   @OneToMany(() => WarehouseZone, (zone) => zone.warehouse)
   zones = new Collection<WarehouseZone>(this)
@@ -307,7 +314,7 @@ export class InventoryBalance extends WmsScopedEntity {
     'create unique index "wms_inventory_reservations_idempotency_unique_idx" on "wms_inventory_reservations" ("organization_id", "idempotency_key") where idempotency_key is not null and deleted_at is null and status = \'active\'',
 })
 export class InventoryReservation extends WmsScopedEntity {
-  [OptionalProps]?: WmsOptionalProps | 'lot' | 'serialNumber' | 'expiresAt' | 'idempotencyKey'
+  [OptionalProps]?: WmsOptionalProps | 'lot' | 'serialNumber' | 'expiresAt' | 'idempotencyKey' | 'orderCancelledAt'
 
   @ManyToOne(() => Warehouse, { fieldName: 'warehouse_id' })
   warehouse!: Warehouse
@@ -332,6 +339,9 @@ export class InventoryReservation extends WmsScopedEntity {
 
   @Property({ name: 'expires_at', type: Date, nullable: true })
   expiresAt?: Date | null
+
+  @Property({ name: 'order_cancelled_at', type: Date, nullable: true })
+  orderCancelledAt?: Date | null
 
   @Property({ type: 'text', default: 'active' })
   status: InventoryReservationStatus = 'active'
@@ -588,4 +598,184 @@ export class PutawayTask extends WmsScopedEntity {
   /** Stable ASN-receive attempt key for find-or-create without scanning newest-N metadata. */
   @Property({ name: 'putaway_key', type: 'text', nullable: true })
   putawayKey?: string | null
+}
+
+@Entity({ tableName: 'wms_pick_waves' })
+@Index({ name: 'wms_pick_waves_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
+@Index({
+  name: 'wms_pick_waves_org_warehouse_status_priority_idx',
+  properties: ['organizationId', 'warehouse', 'status', 'priority'],
+})
+export class PickWave extends WmsScopedEntity {
+  [OptionalProps]?: WmsOptionalProps | 'status' | 'priority'
+
+  @ManyToOne(() => Warehouse, { fieldName: 'warehouse_id' })
+  warehouse!: Warehouse
+
+  @Property({ type: 'text' })
+  name!: string
+
+  @Property({ type: 'text', default: 'draft' })
+  status: PickWaveStatus = 'draft'
+
+  @Property({ type: 'integer', default: 0 })
+  priority: number = 0
+}
+
+@Entity({ tableName: 'wms_pick_tasks' })
+@Index({ name: 'wms_pick_tasks_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
+@Index({
+  name: 'wms_pick_tasks_org_wave_status_idx',
+  properties: ['organizationId', 'pickWave', 'status'],
+})
+@Index({
+  name: 'wms_pick_tasks_org_assigned_status_idx',
+  properties: ['organizationId', 'assignedTo', 'status'],
+})
+@Index({
+  name: 'wms_pick_tasks_org_order_status_idx',
+  properties: ['organizationId', 'salesOrderId', 'status'],
+})
+@Index({
+  name: 'wms_pick_tasks_live_bucket_unique_idx',
+  expression:
+    'create unique index "wms_pick_tasks_live_bucket_unique_idx" on "wms_pick_tasks" ("organization_id", "reservation_id", "source_balance_id") where deleted_at is null and status in (\'open\', \'in_progress\')',
+})
+export class PickTask extends WmsScopedEntity {
+  [OptionalProps]?:
+    | WmsOptionalProps
+    | 'lotId'
+    | 'serialNumber'
+    | 'quantityPicked'
+    | 'zeroShortResult'
+    | 'movementAttempt'
+    | 'status'
+    | 'assignedTo'
+
+  @ManyToOne(() => PickWave, { fieldName: 'pick_wave_id' })
+  pickWave!: PickWave
+
+  @ManyToOne(() => Warehouse, { fieldName: 'warehouse_id' })
+  warehouse!: Warehouse
+
+  @Property({ name: 'reservation_id', type: 'uuid' })
+  reservationId!: string
+
+  @Property({ name: 'source_balance_id', type: 'uuid' })
+  sourceBalanceId!: string
+
+  @Property({ name: 'sales_order_id', type: 'uuid' })
+  salesOrderId!: string
+
+  @Property({ name: 'catalog_variant_id', type: 'uuid' })
+  catalogVariantId!: string
+
+  @Property({ name: 'source_location_id', type: 'uuid' })
+  sourceLocationId!: string
+
+  @Property({ name: 'pack_location_id', type: 'uuid' })
+  packLocationId!: string
+
+  @Property({ name: 'lot_id', type: 'uuid', nullable: true })
+  lotId?: string | null
+
+  @Property({ name: 'serial_number', type: 'text', nullable: true })
+  serialNumber?: string | null
+
+  @Property({ name: 'quantity_requested', type: 'numeric', precision: 16, scale: 4 })
+  quantityRequested!: string
+
+  @Property({ name: 'quantity_picked', type: 'numeric', precision: 16, scale: 4, default: '0' })
+  quantityPicked: string = '0'
+
+  @Property({ name: 'zero_short_result', type: 'jsonb', nullable: true })
+  zeroShortResult?: JsonValue | null
+
+  @Property({ name: 'movement_attempt', type: 'integer', default: 1 })
+  movementAttempt: number = 1
+
+  @Property({ type: 'text', default: 'open' })
+  status: PickTaskStatus = 'open'
+
+  @Property({ name: 'assigned_to', type: 'uuid', nullable: true })
+  assignedTo?: string | null
+}
+
+@Entity({ tableName: 'wms_packing_tasks' })
+@Index({ name: 'wms_packing_tasks_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
+@Index({
+  name: 'wms_packing_tasks_org_warehouse_status_idx',
+  properties: ['organizationId', 'warehouse', 'status'],
+})
+@Index({
+  name: 'wms_packing_tasks_org_order_status_idx',
+  properties: ['organizationId', 'salesOrderId', 'status'],
+})
+@Index({
+  name: 'wms_packing_tasks_org_wave_order_unique_idx',
+  expression:
+    'create unique index "wms_packing_tasks_org_wave_order_unique_idx" on "wms_packing_tasks" ("organization_id", "pick_wave_id", "sales_order_id") where deleted_at is null',
+})
+@Index({
+  name: 'wms_packing_tasks_org_shipment_unique_idx',
+  expression:
+    'create unique index "wms_packing_tasks_org_shipment_unique_idx" on "wms_packing_tasks" ("organization_id", "sales_shipment_id") where deleted_at is null and sales_shipment_id is not null',
+})
+export class PackingTask extends WmsScopedEntity {
+  [OptionalProps]?: WmsOptionalProps | 'salesShipmentId' | 'status' | 'labelStatus' | 'labelRequestId'
+
+  @ManyToOne(() => PickWave, { fieldName: 'pick_wave_id' })
+  pickWave!: PickWave
+
+  @ManyToOne(() => Warehouse, { fieldName: 'warehouse_id' })
+  warehouse!: Warehouse
+
+  @Property({ name: 'sales_order_id', type: 'uuid' })
+  salesOrderId!: string
+
+  @Property({ name: 'sales_shipment_id', type: 'uuid', nullable: true })
+  salesShipmentId?: string | null
+
+  @Property({ name: 'pack_location_id', type: 'uuid' })
+  packLocationId!: string
+
+  @Property({ type: 'text', default: 'open' })
+  status: PackingTaskStatus = 'open'
+
+  @Property({ name: 'label_status', type: 'text', default: 'none' })
+  labelStatus: PackingLabelStatus = 'none'
+
+  @Property({ name: 'label_request_id', type: 'uuid', nullable: true })
+  labelRequestId?: string | null
+}
+
+@Entity({ tableName: 'wms_packing_task_lines' })
+@Index({ name: 'wms_packing_task_lines_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
+@Index({
+  name: 'wms_packing_task_lines_org_task_idx',
+  properties: ['organizationId', 'packingTask'],
+})
+export class PackingTaskLine extends WmsScopedEntity {
+  [OptionalProps]?: WmsOptionalProps | 'lotId' | 'serialNumber' | 'quantityPacked'
+
+  @ManyToOne(() => PackingTask, { fieldName: 'packing_task_id' })
+  packingTask!: PackingTask
+
+  @Property({ name: 'pick_task_id', type: 'uuid' })
+  pickTaskId!: string
+
+  @Property({ name: 'catalog_variant_id', type: 'uuid' })
+  catalogVariantId!: string
+
+  @Property({ name: 'lot_id', type: 'uuid', nullable: true })
+  lotId?: string | null
+
+  @Property({ name: 'serial_number', type: 'text', nullable: true })
+  serialNumber?: string | null
+
+  @Property({ name: 'quantity_picked', type: 'numeric', precision: 16, scale: 4 })
+  quantityPicked!: string
+
+  @Property({ name: 'quantity_packed', type: 'numeric', precision: 16, scale: 4, default: '0' })
+  quantityPacked: string = '0'
 }

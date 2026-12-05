@@ -980,6 +980,30 @@ export const shipmentUpdateSchema = z
   })
   .merge(shipmentCreateSchema.partial())
 
+export const shipmentCreateForPackingSchema = scoped.extend({
+  orderId: uuid(),
+  packingTaskId: uuid(),
+  expectedUpdatedAt: z.string().min(1),
+  items: z
+    .array(
+      z.object({
+        orderLineId: uuid(),
+        quantity: decimal({
+          min: 0,
+          max: MAX_QUANTITY,
+          message: 'Quantity is too large.',
+        }),
+      }),
+    )
+    .min(1),
+})
+
+export const shipmentClaimForPackingSchema = scoped.extend({
+  shipmentId: uuid(),
+  packingTaskId: uuid(),
+  expectedUpdatedAt: z.string().min(1),
+})
+
 const returnLineQuantitySchema = z.coerce
   .number()
   .int('Return quantity must be a whole number.')
@@ -1246,6 +1270,8 @@ export type QuoteAdjustmentCreateInput = z.infer<typeof quoteAdjustmentCreateSch
 export type QuoteAdjustmentUpdateInput = z.infer<typeof quoteAdjustmentUpdateSchema>
 export type ShipmentCreateInput = z.infer<typeof shipmentCreateSchema>
 export type ShipmentUpdateInput = z.infer<typeof shipmentUpdateSchema>
+export type ShipmentCreateForPackingInput = z.infer<typeof shipmentCreateForPackingSchema>
+export type ShipmentClaimForPackingInput = z.infer<typeof shipmentClaimForPackingSchema>
 export type ReturnCreateInput = z.infer<typeof returnCreateSchema>
 export type ReturnUpdateInput = z.infer<typeof returnUpdateSchema>
 export type ReturnDeleteInput = z.infer<typeof returnDeleteSchema>

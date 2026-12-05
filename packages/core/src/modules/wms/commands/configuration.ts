@@ -214,6 +214,7 @@ type WarehouseSnapshot = {
   postalCode: string | null
   country: string | null
   timezone: string | null
+  packLocationId: string | null
   metadata: JsonValue | null
   createdAt: string
   updatedAt: string
@@ -339,6 +340,7 @@ function snapshotWarehouse(record: Warehouse): WarehouseSnapshot {
     postalCode: record.postalCode ?? null,
     country: record.country ?? null,
     timezone: record.timezone ?? null,
+    packLocationId: record.packLocationId ?? null,
     metadata: (record.metadata ?? null) as JsonValue | null,
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
@@ -623,6 +625,40 @@ async function enforcePrimaryWarehouse(
   return demotedPrimariesBefore
 }
 
+async function rejectInvalidPackLocation(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'wms.validation.warehouse.packLocationInvalid',
+    'Pack location must be an active staging location in this warehouse.',
+  )
+  throw new CrudHttpError(422, { error: message, code: 'pack_location_invalid', fieldErrors: { packLocationId: message } })
+}
+
+function blankToNull(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null || value.trim() === '') return null
+  return value
+}
+
+async function resolvePackLocationId(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  warehouseId: string,
+  packLocationId: string | null | undefined,
+  currentPackLocationId?: string | null,
+): Promise<string | null | undefined> {
+  const next = blankToNull(packLocationId)
+  if (next === undefined) return undefined
+  if (next === null) return null
+  if (currentPackLocationId && next === currentPackLocationId) return currentPackLocationId
+  const location = await loadLocation(em, ctx, next)
+  const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
+  if (locationWarehouseId !== warehouseId || location.type !== 'staging' || location.isActive !== true) {
+    await rejectInvalidPackLocation()
+  }
+  return location.id
+}
+
 async function rejectInactivePrimaryWarehouse(ctx: CommandRuntimeContext): Promise<never> {
   const { translate } = await resolveTranslations()
   const message = translate(
@@ -830,6 +866,9 @@ const createWarehouseCommand: CommandHandler<
     if (isPrimary && !isActive) {
       await rejectInactivePrimaryWarehouse(ctx)
     }
+    if (blankToNull(parsed.packLocationId)) {
+      await rejectInvalidPackLocation()
+    }
     const warehouse = em.create(Warehouse, {
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
@@ -848,6 +887,7 @@ const createWarehouseCommand: CommandHandler<
       country: normalizeOptionalString(parsed.country),
       timezone: normalizeOptionalString(parsed.timezone),
       metadata: toJsonValue(parsed.metadata),
+      packLocationId: null,
     })
     let demotedPrimariesBefore: PrimaryDemotionSnapshot[] = []
     try {
@@ -985,6 +1025,13 @@ const updateWarehouseCommand: CommandHandler<
     } else if (nextIsPrimary && !nextIsActive) {
       await rejectInactivePrimaryWarehouse(ctx)
     }
+    const nextPackLocationId = await resolvePackLocationId(
+      em,
+      ctx,
+      warehouse.id,
+      parsed.packLocationId,
+      warehouse.packLocationId ?? null,
+    )
     let demotedPrimariesBefore: PrimaryDemotionSnapshot[] = []
     try {
       await withAtomicFlush(
@@ -998,6 +1045,7 @@ const updateWarehouseCommand: CommandHandler<
             if (parsed.postalCode !== undefined) warehouse.postalCode = normalizeOptionalString(parsed.postalCode)
             if (parsed.country !== undefined) warehouse.country = normalizeOptionalString(parsed.country)
             if (parsed.timezone !== undefined) warehouse.timezone = normalizeOptionalString(parsed.timezone)
+            if (nextPackLocationId !== undefined) warehouse.packLocationId = nextPackLocationId
             if (parsed.metadata !== undefined) warehouse.metadata = toJsonValue(parsed.metadata)
             warehouse.isActive = nextIsActive
             // Hold this row's own primary flag at false until siblings are demoted
@@ -1092,6 +1140,7 @@ const updateWarehouseCommand: CommandHandler<
       postalCode: before.postalCode,
       country: before.country,
       timezone: before.timezone,
+      packLocationId: before.packLocationId ?? null,
       metadata: before.metadata,
       createdAt: new Date(before.createdAt),
       updatedAt: new Date(before.updatedAt),
@@ -1114,6 +1163,7 @@ const updateWarehouseCommand: CommandHandler<
             record.postalCode = before.postalCode
             record.country = before.country
             record.timezone = before.timezone
+            record.packLocationId = before.packLocationId ?? null
             record.metadata = before.metadata
             record.deletedAt = null
           },
@@ -1204,6 +1254,7 @@ const deleteWarehouseCommand: CommandHandler<{ id?: string }, { warehouseId: str
         postalCode: before.postalCode,
         country: before.country,
         timezone: before.timezone,
+        packLocationId: before.packLocationId ?? null,
         metadata: before.metadata,
         createdAt: new Date(before.createdAt),
         updatedAt: new Date(before.updatedAt),
@@ -1222,6 +1273,7 @@ const deleteWarehouseCommand: CommandHandler<{ id?: string }, { warehouseId: str
       record.postalCode = before.postalCode
       record.country = before.country
       record.timezone = before.timezone
+      record.packLocationId = before.packLocationId ?? null
       record.metadata = before.metadata
     }
     await em.flush()

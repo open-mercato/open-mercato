@@ -63,4 +63,26 @@ describe('SalesOrderStockContextWidget on a cancelled order (issue #4521)', () =
     renderWidget('confirmed')
     expect(screen.getByRole('button', { name: /Re-run reservation/ })).toBeInTheDocument()
   })
+
+  it('shows fulfillment quantities without replacing the sales order stock context', () => {
+    const data: SalesOrderRecord = {
+      id: 'order-1',
+      status: 'confirmed',
+      _wms: {
+        reservationSummary: { status: 'fully_reserved', reservationIds: [] },
+        stockSummary: [],
+        fulfillmentSummary: {
+          waveStatus: 'in_progress',
+          pickedQuantity: '3',
+          packedQuantity: '2',
+          shippedQuantity: '0',
+        },
+      },
+    }
+    render(<SalesOrderStockContextWidget {...({ data } as never)} />)
+    expect(screen.getByText('Fulfillment')).toBeInTheDocument()
+    expect(screen.getByText('3')).toBeInTheDocument()
+    expect(screen.getByText('2')).toBeInTheDocument()
+    expect(screen.getByText('WMS stock context')).toBeInTheDocument()
+  })
 })

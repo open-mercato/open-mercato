@@ -61,6 +61,7 @@ type WarehouseRow = {
   timezone?: string | null
   is_active?: boolean | null
   is_primary?: boolean | null
+  pack_location_id?: string | null
   updated_at?: string | null
   updatedAt?: string | null
   customValues?: Record<string, unknown> | null
@@ -187,6 +188,7 @@ function mergeCreatedWarehouseIntoWarehousesCaches(
     timezone: values.timezone || null,
     is_active: values.isActive,
     is_primary: values.isPrimary,
+    pack_location_id: values.packLocationId || null,
     updated_at: updatedAt ?? null,
     updatedAt: updatedAt ?? null,
   }

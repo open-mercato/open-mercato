@@ -53,6 +53,7 @@ const warehouseFieldsSchema = scopedSchema.extend({
   postalCode: z.string().trim().max(40).optional(),
   country: z.string().trim().max(120).optional(),
   timezone: z.string().trim().max(120).optional(),
+  packLocationId: z.union([z.string().uuid(), z.literal(''), z.null()]).optional(),
   metadata: metadataSchema,
 })
 
@@ -278,6 +279,10 @@ export const inventoryReservationReleaseSchema = scopedSchema.extend({
 
 export const inventoryReservationAllocateSchema = scopedSchema.extend({
   reservationId: uuid(),
+  buckets: z.array(z.object({
+    balanceId: uuid(),
+    quantity: positiveQuantity,
+  })).optional(),
   metadata: metadataSchema,
 })
 
@@ -741,3 +746,189 @@ export const operationalDashboardResponseSchema = z.object({
 
 export type OperationalDashboardQueryInput = z.infer<typeof operationalDashboardQuerySchema>
 export type OperationalDashboardResponse = z.infer<typeof operationalDashboardResponseSchema>
+
+const pickWaveStatusSchema = z.enum(['draft', 'released', 'in_progress', 'completed', 'cancelled'])
+
+export const pickWaveCreateSchema = scopedSchema.extend({
+  warehouseId: uuid(),
+  name: z.string().trim().min(1).max(200),
+  priority: z.coerce.number().int().optional(),
+  status: pickWaveStatusSchema.optional(),
+  metadata: metadataSchema,
+})
+
+export const pickWaveUpdateSchema = z.object({
+  id: uuid(),
+  name: z.string().trim().min(1).max(200).optional(),
+  priority: z.coerce.number().int().optional(),
+  status: pickWaveStatusSchema.optional(),
+  metadata: metadataSchema,
+})
+
+export const pickWaveReleaseSchema = scopedSchema.extend({
+  id: uuid(),
+  orderIds: z.array(uuid()).min(1),
+  idempotencyKey: z.string().trim().min(1).max(200).optional(),
+})
+
+export const pickWaveCancelSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
+export const pickWaveListQuerySchema = z.object({
+  page: z.coerce.number().min(1).default(1),
+  pageSize: z.coerce.number().min(1).max(100).default(25),
+  search: z.string().optional(),
+  warehouseId: uuid().optional(),
+  status: pickWaveStatusSchema.optional(),
+  ids: z.string().optional(),
+  sortField: z.string().optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
+}).passthrough()
+
+const pickTaskStatusSchema = z.enum(['open', 'in_progress', 'done', 'short', 'cancelled'])
+
+export const pickTaskListQuerySchema = z.object({
+  page: z.coerce.number().min(1).default(1),
+  pageSize: z.coerce.number().min(1).max(100).default(25),
+  search: z.string().optional(),
+  warehouseId: uuid().optional(),
+  pickWaveId: uuid().optional(),
+  salesOrderId: uuid().optional(),
+  assignedTo: uuid().optional(),
+  status: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(
+      (value) =>
+        value
+          .split(',')
+          .map((part) => part.trim())
+          .filter((part) => part.length > 0)
+          .every((part) => pickTaskStatusSchema.safeParse(part).success),
+      { message: 'invalid_status' },
+    )
+    .optional(),
+  ids: z.string().optional(),
+  sortField: z.string().optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
+}).passthrough()
+
+export type PickWaveCreateInput = z.infer<typeof pickWaveCreateSchema>
+export type PickWaveUpdateInput = z.infer<typeof pickWaveUpdateSchema>
+export const pickTaskAssignSchema = scopedSchema.extend({
+  id: uuid(),
+  assignedTo: uuid(),
+})
+
+export const pickTaskStartSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
+export const pickTaskConfirmSchema = scopedSchema.extend({
+  id: uuid(),
+  locationCode: z.string().trim().min(1).optional(),
+  lotNumber: z.string().trim().min(1).optional(),
+  idempotencyKey: z.string().trim().min(1).max(200).optional(),
+  quantityPicked: z.unknown().optional(),
+})
+
+export const pickTaskShortSchema = scopedSchema.extend({
+  id: uuid(),
+  quantityPicked: numericQuantity,
+  reason: z.string().trim().min(1).max(200).optional(),
+  locationCode: z.string().trim().min(1).optional(),
+  lotNumber: z.string().trim().min(1).optional(),
+  idempotencyKey: z.string().trim().min(1).max(200).optional(),
+})
+
+export const pickTaskCancelSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
+export const pickOrderCancellationSchema = scopedSchema.extend({
+  orderId: uuid(),
+})
+
+export type PickWaveReleaseInput = z.infer<typeof pickWaveReleaseSchema>
+export type PickWaveCancelInput = z.infer<typeof pickWaveCancelSchema>
+export type PickTaskAssignInput = z.infer<typeof pickTaskAssignSchema>
+export type PickTaskStartInput = z.infer<typeof pickTaskStartSchema>
+export type PickTaskConfirmInput = z.infer<typeof pickTaskConfirmSchema>
+export type PickTaskShortInput = z.infer<typeof pickTaskShortSchema>
+export type PickTaskCancelInput = z.infer<typeof pickTaskCancelSchema>
+export type PickOrderCancellationInput = z.infer<typeof pickOrderCancellationSchema>
+
+const packingTaskStatusSchema = z.enum(['open', 'in_progress', 'done', 'shipped'])
+
+export const packingTaskListQuerySchema = z.object({
+  page: z.coerce.number().min(1).default(1),
+  pageSize: z.coerce.number().min(1).max(100).default(25),
+  search: z.string().optional(),
+  warehouseId: uuid().optional(),
+  pickWaveId: uuid().optional(),
+  salesOrderId: uuid().optional(),
+  status: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(
+      (value) =>
+        value
+          .split(',')
+          .map((part) => part.trim())
+          .filter((part) => part.length > 0)
+          .every((part) => packingTaskStatusSchema.safeParse(part).success),
+      { message: 'invalid_status' },
+    )
+    .optional(),
+  ids: z.string().optional(),
+  sortField: z.string().optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
+}).passthrough()
+
+export const packingTaskStartSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
+export const packingTaskCompleteSchema = scopedSchema.extend({
+  id: uuid(),
+  quantityPacked: z.unknown().optional(),
+})
+
+export const packingTaskShipSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
+export const packingTaskRequestLabelSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
+export const packingTaskMarkLabelSchema = scopedSchema.extend({
+  id: uuid(),
+  labelRequestId: uuid(),
+})
+
+export const packingTaskLinkShipmentSchema = scopedSchema.extend({
+  id: uuid(),
+  salesShipmentId: uuid(),
+})
+
+export const packingTaskShipmentLinksSchema = scopedSchema.extend({
+  id: uuid(),
+})
+
+export const packingTaskRecordLinkBlockSchema = scopedSchema.extend({
+  id: uuid(),
+  reason: z.enum(['quantity_exceeds_remaining', 'ambiguous_shipment']).nullable(),
+})
+
+export type PackingTaskStartInput = z.infer<typeof packingTaskStartSchema>
+export type PackingTaskCompleteInput = z.infer<typeof packingTaskCompleteSchema>
+export type PackingTaskShipInput = z.infer<typeof packingTaskShipSchema>
+export type PackingTaskRequestLabelInput = z.infer<typeof packingTaskRequestLabelSchema>
+export type PackingTaskMarkLabelInput = z.infer<typeof packingTaskMarkLabelSchema>
+export type PackingTaskLinkShipmentInput = z.infer<typeof packingTaskLinkShipmentSchema>
+export type PackingTaskShipmentLinksInput = z.infer<typeof packingTaskShipmentLinksSchema>
+export type PackingTaskRecordLinkBlockInput = z.infer<typeof packingTaskRecordLinkBlockSchema>

@@ -40,6 +40,18 @@ const events = [
   { id: 'wms.putaway.started', label: 'Putaway Task Started', entity: 'putaway', category: 'lifecycle' },
   { id: 'wms.putaway.completed', label: 'Putaway Task Completed', entity: 'putaway', category: 'lifecycle' },
   { id: 'wms.putaway.cancelled', label: 'Putaway Task Cancelled', entity: 'putaway', category: 'lifecycle' },
+  { id: 'wms.pick_wave.released', label: 'Pick Wave Released', entity: 'pick_wave', category: 'lifecycle' },
+  { id: 'wms.pick_wave.completed', label: 'Pick Wave Completed', entity: 'pick_wave', category: 'lifecycle' },
+  { id: 'wms.pick_wave.cancelled', label: 'Pick Wave Cancelled', entity: 'pick_wave', category: 'lifecycle' },
+  { id: 'wms.pick_task.created', label: 'Pick Task Created', entity: 'pick_task', category: 'lifecycle' },
+  { id: 'wms.pick_task.started', label: 'Pick Task Started', entity: 'pick_task', category: 'lifecycle' },
+  { id: 'wms.pick_task.completed', label: 'Pick Task Completed', entity: 'pick_task', category: 'lifecycle' },
+  { id: 'wms.pick_task.shorted', label: 'Pick Task Shorted', entity: 'pick_task', category: 'lifecycle' },
+  { id: 'wms.pick_task.cancelled', label: 'Pick Task Cancelled', entity: 'pick_task', category: 'lifecycle' },
+  { id: 'wms.packing.created', label: 'Packing Task Created', entity: 'packing_task', category: 'lifecycle' },
+  { id: 'wms.packing.completed', label: 'Packing Task Completed', entity: 'packing_task', category: 'lifecycle' },
+  { id: 'wms.packing.shipped', label: 'Packing Task Shipped', entity: 'packing_task', category: 'lifecycle' },
+  { id: 'wms.packing.label_requested', label: 'Packing Label Requested', entity: 'packing_task', category: 'lifecycle' },
 ] as const
 
 export const eventsConfig = createModuleEvents({

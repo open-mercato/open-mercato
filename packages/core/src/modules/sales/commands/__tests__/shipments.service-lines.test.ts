@@ -203,7 +203,7 @@ describe('shipment commands reject catalog service lines', () => {
       status: null,
     }
     findOneMock.mockResolvedValue(shipment)
-    findMock.mockResolvedValueOnce([serviceLine]).mockResolvedValue([])
+    findMock.mockResolvedValueOnce([]).mockResolvedValueOnce([serviceLine]).mockResolvedValue([])
 
     await expect(
       commandRegistry.get('sales.shipments.update')!.execute(

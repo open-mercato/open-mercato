@@ -4,7 +4,13 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { FeatureTogglesService } from '@open-mercato/core/modules/feature_toggles/lib/feature-flag-check'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { E } from '#generated/entities.ids.generated'
-import { InventoryBalance, InventoryReservation, ProductInventoryProfile, SalesOrderWarehouseAssignment, Warehouse } from './entities'
+import { InventoryBalance, InventoryReservation, PackingTask, PackingTaskLine, PickTask, PickWave, ProductInventoryProfile, SalesOrderWarehouseAssignment, Warehouse } from './entities'
+import {
+  EMPTY_FULFILLMENT_SUMMARY,
+  projectFulfillmentSummary,
+  readRelationId,
+  type FulfillmentSummary,
+} from '../lib/fulfillmentSummary'
 import { formatCatalogVariantLabel } from '../lib/inventoryDisplayUi'
 import { isBalanceLocationReservable } from '../lib/inventoryPolicy'
 import { resolvePrimaryWarehouseId } from '../lib/primaryWarehousePolicy'
@@ -898,8 +904,139 @@ const catalogVariantInventoryEnricher: ResponseEnricher<CatalogVariantRecord, Ca
   },
 }
 
+function readExistingWms(record: Record<string, unknown>): Record<string, unknown> {
+  const value = record._wms
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>
+  }
+  return {}
+}
+
+function withFulfillmentSummary<T extends Record<string, unknown>>(
+  record: T,
+  fulfillmentSummary: FulfillmentSummary,
+): T & { _wms: { fulfillmentSummary: FulfillmentSummary } } {
+  return {
+    ...record,
+    _wms: {
+      ...readExistingWms(record),
+      fulfillmentSummary,
+    },
+  }
+}
+
+const salesOrderFulfillmentEnricher: ResponseEnricher<SalesOrderRecord, { _wms: { fulfillmentSummary: FulfillmentSummary } }> = {
+  id: 'wms.sales-order-fulfillment',
+  targetEntity: E.sales.sales_order,
+  features: ['wms.view'],
+  priority: 30,
+  timeout: 2000,
+  cacheableOnListHit: false,
+
+  async enrichOne(record, context: EnricherScope) {
+    return (await this.enrichMany!([record], context))[0]
+  },
+
+  async enrichMany(records, context: EnricherScope) {
+    if (records.length === 0) return records as Array<SalesOrderRecord & { _wms: { fulfillmentSummary: FulfillmentSummary } }>
+    const orderIds = records
+      .map(extractRecordId)
+      .filter((value): value is string => Boolean(value))
+    if (orderIds.length === 0) {
+      return records.map((record) => withFulfillmentSummary(record, EMPTY_FULFILLMENT_SUMMARY))
+    }
+
+    const em = context.em.fork()
+    const scope = { organizationId: context.organizationId, tenantId: context.tenantId }
+    const scopedWhere = {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    }
+    const [pickTasks, packingTasks] = await Promise.all([
+      findWithDecryption(em, PickTask, { ...scopedWhere, salesOrderId: { $in: orderIds } }, undefined, scope),
+      findWithDecryption(em, PackingTask, { ...scopedWhere, salesOrderId: { $in: orderIds } }, undefined, scope),
+    ])
+    const waveIds = Array.from(
+      new Set(
+        [...pickTasks, ...packingTasks]
+          .map((task) => readRelationId(task.pickWave))
+          .filter((value): value is string => Boolean(value)),
+      ),
+    )
+    const packingTaskIds = packingTasks.map((task) => task.id).filter((value) => value.length > 0)
+    const [waves, lines] = await Promise.all([
+      waveIds.length === 0
+        ? Promise.resolve([])
+        : findWithDecryption(em, PickWave, { ...scopedWhere, id: { $in: waveIds } }, undefined, scope),
+      packingTaskIds.length === 0
+        ? Promise.resolve([])
+        : findWithDecryption(
+            em,
+            PackingTaskLine,
+            { ...scopedWhere, packingTask: { $in: packingTaskIds } },
+            undefined,
+            scope,
+          ),
+    ])
+
+    const waveStatusById = new Map(waves.map((wave) => [wave.id, wave.status]))
+    const picksByOrder = new Map<string, PickTask[]>()
+    for (const task of pickTasks) {
+      const bucket = picksByOrder.get(task.salesOrderId) ?? []
+      bucket.push(task)
+      picksByOrder.set(task.salesOrderId, bucket)
+    }
+    const packingByOrder = new Map<string, PackingTask[]>()
+    for (const task of packingTasks) {
+      const bucket = packingByOrder.get(task.salesOrderId) ?? []
+      bucket.push(task)
+      packingByOrder.set(task.salesOrderId, bucket)
+    }
+    const orderIdByPackingTask = new Map(packingTasks.map((task) => [task.id, task.salesOrderId]))
+    const linesByOrder = new Map<string, PackingTaskLine[]>()
+    for (const line of lines) {
+      const packingTaskId = readRelationId(line.packingTask)
+      const orderId = packingTaskId ? orderIdByPackingTask.get(packingTaskId) : undefined
+      if (!orderId) continue
+      const bucket = linesByOrder.get(orderId) ?? []
+      bucket.push(line)
+      linesByOrder.set(orderId, bucket)
+    }
+
+    return records.map((record) => {
+      const orderId = extractRecordId(record)
+      if (!orderId) return withFulfillmentSummary(record, EMPTY_FULFILLMENT_SUMMARY)
+      const picks = picksByOrder.get(orderId) ?? []
+      const packs = packingByOrder.get(orderId) ?? []
+      const packLines = linesByOrder.get(orderId) ?? []
+      return withFulfillmentSummary(
+        record,
+        projectFulfillmentSummary({
+          picks: picks.map((task) => ({
+            status: task.status,
+            quantityPicked: task.quantityPicked,
+            waveId: readRelationId(task.pickWave),
+          })),
+          waveStatusById,
+          packingTasks: packs.map((task) => ({
+            id: task.id,
+            status: task.status,
+            waveId: readRelationId(task.pickWave),
+          })),
+          lines: packLines.map((line) => ({
+            packingTaskId: readRelationId(line.packingTask) ?? '',
+            quantityPacked: line.quantityPacked,
+          })),
+        }),
+      )
+    })
+  },
+}
+
 export const enrichers: ResponseEnricher[] = [
   salesOrderInventoryEnricher,
   catalogProductInventoryEnricher,
   catalogVariantInventoryEnricher,
+  salesOrderFulfillmentEnricher,
 ]
