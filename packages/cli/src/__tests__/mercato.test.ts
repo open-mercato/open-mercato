@@ -3303,6 +3303,7 @@ describe('server start managed process exits', () => {
       pathIncludes(call[1]?.[0] ?? '', 'next/dist/bin/next') && call[1]?.includes('start'),
     )
     expect(nextSpawn?.[2]?.env.NODE_ENV).toBe('production')
+    expect(nextSpawn?.[1]?.slice(1)).toEqual(['start', '--keepAliveTimeout', '65000'])
 
     consoleErrorSpy.mockRestore()
     consoleLogSpy.mockRestore()
