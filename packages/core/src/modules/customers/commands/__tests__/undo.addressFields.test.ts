@@ -1,3 +1,7 @@
+jest.mock('../../lib/companyHierarchy', () => ({
+  ...jest.requireActual('../../lib/companyHierarchy'),
+  lockCompanyHierarchy: jest.fn(async () => undefined),
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
@@ -41,6 +45,8 @@ const DELIVERY_KEYS = ['companyName', 'buildingNumber', 'flatNumber'] as const
 const ADDRESS_FIELDS = {
   id: ADDRESS_ID,
   name: 'Warehouse',
+  recipientName: 'Receiving Desk',
+  phone: '+48 600 100 200',
   purpose: 'shipping',
   addressLine1: 'Delivery Street',
   addressLine2: 'North entrance',

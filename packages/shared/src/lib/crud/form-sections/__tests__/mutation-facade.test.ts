@@ -16,6 +16,8 @@ import { getCrudFormSectionManifest, registerCrudFormSectionManifest } from '../
 import { runCrudFormSectionMutation, type CrudFormSectionMutationFacadeOptions, type CrudFormSectionMutationIdentity } from '../mutation-facade'
 import { buildCrudFormSectionPolicyHeaders, crudFormSectionPolicyHeaderNames, parseCrudFormSectionPolicyHeaders } from '../policy-headers'
 import { encodeCurrentCrudFormSectionPolicyToken } from '../policy-token'
+import type { KmsService } from '../../../encryption/kms'
+import { TenantDataEncryptionService } from '../../../encryption/tenantDataEncryptionService'
 
 jest.mock('../../custom-fields', () => ({
   ...jest.requireActual('../../custom-fields'),
@@ -1154,5 +1156,99 @@ describe('scoped extension sinks', () => {
       ...detail, _extensions: { example: { ...values, __updatedAt: expectedDate } },
     })
     expect(load).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('write-key pin around an ambient section mutation (D13)', () => {
+  const originalEnv = { ...process.env }
+  const keyBytes = Buffer.alloc(32, 3).toString('base64')
+
+  function pinnedSetup(keyAvailableAtStart: boolean) {
+    const setup = fixture()
+    const state = { available: keyAvailableAtStart }
+    const kms: KmsService = {
+      isHealthy: () => state.available,
+      getTenantDek: async (keyId: string) => (state.available ? { tenantId: keyId, key: keyBytes, fetchedAt: Date.now() } : null),
+      createTenantDek: async (keyId: string) => (state.available ? { tenantId: keyId, key: keyBytes, fetchedAt: Date.now() } : null),
+      getCachedTenantDek: () => null,
+    }
+    const encryption = new TenantDataEncryptionService({ execute: async () => [] } as never, { kms, isolatedKeyCache: true })
+    const sealedWith: Array<{ write: string; key: string | null }> = []
+    const seal = async (write: string) => {
+      const dek = await encryption.requireWriteDek(scope.tenantId)
+      sealedWith.push({ write, key: dek?.key ?? null })
+    }
+    const loseKey = () => {
+      state.available = false
+      encryption.invalidateDek(scope.tenantId)
+    }
+    setup.container.register({
+      tenantEncryptionService: asValue(encryption),
+      actionLogService: asValue({ log: jest.fn(async () => { await seal('action_log'); return { id: 'log-1' } }) }),
+      dataEngine: asValue({
+        flushOrmEntityChanges: jest.fn(async () => { await seal('index_document') }),
+        createCommandTransactionScope: () => ({
+          dataEngine: { flushOrmEntityChanges: jest.fn(async () => undefined) },
+          complete: async (outcome: string) => {
+            if (outcome === 'committed') await seal('index_document')
+          },
+        }),
+      }),
+    })
+    const commit = setup.em.commit
+    setup.em.commit = async () => {
+      loseKey()
+      await commit()
+    }
+    registerCommand<OfferCommandInput, Result>({
+      id: delegatedTarget.id,
+      buildLog: () => ({ resourceKind: 'example.offer', resourceId: 'offer-1', tenantId: scope.tenantId }),
+      async execute(input, context) {
+        if (!context.transactionalEm) throw new Error('[internal] Expected a transactional EntityManager')
+        await context.beforeTransactionalWrite?.(context.transactionalEm, input)
+        setup.events.push('write')
+        return { id: input.targetId ?? 'offer-1' }
+      },
+    })
+    return { setup, sealedWith }
+  }
+
+  beforeEach(() => {
+    process.env = { ...originalEnv, TENANT_DATA_ENCRYPTION: 'yes' }
+    delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    delete process.env.OM_KMS_DRIVER
+  })
+
+  afterAll(() => {
+    process.env = { ...originalEnv }
+  })
+
+  it('seals the audit row and the deferred index document with the pinned key when the key is lost before the outer commit', async () => {
+    const { setup, sealedWith } = pinnedSetup(true)
+
+    await expect(runCrudFormSectionMutation({
+      ...setup.options,
+      ...runThroughCommandBus(setup, surface, 'offer-1'),
+    })).resolves.toEqual({ id: 'offer-1' })
+
+    expect(setup.events).toEqual(expect.arrayContaining(['write', 'commit']))
+    expect(sealedWith.length).toBeGreaterThanOrEqual(2)
+    expect(sealedWith).toEqual(expect.arrayContaining([
+      { write: 'action_log', key: keyBytes },
+      { write: 'index_document', key: keyBytes },
+    ]))
+    expect(sealedWith.every(({ key }) => key === keyBytes)).toBe(true)
+  })
+
+  it('refuses before the outer transaction writes anything when no key is available at the start', async () => {
+    const { setup, sealedWith } = pinnedSetup(false)
+
+    await expect(runCrudFormSectionMutation({
+      ...setup.options,
+      ...runThroughCommandBus(setup, surface, 'offer-1'),
+    })).rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' } })
+
+    expect(setup.events).toEqual([])
+    expect(sealedWith).toEqual([])
   })
 })

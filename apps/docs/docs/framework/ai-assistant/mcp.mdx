@@ -415,7 +415,7 @@ The servers log the resolved config at startup. When the mode is `direct` and at
 
 ### Production HTTP tool authentication
 
-The production MCP HTTP server (`mcp:serve-http`) authenticates the connection with the server's `x-api-key`. Every `tools/call` also requires a valid per-user `_sessionToken` in the tool arguments. The server runs the tool with that user's permissions. A missing token returns `UNAUTHORIZED`, and an invalid or expired token returns `SESSION_EXPIRED`.
+The production MCP HTTP server (`mcp:serve-http`) authenticates the connection with the server's `x-api-key`. Every `tools/call` also requires a valid per-user `_sessionToken` in the tool arguments. The server runs the tool with that user's permissions. A missing token returns `UNAUTHORIZED`, and an invalid or expired token returns `SESSION_EXPIRED`. When tenant encryption is unavailable while the session key is looked up or its secret is decrypted (for example during a key store outage), the call returns `ENCRYPTION_UNAVAILABLE` instead: retry later, or open a new chat if the message says the session was started during the outage. The `x-om-session-token` header still answers HTTP 401 in both cases.
 
 Web chat and Code Mode supply the token automatically. If tool calls fail because a token could not be created for the current chat, start a new chat so the first turn can create one.
 

@@ -8,7 +8,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { defaultExportFilename, serializeExport, type PreparedExport } from '@open-mercato/shared/lib/crud/exporters'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
-import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveReadScope } from '@open-mercato/core/modules/directory/utils/readScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { extractChangeRows } from '@open-mercato/core/modules/audit_logs/lib/changeRows'
 import {
@@ -20,7 +20,8 @@ import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { loadAuditLogDisplayMaps } from '../../display'
-import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../../readScope'
+import { canViewTenantAuditLogs, requireResolvedTenantScope, validateAuditLogOrganizationIdBeforeNormalization } from '../../readScope'
+import { listActionLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 export const metadata = {
@@ -124,9 +125,16 @@ export async function GET(req: Request) {
   if (tenantScopeGuard) return tenantScopeGuard
 
   const container = await createRequestContainer()
-  const { organizationId: defaultOrganizationId, scope } = await resolveFeatureCheckContext({ container, auth, request: req })
+  const url = new URL(req.url)
+  const queryOrgId = url.searchParams.get('organizationId')
+  const { scope: readScope, organizationId, featureContext } = await resolveReadScope({
+    container,
+    auth,
+    request: req,
+    requestedOrganizationId: queryOrgId,
+  })
   try {
-    resolveSingleOrganizationIdOrDeny(scope, auth)
+    resolveSingleOrganizationIdOrDeny(featureContext.scope, auth)
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     throw err
@@ -135,8 +143,6 @@ export async function GET(req: Request) {
   const actionLogs = container.resolve('actionLogService') as ActionLogService
   const em = container.resolve('em') as EntityManager
 
-  const url = new URL(req.url)
-  const queryOrgId = url.searchParams.get('organizationId')
   const actorQuery = url.searchParams.get('actorUserId')
   const resourceKind = url.searchParams.get('resourceKind') ?? undefined
   const resourceId = url.searchParams.get('resourceId') ?? undefined
@@ -149,13 +155,6 @@ export async function GET(req: Request) {
   const sortDir = SORT_DIRECTIONS.find((value) => value === url.searchParams.get('sortDir')) ?? 'desc'
   const before = parseDate(url.searchParams.get('before'))
   const after = parseDate(url.searchParams.get('after'))
-
-  let organizationId = defaultOrganizationId
-  if (queryOrgId) {
-    if (scope.allowedIds === null || scope.allowedIds.includes(queryOrgId)) {
-      organizationId = queryOrgId
-    }
-  }
 
   const canViewTenant = await canViewTenantAuditLogs({ rbac, auth, organizationId, requestedOrganizationId: queryOrgId })
 
@@ -172,11 +171,10 @@ export async function GET(req: Request) {
     }
   }
 
-  let entriesResult: Awaited<ReturnType<ActionLogService['list']>>
+  let entriesResult: Awaited<ReturnType<ActionLogService['listScoped']>>
   try {
-    entriesResult = await actionLogs.list({
-      tenantId: auth.tenantId ?? undefined,
-      organizationId: organizationId ?? undefined,
+    validateAuditLogOrganizationIdBeforeNormalization(organizationId)
+    entriesResult = await listActionLogsWithReadScope(actionLogs, readScope, {
       actorSubject,
       actorUserId,
       actorUserIds,

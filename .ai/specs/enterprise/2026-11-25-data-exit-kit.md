@@ -274,7 +274,7 @@ Clickable prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index
 ## 📋 Phasing
 
 1. **Contract & generator (OSS):** `@open-mercato/shared/modules/data-exit` types/zod, generator collection of `data-exit.ts` → `Module.dataExit`, collector, decoupling test. Ships inert.
-2. **Engine core (Enterprise):** module scaffold, entities + migration, planner, default exporter (both modes), secrets denylist + guard test, ZIP part writer, local-dir output, CLI `estimate`/`export`. 
+2. **Engine core (Enterprise):** module scaffold, entities + migration, planner, default exporter (both modes), secrets denylist + guard test, ZIP part writer, local-dir output, CLI `estimate`/`export`.
 3. **Background runs & storage:** queue worker, resume, additive streaming driver methods (local + S3), parts upload, expiry worker, scheduler dispatch, progress jobs, events, notifications.
 4. **Admin UI & API:** routes, list/new/detail pages, dry run, download route with audit.
 5. **Module strategies:** `entities` (custom fields as per-record objects), `sales` (documents with lines), `attachments` (metadata + files), `audit_logs` (exclude query-index/derived tables), `query_index`/`search` exclusions; docs page.

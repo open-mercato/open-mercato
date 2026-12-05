@@ -85,7 +85,7 @@ function sqsOperations(sdk: SqsSdk, client: SQSClient, settings: Settings, timeo
   const attributes = async (queueUrl: string, signal: AbortSignal) => (
     await client.send(new sdk.GetQueueAttributesCommand({
       QueueUrl: queueUrl,
-      AttributeNames: ['QueueArn', 'RedrivePolicy', 'FifoQueue', 'MessageRetentionPeriod',
+      AttributeNames: ['QueueArn', 'RedrivePolicy', 'MessageRetentionPeriod',
         'ApproximateNumberOfMessages', 'ApproximateNumberOfMessagesNotVisible', 'ApproximateNumberOfMessagesDelayed'],
     }), { abortSignal: operationSignal(signal, timeoutMs) })
   ).Attributes ?? {}
@@ -137,7 +137,6 @@ export const queueDriver = defineQueueDriver<Settings>({
         }).parse(JSON.parse(source.RedrivePolicy ?? 'null'))
         const unique = new Set([source.QueueArn, deadLetter.QueueArn, quarantine.QueueArn])
         if (unique.has(undefined) || unique.size !== 3
-          || [source, deadLetter, quarantine].some((attributes) => attributes.FifoQueue === 'true')
           || policy.deadLetterTargetArn !== deadLetter.QueueArn
           || !(Number(source.MessageRetentionPeriod) > maxDelaySeconds)
           || !(Number(deadLetter.MessageRetentionPeriod) >= Number(source.MessageRetentionPeriod) + minDeadLetterRetentionSeconds)) {

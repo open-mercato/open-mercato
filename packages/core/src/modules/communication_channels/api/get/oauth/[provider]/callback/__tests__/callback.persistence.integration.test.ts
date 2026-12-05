@@ -6,12 +6,22 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import type { StartedTestContainer } from 'testcontainers'
 import { CommunicationChannel, ExternalConversation, ExternalMessage } from '../../../../../../data/entities'
 import { COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME, encryptOAuthState } from '../../../../../../lib/oauth-state'
+import type { FetchHistoryInput, HistoryPage } from '../../../../../../lib/adapter'
+import pollChannel, { type PollChannelJobPayload } from '../../../../../../workers/poll-channel'
 import { GET } from '../route'
 
 const mockGetAuth = jest.fn()
 const mockResolve = jest.fn()
 const mockExchange = jest.fn()
 const mockSaveCredentials = jest.fn()
+const mockEnqueuePoll = jest.fn()
+const mockFetchHistory = jest.fn<Promise<HistoryPage>, [FetchHistoryInput]>()
+
+jest.mock('../../../../../../lib/queue', () => ({
+  ...jest.requireActual('../../../../../../lib/queue'),
+  getCommunicationChannelsQueue: () => ({ enqueue: mockEnqueuePoll }),
+}))
+
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuth(...args),
@@ -26,6 +36,7 @@ jest.mock('../../../../../../lib/adapter-registry-singleton', () => ({
     channelType: 'email',
     capabilities: { realtimePush: false },
     exchangeOAuthCode: mockExchange,
+    fetchHistory: mockFetchHistory,
   } : undefined,
 }))
 
@@ -100,7 +111,7 @@ describeWithPostgres('Gmail OAuth reconnect against PostgreSQL', () => {
     mockSaveCredentials.mockResolvedValue(undefined)
     const usedState = new Set<string>()
     const services = new Map<string, unknown>([
-      ['em', em],
+      ['em', orm.em.fork()],
       ['cache', { has: async (key: string) => usedState.has(key), set: async (key: string) => { usedState.add(key) } }],
       ['integrationCredentialsService', {
         resolve: async () => ({ clientId: 'test-client', clientSecret: 'test-secret' }),
@@ -131,6 +142,95 @@ describeWithPostgres('Gmail OAuth reconnect against PostgreSQL', () => {
   function readChannels() {
     return findWithDecryption(em.fork({ clear: true }), CommunicationChannel, {}, { orderBy: { id: 'asc' } })
   }
+
+  it('passes the persisted OAuth watermark to a delayed poll and retry, then preserves the committed cursor on reconnect', async () => {
+    const watermark = '2026-09-04T09:58:00.000Z'
+    const initialChannelState = { receivedWatermark: watermark }
+    const syncedState = { ...initialChannelState, deltaLink: 'delta-after-retry' }
+    const received = new Date('2026-09-04T10:01:00.000Z')
+    mockExchange.mockResolvedValue({
+      credentials: { access_token: 'test-token' },
+      externalIdentifier: mailbox,
+      initialChannelState,
+    })
+    em.create(IntegrationCredentials, { ...scope, integrationId, credentials: {} })
+    await em.flush()
+
+    const connected = await reconnect()
+    expect(connected.get('oauth')).toBe('connected')
+    const [{ id: channelId, channelState }] = await readChannels()
+    expect(connected.get('channelId')).toBe(channelId)
+    expect(channelState).toEqual(initialChannelState)
+
+    const delivered = {
+      externalMessageId: 'post-connect@example.com',
+      externalConversationId: 'post-connect-thread',
+      senderIdentifier: 'sender@example.com',
+      body: 'Received after connect',
+      bodyFormat: 'text' as const,
+      timestamp: received,
+      channelPayload: {},
+      channelContentType: 'text/plain',
+      channelMetadata: {},
+    }
+    mockFetchHistory
+      .mockRejectedValueOnce(Object.assign(new Error('[internal] Mail service unavailable'), { transient: true }))
+      .mockImplementation(async ({ channelState: state }) => {
+        if (state?.deltaLink === syncedState.deltaLink) return { messages: [], hasMore: false }
+        expect(state).toEqual(initialChannelState)
+        return {
+          messages: [delivered],
+          nextCursor: Buffer.from(JSON.stringify(syncedState)).toString('base64'),
+          hasMore: false,
+        }
+      })
+
+    const execute = jest.fn(async () => ({ result: {}, logEntry: null }))
+    const workerServices = new Map<string, unknown>([
+      ['em', orm.em],
+      ['channelAdapterRegistry', { get: () => ({ fetchHistory: mockFetchHistory }) }],
+      ['commandBus', { execute }],
+    ])
+    const context = {
+      jobId: randomUUID(),
+      attemptNumber: 1,
+      queueName: 'communication-channels-poll',
+      resolve: <Value>(name: string) => workerServices.get(name) as Value,
+    }
+    const poll = (payload: PollChannelJobPayload) => pollChannel({
+      id: randomUUID(),
+      createdAt: '2026-09-04T10:10:00.000Z',
+      payload,
+    }, context)
+    const payload: PollChannelJobPayload = { channelId, scope, attempt: 1 }
+
+    await poll(payload)
+    expect(mockEnqueuePoll).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId, attempt: 2 }),
+      expect.objectContaining({ delayMs: expect.any(Number) }),
+    )
+    expect((await readChannels())[0].channelState).toEqual(initialChannelState)
+    expect(execute).not.toHaveBeenCalled()
+
+    await poll(mockEnqueuePoll.mock.calls[0][0])
+    expect((await readChannels())[0].channelState).toEqual(syncedState)
+    await poll(payload)
+    expect(mockFetchHistory.mock.calls.map(([input]) => input.channelState)).toEqual([
+      initialChannelState, initialChannelState, syncedState,
+    ])
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledWith('communication_channels.message.ingest_inbound',
+      expect.objectContaining({ input: expect.objectContaining({ channelId, message: delivered }) }),
+    )
+
+    mockExchange.mockResolvedValueOnce({
+      credentials: { access_token: 'test-token' },
+      externalIdentifier: mailbox,
+      initialChannelState: { receivedWatermark: '2026-09-04T10:15:00.000Z' },
+    })
+    expect((await reconnect()).get('channelId')).toBe(channelId)
+    expect(await readChannels()).toEqual([expect.objectContaining({ id: channelId, channelState: syncedState })])
+  })
 
   it('preserves the original ID and email history, retires only owned duplicates, and reconnects again in place', async () => {
     const original = legacyChannel({ isActive: false, status: 'requires_reauth' })

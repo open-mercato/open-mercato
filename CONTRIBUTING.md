@@ -38,6 +38,8 @@ cp apps/mercato/.env.example apps/mercato/.env # the defaults work with yarn inf
 yarn dev:greenfield                           # builds, generates, initializes and starts the app
 ```
 
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `mercato init` (run by `yarn dev:greenfield`, `yarn setup` or `yarn initialize`) generates a key into `apps/mercato/.env`. Keep that key — data encrypted with it is unreadable without it.
+
 In the monorepo, `yarn dev:greenfield` keeps its established reset behavior: it drops all tables in the configured database and seeds it again before starting development. Standalone `yarn setup` preserves initialized data; `yarn setup --reinstall` explicitly resets it. Open `http://localhost:3000/backend`; the credentials are printed in the terminal. Windows users: see [Developing on Windows](#developing-on-windows).
 
 ### Seed data

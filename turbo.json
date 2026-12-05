@@ -69,7 +69,7 @@
     "db:migrate": {
       "cache": false,
       "outputs": [],
-      "passThroughEnv": ["DATABASE_URL", "OM_TENANT_RLS*"]
+      "passThroughEnv": ["DATABASE_URL", "OM_TENANT_RLS*", "TENANT_DATA_ENCRYPTION*", "VAULT_*", "OM_KMS_*", "OM_ENCRYPTION_*", "ALLOW_DERIVED_KMS_FALLBACK", "LOOKUP_HASH_PEPPER"]
     },
     "db:greenfield": {
       "cache": false,
@@ -77,12 +77,13 @@
     },
     "reinstall": {
       "cache": false,
-      "outputs": []
+      "outputs": [],
+      "passThroughEnv": ["TENANT_DATA_ENCRYPTION*", "VAULT_*", "OM_KMS_*", "OM_ENCRYPTION_*", "ALLOW_DERIVED_KMS_FALLBACK", "LOOKUP_HASH_PEPPER"]
     },
     "initialize": {
       "cache": false,
       "outputs": [],
-      "passThroughEnv": ["OM_INIT_DEV_AUTOSTART", "DATABASE_URL", "APP_URL", "NEXT_PUBLIC_APP_URL"]
+      "passThroughEnv": ["OM_INIT_DEV_AUTOSTART", "DATABASE_URL", "APP_URL", "NEXT_PUBLIC_APP_URL", "TENANT_DATA_ENCRYPTION*", "VAULT_*", "OM_KMS_*", "OM_ENCRYPTION_*", "ALLOW_DERIVED_KMS_FALLBACK", "LOOKUP_HASH_PEPPER"]
     },
     "seed:defaults": {
       "cache": false,

@@ -406,6 +406,95 @@ describe('replaceSearchTokensForRecord preserves tokens for ciphertext fields', 
   })
 })
 
+describe('replaceSearchTokensForRecord preserves the search_text aggregate of a sealed row', () => {
+  it('keeps the stored search_text rows when a field that feeds the aggregate is ciphertext', async () => {
+    const store = createStore()
+    store.insertRaw(storedRow('deal-1', 'title', hashOf('renewal')))
+    store.insertRaw(storedRow('deal-1', 'search_text', hashOf('renewal')))
+    store.insertRaw(storedRow('deal-1', 'search_text', hashOf('acme')))
+    store.insertRaw(storedRow('deal-1', 'description', hashOf('stale')))
+    const preservedIds = store.idsFor('search_text')
+    const sealed = ciphertext()
+
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: 'deal-1',
+      ...SCOPE,
+      doc: { title: sealed, description: 'quarterly review', search_text: `${sealed}\nquarterly review` },
+    })
+
+    expect(store.idsFor('search_text')).toEqual(preservedIds)
+    expect(store.rows.filter((row) => row.field === 'search_text').map((row) => row.token_hash))
+      .toEqual([hashOf('renewal'), hashOf('acme')])
+    expect(store.rows.some((row) => row.field === 'description' && row.token_hash === hashOf('quarterly')))
+      .toBe(true)
+    expect(store.rows.some((row) => row.token_hash === hashOf('stale'))).toBe(false)
+  })
+
+  it('keeps them as well when the rebuilt aggregate already left the envelope out', async () => {
+    const store = createStore()
+    store.insertRaw(storedRow('deal-1', 'search_text', hashOf('renewal')))
+    store.insertRaw(storedRow('deal-1', 'search_text', hashOf('acme')))
+    const preservedIds = store.idsFor('search_text')
+
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: 'deal-1',
+      ...SCOPE,
+      doc: { title: ciphertext(), description: 'quarterly review', search_text: 'quarterly review' },
+    })
+
+    expect(store.idsFor('search_text')).toEqual(preservedIds)
+  })
+
+  it('emits no search_text rows from buildSearchTokenRows for such a row', () => {
+    const sealed = ciphertext()
+
+    const rows = buildSearchTokenRows({
+      entityType: ENTITY_TYPE,
+      recordId: 'deal-1',
+      ...SCOPE,
+      doc: { title: sealed, description: 'quarterly review', search_text: `${sealed}\nquarterly review` },
+    })
+
+    expect(new Set(rows.map((row) => row.field))).toEqual(new Set(['description']))
+  })
+
+  it('still rewrites search_text when the sealed field never feeds the aggregate', async () => {
+    process.env.OM_SEARCH_FIELD_BLOCKLIST = 'secret_note'
+    const store = createStore()
+    store.insertRaw(storedRow('deal-1', 'search_text', hashOf('stale')))
+
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: 'deal-1',
+      ...SCOPE,
+      doc: { secret_note: ciphertext(), title: 'quarterly review', search_text: 'quarterly review' },
+    })
+
+    const aggregateHashes = store.rows.filter((row) => row.field === 'search_text').map((row) => row.token_hash)
+    expect(aggregateHashes).toContain(hashOf('quarterly'))
+    expect(aggregateHashes).not.toContain(hashOf('stale'))
+  })
+
+  it('writes search_text as usual while the guard is off', async () => {
+    const store = createStore()
+    store.insertRaw(storedRow('deal-1', 'search_text', hashOf('stale')))
+
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: 'deal-1',
+      ...SCOPE,
+      doc: { title: FORGED_ENVELOPE, description: 'quarterly review', search_text: `${FORGED_ENVELOPE}\nquarterly review` },
+      guardCiphertext: false,
+    })
+
+    const aggregateHashes = store.rows.filter((row) => row.field === 'search_text').map((row) => row.token_hash)
+    expect(aggregateHashes).toContain(hashOf('quarterly'))
+    expect(aggregateHashes).not.toContain(hashOf('stale'))
+  })
+})
+
 describe('replaceSearchTokensForBatch preserves tokens for ciphertext records', () => {
   it('drops the affected record from the rewrite and still processes its neighbours', async () => {
     const store = createStore()

@@ -78,6 +78,29 @@ describe('createSearchTokenAvailability', () => {
     expect(countProbes(probes, 'information_schema.tables')).toBe(1)
   })
 
+  test('staticEnabled stops probing for a table once any request of the process found it (#8991)', async () => {
+    const first = buildAvailability({ rowsByTable: { 'information_schema.tables': { one: 1 } } })
+    await expect(first.availability.staticEnabled()).resolves.toBe(true)
+    expect(countProbes(first.probes, 'information_schema.tables')).toBe(1)
+
+    const nextRequest = buildAvailability({ rowsByTable: { 'information_schema.tables': { one: 1 } } })
+    await expect(nextRequest.availability.staticEnabled()).resolves.toBe(true)
+    expect(countProbes(nextRequest.probes, 'information_schema.tables')).toBe(0)
+  })
+
+  test('staticEnabled probes a missing table again on the next request, so a migration that creates it applies without a restart', async () => {
+    const missing = buildAvailability({ rowsByTable: {} })
+    await expect(missing.availability.staticEnabled()).resolves.toBe(false)
+
+    const afterMigration = buildAvailability({ rowsByTable: { 'information_schema.tables': { one: 1 } } })
+    await expect(afterMigration.availability.staticEnabled()).resolves.toBe(true)
+    expect(countProbes(afterMigration.probes, 'information_schema.tables')).toBe(1)
+
+    const later = buildAvailability({ rowsByTable: {} })
+    await expect(later.availability.staticEnabled()).resolves.toBe(true)
+    expect(countProbes(later.probes, 'information_schema.tables')).toBe(0)
+  })
+
   test('staticEnabled short-circuits on disabled config without probing', async () => {
     const { availability, probes } = buildAvailability({ enabled: false })
     await expect(availability.staticEnabled()).resolves.toBe(false)

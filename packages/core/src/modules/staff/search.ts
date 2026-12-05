@@ -6,6 +6,11 @@ import type {
 } from '@open-mercato/shared/modules/search'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  STAFF_TIME_PROJECT_ENTITY_ID,
+  buildStaffTimeProjectCitationLabel,
+  buildStaffTimeProjectHref,
+} from './lib/recordLinks'
 
 function pickString(...candidates: Array<unknown>): string | null {
   for (const candidate of candidates) {
@@ -260,7 +265,7 @@ export const searchConfig: SearchModuleConfig = {
       },
     },
     {
-      entityId: 'staff:staff_time_project',
+      entityId: STAFF_TIME_PROJECT_ENTITY_ID,
       aclFeatures: ['staff.timesheets.projects.view'],
       enabled: true,
       priority: 7,
@@ -274,7 +279,7 @@ export const searchConfig: SearchModuleConfig = {
         appendLine(lines, 'Type', record.project_type ?? record.projectType)
         appendLine(lines, 'Cost Center', record.cost_center ?? record.costCenter)
         const presenter: SearchResultPresenter = {
-          title: String(record.name ?? record.id ?? t('staff.search.badge.timeProject', 'Project')),
+          title: buildStaffTimeProjectCitationLabel(record) ?? String(record.id ?? t('staff.search.badge.timeProject', 'Project')),
           subtitle: formatSubtitle(record.code, record.project_type ?? record.projectType),
           icon: 'clock',
           badge: t('staff.search.badge.timeProject', 'Project'),
@@ -284,13 +289,13 @@ export const searchConfig: SearchModuleConfig = {
       formatResult: async (ctx) => {
         const { t } = await resolveTranslations()
         return {
-          title: String(ctx.record.name ?? ctx.record.id ?? ''),
+          title: buildStaffTimeProjectCitationLabel(ctx.record) ?? String(ctx.record.id ?? ''),
           subtitle: formatSubtitle(ctx.record.code, ctx.record.project_type ?? ctx.record.projectType),
           icon: 'clock',
           badge: t('staff.search.badge.timeProject', 'Project'),
         }
       },
-      resolveUrl: async (ctx) => `/backend/staff/time-tracking/projects/${encodeURIComponent(String(ctx.record.id))}`,
+      resolveUrl: async (ctx) => buildStaffTimeProjectHref(ctx.record.id),
       fieldPolicy: {
         searchable: ['name', 'code', 'description', 'project_type', 'cost_center'],
       },

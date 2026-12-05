@@ -204,6 +204,27 @@ describe('RbacService', () => {
       expect(em.fork).not.toHaveBeenCalled()
     })
 
+    it('loads the user outside the caller\'s identity map so a sealed instance never stays in it (D52)', async () => {
+      const transactionalEm = createMockEm()
+      transactionalEm.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === User) return baseUser
+        return null
+      })
+      transactionalEm.find.mockResolvedValue([])
+
+      await service.loadAclWithEntityManager(
+        transactionalEm as never,
+        baseUser.id!,
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+
+      expect(transactionalEm.findOne).toHaveBeenCalledWith(
+        User,
+        { id: baseUser.id },
+        expect.objectContaining({ disableIdentityMap: true }),
+      )
+    })
+
     it('treats an organization outside the tenant as an empty organization scope', async () => {
       const transactionalEm = createMockEm()
       const role = { id: 'role-a', tenantId: 'tenant-1' }

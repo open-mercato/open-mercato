@@ -11,8 +11,8 @@
  *
  * It also covers the `LabelsEditor` locale picker (QA F4): the free-text locale
  * `Input` (which silently accepted a typo like `eng`) is now a `Select` constrained to
- * `getSupportedLocales()`, deduplicated against locales the benefit already carries a
- * row for.
+ * the served locale set from the i18n context, deduplicated against locales the benefit
+ * already carries a row for.
  */
 import * as React from 'react'
 import { fireEvent, screen, within, waitFor } from '@testing-library/react'
@@ -22,9 +22,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import { BenefitCard } from '../BenefitCard'
 import { createEmptyBenefit, BENEFIT_TYPE_OPTIONS, type BenefitTypeId } from '../ruleTreeTypes'
 
-jest.mock('@open-mercato/shared/lib/i18n/locale-set', () => ({
-  getSupportedLocales: () => ['en', 'pl', 'es'],
-}))
+const SERVED_LOCALES = ['en', 'pl', 'es']
 
 beforeAll(() => {
   if (!Element.prototype.hasPointerCapture) Element.prototype.hasPointerCapture = () => false
@@ -93,8 +91,8 @@ describe('BenefitCard benefit-type picker', () => {
 })
 
 describe('BenefitCard labels editor locale picker', () => {
-  it('offers only the mocked supported locales, not free text', async () => {
-    renderWithProviders(<Harness />)
+  it('offers only the served locales, not free text', async () => {
+    renderWithProviders(<Harness />, { supportedLocales: SERVED_LOCALES })
 
     // A new benefit starts with no labels, so the Labels section auto-expands.
     const localeLabel = screen.getByText('Locale code (e.g. en)')
@@ -109,7 +107,7 @@ describe('BenefitCard labels editor locale picker', () => {
 
   it('adds a locale row and excludes that locale from the picker afterwards', async () => {
     const onLabelsChange = jest.fn()
-    renderWithProviders(<Harness onLabelsChange={onLabelsChange} />)
+    renderWithProviders(<Harness onLabelsChange={onLabelsChange} />, { supportedLocales: SERVED_LOCALES })
 
     fireEvent.click(screen.getByText('Locale code (e.g. en)'))
     await waitFor(() => expect(screen.getByRole('option', { name: 'pl' })).toBeInTheDocument())

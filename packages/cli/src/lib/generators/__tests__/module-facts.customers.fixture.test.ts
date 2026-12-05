@@ -63,6 +63,7 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'seed-stresstest',
       'interactions:backfill',
       'phone-digests:backfill',
+      'lookup-hashes:backfill',
     ])
     expect(facts.hostTokens.tableIds).toEqual([
       'customers.companies.list',
@@ -72,6 +73,14 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
     ])
     expect(facts.hostTokens.entityIds).toEqual(['customers:customer_entity'])
     expect(facts.diTokens).toEqual([])
+  })
+
+  it('exposes the pipeline deal card as a bound component override target', () => {
+    expect(facts.extensionSurfaces?.hosts.find((host) => host.id === 'section:customers.deals.pipelineCard')).toMatchObject({
+      family: 'component-handle',
+      resolution: 'exact',
+      bound: true,
+    })
   })
 
   it('omits API route auth and warns when no module registry is provided', () => {

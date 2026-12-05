@@ -81,6 +81,7 @@ async function handleInbound(payload: ReactionInboundJob, ctx: HandlerContext): 
   const commandCtx = {
     container: containerProxy as never,
     auth: null,
+    tenantId: payload.scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: payload.scope.organizationId ?? null,
     organizationIds: payload.scope.organizationId ? [payload.scope.organizationId] : null,

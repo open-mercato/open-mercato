@@ -1621,6 +1621,7 @@
   "agent_orchestrator.settings.webSearch.saving": "Saving…",
   "agent_orchestrator.settings.webSearch.secretSaved": "Saved - type to replace",
   "agent_orchestrator.settings.webSearch.secretsPlaintext": "Tenant data encryption is not available on this deployment, so adapter API keys are stored unencrypted. Enable it before saving a production key.",
+  "agent_orchestrator.settings.webSearch.secretsRefusedWithoutKey": "No tenant encryption key is available right now. Saving an adapter API key encrypts it if a key can be created and is refused otherwise; it is never stored unencrypted. Settings without a key can still be saved.",
   "agent_orchestrator.settings.webSearch.settleMode": "Settle mode",
   "agent_orchestrator.settings.webSearch.showConfig": "Configure",
   "agent_orchestrator.settings.webSearch.softDeadlineHint": "Stop waiting for stragglers once results are in hand.",

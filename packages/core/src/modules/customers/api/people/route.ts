@@ -2,6 +2,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   CustomerDealPersonLink,
   CustomerEntity,
@@ -256,6 +257,7 @@ const crud = makeCrudRoute({
             if (typeof personId === 'string' && personId.length > 0) excludedIds.add(personId)
           })
         } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
           logger.warn('exclusion lookup failed; falling back to base result set', { component: 'people.list', err })
         }
       }
@@ -278,6 +280,7 @@ const crud = makeCrudRoute({
             if (typeof personId === 'string' && personId.length > 0) excludedIds.add(personId)
           })
         } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
           logger.warn('exclusion lookup failed; falling back to base result set', { component: 'people.list', err })
         }
       }

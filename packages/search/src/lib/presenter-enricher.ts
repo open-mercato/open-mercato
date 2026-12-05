@@ -1,3 +1,4 @@
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import type { Kysely } from 'kysely'
 import type {
   SearchBuildContext,
@@ -11,6 +12,7 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { decryptIndexDocForSearch } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   buildCustomFieldKindIndex,
   createCustomFieldKindMapResolver,
@@ -412,7 +414,7 @@ export function createPresenterEnricher(
 
     // The kind lookup only matters to decryption, so skip the round trip entirely when no
     // encryption service will run — search is a hot path and the map would be dead weight.
-    const decryptionActive = Boolean(encryptionService) && encryptionService?.isEnabled?.() !== false
+    const decryptionActive = isEncryptedReadEnabled(encryptionService)
 
     // Single batch query for all docs across all entity types
     const [rawDocs, kindResolversByEntityType] = await Promise.all([
@@ -448,6 +450,7 @@ export function createPresenterEnricher(
           )
           return { ...row, doc: decryptedDoc }
         } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
           logWarning('Failed to decrypt doc', { entityId: row.entity_type, recordId: row.entity_id, err })
           return row // Return original doc if decryption fails
         }

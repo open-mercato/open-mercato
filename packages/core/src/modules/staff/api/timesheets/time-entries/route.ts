@@ -182,18 +182,6 @@ function splitTaskIdList(value: unknown): string[] | null {
     .filter((entry) => UUID_PATTERN.test(entry))
 }
 
-type RbacServiceLike = {
-  getGrantedFeatures?: (
-    userId: string,
-    options: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<string[]>
-  userHasAllFeatures?: (
-    userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<boolean>
-}
-
 type ContainerLike = { resolve: (name: string) => unknown }
 
 /** One access decision per request, shared by every filter that needs it. */
@@ -389,17 +377,12 @@ export const timeEntryListFields = [
 export type { TimeEntryTagSummary } from '../../../lib/timesheets/timeEntryDecoration'
 
 async function callerHasRatesView(ctx: CrudCtx): Promise<boolean> {
-  const userId = ctx.auth?.sub
-  if (!userId) return false
   const { tenantId, organizationId } = resolveCtxScope(ctx)
-  try {
-    const rbac = ctx.container.resolve('rbacService') as RbacServiceLike | undefined
-    if (!rbac?.userHasAllFeatures) return false
-    return await rbac.userHasAllFeatures(userId, [RATES_FEATURE], { tenantId, organizationId })
-  } catch {
-    // Fail closed: an unreadable grant set never opens the money fields.
-    return false
-  }
+  const access = await resolveFeatureAccess(ctx.container, ctx.auth?.sub ?? null, [RATES_FEATURE], {
+    tenantId,
+    organizationId,
+  })
+  return access.allowed
 }
 
 /**

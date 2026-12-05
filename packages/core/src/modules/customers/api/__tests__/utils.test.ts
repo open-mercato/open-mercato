@@ -1,3 +1,4 @@
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type RawBuilder } from 'kysely'
 import {
   withScopedPayload,
   findMatchingEntityIdsBySearchTokensAcrossSources,
@@ -214,6 +215,55 @@ describe('customers api utils - findMatchingEntityIdsBySearchTokensAcrossSources
     })
 
     expect(maxInFlight).toBe(2)
+  })
+})
+
+describe('customers api utils - mapping a very large token match (#11537)', () => {
+  it('passes more than 65,535 ids to the mapping query as a single array predicate', async () => {
+    const personIds = Array.from({ length: 70_000 }, (_, index) => `profile-${index}`)
+    const fakeDb = createFakeDb({
+      searchTokenRowsByEntity: { 'customers:address': personIds.map((id) => ({ entity_id: id })) },
+      mapRowsByTable: { customer_addresses: [{ person_id: 'person-1' }] },
+    })
+    const mappingWhereCalls: unknown[][] = []
+    const db = {
+      selectFrom(table: string) {
+        const builder = fakeDb.selectFrom(table) as any
+        if (table === 'customer_addresses') {
+          const where = builder.where
+          builder.where = (...args: unknown[]) => {
+            mappingWhereCalls.push(args)
+            return where(...args)
+          }
+        }
+        return builder
+      },
+    }
+
+    const result = await findMatchingEntityIdsBySearchTokensAcrossSources({
+      ctx: createCtxWithDb(db),
+      query: 'lin',
+      sources: [
+        {
+          entityType: 'customers:address',
+          fields: ['city'],
+          mapToEntityIds: { table: 'customer_addresses', targetColumn: 'person_id' },
+        },
+      ],
+    })
+
+    expect(result).toEqual(['person-1'])
+    expect(mappingWhereCalls[0]).toHaveLength(1)
+    const compiler = new Kysely<any>({ dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    } })
+    const mappingPredicate = (mappingWhereCalls[0][0] as RawBuilder<boolean>).compile(compiler)
+    expect(mappingPredicate.sql).toBe('"id" = any($1)')
+    expect(mappingPredicate.parameters).toEqual([personIds])
+    expect(mappingWhereCalls.some(([column, operator]) => column === 'id' && operator === 'in')).toBe(false)
   })
 })
 

@@ -9,7 +9,7 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import type { TranslateFn, TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { formatDateTime, formatRelativeTime } from '@open-mercato/shared/lib/time'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -996,7 +996,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
         setAttachmentCount(Array.isArray(call.result?.items) ? call.result.items.length : 0)
       })
       .catch((error) => {
-        getTelemetryRuntime()?.reportError(error, {
+        reportTelemetryError(error, {
           module: 'warranty_claims',
           code: 'warranty_claims.attachment_count_failed',
         })
@@ -1483,7 +1483,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
       await loadData()
     } catch (err) {
       if (surfaceRecordConflict(err, t, { onRefresh: loadData })) return
-      getTelemetryRuntime()?.reportError(err, {
+      reportTelemetryError(err, {
         module: 'warranty_claims',
         code: 'warranty_claims.line_delete_failed',
         attributes: { claimId: claim.id, lineId: line.id },

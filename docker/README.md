@@ -152,6 +152,8 @@ Copy `.env.example` to `.env` and adjust as needed:
 cp .env.example .env
 ```
 
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy. On a fresh, empty database `yarn mercato init` generates a key into `apps/mercato/.env`; keep it, because data encrypted with it is unreadable without it. The production-style `docker-compose.fullapp.yml` never generates a key and refuses to start without one: set the key (for example `openssl rand -hex 32`) or `VAULT_ADDR` and `VAULT_TOKEN` first.
+
 The infra stack (`starters/docker/compose.infra.yml`) publishes Postgres, Redis,
 Meilisearch, OpenCode, Keycloak, LocalStack and Verdaccio on `127.0.0.1` only.
 They use dev-default credentials, and on Linux Docker-published ports bypass

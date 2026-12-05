@@ -8,6 +8,8 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import { getStatusSchema } from '../../data/validators'
 import type { PaymentGatewayService } from '../../lib/gateway-service'
 import { paymentGatewaysTag } from '../openapi'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const gatewayTransactionResourceKind = 'payment_gateways.gateway_transaction'
 
@@ -133,6 +135,7 @@ export async function POST(req: Request) {
     if (isTransactionNotFound(err)) {
       return NextResponse.json(err.body, { status: err.status })
     }
+    if (isEncryptionUnavailableError(err)) return crudHttpErrorResponse(err)
     const message = err instanceof Error ? err.message : 'Failed to refresh status'
     return NextResponse.json({ error: message }, { status: 502 })
   }

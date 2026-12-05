@@ -354,6 +354,30 @@ describe('auth server integrity checks', () => {
     await expect(resolveAuthFromRequestDetailed(request)).resolves.toEqual({ auth: null, status: 'error' })
   })
 
+  it('reports an unavailable encryption key on the api-key path as "error", never an auth miss', async () => {
+    const { resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
+    const { EncryptionUnavailableError } = await import('@open-mercato/shared/lib/encryption/encryptionUnavailableError')
+    findApiKeyBySecret.mockRejectedValue(new EncryptionUnavailableError())
+
+    const request = new Request('https://example.test/api/test', {
+      headers: { 'x-api-key': 'encryption-unavailable-key' },
+    })
+
+    await expect(resolveAuthFromRequestDetailed(request)).resolves.toEqual({ auth: null, status: 'error' })
+  })
+
+  it('reports a KMS driver that cannot be reached on the api-key path as "error"', async () => {
+    const { resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
+    const { KmsDriverError } = await import('@open-mercato/shared/lib/encryption/kms-driver')
+    createRequestContainer.mockRejectedValueOnce(new KmsDriverError('unavailable', '[internal] readiness check failed'))
+
+    const request = new Request('https://example.test/api/test', {
+      headers: { 'x-api-key': 'driver-unavailable-key' },
+    })
+
+    await expect(resolveAuthFromRequestDetailed(request)).resolves.toEqual({ auth: null, status: 'error' })
+  })
+
   it('keeps a non-transient api-key failure as "missing" (unchanged 401 behavior)', async () => {
     const { resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
     findApiKeyBySecret.mockRejectedValue(new Error('unexpected non-db failure'))

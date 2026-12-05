@@ -1,5 +1,6 @@
 import { BasicQueryEngine, clearColumnExistsCache } from '../engine'
 import { normalizeFilters } from '../join-utils'
+import { SortDir } from '../types'
 
 // The column-existence answer is memoized on the module, not the instance (#5605), and
 // the fixtures below declare mutually contradictory `information_schema.columns` shapes
@@ -238,6 +239,31 @@ describe('normalizeFilters $or clause grouping', () => {
     expect(withoutGroup).toEqual(['is_enabled'])
     expect(withGroup.sort()).toEqual(['a', 'b'])
   })
+})
+
+test('BasicQueryEngine orders by the first non-null date before applying the page', async () => {
+  const table = 'sales_quotes'
+  const fakeDb = createFakeKysely({
+    [table]: [],
+    'information_schema.columns': ['id', 'tenant_id', 'placed_at', 'valid_until', 'created_at'].map((column_name) => ({
+      table_name: table,
+      column_name,
+    })),
+  })
+  const engine = new BasicQueryEngine({} as ConstructorParameters<typeof BasicQueryEngine>[0], () => fakeDb)
+
+  await engine.query('sales:sales_quote', {
+    tenantId: 't1',
+    fields: ['id'],
+    sort: [{ field: 'placed_at', fallbackFields: ['valid_until', 'created_at'], dir: SortDir.Desc }],
+    page: { page: 2, pageSize: 2 },
+  })
+
+  const dataQuery = fakeDb._calls.find((call: { _ops: { offsets: number } }) => call._ops.offsets === 2)
+  const [[expression, direction], tiebreak] = dataQuery._ops.orderBys
+  expect(JSON.stringify(expression.toOperationNode())).toMatch(/coalesce\(.*placed_at.*valid_until.*created_at/)
+  expect(direction).toBe('desc')
+  expect(tiebreak).toEqual(['sales_quotes.id', 'asc'])
 })
 
 describe('BasicQueryEngine — null equality', () => {
@@ -586,5 +612,52 @@ describe('BasicQueryEngine — custom-field leaves inside an $or group (#5039)',
       (w: any) => Array.isArray(w) && w.length === 3 && w[1] === '=' && w[2] === 'high',
     )
     expect(directFilter).toBe(true)
+  })
+})
+
+describe('BasicQueryEngine — custom-field overlap as a per-record EXISTS (#7459)', () => {
+  const customFieldDb = () => createFakeKysely({
+    scheduled_jobs: [],
+    custom_field_defs: [
+      { key: 'labels', entity_id: 'scheduler:scheduled_job', is_active: true, tenant_id: null, kind: 'text' },
+    ],
+    custom_field_values: [],
+    'information_schema.columns': [
+      { table_name: 'scheduled_jobs', column_name: 'organization_id' },
+      { table_name: 'scheduled_jobs', column_name: 'tenant_id' },
+    ],
+  })
+
+  test('has_all_of on a multi custom field applies one EXISTS per value instead of AND-ing one joined row', async () => {
+    const fakeDb = customFieldDb()
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    await engine.query('scheduler:scheduled_job', {
+      tenantId: 't1',
+      fields: ['id', 'cf:labels'],
+      omitAutomaticTenantOrgScope: true,
+      filters: { $and: [{ 'cf:labels': { $overlap: ['vip'] } }, { 'cf:labels': { $overlap: ['eu'] } }] },
+    })
+    const baseCall = fakeDb._calls.find((b: any) => b._ops.table === 'scheduled_jobs')
+    expect(baseCall).toBeTruthy()
+    const existsEntries = baseCall._ops.wheres.filter((w: any) => Array.isArray(w) && w[0] === 'exists')
+    expect(existsEntries).toHaveLength(2)
+    for (const entry of existsEntries) {
+      expect(entry[1]._ops.table).toBe('custom_field_values')
+    }
+  })
+
+  test('an OR-grouped custom-field overlap compiles to an EXISTS leg', async () => {
+    const fakeDb = customFieldDb()
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    await engine.query('scheduler:scheduled_job', {
+      tenantId: 't1',
+      fields: ['id', 'cf:labels'],
+      omitAutomaticTenantOrgScope: true,
+      filters: { $or: [{ 'cf:labels': { $overlap: ['vip'] } }, { 'cf:labels': { $eq: 'x' } }] },
+    })
+    const baseCall = fakeDb._calls.find((b: any) => b._ops.table === 'scheduled_jobs')
+    const orEntry = baseCall._ops.wheres.find((w: any) => Array.isArray(w) && w[0] === 'or')
+    expect(orEntry).toBeTruthy()
+    expect(orEntry[1].some((part: any) => part?.kind === 'exists')).toBe(true)
   })
 })

@@ -11,6 +11,11 @@ import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRe
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { isKmsDriverError } from '@open-mercato/shared/lib/encryption/kms-driver'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportError } from '@open-mercato/telemetry'
+import { SESSION_CHECK_UNAVAILABLE_REASON } from '@open-mercato/core/modules/auth/lib/sessionCheckUnavailable'
 import { z } from 'zod'
 
 const refreshRateLimitConfig = readEndpointRateLimitConfig('REFRESH', {
@@ -46,6 +51,44 @@ function carriesMfaPendingToken(req: Request): boolean {
   } catch {
     return false
   }
+}
+
+const logger = createLogger('auth').child({ component: 'session-refresh' })
+
+function isKeyStoreUnavailableError(error: unknown): boolean {
+  return isEncryptionUnavailableError(error) || isKmsDriverError(error)
+}
+
+/**
+ * Checks the session token, or answers `{ unavailable }` when the key store could not be reached
+ * (the selected KMS driver never started, or a key lookup failed): the session is not known to be
+ * invalid, so the caller keeps the cookies. `retryAfter` is the error's own `Retry-After`, or the
+ * default when the error carries none. Any other error propagates.
+ */
+async function refreshSession(token: string): Promise<RefreshedSession | null | KeyStoreUnavailable> {
+  try {
+    const container = await createRequestContainer()
+    const auth = container.resolve<AuthService>('authService')
+    return await auth.refreshFromSessionToken(token)
+  } catch (error) {
+    if (!isKeyStoreUnavailableError(error)) throw error
+    logger.warn('Session refresh could not check the session because the key store is unavailable', { err: error })
+    reportError(error, { module: 'auth', code: 'auth.session_refresh_unavailable' })
+    return { unavailable: true, retryAfter: readRetryAfter(error) }
+  }
+}
+
+type KeyStoreUnavailable = { unavailable: true; retryAfter: string }
+
+const DEFAULT_UNAVAILABLE_RETRY_AFTER = '2'
+
+function readRetryAfter(error: unknown): string {
+  const headers = isEncryptionUnavailableError(error) && error.headers ? new Headers(error.headers) : null
+  return headers?.get('Retry-After') ?? DEFAULT_UNAVAILABLE_RETRY_AFTER
+}
+
+function isKeyStoreUnavailable(ctx: RefreshedSession | null | KeyStoreUnavailable): ctx is KeyStoreUnavailable {
+  return ctx !== null && 'unavailable' in ctx
 }
 
 type RefreshedSession = NonNullable<Awaited<ReturnType<AuthService['refreshFromSessionToken']>>>
@@ -98,9 +141,13 @@ export async function GET(req: Request) {
       buildSafeRedirectResponse(req, '/login?redirect=' + encodeURIComponent(redirectTo))
     )
   }
-  const c = await createRequestContainer()
-  const auth = c.resolve<AuthService>('authService')
-  const ctx = await auth.refreshFromSessionToken(token)
+  const ctx = await refreshSession(token)
+  if (isKeyStoreUnavailable(ctx)) {
+    return buildSafeRedirectResponse(
+      req,
+      '/login?redirect=' + encodeURIComponent(redirectTo) + '&reason=' + SESSION_CHECK_UNAVAILABLE_REASON,
+    )
+  }
   if (!ctx) {
     return clearStaffAuthCookies(
       buildSafeRedirectResponse(req, '/login?redirect=' + encodeURIComponent(redirectTo))
@@ -155,9 +202,14 @@ export async function POST(req: Request) {
     )
   }
 
-  const c = await createRequestContainer()
-  const auth = c.resolve<AuthService>('authService')
-  const ctx = await auth.refreshFromSessionToken(token)
+  const ctx = await refreshSession(token)
+
+  if (isKeyStoreUnavailable(ctx)) {
+    return NextResponse.json({
+      ok: false,
+      error: translate('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.'),
+    }, { status: 503, headers: { 'Retry-After': ctx.retryAfter } })
+  }
 
   if (!ctx) {
     return clearStaffAuthCookies(
@@ -231,6 +283,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Invalid or expired token', schema: refreshErrorSchema },
         { status: 403, description: 'Request was submitted cross-site', schema: refreshErrorSchema },
         { status: 429, description: 'Too many refresh attempts', schema: rateLimitErrorSchema },
+        { status: 503, description: 'The session could not be checked because the key store is unavailable; retry later', schema: refreshErrorSchema },
       ],
     },
   },

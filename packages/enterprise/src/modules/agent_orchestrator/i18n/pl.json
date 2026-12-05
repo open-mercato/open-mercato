@@ -1621,6 +1621,7 @@
   "agent_orchestrator.settings.webSearch.saving": "Zapisywanie…",
   "agent_orchestrator.settings.webSearch.secretSaved": "Zapisano - wpisz, aby zmienić",
   "agent_orchestrator.settings.webSearch.secretsPlaintext": "Szyfrowanie danych tenanta jest niedostępne w tym wdrożeniu, więc klucze API adapterów są przechowywane bez szyfrowania. Włącz je, zanim zapiszesz klucz produkcyjny.",
+  "agent_orchestrator.settings.webSearch.secretsRefusedWithoutKey": "Klucz szyfrowania danych tenanta jest teraz niedostępny. Zapisanie klucza API adaptera zaszyfruje go, jeśli da się utworzyć klucz, a w przeciwnym razie zostanie odrzucone; klucz nigdy nie jest zapisywany bez szyfrowania. Ustawienia bez klucza API można nadal zapisać.",
   "agent_orchestrator.settings.webSearch.settleMode": "Tryb rozstrzygania",
   "agent_orchestrator.settings.webSearch.showConfig": "Konfiguruj",
   "agent_orchestrator.settings.webSearch.softDeadlineHint": "Przestań czekać na spóźnialskich, gdy są już wyniki.",

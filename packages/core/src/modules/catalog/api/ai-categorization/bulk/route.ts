@@ -8,6 +8,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { enqueueBulkJob } from '../../../lib/enqueueBulkJob'
 import {
   CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS,
   resolveCatalogProgressService,
@@ -140,26 +141,23 @@ export async function POST(req: Request) {
         userId: auth.sub,
       },
     }
-    try {
-      await getCatalogQueue(CATALOG_PRODUCT_AI_CATEGORIZE_QUEUE).enqueue(payload)
-    } catch (enqueueError) {
-      await progressService
-        .failJob(
-          progressJob.id,
-          { errorMessage: translate('catalog.aiCategorization.bulk.errors.enqueueFailed', 'Bulk AI categorization could not be queued') },
-          { tenantId: auth.tenantId, organizationId, userId: auth.sub },
-        )
-        .catch((failError: unknown) => {
-          logger.error('catalog.ai_categorization.bulk.POST could not fail the orphaned progress job', {
-            progressJobId: progressJob.id,
-            err: failError,
-          })
-          getTelemetryRuntime()?.reportError(failError, {
-            module: 'catalog',
-            code: 'catalog.ai_categorization_bulk_fail_job_failed',
-          })
-        })
-      throw enqueueError
+    const enqueueFailureMessage = translate(
+      'catalog.aiCategorization.bulk.errors.enqueueFailed',
+      'Bulk AI categorization could not be queued',
+    )
+    const queued = await enqueueBulkJob({
+      queueName: CATALOG_PRODUCT_AI_CATEGORIZE_QUEUE,
+      getQueue: getCatalogQueue,
+      payload,
+      progressService,
+      progressContext: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+      failureMessage: enqueueFailureMessage,
+    })
+    if (!queued) {
+      return NextResponse.json(
+        responseSchema.parse({ ok: false, progressJobId: progressJob.id, message: enqueueFailureMessage }),
+        { status: 500 },
+      )
     }
 
     return NextResponse.json(
@@ -196,6 +194,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: responseSchema },
         { status: 409, description: 'AI categorization is disabled or unavailable', schema: unavailableSchema },
         { status: 422, description: 'Blocked by a mutation guard or rejected organization selection' },
+        { status: 500, description: 'The bulk run could not be queued', schema: responseSchema },
         { status: 503, description: 'The progress module is not enabled', schema: responseSchema },
       ],
     },

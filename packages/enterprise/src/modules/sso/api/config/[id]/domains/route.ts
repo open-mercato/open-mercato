@@ -3,7 +3,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoConfigService } from '../../../../services/ssoConfigService'
 import { ssoDomainAddSchema } from '../../../../data/validators'
-import { resolveSsoAdminContext } from '../../../admin-context'
+import { resolveSsoAdminConfigContext } from '../context'
 import { handleSsoAdminApiError, ssoErrorResponse } from '../../../error-handler'
 
 type RouteContext = { params: Promise<{ id: string }> }
@@ -16,8 +16,7 @@ export const metadata = {
 
 export async function GET(req: Request, ctx: RouteContext) {
   try {
-    const { id } = await ctx.params
-    const { scope } = await resolveSsoAdminContext(req)
+    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
@@ -31,8 +30,7 @@ export async function GET(req: Request, ctx: RouteContext) {
 
 export async function POST(req: Request, ctx: RouteContext) {
   try {
-    const { id } = await ctx.params
-    const { scope } = await resolveSsoAdminContext(req)
+    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const body = await req.json()
     const parsed = ssoDomainAddSchema.safeParse(body)
@@ -52,8 +50,7 @@ export async function POST(req: Request, ctx: RouteContext) {
 
 export async function DELETE(req: Request, ctx: RouteContext) {
   try {
-    const { id } = await ctx.params
-    const { scope } = await resolveSsoAdminContext(req)
+    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const url = new URL(req.url)
     const domain = url.searchParams.get('domain')

@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { Role, RoleAcl, Session, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
@@ -31,7 +32,23 @@ function resolveActorOrganizationId(auth: NonNullable<AuthContext>): NormalizedS
   return normalizeScopeId(actorOrgId ?? auth.orgId ?? null)
 }
 
-export async function resolveCanonicalStaffAuthContext(
+/**
+ * The session check never shows the user's encrypted fields (it matches the e-mail by its hash), so
+ * it keeps the stored values when the tenant key is unavailable, also during a selected-driver
+ * outage: a signed-in user keeps a working session and each page shows its own 503.
+ */
+export function resolveCanonicalStaffAuthContext(
+  em: EntityManager,
+  auth: AuthContext,
+  resolveAuthService?: () => Pick<AuthService, 'isSessionEligible'>,
+): Promise<AuthContext> {
+  return runWithSealedReadsKept(
+    () => resolveCanonicalStaffAuthContextWithSealedReads(em, auth, resolveAuthService),
+    { driverOutage: true },
+  )
+}
+
+async function resolveCanonicalStaffAuthContextWithSealedReads(
   em: EntityManager,
   auth: AuthContext,
   resolveAuthService?: () => Pick<AuthService, 'isSessionEligible'>,
@@ -101,13 +118,19 @@ export async function resolveCanonicalStaffAuthContext(
   }
 
   if (!user || user.isConfirmed === false) return null
+  let canonicalEmail = auth.email
   if (typeof auth.email === 'string' && auth.email !== user.email) {
-    const emailHash = user.emailHash
-    if (
-      !looksLikeEncryptedPayload(user.email)
-      || !emailHash
-      || !emailHashLookupValues(auth.email).includes(emailHash)
-    ) return null
+    if (looksLikeEncryptedPayload(auth.email)) {
+      if (!(await storedEmailMatches(em, user.id, auth.email))) return null
+      if (!looksLikeEncryptedPayload(user.email)) canonicalEmail = user.email
+    } else {
+      const emailHash = user.emailHash
+      if (
+        !looksLikeEncryptedPayload(user.email)
+        || !emailHash
+        || !emailHashLookupValues(auth.email).includes(emailHash)
+      ) return null
+    }
   }
 
   const currentTenantId = normalizeScopeId(user.tenantId ?? null)
@@ -163,12 +186,34 @@ export async function resolveCanonicalStaffAuthContext(
 
   return {
     ...auth,
+    ...(canonicalEmail !== auth.email ? { email: canonicalEmail } : {}),
     sub: user.id,
     tenantId: currentTenantId,
     orgId: currentOrganizationId,
     roles,
     isSuperAdmin,
   }
+}
+
+type StoredUserEmailDatabase = {
+  users: { id: string; email: string | null; deleted_at: Date | null }
+}
+
+/**
+ * A credential minted while the tenant key was unavailable carries the stored ciphertext as its
+ * e-mail claim. Once the key is back the decrypted e-mail no longer equals it, so the claim is
+ * checked against the stored column instead: the ciphertext has a random IV, so only a credential
+ * minted for the current stored value matches.
+ */
+async function storedEmailMatches(em: EntityManager, userId: string, claim: string): Promise<boolean> {
+  const row = await em
+    .getKysely<StoredUserEmailDatabase>()
+    .selectFrom('users')
+    .select('email')
+    .where('id', '=', userId)
+    .where('deleted_at', 'is', null)
+    .executeTakeFirst()
+  return typeof row?.email === 'string' && row.email === claim
 }
 
 function resolveSessionUserId(session: Session): string | null {

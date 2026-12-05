@@ -7,6 +7,10 @@ import {
   QueryIndexBatchWriteError,
   type AnyRow,
 } from '../lib/batch'
+import { createTokenDocDecryptor } from '../lib/decrypt-for-tokens'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 
 jest.mock('@open-mercato/shared/lib/indexers/error-log', () => ({
   recordIndexerError: jest.fn(async () => undefined),
@@ -16,6 +20,7 @@ jest.mock('../lib/search-tokens', () => ({
   replaceSearchTokensForBatch: jest.fn(async () => undefined),
   deleteSearchTokensForRecord: jest.fn(async () => undefined),
   isSearchDebugEnabled: () => false,
+  resolveCiphertextGuard: jest.requireActual('../lib/search-tokens').resolveCiphertextGuard,
 }))
 
 const mockRecordIndexerError = recordIndexerError as jest.MockedFunction<typeof recordIndexerError>
@@ -351,6 +356,62 @@ describe('upsertIndexBatch write accounting (GSM-266)', () => {
 
     const payloads = mockReplaceSearchTokens.mock.calls[0][1]
     expect(payloads.map((payload) => [payload.recordId, payload.guardCiphertext])).toEqual([['1', true], ['2', false]])
+  })
+
+  it('reports a failed decrypt through reportError as well as the indexer error log', async () => {
+    const fake = createFakeDb()
+    const failure = new Error('decrypt failed')
+    const reported: unknown[] = []
+    const dispose = registerTelemetryErrorReporter((error) => {
+      reported.push(error)
+    })
+    try {
+      await upsertIndexBatch(fake.db, 'example:todo', makeRows(['1']), SCOPE, {
+        decryptDoc: jest.fn(async () => {
+          throw failure
+        }),
+      })
+    } finally {
+      dispose()
+    }
+
+    expect(reported).toEqual([failure])
+  })
+
+  it('a rebuild with no read key for one record keeps it without tokens, reports it, counts it and finishes the others (D37)', async () => {
+    const previousToggle = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const fake = createFakeDb()
+    const unavailable = new EncryptionUnavailableError()
+    const encryption = {
+      isEnabled: () => true,
+      getReadDeks: async () => [],
+      decryptEntityPayload: async (_entityId: string, payload: Record<string, unknown>) => {
+        if (payload.id === '1') throw unavailable
+        return payload
+      },
+    } as unknown as TenantDataEncryptionService
+    const decryptor = createTokenDocDecryptor(encryption)
+    const reported: unknown[] = []
+    const dispose = registerTelemetryErrorReporter((error) => {
+      reported.push(error)
+    })
+    try {
+      const result = await upsertIndexBatch(fake.db, 'example:todo', makeRows(['1', '2']), SCOPE, {
+        decryptDoc: decryptor.decryptDoc,
+        ciphertextGuard: decryptor.ciphertextGuard,
+      })
+
+      expect(result).toMatchObject({ attempted: 2, written: 2, failedRecordIds: [] })
+      const payloads = mockReplaceSearchTokens.mock.calls[0][1]
+      expect(payloads.map((payload) => [payload.recordId, payload.guardCiphertext])).toEqual([['1', true], ['2', false]])
+      expect(decryptor.keyUnavailableCount()).toBe(1)
+      expect(reported).toEqual([unavailable])
+    } finally {
+      dispose()
+      if (previousToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previousToggle
+    }
   })
 
   it('leaves the guard to the token writer when no ciphertextGuard is given', async () => {

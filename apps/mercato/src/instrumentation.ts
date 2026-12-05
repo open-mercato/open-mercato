@@ -61,7 +61,7 @@ export async function register(): Promise<void> {
       await import('@open-mercato/enterprise/modules/maintenance/di')
     }
 
-    if (parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT, false)) {
+    if (parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)) {
       const { bootstrap } = await import('./bootstrap-api')
       bootstrap()
       const { initializeProcessContainer } = await import('@open-mercato/shared/lib/di/container')

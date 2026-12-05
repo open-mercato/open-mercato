@@ -22,6 +22,7 @@ function testContext(source, overrides = {}) {
     process: { cwd: () => '/workspace', env: { DATABASE_URL: 'postgres://from-shell/db', KEEP: 'value' } },
     args: [],
     assertEncryptionCompatible: async ({ env }) => ({ status: 'verified', settings: env }),
+    fillFreshInstallEncryptionKey: async () => ({ status: 'skipped', reason: 'key-configured' }),
     isMonorepo: false,
     startupAborted: false,
     verbose: true,
@@ -98,6 +99,97 @@ for (const file of devFiles) {
     assert.equal(request.env.DATABASE_URL, 'postgres://db.example/client_db')
     assert.equal(request.env.KEEP, 'value')
     assert.equal(context.args[0], '--allow-remote-database=db.example:5432/client_db')
+  })
+
+  test(`${file}: a fresh-install key fill after the preflight reaches process.env and the child env`, async () => {
+    const order = []
+    let fillRequest
+    const childEnv = { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' }
+    const context = testContext(source, {
+      isMonorepo: true,
+      async assertDatabaseWriteAllowed() { order.push('write-guard'); return { remote: false } },
+      async assertEncryptionCompatible({ env }) { order.push('encryption'); return { status: 'empty', settings: { ...env } } },
+      async fillFreshInstallEncryptionKey(options) {
+        order.push('fill')
+        fillRequest = options
+        options.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'generated-key'
+        return { status: 'filled', key: 'generated-key' }
+      },
+    })
+    await context.guardDatabaseMutation(['initialize', '--skip-if-initialized'], childEnv)
+    assert.deepEqual(order, ['write-guard', 'encryption', 'fill'])
+    assert.equal(fillRequest.envPath, path.join('/workspace', 'apps', 'mercato', '.env'))
+    assert.equal(context.process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, 'generated-key')
+    assert.equal(childEnv.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, 'generated-key')
+  })
+
+  for (const [label, commandArgs] of [
+    ['greenfield --reinstall', ['initialize', '--', '--reinstall']],
+    ['setup --reinstall', ['initialize', '--reinstall']],
+    ['plain initialize', ['initialize', '--skip-if-initialized']],
+    ['migrations', ['db:migrate']],
+  ]) {
+    test(`${file}: the launcher fill for ${label} always uses the empty-database check`, async () => {
+      let fillRequest
+      const context = testContext(source, {
+        async assertDatabaseWriteAllowed() { return { remote: false } },
+        async fillFreshInstallEncryptionKey(options) { fillRequest = options; return { status: 'skipped', reason: 'key-configured' } },
+      })
+      await context.guardDatabaseMutation(commandArgs, {})
+      assert.ok(fillRequest, 'the fill ran')
+      assert.equal(fillRequest.reinstall, undefined)
+    })
+  }
+
+  test(`${file}: mcp:ensure-api-key and recovery migrations after launch never fill`, async () => {
+    let filled = 0
+    let guarded = 0
+    const context = testContext(source, {
+      async assertDatabaseWriteAllowed() { guarded += 1; return { remote: false } },
+      async fillFreshInstallEncryptionKey() { filled += 1; return { status: 'filled', key: 'k' } },
+      spawnCommand() { throw new Error('spawn reached') },
+      fs: { mkdirSync() { throw new Error('stop') } },
+      mcpKeyFilePath: '/workspace/.mercato/mcp/key',
+    })
+    const recovery = vm.runInContext(`(${functionText(source, 'runRecoveryCommand')})`, context)
+    await assert.rejects(recovery('Applying database migrations', ['db:migrate']), /spawn reached/)
+    const mcp = vm.runInContext(`(${functionText(source, 'provisionMcpApiKey')})`, context)
+    await mcp().catch(() => {})
+    assert.equal(guarded, 2)
+    assert.equal(filled, 0)
+  })
+
+  for (const runner of ['runGreenfieldDev', 'runClassicGreenfieldDev', 'runStandaloneSetup', 'runClassicStandaloneSetup']) {
+    test(`${file}: ${runner} re-reads a key filled by the initialize child before it launches the app`, () => {
+      const body = functionText(source, runner)
+      const initializeAt = body.search(/\['initialize'/)
+      const adoptAt = body.indexOf('adoptKeyFilledByInitialize(')
+      const launchAt = body.search(/launch(MonorepoAppDev|StandaloneDev)\(/)
+      assert.ok(initializeAt > -1 && adoptAt > initializeAt && launchAt > adoptAt, `${runner}: initialize → re-read → launch`)
+    })
+  }
+
+  test(`${file}: the re-read sets a filled key in process.env and the stage env without replacing a non-empty value`, () => {
+    const start = source.indexOf('function adoptKeyFilledByInitialize(')
+    assert.notEqual(start, -1)
+    const text = source.slice(start, source.indexOf('\n}', start) + 2)
+    const calls = []
+    const processEnv = { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' }
+    const context = {
+      path,
+      isMonorepo: true,
+      process: { cwd: () => '/workspace', env: processEnv },
+      adoptFilledEncryptionKey(options) { calls.push(options) },
+    }
+    vm.createContext(context)
+    vm.runInContext(`${text};`, context)
+    const stageEnv = {}
+    context.adoptKeyFilledByInitialize(stageEnv)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].envPath, path.join('/workspace', 'apps', 'mercato', '.env'))
+    assert.equal(calls[0].env, processEnv)
+    assert.equal(calls[0].targets.length, 1)
+    assert.equal(calls[0].targets[0], stageEnv)
   })
 
   test(`${file}: ordinary builds and disabled automatic migrations need no write acknowledgment`, async () => {

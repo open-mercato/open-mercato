@@ -193,4 +193,4 @@ RUN mkdir -p /app/storage /app/node_modules/.cache \
 USER omuser
 
 EXPOSE ${CONTAINER_PORT} ${DOCUMENTS_COLLAB_PORT}
-CMD ["yarn", "start"]
+CMD ["sh", "./scripts/start-production.sh"]

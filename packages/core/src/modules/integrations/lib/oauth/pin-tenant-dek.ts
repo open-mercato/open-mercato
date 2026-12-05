@@ -25,6 +25,9 @@ type PinnedEntry = { dek: TenantDek | null; error: unknown }
  * `createTenantDek` when that returns `null`, and memoizes the first key; `getTenantDek` and
  * `createTenantDek` answer from that memo. After a failed resolution the pin answers `null` with no
  * further KMS call. `kms.isHealthy()` decides nothing: only the encryption toggle is checked first.
+ * `getTenantReadDeks` (memoized key first, then the wrapped KMS's other read keys, listed once per
+ * tenant) and `getCachedTenantDek` (forwarded) exist only when the wrapped KMS defines them, so a
+ * single-key KMS stays single-key behind the pin. `readKeyListingIsComplete` is forwarded.
  */
 export function pinTenantDek(kms: KmsService): TenantDekPin {
   const pinned = new Map<string, Promise<PinnedEntry>>()
@@ -53,7 +56,41 @@ export function pinTenantDek(kms: KmsService): TenantDekPin {
     return (await entryFor(tenantId)).dek
   }
 
+  const listed = new Map<string, Promise<TenantDek[]>>()
+
+  async function listReadDeks(
+    tenantId: string,
+    listWrapped: (tenantId: string) => Promise<TenantDek[]>,
+  ): Promise<TenantDek[]> {
+    const memo = (await entryFor(tenantId)).dek
+    const others = await listWrapped(tenantId)
+    const deks: TenantDek[] = memo ? [memo] : []
+    for (const dek of others) {
+      if (dek?.key && !deks.some((existing) => existing.key === dek.key)) deks.push(dek)
+    }
+    return deks
+  }
+
+  const readMembers: Pick<KmsService, 'getTenantReadDeks' | 'getCachedTenantDek'> = {}
+  const wrappedGetTenantReadDeks = kms.getTenantReadDeks?.bind(kms)
+  if (wrappedGetTenantReadDeks) {
+    readMembers.getTenantReadDeks = async (tenantId: string): Promise<TenantDek[]> => {
+      if (resolveEncryptionMode(kms) === 'disabled') return []
+      const existing = listed.get(tenantId)
+      if (existing) return existing
+      const listing = listReadDeks(tenantId, wrappedGetTenantReadDeks)
+      listed.set(tenantId, listing)
+      return listing
+    }
+  }
+  const wrappedGetCachedTenantDek = kms.getCachedTenantDek?.bind(kms)
+  if (wrappedGetCachedTenantDek) {
+    readMembers.getCachedTenantDek = (tenantId: string) => wrappedGetCachedTenantDek(tenantId)
+  }
+
   return {
+    ...readMembers,
+    ...(kms.readKeyListingIsComplete === true ? { readKeyListingIsComplete: true } : {}),
     async resolve(tenantId: string): Promise<TenantDekPinOutcome> {
       if (resolveEncryptionMode(kms) === 'disabled') return { status: 'disabled' }
       const entry = await entryFor(tenantId)

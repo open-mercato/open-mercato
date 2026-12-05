@@ -5,7 +5,11 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CredentialsService } from '../../../../integrations/lib/credentials-service'
+import {
+  isCredentialsEncryptionUnavailableError,
+  type CredentialsService,
+} from '../../../../integrations/lib/credentials-service'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CarrierShipment } from '../../../data/entities'
 import { getShippingAdapter } from '../../../lib/adapter-registry'
 import { getShippingCarrierQueue } from '../../../lib/queue'
@@ -21,6 +25,8 @@ export const metadata = {
 }
 
 const WEBHOOK_VERIFICATION_FAILED = 'Webhook verification failed'
+const WEBHOOK_CREDENTIALS_UNAVAILABLE = 'Webhook credentials temporarily unavailable'
+const WEBHOOK_KEY_OUTAGE_RETRY_AFTER_SECONDS = '30'
 const MAX_WEBHOOK_CANDIDATES = 10
 
 const shippingCarrierWebhookRateLimitConfig = {
@@ -103,10 +109,30 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
       event: Awaited<ReturnType<typeof adapter.verifyWebhook>>
     }> = []
     let lastVerificationError: unknown = null
+    let skippedForMissingKey = false
 
     for (const candidate of candidates) {
       const candidateScope = { organizationId: candidate.organizationId, tenantId: candidate.tenantId }
-      const credentials = await integrationCredentialsService.resolve(`carrier_${providerKey}`, candidateScope) ?? {}
+      let credentials: Record<string, unknown>
+      try {
+        credentials = await integrationCredentialsService.resolve(`carrier_${providerKey}`, candidateScope) ?? {}
+      } catch (error: unknown) {
+        if (!isCredentialsEncryptionUnavailableError(error)) throw error
+        logger.warn('Webhook candidate skipped: its carrier credentials cannot be opened', {
+          providerKey,
+          tenantId: candidate.tenantId,
+          organizationId: candidate.organizationId,
+          reason: error.reason,
+        })
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'shipping_carriers',
+          code: 'shipping_carriers.webhook_credentials_unavailable',
+          attributes: { providerKey, tenantId: candidate.tenantId, reason: error.reason },
+        })
+        lastVerificationError = error
+        if (error.reason === 'no-dek') skippedForMissingKey = true
+        continue
+      }
       try {
         const event = await adapter.verifyWebhook({ rawBody, headers, credentials })
         verifiedMatches.push({ shipment: candidate, scope: candidateScope, event })
@@ -120,6 +146,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     }
 
     const [match] = verifiedMatches
+    if (!match && skippedForMissingKey) {
+      return NextResponse.json(
+        { error: WEBHOOK_CREDENTIALS_UNAVAILABLE },
+        { status: 503, headers: { 'Retry-After': WEBHOOK_KEY_OUTAGE_RETRY_AFTER_SECONDS } },
+      )
+    }
     if (!match) {
       throw lastVerificationError ?? new Error('Webhook verification failed: no matching shipment')
     }
@@ -174,6 +206,7 @@ export const openApi = {
         { status: 401, description: 'Signature verification failed' },
         { status: 413, description: 'Webhook payload too large' },
         { status: 404, description: 'Unknown provider' },
+        { status: 503, description: 'Carrier credentials temporarily unavailable; retry after the Retry-After delay' },
       ],
     },
   },

@@ -4,6 +4,7 @@
   "integrations.bundle.sharedCredentials": "Współdzielone dane",
   "integrations.bundle.title": "Pakiet",
   "integrations.credentials.errors.destinationChanged": "Po zmianie adresu docelowego połączenia wprowadź ponownie zapisane dane tajne.",
+  "integrations.credentials.errors.undecryptable": "Zapisanych danych uwierzytelniających nie można już otworzyć żadnym dostępnym kluczem szyfrowania. Wprowadź ponownie wszystkie dane tajne i zapisz cały zestaw.",
   "integrations.detail.analytics.errorRate": "Wskaźnik błędów (30 dni): {rate}",
   "integrations.detail.analytics.lastActivity": "Ostatnia aktywność",
   "integrations.detail.analytics.never": "Brak aktywności w ciągu 30 dni",

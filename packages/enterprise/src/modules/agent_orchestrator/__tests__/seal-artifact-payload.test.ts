@@ -1,3 +1,4 @@
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import { defaultEncryptionMaps } from '../encryption'
@@ -189,10 +190,17 @@ describe('sealArtifactPayload', () => {
       expect(await getArtifactBytes(container, REAL_SCOPE, fileKey!)).toEqual(bytes)
     })
 
-    it('returns null when the KMS is unhealthy', async () => {
-      const kms: KmsService = { isHealthy: () => false, getTenantDek: async () => DEK, createTenantDek: async () => DEK }
-      const service = new TenantDataEncryptionService({ execute: executeModulePolicy } as never, { kms })
+    it('returns null when the KMS is unhealthy and no key is cached', async () => {
+      const kms: KmsService = { isHealthy: () => false, getTenantDek: async () => DEK, createTenantDek: async () => DEK, getCachedTenantDek: () => null }
+      const service = new TenantDataEncryptionService({ execute: executeModulePolicy } as never, { kms, isolatedKeyCache: true })
       expect(await sealArtifactPayload(service, REAL_SCOPE, ARTIFACT_REFS.llmRequest, PLAINTEXT)).toBeNull()
+    })
+
+    it('seals with a key cached before the KMS became unhealthy', async () => {
+      const kms: KmsService = { isHealthy: () => false, getTenantDek: async () => null, createTenantDek: async () => null, getCachedTenantDek: () => DEK }
+      const service = new TenantDataEncryptionService({ execute: executeModulePolicy } as never, { kms, isolatedKeyCache: true })
+      const sealed = await sealArtifactPayload(service, REAL_SCOPE, ARTIFACT_REFS.llmRequest, PLAINTEXT)
+      expect(isEncryptedPayloadShape(sealed?.input)).toBe(true)
     })
   })
 })

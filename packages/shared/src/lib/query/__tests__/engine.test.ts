@@ -1,5 +1,6 @@
 import { BasicQueryEngine } from '../engine'
 import { SortDir } from '../types'
+import { EncryptionUnavailableError } from '../../encryption/encryptionUnavailableError'
 import { registerModules } from '../../i18n/server'
 import { clearSearchTokenPresenceCache } from '../../search/availability'
 import { clearEncryptedLikeFieldsCache, clearColumnExistsCache, columnExistsCacheSize } from '../engine'
@@ -1721,8 +1722,12 @@ describe('BasicQueryEngine plaintext token-search narrowing (#5803, flag off)', 
   })
 
   test('an unreadable encryption map keeps the legacy token-only predicate', async () => {
-    const { applySearchTokensSpy, containment } = await run('%2026-08%', async (...args: unknown[]) => {
-      if ((args[3] as { ignoreRuntimeHealth?: boolean } | undefined)?.ignoreRuntimeHealth) throw new Error('kms down')
+    let likeNarrowingLookup = true
+    const { applySearchTokensSpy, containment } = await run('%2026-08%', async () => {
+      if (likeNarrowingLookup) {
+        likeNarrowingLookup = false
+        throw new Error('kms down')
+      }
       return []
     })
     expect(applySearchTokensSpy).toHaveBeenCalled()
@@ -2146,6 +2151,60 @@ describe('BasicQueryEngine decrypt tenant binding (#5430)', () => {
     // The plaintext-sort path issues a second (phase-1 candidate) query with no ORDER BY;
     // a declined query must stay on the single ordinary SQL-ordered read.
     expect(baseCalls.some((call: any) => call._ops.orderBys?.length > 0)).toBe(true)
+  })
+
+  test('answers EncryptionUnavailableError when the row key lookup is unavailable, never the stored row (D32)', async () => {
+    const fakeDb = createFakeKysely({
+      customer_entities: [{ id: '1', tenant_id: 'tenant-a', organization_id: 'org1', display_name: 'cipher-1' }],
+      'information_schema.columns': informationSchema,
+    })
+    const driverError = new Error('driver down')
+    const engine = new BasicQueryEngine(
+      {} as any,
+      () => fakeDb as any,
+      () => ({
+        isEnabled: () => true,
+        getEncryptedFieldNames: async () => ['display_name'],
+        decryptEntityPayload: async () => {
+          throw new EncryptionUnavailableError({ cause: driverError })
+        },
+      }),
+    )
+
+    const rejection = engine.query('customers:customer_entity', {
+      tenantId: 'tenant-a',
+      fields: ['id', 'display_name'],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    await expect(rejection).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(rejection).rejects.toMatchObject({ status: 503, cause: driverError })
+  })
+
+  test('keeps the stored row when the decrypt fails for another cause', async () => {
+    const fakeDb = createFakeKysely({
+      customer_entities: [{ id: '1', tenant_id: 'tenant-a', organization_id: 'org1', display_name: 'cipher-1' }],
+      'information_schema.columns': informationSchema,
+    })
+    const engine = new BasicQueryEngine(
+      {} as any,
+      () => fakeDb as any,
+      () => ({
+        isEnabled: () => true,
+        getEncryptedFieldNames: async () => ['display_name'],
+        decryptEntityPayload: async () => {
+          throw new Error('unexpected payload')
+        },
+      }),
+    )
+
+    const result = await engine.query('customers:customer_entity', {
+      tenantId: 'tenant-a',
+      fields: ['id', 'display_name'],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    expect((result.items[0] as any).display_name).toBe('cipher-1')
   })
 
   test('an omitAutomaticTenantOrgScope query still decrypts by default', async () => {

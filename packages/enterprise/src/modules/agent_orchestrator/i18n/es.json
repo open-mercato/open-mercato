@@ -1621,6 +1621,7 @@
   "agent_orchestrator.settings.webSearch.saving": "Guardando…",
   "agent_orchestrator.settings.webSearch.secretSaved": "Guardado - escribe para reemplazar",
   "agent_orchestrator.settings.webSearch.secretsPlaintext": "El cifrado de datos del inquilino no está disponible en este despliegue, así que las claves de API de los adaptadores se guardan sin cifrar. Actívalo antes de guardar una clave de producción.",
+  "agent_orchestrator.settings.webSearch.secretsRefusedWithoutKey": "No hay ninguna clave de cifrado del inquilino disponible en este momento. Al guardar una clave API de adaptador, se cifra si se puede crear una clave y, de lo contrario, se rechaza; nunca se almacena sin cifrar. La configuración sin clave API se puede seguir guardando.",
   "agent_orchestrator.settings.webSearch.settleMode": "Modo de resolución",
   "agent_orchestrator.settings.webSearch.showConfig": "Configurar",
   "agent_orchestrator.settings.webSearch.softDeadlineHint": "Deja de esperar a los rezagados cuando ya hay resultados.",

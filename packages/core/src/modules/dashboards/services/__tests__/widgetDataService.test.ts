@@ -433,15 +433,16 @@ describe('WidgetDataService encrypted group sources', () => {
   function createEncryptedService(
     execute: (sql: string, params: unknown[]) => Promise<ExecuteResult>,
     encryptedFields: string[] | (() => Promise<string[]>) = ['shipping_address_snapshot'],
-    tenantDek: string | null = dek,
+    tenantDek: string | readonly string[] | null = dek,
     options: { isEnabled?: boolean; emptyOrmMetadata?: boolean } = {},
   ) {
+    const readKeys = typeof tenantDek === 'string' ? [tenantDek] : tenantDek ?? []
     ;(resolveTenantEncryptionService as jest.Mock).mockReturnValue({
       isEnabled: () => options.isEnabled ?? true,
       getEncryptedFieldNames: jest.fn(async () =>
         typeof encryptedFields === 'function' ? encryptedFields() : encryptedFields,
       ),
-      getDek: jest.fn(async () => (tenantDek ? { key: tenantDek } : null)),
+      getReadDeks: jest.fn(async () => readKeys.map((key) => ({ key }))),
     })
 
     const em = {
@@ -480,6 +481,23 @@ describe('WidgetDataService encrypted group sources', () => {
       { groupKey: 'Pomorskie', value: 50 },
     ])
     expect(response.value).toBe(350.5)
+    expect(JSON.stringify(response)).not.toContain(':v1')
+  })
+
+  test('groups rows that only the second read key opens together with rows the first key opens', async () => {
+    const execute = jest.fn(async (): Promise<ExecuteResult> => [
+      { group_source: encryptSnapshot({ region: 'Mazowieckie' }, otherDek), metric_value: '100.5' },
+      { group_source: encryptSnapshot({ region: 'Mazowieckie' }), metric_value: '200' },
+      { group_source: encryptSnapshot({ region: 'Pomorskie' }, otherDek), metric_value: '50' },
+    ])
+
+    const service = createEncryptedService(execute, ['shipping_address_snapshot'], [dek, otherDek])
+    const response = await service.fetchWidgetData(regionRequest)
+
+    expect(response.data).toEqual([
+      { groupKey: 'Mazowieckie', value: 300.5 },
+      { groupKey: 'Pomorskie', value: 50 },
+    ])
     expect(JSON.stringify(response)).not.toContain(':v1')
   })
 

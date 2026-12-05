@@ -164,7 +164,12 @@ export default async function handle(
     try {
       credentials =
         (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
-    } catch {
+    } catch (err) {
+      const unavailableReason = credentialsUnavailableReason(err)
+      if (unavailableReason) {
+        await handleUnavailableCredentials(err, unavailableReason, em, channel, scope, startingProgress)
+        return
+      }
       credentials = {}
     }
   }
@@ -246,6 +251,7 @@ export default async function handle(
   const commandCtx = {
     container: containerProxy as never,
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId ?? null,
     organizationIds: scope.organizationId ? [scope.organizationId] : null,
@@ -342,6 +348,74 @@ export default async function handle(
   }
 }
 
+type UnavailableCredentialsReason = 'no-dek' | 'sealed-while-disabled' | 'undecryptable'
+
+function credentialsUnavailableReason(err: unknown): UnavailableCredentialsReason | null {
+  if (!err || typeof err !== 'object') return null
+  const { code, reason } = err as { code?: unknown; reason?: unknown }
+  if (code !== 'CREDENTIALS_ENCRYPTION_UNAVAILABLE') return null
+  if (reason === 'no-dek' || reason === 'sealed-while-disabled' || reason === 'undecryptable') return reason
+  return null
+}
+
+/**
+ * A `no-dek` key outage keeps the channel status so the next scheduled tick retries. The other
+ * reasons mean the stored credentials stay unreadable until they are re-entered. Neither calls the
+ * adapter nor advances the cursor.
+ */
+async function handleUnavailableCredentials(
+  err: unknown,
+  reason: UnavailableCredentialsReason,
+  em: EntityManager,
+  channel: CommunicationChannel,
+  scope: PollChannelJobPayload['scope'],
+  startingProgress: PollProgress,
+): Promise<void> {
+  logger.warn('channel credentials unavailable; skipping poll', { channelId: channel.id, reason })
+  try {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.poll_credentials_unavailable',
+      attributes: { channelId: channel.id, providerKey: channel.providerKey, reason },
+    })
+  } catch {
+    logger.warn('unavailable poll credentials could not be reported', { channelId: channel.id })
+  }
+  if (reason === 'no-dek') {
+    await writePollFailure(em, channel, scope, startingProgress, (current) => {
+      current.lastError = 'credentials_unavailable'
+    })
+    return
+  }
+  await markRequiresReauth('credentials_unreadable', em, channel, scope, startingProgress)
+}
+
+async function markRequiresReauth(
+  reason: string,
+  em: EntityManager,
+  channel: CommunicationChannel,
+  scope: PollChannelJobPayload['scope'],
+  startingProgress: PollProgress,
+): Promise<void> {
+  const committed = await writePollFailure(em, channel, scope, startingProgress, (current) => {
+    current.lastError = reason
+    current.status = 'requires_reauth'
+  })
+  if (!committed) return
+  await emitCommunicationChannelsEvent(
+    'communication_channels.channel.requires_reauth',
+    {
+      channelId: channel.id,
+      providerKey: channel.providerKey,
+      channelType: channel.channelType,
+      reason,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+    },
+    { persistent: true },
+  )
+}
+
 function decodeChannelStateCursor(cursor: string): Record<string, unknown> | null {
   try {
     const decoded = Buffer.from(cursor, 'base64').toString('utf8')
@@ -395,23 +469,7 @@ async function handlePollError(
   const classification = classifyOutboundError(err)
 
   if (isReauthError(classification)) {
-    const committed = await writePollFailure(em, channel, scope, startingProgress, (current) => {
-      current.lastError = classification.message
-      current.status = 'requires_reauth'
-    })
-    if (!committed) return
-    await emitCommunicationChannelsEvent(
-      'communication_channels.channel.requires_reauth',
-      {
-        channelId: channel.id,
-        providerKey: channel.providerKey,
-        channelType: channel.channelType,
-        reason: classification.message,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId ?? null,
-      },
-      { persistent: true },
-    )
+    await markRequiresReauth(classification.message, em, channel, scope, startingProgress)
     return
   }
 

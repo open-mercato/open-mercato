@@ -16,24 +16,24 @@ const inlineActivityComposerMock = jest.fn(
   ({
     entityType,
     entityId,
-    onScheduleRequested,
   }: {
     entityType: string
     entityId: string
-    onScheduleRequested?: () => void
   }) => (
     <div data-testid="inline-activity-composer">
-      {entityType}:{entityId}:{onScheduleRequested ? 'schedule-enabled' : 'schedule-disabled'}
+      {entityType}:{entityId}
     </div>
   ),
 )
 const activitiesSectionMock = jest.fn(
   (_props: { onDataRefresh?: () => void; refreshKey?: number }) => <div>activities</div>,
 )
+type PlannedActivitiesProps = React.ComponentProps<typeof import('../../../../../components/detail/PlannedActivitiesSection')['PlannedActivitiesSection']>
 const plannedActivitiesSectionMock = jest.fn(
-  ({ onSchedule }: { onSchedule?: () => void }) => (
+  ({ onSchedule }: PlannedActivitiesProps) => (
     <div data-testid="planned-activities-section">
       {onSchedule ? 'schedule-enabled' : 'schedule-disabled'}
+      {onSchedule ? <button type="button" onClick={onSchedule}>Schedule planned</button> : null}
     </div>
   ),
 )
@@ -301,22 +301,29 @@ jest.mock('../../../../../components/detail/InlineActivityComposer', () => ({
   InlineActivityComposer: (props: {
     entityType: string
     entityId: string
-    onScheduleRequested?: () => void
   }) => inlineActivityComposerMock(props),
 }))
 
 jest.mock('../../../../../components/detail/PlannedActivitiesSection', () => ({
-  PlannedActivitiesSection: (props: { onSchedule?: () => void }) => plannedActivitiesSectionMock(props),
+  PlannedActivitiesSection: (props: PlannedActivitiesProps) => plannedActivitiesSectionMock(props),
 }))
 
 jest.mock('../../../../../components/detail/ScheduleActivityDialog', () => ({
   ScheduleActivityDialog: ({
     entityType,
     entityId,
+    open,
+    editData,
   }: {
     entityType: string
     entityId: string
-  }) => <div data-testid="schedule-activity-dialog">{entityType}:{entityId}</div>,
+    open: boolean
+    editData: { id: string } | null
+  }) => (
+    <div data-testid="schedule-activity-dialog" data-open={open} data-preset={editData ? 'preset' : 'default'}>
+      {entityType}:{entityId}
+    </div>
+  ),
 }))
 
 jest.mock('../../../../../components/detail/ChangelogTab', () => ({
@@ -511,6 +518,20 @@ describe('DealDetailPage', () => {
     })
   })
 
+  it('opens the default schedule dialog from a planned-activity button click (#7478)', async () => {
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    const scheduleButton = await screen.findByRole('button', { name: 'Schedule planned' })
+    expect(screen.getByTestId('schedule-activity-dialog')).toHaveAttribute('data-open', 'false')
+
+    fireEvent.click(scheduleButton)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('schedule-activity-dialog')).toHaveAttribute('data-open', 'true')
+    })
+    expect(screen.getByTestId('schedule-activity-dialog')).toHaveAttribute('data-preset', 'default')
+  })
+
   it('keeps an injected tab active when it is selected from another built-in tab (#4379)', async () => {
     activeTabParam = 'people'
     injectedTabWidgets = [{
@@ -635,6 +656,12 @@ describe('DealDetailPage', () => {
 
     expect(await screen.findByText('activities')).toBeVisible()
     expect(screen.getByTestId('planned-activities-section')).toHaveTextContent('schedule-disabled')
+    expect(plannedActivitiesSectionMock.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+      onComplete: undefined,
+      onSchedule: undefined,
+      onEdit: undefined,
+      onCancel: undefined,
+    }))
     expect(inlineActivityComposerMock).not.toHaveBeenCalled()
   })
 
@@ -870,9 +897,15 @@ describe('DealDetailPage', () => {
     fireEvent.change(selector, { target: { value: 'company-1' } })
 
     await waitFor(() => {
-      expect(screen.getByTestId('inline-activity-composer')).toHaveTextContent('company:company-1:schedule-enabled')
+      expect(screen.getByTestId('inline-activity-composer')).toHaveTextContent('company:company-1')
     })
     expect(screen.getByTestId('planned-activities-section')).toHaveTextContent('schedule-enabled')
+    expect(plannedActivitiesSectionMock.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+      onComplete: expect.any(Function),
+      onSchedule: expect.any(Function),
+      onEdit: expect.any(Function),
+      onCancel: expect.any(Function),
+    }))
   })
 
   it('refreshes the composer week strip with the timeline after an activity is deleted (#9487)', async () => {

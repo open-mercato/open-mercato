@@ -4,6 +4,7 @@ import { Organization } from '@open-mercato/core/modules/directory/data/entities
 import { decryptWithAesGcm, hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import type { RotationProtectionService, RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 
 // Register mock entity IDs for the test
 registerEntityIds({
@@ -59,7 +60,7 @@ jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () 
   parseDecryptedFieldValue: jest.requireActual('@open-mercato/shared/lib/encryption/tenantDataEncryptionService').parseDecryptedFieldValue,
   TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
     isEnabled: () => true,
-    getDek: (...args: unknown[]) => getDek(...args),
+    getWriteDek: (...args: unknown[]) => getDek(...args),
     encryptEntityPayload: (...args: unknown[]) => encryptEntityPayload(...args),
   })),
   resolveEncryptionKeyId: (entityId: string, keyScope: string | undefined, tenantId: string | null | undefined) =>
@@ -98,6 +99,8 @@ const accessLogMetadata = {
     },
   },
 }
+
+const TenantDataEncryptionServiceMock = TenantDataEncryptionService as unknown as jest.Mock
 
 describe('entities rotate-encryption-key CLI', () => {
   let cli: Array<{ command: string; run: (args: string[]) => Promise<void> }>
@@ -228,6 +231,31 @@ describe('entities rotate-encryption-key CLI', () => {
     expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(true)
     expect(previous.createTenantDek).not.toHaveBeenCalled()
     expect(target.createTenantDek).not.toHaveBeenCalled()
+    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kms: target, strictProvider: true }))
+  })
+
+  it('builds a strictProvider service on the configured provider for an unprotected rotation (D41)', async () => {
+    singleMapFixture()
+    execute.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+    await cli.find(command => command.command === 'rotate-encryption-key')!.run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1'])
+    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ strictProvider: true, isolatedKeyCache: false }))
+  })
+
+  it('aborts without overwriting a sealed row when the key is lost mid-run under plaintext (D41)', async () => {
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    try {
+      singleMapFixture()
+      const previous = { isHealthy: () => true, getTenantDek: jest.fn(async (tenantId: string) => ({ tenantId, key: 'vault-source-fixture-key', fetchedAt: 0 })), createTenantDek: jest.fn() }
+      const target = { isHealthy: () => true, getTenantDek: jest.fn(async (tenantId: string) => ({ tenantId, key: 'target-fixture-key', fetchedAt: 0 })), createTenantDek: jest.fn() }
+      mockProtectionService = { protect: async (_context, operation) => { await operation({ kms: target, previousKms: previous }) } }
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'row-1', resource_id: shapeValidCiphertext('old'), context_json: null }])
+      ;(decryptWithAesGcm as jest.Mock).mockReturnValueOnce('retained logical value')
+      encryptEntityPayload.mockRejectedValueOnce(Object.assign(new Error('[internal] encryption unavailable'), { status: 503 }))
+      await expect(cli.find(command => command.command === 'rotate-encryption-key')!.run(['--tenant', 'tenant-1', '--org', 'org-1'])).rejects.toBeDefined()
+      expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(false)
+    } finally {
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    }
   })
 
   it.each([
@@ -667,6 +695,28 @@ describe('entities rotate-encryption-key CLI', () => {
     const update=execute.mock.calls.find(([sql])=>String(sql).startsWith('UPDATE'))!
     expect(update[1]).toContain(JSON.stringify(`enc:${plaintext}`))
     expect(update[1]).toContain(hashForLookup('{"n":1}'))
+  })
+  it('preserves the writer’s cleared digest during protected rotation', async () => {
+    const ciphertext = shapeValidCiphertext('old-address')
+    const field = { name: 'resourceHash', fieldNames: ['resource_hash'], columnTypes: ['text'], type: 'text' }
+    getAllMetadata.mockReturnValue([{ ...accessLogMetadata, properties: { ...accessLogMetadata.properties, resourceHash: field } }])
+    find.mockImplementation(async (entity: unknown) => entity === EncryptionMap ? [{
+      id: 'keyed-map', entityId: 'audit_logs:access_log', tenantId: 'tenant-1', organizationId: 'org-1',
+      fieldsJson: [{ field: 'resourceId', hashField: 'resourceHash' }], deletedAt: null,
+    }] : [])
+    const kms = { isHealthy: () => true, getTenantDek: defaultGetDek, createTenantDek: async () => null }
+    mockProtectionService = { protect: async (_context, operation) => operation({ kms, previousKms: kms }) }
+    execute.mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'row-1', resource_id: ciphertext, resource_hash: 'previous-hash' }])
+      .mockResolvedValueOnce([{ id: 'row-1' }]).mockResolvedValueOnce([{ verified: '1' }])
+    jest.mocked(decryptWithAesGcm).mockReturnValueOnce('user@example.com')
+    encryptEntityPayload.mockResolvedValueOnce({ resourceId: 'encrypted-value', resourceHash: null })
+
+    await cli.find((entry) => entry.command === 'rotate-encryption-key')!.run(['--tenant', 'tenant-1', '--org', 'org-1'])
+
+    const update = execute.mock.calls.find(([sql]) => String(sql).startsWith('UPDATE'))
+    expect(update?.[1]).toContain(null)
+    expect(update?.[1]).not.toContain(hashForLookup('user@example.com'))
   })
   it.each(['{hello','[Street]foo','1.0',''])('protected mapped TEXT %s retains the existing plaintext heuristic',async plaintext=>{
     const ciphertext=plaintext === '' ? `${Buffer.alloc(12).toString('base64')}::${Buffer.alloc(16).toString('base64')}:v1` : shapeValidCiphertext('old-text')

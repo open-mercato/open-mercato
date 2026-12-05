@@ -874,6 +874,21 @@ describe('structured generator inputs', () => {
     expect(planGenerateWatchChanges(changesSince(added).changes).groups).toEqual(['cache-providers'])
   })
 
+  it('plans KMS driver generation only when the manifest appears or disappears', () => {
+    const manifest = path.join(root, 'app/src/providers/kms.ts')
+    options.kmsDriverInputs = [manifest]
+    const before = capture()
+    write(manifest, 'export const kmsDrivers = []')
+    const added = capture()
+    expect(planGenerateWatchChanges(diffGenerateWatchStructureSnapshots(before, added)).groups).toEqual(['kms-drivers'])
+
+    write(manifest, 'export const kmsDrivers = [fixture]')
+    expect(changesSince(added).changes).toEqual([])
+
+    fs.unlinkSync(manifest)
+    expect(planGenerateWatchChanges(changesSince(added).changes).groups).toEqual(['kms-drivers'])
+  })
+
   it('plans OpenAPI helpers and adapter manifests without a full fallback', () => {
     const openapiInput = path.join(root, 'app/src/openapi.ts')
     const openapiHelper = path.join(root, 'app/src/openapi-helper.ts')

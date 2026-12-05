@@ -41,6 +41,47 @@ test('symlinked helper entrypoints reject incompatible configuration instead of 
   } finally { fs.rmSync(directory, { recursive: true, force: true }) }
 })
 
+test('a new database still requires a ready explicit driver and the probe waits for driver close', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-preflight-kms-lifecycle-'))
+  const modules = path.join(dir, 'node_modules')
+  function writeModule(name, source) {
+    const file = path.join(modules, name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, source)
+  }
+  const marker = path.join(dir, 'closed')
+  try {
+    writeModule('@open-mercato/cli/index.js', '')
+    writeModule('pg/index.js', `
+      exports.Client = class {
+        on() {}
+        async connect() { throw Object.assign(new Error('fixture database missing'), { code: '3D000' }) }
+        async end() {}
+      }
+    `)
+    writeModule('@open-mercato/shared/lib/bootstrap/dynamicLoader.js', `
+      exports.prepareKmsDriverFromAppRoot = async () => {
+        if (process.env.OM_KMS_DRIVER !== 'fixture/ready') throw new Error('fixture driver unavailable')
+      }
+    `)
+    writeModule('@open-mercato/shared/lib/encryption/kms-driver.js', `
+      exports.closeKmsDriver = async () => {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        require('node:fs').writeFileSync(process.env.FIXTURE_CLOSE_MARKER, 'closed')
+      }
+    `)
+    const run = driver => assertEncryptionCompatible({
+      projectDir: dir,
+      env: { ...process.env, DATABASE_URL: 'postgres://localhost/fixture', OM_KMS_DRIVER: driver, FIXTURE_CLOSE_MARKER: marker },
+    })
+    assert.equal((await run('fixture/ready')).status, 'empty')
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'closed')
+    await assert.rejects(run('fixture/offline'), /writes are blocked/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 function fixture(records, options = {}) {
   const queries = []
   let fetched = false
@@ -81,6 +122,27 @@ test('wrong keys, missing keys and unavailable KMS all reject with transaction r
     await assert.rejects(inspectEncryptionCompatibility(input))
     assert.equal(input.queries.at(-1), 'ROLLBACK')
   }
+})
+
+test('a row sealed with the derived read key opens when the KMS lists read keys', async () => {
+  const derived = Buffer.alloc(32, 3).toString('base64')
+  const derivedSealed = encryptWithAesGcm('outage-fixture', derived).raw
+  const input = fixture([{ tenant_id: tenant, value: derivedSealed }, { tenant_id: tenant, value: sealed }])
+  const readKeyLookups = []
+  input.kms.getTenantReadDeks = async (keyId) => { readKeyLookups.push(keyId); return [{ key: correct }, { key: derived }] }
+  assert.equal(await inspectEncryptionCompatibility(input), 'verified')
+  assert.deepEqual(readKeyLookups, [tenant])
+  assert.equal(input.queries.at(-1), 'ROLLBACK')
+})
+
+test('a row no listed read key opens still rejects, and a KMS without read keys stays single-key', async () => {
+  const derivedSealed = encryptWithAesGcm('outage-fixture', Buffer.alloc(32, 3).toString('base64')).raw
+  const listed = fixture([{ tenant_id: tenant, value: derivedSealed }])
+  listed.kms.getTenantReadDeks = async () => [{ key: correct }, { key: wrong }]
+  await assert.rejects(inspectEncryptionCompatibility(listed))
+  const singleKey = fixture([{ tenant_id: tenant, value: derivedSealed }])
+  await assert.rejects(inspectEncryptionCompatibility(singleKey))
+  assert.deepEqual(singleKey.keyReads, [tenant])
 })
 
 test('scalar tables discard non-candidate rows before JSON projection and retain tenant scope discovery', async () => {
@@ -271,6 +333,8 @@ test('supplied root, ambient and company key/KMS settings survive missing app en
   const { ensureEnvFiles } = await import('../env-setup.mjs')
   const { parseEnv } = await import('node:util')
   const cases = [
+    { root: 'OM_KMS_DRIVER=open-mercato/vault\n', env: {}, extraDefaults: {}, expected: ['OM_KMS_DRIVER', 'open-mercato/vault'] },
+    { env: { OM_KMS_DRIVER: 'fixture/selected' }, extraDefaults: {}, expected: ['OM_KMS_DRIVER', 'fixture/selected'] },
     { root: 'TENANT_DATA_ENCRYPTION=off\n', env: {}, extraDefaults: {}, expected: ['TENANT_DATA_ENCRYPTION', 'off'] },
     { root: 'TENANT_DATA_ENCRYPTION_KEY=root-fixture-key\n', env: {}, extraDefaults: {}, expected: ['TENANT_DATA_ENCRYPTION_KEY', 'root-fixture-key'] },
     { root: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=user-original\n', env: {}, extraDefaults: { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'company-default' }, expected: ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'user-original'] },

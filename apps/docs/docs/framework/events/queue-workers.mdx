@@ -505,7 +505,7 @@ QUEUE_ROUTES='{"baseline":"async","queues":{"example-todos-bulk-complete":{"sour
 
 The **baseline** is the Local (`local`) or BullMQ (`async`) provider configured in `QUEUE_ROUTES.baseline`. Every unlisted or reserved queue uses it. This includes persistent events, scheduler queues, and the example bulk operation's recovery dispatcher. Custom workloads qualify by exporting `queueRouteQualifications` from the app registry. Validate the job's payload size, delay, lease and dead-letter requirements against the provider before enabling the route. Explicit npm selections fail closed if the package, registry, capabilities or broker are unavailable.
 
-Application code that opts a workload into routing uses `createRoutedQueueProducer`. Existing `createQueue` and `createModuleQueue` callers continue to use Local or BullMQ.
+Application code that opts a workload into routing uses `createRoutedQueueProducer`. Existing `createQueue` callers continue to use Local or BullMQ. A queue created with `createModuleQueue` throws `QueueProducerRouteError` on `enqueue` when `QUEUE_ROUTES` routes it to an external driver: publish with `createRoutedQueueProducer`, or remove the route.
 
 The Queue Status Dashboard and Job Inspector read Local and BullMQ queues. For an externally routed queue, use `yarn mercato queue status <queue>` to see the metrics the driver exposes.
 
@@ -523,7 +523,7 @@ The [queue provider QA guide](https://github.com/open-mercato/open-mercato/blob/
 ### Cut over or roll back
 
 1. Pause producers for the routed workload, including recovery dispatchers. Drain or reconcile ready, leased, delayed, and dead-letter jobs on the old transport.
-2. Deploy the same registry, settings, and environment to producers and workers. Run `yarn mercato queue routing` with each process's deployment configuration and compare the fingerprint. Verify workers started and resolve to the intended resources before resuming producers.
+2. Deploy the same registry, settings, and environment to producers and workers. Run `yarn mercato queue routing` with each process's deployment configuration and compare the fingerprint. Verify workers started and resolve to the intended resources before resuming producers. The command lists external queues on stderr and asks you to verify their producers. Check that each listed producer uses `createRoutedQueueProducer` before cutover.
 3. Use `yarn mercato queue status <queue>` to inspect available metrics. Use `yarn mercato queue redrive <queue> [limit]` during a maintenance window if the provider supports it. Publish must confirm before the driver acknowledges the source delivery. Duplicates remain possible, so keep handlers idempotent.
 4. Repeat the same drain and fingerprint checks before rolling back. Existing Local files and Redis queue data stay in their original transport. The database reinstall command refuses to proceed while npm routes are active.
 

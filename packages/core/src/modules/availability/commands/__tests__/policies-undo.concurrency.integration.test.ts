@@ -97,6 +97,7 @@ describeWithPostgres('availability policy undo against later policy writes on re
           if (name === 'actionLogService') return {
             log: async (entry: unknown): Promise<unknown> => JSON.parse(JSON.stringify(entry)),
           }
+          if (name === 'tenantEncryptionService') return undefined
           throw new Error(`[internal] unexpected resolve ${name}`)
         },
       } as unknown as AwilixContainer,

@@ -39,6 +39,57 @@ async function assertAttachmentsLinkable(
   })
 }
 
+function rewriteMessageAttachmentAssignments(
+  storageMetadata: unknown,
+  sourceMessageIds: ReadonlySet<string>,
+  targetMessageId: string,
+): Record<string, unknown> | null | undefined {
+  if (!storageMetadata || typeof storageMetadata !== 'object' || Array.isArray(storageMetadata)) {
+    return storageMetadata as Record<string, unknown> | null | undefined
+  }
+  const record = storageMetadata as Record<string, unknown>
+  const rawAssignments = record.assignments
+  const entries = Array.isArray(rawAssignments)
+    ? rawAssignments
+    : rawAssignments && typeof rawAssignments === 'object'
+      ? [rawAssignments]
+      : null
+  if (!entries) return record
+  let changed = false
+  const rewritten: unknown[] = []
+  const seenTarget = new Set<string>()
+  for (const entry of entries) {
+    if (
+      entry
+      && typeof entry === 'object'
+      && !Array.isArray(entry)
+      && typeof (entry as { type?: unknown }).type === 'string'
+      && (entry as { type: string }).type.trim() === MESSAGE_ATTACHMENT_ENTITY_ID
+      && typeof (entry as { id?: unknown }).id === 'string'
+    ) {
+      const entryId = (entry as { id: string }).id.trim()
+      if (sourceMessageIds.has(entryId)) {
+        changed = true
+        if (!seenTarget.has(targetMessageId)) {
+          seenTarget.add(targetMessageId)
+          rewritten.push({ ...(entry as Record<string, unknown>), type: MESSAGE_ATTACHMENT_ENTITY_ID, id: targetMessageId })
+        }
+        continue
+      }
+      if (entryId === targetMessageId) {
+        if (seenTarget.has(targetMessageId)) {
+          changed = true
+          continue
+        }
+        seenTarget.add(targetMessageId)
+      }
+    }
+    rewritten.push(entry)
+  }
+  if (!changed) return record
+  return { ...record, assignments: rewritten }
+}
+
 async function moveAttachmentsToMessage(
   em: EntityManager,
   filter: Record<string, unknown>,
@@ -59,6 +110,16 @@ async function moveAttachmentsToMessage(
     if (!attachments.length) return
     await assertAttachmentsLinkable(tx, attachments, messageId, access)
     for (const attachment of attachments) {
+      if (attachment.entityId === MESSAGE_ATTACHMENT_ENTITY_ID && attachment.recordId !== messageId) {
+        const nextMetadata = rewriteMessageAttachmentAssignments(
+          attachment.storageMetadata,
+          new Set([attachment.recordId]),
+          messageId,
+        )
+        if (nextMetadata !== attachment.storageMetadata) {
+          attachment.storageMetadata = nextMetadata ?? null
+        }
+      }
       attachment.entityId = MESSAGE_ATTACHMENT_ENTITY_ID
       attachment.recordId = messageId
     }
@@ -347,6 +408,7 @@ export async function copyAttachmentsForForwardMessages(
     const scope = resolveAttachmentScopePair(sourceAttachment)
     if (!scope) continue
 
+    const forwardSourceIds = new Set<string>([...sourceMessageIds, sourceAttachment.recordId].filter(Boolean))
     const copy = em.create(Attachment, {
       entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
       recordId: targetMessageId,
@@ -357,7 +419,11 @@ export async function copyAttachmentsForForwardMessages(
       fileSize: sourceAttachment.fileSize,
       storageDriver: sourceAttachment.storageDriver,
       storagePath: sourceAttachment.storagePath,
-      storageMetadata: sourceAttachment.storageMetadata,
+      storageMetadata: rewriteMessageAttachmentAssignments(
+        sourceAttachment.storageMetadata,
+        forwardSourceIds,
+        targetMessageId,
+      ),
       url: sourceAttachment.url,
       partitionCode: sourceAttachment.partitionCode,
     })

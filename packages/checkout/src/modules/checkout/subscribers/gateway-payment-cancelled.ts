@@ -30,6 +30,7 @@ export default async function handle(
     ctx: {
       container,
       auth: null,
+      tenantId,
       organizationScope: null,
       selectedOrganizationId: organizationId,
       organizationIds: [organizationId],

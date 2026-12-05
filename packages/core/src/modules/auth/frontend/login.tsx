@@ -22,6 +22,7 @@ import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import type { AuthOverride, LoginFormWidgetContext } from './login-injection'
+import { SESSION_CHECK_UNAVAILABLE_REASON } from '../lib/sessionCheckUnavailable'
 
 /**
  * The tenant hint that survives an in-app bounce back to a bare `/login`.
@@ -133,6 +134,7 @@ export default function LoginPage() {
   const requireRole = (searchParams.get('requireRole') || searchParams.get('role') || '').trim()
   const requireFeature = (searchParams.get('requireFeature') || '').trim()
   const redirectParam = searchParams.get('redirect') || ''
+  const sessionCheckUnavailable = searchParams.get('reason') === SESSION_CHECK_UNAVAILABLE_REASON
   const hasPendingMfaChallenge = Boolean(
     (searchParams.get('mfa') || '').trim() && (searchParams.get('challengeId') || '').trim(),
   )
@@ -425,6 +427,13 @@ export default function LoginPage() {
               {submittedTenantId ? (
                 <input type="hidden" name="tenantId" value={submittedTenantId} />
               ) : null}
+              {sessionCheckUnavailable && (
+                <Alert status="warning" className="text-center" data-testid="login-service-unavailable">
+                  <AlertDescription>
+                    {translate('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.')}
+                  </AlertDescription>
+                </Alert>
+              )}
               {!!translatedRoles.length && (
                 <Alert status="information" className="text-center">
                   <AlertDescription>

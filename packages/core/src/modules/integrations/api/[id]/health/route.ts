@@ -4,6 +4,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
 import type { IntegrationHealthService } from '../../../lib/health-service'
+import { isCredentialsEncryptionUnavailableError } from '../../../lib/credentials-service'
 import {
   resolveUserFeatures,
   runIntegrationMutationGuardAfterSuccess,
@@ -68,10 +69,16 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
 
   const healthService = container.resolve('integrationHealthService') as IntegrationHealthService
 
-  const result = await healthService.runHealthCheck(
-    integration.id,
-    { organizationId: organizationId, tenantId: auth.tenantId },
-  )
+  let result: Awaited<ReturnType<IntegrationHealthService['runHealthCheck']>>
+  try {
+    result = await healthService.runHealthCheck(
+      integration.id,
+      { organizationId: organizationId, tenantId: auth.tenantId },
+    )
+  } catch (error) {
+    if (!isCredentialsEncryptionUnavailableError(error)) throw error
+    return NextResponse.json({ error: 'Integration credentials encryption is unavailable' }, { status: 503 })
+  }
 
   await runIntegrationMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {
     tenantId: auth.tenantId,

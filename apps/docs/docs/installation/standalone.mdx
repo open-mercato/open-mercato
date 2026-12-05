@@ -132,6 +132,8 @@ cp .env.example .env
 yarn setup --no-infra
 ```
 
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `yarn setup` (or `yarn initialize`) generates a key into `.env`. Keep that key — data encrypted with it is unreadable without it.
+
 `--no-infra` makes no Docker calls and keeps your URLs. It works with every setup variant (`setup:classic`, `setup:reinstall`, `setup:reinstall:classic`).
 
 ### Infrastructure commands
@@ -256,6 +258,8 @@ cp .env.example .env
 # set DATABASE_URL (for example postgres://postgres:<password>@localhost:5432/open-mercato), REDIS_URL and the Meilisearch settings
 yarn setup --no-infra
 ```
+
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `yarn setup` (or `yarn initialize`) generates a key into `.env`. Keep that key — data encrypted with it is unreadable without it.
 
 `--no-infra` makes no Docker calls and keeps your URLs.
 
@@ -382,6 +386,8 @@ Copy-Item .env.example .env
 # set DATABASE_URL=postgres://postgres:<password>@localhost:5432/open-mercato, REDIS_URL and the Meilisearch settings
 yarn setup --no-infra
 ```
+
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `yarn setup` (or `yarn initialize`) generates a key into `.env`. Keep that key — data encrypted with it is unreadable without it.
 
 `--no-infra` makes no Docker calls and keeps your URLs.
 

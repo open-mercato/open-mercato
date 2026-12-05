@@ -41,7 +41,7 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { TimerBar } from '../../../../lib/timesheets-ui/TimerBar'
 import { readApiResultWithTimeout } from '../../../../lib/timesheets-ui/readApiResultWithTimeout'
 import { CreateProjectDialog } from '../../../../lib/timesheets-ui/CreateProjectDialog'
@@ -109,7 +109,7 @@ type TimesheetReadErrorCode = (typeof TIMESHEET_READ_ERROR_CODES)[keyof typeof T
 
 function reportTimesheetReadError(error: unknown, code: TimesheetReadErrorCode): void {
   try {
-    getTelemetryRuntime()?.reportError(error, { module: 'staff', code })
+    reportTelemetryError(error, { module: 'staff', code })
   } catch {}
 }
 

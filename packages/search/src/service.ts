@@ -1,3 +1,4 @@
+import { filterResultsByVisibility } from './lib/result-visibility'
 import type {
   SearchStrategy,
   SearchStrategyId,
@@ -11,6 +12,7 @@ import type {
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { mergeAndRankResults } from './lib/merger'
 import { searchError } from './lib/debug'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 /**
  * Default merge configuration.
@@ -198,6 +200,9 @@ export class SearchService {
 
     // Collect successful results, log failures
     const allResults: SearchResult[] = []
+    for (const result of results) {
+      if (result.status === 'rejected' && isEncryptionUnavailableError(result.reason)) throw result.reason
+    }
     for (let i = 0; i < results.length; i++) {
       const result = results[i]
       if (result.status === 'fulfilled') {
@@ -242,42 +247,7 @@ export class SearchService {
    * viewer or the hook throws (fail closed).
    */
   private async filterResultsByVisibility(results: SearchResult[], options: SearchOptions): Promise<SearchResult[]> {
-    if (!this.resolveResultFilter || results.length === 0) return results
-    const resultsByEntity = new Map<string, SearchResult[]>()
-    for (const result of results) {
-      const bucket = resultsByEntity.get(result.entityId)
-      if (bucket) bucket.push(result)
-      else resultsByEntity.set(result.entityId, [result])
-    }
-    const denied = new Set<SearchResult>()
-    for (const [entityId, entityResults] of resultsByEntity) {
-      const filterResults = this.resolveResultFilter(entityId)
-      if (!filterResults) continue
-      if (!options.viewer) {
-        for (const result of entityResults) denied.add(result)
-        continue
-      }
-      try {
-        const allowed = new Set(await filterResults({
-          entityId,
-          results: entityResults,
-          tenantId: options.tenantId,
-          organizationId: options.organizationId ?? null,
-          organizationIds: options.organizationIds ?? null,
-          viewer: options.viewer,
-        }))
-        for (const result of entityResults) {
-          if (!allowed.has(result)) denied.add(result)
-        }
-      } catch (error) {
-        searchError('SearchService', 'Result visibility filter failed', {
-          entityId,
-          error: error instanceof Error ? error.message : error,
-        })
-        for (const result of entityResults) denied.add(result)
-      }
-    }
-    return denied.size ? results.filter((result) => !denied.has(result)) : results
+    return filterResultsByVisibility(results, options, this.resolveResultFilter)
   }
 
   /**
@@ -294,8 +264,8 @@ export class SearchService {
 
     try {
       return await this.presenterEnricher(results, tenantId, organizationId)
-    } catch {
-      // Enrichment failed, return results as-is
+    } catch (error) {
+      if (isEncryptionUnavailableError(error)) throw error
       return results
     }
   }

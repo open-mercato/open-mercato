@@ -21,6 +21,8 @@ import {
 } from '../../data/validators'
 import { resolveSyncExcelConcreteScope } from '../../lib/scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('sync_excel').child({ component: 'import' })
 
@@ -217,6 +219,7 @@ export async function POST(request: Request) {
       status: run.status,
     }), { status: 201 })
   } catch (error) {
+    if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
     const message = error instanceof Error ? error.message : String(error)
     const stack = error instanceof Error ? error.stack : undefined
     logger.error('Unhandled error starting import', { message, stack })
