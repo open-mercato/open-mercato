@@ -6,6 +6,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import WebSearchSettingsPage from '../page'
 
 let mockDragEnd: (event: { active: { id: string }; over: { id: string } }) => void
@@ -105,11 +106,22 @@ describe('web search settings save and undo', () => {
   })
 
   it('stops saving and reports the failure when the save request throws', async () => {
-    apiCallMock.mockRejectedValue(new Error('[internal] Access denied'))
-    fireEvent.change(screen.getByDisplayValue('4000'), { target: { value: '5000' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(flash).toHaveBeenCalledWith('Could not save web search settings.', 'error'))
-    await waitFor(expectDirty)
+    const browserReporter = jest.fn()
+    const unregister = registerTelemetryErrorReporter(browserReporter)
+    try {
+      const failure = new Error('[internal] Access denied')
+      apiCallMock.mockRejectedValue(failure)
+      fireEvent.change(screen.getByDisplayValue('4000'), { target: { value: '5000' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(flash).toHaveBeenCalledWith('Could not save web search settings.', 'error'))
+      await waitFor(expectDirty)
+      expect(browserReporter).toHaveBeenCalledWith(failure, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.web_search_settings_save_failed',
+      })
+    } finally {
+      unregister()
+    }
   })
 
   it('keeps the placeholder text when entered in an ordinary string option', () => {
