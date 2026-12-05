@@ -128,6 +128,17 @@ test.describe('TC-SALES-032 invoice create/read/update/delete + totals', () => {
       expect(listItems(await readJson(restored))).toEqual([
         expect.objectContaining({ id: invoiceId, order_id: orderId, created_at: created.created_at }),
       ])
+
+      const secondDelete = await apiRequest(request, 'DELETE', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
+      expect(secondDelete.status()).toBe(200)
+      const staleUndo = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+        token,
+        data: { undoToken: operation?.undoToken },
+      })
+      expect(staleUndo.status()).toBe(400)
+      const stillDeleted = await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
+      expect(stillDeleted.status()).toBe(200)
+      expect(listItems(await readJson(stillDeleted))).toEqual([])
     } finally {
       await deleteSalesEntityIfExists(request, token, '/api/sales/invoices', invoiceId)
       await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
