@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Communication Channels now requires the Messages module (#11758)
+
+`communication_channels` declares `requires: ['messages']`. Outbound send and inbound ingest already executed `messages.messages.compose`, so an app that enabled the hub without `messages` passed `yarn generate` and then failed on the first email with `Command handler not registered for id messages.messages.compose`. `yarn generate` now stops with `Module "communication_channels" requires: messages`. Enable `messages` in `src/modules.ts` alongside the hub; apps that already enable both are unaffected.
+
 ## Request-container memo flag compatibility (#2977)
 
 `OM_REQUEST_CONTAINER_MEMO=on` now selects the audited process DI root from #8989 when `OM_PROCESS_CONTAINER_ROOT` is unset. An explicitly configured `OM_PROCESS_CONTAINER_ROOT` takes precedence, including `off`. Both options default to off. To use the alias with a copied `.env.example`, remove the explicit `OM_PROCESS_CONTAINER_ROOT=off` entry; otherwise that entry intentionally keeps the optimization disabled.
