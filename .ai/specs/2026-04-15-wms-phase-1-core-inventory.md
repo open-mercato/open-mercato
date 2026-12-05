@@ -411,6 +411,7 @@ All validators live in `data/validators.ts`:
 Command rules:
 
 - `wms.warehouses.delete` (and the undo of `wms.warehouses.create`): refused with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity
+- `wms.locations.delete` (and the undo of `wms.locations.create`): refused with `409 location_has_stock` while any live balance in the location has non-zero on-hand, reserved or allocated quantity; `409 location_moved` (on both paths) when the location changed warehouse while waiting for its lock
 
 ### Catalog Integration Contracts
 
@@ -500,6 +501,7 @@ UI patterns:
 - All foreign-module enrichments remain additive under `_wms`.
 - Event IDs introduced here become frozen contracts; naming must remain singular and stable.
 - `DELETE /api/wms/warehouses` and the undo of a warehouse create can return `409 warehouse_has_stock` (added 2026-11-28); warehouses already archived with stock are not repaired.
+- `DELETE /api/wms/locations` and the undo of a location create can return `409 location_has_stock` or `409 location_moved` (added 2026-12-04); locations already archived with stock are not repaired.
 - If current product forms already show placeholder inventory flags, WMS becomes the owner of the data behind those flags via injected UI and command-backed APIs rather than direct catalog schema mutation.
 
 ## Implementation Plan
@@ -684,6 +686,9 @@ None.
 - **Fully compliant**: Approved — ready for implementation
 
 ## Changelog
+
+### 2026-12-04
+- Archiving a location that still had stock left its balances live, so the stock kept counting as available while the location disappeared from the configuration page and could no longer be opened, received into, adjusted or moved from. `wms.locations.delete` and the undo of `wms.locations.create` now refuse with `409 location_has_stock` while any live balance in the location has non-zero on-hand, reserved or allocated quantity, and with `409 location_moved` when the location changed warehouse while waiting for its lock. Locations already archived with stock are not repaired. Coverage: `configuration.locationDeleteStock.test.ts`, `TC-WMS-LOCATION-DELETE-001`.
 
 ### 2026-11-28
 - Archiving a warehouse that still had stock left its balances live, so the stock kept counting as available while the warehouse disappeared from the configuration page and pickers. `wms.warehouses.delete` and the undo of `wms.warehouses.create` now refuse with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity. Warehouses already archived with stock are not repaired. Coverage: `configuration.warehouseDeleteStock.test.ts`, `TC-WMS-WAREHOUSE-DELETE-001`.
