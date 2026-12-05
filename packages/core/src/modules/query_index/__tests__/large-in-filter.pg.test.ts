@@ -5,6 +5,9 @@
  *
  * Gated like empty-in-filter.pg.test.ts (OM_QUERY_INDEX_PG_URL / OM_COUNT_CAP_PG_URL).
  */
+import { randomUUID } from 'node:crypto'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { Pool } from 'pg'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { HybridQueryEngine } from '../lib/engine'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
@@ -22,21 +25,30 @@ const ids = Array.from({ length: ROWS }, (_, index) => idFor(index + 1))
 
 maybe('large $in/$nin filters against PostgreSQL (#11537)', () => {
   jest.setTimeout(120_000)
-  let db: Kysely<any>
+  const schema = `om_largein_${randomUUID().replaceAll('-', '')}`
+  let db: Kysely<Record<string, never>> | undefined
+  let schemaCreated = false
   const originalCountCap = process.env.OM_LIST_COUNT_CAP
 
   beforeAll(async () => {
     process.env.OM_LIST_COUNT_CAP = '0'
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { Pool } = require('pg')
-    db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: PG_URL }) }) })
-    await sql`create table if not exists custom_entities (
+    db = new Kysely<Record<string, never>>({
+      dialect: new PostgresDialect({
+        pool: new Pool({ connectionString: PG_URL, options: `-c search_path=${schema}` }),
+      }),
+    })
+    await sql`create schema ${sql.id(schema)}`.execute(db)
+    schemaCreated = true
+    const searchPath = await sql<{ schemas: string[] }>`select current_schemas(false)::text[] as schemas`.execute(db)
+    expect(searchPath.rows[0].schemas).toEqual([schema])
+
+    await sql`create table custom_entities (
       id serial primary key,
       entity_id text not null,
       is_active boolean not null default true
     )`.execute(db)
     // HybridQueryEngine's base-table path left-joins `entity_indexes` unconditionally.
-    await sql`create table if not exists entity_indexes (
+    await sql`create table entity_indexes (
       id uuid primary key default gen_random_uuid(),
       entity_type text not null,
       entity_id text not null,
@@ -47,7 +59,6 @@ maybe('large $in/$nin filters against PostgreSQL (#11537)', () => {
       updated_at timestamptz not null default now(),
       deleted_at timestamptz
     )`.execute(db)
-    await sql`drop table if exists om_largein_orders`.execute(db)
     await sql`create table om_largein_orders (
       id uuid primary key,
       tenant_id uuid not null,
@@ -63,16 +74,23 @@ maybe('large $in/$nin filters against PostgreSQL (#11537)', () => {
   afterAll(async () => {
     if (originalCountCap === undefined) delete process.env.OM_LIST_COUNT_CAP
     else process.env.OM_LIST_COUNT_CAP = originalCountCap
-    await sql`drop table if exists om_largein_orders`.execute(db)
-    await sql`drop table if exists entity_indexes`.execute(db)
-    await sql`drop table if exists custom_entities`.execute(db)
-    await db.destroy()
+    if (!db) return
+    try {
+      if (schemaCreated) await sql`drop schema ${sql.id(schema)} cascade`.execute(db)
+    } finally {
+      await db.destroy()
+    }
   })
 
-  const basic = () => new BasicQueryEngine({} as any, () => db as any)
+  const getKysely = () => {
+    if (!db) throw new Error('[internal] PostgreSQL fixture database was not initialized')
+    return db
+  }
+  const entityManager = { getKysely } as unknown as EntityManager
+  const basic = () => new BasicQueryEngine(entityManager, getKysely)
   const engines = [
     ['BasicQueryEngine', basic],
-    ['HybridQueryEngine', () => new HybridQueryEngine({ getKysely: () => db } as any, basic())],
+    ['HybridQueryEngine', () => new HybridQueryEngine(entityManager, basic())],
   ] as const
   const baseOpts = {
     tenantId: TENANT,
@@ -90,7 +108,7 @@ maybe('large $in/$nin filters against PostgreSQL (#11537)', () => {
 
     test('$nin excludes every listed id', async () => {
       const result = await makeEngine().query(ENTITY, { ...baseOpts, filters: { id: { $nin: ids } } })
-      expect(result.items.map((row: any) => row.id)).toEqual([idFor(ROWS + 1)])
+      expect(result.items.map((row) => row.id)).toEqual([idFor(ROWS + 1)])
       expect(result.total).toBe(1)
     })
 
