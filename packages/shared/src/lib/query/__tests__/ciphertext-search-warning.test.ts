@@ -8,6 +8,7 @@ import {
 import { normalizeFilters, partitionFilters, resolveJoins } from '../join-utils'
 import { createLogger } from '../../logger'
 import { TenantDataEncryptionService } from '../../encryption/tenantDataEncryptionService'
+import { createEncryptionMapsExecutor, parseEncryptionMapRead } from '../../encryption/__tests__/fixtures/encryptionMapsTable'
 
 jest.mock('../../logger', () => {
   const warn = jest.fn()
@@ -252,15 +253,11 @@ describe('encrypted equality diagnostics', () => {
 
   it('batches policy reads for plain equality and multiple joined entities without caching plaintext decisions', async () => {
     const tenantId = 'diagnostic-tenant'
-    const execute = jest.fn(async (_sql: string, parameters: readonly unknown[]) => {
-      const entityIds = parameters.slice(0, -1)
-      return ['auth:role', 'auth:user', 'customers:customer_entity']
-        .filter((entityId) => entityIds.includes(entityId))
-        .map((entityId) => ({
-          entity_id: entityId, tenant_id: tenantId, organization_id: null,
-          fields_json: [{ field: 'secret' }],
-        }))
-    })
+    const table = ['auth:role', 'auth:user', 'customers:customer_entity'].map((entityId) => ({
+      entity_id: entityId, tenant_id: tenantId, organization_id: null,
+      fields_json: [{ field: 'secret' }],
+    }))
+    const execute = jest.fn(createEncryptionMapsExecutor(() => table))
     const service = new TenantDataEncryptionService({ execute } as never, {
       kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
     })
@@ -282,9 +279,7 @@ describe('encrypted equality diagnostics', () => {
     execute.mockClear()
     await check({ secret: 'synthetic-value', 'member.secret': 'synthetic-value', 'customer.secret': 'synthetic-value' })
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(execute).toHaveBeenCalledWith(expect.stringContaining('entity_id in ('), [
-      'auth:role', 'auth:user', 'customers:customer_entity', tenantId,
-    ])
+    expect(parseEncryptionMapRead(execute.mock.calls[0][0], execute.mock.calls[0][1])).toMatchObject({ kind: 'scope', tenantId, allOrganizations: true })
     expect(loggerModule.__warn).toHaveBeenCalledTimes(3)
     await check({ secret: 'synthetic-value', 'member.secret': 'synthetic-value', 'customer.secret': 'synthetic-value' })
     expect(execute).toHaveBeenCalledTimes(1)
