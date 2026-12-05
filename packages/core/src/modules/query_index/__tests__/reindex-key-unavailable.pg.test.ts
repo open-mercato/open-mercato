@@ -7,8 +7,9 @@
  * the default partitioned fan-out and in a single partition. A healthy run must still replace
  * the rows and sweep the ones whose record is gone.
  *
- * Gated on OM_QUERY_INDEX_PG_URL (or OM_COUNT_CAP_PG_URL) - a throwaway database, since the suite
- * creates and drops its own tables:
+ * Runs in CI under `test:pg-integration` (OM_PG_INTEGRATION=1) against a Postgres container it
+ * starts itself. Locally it can instead use OM_QUERY_INDEX_PG_URL (or OM_COUNT_CAP_PG_URL) - a
+ * throwaway database, since the suite creates and drops its own tables:
  *
  *   docker run -d --rm --name om-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=om \
  *     -p 54372:5432 postgres:17-alpine
@@ -17,12 +18,14 @@
  */
 import { randomUUID } from 'node:crypto'
 import { Kysely, PostgresDialect, sql } from 'kysely'
+import type { StartedTestContainer } from 'testcontainers'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { finalizeJob } from '../lib/jobs'
 
 const PG_URL = process.env.OM_QUERY_INDEX_PG_URL ?? process.env.OM_COUNT_CAP_PG_URL
-const maybe = PG_URL ? describe : describe.skip
+const useContainer = !PG_URL && process.env.OM_PG_INTEGRATION === '1'
+const maybe = PG_URL || useContainer ? describe : describe.skip
 
 let mockEm: unknown = null
 let mockEncryption: TenantDataEncryptionService | null = null
@@ -83,11 +86,22 @@ maybe('query_index reindex CLI during a key outage (real PostgreSQL)', () => {
   let db: Kysely<any>
   let reindexCommand: { run: (rest: string[]) => Promise<void> }
   let recordIds: string[] = []
+  let postgres: StartedTestContainer | undefined
 
   beforeAll(async () => {
+    let connectionString = PG_URL
+    if (!connectionString) {
+      const { GenericContainer, Wait } = await import('testcontainers')
+      postgres = await new GenericContainer('postgres:16-alpine')
+        .withEnvironment({ POSTGRES_DB: 'reindex_outage_test', POSTGRES_USER: 'reindex_outage_test', POSTGRES_PASSWORD: 'reindex_outage_test' })
+        .withExposedPorts(5432)
+        .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
+        .start()
+      connectionString = `postgres://reindex_outage_test:reindex_outage_test@${postgres.getHost()}:${postgres.getMappedPort(5432)}/reindex_outage_test`
+    }
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { Pool } = require('pg')
-    db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: PG_URL }) }) })
+    db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString }) }) })
     await sql`drop table if exists todos, entity_indexes, entity_index_jobs, custom_field_values, search_tokens`.execute(db)
     await sql`create table todos (
       id uuid primary key,
@@ -159,6 +173,7 @@ maybe('query_index reindex CLI during a key outage (real PostgreSQL)', () => {
   afterAll(async () => {
     await sql`drop table if exists todos, entity_indexes, entity_index_jobs, custom_field_values, search_tokens`.execute(db)
     await db.destroy()
+    await postgres?.stop()
   })
 
   beforeEach(async () => {
