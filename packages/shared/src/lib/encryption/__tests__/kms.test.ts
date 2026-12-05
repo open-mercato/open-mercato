@@ -28,7 +28,7 @@ describe('kms timeout handling', () => {
     const fetchMock = jest.fn((_url: string, init?: RequestInit) => {
       const method = (init?.method || 'GET').toUpperCase()
       if (method === 'GET') {
-        return Promise.resolve({ ok: true, status: 200, json: async () => ({ data: { data: {} } }) })
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({ errors: [] }) })
       }
       return new Promise((_resolve, reject) => {
         init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
