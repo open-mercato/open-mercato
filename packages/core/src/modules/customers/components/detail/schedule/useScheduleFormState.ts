@@ -1,4 +1,5 @@
 import * as React from 'react'
+import type { InteractionBodyFormat } from '../../../data/validators'
 import type { ActivityType } from './fieldConfig'
 import { isDateRequired, resolveScheduleActivityType } from './fieldConfig'
 
@@ -33,6 +34,7 @@ export type ScheduleActivityEditData = {
   interactionType?: string
   title?: string | null
   body?: string | null
+  bodyFormat?: InteractionBodyFormat | null
   scheduledAt?: string | null
   /**
    * Historical timestamp for completed activities (status `done`). Required for
@@ -119,6 +121,18 @@ export function resolveDefaultActivityStart(type: ActivityType, now: Date): Date
   return nextSlotAfter(now)
 }
 
+export function resolveActivityStartOnDay(type: ActivityType, selectedDate: Date, now: Date = new Date()): Date {
+  if (isSameLocalDay(selectedDate, now)) return resolveDefaultActivityStart(type, now)
+  if (selectedDate.getTime() > now.getTime()) {
+    const start = new Date(selectedDate)
+    start.setHours(type === 'task' ? TASK_DEFAULT_HOUR : NEXT_DAY_START_HOUR, 0, 0, 0)
+    return start
+  }
+  const start = resolveDefaultActivityStart(type, now)
+  start.setFullYear(selectedDate.getFullYear(), selectedDate.getMonth(), selectedDate.getDate())
+  return start
+}
+
 function formatLocalDateInput(date: Date): string {
   return `${date.getFullYear()}-${padDatePart(date.getMonth() + 1)}-${padDatePart(date.getDate())}`
 }
@@ -150,7 +164,7 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
   const [duration, setDuration] = React.useState(30)
   const [allDay, setAllDay] = React.useState(false)
   const [description, setDescription] = React.useState('')
-  const [markdownEnabled, setMarkdownEnabled] = React.useState(true)
+  const [markdownEnabled, setMarkdownEnabled] = React.useState(() => editData?.bodyFormat !== 'text')
   const [location, setLocation] = React.useState('')
   const [reminderMinutes, setReminderMinutes] = React.useState(15)
   const [visibility, setVisibility] = React.useState('team')
@@ -159,7 +173,7 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
   const [recurrenceEnabled, setRecurrenceEnabled] = React.useState(false)
   const [recurrenceDays, setRecurrenceDays] = React.useState<boolean[]>([true, false, true, false, false, false, false])
   const [recurrenceEndType, setRecurrenceEndType] = React.useState<'never' | 'count' | 'date'>('never')
-  const [recurrenceCount, setRecurrenceCount] = React.useState(8)
+  const [recurrenceCount, setRecurrenceCount] = React.useState('8')
   const [recurrenceEndDate, setRecurrenceEndDate] = React.useState('')
   const [conflict, setConflict] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
@@ -167,6 +181,7 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
 
   React.useEffect(() => {
     if (open) {
+      setMarkdownEnabled(editData?.bodyFormat !== 'text')
       if (editData) {
         // Edit mode: populate from existing interaction
         const rawType = editData.interactionType ?? 'meeting'
@@ -236,7 +251,7 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
           const untilMatch = rule.match(/UNTIL=(\d{8})/)
           if (countMatch) {
             setRecurrenceEndType('count')
-            setRecurrenceCount(Number(countMatch[1]))
+            setRecurrenceCount(countMatch[1])
           } else if (untilMatch) {
             setRecurrenceEndType('date')
             const raw = untilMatch[1]

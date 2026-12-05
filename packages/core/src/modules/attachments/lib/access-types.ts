@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 
@@ -53,6 +54,7 @@ export type AttachmentAccessInput = Readonly<{
   partition: Readonly<Omit<AttachmentAccessPartition, 'accessResolverRequirements'>>
   targets: readonly AttachmentAccessTarget[]
   container: AwilixContainer
+  em?: EntityManager
   cache: Map<string, unknown>
   signal: AbortSignal
 }>
@@ -75,4 +77,6 @@ export type AttachmentAccessResolverEntry = {
   moduleId: string
   resolvers: readonly unknown[]
   protectedTargets?: readonly unknown[]
+  /** The module's direct attachment readers evaluate owner access through `evaluateAttachmentRowAccess`. */
+  enforcesOwnerAccessOnDirectReads?: boolean
 }

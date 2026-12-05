@@ -23,7 +23,8 @@ const fixedKey = Buffer.alloc(32, 7).toString('base64')
 
 const service = {
   isEnabled: () => true,
-  getDek: async () => ({ key: fixedKey }),
+  getWriteDek: async () => ({ key: fixedKey }),
+  getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
 } as any
 
 const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }

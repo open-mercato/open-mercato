@@ -33,11 +33,11 @@ const em = {
 }
 
 const commandBusExecuteMock = jest.fn()
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'em') return em
     if (name === 'commandBus') return { execute: (...args: unknown[]) => commandBusExecuteMock(...args) }
     return null
@@ -56,7 +56,7 @@ const context = {
   },
   auth: { tenantId, sub: userId, orgId: organizationId },
   em,
-  organizationId,
+  organizationId: organizationId as string | null,
   tenantId,
   readableOrganizationIds: [organizationId],
   translate: (_key: string, fallback?: string) => fallback ?? 'error',
@@ -67,13 +67,10 @@ jest.mock('@open-mercato/core/modules/dictionaries/api/context', () => ({
   resolveDictionaryActorId: jest.fn(() => userId),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
-}))
+const findOneWithDecryptionMock = jest.fn(async () => ({ ...entryRecord, dictionary: dictionaryRecord }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn(async () => ({ ...entryRecord, dictionary: dictionaryRecord })),
+  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
   findWithDecryption: jest.fn(async () => []),
 }))
 
@@ -85,13 +82,20 @@ const entryParams = { params: { dictionaryId, entryId } }
 describe('dictionary entry write routes mutation guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    context.organizationId = organizationId
+    context.auth = { tenantId, sub: userId, orgId: organizationId }
     em.fork.mockReturnValue(em)
-    validateCrudMutationGuardMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    em.findOne.mockReset()
+    findOneWithDecryptionMock.mockResolvedValue({ ...entryRecord, dictionary: dictionaryRecord })
+    mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     commandBusExecuteMock.mockResolvedValue({ result: { entryId }, logEntry: null })
   })
 
   it('runs the mutation guard lifecycle when creating an entry', async () => {
+    em.findOne.mockResolvedValueOnce(dictionaryRecord)
+    context.auth = { tenantId, sub: userId, orgId: '99999999-9999-4999-8999-999999999999' }
+
     const response = await createEntry(
       new Request(`http://localhost/api/dictionaries/${dictionaryId}/entries`, {
         method: 'POST',
@@ -102,19 +106,29 @@ describe('dictionary entry write routes mutation guard', () => {
     )
 
     expect(response.status).toBe(201)
+    expect(em.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: dictionaryId, organizationId, tenantId, deletedAt: null },
+    )
+    expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      entryId,
+      { populate: ['dictionary'] },
+      { tenantId, organizationId },
+    )
     expect(commandBusExecuteMock).toHaveBeenCalledWith('dictionaries.entries.create', expect.anything())
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'dictionaries.entry', operation: 'create' }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'dictionaries.entry', resourceId: entryId, operation: 'create' }),
     )
   })
 
   it('blocks entry creation when the guard rejects the mutation', async () => {
-    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
+    em.findOne.mockResolvedValueOnce(dictionaryRecord)
+    mutationGuard.validateMutation.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
 
     const response = await createEntry(
       new Request(`http://localhost/api/dictionaries/${dictionaryId}/entries`, {
@@ -126,6 +140,41 @@ describe('dictionary entry write routes mutation guard', () => {
     )
 
     expect(response.status).toBe(423)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 404 before running guards or commands when creating an entry in a dictionary outside the selected organization', async () => {
+    em.findOne.mockResolvedValueOnce(null)
+
+    const response = await createEntry(
+      new Request(`http://localhost/api/dictionaries/${dictionaryId}/entries`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ value: 'red', label: 'Red' }),
+      }),
+      { params: { dictionaryId } },
+    )
+
+    expect(response.status).toBe(404)
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 400 when organization context is missing on entry creation', async () => {
+    context.organizationId = null
+
+    const response = await createEntry(
+      new Request(`http://localhost/api/dictionaries/${dictionaryId}/entries`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ value: 'red', label: 'Red' }),
+      }),
+      { params: { dictionaryId } },
+    )
+
+    expect(response.status).toBe(400)
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
@@ -143,19 +192,17 @@ describe('dictionary entry write routes mutation guard', () => {
 
     expect(response.status).toBe(200)
     expect(commandBusExecuteMock).toHaveBeenCalledWith('dictionaries.entries.update', expect.anything())
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'dictionaries.entry', resourceId: entryId, operation: 'update' }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'dictionaries.entry', resourceId: entryId, operation: 'update' }),
     )
   })
 
   it('blocks entry update when the guard rejects the mutation', async () => {
     em.findOne.mockResolvedValueOnce(dictionaryRecord).mockResolvedValueOnce(entryRecord)
-    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
+    mutationGuard.validateMutation.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
 
     const response = await updateEntry(
       new Request(`http://localhost/api/dictionaries/${dictionaryId}/entries/${entryId}`, {
@@ -180,19 +227,17 @@ describe('dictionary entry write routes mutation guard', () => {
 
     expect(response.status).toBe(200)
     expect(commandBusExecuteMock).toHaveBeenCalledWith('dictionaries.entries.delete', expect.anything())
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'dictionaries.entry', resourceId: entryId, operation: 'delete' }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({ resourceKind: 'dictionaries.entry', resourceId: entryId, operation: 'delete' }),
     )
   })
 
   it('blocks entry deletion when the guard rejects the mutation', async () => {
     em.findOne.mockResolvedValueOnce(dictionaryRecord).mockResolvedValueOnce(entryRecord)
-    validateCrudMutationGuardMock.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
+    mutationGuard.validateMutation.mockResolvedValueOnce({ ok: false, status: 423, body: { error: 'locked' } })
 
     const response = await deleteEntry(
       new Request(`http://localhost/api/dictionaries/${dictionaryId}/entries/${entryId}`, { method: 'DELETE' }),

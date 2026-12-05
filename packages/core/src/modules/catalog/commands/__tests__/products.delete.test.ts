@@ -2,6 +2,9 @@ export {}
 
 import { CatalogOffer, CatalogProductVariant } from '../../data/entities'
 import { E } from '#generated/entities.ids.generated'
+import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { AwilixContainer } from 'awilix'
+import { PRODUCT_DELETE_NOT_FOUND } from '../../lib/productDeleteNotFound'
 
 const registerCommand = jest.fn()
 const emitCatalogQueryIndexEvent = jest.fn().mockResolvedValue(undefined)
@@ -46,6 +49,24 @@ describe('catalog.products.delete', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     jest.resetModules()
+  })
+
+  it('identifies a missing product while preserving the HTTP 404 response', async () => {
+    jest.isolateModules(() => {
+      require('../products')
+    })
+    const deleteCommand = registerCommand.mock.calls.find(
+      ([command]) => command.id === 'catalog.products.delete',
+    )?.[0] as CommandHandler<{ id: string }>
+    const em = { findOne: jest.fn().mockResolvedValue(null), fork: jest.fn() }
+    em.fork.mockReturnValue(em)
+    const container = { resolve: jest.fn().mockReturnValue(em) } as unknown as AwilixContainer
+
+    await expect(deleteCommand.execute({ id: 'prod-1' }, { container, auth: null })).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'Catalog product not found' },
+      cause: PRODUCT_DELETE_NOT_FOUND,
+    })
   })
 
   it('emits reindex events for variants when a product is deleted', async () => {

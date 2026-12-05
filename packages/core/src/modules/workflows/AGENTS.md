@@ -225,6 +225,39 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   spot — FROZEN once mounted. It exists because this page can only walk a `formSchema` generically;
   the module that owns a proposal renders it in its own vocabulary (the §7.6 draft card).
 
+- **Work Inbox sources page through `bounded` (#8165).** Implement `prepare` (key relation: entity,
+  the source's scoped `where`, `id`/`priority`/`dueAt`/`createdAt` properties) and `hydrate(ids)`
+  loading ONLY those ids. List-only sources are reported `bounded-pagination-unsupported` and read
+  through the deprecated `list` prefix only as a one-minor BC bridge; never route a bounded source
+  through it. SQL lives behind `workInboxReadSession`.
+
+## Task Completion Guards (issue #7178)
+
+- **`lib/task-completion-guards.ts` is the ONE veto seam for finishing a task.** Host modules call
+  `registerTaskCompletionGuards([{ moduleId, guards }])` from their `di.ts` (merge-by-module, stored on
+  `globalThis` like the work-inbox sources); the module namespace is also in DI as `taskCompletionGuards`.
+- **Enforced inside `completeUserTask`**, after lookup/ownership/form/decision and the closed-run
+  refusal (`WORKFLOW_NOT_ACTIVE` wins over a veto) and BEFORE any mutation,
+  so the complete route, the `workflows.tasks.complete` command and in-process callers share one check.
+  A veto throws `TaskCompletionBlockedError` (`code` = the guard's code, `status` 409); the routes and the
+  command answer `resolveTaskCompletionBlockedBody(error.block)` — the same body with `error` in the
+  caller's locale — the command as `CrudHttpError(409, body)`.
+- **The guard target is read inside the task's scope.** `loadTaskCompletionGuardTarget` filters the
+  instance, step instance and definition by the task's tenant + organization; a new caller of
+  `loadTaskDecisionContext` MUST pass the task's `scope`, and a definition read that feeds guard
+  selectors MUST use `findDefinitionForInstance(em, instance, scope)` so the predicate is on the query.
+  `completeUserTask` reads the instance in that same scope, so a foreign reference refuses with
+  `INSTANCE_NOT_FOUND` instead of skipping its guards.
+- **Mirrored in `canComplete`.** The task detail route evaluates the same guards in `preview` mode on a
+  never-flushed `em.fork()`, ONLY when visibility already allows completion, and feeds the veto into
+  `resolveTaskAffordances` (`actBlockedReason: 'completion-guard'` + `completionGuard`). The portal
+  detail/complete routes apply the same preview and 409 mapping — a new task surface MUST too.
+- **Fail closed** (`COMPLETION_GUARD_FAILED` on a throw — also reported via `reportError` as
+  `workflows.task_completion_guard_failed` — `TASK_COMPLETION_BLOCKED` on a code-less veto);
+  **zero cost** when nothing is registered — the handler loads nothing extra. MUST NOT bypass this by
+  completing a `UserTask` row directly (`closeAgentDispositionTask` is the documented non-advancing
+  exception). Spec: `.ai/specs/2026-10-11-workflows-task-completion-guards.md`.
+
 ## Node Outcome Rows (the canvas footer — fidelity gap #4)
 
 - **`lib/node-outcome-rows.ts` (PURE) decides what the rows ARE**; `components/nodes/NodeOutcomeRows.tsx`
@@ -339,6 +372,27 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   issue and belongs in the Problems panel, not in a 400.
 - Widening a request schema needs no deprecation window: payloads rejected before are accepted
   now, and nothing previously accepted changes. MUST NOT be re-tightened without one.
+- **Completion accepts declared fields only** (#9142): `completeUserTask` refuses, with
+  `FORM_VALIDATION_FAILED` + `invalidFields`, any `formData` key the task's `formSchema` does not
+  declare and every reserved name (`isReservedTaskFieldName`); no schema ⇒ only `{}`. This covers
+  `formKey` renderers too. Reserved-name fields raise the `taskFieldReservedName` warning.
+- **HTTP signals are untrusted** (#10609): the signal routes call `sendSignal({ origin: 'external' })`,
+  which refuses reserved payload keys, engine-internal signal names and INVOKE_AGENT/SUB_WORKFLOW
+  waits (`lib/signal-input-guard.ts`). Engine senders keep the default `origin`.
+
+## Task Entity Registration (app-owned bindings)
+
+- **`lib/task-entity-registry.ts` (PURE) is the seam** for tasks bound to entities the core
+  `ENTITY_ACL_REQUIREMENTS` table does not list: the owning module calls
+  `registerTaskEntityAclRequirements([{ entityId, view }])` and optionally
+  `registerTaskEntityLinkBuilders([{ entityId, buildHref }])` from its `workflows.ts`.
+- **Fail closed, never broadened.** `task-entity-access.ts` consults a registration ONLY for a
+  `system` entity with no core entry; core entries (and `platformOnly`) always win, an empty `view`
+  is refused at registration, and an unregistered type stays `unavailable`. MUST NOT feed the
+  registry into `entities/lib/entityAcl.ts` — that would widen the entities records API too.
+- **Links resolve server-side** (`resolveEntityRecordHref`, same-origin paths only) and travel as
+  `entityBindings[].href` on the work-inbox rows and task detail; clients fall back to
+  `buildEntityRecordHref`. Spec: `.ai/specs/2026-10-11-workflows-task-entity-registration.md`.
 
 ## Route Kinds (the handle ↔ `kind` round trip)
 
@@ -637,6 +691,29 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   the triggers reverse lookup, a cross-org overview surface, retention/archival, and the
   stuck / awaiting-disposition-too-long halves of the needs-attention queue (the failed +
   attention-parked halves already ship as `api/instances/failure-queue`).
+
+## Business Key (idempotent start, #7182)
+
+- **`startOrReuseWorkflow` returns `{ instance, created }`**; `startWorkflow` delegates and keeps its
+  signature. A caller that gets `created: false` MUST NOT `executeWorkflow` the instance again.
+  `lib/business-key.ts` (PURE) owns the key rules and the reuse-policy decision.
+- **The DB is the arbiter**: partial UNIQUE `workflow_instances_business_key_open_uq` over OPEN
+  instances. Its `status not in (…)` list MUST equal `WORKFLOW_TERMINAL_INSTANCE_STATUSES` — adding a
+  terminal instance status needs a migration recreating the index (a test compares them).
+- **The holder is the OPEN instance first**, whatever its age; only with none open does the LATEST ended run decide the
+  reuse policy (`findBusinessKeyHolder`). A creation-order-only lookup returns a newer finished run over a recovered
+  older one that holds the key again.
+- **Every terminal → open write goes through `reopenWorkflowInstance`** (`lib/business-key-ownership.ts`): retry,
+  rerun-step and bulk replay today. An ended run's key may have moved to a newer open run, so a direct
+  `instance.status = 'RUNNING'` on an ended run hits the unique index. It refuses with
+  `WorkflowBusinessKeyHeldError` (HTTP 409 `WORKFLOW_BUSINESS_KEY_HELD` + `holderInstanceId`; bulk replay counts it
+  as skipped), commits the state change and its audit record together, and restores the entity on any failed write.
+  Step-through and advance refuse ended runs instead: an armed step-through marker survives a failure, and neither
+  path may re-enter an ended run.
+- The keyed insert runs in `em.transactional` (a SAVEPOINT inside a caller's transaction) so a lost
+  race rolls back only the insert; the loser re-reads the winner. Keys never go on dry runs.
+- Subject lookups are containment: GIN `jsonb_path_ops` on `workflow_instances.metadata` and
+  `user_tasks.entity_bindings`. Keep subject filters as ONE `$contains` predicate so the index answers.
 
 ## Dry Run (spec §8.2)
 
@@ -947,6 +1024,7 @@ Treat a regression here as a broken feature, not a nit.
 | `activityExecutor` | Execute or enqueue activities (called by transition handler) |
 | `conditionHandler` | Evaluate and wake WAIT_FOR_CONDITION waiters (`evaluateWaitCondition` from the queue backstop, `wakeConditionWaiters` from a context write) |
 | `eventLogger` | Log workflow events for audit trail |
+| `taskCompletionGuards` | Register / evaluate host vetoes on user-task completion (`lib/task-completion-guards.ts`) |
 
 ## Adding a New Activity Type
 

@@ -1209,7 +1209,11 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
         operation: async () => {
           const response = await withScopedApiRequestHeaders(
             buildOptimisticLockHeader(claim.updatedAt),
-            () => apiCall<{ replacementOrderId?: string; skippedLineIds?: string[] }>('/api/warranty_claims/replacement-order', {
+            () => apiCall<{
+              replacementOrderId?: string
+              skippedLineIds?: string[]
+              unavailableServiceLines?: Array<{ id: string; lineNo: number }>
+            }>('/api/warranty_claims/replacement-order', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify(payload),
@@ -1222,10 +1226,18 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
         mutationPayload: payload,
       })
       flash(t('warranty_claims.detail.createReplacementOrderSuccess'), 'success')
-      const skippedCount = call?.result?.skippedLineIds?.length ?? 0
-      if (skippedCount > 0) {
-        flash(t('warranty_claims.detail.createReplacementOrderSkipped', undefined, { count: skippedCount }), 'info')
+      const unavailableServiceLines = call?.result?.unavailableServiceLines ?? []
+      const otherSkippedCount = (call?.result?.skippedLineIds?.length ?? 0) - unavailableServiceLines.length
+      const skippedMessages: string[] = []
+      if (otherSkippedCount > 0) {
+        skippedMessages.push(t('warranty_claims.detail.createReplacementOrderSkipped', undefined, { count: otherSkippedCount }))
       }
+      if (unavailableServiceLines.length > 0) {
+        skippedMessages.push(t('warranty_claims.detail.createReplacementOrderServiceUnavailable', undefined, {
+          lines: unavailableServiceLines.map((line) => line.lineNo).join(', '),
+        }))
+      }
+      if (skippedMessages.length > 0) flash(skippedMessages.join(' '), 'info')
       await loadData()
     } catch (err) {
       if (surfaceRecordConflict(err, t, { onRefresh: loadData })) return
@@ -1719,10 +1731,10 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
       options: buildDispositionOptions(allowedDispositions, currentLineDisposition, t),
       layout: 'half',
     },
-    { id: 'creditAmount', label: t('warranty_claims.form.creditAmount'), type: 'number', layout: 'third' },
-    { id: 'restockingFee', label: t('warranty_claims.form.restockingFee'), type: 'number', layout: 'third' },
-    { id: 'coreChargeAmount', label: t('warranty_claims.form.coreChargeAmount'), type: 'number', layout: 'third' },
-    { id: 'coreCreditAmount', label: t('warranty_claims.form.coreCreditAmount'), type: 'number', layout: 'third' },
+    { id: 'creditAmount', label: t('warranty_claims.form.creditAmount'), type: 'decimal', layout: 'third' },
+    { id: 'restockingFee', label: t('warranty_claims.form.restockingFee'), type: 'decimal', layout: 'third' },
+    { id: 'coreChargeAmount', label: t('warranty_claims.form.coreChargeAmount'), type: 'decimal', layout: 'third' },
+    { id: 'coreCreditAmount', label: t('warranty_claims.form.coreCreditAmount'), type: 'decimal', layout: 'third' },
     { id: 'conditionOnReceipt', label: t('warranty_claims.form.conditionOnReceipt'), type: 'textarea', rows: 3, layout: 'full' },
     { id: 'inspectionNotes', label: t('warranty_claims.form.inspectionNotes'), type: 'textarea', rows: 3, layout: 'full' },
   ], [allowedDispositions, currentLineDisposition, loadDictionaryOptions, t])

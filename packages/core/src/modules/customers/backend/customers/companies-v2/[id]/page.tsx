@@ -11,7 +11,7 @@ import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } fro
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { AttachmentsSection, ErrorMessage, LoadingMessage, RecordNotFoundState, type SectionAction } from '@open-mercato/ui/backend/detail'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -26,8 +26,10 @@ import { CollapsibleZoneLayout, type ZoneSectionDescriptor } from '@open-mercato
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
+import { CompanyHierarchySection } from '../../../../components/detail/CompanyHierarchySection'
 import { CompanyPeopleSection, type CompanyPersonSummary } from '../../../../components/detail/CompanyPeopleSection'
 import type { TagSummary } from '../../../../components/detail/types'
 import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
@@ -36,10 +38,12 @@ import { isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib
 import { CompanyDetailHeader } from '../../../../components/detail/CompanyDetailHeader'
 import { CompanyDetailTabs, COMPANY_DETAIL_TAB_IDS, resolveLegacyTab, type CompanyTabId } from '../../../../components/detail/CompanyDetailTabs'
 import { useDealsAccess } from '../../../../components/detail/useDealsAccess'
+import { usePeopleAccess } from '../../../../components/detail/usePeopleAccess'
 import { CompanyKpiBar } from '../../../../components/detail/CompanyKpiBar'
 import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../../components/detail/ScheduleActivityDialog'
+import { resolveActivityStartOnDay } from '../../../../components/detail/schedule/useScheduleFormState'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
-import { useInteractionMutations } from '../../../../components/detail/hooks/useInteractionMutations'
+import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
 import {
   buildCompanyEditPayload,
   createCompanyEditFields,
@@ -50,12 +54,18 @@ import {
   type CompanyOverview,
 } from '../../../../components/formConfig'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
+
+type CompanyDetailOverview = CompanyOverview & {
+  company: CompanyOverview['company'] & { createdByUserId?: string | null }
+}
 
 export default function CompanyDetailV2Page({ params }: { params?: { id?: string } }) {
   const id = params?.id
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const searchParams = useSearchParams()
   const pathname = usePathname()
@@ -63,9 +73,10 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
   const detailTranslator = React.useMemo(() => createTranslatorWithFallback(t), [t])
 
-  const [data, setData] = React.useState<CompanyOverview | null>(null)
+  const [data, setData] = React.useState<CompanyDetailOverview | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+  const [refreshStatus, setRefreshStatus] = React.useState<'idle' | 'failed' | 'retrying'>('idle')
   const [isNotFound, setIsNotFound] = React.useState(false)
 
   // Tab state
@@ -86,15 +97,17 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   )
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
   const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
+  const { canViewPeople } = usePeopleAccess()
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)
+  const [hierarchyRefreshKey, setHierarchyRefreshKey] = React.useState(0)
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
   const { organizationId } = useOrganizationScopeDetail()
   const formSchema = React.useMemo(() => createCompanyEditSchema(), [])
-  const formFields = React.useMemo(() => createCompanyEditFields(t), [t])
-  const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t), [t])
+  const formFields = React.useMemo(() => createCompanyEditFields(t, { includeParentCompany: true }), [t])
+  const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, { includeParentCompany: true }), [t])
   const initialValues = React.useMemo(
     () => (data ? mapCompanyOverviewToFormValues(data) : undefined),
     [data],
@@ -109,7 +122,6 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   ], [t])
   const [scheduleDialogOpen, setScheduleDialogOpen] = React.useState(false)
   const [scheduleEditData, setScheduleEditData] = React.useState<ScheduleActivityEditData | null>(null)
-  const [activityRefreshKey, setActivityRefreshKey] = React.useState(0)
   const [dealCount, setDealCount] = React.useState(0)
 
   const currentCompanyId = data?.company?.id ?? null
@@ -134,57 +146,78 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     ? companyDisplayName
     : t('customers.companies.list.deleteFallbackName', 'this company')
 
-  // Data loading
-  const initialLoadDoneRef = React.useRef(false)
+  const loadRequestRef = React.useRef(0)
+  const loadedCompanyIdRef = React.useRef<string | null>(null)
+  const activeCompanyIdRef = React.useRef(id)
+  activeCompanyIdRef.current = id
   const loadData = React.useCallback(async () => {
+    if (activeCompanyIdRef.current !== id) return
+    const requestId = ++loadRequestRef.current
     if (!id) {
+      loadedCompanyIdRef.current = null
+      setData(null)
+      setRefreshStatus('idle')
       setIsNotFound(true)
       setIsLoading(false)
       return
     }
-    if (!initialLoadDoneRef.current) {
+    const isCurrentRequest = () => requestId === loadRequestRef.current && id === activeCompanyIdRef.current
+    const isInitialLoad = loadedCompanyIdRef.current !== id
+    if (isInitialLoad) {
       setIsLoading(true)
+      setError(null)
+      setRefreshStatus('idle')
+      setIsNotFound(false)
+    } else {
+      setRefreshStatus((current) => current === 'failed' ? 'retrying' : current)
     }
-    setError(null)
-    setIsNotFound(false)
     try {
-      const payload = await readApiResultOrThrow<CompanyOverview>(
+      const payload = await readApiResultOrThrow<CompanyDetailOverview>(
         `/api/customers/companies/${encodeURIComponent(id)}`,
         undefined,
         { errorMessage: t('customers.companies.detail.error.load', 'Failed to load company.') },
       )
-      setData(payload as CompanyOverview)
+      if (!isCurrentRequest()) return
+      loadedCompanyIdRef.current = id
+      setData(payload)
+      setRefreshStatus('idle')
     } catch (err) {
-      if (isDetailNotFoundStatus((err as { status?: number }).status)) {
+      if (!isCurrentRequest()) return
+      if (isDetailNotFoundStatus((err as { status?: number } | null)?.status)) {
+        loadedCompanyIdRef.current = null
+        setData(null)
+        setRefreshStatus('idle')
         setIsNotFound(true)
-      } else {
+      } else if (isInitialLoad) {
         const message = err instanceof Error ? err.message : t('customers.companies.detail.error.load', 'Failed to load company.')
+        loadedCompanyIdRef.current = null
+        setData(null)
         setError(message)
+      } else {
+        setRefreshStatus('failed')
+        reportTelemetryError(err, {
+          module: 'customers',
+          code: 'customers.company_overview_refresh_failed',
+          attributes: { companyId: id },
+        })
       }
-      if (!initialLoadDoneRef.current) setData(null)
     } finally {
-      setIsLoading(false)
-      initialLoadDoneRef.current = true
+      if (isCurrentRequest()) setIsLoading(false)
     }
   }, [id, t])
 
   React.useEffect(() => {
     loadData().catch((err) => logger.warn('loadData failed', { component: 'companies-v2', err }))
+    return () => { loadRequestRef.current += 1 }
   }, [loadData])
 
   React.useEffect(() => {
     setDealCount(data?.counts?.deals ?? 0)
   }, [data?.counts?.deals])
 
-  const handleActivityCreated = React.useCallback(() => {
-    setActivityRefreshKey((k) => k + 1)
-    loadData().catch((err) => logger.warn('reload after activity failed', { component: 'companies-v2', err }))
+  const refreshCompany = React.useCallback(() => {
+    loadData().catch((err) => logger.warn('Company overview refresh failed', { component: 'companies-v2', err }))
   }, [loadData])
-
-  // Planned activities for the activity-log tab
-  const plannedActivities = React.useMemo(() => {
-    return data?.plannedActivitiesPreview ?? []
-  }, [data?.plannedActivitiesPreview])
 
   // Injection context for UMES
   const injectionContext = React.useMemo(
@@ -211,11 +244,27 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     [injectionContext, runMutation],
   )
 
-  const { completeInteraction: handleMarkDone, cancelInteraction: handleCancelActivity } = useInteractionMutations({
+  const {
+    plannedActivities,
+    plannedLoadFailed,
+    activityRefreshKey,
+    loadPlannedActivities,
+    handleActivityCreated,
+    handleMarkDone,
+    handleCancelActivity,
+  } = usePlannedActivities({
+    scope: { entityId: currentCompanyId ?? id ?? '' },
+    includeTasks: true,
     runMutationWithContext,
-    onAfterChange: handleActivityCreated,
     logContext: 'customers.companies-v2',
+    onAfterChange: refreshCompany,
   })
+
+  const isActivityTabActive = activeTab === 'activity-log'
+  React.useEffect(() => {
+    if (!isActivityTabActive) return
+    void loadPlannedActivities({ cache: true })
+  }, [isActivityTabActive, loadPlannedActivities])
 
   // Publish page-load record context to the AppShell-owned `backend:record:current`
   // mount so the enterprise record_locks widget resolves `customers.company` + id
@@ -249,6 +298,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
       interactionType: typeof activity.interactionType === 'string' ? activity.interactionType : undefined,
       title: typeof activity.title === 'string' ? activity.title : null,
       body: typeof activity.body === 'string' ? activity.body : null,
+      bodyFormat: raw.bodyFormat === 'text' || raw.bodyFormat === 'markdown' ? raw.bodyFormat : null,
       scheduledAt: typeof activity.scheduledAt === 'string' ? activity.scheduledAt : null,
       occurredAt: typeof activity.occurredAt === 'string' ? activity.occurredAt : null,
       durationMinutes: durationValue,
@@ -273,29 +323,11 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     setScheduleDialogOpen(true)
   }, [])
 
-  const openNewScheduleDialog = React.useCallback(() => {
-    setScheduleEditData(null)
-    setScheduleDialogOpen(true)
-  }, [])
-
-  const handleAddActivity = React.useCallback((kind: 'meeting' | 'call' | 'task' | 'email') => {
-    setScheduleEditData({
+  const openNewScheduleDialog = React.useCallback((selectedDate?: unknown) => {
+    setScheduleEditData(selectedDate instanceof Date ? {
       id: '',
-      interactionType: kind,
-      title: null,
-      body: null,
-      scheduledAt: null,
-      durationMinutes: null,
-      location: null,
-      allDay: null,
-      recurrenceRule: null,
-      recurrenceEnd: null,
-      participants: null,
-      reminderMinutes: null,
-      visibility: null,
-      linkedEntities: null,
-      guestPermissions: null,
-    })
+      scheduledAt: resolveActivityStartOnDay('meeting', selectedDate).toISOString(),
+    } : null)
     setScheduleDialogOpen(true)
   }, [])
 
@@ -392,7 +424,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
       try {
         let payload: Record<string, unknown>
         try {
-          payload = buildCompanyEditPayload(values, organizationId)
+          payload = buildCompanyEditPayload(values, organizationId, locale, {
+            initialParentCompanyId: initialValues?.parentCompanyId,
+          })
         } catch (err) {
           if (err instanceof Error) {
             if (err.message === 'DISPLAY_NAME_REQUIRED') {
@@ -407,13 +441,14 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           throw err
         }
         await updateCrud('customers/companies', payload)
+        setHierarchyRefreshKey((current) => current + 1)
         flash(t('customers.companies.form.updateSuccess', 'Company updated.'), 'success')
         await loadData()
       } finally {
         setIsSaving(false)
       }
     },
-    [loadData, organizationId, t],
+    [initialValues, loadData, locale, organizationId, t],
   )
 
   // Save handler (triggers form submit via ref)
@@ -481,17 +516,29 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           <CompanyDetailHeader
             actions={<InjectionSpot spotId={extensionPoints.hosts.companyHeaderActions.spotId} context={injectionContext} data={data} disabled={isSaving} />}
             data={data}
+            createdByUserId={data.company.createdByUserId}
             onTagsChange={handleTagsChange}
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}
             onDelete={handleDelete}
             isDirty={isDirty}
             isSaving={isSaving}
-            onDataReload={() => { loadData().catch((err) => logger.warn('onDataReload failed', { component: 'companies-v2', err })) }}
+            onDataReload={refreshCompany}
           />
 
+          {refreshStatus !== 'idle' ? (
+            <ErrorMessage
+              label={t('customers.companies.detail.error.refresh', 'Could not refresh company details. The displayed information may be out of date.')}
+              action={(
+                <Button type="button" variant="outline" size="sm" onClick={refreshCompany} disabled={refreshStatus === 'retrying'}>
+                  {t('customers.companies.detail.error.retry', 'Retry')}
+                </Button>
+              )}
+            />
+          ) : null}
+
           {/* KPI bar — always visible above zones */}
-          <CompanyKpiBar data={data} />
+          <CompanyKpiBar data={data} canViewDeals={typeof data.kpis?.activeDealsCount === 'number'} />
 
           {/* Two-zone layout: zone1 = form, zone2 = tabs */}
           <CustomerDetailSidebar spotId={extensionPoints.hosts.companySidebar.spotId} context={injectionContext} data={data} onDataChange={setData} disabled={isSaving}>
@@ -536,11 +583,12 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 activitiesCount={data.counts?.activities ?? 0}
                 sectionAction={sectionAction}
               >
-                {activeTab === 'people' && (
+                {activeTab === 'people' && canViewPeople && (
                   <CompanyPeopleSection
                     companyId={companyId}
                     companyName={companyDisplayName}
                     initialPeople={[]}
+                    activePeopleCount={data.counts?.people}
                     addActionLabel={t('customers.companies.detail.people.add', 'Add person')}
                     emptyLabel={t('customers.companies.detail.people.empty', 'No people linked to this company yet.')}
                     emptyState={{
@@ -548,20 +596,14 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                       actionLabel: t('customers.companies.detail.emptyState.people.action', 'Create person'),
                     }}
                     onActionChange={handleSectionActionChange}
+                    onDataRefresh={loadData}
                     translator={detailTranslator}
                     runGuardedMutation={runMutationWithContext}
-                    onPeopleChange={(next) => {
-                      setData((prev) => {
-                        if (!prev) return prev
-                        const nextCount = next.length
-                        return {
-                          ...prev,
-                          people: next,
-                          counts: prev.counts ? { ...prev.counts, people: nextCount } : prev.counts,
-                        }
-                      })
-                    }}
                   />
+                )}
+
+                {activeTab === 'hierarchy' && (
+                  <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={hierarchyRefreshKey} />
                 )}
 
                 {activeTab === 'deals' && canViewDeals && (
@@ -582,11 +624,14 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
                 {activeTab === 'activity-log' && (
                   <ActivityLogTab
+                    entityType="company"
                     entityId={companyId}
+                    entityName={companyName}
                     plannedActivities={plannedActivities}
-                    onActivityCreated={handleActivityCreated}
+                    plannedLoadFailed={plannedLoadFailed}
+                    onRetryPlannedLoad={() => { void loadPlannedActivities() }}
+                    onActivityCreated={() => { void handleActivityCreated() }}
                     onScheduleRequested={openNewScheduleDialog}
-                    onAddActivity={handleAddActivity}
                     onMarkDone={handleMarkDone}
                     onEditActivity={handleEditActivity}
                     onCancelActivity={handleCancelActivity}
@@ -605,7 +650,21 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                     entityId={E.customers.customer_entity}
                     recordId={companyId}
                     title={t('customers.companies.detail.tabs.files', 'Files')}
-                    description={t('customers.companies.detail.files.subtitle', 'Upload and manage files linked to this company.')}
+                  />
+                )}
+
+                {activeTab === 'addresses' && (
+                  <AddressesSection
+                    entityId={companyId}
+                    emptyLabel={t('customers.companies.detail.empty.addresses', 'No addresses recorded.')}
+                    addActionLabel={t('customers.companies.detail.addresses.add', 'Add address')}
+                    emptyState={{
+                      title: t('customers.companies.detail.emptyState.addresses.title', 'No addresses yet'),
+                      actionLabel: t('customers.companies.detail.emptyState.addresses.action', 'Add address'),
+                    }}
+                    onActionChange={setSectionAction}
+                    translator={detailTranslator}
+                    runGuardedMutation={runMutationWithContext}
                   />
                 )}
 
@@ -628,7 +687,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             entityId={companyId}
             entityName={companyName}
             entityType="company"
-            onActivityCreated={handleActivityCreated}
+            onActivityCreated={() => { void handleActivityCreated() }}
             editData={scheduleEditData}
           />
           {ConfirmDialogElement}

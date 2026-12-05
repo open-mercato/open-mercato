@@ -28,7 +28,14 @@ export interface ChannelCapabilities {
   threading: boolean
   richText: boolean
   fileSharing: boolean
+  maxAttachmentCount?: number
   maxFileSize?: number
+  /**
+   * Largest total of raw attachment bytes in one outbound message, as a
+   * positive number of bytes. When unset the hub caps a message at 25 MB
+   * (`OUTBOUND_ATTACHMENTS_MAX_TOTAL_BYTES`).
+   */
+  maxTotalBytes?: number
   supportedMimeTypes?: string[]
   readReceipts: boolean
   deliveryReceipts: boolean
@@ -99,7 +106,7 @@ export interface MessageContent {
   text?: string
   html?: string
   bodyFormat?: 'text' | 'markdown' | 'html'
-  attachments?: Array<{ url: string; mimeType: string; fileName: string; fileSize?: number; inline?: boolean }>
+  attachments?: NormalizedAttachment[]
   raw?: Record<string, unknown>
 }
 
@@ -191,6 +198,12 @@ export interface NormalizedAttachment {
   fileName: string
   fileSize?: number
   inline?: boolean
+  /**
+   * The file bytes, set by the hub for outbound attachments it read from the
+   * attachments module. Adapters prefer it over `url`, decode `data:` URLs
+   * otherwise, and never fetch a remote URL.
+   */
+  content?: Uint8Array
 }
 
 export interface InboundReaction {
@@ -553,6 +566,13 @@ export interface ValidateCredentialsResult {
    * heals the existing channel instead of inserting a duplicate row.
    */
   externalIdentifier?: string
+  /**
+   * Resumption cursor read while validating, for polled providers whose first
+   * poll would otherwise start from the mailbox state at poll time and skip what
+   * arrived since the connect. The connect flow stores it as `channelState` only
+   * when the channel has none, so a reconnect keeps its existing cursor.
+   */
+  initialChannelState?: Record<string, unknown>
 }
 
 // ── The adapter contract ─────────────────────────────────────

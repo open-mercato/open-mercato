@@ -86,6 +86,16 @@ jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
   resolveCrudCache: jest.fn(),
 }))
 
+const mockEnqueue = jest.fn(async (_job: unknown) => 'job-1')
+const mockCreateBatch = jest.fn(async (_input: unknown, _scope: unknown) => [])
+const mockResolveNotificationService = jest.fn((_container: unknown) => ({ createBatch: mockCreateBatch }))
+jest.mock('@open-mercato/queue', () => ({
+  createQueue: jest.fn(() => ({ enqueue: (job: unknown) => mockEnqueue(job) })),
+}))
+jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', () => ({
+  resolveNotificationService: (container: unknown) => mockResolveNotificationService(container),
+}))
+
 import { registerEntityIds, getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { EntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { registerModules, tryGetModules } from '@open-mercato/shared/lib/modules/registry'
@@ -98,6 +108,23 @@ import {
   resetCalendarEventTypeRegistryForTests,
   resolveCalendarEventType,
 } from '@open-mercato/core/modules/customers/calendar-event-types'
+import {
+  isAttachmentsModuleAvailable,
+  isNotificationsModuleAvailable,
+} from '@open-mercato/core/modules/messages/lib/optionalModules'
+import {
+  copyAttachmentsForForwardMessages,
+  deleteMessageAttachmentRows,
+  getMessageAttachments,
+  getMessageEmailAttachments,
+  linkAttachmentsToMessage,
+  linkLibraryAttachmentsToMessage,
+} from '@open-mercato/core/modules/messages/lib/attachments'
+import { getAttachmentIdsForMessage } from '@open-mercato/core/modules/messages/commands/shared'
+import handleMessageSent from '@open-mercato/core/modules/messages/subscribers/message-notification'
+import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { Notification } from '@open-mercato/core/modules/notifications/data/entities'
+import { Message } from '@open-mercato/core/modules/messages/data/entities'
 
 // Build module list that mirrors enabled modules without catalog/sales/api_keys
 function buildReducedModules(): Module[] {
@@ -408,6 +435,113 @@ describe('Module Decoupling', () => {
         key: 'optional-visit',
         fallbackReason: 'module-unavailable',
       })
+    })
+  })
+
+  describe('7. messages works without optional attachments / notifications modules (#9201)', () => {
+    const messagesModules: Module[] = reducedModules
+      .filter((mod) => mod.id !== 'attachments')
+      .concat({ id: 'messages', setup: { defaultRoleFeatures: { admin: ['messages.*'], employee: ['messages.*'] } } })
+
+    function createMessagesEm(registeredEntities: unknown[]) {
+      return {
+        getMetadata: () => ({ find: (entity: unknown) => (registeredEntities.includes(entity) ? {} : undefined) }),
+        fork() { return this },
+        find: jest.fn(async () => []),
+        findOne: jest.fn(async () => null),
+        create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
+        persist: jest.fn(),
+        flush: jest.fn(async () => {}),
+        nativeDelete: jest.fn(async () => 0),
+        getKysely: jest.fn(() => {
+          throw new Error('relation does not exist')
+        }),
+        transactional: jest.fn(),
+      }
+    }
+
+    const sentPayload = {
+      messageId: 'message-1',
+      senderUserId: 'sender-1',
+      recipientUserIds: ['recipient-1'],
+      sendViaEmail: true,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    }
+
+    beforeEach(() => {
+      jest.clearAllMocks()
+      registerModules(messagesModules)
+    })
+
+    it('registers messages without attachments or notifications', () => {
+      const moduleIds = (tryGetModules() ?? []).map((mod) => mod.id)
+      expect(moduleIds).toContain('messages')
+      expect(moduleIds).not.toContain('attachments')
+      expect(moduleIds).not.toContain('notifications')
+    })
+
+    it('uses the enabled module registry even when ORM metadata contains disabled peers', async () => {
+      const em = createMessagesEm([Message])
+      await expect(isAttachmentsModuleAvailable(em as never)).resolves.toBe(false)
+      await expect(isNotificationsModuleAvailable(em as never)).resolves.toBe(false)
+
+      const fullEm = createMessagesEm([Message, Attachment, Notification])
+      await expect(isAttachmentsModuleAvailable(fullEm as never)).resolves.toBe(false)
+      await expect(isNotificationsModuleAvailable(fullEm as never)).resolves.toBe(false)
+
+      registerModules([...messagesModules, { id: 'attachments' }, { id: 'notifications' }])
+      await expect(isAttachmentsModuleAvailable(fullEm as never)).resolves.toBe(true)
+      await expect(isNotificationsModuleAvailable(fullEm as never)).resolves.toBe(true)
+    })
+
+    it('attachment helpers become empty reads and no-op writes with attachments disabled', async () => {
+      const em = createMessagesEm([Message, Notification])
+
+      await linkAttachmentsToMessage(em as never, 'message-1', ['att-1'], 'org-1', 'tenant-1')
+      await linkLibraryAttachmentsToMessage(em as never, 'message-1', 'library-record', 'org-1', 'tenant-1')
+      await expect(getMessageAttachments(em as never, 'message-1', 'org-1', 'tenant-1')).resolves.toEqual([])
+      await expect(getMessageEmailAttachments(em as never, 'message-1', 'org-1', 'tenant-1')).resolves.toEqual([])
+      await expect(copyAttachmentsForForwardMessages(em as never, ['message-0'], 'message-1', 'tenant-1')).resolves.toBe(0)
+      await expect(
+        deleteMessageAttachmentRows(em as never, { messageId: 'message-1', tenantId: 'tenant-1', organizationId: 'org-1', excludeIds: [] }),
+      ).resolves.toEqual({ deletedCount: 0, purgedSections: [] })
+      await expect(
+        getAttachmentIdsForMessage(em as never, 'message-1', { tenantId: 'tenant-1', organizationId: 'org-1' }),
+      ).resolves.toEqual([])
+
+      expect(em.find).not.toHaveBeenCalled()
+      expect(em.create).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(em.getKysely).not.toHaveBeenCalled()
+      expect(em.transactional).not.toHaveBeenCalled()
+    })
+
+    it('message.sent subscriber skips the in-app notification but still queues email with notifications disabled', async () => {
+      const em = createMessagesEm([Message, Attachment])
+
+      await handleMessageSent(sentPayload, { resolve: <T,>() => em as T })
+
+      expect(mockResolveNotificationService).not.toHaveBeenCalled()
+      expect(mockCreateBatch).not.toHaveBeenCalled()
+      expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'recipient',
+        messageId: 'message-1',
+        recipientUserId: 'recipient-1',
+      }))
+    })
+
+    it('message.sent subscriber creates the in-app notification when notifications is enabled', async () => {
+      registerModules([...messagesModules, { id: 'notifications' }])
+      const em = createMessagesEm([Message, Attachment, Notification])
+
+      await handleMessageSent(sentPayload, { resolve: <T,>() => em as T })
+
+      expect(mockCreateBatch).toHaveBeenCalledWith(
+        expect.objectContaining({ recipientUserIds: ['recipient-1'], sourceEntityId: 'message-1' }),
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+      expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ type: 'recipient', recipientUserId: 'recipient-1' }))
     })
   })
 })

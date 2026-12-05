@@ -34,6 +34,23 @@ const FORBIDDEN_FEATURE_MESSAGE_FALLBACKS: Record<string, string> = {
   'wms.import': "You don't have permission to import inventory.",
 }
 
+const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
+  lot_required: {
+    key: 'wms.backend.inventory.receive.errors.lotRequired',
+    fallback: 'Lot number is required for this variant.',
+  },
+  serial_required: {
+    key: 'wms.backend.inventory.receive.errors.serialRequired',
+    fallback: 'Serial number is required for this variant.',
+  },
+}
+
+function resolveErrorCodeMessage(rawMessage: string, t?: TranslateFn): string | null {
+  const entry = ERROR_CODE_MESSAGES[rawMessage]
+  if (!entry) return null
+  return t ? t(entry.key, entry.fallback) : entry.fallback
+}
+
 /**
  * Maps WMS command error codes (the `error` field of the response body, copied
  * onto the thrown error by `raiseCrudError`) to translated operator messages so
@@ -147,5 +164,9 @@ export function flashMutationError(error: unknown, fallbackMessage: string, t?: 
   // over flashing the untranslated server token.
   const rawMessage = error instanceof Error ? error.message.trim() : ''
   const isGenericForbidden = rawMessage.length === 0 || /^forbidden$/i.test(rawMessage)
-  flash(isGenericForbidden ? fallbackMessage : rawMessage, 'error')
+  if (isGenericForbidden) {
+    flash(fallbackMessage, 'error')
+    return
+  }
+  flash(resolveErrorCodeMessage(rawMessage, t) ?? rawMessage, 'error')
 }

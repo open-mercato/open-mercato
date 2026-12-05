@@ -1,6 +1,8 @@
 "use client"
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Card, CardHeader, CardTitle, CardContent } from '@open-mercato/ui/primitives/card'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -135,11 +137,17 @@ function LogSparkline({ counts, className }: { counts: number[]; className?: str
 }
 
 export default function IntegrationsMarketplacePage() {
+  const initialCategory = useSearchParams()?.get('category')
   const [data, setData] = React.useState<ListResponse | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
-  const [searchInput, setSearchInput] = React.useState('')
-  const [debouncedSearch, setDebouncedSearch] = React.useState('')
-  const [filterValues, setFilterValues] = React.useState<FilterValues>({})
+  const [debouncedSearch, setDebouncedSearch] = useUrlSearchState()
+  const [searchInput, setSearchInput] = React.useState(debouncedSearch)
+  const appliedSearchRef = React.useRef(debouncedSearch)
+  const [filterValues, setFilterValues] = React.useState<FilterValues>(() =>
+    INTEGRATION_MARKETPLACE_CATEGORIES.some((category) => category === initialCategory)
+      ? normalizeIntegrationMarketplaceFilterValues({ category: initialCategory })
+      : {},
+  )
   const [sortField, setSortField] = React.useState<'title' | 'category' | 'enabledAt' | 'healthStatus'>('title')
   const [sortOrder, setSortOrder] = React.useState<'asc' | 'desc'>('asc')
   const [page, setPage] = React.useState(1)
@@ -151,9 +159,19 @@ export default function IntegrationsMarketplacePage() {
   })
 
   React.useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(searchInput.trim()), 300)
+    if (debouncedSearch === appliedSearchRef.current) return
+    appliedSearchRef.current = debouncedSearch
+    setSearchInput(debouncedSearch)
+  }, [debouncedSearch])
+
+  React.useEffect(() => {
+    const timer = setTimeout(() => {
+      const next = searchInput.trim()
+      appliedSearchRef.current = next
+      setDebouncedSearch(next)
+    }, 300)
     return () => clearTimeout(timer)
-  }, [searchInput])
+  }, [searchInput, setDebouncedSearch])
 
   const selectedCategory = React.useMemo(() => getIntegrationMarketplaceCategory(filterValues), [filterValues])
 

@@ -1,5 +1,8 @@
-import { asValue } from 'awilix'
+import { asFunction, asValue } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
+import { getRequestScopeContainer, runInRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { registerEmailTransport } from '@open-mercato/shared/lib/email/transport'
 import {
   CommunicationChannel,
@@ -15,8 +18,9 @@ import { sendAsUser } from './lib/send-as-user'
 import { isSystemEmailTransportConfigured, sendSystemEmail } from './lib/system-email'
 import { resolveChannelTypeSafely } from './lib/resolve-channel-type'
 import { resolveChannelThreadAccessSafely } from './lib/channel-thread-access'
+import { createChannelFolderCursorStore } from './lib/channel-folder-cursor-store'
 
-export function register(container: AppContainer) {
+function registerLegacy(container: AppContainer) {
   // Test-only: register the network-free stub channel adapter when
   // `OM_ENABLE_TEST_CHANNEL_SEEDING` is set (no-op in production). Lets the
   // integration harness connect a channel + complete the outbound send chain.
@@ -28,6 +32,10 @@ export function register(container: AppContainer) {
     isConfigured: isSystemEmailTransportConfigured,
   })
 
+  registerServices(container)
+}
+
+function registerServices(container: AppContainer) {
   container.register({
     // Entity class registrations (for EntityManager lookups by string)
     CommunicationChannel: asValue(CommunicationChannel),
@@ -41,6 +49,7 @@ export function register(container: AppContainer) {
     // the auth-less webhook route resolves the same registry as DI consumers.
     // See lib/adapter-registry-singleton.ts.
     channelAdapterRegistry: asValue(getChannelAdapterRegistry()),
+    channelFolderCursorStore: asFunction(({ em }: { em: EntityManager }) => createChannelFolderCursorStore(em)).scoped().proxy(),
 
     // In-process send-as-user facade. Cross-module callers (e.g. the customers
     // compose route) resolve this instead of making an HTTP self-call.
@@ -62,3 +71,30 @@ export function register(container: AppContainer) {
     communicationChannelsResolveChannelThreadAccess: asValue(resolveChannelThreadAccessSafely),
   })
 }
+
+
+async function sendFromCurrentCaller(payload: Parameters<typeof sendSystemEmail>[1]): Promise<void> {
+  const active = getRequestScopeContainer()
+  if (active) return sendSystemEmail(active as AppContainer, payload)
+  return runInRequestScope(async () => {
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+    const caller = await createRequestContainer()
+    try {
+      await sendSystemEmail(caller, payload)
+    } finally {
+      await caller.dispose()
+    }
+  })
+}
+
+export const register = defineProcessDiRegistrar((container: AppContainer) => {
+  registerServices(container)
+  registerProcessActivation(container, () => {
+    ensureTestSeedAdapterRegistered()
+    registerEmailTransport({
+      id: 'communication_channels',
+      send: sendFromCurrentCaller,
+      isConfigured: isSystemEmailTransportConfigured,
+    })
+  })
+}, { legacy: registerLegacy })
