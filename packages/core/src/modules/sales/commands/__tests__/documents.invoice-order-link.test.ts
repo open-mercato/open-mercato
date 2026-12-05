@@ -51,7 +51,6 @@ function buildInput(extra: Record<string, unknown> = {}) {
   return {
     organizationId: TEST_ORG_ID,
     tenantId: TEST_TENANT_ID,
-    invoiceNumber: 'INV-1',
     currencyCode: 'USD',
     ...extra,
   }
