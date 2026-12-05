@@ -155,11 +155,11 @@ describe('TenantDataEncryptionService.getWriteDek', () => {
     expect(kms.createTenantDek).not.toHaveBeenCalled()
   })
 
-  it('propagates a throwing lookup without provisioning', async () => {
+  it('propagates a throwing lookup as EncryptionUnavailableError without provisioning', async () => {
     const failure = new Error('[internal] lookup failed')
     const kms = singleKeyKms({ getTenantDek: jest.fn(async () => { throw failure }) })
     const service = new TenantDataEncryptionService({} as never, { kms, isolatedKeyCache: true })
-    await expect(service.getWriteDek('tenant-throw')).rejects.toBe(failure)
+    await expect(service.getWriteDek('tenant-throw')).rejects.toMatchObject({ status: 503, cause: failure })
     expect(kms.createTenantDek).not.toHaveBeenCalled()
   })
 

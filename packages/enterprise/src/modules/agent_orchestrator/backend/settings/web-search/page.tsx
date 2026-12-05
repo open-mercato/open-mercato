@@ -89,6 +89,8 @@ type SettingsResponse = {
   installed?: InstalledAdapter[]
   /** False when this deployment has no key to encrypt stored credentials with. */
   secretsEncrypted?: boolean
+  /** What a save does with a credential when no key can be found or created. */
+  secretsWithoutKey?: 'plaintext' | 'refused'
 }
 
 type AdapterOptions = Record<string, Record<string, unknown>>
@@ -327,6 +329,7 @@ export default function WebSearchSettingsPage() {
   const [adapterOptions, setAdapterOptions] = React.useState<AdapterOptions>({})
   const [guardrails, setGuardrails] = React.useState<Guardrails | null>(null)
   const [secretsEncrypted, setSecretsEncrypted] = React.useState(true)
+  const [secretsRefusedWithoutKey, setSecretsRefusedWithoutKey] = React.useState(false)
 
   const writableGuardrails = React.useMemo(
     () => (guardrails ? toWritableGuardrails(guardrails) : null),
@@ -360,6 +363,7 @@ export default function WebSearchSettingsPage() {
       setSource(next.source)
       setGuardrails(next.guardrails)
       setSecretsEncrypted(next.secretsEncrypted !== false)
+      setSecretsRefusedWithoutKey(next.secretsWithoutKey === 'refused')
       const mergedAdapters = mergeAdapters(next.policy, adapters)
       setPolicy({ ...next.policy, adapters: mergedAdapters })
       setBaseline({
@@ -437,11 +441,9 @@ export default function WebSearchSettingsPage() {
         operation: async () => {
           const call = await apiCall<{ error?: unknown }>(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(patch) })
           if (!call.ok) {
-            const serverMessage = call.result?.error
+            const serverMessage = typeof call.result?.error === 'string' ? call.result.error.trim() : ''
             flash(
-              typeof serverMessage === 'string' && serverMessage
-                ? serverMessage
-                : t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'),
+              serverMessage || t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'),
               'error',
             )
             return
@@ -701,10 +703,15 @@ export default function WebSearchSettingsPage() {
                 encryption cannot. */}
             {!secretsEncrypted ? (
               <p className="mb-3 rounded-md bg-status-warning-bg px-3 py-2 text-xs text-status-warning-text">
-                {t(
-                  'agent_orchestrator.settings.webSearch.secretsPlaintext',
-                  'Tenant data encryption is not available on this deployment, so adapter API keys are stored unencrypted. Enable it before saving a production key.',
-                )}
+                {secretsRefusedWithoutKey
+                  ? t(
+                      'agent_orchestrator.settings.webSearch.secretsRefusedWithoutKey',
+                      'No tenant encryption key is available right now. Saving an adapter API key encrypts it if a key can be created and is refused otherwise; it is never stored unencrypted. Settings without a key can still be saved.',
+                    )
+                  : t(
+                      'agent_orchestrator.settings.webSearch.secretsPlaintext',
+                      'Tenant data encryption is not available on this deployment, so adapter API keys are stored unencrypted. Enable it before saving a production key.',
+                    )}
               </p>
             ) : null}
             {policy.adapters.length === 0 ? (
