@@ -61,7 +61,7 @@ Ship Phase 1 of the spec: the shared "reserved version zero" contract, the first
 
 - [x] 2.1 Command-level check, collision mapping, updatedAt in response, server tests — da7766e8a7
 - [x] 2.2 Override card uses the upsert header and adopts the saved version, client test — 67725c2e9c
-- [ ] 2.3 Integration test for the stale first save
+- [x] 2.3 Integration test for the stale first save — 8b2ba7efbe
 
 ### Phase 3: Documentation
 
