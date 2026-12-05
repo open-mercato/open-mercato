@@ -2,16 +2,27 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CustomerSettings, type CustomerAddressFormat } from '../data/entities'
 import {
   customerDictionarySortModesUpsertSchema,
+  customerFreeMailDomainsUpsertSchema,
   customerSettingsUpsertSchema,
   customerStuckThresholdUpsertSchema,
   type CustomerDictionarySortModesUpsertInput,
+  type CustomerFreeMailDomainsUpsertInput,
   type CustomerSettingsUpsertInput,
   type CustomerStuckThresholdUpsertInput,
 } from '../data/validators'
-import { ensureOrganizationScope, ensureTenantScope } from './shared'
+import {
+  validateFreeMailDomainLists,
+  type FreeMailDomainListIssue,
+  type FreeMailDomainOverrides,
+} from '../lib/freeMailDomains'
+import { writeFreeMailDomainOverrides } from '../lib/freeMailDomainSettingsStore'
+import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
 
 /**
  * Tenant-scoped settings lookup. `CustomerSettings` carries no encrypted columns today
@@ -153,3 +164,124 @@ const saveDictionarySortModesCommand: CommandHandler<
 }
 
 registerCommand(saveDictionarySortModesCommand)
+
+export const FREE_MAIL_DOMAINS_RESOURCE_KIND = 'customers.settings.free_mail_domains'
+
+export type FreeMailDomainsSnapshot = {
+  tenantId: string
+  organizationId: string
+  overrides: FreeMailDomainOverrides | null
+}
+
+type FreeMailDomainsUndoPayload = {
+  before?: FreeMailDomainsSnapshot | null
+  after?: FreeMailDomainsSnapshot | null
+}
+
+export type SaveFreeMailDomainsResult = {
+  tenantId: string
+  organizationId: string
+  overrides: FreeMailDomainOverrides
+  before: FreeMailDomainOverrides | null
+}
+
+const FREE_MAIL_DOMAIN_ISSUE_MESSAGES: Record<FreeMailDomainListIssue['code'], { key: string; fallback: string }> = {
+  invalid_domain: {
+    key: 'customers.settings.freeMailDomains.invalidDomain',
+    fallback: 'Enter a valid domain name, for example example.com',
+  },
+  not_a_default: {
+    key: 'customers.settings.freeMailDomains.notADefault',
+    fallback: 'Only domains from the default list can be excluded',
+  },
+}
+
+async function throwFreeMailDomainIssues(issues: FreeMailDomainListIssue[]): Promise<never> {
+  const { translate } = await resolveTranslations()
+  const fieldErrors: Record<string, string> = {}
+  for (const issue of issues) {
+    const message = FREE_MAIL_DOMAIN_ISSUE_MESSAGES[issue.code]
+    fieldErrors[`${issue.list}.${issue.index}`] = translate(message.key, message.fallback)
+  }
+  throw new CrudHttpError(400, {
+    error: translate('customers.errors.validationFailed', 'Validation failed'),
+    fieldErrors,
+  })
+}
+
+const saveFreeMailDomainsCommand: CommandHandler<CustomerFreeMailDomainsUpsertInput, SaveFreeMailDomainsResult> = {
+  id: 'customers.settings.save_free_mail_domains',
+  async execute(rawInput, ctx) {
+    const input = customerFreeMailDomainsUpsertSchema.parse(rawInput)
+    ensureTenantScope(ctx, input.tenantId)
+    ensureOrganizationScope(ctx, input.organizationId)
+
+    const { lists, issues } = validateFreeMailDomainLists({
+      additional: input.additional,
+      excluded: input.excluded,
+    })
+    if (issues.length > 0) await throwFreeMailDomainIssues(issues)
+
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const { before, stored } = await writeFreeMailDomainOverrides(em, {
+      ...scope,
+      overrides: lists,
+      assertVersion: (current) => enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: FREE_MAIL_DOMAINS_RESOURCE_KIND,
+        resourceId: input.organizationId,
+        current,
+        request: ctx.request ?? null,
+      }),
+    })
+
+    return { ...scope, overrides: stored, before }
+  },
+  captureAfter(_input, result) {
+    const after: FreeMailDomainsSnapshot = {
+      tenantId: result.tenantId,
+      organizationId: result.organizationId,
+      overrides: result.overrides,
+    }
+    return after
+  },
+  async buildLog({ result, snapshots }) {
+    const { translate } = await resolveTranslations()
+    const before: FreeMailDomainsSnapshot = {
+      tenantId: result.tenantId,
+      organizationId: result.organizationId,
+      overrides: result.before,
+    }
+    const after = (snapshots.after as FreeMailDomainsSnapshot | undefined) ?? null
+    return {
+      actionLabel: translate('customers.audit.settings.freeMailDomains.save', 'Save free-mail domains'),
+      resourceKind: FREE_MAIL_DOMAINS_RESOURCE_KIND,
+      resourceId: result.organizationId,
+      tenantId: result.tenantId,
+      organizationId: result.organizationId,
+      snapshotBefore: before,
+      snapshotAfter: after,
+      payload: {
+        undo: { before, after } satisfies FreeMailDomainsUndoPayload,
+      },
+    }
+  },
+  async undo({ logEntry, ctx }) {
+    const payload = extractUndoPayload<FreeMailDomainsUndoPayload>(logEntry)
+    const before = payload?.before ?? null
+    if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await writeFreeMailDomainOverrides(em, {
+      tenantId: before.tenantId,
+      organizationId: before.organizationId,
+      overrides: {
+        additional: before.overrides?.additional ?? [],
+        excluded: before.overrides?.excluded ?? [],
+      },
+    })
+  },
+}
+
+registerCommand(saveFreeMailDomainsCommand)
