@@ -22,7 +22,8 @@ import {
   CustomerUserRole,
   CustomerUserSession,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
-import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
+import { CUSTOMER_JWT_AUDIENCE, CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
+import { verifyAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
@@ -232,6 +233,7 @@ describeWithPostgres('portal login on a Vault-only instance during a Vault outag
 
   it.each(['hang', '5xx'] as const)('signs a customer in with a cold key cache while Vault is %s', async (mode) => {
     vault?.setMode(mode)
+    clearSharedKeyCaches()
     const outage = await startAppProcess()
     const connection = outage.orm.em.getConnection()
     const [{ count: sessionsBefore }] = await connection.execute('select count(*)::int as count from customer_user_sessions where user_id = ?', [userId])
@@ -240,7 +242,17 @@ describeWithPostgres('portal login on a Vault-only instance during a Vault outag
     const wrongPassword = await POST(loginRequest('Wrong#Password1'))
 
     expect(signedIn.status).toBe(200)
-    expect(await signedIn.json()).toMatchObject({ ok: true })
+    const body = await signedIn.json()
+    expect(body).toMatchObject({ ok: true, user: { email: EMAIL, displayName: '' } })
+    const [storedRow] = await connection.execute('select email, display_name from customer_users where id = ?', [userId])
+    const sealedValues = [String(storedRow.email), String(storedRow.display_name)]
+    const jwt = /customer_auth_token=([^;]+)/.exec(signedIn.headers.get('set-cookie') ?? '')?.[1] ?? ''
+    const claims = verifyAudienceJwt(CUSTOMER_JWT_AUDIENCE, jwt)
+    expect(claims).toMatchObject({ email: '', displayName: '' })
+    for (const sealed of sealedValues) {
+      expect(JSON.stringify(body)).not.toContain(sealed)
+      expect(JSON.stringify(claims)).not.toContain(sealed)
+    }
     expect(wrongPassword.status).toBe(401)
     const [{ count: sessionsAfter }] = await connection.execute('select count(*)::int as count from customer_user_sessions where user_id = ?', [userId])
     expect(Number(sessionsAfter) - Number(sessionsBefore)).toBe(1)
