@@ -418,6 +418,8 @@ async function loadEffectiveProfileForVariant(
      where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
      limit 1`,
     [catalogVariantId, scope.organizationId, scope.tenantId],
+    'all',
+    em.getTransactionContext(),
   )
   const catalogProductId = rows[0]?.product_id
   if (!catalogProductId) return null
@@ -674,7 +676,7 @@ async function resolveReservationStrategy(
   input: InventoryReservationCreateInput,
   scope: Scope,
 ): Promise<InventoryStrategy> {
-  const profile = await loadProfileForVariant(em, ctx, input.catalogVariantId, scope)
+  const profile = await loadEffectiveProfileForVariant(em, ctx, input.catalogVariantId, scope)
   return resolveReservationStrategyFromProfile(profile, input.strategy)
 }
 
@@ -1502,6 +1504,9 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
  * Used by `wms.inventory.receive` and by ASN QC-pass receive so stock + line
  * qty + putaway can share one transactional boundary (nested commandBus
  * receives cannot participate in the ASN row lock).
+ * An idempotent replay returns the original movement before the tracking
+ * policy is re-checked, so a receipt accepted before the profile started
+ * requiring lot/serial data can still be retried with the same identity.
  */
 export type InventoryReceiveMutationResult = {
   movementId: string
@@ -1530,12 +1535,8 @@ export async function applyInventoryReceiveInTransaction(
   if (locationWarehouseId !== input.warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
-  const profile = await loadProfileForVariant(trx, ctx, input.catalogVariantId, scope)
+  const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
   const resolvedLotId = await resolveReceiveLotId(trx, ctx, scope, input)
-  enforceInventoryTrackingRequirements(profile, {
-    lotId: resolvedLotId ?? null,
-    serialNumber: input.serialNumber ?? null,
-  })
   const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
     warehouseId: input.warehouseId,
     locationId: input.locationId,
@@ -1594,6 +1595,10 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
+  enforceInventoryTrackingRequirements(profile, {
+    lotId: resolvedLotId ?? null,
+    serialNumber: input.serialNumber ?? null,
+  })
   // Persist movement before bumping balance so a unique-constraint replay cannot
   // leave an inflated on-hand and still report idempotentReplay: false.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
