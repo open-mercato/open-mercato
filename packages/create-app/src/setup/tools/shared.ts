@@ -274,6 +274,12 @@ export function finalizeHarnessManifest(config: AgenticConfig, selectedTools: st
       paths.add(join(targetDir, '.cursor', 'hooks', 'gate-evidence.mjs'))
     }
   }
+  if (selectedTools.includes('github-copilot')) {
+    paths.add(join(targetDir, '.github', 'copilot-instructions.md'))
+    paths.add(join(targetDir, '.github', 'instructions', 'entity-guard.instructions.md'))
+    paths.add(join(targetDir, '.github', 'instructions', 'generated-guard.instructions.md'))
+    paths.add(join(targetDir, '.vscode', 'mcp.json.example'))
+  }
 
   const manifestPath = join(targetDir, '.ai', 'harness', 'manifest.json')
   const externalSkills = externalSkillNames(targetDir)

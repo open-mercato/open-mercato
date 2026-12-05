@@ -522,6 +522,11 @@ function finalizeHarnessManifest(config: AgenticConfig, selectedTools: string[])
       paths.add(join(targetDir, '.cursor', 'hooks', 'gate-evidence.mjs'))
     }
   }
+  if (selectedTools.includes('github-copilot')) {
+    for (const relativePath of GITHUB_COPILOT_HARNESS_FILES) {
+      paths.add(join(targetDir, relativePath))
+    }
+  }
   const manifestPath = join(targetDir, '.ai', 'harness', 'manifest.json')
   const externalSkills = externalSkillNames(targetDir)
   paths.delete(manifestPath)
@@ -844,22 +849,37 @@ const SELECTABLE = TOOLS.filter((t) => t.id !== 'multiple' && t.id !== 'skip')
  */
 const SKILL_MANAGED_AGENT_IDS = ['claude-code', 'codex', 'cursor']
 
+/** Files `generateGithubCopilot` writes, relative to the app root. */
+const GITHUB_COPILOT_HARNESS_FILES = [
+  '.github/copilot-instructions.md',
+  '.github/instructions/entity-guard.instructions.md',
+  '.github/instructions/generated-guard.instructions.md',
+  '.vscode/mcp.json.example',
+]
+const GITHUB_COPILOT_MARKER_FILE = '.github/instructions/entity-guard.instructions.md'
+
 function persistedAgentSelection(targetDir: string): string[] | null {
   const selectableIds = SELECTABLE.map((tool) => tool.id)
+  const manifest = readHarnessManifest(join(targetDir, '.ai', 'harness', 'manifest.json'))
+  const owned = new Set(manifest?.files.map((entry) => entry.path) ?? [])
+  // Copilot is never listed in `agents.ignore` (it is not skill-managed), so
+  // tiers.json cannot say whether the app selected it. Its harness-specific
+  // guard file can; a plain `.github/copilot-instructions.md` may be the user's own.
+  const hasGithubCopilotHarness = owned.has(GITHUB_COPILOT_MARKER_FILE)
+    || existsSync(join(targetDir, GITHUB_COPILOT_MARKER_FILE))
   const tiersPath = join(targetDir, '.ai', 'skills', 'tiers.json')
   try {
     const tiers = JSON.parse(readFileSync(tiersPath, 'utf8')) as { agents?: { ignore?: unknown } }
     if (Array.isArray(tiers.agents?.ignore)
       && tiers.agents.ignore.every((id): id is string => typeof id === 'string')) {
       const ignored = new Set(tiers.agents.ignore)
-      return selectableIds.filter((id) => !ignored.has(id))
+      return selectableIds.filter((id) =>
+        id === 'github-copilot' ? hasGithubCopilotHarness : !ignored.has(id))
     }
   } catch {
     // Fall through to the ownership manifest and existing generated assets.
   }
 
-  const manifest = readHarnessManifest(join(targetDir, '.ai', 'harness', 'manifest.json'))
-  const owned = new Set(manifest?.files.map((entry) => entry.path) ?? [])
   const selected = SELECTABLE.filter((tool) => {
     if (tool.id === 'claude-code') {
       return owned.has('CLAUDE.md') || owned.has('.claude/settings.json')
@@ -868,6 +888,7 @@ function persistedAgentSelection(targetDir: string): string[] | null {
     if (tool.id === 'codex') {
       return owned.has('.codex/mcp.json.example') || existsSync(join(targetDir, '.codex', 'mcp.json.example'))
     }
+    if (tool.id === 'github-copilot') return hasGithubCopilotHarness
     return owned.has('.cursor/hooks.json') || existsSync(join(targetDir, '.cursor', 'hooks.json'))
   }).map((tool) => tool.id)
   return selected.length > 0 ? selected : null
