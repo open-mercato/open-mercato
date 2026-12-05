@@ -141,9 +141,16 @@ describe('WAIT_FOR_CONDITION', () => {
   let mockExecuteWorkflow: jest.Mock
   let mockCompleteWorkflow: jest.Mock
   let mockContainer: any
+  let mockClaimSql: jest.Mock
+  let mockLockSql: jest.Mock
+  let mockTransactional: jest.Mock
 
   beforeEach(() => {
     jest.clearAllMocks()
+
+    mockClaimSql = jest.fn().mockResolvedValue({ affectedRows: 1 } as never)
+    mockLockSql = jest.fn().mockResolvedValue([] as never)
+    mockTransactional = jest.fn(async (callback: any) => callback(mockEm))
 
     mockEm = {
       findOne: jest.fn(),
@@ -155,7 +162,10 @@ describe('WAIT_FOR_CONDITION', () => {
       persistAndFlush: jest.fn(),
       flush: jest.fn(),
       nativeUpdate: jest.fn().mockResolvedValue(1),
-      execute: jest.fn().mockResolvedValue({ affectedRows: 1 }),
+      execute: jest.fn((sql: string, ...rest: unknown[]) =>
+        /\bfor update\b/.test(sql) ? mockLockSql(sql, ...rest) : mockClaimSql(sql, ...rest)
+      ),
+      transactional: mockTransactional,
     } as any
 
     mockExitStep = jest.fn().mockResolvedValue(undefined)
@@ -647,7 +657,7 @@ describe('WAIT_FOR_CONDITION', () => {
       })
 
       expect(result.outcome).toBe('met')
-      const [claimSql, claimParams] = (mockEm as any).execute.mock.calls[0]
+      const [claimSql, claimParams] = mockClaimSql.mock.calls[0]
       expect(claimSql).toMatch(/update workflow_branch_instances/)
       expect(claimSql).toMatch(/status = 'PAUSED'/)
       expect(claimSql).toMatch(/status in \('RUNNING', 'PAUSED', 'FORKED'\)/)
@@ -787,7 +797,7 @@ describe('WAIT_FOR_CONDITION', () => {
       })
 
       expect(result.outcome).toBe('met')
-      const [claimSql, claimParams] = (mockEm as any).execute.mock.calls[0]
+      const [claimSql, claimParams] = mockClaimSql.mock.calls[0]
       expect(claimSql).toMatch(/update workflow_instances\s+set status = 'RUNNING'/)
       expect(claimSql).toMatch(/status = 'PAUSED' and current_step_id = \?/)
       expect(claimSql).toMatch(/from step_instances[\s\S]*status = 'ACTIVE'/)
@@ -796,7 +806,7 @@ describe('WAIT_FOR_CONDITION', () => {
       )
       expect(seen.transition).toBe('RUNNING')
       expect(seen.workflow).toBe('RUNNING')
-      expect(((mockEm as any).execute as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      expect(mockClaimSql.mock.invocationCallOrder[0]).toBeLessThan(
         mockExecuteTransition.mock.invocationCallOrder[0]
       )
     })
@@ -819,7 +829,7 @@ describe('WAIT_FOR_CONDITION', () => {
       })
 
       expect(result.outcome).toBe('timed_out')
-      expect((mockEm as any).execute.mock.calls[0][0]).toMatch(/set status = 'RUNNING'/)
+      expect(mockClaimSql.mock.calls[0][0]).toMatch(/set status = 'RUNNING'/)
       expect(seen.transition).toBe('RUNNING')
       expect(seen.workflow).toBe('RUNNING')
     })
@@ -842,7 +852,7 @@ describe('WAIT_FOR_CONDITION', () => {
     test('a concurrent wake that lost the claim neither transitions nor re-enters the executor', async () => {
       const instance = makeInstance({ status: 'PAUSED', context: { payment: { status: 'captured' } } } as any)
       primeLookups(instance, makeDefinition({ condition: paymentCapturedCondition, timeout: 'PT30M' }))
-      ;((mockEm as any).execute as jest.Mock).mockResolvedValueOnce({ affectedRows: 0 } as never)
+      ;mockClaimSql.mockResolvedValueOnce({ affectedRows: 0 } as never)
 
       await evaluateWaitCondition(mockEm, mockContainer, {
         instanceId,
@@ -907,7 +917,7 @@ describe('WAIT_FOR_CONDITION', () => {
       expect(mockCompleteWorkflow).not.toHaveBeenCalled()
       expect(mockEm.flush).not.toHaveBeenCalled()
       expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
-      expect((mockEm as any).execute).toHaveBeenCalledTimes(1)
+      expect(mockClaimSql).toHaveBeenCalledTimes(1)
       expect(stepInstance.status).toBe('ACTIVE')
       expect(stepInstance.exitedAt).toBeUndefined()
       expect(instance.status).toBe('PAUSED')
@@ -937,7 +947,7 @@ describe('WAIT_FOR_CONDITION', () => {
       )
       const eventTypes = mockLogWorkflowEvent.mock.calls.map(([, event]) => (event as any).eventType)
       expect(eventTypes).toContain('CONDITION_MET')
-      const claimOrder = ((mockEm as any).execute as jest.Mock).mock.invocationCallOrder[0]
+      const claimOrder = mockClaimSql.mock.invocationCallOrder[0]
       expect(claimOrder).toBeLessThan(mockLogWorkflowEvent.mock.invocationCallOrder[0])
       expect(claimOrder).toBeLessThan(mockEmitWorkflowsEvent.mock.invocationCallOrder[0])
     })
@@ -946,7 +956,7 @@ describe('WAIT_FOR_CONDITION', () => {
       const instance = makeInstance({ status: 'PAUSED', context: { payment: { status: 'captured' } } } as any)
       const stepInstance = makeStepInstance()
       primePoll(instance, stepInstance, milestoneDefinition({ condition: paymentCapturedCondition, timeout: 'PT30M' }))
-      ;((mockEm as any).execute as jest.Mock).mockResolvedValueOnce(lostClaim as never)
+      ;mockClaimSql.mockResolvedValueOnce(lostClaim as never)
 
       const result = await evaluateWaitCondition(mockEm, mockContainer, {
         instanceId,
@@ -965,7 +975,7 @@ describe('WAIT_FOR_CONDITION', () => {
       const instance = makeInstance({ status: 'PAUSED', context: { payment: { status: 'captured' } } } as any)
       const stepInstance = makeStepInstance()
       primePoll(instance, stepInstance, milestoneDefinition({ condition: paymentCapturedCondition, timeout: 'PT30M' }))
-      ;((mockEm as any).execute as jest.Mock).mockImplementationOnce(async (sql: string) => {
+      ;mockClaimSql.mockImplementationOnce(async (sql: string) => {
         expect(sql).toMatch(/status = 'PAUSED'/)
         return lostClaim
       })
@@ -991,7 +1001,7 @@ describe('WAIT_FOR_CONDITION', () => {
         stepInstance,
         milestoneDefinition({ condition: paymentCapturedCondition, timeout: 'PT30M', onTimeout: 'CONTINUE' })
       )
-      ;((mockEm as any).execute as jest.Mock).mockResolvedValueOnce(lostClaim as never)
+      ;mockClaimSql.mockResolvedValueOnce(lostClaim as never)
 
       const result = await evaluateWaitCondition(mockEm, mockContainer, {
         instanceId,
@@ -1014,7 +1024,7 @@ describe('WAIT_FOR_CONDITION', () => {
         stepInstance,
         milestoneDefinition({ condition: paymentCapturedCondition, timeout: 'PT30M', onTimeout: 'FAIL' })
       )
-      ;((mockEm as any).execute as jest.Mock).mockResolvedValueOnce(lostClaim as never)
+      ;mockClaimSql.mockResolvedValueOnce(lostClaim as never)
 
       const result = await evaluateWaitCondition(mockEm, mockContainer, {
         instanceId,
@@ -1033,7 +1043,7 @@ describe('WAIT_FOR_CONDITION', () => {
       const instance = makeInstance({ status: 'PAUSED', context: { payment: { status: 'captured' } } } as any)
       const stepInstance = makeStepInstance()
       primeWake(instance, stepInstance, milestoneDefinition({ condition: paymentCapturedCondition, timeout: 'PT30M' }))
-      ;((mockEm as any).execute as jest.Mock).mockResolvedValueOnce(lostClaim as never)
+      ;mockClaimSql.mockResolvedValueOnce(lostClaim as never)
 
       const result = await wakeConditionWaiters(mockEm, mockContainer, { instanceId, tenantId, organizationId })
 
@@ -1056,7 +1066,7 @@ describe('WAIT_FOR_CONDITION', () => {
         milestoneDefinition({ condition: paymentCapturedCondition, timeout: 'PT30M' }, transitions as unknown[])
       )
       mockFindValidTransitions.mockResolvedValue([{ transition: null, isValid: false }])
-      ;((mockEm as any).execute as jest.Mock).mockResolvedValueOnce(lostClaim as never)
+      ;mockClaimSql.mockResolvedValueOnce(lostClaim as never)
 
       const lost = await evaluateWaitCondition(mockEm, mockContainer, {
         instanceId,
@@ -1104,7 +1114,7 @@ describe('WAIT_FOR_CONDITION', () => {
       ;(mockEm.findOne as jest.Mock).mockImplementation(async (entity: any) =>
         entity?.name === 'WorkflowBranchInstance' ? branch : null
       )
-      ;((mockEm as any).execute as jest.Mock).mockResolvedValueOnce(lostClaim as never)
+      ;mockClaimSql.mockResolvedValueOnce(lostClaim as never)
 
       const result = await evaluateWaitCondition(mockEm, mockContainer, {
         instanceId,
@@ -1126,7 +1136,7 @@ describe('WAIT_FOR_CONDITION', () => {
       expect(stepInstance.status).toBe('ACTIVE')
     })
 
-    test('hands the wait back when resuming fails before the step was exited', async () => {
+    test('a failure before the step outcome commits rolls the claim back with it, writing no release', async () => {
       const instance = makeInstance({ status: 'PAUSED', context: { payment: { status: 'captured' } } } as any)
       const stepInstance = makeStepInstance()
       primePoll(instance, stepInstance, makeDefinition({ condition: paymentCapturedCondition, timeout: 'PT30M' }))
@@ -1143,12 +1153,11 @@ describe('WAIT_FOR_CONDITION', () => {
         })
       ).rejects.toThrow('event store down')
 
-      const calls = ((mockEm as any).execute as jest.Mock).mock.calls
-      expect(calls).toHaveLength(2)
-      expect(calls[1][0]).toMatch(/set status = 'PAUSED'/)
-      expect(calls[1][0]).toMatch(/status = 'RUNNING' and current_step_id = \?/)
-      expect(calls[1][0]).toMatch(/from step_instances[\s\S]*status = 'ACTIVE'/)
-      expect(instance.status).toBe('PAUSED')
+      expect(mockTransactional).toHaveBeenCalledTimes(1)
+      await expect(mockTransactional.mock.results[0].value).rejects.toThrow('event store down')
+      expect(mockLockSql).toHaveBeenCalledTimes(1)
+      expect(mockClaimSql).toHaveBeenCalledTimes(1)
+      expect(mockClaimSql.mock.calls[0][0]).not.toMatch(/set status = 'PAUSED'/)
       expect(mockExitStep).not.toHaveBeenCalled()
       expect(mockExecuteTransition).not.toHaveBeenCalled()
     })
@@ -1170,9 +1179,157 @@ describe('WAIT_FOR_CONDITION', () => {
         })
       ).rejects.toThrow('transition blew up')
 
-      expect((mockEm as any).execute).toHaveBeenCalledTimes(1)
+      expect(mockClaimSql).toHaveBeenCalledTimes(1)
       expect(stepInstance.status).toBe('COMPLETED')
       expect(instance.status).toBe('RUNNING')
+    })
+  })
+  describe('the claim and the step outcome are one transaction (#9866 review)', () => {
+    const futureDeadline = () => new Date(Date.now() + 20 * 60 * 1000).toISOString()
+    const pastDeadline = () => new Date(Date.now() - 1000).toISOString()
+    let inTransaction = false
+    const seenInTransaction: Record<string, boolean[]> = {}
+
+    function record(name: string) {
+      ;(seenInTransaction[name] ??= []).push(inTransaction)
+    }
+
+    beforeEach(() => {
+      mockFindOneWithDecryption.mockReset()
+      mockFindWithDecryption.mockReset()
+      inTransaction = false
+      for (const key of Object.keys(seenInTransaction)) delete seenInTransaction[key]
+      mockTransactional.mockImplementation(async (callback: any) => {
+        inTransaction = true
+        try {
+          return await callback(mockEm)
+        } finally {
+          inTransaction = false
+        }
+      })
+      mockLockSql.mockImplementation(async () => {
+        record('lock')
+        return []
+      })
+      mockClaimSql.mockImplementation(async () => {
+        record('claim')
+        return { affectedRows: 1 }
+      })
+      mockLogWorkflowEvent.mockImplementation(async (_em: any, event: any) => {
+        record(event.eventType)
+        return {} as any
+      })
+      mockExitStep.mockImplementation(async () => record('exitStep'))
+      mockExecuteTransition.mockImplementation(async () => {
+        record('executeTransition')
+        return { success: true }
+      })
+      mockExecuteWorkflow.mockImplementation(async () => {
+        record('executeWorkflow')
+        return {}
+      })
+      mockCompleteWorkflow.mockImplementation(async () => record('completeWorkflow'))
+    })
+
+    function primeBranchPoll(stepInstance: StepInstance, config: Record<string, unknown>) {
+      const branch: any = {
+        id: branchInstanceId,
+        workflowInstanceId: instanceId,
+        status: 'PAUSED',
+        contextNamespace: { payment: { status: 'captured' } },
+        tenantId,
+        organizationId,
+      }
+      mockEm.findOne.mockResolvedValue(branch)
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(makeInstance({ status: 'FORKED', context: {} } as any) as any)
+        .mockResolvedValueOnce(stepInstance as any)
+        .mockResolvedValueOnce(makeDefinition(config) as any)
+      return branch
+    }
+
+    test('a branch waiter is claimed and exited under the instance lock before the executor runs', async () => {
+      const stepInstance = makeStepInstance({ branchInstanceId } as any)
+      primeBranchPoll(stepInstance, { condition: paymentCapturedCondition, timeout: 'PT30M' })
+
+      const result = await evaluateWaitCondition(mockEm, mockContainer, {
+        instanceId,
+        stepInstanceId,
+        branchInstanceId,
+        deadlineAt: futureDeadline(),
+        attempt: 1,
+        tenantId,
+        organizationId,
+      })
+
+      expect(result.outcome).toBe('met')
+      expect(mockLockSql.mock.calls[0][0]).toMatch(/from workflow_instances where id = \? and tenant_id = \? and organization_id = \? for update/)
+      expect(mockLockSql.mock.calls[0][1]).toEqual([instanceId, tenantId, organizationId])
+      expect(seenInTransaction.lock).toEqual([true])
+      expect(seenInTransaction.claim).toEqual([true])
+      expect(seenInTransaction.CONDITION_MET).toEqual([true])
+      expect(seenInTransaction.exitStep).toEqual([true])
+      expect(seenInTransaction.executeWorkflow).toEqual([false])
+      expect(mockLockSql.mock.invocationCallOrder[0]).toBeLessThan(mockClaimSql.mock.invocationCallOrder[0])
+    })
+
+    test('a branch timeout with onTimeout FAIL fails the branch inside the claim transaction', async () => {
+      const stepInstance = makeStepInstance({ branchInstanceId } as any)
+      const branch = primeBranchPoll(stepInstance, { condition: paymentCapturedCondition, timeout: 'PT30M' })
+      branch.contextNamespace = { payment: { status: 'pending' } }
+
+      const result = await evaluateWaitCondition(mockEm, mockContainer, {
+        instanceId,
+        stepInstanceId,
+        branchInstanceId,
+        deadlineAt: pastDeadline(),
+        attempt: 3,
+        tenantId,
+        organizationId,
+      })
+
+      expect(result.outcome).toBe('timed_out')
+      expect(branch.status).toBe('FAILED')
+      expect(stepInstance.status).toBe('FAILED')
+      expect(seenInTransaction.claim).toEqual([true])
+      expect(seenInTransaction.CONDITION_TIMED_OUT).toEqual([true])
+      expect(seenInTransaction.STEP_FAILED).toEqual([true])
+      expect(seenInTransaction.completeWorkflow).toEqual([false])
+      expect(mockExecuteWorkflow).not.toHaveBeenCalled()
+    })
+
+    test('a root waiter commits its exit before the transition runs', async () => {
+      const instance = makeInstance({ status: 'PAUSED', context: { payment: { status: 'captured' } } } as any)
+      mockFindOneWithDecryption.mockResolvedValueOnce(instance as any).mockResolvedValueOnce(
+        makeDefinition({ condition: paymentCapturedCondition, timeout: 'PT30M' }) as any
+      )
+      mockFindWithDecryption.mockResolvedValueOnce([makeStepInstance()] as any)
+
+      const result = await wakeConditionWaiters(mockEm, mockContainer, { instanceId, tenantId, organizationId })
+
+      expect(result.woken).toEqual(['wait_for_payment'])
+      expect(seenInTransaction.claim).toEqual([true])
+      expect(seenInTransaction.exitStep).toEqual([true])
+      expect(seenInTransaction.executeTransition).toEqual([false])
+      expect(seenInTransaction.executeWorkflow).toEqual([false])
+    })
+
+    test('a context wake that fails before exiting leaves nothing to release and reports no woken step', async () => {
+      const instance = makeInstance({ status: 'PAUSED', context: { payment: { status: 'captured' } } } as any)
+      mockFindOneWithDecryption.mockResolvedValueOnce(instance as any).mockResolvedValueOnce(
+        makeDefinition({ condition: paymentCapturedCondition, timeout: 'PT30M' }) as any
+      )
+      mockFindWithDecryption.mockResolvedValueOnce([makeStepInstance()] as any)
+      mockExitStep.mockRejectedValueOnce(new Error('step store down'))
+
+      await expect(
+        wakeConditionWaiters(mockEm, mockContainer, { instanceId, tenantId, organizationId })
+      ).rejects.toThrow('step store down')
+
+      expect(mockClaimSql).toHaveBeenCalledTimes(1)
+      expect(seenInTransaction.claim).toEqual([true])
+      expect(mockExecuteTransition).not.toHaveBeenCalled()
+      expect(mockExecuteWorkflow).not.toHaveBeenCalled()
     })
   })
 })
