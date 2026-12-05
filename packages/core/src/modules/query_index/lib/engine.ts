@@ -174,6 +174,29 @@ type CustomFieldDefRow = {
   updatedAt: unknown
 }
 
+<<<<<<< HEAD
+=======
+function encryptedCustomFieldKeysOf(definitions: CustomFieldDefRow[]): Set<string> {
+  return new Set(definitions.filter((definition) => {
+    const config = definition.configJson
+    return config != null && typeof config === 'object' && 'encrypted' in config && Boolean(config.encrypted)
+  }).map((definition) => definition.key))
+}
+
+function isCustomFieldDefRows(value: unknown): value is CustomFieldDefRow[] {
+  return Array.isArray(value) && value.every((row) =>
+    row !== null
+    && typeof row === 'object'
+    && typeof (row as { entityId?: unknown }).entityId === 'string'
+    && typeof (row as { key?: unknown }).key === 'string')
+}
+
+function isStringPairs(value: unknown): value is Array<[string, string]> {
+  return Array.isArray(value) && value.every((pair) =>
+    Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && typeof pair[1] === 'string')
+}
+
+>>>>>>> 743ef9f0fe (fix(search): untokenizable search term on encrypted fields matches nothing instead of every record (#11748) (#11797))
 /** Operators `buildCfFilterExpression` compiles; anything else yields no predicate. */
 const CF_FILTER_SUPPORTED_OPS = new Set<FilterOp>([
   'eq', 'ne', 'in', 'nin', 'like', 'ilike', 'exists', 'gt', 'gte', 'lt', 'lte', 'overlap', 'noverlap',
@@ -317,8 +340,45 @@ type SearchRuntime = {
    * ILIKE-on-ciphertext that matches nothing.
    */
   encryptedFields?: Set<string> | null
+<<<<<<< HEAD
+=======
+  /**
+   * The same encrypted-field map, resolved whether or not OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
+   * is on. With the switch off every column stays on the token path, but a column this map reports
+   * as plaintext gets the token match ANDed with a folded containment predicate
+   * (lib/search/tokenContainment) so the lossy token rewrite cannot return the wrong record (#5803).
+   * `null`/absent = unknown map: no narrowing, the legacy token-only behavior.
+   */
+  knownEncryptedFields?: Set<string> | null
+  /**
+   * Bare keys of the custom fields whose definition stores them encrypted (`configJson.encrypted`);
+   * custom-field encryption is per definition, not part of the entity encryption map. An empty set
+   * means encryption is off. `null`/absent = unknown: a term too short to tokenize then matches
+   * nothing on a custom field, because an ILIKE on its doc value could be running against ciphertext.
+   */
+  encryptedCustomFieldKeys?: Set<string> | null
+>>>>>>> 743ef9f0fe (fix(search): untokenizable search term on encrypted fields matches nothing instead of every record (#11748) (#11797))
   /** Per-`query()` alias minter for `search_tokens` subqueries (see #2738). */
   mintAlias: () => string
+}
+
+/**
+ * Whether the encrypted-field map KNOWS this field holds ciphertext. Read from
+ * `knownEncryptedFields`, which is resolved regardless of OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS:
+ * a like/ilike on such a field that the token index cannot serve (a term too short to tokenize)
+ * must match nothing, never drop the predicate (#11748).
+ */
+function isKnownEncryptedSearchField(search: SearchRuntime | undefined, field: string): boolean {
+  return search?.knownEncryptedFields != null && isEncryptedLikeField(search.knownEncryptedFields, field)
+}
+
+/**
+ * Whether a custom field is KNOWN to be stored in plaintext, so its index-doc value can answer
+ * a like/ilike the token index cannot serve (a term too short to tokenize) with ILIKE (#11748).
+ */
+function isKnownPlaintextCustomField(search: SearchRuntime | undefined, key: string): boolean {
+  const encrypted = search?.encryptedCustomFieldKeys
+  return encrypted != null && !encrypted.has(key.replace(/^cf[:_]/, ''))
 }
 
 type EncryptionResolver = () => {
@@ -702,6 +762,7 @@ export class HybridQueryEngine implements QueryEngine {
         // fails safe. Passing the request's org instead would silently break encrypted-column
         // search for orgs without their own map. The service caches that union (#5949), and the
         // TTL cache in `resolveEncryptedLikeFieldSet` keeps even the lookup off the request path.
+<<<<<<< HEAD
         try {
           const encryptionService = this.getEncryptionService()
           const readEncryptedFieldNames = encryptionService?.getEncryptedFieldNames?.bind(encryptionService)
@@ -734,6 +795,21 @@ export class HybridQueryEngine implements QueryEngine {
           })
           searchRuntime.encryptedFields = null
         }
+=======
+        searchRuntime.knownEncryptedFields = await this.resolveKnownEncryptedLikeFields(String(entity), opts.tenantId ?? null)
+        searchRuntime.encryptedFields = searchConfig.useIlikeForNonEncryptedFields === true
+          ? searchRuntime.knownEncryptedFields
+          : null
+>>>>>>> 743ef9f0fe (fix(search): untokenizable search term on encrypted fields matches nothing instead of every record (#11748) (#11797))
+      }
+      if (
+        searchRuntime.enabled &&
+        sourceSearchFilters.some((filter) => String(filter.field).startsWith('cf:'))
+      ) {
+        searchRuntime.encryptedCustomFieldKeys = await this.resolveEncryptedCustomFieldKeys(
+          Array.from(new Set(indexSources.map((source) => String(source.entityId)))),
+          opts.tenantId ?? null,
+        )
       }
       const ciphertextSearchWarnings: CiphertextSearchWarning[] = []
       if (searchFilters.length) {
@@ -1180,7 +1256,19 @@ export class HybridQueryEngine implements QueryEngine {
         if (!searchAvailable) return false
 
         const tokens = tokenizeText(String(filter.value), searchConfig)
+<<<<<<< HEAD
         if (!tokens.hashes.length) return false
+=======
+        if (!tokens.hashes.length) {
+          // The joined column falls back to ILIKE, which only answers plaintext. On a column the
+          // joined entity's map KNOWS is encrypted that ILIKE would run against ciphertext, so a
+          // term too short to tokenize matches nothing instead (#11748).
+          const joinedEncrypted = await this.resolveKnownEncryptedLikeFields(String(join.entityId), opts.tenantId ?? null)
+          return joinedEncrypted != null && isEncryptedLikeField(joinedEncrypted, filter.column)
+            ? { applied: true, builder: target.where(sql<boolean>`false`) }
+            : unchanged
+        }
+>>>>>>> 743ef9f0fe (fix(search): untokenizable search term on encrypted fields matches nothing instead of every record (#11748) (#11797))
 
         return this.applySearchTokens(target, {
           entity: String(join.entityId),
@@ -1714,6 +1802,7 @@ export class HybridQueryEngine implements QueryEngine {
   }
 
   /**
+<<<<<<< HEAD
    * Adds a WHERE EXISTS / OR WHERE EXISTS subquery that matches
    * `search_tokens` for the supplied (entity, field) against the
    * provided record id column.
@@ -1722,6 +1811,63 @@ export class HybridQueryEngine implements QueryEngine {
    * non-empty). Caller is responsible for the calling context
    * (direct where vs. inside `eb.or([...])`).
    */
+=======
+   * The entity's encrypted-field map, resolved whether or not OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
+   * is on. `null` = unknown (service unreachable or failing); an empty set = encryption disabled.
+   */
+  private async resolveKnownEncryptedLikeFields(entity: string, tenantId: string | null): Promise<Set<string> | null> {
+    try {
+      const encryptionService = this.getEncryptionService()
+      const readEncryptedFieldNames = encryptionService?.getEncryptedFieldNames?.bind(encryptionService)
+      if (readEncryptedFieldNames) {
+        return await resolveEncryptedLikeFieldSet(
+          () => readEncryptedFieldNames(
+            entity as EntityId,
+            tenantId,
+            null,
+            { ignoreRuntimeHealth: true },
+          ),
+          entity,
+          tenantId,
+        )
+      } else if (isTenantDataEncryptionEnabled()) {
+        // Encryption is on but the service is unreachable (a swallowed DI failure looks
+        // exactly like "no service"): treat the map as UNKNOWN and keep the token rewrite,
+        // rather than guessing "plaintext" and running ILIKE against ciphertext.
+        return null
+      } else {
+        // Encryption disabled: nothing is ciphertext at rest, exact ILIKE is always right.
+        return new Set()
+      }
+    } catch (err) {
+      // The fallback is safe (the old rewrite-everything behavior), but taking it silently
+      // would hide that the gate has stopped working.
+      logger.warn('search: encrypted-field map unavailable; keeping the token rewrite for all columns', {
+        entity,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return null
+    }
+  }
+
+  /**
+   * Bare keys of the custom fields stored encrypted on these entities. An empty set when
+   * encryption is off; `null` when the definitions cannot be read.
+   */
+  private async resolveEncryptedCustomFieldKeys(entityIds: string[], tenantId: string | null): Promise<Set<string> | null> {
+    if (!isTenantDataEncryptionEnabled()) return new Set()
+    try {
+      return encryptedCustomFieldKeysOf(await this.resolveCustomFieldDefs(entityIds, tenantId))
+    } catch (err) {
+      logger.warn('search: custom-field definitions unavailable; short custom-field search terms match nothing', {
+        entity: entityIds,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return null
+    }
+  }
+
+>>>>>>> 743ef9f0fe (fix(search): untokenizable search term on encrypted fields matches nothing instead of every record (#11748) (#11797))
   private applySearchTokens(
     q: AnyBuilder,
     opts: {
@@ -1827,8 +1973,10 @@ export class HybridQueryEngine implements QueryEngine {
    *
    * Returning an expression rather than mutating a builder is what lets OR-grouped
    * cf leaves be combined with the base-column ones inside a single `WHERE`
-   * (#5039). `null` means "no predicate" — an empty search-token set or an
-   * unsupported operator — and callers must treat that as the leaf being absent.
+   * (#5039). `null` means "no predicate" — no index source or an unsupported operator —
+   * and callers must treat that as the leaf being absent. A search term too short to
+   * tokenize is not "absent": it compiles to an ILIKE on a known-plaintext field's doc
+   * value, else to `false` (#11748).
    */
   private buildCfFilterExpression(
     eb: any,
@@ -1846,15 +1994,19 @@ export class HybridQueryEngine implements QueryEngine {
         this.logSearchDebug('search:cf-skip-empty-hashes', {
           entity: sources.map((src) => src.entityId), field: key, value,
         })
-        return null
+        // A term too short to tokenize cannot match through the token index. A custom field known
+        // to be plaintext falls through to the ILIKE on its doc value below; any other one matches
+        // nothing rather than drop the leaf and return every row (#11748).
+        if (!isKnownPlaintextCustomField(search, key)) return sql<boolean>`false`
+      } else {
+        const expression = this.buildMultiSourceSearchExists(eb, sources, key, hashes, search)
+        this.logSearchDebug('search:cf-filter-across', {
+          entity: sources.map((src) => src.entityId),
+          field: key, tokens: tokens.tokens, hashes, applied: expression !== null,
+          tenantId: search.tenantId ?? null, organizationScope: search.organizationScope,
+        })
+        return expression
       }
-      const expression = this.buildMultiSourceSearchExists(eb, sources, key, hashes, search)
-      this.logSearchDebug('search:cf-filter-across', {
-        entity: sources.map((src) => src.entityId),
-        field: key, tokens: tokens.tokens, hashes, applied: expression !== null,
-        tenantId: search.tenantId ?? null, organizationScope: search.organizationScope,
-      })
-      return expression
     }
 
     const textExpr = this.buildCfTextExprSql(key, sources)
@@ -1936,9 +2088,7 @@ export class HybridQueryEngine implements QueryEngine {
     search?: SearchRuntime,
   ): boolean {
     if (!sources.length) return false
-    if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string') {
-      return tokenizeText(String(value), search.config).hashes.length > 0
-    }
+    if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string') return true
     return CF_FILTER_SUPPORTED_OPS.has(op)
   }
 
@@ -1950,15 +2100,7 @@ export class HybridQueryEngine implements QueryEngine {
     sources: IndexDocSource[],
     search?: SearchRuntime
   ): AnyBuilder {
-    if (!this.cfFilterHasPredicate(op, value, sources, search)) {
-      // Preserve the pre-existing behaviour of dropping a leaf we cannot compile.
-      if (sources.length && (op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string') {
-        this.logSearchDebug('search:cf-skip-empty-hashes', {
-          entity: sources.map((src) => src.entityId), field: key, value,
-        })
-      }
-      return builder
-    }
+    if (!this.cfFilterHasPredicate(op, value, sources, search)) return builder
     return builder.where((eb: any) => this.buildCfFilterExpression(eb, key, op, value, sources, search))
   }
 
@@ -2046,10 +2188,9 @@ export class HybridQueryEngine implements QueryEngine {
           tenantId: search.tenantId ?? null, organizationScope: search.organizationScope,
         })
         return applied
-      } else {
-        this.logSearchDebug('search:cf-skip-empty-hashes', { entity: entityType, field: key, value })
       }
-      return q
+      this.logSearchDebug('search:cf-skip-empty-hashes', { entity: entityType, field: key, value })
+      if (!isKnownPlaintextCustomField(search, key)) return q.where(sql<boolean>`false`)
     }
     switch (op) {
       case 'eq':
@@ -2136,10 +2277,9 @@ export class HybridQueryEngine implements QueryEngine {
           tenantId: search.tenantId ?? null, organizationScope: search.organizationScope,
         })
         return applied
-      } else {
-        this.logSearchDebug('search:index-doc-skip-empty-hashes', { entity: entityType, field: key, value })
       }
-      return q
+      this.logSearchDebug('search:index-doc-skip-empty-hashes', { entity: entityType, field: key, value })
+      return isKnownEncryptedSearchField(search, key) ? q.where(sql<boolean>`false`) : q
     }
     switch (op) {
       case 'eq':
@@ -2236,7 +2376,7 @@ export class HybridQueryEngine implements QueryEngine {
       // would widen the whole disjunction to match everything, on exactly the columns ILIKE
       // cannot serve. Every other case (gate off, custom-entity runtime, resolution failure)
       // keeps the legacy predicate-skipping `true`.
-      return searchRuntime?.encryptedFields != null && isEncryptedLikeField(searchRuntime.encryptedFields, fieldName)
+      return isKnownEncryptedSearchField(searchRuntime, fieldName)
         ? sql<boolean>`false`
         : sql<boolean>`true`
     }
@@ -2348,10 +2488,7 @@ export class HybridQueryEngine implements QueryEngine {
       : null
     const definitions = encryptionService ? await this.resolveCustomFieldDefs([entity], opts.tenantId, true) : []
     const resolveKinds = createCustomFieldKindMapResolver(buildCustomFieldKindIndex(definitions))
-    const encryptedKeys = new Set(definitions.filter((definition) => {
-      const config = definition.configJson
-      return config != null && typeof config === 'object' && 'encrypted' in config && Boolean(config.encrypted)
-    }).map((definition) => definition.key))
+    const encryptedKeys = encryptedCustomFieldKeysOf(definitions)
     const isProtected = (field: string) => encryptedKeys.has(field.replace(/^cf[:_]/, ''))
     const plaintextFilters = normalizedFilters.some((filter) => isProtected(filter.field))
     const plaintextSort = (opts.sort ?? []).some((sort) => isProtected(sort.field))
@@ -2376,6 +2513,7 @@ export class HybridQueryEngine implements QueryEngine {
       organizationScope: orgScope,
       tenantId: opts.tenantId ?? null,
       mintAlias: createSearchAliasMinter(),
+      encryptedCustomFieldKeys: encryptionService ? encryptedKeys : isTenantDataEncryptionEnabled() ? null : new Set(),
     }
 
     const applyScope = (q: AnyBuilder): AnyBuilder => {
@@ -3168,7 +3306,7 @@ export class HybridQueryEngine implements QueryEngine {
         // Hashes exist but no usable search source: same reasoning as the no-hash branch below --
         // a KNOWN-encrypted column must fail closed rather than drop the predicate (which would
         // return the full list on exactly the columns ILIKE cannot serve).
-        if (search.encryptedFields != null && isEncryptedLikeField(search.encryptedFields, search.field)) {
+        if (isKnownEncryptedSearchField(search, search.field)) {
           return q.where(sql<boolean>`false`)
         }
       } else {
@@ -3179,7 +3317,7 @@ export class HybridQueryEngine implements QueryEngine {
         // dropping the predicate would return every row for a term merely too short to tokenize.
         // Every other case (gate off, custom-entity runtime, resolution failure) keeps the
         // legacy behavior of skipping the predicate.
-        if (search.encryptedFields != null && isEncryptedLikeField(search.encryptedFields, search.field)) {
+        if (isKnownEncryptedSearchField(search, search.field)) {
           return q.where(sql<boolean>`false`)
         }
       }
