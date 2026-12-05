@@ -1,3 +1,4 @@
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   registerTelemetryRuntime,
@@ -335,6 +336,17 @@ describe('GET /api/gateway_autopay/return', () => {
 
     expect(response.status).toBe(400)
     expect(response.headers.get('Retry-After')).toBeNull()
+  })
+
+  it('answers the temporary page when the payment rows themselves cannot be read during a key outage', async () => {
+    findMock.mockRejectedValue(new EncryptionUnavailableError())
+
+    const response = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    await expect(response.text()).resolves.toContain('Payment status temporarily unavailable')
+    expect(paymentGatewayService.getPaymentStatus).not.toHaveBeenCalled()
   })
 
   it('still answers 500 when a candidate credential read fails for an unrelated reason', async () => {

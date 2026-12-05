@@ -70,8 +70,8 @@ POST /api/search/settings/global-search
 // Header (optional): x-om-ext-optimistic-lock-expected-updated-at: <updatedAt from GET>
 // Body: { "enabledStrategies": ["fulltext", "tokens"] }
 // A stale header answers 409 optimistic_lock_conflict; no header keeps last-write-wins.
-// Before the tenant has a stored row, the page sends GLOBAL_SEARCH_NOT_YET_SAVED_VERSION (epoch) so a
-// save from a page loaded before another admin's first save also answers 409.
+// Before the tenant has a stored row, the page sends OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION (epoch, via
+// buildUpsertOptimisticLockHeader) so a save from a page loaded before another admin's first save also answers 409.
 ```
 
 Provider availability is verified by an active, cached, fail-closed probe

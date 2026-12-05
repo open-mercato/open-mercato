@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { UnifiedPaymentStatus } from '@open-mercato/shared/modules/payment_gateways/types'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
@@ -56,6 +57,21 @@ export async function GET(req: Request) {
     status,
   )
 
+  const temporarilyUnavailable = () => {
+    const response = messageResponse(
+      {
+        title: t('gateway_autopay.return.temporarilyUnavailableTitle', 'Payment status temporarily unavailable'),
+        message: t(
+          'gateway_autopay.return.temporarilyUnavailable',
+          'We cannot check this payment right now. Try again shortly, or check the payment status in the shop.',
+        ),
+      },
+      503,
+    )
+    response.headers.set('Retry-After', KEY_OUTAGE_RETRY_AFTER_SECONDS)
+    return response
+  }
+
   const container = await createRequestContainer()
   const limited = await limitPublicRequest(container, req, 'return')
   if (limited) return limited
@@ -85,20 +101,7 @@ export async function GET(req: Request) {
       }
       if (credentials && isValidReturnSignature(credentials, query)) verified.push(candidate)
     }
-    if (verified.length === 0 && skippedForMissingKey) {
-      const response = messageResponse(
-        {
-          title: t('gateway_autopay.return.temporarilyUnavailableTitle', 'Payment status temporarily unavailable'),
-          message: t(
-            'gateway_autopay.return.temporarilyUnavailable',
-            'We cannot check this payment right now. Try again shortly, or check the payment status in the shop.',
-          ),
-        },
-        503,
-      )
-      response.headers.set('Retry-After', KEY_OUTAGE_RETRY_AFTER_SECONDS)
-      return response
-    }
+    if (verified.length === 0 && skippedForMissingKey) return temporarilyUnavailable()
     if (verified.length !== 1) return unavailable(400)
 
     const [transaction] = verified
@@ -125,6 +128,7 @@ export async function GET(req: Request) {
     )
   } catch (error) {
     reportAutopayError(error, 'gateway_autopay.return_failed')
+    if (isEncryptionUnavailableError(error)) return temporarilyUnavailable()
     return unavailable(500)
   }
 }

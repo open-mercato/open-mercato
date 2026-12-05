@@ -10,8 +10,18 @@ No database migration.
 - **Behaviour change.** `PUT /storage-providers/s3/signed-upload/:token` answers `409` (`CREDENTIALS_UNDECRYPTABLE` or `CREDENTIALS_SEALED_WHILE_DISABLED`) instead of `400` "not configured" when the stored credentials cannot be opened.
 - **Behaviour change.** `POST /api/integrations/:id/health` answers `409` with `code: CREDENTIALS_SEALED_WHILE_DISABLED` instead of `503` when the credentials were saved with encryption that is now turned off. Retrying does not help; the operator has to turn encryption back on.
 - **Behaviour change.** Replacing unreadable credentials: keys the integration's schema does not declare no longer count, and an integration with no required field but with a secret field (for example Expo) needs at least one secret.
+- `credentialsStatus: unavailable` and the matching banners need the credentials row itself to load. When the key store is down and nothing is cached, the integration list, detail and credentials requests answer the general `503 ENCRYPTION_UNAVAILABLE` and the admin pages show a load error.
 - Credentials already sealed with a Vault key cannot be replaced while that key is unavailable, even with a full set; the save answers `503`. To rotate a leaked secret, revoke it at the provider and save the new one after the key store recovers.
-- Autopay payer returns during a key outage show their own "temporarily unavailable" page. Unreadable credentials are reported to telemetry as `gateway_autopay.return_credentials_unavailable`, once per tenant and reason per process.
+- Autopay payer returns during a key outage, including one where the payment rows themselves cannot be read, show their own "temporarily unavailable" page (`503` with `Retry-After`). Unreadable credentials are reported to telemetry as `gateway_autopay.return_credentials_unavailable`, once per tenant and reason per process.
+
+## Optimistic locking: reserved version zero for records created on first save (#11705)
+
+Spec: `.ai/specs/2026-12-05-optimistic-lock-not-yet-saved-version.md`. No migration.
+
+- **New, additive:** `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION` (`'1970-01-01T00:00:00.000Z'`) and `isNotYetSavedVersion` in `@open-mercato/shared/lib/crud/optimistic-lock-headers`, `optimisticLockConflictFromUniqueViolation` in `@open-mercato/shared/lib/crud/optimistic-lock-command`, and `buildUpsertOptimisticLockHeader` in `@open-mercato/ui/backend/utils/optimisticLock`. A settings/preference/override page sends the reserved version while no row exists, so a stale first save answers 409 instead of overwriting another admin's first save. `buildOptimisticLockHeader(null)` is unchanged: pages opt in one at a time.
+- **Deprecated (same value, kept until at least 0.13.0):** `TERMS_NOT_YET_CREATED_LOCK_TOKEN` (`@open-mercato/core/modules/customer_groups/components/CustomerGroupTermsSection`) and `GLOBAL_SEARCH_NOT_YET_SAVED_VERSION` (`@open-mercato/search/modules/search/lib/global-search-config`). Import `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION` instead.
+- **Behaviour change, `enforceRecordGoneIsConflict`:** a request whose expected version is exactly the reserved version no longer gets a 409 when the record is missing; the caller continues with its create (or its own 404). Any other version still answers 409. No first-party client sends the reserved version to these callers yet.
+- **Feature toggle overrides:** `PUT /api/feature_toggles/overrides` accepts the reserved version: it creates the override when none exists and answers the standard 409 when one does, including when another admin's insert wins the race. A reserved-version "inherit" (remove) against a missing override is a no-op. The response gains `updatedAt` (the override's version after the save, `null` after a removal). Requests without the header behave as before.
 
 ## MCP reports unavailable encryption separately from an expired session (#11701)
 
