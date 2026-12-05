@@ -49,6 +49,32 @@ for (const [name, helper] of helpers) {
     assert.ok(logged.some((line) => line.includes('Keep this key')))
   })
 
+  for (const [label, updatedContent, reason] of [
+    ['database URL', ENV_CONTENT.replace('/db\r', '/other\r'), 'database-unknown'],
+    ['legacy key', ENV_CONTENT.replace('TENANT_DATA_ENCRYPTION_KEY=\r', 'TENANT_DATA_ENCRYPTION_KEY=legacy\r'), 'key-configured'],
+    ['Vault configuration', ENV_CONTENT + 'VAULT_ADDR=https://vault.example\r\n', 'vault'],
+  ]) {
+    test(`${name}: skips when the ${label} changes during the database check`, async (context) => {
+      const { dir, envPath } = tempEnv()
+      context.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+      const env = {}
+      const result = await helper.fillFreshInstallEncryptionKey({
+        envPath,
+        env,
+        inspectDatabase: async ({ databaseUrl }) => {
+          assert.equal(databaseUrl, 'postgres://u:p@127.0.0.1:5432/db')
+          fs.writeFileSync(envPath, updatedContent)
+          return 'empty'
+        },
+        randomSource: fixedRandom,
+        log: quiet,
+      })
+      assert.deepEqual(result, { status: 'skipped', reason })
+      assert.equal(fs.readFileSync(envPath, 'utf8'), updatedContent)
+      assert.equal(env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY, undefined)
+    })
+  }
+
   const skipCases = [
     ['a key in the environment', { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'env-key' }, ENV_CONTENT, 'key-configured'],
     ['a legacy key in the file', {}, ENV_CONTENT.replace('TENANT_DATA_ENCRYPTION_KEY=\r', 'TENANT_DATA_ENCRYPTION_KEY=legacy\r'), 'key-configured'],

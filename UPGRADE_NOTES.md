@@ -8345,4 +8345,3 @@ API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` r
 |Event IDs, database schema, ACL features, notification types, widget spots|No change|✓ n/a|
 
 **Migration**: follow the [guide](#kms-unavailable-phase2-policy). Installs that need the old write behaviour during the upgrade set `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` on every process.
-

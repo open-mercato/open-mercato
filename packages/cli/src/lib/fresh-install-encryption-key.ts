@@ -70,7 +70,10 @@ function readEnvFile(envPath: string): string | null {
 export function evaluateFreshInstallKeyFill(options: { envPath: string | null; env?: EnvRecord }): FreshInstallKeyFillDecision {
   const env = options.env ?? process.env
   if (!options.envPath) return { fill: false, reason: 'no-env-file' }
-  const content = readEnvFile(options.envPath)
+  return evaluateKeyFillContent(readEnvFile(options.envPath), env)
+}
+
+function evaluateKeyFillContent(content: string | null, env: EnvRecord): FreshInstallKeyFillDecision {
   if (content === null) return { fill: false, reason: 'no-env-file' }
   const fileSettings = parseEnv(content) as EnvRecord
   const configured = KEY_NAMES.some((key) => normalizeValue(env[key]) || normalizeValue(fileSettings[key]))
@@ -145,17 +148,23 @@ async function fillKeyLine(
   log: (line: string) => void,
 ): Promise<FreshInstallKeyFillResult> {
   const env = options.env ?? process.env
-  const decision = evaluateFreshInstallKeyFill({ envPath: options.envPath, env })
-  if (!decision.fill || !options.envPath) return { status: 'skipped', reason: decision.reason }
   const envPath = options.envPath
+  let content = envPath ? readEnvFile(envPath) : null
+  const decision = evaluateKeyFillContent(content, env)
+  if (!decision.fill || !envPath || content === null) return { status: 'skipped', reason: decision.reason }
   if (!options.reinstall) {
-    const fileSettings = parseEnv(readEnvFile(envPath) ?? '') as EnvRecord
+    const inspectedUrl = options.databaseUrl ?? env.DATABASE_URL ?? parseEnv(content).DATABASE_URL
     const inspect = options.inspectDatabase ?? inspectTenantPresence
-    const presence = await inspect({ databaseUrl: options.databaseUrl ?? env.DATABASE_URL ?? fileSettings.DATABASE_URL })
+    const presence = await inspect({ databaseUrl: inspectedUrl })
     if (presence === 'has-tenant') return { status: 'skipped', reason: 'database-has-tenant' }
     if (presence !== 'empty') return { status: 'skipped', reason: 'database-unknown' }
+    content = readEnvFile(envPath)
+    const currentDecision = evaluateKeyFillContent(content, env)
+    if (!currentDecision.fill || content === null) return { status: 'skipped', reason: currentDecision.reason }
+    if ((options.databaseUrl ?? env.DATABASE_URL ?? parseEnv(content).DATABASE_URL) !== inspectedUrl) {
+      return { status: 'skipped', reason: 'database-unknown' }
+    }
   }
-  const content = fs.readFileSync(envPath, 'utf8')
   const key = (options.randomSource ?? randomBytes)(32).toString('hex')
   const next = content.replace(keyLinePattern(), (_match, prefix: string, lineEnd: string) => `${prefix}${key}${lineEnd}`)
   if (next === content) return { status: 'skipped', reason: 'no-key-line' }

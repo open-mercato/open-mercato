@@ -48,7 +48,10 @@ function readFileSettings(envPath) {
 // reinstall path (D40), which drops every table, can skip it.
 export function evaluateFreshInstallKeyFill({ envPath, env = process.env }) {
   if (!envPath) return { fill: false, reason: 'no-env-file' }
-  const { content } = readFileSettings(envPath)
+  return evaluateKeyFillContent(readFileSettings(envPath).content, env)
+}
+
+function evaluateKeyFillContent(content, env) {
   if (content === null) return { fill: false, reason: 'no-env-file' }
   const fileSettings = parseEnv(content)
   const configured = KEY_NAMES.some((key) => normalizeValue(env[key]) || normalizeValue(fileSettings[key]))
@@ -122,16 +125,21 @@ export async function fillFreshInstallEncryptionKey({
 }
 
 async function fillKeyLine({ envPath, env, databaseUrl, projectDir, reinstall, inspectDatabase, randomSource, log }) {
-  const decision = evaluateFreshInstallKeyFill({ envPath, env })
+  let content = envPath ? readFileSettings(envPath).content : null
+  const decision = evaluateKeyFillContent(content, env)
   if (!decision.fill) return { status: 'skipped', reason: decision.reason }
   if (!reinstall) {
-    const { content } = readFileSettings(envPath)
-    const fileSettings = parseEnv(content ?? '')
-    const presence = await inspectDatabase({ databaseUrl: databaseUrl ?? env.DATABASE_URL ?? fileSettings.DATABASE_URL, projectDir })
+    const inspectedUrl = databaseUrl ?? env.DATABASE_URL ?? parseEnv(content).DATABASE_URL
+    const presence = await inspectDatabase({ databaseUrl: inspectedUrl, projectDir })
     if (presence === 'has-tenant') return { status: 'skipped', reason: 'database-has-tenant' }
     if (presence !== 'empty') return { status: 'skipped', reason: 'database-unknown' }
+    content = readFileSettings(envPath).content
+    const currentDecision = evaluateKeyFillContent(content, env)
+    if (!currentDecision.fill) return { status: 'skipped', reason: currentDecision.reason }
+    if ((databaseUrl ?? env.DATABASE_URL ?? parseEnv(content).DATABASE_URL) !== inspectedUrl) {
+      return { status: 'skipped', reason: 'database-unknown' }
+    }
   }
-  const content = fs.readFileSync(envPath, 'utf8')
   const key = randomSource(32).toString('hex')
   const next = content.replace(keyLinePattern(), (_match, prefix, lineEnd) => `${prefix}${key}${lineEnd}`)
   if (next === content) return { status: 'skipped', reason: 'no-key-line' }
