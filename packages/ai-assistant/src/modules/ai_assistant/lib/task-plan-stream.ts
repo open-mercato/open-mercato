@@ -23,6 +23,7 @@
  * but the visible plan uses only the safe labels.
  */
 
+import type { CitationLedger } from './citation-ledger'
 import {
   TASK_PLAN_LABEL_MAX_CHARS,
   isTaskPlanToolName,
@@ -348,13 +349,45 @@ async function cancelUpstreamQuietly(reader: ReadableStreamDefaultReader<Uint8Ar
   }
 }
 
+export const AI_CITATIONS_STREAM_CHUNK_TYPE = 'data-ai-citations'
+
+export interface TurnStreamOptions {
+  /**
+   * Per-turn citation ledger. When it holds candidates, one
+   * `data-ai-citations` chunk is written before `finish` (or when the
+   * upstream ends without one).
+   */
+  citationLedger?: Pick<CitationLedger, 'snapshot'> | null
+}
+
+type CitationChunkEmitter = { take(): string | null }
+
+function createCitationChunkEmitter(ledger: TurnStreamOptions['citationLedger']): CitationChunkEmitter {
+  let emitted = false
+  return {
+    take() {
+      if (emitted || !ledger) return null
+      emitted = true
+      const payload = ledger.snapshot()
+      if (!payload) return null
+      return formatSseEvent({ type: AI_CITATIONS_STREAM_CHUNK_TYPE, data: payload })
+    },
+  }
+}
+
 export function injectTaskPlanIntoStream(
   baseResponse: Response,
   planId: string,
+  options: TurnStreamOptions = {},
 ): Response {
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>()
   const writer = writable.getWriter()
   const accumulator = new TaskPlanAccumulator(planId)
+  const citations = createCitationChunkEmitter(options.citationLedger)
+  const writeTrailingCitations = async () => {
+    const chunk = citations.take()
+    if (chunk) await writer.write(SSE_ENCODER.encode(chunk))
+  }
 
   async function pump(): Promise<void> {
     if (!baseResponse.body) {
@@ -372,7 +405,7 @@ export function injectTaskPlanIntoStream(
         if (done) break
         if (!value) continue
         textBuffer += SSE_DECODER.decode(value, { stream: true })
-        textBuffer = await flushBuffer(textBuffer, accumulator, writer)
+        textBuffer = await flushBuffer(textBuffer, accumulator, writer, citations)
       }
       const tail = SSE_DECODER.decode()
       if (tail) {
@@ -383,9 +416,11 @@ export function injectTaskPlanIntoStream(
         // terminates events with `\n\n` so this path is rare).
         await writer.write(SSE_ENCODER.encode(textBuffer))
       }
+      await writeTrailingCitations()
     } catch {
       // Surface upstream aborts to the downstream consumer by closing the
       // writer — propagating the error would corrupt the SSE stream.
+      await writeTrailingCitations().catch(() => undefined)
     } finally {
       reader.releaseLock()
       await writer.close().catch(() => undefined)
@@ -403,6 +438,7 @@ async function flushBuffer(
   buffer: string,
   accumulator: TaskPlanAccumulator,
   writer: WritableStreamDefaultWriter<Uint8Array>,
+  citations?: CitationChunkEmitter,
 ): Promise<string> {
   let rest = buffer
   for (;;) {
@@ -411,6 +447,10 @@ async function flushBuffer(
     const eventBlock = rest.slice(0, boundary + 2)
     rest = rest.slice(boundary + 2)
     const injected = inspectEventBlock(eventBlock, accumulator)
+    if (citations && isTurnEndBlock(eventBlock)) {
+      const chunk = citations.take()
+      if (chunk) injected.before.unshift(chunk)
+    }
     for (const line of injected.before) {
       await writer.write(SSE_ENCODER.encode(line))
     }
@@ -457,6 +497,18 @@ function inspectEventBlock(
     return { before: injected, after: [] }
   }
   return { before: [], after: injected }
+}
+
+function isTurnEndBlock(eventBlock: string): boolean {
+  const dataPayload = extractDataPayload(eventBlock)
+  if (!dataPayload) return false
+  if (dataPayload === '[DONE]') return true
+  try {
+    const parsed = JSON.parse(dataPayload) as { type?: unknown }
+    return parsed?.type === 'finish'
+  } catch {
+    return false
+  }
 }
 
 function extractDataPayload(eventBlock: string): string | null {

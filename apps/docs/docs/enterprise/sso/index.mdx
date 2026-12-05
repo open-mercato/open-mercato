@@ -21,8 +21,8 @@ Open Mercato's SSO module provides enterprise-grade Single Sign-On with OIDC and
 User -> Login Page -> HRD Check -> IdP Redirect -> IdP Login -> Callback -> Session
 ```
 
-1. **Home Realm Discovery (HRD)**: User enters email, the system checks if the email domain matches an active SSO config
-2. **Authorization Request**: OIDC Authorization Code + PKCE flow initiated with encrypted state cookie
+1. **Home Realm Discovery (HRD)**: User enters email, the system checks whether an active SSO config owns a **DNS-verified** claim for the email domain (narrowed to the tenant selected on the login page). A match offers a separate **Continue with SSO** action; password sign-in stays available.
+2. **Authorization Request**: OIDC Authorization Code + PKCE flow initiated with encrypted state cookie, bound to the verified domain through the short-lived HRD handoff
 3. **IdP Authentication**: User authenticates at the identity provider
 4. **Callback Processing**: Authorization code exchanged for tokens, ID token validated
 5. **Account Linking**: User matched to existing account (by email or SSO subject) or JIT-provisioned
@@ -56,9 +56,41 @@ JIT and SCIM cannot be enabled simultaneously on the same SSO config:
 1. **Create SSO Config**: Settings -> Single Sign-On -> Create New
 2. **Enter IdP Credentials**: Issuer URL, Client ID, Client Secret
 3. **Add Allowed Domains**: Email domains that should use this SSO config
-4. **Choose Provisioning**: Enable JIT or configure SCIM tokens
-5. **Test Connection**: Verify the IdP discovery endpoint is reachable
-6. **Activate**: Enable the config for production use
+4. **Verify Domain Ownership**: Publish the DNS TXT record shown on the Domains tab and select **Check DNS** (see [Domain ownership verification](#domain-ownership-verification))
+5. **Choose Provisioning**: Enable JIT or configure SCIM tokens
+6. **Test Connection**: Verify the IdP discovery endpoint is reachable
+7. **Activate**: Enable the config for production use (requires at least one verified domain)
+
+### Domain ownership verification
+
+An allowed domain only routes users to the identity provider after the organization proves it
+controls the domain. Each configured domain shows its state on the **Domains** tab:
+*Not verified*, *Verification pending*, *Verification expired* or *Verified*.
+
+1. Select **Verify domain**. Open Mercato shows a TXT record:
+   - **Name**: `_om-sso-challenge.<domain>` (for example `_om-sso-challenge.company.com`)
+   - **Value**: `om-sso-domain-verification=<token>`
+2. Publish the record at your DNS provider. The value is valid for 7 days; **New record** rotates it and invalidates the previous one.
+3. Select **Check DNS**. A missing record, a different value or a DNS outage keeps the domain pending, so you can retry after propagation.
+4. When the record matches, the domain becomes **Verified** for this deployment. The first configuration that proves the domain wins; another configuration listing the same domain can request a record but cannot verify it while the claim is held.
+
+Rules:
+
+- Activation needs a working provider **and** at least one verified domain. Adding a new pending domain to an active configuration does not affect its verified domains.
+- Deactivating a configuration stops routing but keeps its verified claims; reactivation reuses them. Removing a domain or deleting the configuration releases the claim, and routing it again needs a fresh proof.
+- A disputed claim is released only by a platform operator (super-admin) with `POST /api/sso/domains/release` (`{ "domain": "...", "reason": "..." }`). The release is logged and emitted as `sso.domain.released`; the rightful owner then verifies normally.
+- `POST /api/sso/hrd` returns a signed, 5-minute `handoff` with a match; `GET /api/sso/initiate` requires it (`?configId=...&handoff=...`), and the callback rechecks that the bound domain is still verified and active.
+
+#### Rolling out to an existing installation
+
+Enforcement is on by default. Before upgrading an installation that already uses SSO:
+
+1. Inventory active SSO configurations and their domains.
+2. Make sure an administrator can sign in **without** SSO (password login stays available on the login page) or has another documented recovery route to **Settings -> Single Sign-On**.
+3. Either verify every domain on a pre-upgrade build, or upgrade with `OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION=true` on **all** app instances, verify the domains (proof management works in compatibility mode), then clear the variable on every instance and restart.
+4. Confirm enforcement: the Domains tab no longer shows the compatibility warning and HRD offers SSO only for verified domains.
+
+Clients that link users straight to `/api/sso/initiate?configId=...` must switch to HRD plus the returned `handoff`. Same-origin browser clients that already call HRD first can temporarily set `OM_SSO_LEGACY_INITIATION=true`: HRD then also sets an HttpOnly binding cookie that initiation accepts for the matching `configId`. The bridge is off by default and is planned for removal one minor release after this change.
 
 ### API Endpoints
 
@@ -70,8 +102,12 @@ JIT and SCIM cannot be enabled simultaneously on the same SSO config:
 | `/api/sso/config/:id` | PUT | Update config |
 | `/api/sso/config/:id` | DELETE | Delete config (must be inactive) |
 | `/api/sso/config/:id/activate` | POST | Activate/deactivate config |
+| `/api/sso/config/:id/domains` | GET | List domains with ownership verification state |
 | `/api/sso/config/:id/domains` | POST | Add domain |
-| `/api/sso/config/:id/domains` | DELETE | Remove domain |
+| `/api/sso/config/:id/domains` | DELETE | Remove domain (releases its verified claim) |
+| `/api/sso/config/:id/domains/challenge` | POST | Issue or rotate the DNS TXT challenge |
+| `/api/sso/config/:id/domains/verify` | POST | Check the TXT record and record the verified claim |
+| `/api/sso/domains/release` | POST | Platform operator release of a disputed claim |
 | `/api/sso/config/:id/test` | POST | Test IdP connection |
 | `/api/sso/hrd` | POST | Home Realm Discovery lookup |
 | `/api/sso/initiate` | GET | Start SSO login flow |
@@ -105,6 +141,22 @@ provider, an operator must explicitly list every trusted private endpoint origin
 `OM_SSO_OIDC_PRIVATE_ORIGIN_ALLOWLIST` (comma-separated exact HTTPS origins, including non-default
 ports). Discovered JWKS, token, and user-info origins are validated independently; allowing the
 issuer origin does not implicitly allow a different private origin.
+
+### MFA on SSO login
+
+When the Enterprise `security` module is enabled, an SSO login goes through the same local MFA
+admission as a password login. If the account has an enrolled local factor (TOTP, passkey, email
+OTP), the OIDC callback issues only a 10-minute MFA-pending token, clears any `session_token`
+refresh cookie, and redirects to `/login?mfa=sso&challengeId=…`, where the standard challenge
+panel is shown. The full staff session is finalized by `POST /api/security/mfa/verify` (or the
+recovery-code route). A failure to evaluate MFA revokes the provisional session and fails the login.
+
+An SSO configuration can instead accept MFA proven by the identity provider. In the **General**
+tab, list the accepted **ACR values** and/or the required **AMR values** (for example `mfa` for
+Microsoft Entra ID). The local challenge is skipped only when the verified ID token's `acr`
+equals one of the accepted values and its `amr` contains every required value. With both lists
+empty (the default) the local challenge always applies. The same fields are available on the
+config API as `mfaAssuranceAcrValues` and `mfaAssuranceAmrValues`.
 
 ### SCIM Security Controls
 
@@ -178,6 +230,9 @@ Google does not send group claims by default. Role mapping is not available for 
 | `APP_URL` / `NEXT_PUBLIC_APP_URL` | Recommended | Base URL for redirect URI construction |
 | `SSO_DEV_SEED` | No | Set to `true` to seed demo SSO config in development |
 | `OM_SSO_OIDC_PRIVATE_ORIGIN_ALLOWLIST` | No | Comma-separated exact HTTPS origins allowed to resolve to private ranges for trusted on-prem IdPs |
+| `OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION` | No | Default empty = SSO domain ownership is enforced. Only the exact value `true` selects compatibility mode, which restores pre-verification activation, discovery and `configId`-only initiation (unverified domains route again). Use it only while verifying existing domains, on every instance, then clear it. |
+| `OM_SSO_LEGACY_INITIATION` | No | Default `false`. When `true` (and enforcement is on), HRD also sets an HttpOnly binding cookie so existing browser clients can keep using `/api/sso/initiate?configId=...` after a verified HRD lookup. |
+| `SSO_DOMAIN_VERIFICATION_SECRET` | No | Key material for DNS challenge values (falls back to `SSO_STATE_SECRET`, then `JWT_SECRET`). Rotating it invalidates outstanding, not verified, challenges. |
 
 ## Troubleshooting
 
@@ -203,7 +258,9 @@ Google does not send group claims by default. Role mapping is not available for 
 
 ### HRD not detecting SSO for an email domain
 - Verify the domain is added to the SSO config's allowed domains.
+- Verify the domain shows **Verified** on the Domains tab (unverified domains never route).
 - Verify the SSO config is activated (inactive configs are not returned by HRD).
+- When the login page is scoped to a tenant, the config must belong to that tenant.
 
 ## IdP-Specific Setup Guides
 
