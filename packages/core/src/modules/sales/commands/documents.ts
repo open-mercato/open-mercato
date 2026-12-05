@@ -235,6 +235,7 @@ const documentCreateReplay = Symbol('sales.documentCreateReplay');
 const documentCreateLineIds = new WeakMap<object, string[]>();
 type DocumentCreateReplay = {
   id: string;
+  documentNumber: string;
   tenantId: string;
   organizationId: string;
   lines: Array<{ id: string; snapshot: OmnibusSnapshotTarget }>;
@@ -253,6 +254,7 @@ function readDocumentCreateReplay(ctx: CommandRuntimeContext, scope: { tenantId:
 
 function buildDocumentCreateReplay(
   document: { id: string; tenantId: string; organizationId: string },
+  documentNumber: string,
   lines: OrderGraphSnapshot['lines'],
   inputLines: Array<Partial<OrderLineCreateInput>>,
   lineIds?: string[],
@@ -285,7 +287,7 @@ function buildDocumentCreateReplay(
   });
   const assignment = matchDocumentCreateReplayLines(candidates, snapshots);
   const replayLines = assignment.map((rowIndex) => ({ id: orderedLines[rowIndex].id, snapshot: snapshots[rowIndex] }));
-  return { id: document.id, tenantId: document.tenantId, organizationId: document.organizationId, lines: replayLines };
+  return { id: document.id, documentNumber, tenantId: document.tenantId, organizationId: document.organizationId, lines: replayLines };
 }
 
 function matchDocumentCreateReplayLines(candidates: number[][], snapshots: OmnibusSnapshotTarget[]): number[] {
@@ -4236,8 +4238,10 @@ async function resolveDocumentCreateNumber(
   ensureOrganizationScope(ctx, organizationId);
   if (suppliedNumber !== undefined) {
     await ensureDocumentNumberEditPermission(ctx, scope);
-    return suppliedNumber;
   }
+  const replay = readDocumentCreateReplay(ctx, scope);
+  if (replay) return replay.documentNumber;
+  if (suppliedNumber !== undefined) return suppliedNumber;
   const generator = ctx.container.resolve<SalesDocumentNumberGenerator>("salesDocumentNumberGenerator");
   return (await generator.generate({ ...scope, kind })).number;
 }
@@ -6036,9 +6040,9 @@ const createQuoteCommand = {
     const replayInputs = withExactListAmounts(parsed.lines, input, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsed.lines;
     const replayCtx: DocumentCreateReplayContext = {
       ...ctx,
-      [documentCreateReplay]: buildDocumentCreateReplay(after.quote, after.lines, replayInputs ?? [], payload.lineIds),
+      [documentCreateReplay]: buildDocumentCreateReplay(after.quote, after.quote.quoteNumber, after.lines, replayInputs ?? [], payload.lineIds),
     };
-    return createQuoteCommand.execute({ ...input, quoteNumber: after.quote.quoteNumber }, replayCtx, true);
+    return createQuoteCommand.execute(input, replayCtx, true);
   },
 } satisfies CommandHandler<QuoteCreateInput, { quoteId: string }>;
 
@@ -7541,9 +7545,9 @@ const createOrderCommand = {
     const replayInputs = withExactListAmounts(parsed.lines, input, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsed.lines;
     const replayCtx: DocumentCreateReplayContext = {
       ...ctx,
-      [documentCreateReplay]: buildDocumentCreateReplay(after.order, after.lines, replayInputs ?? [], payload.lineIds),
+      [documentCreateReplay]: buildDocumentCreateReplay(after.order, after.order.orderNumber, after.lines, replayInputs ?? [], payload.lineIds),
     };
-    return createOrderCommand.execute({ ...input, orderNumber: after.order.orderNumber }, replayCtx, true);
+    return createOrderCommand.execute(input, replayCtx, true);
   },
 } satisfies CommandHandler<OrderCreateInput, CreateOrderResult>;
 

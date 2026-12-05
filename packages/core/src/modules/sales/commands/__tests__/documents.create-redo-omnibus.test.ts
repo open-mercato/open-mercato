@@ -5,6 +5,7 @@ import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/s
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
 import { registerCommandInterceptors } from '@open-mercato/shared/lib/commands/command-interceptor-store'
+import { catalogReferenceReader } from '../../../catalog/services/catalogReferenceReader'
 import { CatalogProductPrice } from '../../../catalog/data/entities'
 import { omnibusConfigSchema, type OmnibusBlock } from '../../../catalog/lib/omnibusTypes'
 import { DefaultSalesCalculationService } from '../../services/salesCalculationService'
@@ -192,6 +193,7 @@ function harness(lineIds?: string[]) {
     salesCalculationService: asValue(new DefaultSalesCalculationService(null)),
     salesDocumentNumberGenerator: asValue({ generate: async () => ({ number: 'DOC-1' }) }),
     catalogOmnibusService: asValue(service),
+    catalogReferenceReader: asValue(catalogReferenceReader),
   })
   const ctx: CommandRuntimeContext = {
     container, auth: null, organizationScope: null, selectedOrganizationId: organizationId, organizationIds: [organizationId],
@@ -255,6 +257,21 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
       action: 'created', identifiers: { id: original.id, organizationId, tenantId },
       entity: expect.objectContaining({ omnibusReferenceGross: frozen.omnibusReferenceGross }),
     }))
+  })
+
+  it('restores a generated number without allocating another or allowing manual edits', async () => {
+    const { bus, ctx, em, logs } = harness()
+    const field = kind === 'order' ? 'orderNumber' : 'quoteNumber'
+    const generator = ctx.container.resolve<{ generate(): Promise<{ number: string }> }>('salesDocumentNumberGenerator')
+    const generate = jest.spyOn(generator, 'generate')
+    await bus.execute(commandId, { input, ctx })
+    await bus.undo(logs[0].undoToken, ctx)
+    await expect(bus.execute(commandId, {
+      input: { ...input, [field]: 'MANUAL' }, ctx, redoLogEntry: logs[0],
+    })).rejects.toMatchObject({ status: 403 })
+    await bus.execute(commandId, { input, ctx, redoLogEntry: logs[0] })
+    expect(em.rows.get(documentEntity)?.[0]?.[field]).toBe('DOC-1')
+    expect(generate).toHaveBeenCalledTimes(1)
   })
 
   it.each(['disabled', 'history changed', 'legacy log'] as const)('restores original IDs and six frozen fields after undo and %s', async (change) => {
