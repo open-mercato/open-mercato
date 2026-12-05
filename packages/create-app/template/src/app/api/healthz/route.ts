@@ -1,4 +1,7 @@
 import type { CacheStrategy } from '@open-mercato/cache'
+import { describeCacheSelection } from '@open-mercato/cache'
+import { isCacheProviderError } from '@open-mercato/shared/lib/cache/providers'
+import { describeKmsDriverSelection, isKmsDriverError, probeKmsDriverReadiness } from '@open-mercato/shared/lib/encryption/kms-driver'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { bootstrap } from '@/bootstrap-api'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -18,11 +21,71 @@ type HealthcheckDependencies = {
   timeoutMs: number
   logger: Pick<Console, 'error'>
   cacheStrategy: () => string | undefined
+  cacheProviderSelected: () => boolean
+  kmsDriverSelected: () => boolean
+  probeKmsDriver: () => Promise<void>
 }
 
 type HealthcheckProbe = {
-  name: 'database' | 'redis'
+  name: 'database' | 'redis' | 'cache' | 'kms'
   run: () => Promise<unknown>
+}
+
+function sanitizeCacheProviderFailure(error: unknown): Error {
+  const code = isCacheProviderError(error) ? ` (${error.code})` : ''
+  return new Error(`Cache provider healthcheck failed${code}`)
+}
+
+function isCacheProviderSelected(dependencies: HealthcheckDependencies): boolean {
+  try {
+    return dependencies.cacheProviderSelected()
+  } catch (error) {
+    throw sanitizeCacheProviderFailure(error)
+  }
+}
+
+function sanitizeKmsDriverFailure(error: unknown): Error {
+  const code = isKmsDriverError(error) ? ` (${error.code})` : ''
+  return new Error(`KMS driver healthcheck failed${code}`)
+}
+
+function kmsDriverProbe(dependencies: HealthcheckDependencies): HealthcheckProbe | null {
+  let selected: boolean
+  try {
+    selected = dependencies.kmsDriverSelected()
+  } catch (error) {
+    return { name: 'kms', run: () => Promise.reject(sanitizeKmsDriverFailure(error)) }
+  }
+  if (!selected) return null
+  return {
+    name: 'kms',
+    run: async () => {
+      try {
+        await dependencies.probeKmsDriver()
+      } catch (error) {
+        throw sanitizeKmsDriverFailure(error)
+      }
+    },
+  }
+}
+
+function resolveCacheProbeName(dependencies: HealthcheckDependencies): HealthcheckProbe['name'] {
+  try {
+    return dependencies.cacheProviderSelected() ? 'cache' : 'redis'
+  } catch {
+    return 'cache'
+  }
+}
+
+async function probeCacheProvider(cache: CacheStrategy): Promise<void> {
+  if (!cache.healthcheck) {
+    throw new Error('Cache provider healthcheck is unavailable')
+  }
+  try {
+    await cache.healthcheck()
+  } catch (error) {
+    throw sanitizeCacheProviderFailure(error)
+  }
 }
 
 function withTimeout(probe: HealthcheckProbe, timeoutMs: number): Promise<void> {
@@ -69,6 +132,9 @@ export function createHealthcheckHandler(
     timeoutMs: HEALTHCHECK_TIMEOUT_MS,
     logger: console,
     cacheStrategy: () => process.env.CACHE_STRATEGY,
+    cacheProviderSelected: () => describeCacheSelection().kind === 'provider',
+    kmsDriverSelected: () => describeKmsDriverSelection().kind === 'driver',
+    probeKmsDriver: () => probeKmsDriverReadiness(),
     ...overrides,
   }
 
@@ -82,14 +148,19 @@ export function createHealthcheckHandler(
       container = await dependencies.createContainer()
       const em = container.resolve<EntityManager>('em')
       const cache = container.resolve<CacheStrategy>('cache')
+      const cacheProbeName = resolveCacheProbeName(dependencies)
       const probes: HealthcheckProbe[] = [
         {
           name: 'database',
           run: () => em.getConnection().execute('SELECT 1'),
         },
         {
-          name: 'redis',
+          name: cacheProbeName,
           run: async () => {
+            if (isCacheProviderSelected(dependencies)) {
+              await probeCacheProvider(cache)
+              return
+            }
             if (dependencies.cacheStrategy() === 'redis') {
               if (!cache.healthcheck) {
                 throw new Error('Redis cache healthcheck is unavailable')
@@ -101,6 +172,8 @@ export function createHealthcheckHandler(
           },
         },
       ]
+      const kmsProbe = kmsDriverProbe(dependencies)
+      if (kmsProbe) probes.push(kmsProbe)
 
       const results = await Promise.allSettled(
         probes.map((probe) => {

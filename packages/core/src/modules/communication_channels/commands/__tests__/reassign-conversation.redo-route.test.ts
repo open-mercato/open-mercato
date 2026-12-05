@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 const mockFindOne = jest.fn()
+const mockFind = jest.fn()
 const mockGetAuth = jest.fn()
 const mockFlush = jest.fn(async () => undefined)
 const mockRbac = { userHasAllFeatures: jest.fn(), loadAcl: jest.fn() }
@@ -13,7 +14,7 @@ const mockEm: { flush: typeof mockFlush; transactional: jest.Mock } = {
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOne(...args),
-  findWithDecryption: jest.fn(),
+  findWithDecryption: (...args: unknown[]) => mockFind(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -83,15 +84,17 @@ const undoneLog = {
   },
 }
 
-function seedPersonalMailboxLookups(options: { granted: boolean }): void {
+function seedPersonalMailboxLookups(options: { granted: boolean; assigneeExists?: boolean }): void {
+  const mapping = { id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT }
   mockFindOne
-    .mockResolvedValueOnce({ id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT })
+    .mockResolvedValueOnce(mapping)
     .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER })
   if (options.granted) {
-    mockFindOne
-      .mockResolvedValueOnce({ id: ASSIGNEE })
-      .mockResolvedValueOnce({ id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT })
-      .mockResolvedValueOnce({ id: 'conv-1', assignedUserId: null })
+    mockFindOne.mockResolvedValueOnce(options.assigneeExists === false ? null : { id: ASSIGNEE })
+    mockFind
+      .mockResolvedValueOnce([mapping])
+      .mockResolvedValueOnce([{ id: 'conv-1', assignedUserId: null }])
+      .mockResolvedValueOnce([mapping])
   }
 }
 
@@ -107,6 +110,7 @@ describe('audit_logs redo of a personal-mailbox reassignment', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockFindOne.mockReset()
+    mockFind.mockReset()
     mockRbac.userHasAllFeatures.mockResolvedValue(true)
     mockLogs.findById.mockResolvedValue(undoneLog)
     mockLogs.latestUndoneForActor.mockResolvedValue(undoneLog)
@@ -163,8 +167,10 @@ describe('audit_logs redo of a personal-mailbox reassignment', () => {
       .mockResolvedValueOnce({ ...mapping, assignedUserId: null })
       .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER })
       .mockResolvedValueOnce({ id: ASSIGNEE })
-      .mockResolvedValueOnce(mapping)
-      .mockResolvedValueOnce(conversation)
+    mockFind
+      .mockResolvedValueOnce([mapping])
+      .mockResolvedValueOnce([conversation])
+      .mockResolvedValueOnce([mapping])
 
     const res = await redoRoute(redoRequest())
 
@@ -197,8 +203,7 @@ describe('audit_logs redo of a personal-mailbox reassignment', () => {
 
   it('keeps the log undone if the original redo assignee no longer exists', async () => {
     mockGetAuth.mockResolvedValue({ sub: OWNER, tenantId: TENANT, orgId: ORG })
-    seedPersonalMailboxLookups({ granted: false })
-    mockFindOne.mockResolvedValueOnce(null)
+    seedPersonalMailboxLookups({ granted: true, assigneeExists: false })
 
     const res = await redoRoute(redoRequest())
 

@@ -5,14 +5,14 @@ import { act, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { APP_EVENT_DOM_NAME } from '@open-mercato/ui/backend/injection/useAppEvent'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import ProcessDefinitionsPage from '../backend/processes/definitions/page'
 import en from '../i18n/en.json'
 import pl from '../i18n/pl.json'
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ reportTelemetryError: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({ CrudForm: () => null }))
 jest.mock('@open-mercato/ui/backend/RowActions', () => ({ RowActions: () => null }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
@@ -58,7 +58,7 @@ describe.each([['en', en], ['pl', pl]] as const)('ProcessDefinitionsPage load (%
     jest.useFakeTimers()
     list.mockReset().mockResolvedValue(success)
     reportError.mockReset()
-    ;(getTelemetryRuntime as jest.Mock).mockReturnValue({ reportError })
+    ;(reportTelemetryError as jest.Mock).mockImplementation(reportError)
     ;(apiCall as jest.Mock).mockImplementation((url: string) => (
       url.startsWith('/api/agent_orchestrator/processes?') ? list() : Promise.resolve({ ok: true, result: { items: [] } })
     ))

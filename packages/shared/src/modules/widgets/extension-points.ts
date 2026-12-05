@@ -82,11 +82,13 @@ type InjectionExtensionHostDeclarationBase = ExtensionHostDeclarationBase & {
 export type InjectionExtensionHostDeclaration = InjectionExtensionHostDeclarationBase & (
   | {
       spotId: string
+      minContributions?: number
       pattern?: never
       parameters?: never
     }
   | {
       spotId?: never
+      minContributions?: never
       pattern: string
       parameters: Readonly<Record<string, ExtensionPointPatternParameter>>
     }

@@ -20,7 +20,7 @@ describe('gateway_stripe status mapping', () => {
 
   it('maps webhook event types to unified statuses', () => {
     expect(mapWebhookEventToStatus('payment_intent.succeeded')).toBe('captured')
-    expect(mapWebhookEventToStatus('payment_intent.payment_failed')).toBe('failed')
+    expect(mapWebhookEventToStatus('payment_intent.payment_failed')).toBeUndefined()
     expect(mapWebhookEventToStatus('charge.refunded')).toBe('refunded')
     expect(mapWebhookEventToStatus('random.event')).toBeUndefined()
   })
@@ -29,9 +29,18 @@ describe('gateway_stripe status mapping', () => {
 describe('resolveStripeWebhookStatus', () => {
   it('keeps the PaymentIntent event mapping', () => {
     expect(resolveStripeWebhookStatus('payment_intent.succeeded', { id: 'pi_1', status: 'succeeded' })).toBe('captured')
-    expect(resolveStripeWebhookStatus('payment_intent.payment_failed', { id: 'pi_1', status: 'requires_payment_method' })).toBe('failed')
     expect(resolveStripeWebhookStatus('payment_intent.canceled', { id: 'pi_1', status: 'canceled' })).toBe('cancelled')
     expect(resolveStripeWebhookStatus('payment_intent.requires_action', { id: 'pi_1', status: 'requires_action' })).toBe('pending')
+  })
+
+  it.each([
+    ['requires_payment_method', 'pending'],
+    ['canceled', 'cancelled'],
+    ['', 'unknown'],
+  ])('uses the PaymentIntent status %j for a failed attempt', (providerStatus, unifiedStatus) => {
+    const eventType = 'payment_intent.payment_failed'
+    expect(resolveStripeWebhookStatus(eventType, { id: 'pi_1', status: providerStatus })).toBe(unifiedStatus)
+    expect(mapStripeAdapterStatus(providerStatus, eventType)).toBe(unifiedStatus)
   })
 
   it('falls back to the PaymentIntent status for unmapped PaymentIntent events', () => {

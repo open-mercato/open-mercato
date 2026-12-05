@@ -31,6 +31,7 @@ jest.mock('@open-mercato/shared/lib/encryption/aes', () => {
 })
 
 jest.mock('@open-mercato/shared/lib/encryption/kms', () => ({
+  resolveReadDeks: jest.requireActual('@open-mercato/shared/lib/encryption/kms').resolveReadDeks,
   createKmsService: jest.fn(() => ({
     isHealthy: () => true,
     getTenantDek: jest.fn(async (tenantId: string) => ({ tenantId, key: 'test-dek-base64', fetchedAt: Date.now() })),
@@ -393,9 +394,14 @@ describe('entities decrypt-database CLI', () => {
     warnSpy.mockRestore()
   })
 
-  it.each([{ flags: [] }, { flags: ['--check'] }])('rejects real wrong-DEK envelopes with flags %j', async ({ flags }) => {
+  it.each([
+    { flags: [], plaintext: 'secret' },
+    { flags: ['--check'], plaintext: 'secret' },
+    { flags: [], plaintext: '' },
+    { flags: ['--check'], plaintext: '' },
+  ])('rejects real wrong-DEK envelopes with %j', async ({ flags, plaintext }) => {
     const actualAes = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/aes')>('@open-mercato/shared/lib/encryption/aes')
-    const ciphertext = actualAes.encryptWithAesGcm('secret', Buffer.alloc(32, 61).toString('base64')).value
+    const ciphertext = actualAes.encryptWithAesGcm(plaintext, Buffer.alloc(32, 61).toString('base64')).value
     setupDefaultMapFind()
     setupScopesAndRows([{ id: 'row-1', resource_id: ciphertext, email_hash: 'original-hash' }])
     mockDecrypt.mockImplementation((value) => actualAes.decryptWithAesGcmStrict(value, Buffer.alloc(32, 27).toString('base64')))
@@ -403,6 +409,95 @@ describe('entities decrypt-database CLI', () => {
     await expect(getCmd().run(['--tenant', 'tenant-1', '--confirm', 'tenant-1', ...flags])).rejects.toMatchObject({ code: TenantDataEncryptionErrorCode.AUTH_FAILED })
     expect(execute.mock.calls.filter(([sql]) => String(sql).startsWith('UPDATE'))).toHaveLength(0)
     expect(logSpy.mock.calls.flat().join('\n')).not.toContain('Decryption complete')
+  })
+
+  describe('with a Vault key and a derived read key', () => {
+    const actualAes = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/aes')>('@open-mercato/shared/lib/encryption/aes')
+    const vaultKey = Buffer.alloc(32, 71).toString('base64')
+    const derivedKey = Buffer.alloc(32, 83).toString('base64')
+
+    function useTwoKeyKms() {
+      const kmsModule = require('@open-mercato/shared/lib/encryption/kms')
+      ;(kmsModule.createKmsService as jest.Mock).mockReturnValueOnce({
+        isHealthy: () => true,
+        getTenantDek: jest.fn(async (tenantId: string) => ({ tenantId, key: vaultKey, fetchedAt: Date.now() })),
+        createTenantDek: jest.fn(async () => null),
+        getTenantReadDeks: jest.fn(async (tenantId: string) => [
+          { tenantId, key: vaultKey, fetchedAt: Date.now() },
+          { tenantId, key: derivedKey, fetchedAt: Date.now() },
+        ]),
+      })
+      mockDecrypt.mockImplementation((value: string, key: string) => actualAes.decryptWithAesGcmStrict(value, key))
+    }
+
+    it('--check counts a derived-sealed value as encrypted', async () => {
+      useTwoKeyKms()
+      setupDefaultMapFind()
+      setupScopesAndRows([{ id: 'row-1', resource_id: actualAes.encryptWithAesGcm('derived secret', derivedKey).value }])
+      const logSpy = jest.spyOn(console, 'log').mockImplementation()
+
+      await getCmd().run(['--tenant', 'tenant-1', '--check'])
+
+      expect(logSpy.mock.calls.flat().join('\n')).toContain('estimated encrypted candidates (sampled): 1')
+      logSpy.mockRestore()
+    })
+
+    it('decrypts Vault-sealed and derived-sealed values in one run', async () => {
+      useTwoKeyKms()
+      const vaultEnvelope = actualAes.encryptWithAesGcm('vault secret', vaultKey).value
+      const derivedEnvelope = actualAes.encryptWithAesGcm('derived secret', derivedKey).value
+      setupDefaultMapFind()
+      setupScopesAndRows([
+        { id: 'row-1', resource_id: vaultEnvelope, email_hash: 'hash-1' },
+        { id: 'row-2', resource_id: derivedEnvelope, email_hash: 'hash-2' },
+      ])
+      const logSpy = jest.spyOn(console, 'log').mockImplementation()
+
+      await getCmd().run(['--tenant', 'tenant-1', '--confirm', 'tenant-1'])
+
+      const updates = execute.mock.calls.filter(([sql]) => String(sql).startsWith('UPDATE'))
+      expect(updates).toHaveLength(2)
+      expect(updates[0][1]).toEqual(expect.arrayContaining(['vault secret', 'row-1']))
+      expect(updates[1][1]).toEqual(expect.arrayContaining(['derived secret', 'row-2']))
+      logSpy.mockRestore()
+    })
+
+    it('still rejects a value no read key opens', async () => {
+      useTwoKeyKms()
+      const foreignEnvelope = actualAes.encryptWithAesGcm('foreign', Buffer.alloc(32, 97).toString('base64')).value
+      setupDefaultMapFind()
+      setupScopesAndRows([{ id: 'row-1', resource_id: foreignEnvelope, email_hash: 'hash-1' }])
+      jest.spyOn(console, 'log').mockImplementation()
+
+      await expect(getCmd().run(['--tenant', 'tenant-1', '--confirm', 'tenant-1'])).rejects.toMatchObject({ code: TenantDataEncryptionErrorCode.AUTH_FAILED })
+      expect(execute.mock.calls.filter(([sql]) => String(sql).startsWith('UPDATE'))).toHaveLength(0)
+    })
+  })
+
+  it('decrypts an authenticated empty value and continues the maintenance batch', async () => {
+    const actualAes = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/aes')>('@open-mercato/shared/lib/encryption/aes')
+    const key = Buffer.alloc(32, 43).toString('base64')
+    const emptyEnvelope = actualAes.encryptWithAesGcm('', key).raw
+    const nextEnvelope = actualAes.encryptWithAesGcm('next value', key).raw
+    setupDefaultMapFind()
+    setupScopesAndRows([
+      { id: 'row-1', resource_id: emptyEnvelope, email_hash: 'empty-hash' },
+      { id: 'row-2', resource_id: nextEnvelope, email_hash: 'next-hash' },
+    ])
+    mockDecrypt.mockImplementation((value: string) => actualAes.decryptWithAesGcmStrict(value, key))
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation()
+    const logSpy = jest.spyOn(console, 'log').mockImplementation()
+
+    await getCmd().run(['--tenant', 'tenant-1', '--confirm', 'tenant-1'])
+
+    const updates = execute.mock.calls.filter(([sql]) => String(sql).startsWith('UPDATE'))
+    expect(updates).toHaveLength(2)
+    expect(updates[0][1]).toEqual(expect.arrayContaining(['', 'row-1', emptyEnvelope]))
+    expect(updates[1][1]).toEqual(expect.arrayContaining(['next value', 'row-2', nextEnvelope]))
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(execute).toHaveBeenCalledWith('COMMIT')
+    warnSpy.mockRestore()
+    logSpy.mockRestore()
   })
 
   it('idempotency: AUTH_FAILED on all fields produces zero updates', async () => {
