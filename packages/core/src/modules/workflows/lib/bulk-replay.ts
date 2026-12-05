@@ -16,10 +16,13 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/core'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportErrorSafely } from './report-error-safely'
 import { WorkflowInstance } from '../data/entities'
 import * as workflowExecutor from './workflow-executor'
 import { isRetryableRunOutcome, type WorkflowRunOutcome } from './run-outcome'
+import { WorkflowBusinessKeyHeldError, reopenWorkflowInstance } from './business-key-ownership'
 import type { ProgressService, ProgressServiceContext } from '../../progress/lib/progressService'
+import { tryResolve } from './tryResolve'
 import { observeInstanceWait, resumeObservedInstanceWait } from './instance-resume-claim'
 
 const logger = createLogger('workflows')
@@ -38,7 +41,7 @@ export type BulkReplayScope = {
 }
 
 export type BulkReplayJobPayload = {
-  progressJobId: string
+  progressJobId: string | null
   action: BulkReplayAction
   ids: string[]
   scope: BulkReplayScope
@@ -97,24 +100,27 @@ async function retryInstance(
   container: AwilixContainer,
   instance: WorkflowInstance
 ): Promise<boolean> {
-  // A parked instance carries an engine-owned attention marker; clearing it is
-  // what takes it out of the failure queue. It is deliberately cleared BEFORE
-  // execution so a replay that parks again re-marks it honestly.
-  const applyRetry = async () => {
-    if (instance.metadata?.attention) {
-      instance.metadata = { ...instance.metadata, attention: null }
-    }
-    instance.status = 'RUNNING'
-    instance.retryCount = (instance.retryCount || 0) + 1
-    instance.errorMessage = null
-    instance.errorDetails = null
-    instance.updatedAt = new Date()
-    await em.flush()
-  }
+  const applyRetry = () =>
+    reopenWorkflowInstance(em, instance, {
+      reopen: () => {
+        // A parked instance carries an engine-owned attention marker; clearing it
+        // is what takes it out of the failure queue. It is deliberately cleared
+        // BEFORE execution so a replay that parks again re-marks it honestly.
+        if (instance.metadata?.attention) {
+          instance.metadata = { ...instance.metadata, attention: null }
+        }
+        instance.status = 'RUNNING'
+        instance.retryCount = (instance.retryCount || 0) + 1
+        instance.errorMessage = null
+        instance.errorDetails = null
+        instance.updatedAt = new Date()
+      },
+    })
 
   // A parked run may be resumed concurrently (a signal, a timer, a second
-  // batch), so leaving the wait is a claim: a run another caller already
-  // resumed is skipped, never replayed twice, and `resumed` publishes once.
+  // batch), so leaving the wait is a claim taken BEFORE anything is written: a
+  // run another caller already resumed is skipped, never replayed twice, and
+  // `resumed` publishes once.
   if (instance.status === 'PAUSED') {
     const resumed = await resumeObservedInstanceWait(em, instance, observeInstanceWait(instance), applyRetry)
     if (!resumed) return false
@@ -128,26 +134,29 @@ async function retryInstance(
 
 export async function runBulkReplay(params: {
   container: AwilixContainer
-  progressJobId: string
+  progressJobId: string | null
   action: BulkReplayAction
   ids: readonly string[]
   scope: BulkReplayScope
 }): Promise<BulkReplaySummary> {
   const { container, progressJobId, action, ids, scope } = params
   const em = container.resolve('em') as EntityManager
-  const progressService = container.resolve('progressService') as ProgressService
+  const progressService = progressJobId ? tryResolve<ProgressService>(container, 'progressService') : undefined
+  const tracked = progressService && progressJobId ? { service: progressService, jobId: progressJobId } : null
   const progressContext: ProgressServiceContext = {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     userId: scope.userId ?? null,
   }
 
-  await progressService.startJob(progressJobId, progressContext)
-  await progressService.updateProgress(
-    progressJobId,
-    { totalCount: ids.length, processedCount: 0 },
-    progressContext
-  )
+  if (tracked) {
+    await tracked.service.startJob(tracked.jobId, progressContext)
+    await tracked.service.updateProgress(
+      tracked.jobId,
+      { totalCount: ids.length, processedCount: 0 },
+      progressContext
+    )
+  }
 
   let affectedCount = 0
   let skippedCount = 0
@@ -164,7 +173,10 @@ export async function runBulkReplay(params: {
         organizationId: scope.organizationId,
       })
 
-      if (!instance || !canApplyBulkReplay(action, instance.status, instance.outcome ?? null)) {
+      const awaitingAgentReview = action === 'retry' &&
+        instance?.status === 'PAUSED' &&
+        instance.metadata?.attention?.reason === 'DISPOSITION_SLA_BREACH'
+      if (!instance || awaitingAgentReview || !canApplyBulkReplay(action, instance.status, instance.outcome ?? null)) {
         skippedCount += 1
       } else if (action === 'retry') {
         if (await retryInstance(em, container, instance)) {
@@ -177,16 +189,27 @@ export async function runBulkReplay(params: {
         affectedCount += 1
       }
     } catch (error) {
-      // One bad instance must not abort a triage batch.
-      failedCount += 1
-      logger.error('Bulk replay failed for instance', { instanceId, action, err: error })
+      if (error instanceof WorkflowBusinessKeyHeldError) {
+        skippedCount += 1
+        logger.info('Bulk replay skipped an instance whose business key another run holds', {
+          instanceId,
+          holderInstanceId: error.holderInstanceId,
+        })
+      } else {
+        // One bad instance must not abort a triage batch.
+        failedCount += 1
+        logger.error('Bulk replay failed for instance', { instanceId, action, err: error })
+        reportErrorSafely(error, { module: 'workflows', code: 'workflows.bulk_replay.instance_failed' })
+      }
     }
 
-    await progressService.updateProgress(
-      progressJobId,
-      { totalCount: ids.length, processedCount: index + 1 },
-      progressContext
-    )
+    if (tracked) {
+      await tracked.service.updateProgress(
+        tracked.jobId,
+        { totalCount: ids.length, processedCount: index + 1 },
+        progressContext
+      )
+    }
   }
 
   const summary: BulkReplaySummary = {
@@ -197,6 +220,8 @@ export async function runBulkReplay(params: {
     failedCount,
   }
 
-  await progressService.completeJob(progressJobId, { resultSummary: summary }, progressContext)
+  if (tracked) {
+    await tracked.service.completeJob(tracked.jobId, { resultSummary: summary }, progressContext)
+  }
   return summary
 }

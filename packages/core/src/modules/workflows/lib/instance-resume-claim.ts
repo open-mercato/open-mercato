@@ -1,6 +1,7 @@
 import { raw, type EntityManager } from '@mikro-orm/core'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { WorkflowInstance } from '../data/entities'
 import { emitInstanceParkTransition } from './instance-lifecycle-events'
 
@@ -15,6 +16,20 @@ const logger = createLogger('workflows')
 export type ObservedInstanceWait = {
   stepId: string | null
   waitVersion?: number
+}
+
+export const WORKFLOW_NOT_PAUSED_CODE = 'WORKFLOW_NOT_PAUSED'
+
+/**
+ * The 409 body a resume route answers when another request won the claim:
+ * `error` in the caller's locale, `code` stable for clients.
+ */
+export async function resolveInstanceNotPausedBody(): Promise<{ error: string; code: typeof WORKFLOW_NOT_PAUSED_CODE }> {
+  const { translate } = await resolveTranslations()
+  return {
+    error: translate('workflows.instances.errors.alreadyResumed', 'This run was already resumed by another request.'),
+    code: WORKFLOW_NOT_PAUSED_CODE,
+  }
 }
 
 export function observeInstanceWait(instance: WorkflowInstance): ObservedInstanceWait {

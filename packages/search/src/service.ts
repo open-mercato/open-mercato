@@ -1,3 +1,4 @@
+import { filterResultsByVisibility } from './lib/result-visibility'
 import type {
   SearchStrategy,
   SearchStrategyId,
@@ -8,7 +9,7 @@ import type {
   IndexableRecord,
   PresenterEnricherFn,
 } from './types'
-import { getSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { mergeAndRankResults } from './lib/merger'
 import { searchError } from './lib/debug'
 
@@ -125,6 +126,7 @@ export class SearchService {
   private readonly mergeConfig: ResultMergeConfig
   private readonly presenterEnricher?: PresenterEnricherFn
   private readonly resolveEntityStrategies?: SearchServiceOptions['resolveEntityStrategies']
+  private readonly resolveResultFilter?: SearchServiceOptions['resolveResultFilter']
   private readonly availabilityCache = new Map<SearchStrategyId, { value: boolean; expiresAt: number }>()
   private readonly availabilityInflight = new Map<SearchStrategyId, Promise<boolean>>()
   private readonly availabilityCacheTtlMs: number
@@ -139,6 +141,7 @@ export class SearchService {
     this.mergeConfig = options.mergeConfig ?? DEFAULT_MERGE_CONFIG
     this.presenterEnricher = options.presenterEnricher
     this.resolveEntityStrategies = options.resolveEntityStrategies
+    this.resolveResultFilter = options.resolveResultFilter
     this.availabilityCacheTtlMs = options.availabilityCacheTtlMs ?? STRATEGY_AVAILABILITY_CACHE_TTL_MS
   }
 
@@ -228,9 +231,19 @@ export class SearchService {
         return [{ ...result, organizationId: null }]
       })
     const merged = mergeAndRankResults(scoped, this.mergeConfig)
+    const visible = await this.filterResultsByVisibility(merged, options)
 
     // Enrich results missing presenter or navigation metadata
-    return this.enrichResultsWithPresenter(merged, options.tenantId, options.organizationId)
+    return this.enrichResultsWithPresenter(visible, options.tenantId, options.organizationId)
+  }
+
+  /**
+   * Apply each entity's `filterResults` hook. Entities without the hook pass
+   * through; an entity with the hook loses every result when the search has no
+   * viewer or the hook throws (fail closed).
+   */
+  private async filterResultsByVisibility(results: SearchResult[], options: SearchOptions): Promise<SearchResult[]> {
+    return filterResultsByVisibility(results, options, this.resolveResultFilter)
   }
 
   /**
@@ -298,11 +311,12 @@ export class SearchService {
    * Bulk index multiple records.
    *
    * @param records - Records to index
+   * @param strategyId - Restrict writes to this strategy when provided
    */
-  async bulkIndex(records: IndexableRecord[]): Promise<void> {
+  async bulkIndex(records: IndexableRecord[], strategyId?: SearchStrategyId): Promise<void> {
     if (records.length === 0) return
 
-    const strategies = await this.getAvailableStrategies()
+    const strategies = await this.getAvailableStrategies(strategyId === undefined ? undefined : [strategyId])
 
     const results = await Promise.allSettled(
       strategies.map((strategy) => {
@@ -527,12 +541,7 @@ export class SearchService {
       const allowedStrategies = this.resolveEntityStrategies(entityId)
       return allowedStrategies === undefined || allowedStrategies.includes(strategyId)
     }
-    let allowedStrategies: SearchStrategyId[] | undefined
-    for (const moduleConfig of getSearchModuleConfigs()) {
-      for (const entityConfig of moduleConfig.entities) {
-        if (entityConfig.entityId === entityId) allowedStrategies = entityConfig.strategies
-      }
-    }
+    const allowedStrategies = resolveEntityIndexStrategies(entityId)
     return allowedStrategies === undefined || allowedStrategies.includes(strategyId)
   }
 

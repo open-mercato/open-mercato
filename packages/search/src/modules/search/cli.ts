@@ -1,6 +1,7 @@
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
@@ -11,7 +12,7 @@ import type { SearchService } from '../../service'
 import type { SearchIndexer } from '../../indexer/search-indexer'
 import { VECTOR_INDEXING_QUEUE_NAME, type VectorIndexJobPayload } from '../../queue/vector-indexing'
 import { FULLTEXT_INDEXING_QUEUE_NAME, type FulltextIndexJobPayload } from '../../queue/fulltext-indexing'
-import type { QueuedJob, JobContext } from '@open-mercato/queue'
+import { createSearchWorkerHandler } from './lib/worker-database'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 
@@ -67,22 +68,7 @@ function createGroupedProgress(label: string, partitionTargets: number[]) {
 }
 
 function parseArgs(rest: string[]): ParsedArgs {
-  const args: ParsedArgs = {}
-  for (let i = 0; i < rest.length; i += 1) {
-    const part = rest[i]
-    if (!part?.startsWith('--')) continue
-    const [rawKey, rawValue] = part.slice(2).split('=')
-    if (!rawKey) continue
-    if (rawValue !== undefined) {
-      args[rawKey] = rawValue
-    } else if (i + 1 < rest.length && !rest[i + 1]!.startsWith('--')) {
-      args[rawKey] = rest[i + 1]!
-      i += 1
-    } else {
-      args[rawKey] = true
-    }
-  }
-  return args
+  return parseModuleCliOptions(rest, { skipEmptyKeys: true, consumeEmptyValues: true })
 }
 
 function stringOpt(args: ParsedArgs, ...keys: string[]): string | undefined {
@@ -395,6 +381,7 @@ async function testMeilisearchCommand(): Promise<void> {
 
 const searchCli: ModuleCli = {
   command: 'query',
+  databaseAccess: 'tenant-or-maintenance',
   async run(rest) {
     await searchCommand(rest)
   },
@@ -409,6 +396,7 @@ const statusCli: ModuleCli = {
 
 const indexCli: ModuleCli = {
   command: 'index',
+  databaseAccess: 'tenant-or-maintenance',
   async run(rest) {
     await indexCommand(rest)
   },
@@ -416,6 +404,7 @@ const indexCli: ModuleCli = {
 
 const testMeilisearchCli: ModuleCli = {
   command: 'test-meilisearch',
+  databaseAccess: 'tenant-or-maintenance',
   async run() {
     await testMeilisearchCommand()
   },
@@ -745,6 +734,7 @@ async function reindexCommand(rest: string[]): Promise<void> {
 
 const reindexCli: ModuleCli = {
   command: 'reindex',
+  databaseAccess: 'tenant-or-maintenance',
   async run(rest) {
     await reindexCommand(rest)
   },
@@ -797,45 +787,37 @@ async function workerCommand(rest: string[]): Promise<void> {
   }
 
   // Check if Redis is configured for async queue
-  const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+  const queueStrategy = resolveQueueStrategySetting()
   if (queueStrategy !== 'async') {
     console.error('\nError: Queue workers require QUEUE_STRATEGY=async')
     console.error('Set QUEUE_STRATEGY=async and configure REDIS_URL in your environment.\n')
     return
   }
 
-  const redisUrl = getRedisUrlOrThrow('QUEUE')
+  const connection = getQueueRedisConnectionOptions()
 
   // Dynamically import runWorker to avoid loading BullMQ unless needed
   const { runWorker } = await import('@open-mercato/queue/worker')
 
   console.log(`\nStarting ${queueName} worker...`)
   console.log(`  Concurrency: ${concurrency}`)
-  console.log(`  Redis: ${redisUrl.replace(/\/\/[^:]+:[^@]+@/, '//<credentials>@')}`)
+  console.log('  Redis connection configured')
   console.log('')
 
   if (queueName === VECTOR_INDEXING_QUEUE_NAME) {
     const { handleVectorIndexJob } = await import('./workers/vector-index.worker')
-    const container = await createRequestContainer()
-
     await runWorker<VectorIndexJobPayload>({
       queueName: VECTOR_INDEXING_QUEUE_NAME,
-      handler: async (job: QueuedJob<VectorIndexJobPayload>, ctx: JobContext) => {
-        await handleVectorIndexJob(job, ctx, { resolve: container.resolve.bind(container) })
-      },
-      connection: { url: redisUrl },
+      handler: createSearchWorkerHandler(handleVectorIndexJob),
+      connection,
       concurrency,
     })
   } else if (queueName === FULLTEXT_INDEXING_QUEUE_NAME) {
     const { handleFulltextIndexJob } = await import('./workers/fulltext-index.worker')
-    const container = await createRequestContainer()
-
     await runWorker<FulltextIndexJobPayload>({
       queueName: FULLTEXT_INDEXING_QUEUE_NAME,
-      handler: async (job: QueuedJob<FulltextIndexJobPayload>, ctx: JobContext) => {
-        await handleFulltextIndexJob(job, ctx, { resolve: container.resolve.bind(container) })
-      },
-      connection: { url: redisUrl },
+      handler: createSearchWorkerHandler(handleFulltextIndexJob),
+      connection,
       concurrency,
     })
   }

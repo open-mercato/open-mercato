@@ -24,6 +24,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 // runtime from GET /eval-scorers.
 import type { ScorerDescriptor, ScorerField } from '../../../../lib/eval/types'
 import type { AssertionRow } from './EvaluationTab'
+import { TargetedRubricLibraryField } from './RubricLibraryField'
 
 /** Namespaced so two scorers can expose a field of the same name. */
 const CONFIG_FIELD_PREFIX = 'cfg__'
@@ -228,6 +229,23 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
             visibleWhen: { field: 'scorerKey', equals: descriptor.scorerKey } as const,
           }
 
+          if ('suggest' in field && field.suggest === 'rubric') {
+            return {
+              ...base,
+              type: 'custom',
+              component: ({ id: controlId, value, setValue, disabled, values }) => (
+                <TargetedRubricLibraryField
+                  id={controlId}
+                  value={value}
+                  onChange={setValue}
+                  disabled={disabled}
+                  appliesTo={values?.appliesTo}
+                  fallbackAgentId={agentId || null}
+                />
+              ),
+            }
+          }
+
           if (field.kind === 'slider') {
             return {
               ...base,
@@ -253,7 +271,10 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
               'placeholderKey' in field && field.placeholderKey
                 ? t(field.placeholderKey, '') || undefined
                 : undefined,
-            suggestions: 'suggest' in field && field.suggest === 'tool' ? toolNames : undefined,
+            suggestions:
+              'suggest' in field && field.suggest === 'tool'
+                ? toolNames
+                : undefined,
             options:
               field.kind === 'select'
                 ? field.options.map((option) => ({ value: option.value, label: t(option.labelKey, option.value) }))
@@ -261,7 +282,7 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
           }
         }),
       ),
-    [descriptors, t, toolNames],
+    [descriptors, t, toolNames, agentId],
   )
 
   const fields = React.useMemo<CrudField[]>(

@@ -28,6 +28,12 @@ jest.mock('../../lib/event-logger', () => ({
   logWorkflowEvent: jest.fn(),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
+}))
+
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { POST as stepThrough } from '../instances/[id]/step-through/route'
 import * as workflowExecutor from '../../lib/workflow-executor'
@@ -49,7 +55,7 @@ function makeRequest(body: unknown): NextRequest {
 
 describe('POST /api/workflows/instances/[id]/step-through', () => {
   let instance: Record<string, unknown>
-  let mockEm: { findOne: jest.Mock; flush: jest.Mock; nativeUpdate: jest.Mock }
+  let mockEm: { findOne: jest.Mock; flush: jest.Mock; nativeUpdate: jest.Mock; transactional: jest.Mock }
   let mockRbac: { userHasAllFeatures: jest.Mock }
 
   beforeEach(() => {
@@ -68,6 +74,7 @@ describe('POST /api/workflows/instances/[id]/step-through', () => {
       findOne: jest.fn().mockResolvedValue(instance),
       flush: jest.fn(),
       nativeUpdate: jest.fn().mockResolvedValue(1),
+      transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(mockEm)),
     }
     mockRbac = { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
 
@@ -125,6 +132,23 @@ describe('POST /api/workflows/instances/[id]/step-through', () => {
 
     expect((instance.metadata as Record<string, unknown>).stepThrough).toBeNull()
     expect(workflowExecutor.executeWorkflow).toHaveBeenCalled()
+  })
+
+  test.each([
+    ['FAILED', 'continue'],
+    ['FAILED', 'stop'],
+    ['COMPLETED', 'continue'],
+    ['CANCELLED', 'continue'],
+    ['COMPENSATED', 'stop'],
+  ])('refuses a %s run on %s: its armed marker must not re-enter the executor', async (status, action) => {
+    instance.status = status
+
+    const response = await stepThrough(makeRequest({ action }), makeContext())
+
+    expect(response.status).toBe(409)
+    expect(workflowExecutor.executeWorkflow).not.toHaveBeenCalled()
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(instance.status).toBe(status)
   })
 
   test('refuses a run that is not stepping, and executes nothing', async () => {
@@ -227,6 +251,96 @@ describe('POST /api/workflows/instances/[id]/step-through', () => {
 
       expect(response.status).toBe(409)
       expect(resumedCalls()).toHaveLength(0)
+      expect(workflowExecutor.executeWorkflow).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('a Continue racing a Stop on the same parked step (#7186)', () => {
+    let row: Record<string, unknown>
+    let auditRows: Array<Record<string, unknown>>
+
+    // One entity manager per request, each holding its OWN snapshot of the row,
+    // as two request-scoped managers would. `flush` writes the snapshot's
+    // marker back to the shared row, so a write the losing request makes is
+    // visible to the assertions exactly as it would be in the database.
+    function makeRequestEm() {
+      let snapshot: Record<string, unknown> | null = null
+      const requestEm = {
+        findOne: jest.fn(async () => {
+          snapshot = { ...row, metadata: { ...(row.metadata as object) } }
+          return snapshot
+        }),
+        flush: jest.fn(async () => {
+          if (snapshot) row = { ...row, metadata: snapshot.metadata }
+        }),
+        nativeUpdate: jest.fn(async (_entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+          const matches = Object.entries(where).every(([key, value]) => row[key] === value)
+          if (!matches) return 0
+          row = { ...row, status: data.status, waitVersion: (row.waitVersion as number) + 1 }
+          return 1
+        }),
+        transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(requestEm)),
+      }
+      return requestEm
+    }
+
+    beforeEach(() => {
+      row = { ...instance, waitVersion: 7 }
+      auditRows = []
+      const { logWorkflowEvent } = require('../../lib/event-logger')
+      ;(logWorkflowEvent as jest.Mock).mockImplementation(async (_em: unknown, event: Record<string, unknown>) => {
+        auditRows.push(event)
+      })
+      const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
+      createRequestContainer.mockImplementation(async () => {
+        const requestEm = makeRequestEm()
+        return { resolve: (name: string) => (name === 'em' ? requestEm : name === 'rbacService' ? mockRbac : null) }
+      })
+    })
+
+    test.each([
+      [['continue', 'stop']],
+      [['stop', 'continue']],
+    ])('only the winning action (%j) is persisted and audited', async (actions) => {
+      const responses = await Promise.all(
+        actions.map((action) => stepThrough(makeRequest({ action }), makeContext())),
+      )
+
+      expect(responses.map((response) => response.status).sort()).toEqual([200, 409])
+      const winner = actions[responses.findIndex((response) => response.status === 200)]
+      const loser = responses.find((response) => response.status === 409)!
+      await expect(loser.json()).resolves.toEqual({
+        error: 'This run was already resumed by another request.',
+        code: 'WORKFLOW_NOT_PAUSED',
+      })
+
+      const marker = (row.metadata as Record<string, unknown>).stepThrough
+      if (winner === 'continue') {
+        expect(marker).toEqual({ enabled: true, releaseStepId: 'charge' })
+        expect(auditRows).toHaveLength(1)
+        expect(auditRows[0]).toMatchObject({ eventData: { stepId: 'charge' } })
+      } else {
+        expect(marker).toBeNull()
+        expect(auditRows).toHaveLength(0)
+      }
+      expect(workflowExecutor.executeWorkflow).toHaveBeenCalledTimes(1)
+    })
+
+    test('a losing Continue writes no marker and records no release', async () => {
+      row = { ...row, status: 'RUNNING' }
+      const parkedSnapshot = { ...instance, waitVersion: 7, metadata: { ...(instance.metadata as object) } }
+      const requestEm = makeRequestEm()
+      requestEm.findOne.mockResolvedValue(parkedSnapshot)
+      const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
+      createRequestContainer.mockResolvedValue({
+        resolve: (name: string) => (name === 'em' ? requestEm : name === 'rbacService' ? mockRbac : null),
+      })
+
+      const response = await stepThrough(makeRequest({ action: 'continue' }), makeContext())
+
+      expect(response.status).toBe(409)
+      expect(requestEm.flush).not.toHaveBeenCalled()
+      expect(auditRows).toHaveLength(0)
       expect(workflowExecutor.executeWorkflow).not.toHaveBeenCalled()
     })
   })

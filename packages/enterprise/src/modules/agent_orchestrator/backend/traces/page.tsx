@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { RotateCw, Smile, Meh, Frown, Clock, ArrowUpDown, ChevronDown, CheckCircle2, Gauge, TriangleAlert } from 'lucide-react'
@@ -34,10 +34,11 @@ import {
   type ServerSort,
 } from '../../components/serverSort'
 import { normalizeRunIdPrefix } from '../../data/validators'
+import { readTracesUrlFilters, type TracesFacetKey } from '../../components/tracesUrlFilters'
 
 type RunsResponse = { items?: Array<Record<string, unknown>>; total?: number; totalPages?: number; totalIsCapped?: boolean }
 type WindowKey = '24h' | '7d' | '30d'
-type FacetKey = 'all' | 'errors' | 'needs-review'
+type FacetKey = TracesFacetKey
 type SortKey = 'recentDesc' | 'recentAsc' | 'latencyDesc' | 'confidenceDesc' | 'confidenceAsc' | 'agentAsc'
 
 const SORT_OPTIONS: Array<{ key: SortKey; labelKey: string }> = [
@@ -63,6 +64,7 @@ const SORT_PARAMS: Record<SortKey, { sortField: string; sortDir: 'asc' | 'desc' 
 function facetParams(facet: FacetKey): Record<string, string> {
   if (facet === 'errors') return { status: 'error' }
   if (facet === 'needs-review') return { filter: 'needs-review' }
+  if (facet === 'not-applicable') return { filter: 'not-applicable' }
   return {}
 }
 
@@ -106,21 +108,32 @@ export default function AgentTracesPage() {
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const urlFilters = readTracesUrlFilters(searchParams)
   const [runs, setRuns] = React.useState<RunView[]>([])
   const [total, setTotal] = React.useState(0)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const [counts, setCounts] = React.useState<{ all: number; errors: number; needsReview: number }>({ all: 0, errors: 0, needsReview: 0 })
+  const [counts, setCounts] = React.useState<{ all: number; errors: number; needsReview: number; notApplicable: number }>({
+    all: 0,
+    errors: 0,
+    needsReview: 0,
+    notApplicable: 0,
+  })
   const [kpis, setKpis] = React.useState<TracesKpiView | null>(null)
   const [kpisForbidden, setKpisForbidden] = React.useState(false)
   const [agentOptions, setAgentOptions] = React.useState<string[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [window, setWindow] = React.useState<WindowKey>('7d')
-  const [facet, setFacet] = React.useState<FacetKey>('all')
+  const [facet, setFacet] = React.useState<FacetKey>(urlFilters.facet ?? 'all')
   const [search, setSearch] = React.useState('')
   // Debounced run-id prefix pushed down to the server (full-history search).
   const [idPrefix, setIdPrefix] = React.useState<string | null>(null)
-  const [agentFilters, setAgentFilters] = React.useState<string[]>([])
+  const [agentFilters, setAgentFilters] = React.useState<string[]>(urlFilters.agent ? [urlFilters.agent] : [])
+  React.useEffect(() => {
+    if (urlFilters.facet) setFacet(urlFilters.facet)
+    if (urlFilters.agent) setAgentFilters([urlFilters.agent])
+  }, [urlFilters.facet, urlFilters.agent])
   // One canonical sort state — the toolbar Select and the column headers both
   // read and write it, so the two controls can never diverge.
   const [sort, setSort] = React.useState<ServerSort>(TRACES_DEFAULT_SORT)
@@ -161,13 +174,14 @@ export default function AgentTracesPage() {
           undefined,
           { fallback: { items: [], total: 0 } },
         )
-      const [listCall, allProbe, errorsProbe, reviewProbe, kpiCall, agentsCall] = await Promise.all([
+      const [listCall, allProbe, errorsProbe, reviewProbe, notApplicableProbe, kpiCall, agentsCall] = await Promise.all([
         apiCall<RunsResponse>(`/api/agent_orchestrator/runs?${listParams.toString()}`, undefined, {
           fallback: { items: [], total: 0 },
         }),
         countProbe('all'),
         countProbe('errors'),
         countProbe('needs-review'),
+        countProbe('not-applicable'),
         apiCall<Record<string, unknown>>(`/api/agent_orchestrator/metrics/overview?window=${window}`),
         apiCall<{ items?: Array<Record<string, unknown>> }>('/api/agent_orchestrator/agents', undefined, {
           fallback: { items: [] },
@@ -187,6 +201,7 @@ export default function AgentTracesPage() {
         all: (allProbe.ok && allProbe.result?.total) || 0,
         errors: (errorsProbe.ok && errorsProbe.result?.total) || 0,
         needsReview: (reviewProbe.ok && reviewProbe.result?.total) || 0,
+        notApplicable: (notApplicableProbe.ok && notApplicableProbe.result?.total) || 0,
       })
       // The KPI strip reads /metrics/overview (gate proposals.view) while this
       // page gates trace.view — a forbidden strip renders an inline note, never
@@ -411,7 +426,7 @@ export default function AgentTracesPage() {
 
             <KpiStrip kpis={kpis} forbidden={kpisForbidden} />
 
-            <FacetTabs facet={facet} counts={{ errors: counts.errors, needsReview: counts.needsReview }} total={counts.all} onFacetChange={setFacet} />
+            <FacetTabs facet={facet} counts={{ errors: counts.errors, needsReview: counts.needsReview, notApplicable: counts.notApplicable }} total={counts.all} onFacetChange={setFacet} />
 
             <DataTable<RunView>
               columns={columns}
@@ -507,7 +522,7 @@ function FacetTabs({
   onFacetChange,
 }: {
   facet: FacetKey
-  counts: { errors: number; needsReview: number }
+  counts: { errors: number; needsReview: number; notApplicable: number }
   total: number
   onFacetChange: (facet: FacetKey) => void
 }) {
@@ -516,6 +531,7 @@ function FacetTabs({
     { key: 'all', label: t('agent_orchestrator.traces.facet.all'), count: total },
     { key: 'errors', label: t('agent_orchestrator.traces.facet.errors'), count: counts.errors },
     { key: 'needs-review', label: t('agent_orchestrator.traces.facet.needsReview'), count: counts.needsReview },
+    { key: 'not-applicable', label: t('agent_orchestrator.traces.facet.notApplicable'), count: counts.notApplicable },
   ]
   return (
     <div role="tablist" className="flex flex-nowrap items-center gap-4 overflow-x-auto border-b border-border">

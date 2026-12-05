@@ -22,6 +22,10 @@ import {
   mapDispositionToAgentOutcome,
   type AgentOutcomeKind,
 } from './outcome-routing'
+import {
+  RESERVED_SIGNAL_TARGET_CODE,
+  findExternalSignalViolation,
+} from './signal-input-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -73,6 +77,15 @@ export interface SendSignalOptions {
   expectedWaitVersion?: number
 
   /**
+   * Who delivers the signal. `'engine'` (default) is an in-process engine
+   * sender and is trusted. `'external'` is a caller holding only signal rights
+   * (the HTTP signal routes): it may not use an engine-internal signal name,
+   * write a reserved context key, or resume a wait the engine owns (an
+   * INVOKE_AGENT or SUB_WORKFLOW step). See #10609.
+   */
+  origin?: 'engine' | 'external'
+
+  /**
    * Tenant/org scope
    */
   tenantId: string
@@ -110,6 +123,18 @@ export async function sendSignal(
     tenantId,
     organizationId,
   } = options
+  const isExternal = options.origin === 'external'
+
+  if (isExternal) {
+    assertExternalSignalInput(signalName, payload)
+    if (options.agentOutcome !== undefined || options.agentProposalId !== undefined) {
+      throw new SignalError(
+        'Signal targets a wait owned by the workflow engine',
+        RESERVED_SIGNAL_TARGET_CODE,
+        { instanceId, signalName },
+      )
+    }
+  }
 
   const eventLogger = container.resolve<typeof eventLoggerModule>('eventLogger')
   const stepHandler = container.resolve<typeof stepHandlerModule>('stepHandler')
@@ -279,6 +304,13 @@ export async function sendSignal(
   // steps and resume on SUB_WORKFLOW_SIGNAL_NAME once the child terminates;
   // recognize them even without an explicit signalConfig.signalName.
   const isSubWorkflowStep = !!currentStep && currentStep.stepType === 'SUB_WORKFLOW'
+  if (isExternal && (isInvokeAgentStep || isSubWorkflowStep)) {
+    throw new SignalError(
+      'Signal targets a wait owned by the workflow engine',
+      RESERVED_SIGNAL_TARGET_CODE,
+      { instanceId, currentStepId: instance.currentStepId },
+    )
+  }
   const stepCanReceiveSignal =
     !!currentStep &&
     (currentStep.stepType === 'WAIT_FOR_SIGNAL' ||
@@ -488,6 +520,7 @@ export async function sendSignal(
 
   // Find valid transitions
   const transitionContext = {
+    container,
     workflowContext: instance.context,
     userId,
   }
@@ -528,15 +561,46 @@ export async function sendSignal(
   )
 
   if (!transitionResult.success) {
-    throw new SignalError(
-      'Transition failed after signal',
-      'TRANSITION_FAILED',
-      { error: transitionResult.error }
-    )
+    const { handleTransitionFailure } = await import('./workflow-executor')
+    const failure = await handleTransitionFailure(em, container, instance, transitionResult, {
+      evalContext: transitionContext,
+      fromStepId: firstValidTransition.transition.fromStepId,
+      toStepId: firstValidTransition.transition.toStepId,
+      source: 'signal',
+    })
+    if (failure.kind === 'parked') return
+    if (failure.kind === 'failed') {
+      throw new SignalError(
+        'Transition failed after signal',
+        'TRANSITION_FAILED',
+        { error: transitionResult.error }
+      )
+    }
   }
 
   // Resume workflow execution
   await workflowExecutor.executeWorkflow(em, container, instance.id, { userId })
+}
+
+/**
+ * Refuses an external (HTTP) signal that names an engine-internal signal or
+ * carries a reserved context key (#10609). The engine's own senders never pass
+ * through here.
+ */
+export function assertExternalSignalInput(
+  signalName: string,
+  payload: Record<string, unknown> | null | undefined,
+): void {
+  const violation = findExternalSignalViolation({ signalName, payload })
+  if (!violation) return
+  if (violation.code === 'RESERVED_SIGNAL_NAME') {
+    throw new SignalError('Signal name is reserved for the workflow engine', violation.code, {
+      signalName: violation.signalName,
+    })
+  }
+  throw new SignalError('Signal payload contains reserved workflow context keys', violation.code, {
+    reservedKeys: violation.reservedKeys,
+  })
 }
 
 async function releaseSignalClaim(
@@ -621,7 +685,8 @@ export async function sendSignalByCorrelationKeyWithResults(
   container: AwilixContainer,
   options: SendSignalByCorrelationKeyOptions
 ): Promise<SendSignalByCorrelationKeyResult> {
-  const { correlationKey, signalName, payload, userId, tenantId, organizationId } = options
+  const { correlationKey, signalName, payload, userId, tenantId, organizationId, origin } = options
+  if (origin === 'external') assertExternalSignalInput(signalName, payload)
 
   // Find all paused instances with this correlation key
   const instances = await findWithDecryption(
@@ -662,6 +727,7 @@ export async function sendSignalByCorrelationKeyWithResults(
         userId,
         tenantId,
         organizationId,
+        origin,
       })
       signalsProcessed++
     } catch (error) {
@@ -702,6 +768,7 @@ const EXPECTED_SIGNAL_REFUSAL_CODES = new Set([
   'NOT_WAITING_FOR_SIGNAL',
   'SIGNAL_NAME_MISMATCH',
   'NO_BRANCH_AWAITING_SIGNAL',
+  RESERVED_SIGNAL_TARGET_CODE,
 ])
 
 function isExpectedSignalRefusal(error: unknown): boolean {

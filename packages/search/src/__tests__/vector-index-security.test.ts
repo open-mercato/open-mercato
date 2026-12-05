@@ -1,14 +1,15 @@
-import { VectorIndexService } from '../vector/services/vector-index.service'
+import { VectorIndexService, type VectorIndexServiceOptions } from '../vector/services/vector-index.service'
 import type { EmbeddingService } from '../vector/services/embedding'
 import type { VectorDriver, VectorDriverDocument } from '../vector/types'
 import type { VectorModuleConfig } from '@open-mercato/shared/modules/vector'
-import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import type { QueryEngine, QueryOptions } from '@open-mercato/shared/lib/query/types'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { searchConfig as customersSearchConfig } from '@open-mercato/core/modules/customers/search'
 import { searchConfig as accountsSearchConfig } from '@open-mercato/core/modules/customer_accounts/search'
 import { SearchIndexer } from '../indexer/search-indexer'
 import { SearchService } from '../service'
+import { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
 import { VectorSearchStrategy } from '../strategies/vector.strategy'
 import type { SearchStrategy } from '../types'
 import { asValue, createContainer } from 'awilix'
@@ -18,8 +19,20 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ t: (_key: string, fallback: string) => fallback }),
 }))
 jest.mock('../fulltext/drivers', () => ({ createFulltextDriver: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
+const mockReportError = jest.fn((..._args: unknown[]) => {})
+type EncryptedCustomFieldKeysResolver = NonNullable<VectorIndexServiceOptions['encryptedCustomFieldKeysResolver']>
 
 type CapturedEmbeddingInput = { value: string | string[] | null }
+
+const customerVectorEntityIds = [
+  'customers:customer_person_profile',
+  'customers:customer_company_profile',
+  'customer_accounts:customer_user',
+]
 
 function createEmbeddingService(captured: CapturedEmbeddingInput): EmbeddingService {
   return {
@@ -61,6 +74,7 @@ function createCustomerIndexer(args: {
   queryEngine: QueryEngine
   encryptionService?: Pick<TenantDataEncryptionService, 'getEncryptedFieldNames'>
   otherStrategy?: SearchStrategy
+  overrideCustomerVectorEligibility?: boolean
 }): SearchIndexer {
   const container = createContainer()
   container.register({
@@ -69,7 +83,16 @@ function createCustomerIndexer(args: {
     queryEngine: asValue(args.queryEngine),
     tenantEncryptionService: asValue(args.encryptionService ?? { getEncryptedFieldNames: async () => [] }),
   })
-  registerSearchModule(container, { skipTokens: true, skipFulltext: true, moduleConfigs: [customersSearchConfig, accountsSearchConfig] })
+  const builtInConfigs = [customersSearchConfig, accountsSearchConfig]
+  const moduleConfigs = args.overrideCustomerVectorEligibility
+    ? builtInConfigs.map((config) => ({
+      ...config,
+      entities: config.entities.map((entity) => customerVectorEntityIds.includes(entity.entityId)
+        ? { ...entity, strategies: ['fulltext', 'tokens', 'vector'] }
+        : entity),
+    }))
+    : builtInConfigs
+  registerSearchModule(container, { skipTokens: true, skipFulltext: true, moduleConfigs })
   if (args.otherStrategy) container.resolve<SearchService>('searchService').registerStrategy(args.otherStrategy)
   return container.resolve<SearchIndexer>('searchIndexer')
 }
@@ -80,12 +103,16 @@ function createService(args: {
   queryEngine: QueryEngine
   moduleConfigs: VectorModuleConfig[]
   encryptionService?: TenantDataEncryptionService | null
+  encryptedCustomFieldKeysResolver?: EncryptedCustomFieldKeysResolver | null
 }): VectorIndexService {
   return new VectorIndexService({
     drivers: [args.driver],
     embeddingService: args.embeddingService,
     queryEngine: args.queryEngine,
     moduleConfigs: args.moduleConfigs,
+    ...(args.encryptedCustomFieldKeysResolver === null
+      ? {}
+      : { encryptedCustomFieldKeysResolver: args.encryptedCustomFieldKeysResolver ?? (async () => new Set()) }),
     containerResolver: () => ({
       resolve: (name: string) => {
         if (name === 'tenantEncryptionService') {
@@ -173,6 +200,315 @@ describe('VectorIndexService default source field protection (issue #2716)', () 
   })
 })
 
+describe('VectorIndexService encrypted custom-field callback boundaries (PR #8410)', () => {
+  it('filters encrypted keys from every callback and hydrated custom-field source with tenant-aware lookups', async () => {
+    const rawRecord = {
+      id: 'callback-record',
+      name: 'Visible Name',
+      cf_secret: 'PRIVATE-RECORD',
+      cf_note: 'Visible record note',
+      'cf:secret': 'PRIVATE-CUSTOM',
+      'cf:note': 'Visible custom note',
+    }
+    const originalRecord = { ...rawRecord }
+    const callbackContexts: Array<{ record: Record<string, unknown>; customFields: Record<string, unknown> }> = []
+    const hydratedRecords: Record<string, unknown>[] = []
+    const queryEngine = {
+      query: jest.fn(async (entityId: string, options?: Record<string, unknown>) => {
+        if (entityId === 'demo:item') return { items: [rawRecord], total: 1 }
+        expect(options).toEqual(expect.objectContaining({ tenantId: 'callback-tenant', skipAutoReindex: true }))
+        return {
+          items: [{
+            id: 'related-record',
+            'cf:related_secret': 'PRIVATE-RELATED',
+            cf_source_secret: 'PRIVATE-SOURCE',
+            'cf:related_note': 'Visible related note',
+            cf_source_note: 'Visible source note',
+          }],
+          total: 1,
+        }
+      }),
+    } as unknown as QueryEngine
+    const resolver = jest.fn<ReturnType<EncryptedCustomFieldKeysResolver>, Parameters<EncryptedCustomFieldKeysResolver>>(async (entityId) => {
+      if (entityId === 'demo:item') return new Set(['secret'])
+      if (entityId === 'demo:related') return new Set(['related_secret'])
+      return new Set(['source_secret'])
+    })
+    const captureContext = (context: { record: Record<string, unknown>; customFields: Record<string, unknown> }) => {
+      callbackContexts.push({ record: { ...context.record }, customFields: { ...context.customFields } })
+    }
+    const service = createService({
+      driver: createDriver(),
+      embeddingService: createEmbeddingService({ value: null }),
+      queryEngine,
+      encryptedCustomFieldKeysResolver: resolver,
+      moduleConfigs: [{ entities: [{
+        entityId: 'demo:item',
+        buildSource: async (context) => {
+          captureContext(context)
+          const hydrated = await context.queryEngine!.query('demo:related', {
+            tenantId: 'callback-tenant',
+            customFieldSources: [{
+              entityId: 'demo:source',
+              join: { fromField: 'id', toField: 'related_id' },
+            }],
+          })
+          hydratedRecords.push(hydrated.items[0])
+          return { input: 'Visible source' }
+        },
+        formatResult: (context) => {
+          captureContext(context)
+          return { title: 'Visible title' }
+        },
+        resolveLinks: (context) => {
+          captureContext(context)
+          return [{ href: '/visible', label: 'Visible' }]
+        },
+        resolveUrl: (context) => {
+          captureContext(context)
+          return '/visible'
+        },
+      }] }],
+    })
+
+    await service.indexRecord({ entityId: 'demo:item', recordId: 'callback-record', tenantId: 'outer-tenant' })
+
+    expect(callbackContexts).toHaveLength(4)
+    for (const context of callbackContexts) {
+      expect(context.record).toEqual(expect.objectContaining({ name: 'Visible Name', cf_note: 'Visible record note' }))
+      expect(context.record).not.toHaveProperty('cf_secret')
+      expect(context.customFields).toEqual({ note: 'Visible custom note' })
+    }
+    expect(hydratedRecords).toEqual([expect.objectContaining({
+      id: 'related-record',
+      'cf:related_note': 'Visible related note',
+      cf_source_note: 'Visible source note',
+    })])
+    expect(JSON.stringify(hydratedRecords)).not.toContain('PRIVATE-')
+    expect(resolver).toHaveBeenCalledWith('demo:item', 'outer-tenant')
+    expect(resolver).toHaveBeenCalledWith('demo:related', 'callback-tenant')
+    expect(resolver).toHaveBeenCalledWith('demo:source', 'callback-tenant')
+    expect(rawRecord).toEqual(originalRecord)
+  })
+
+  it('removes every custom field from callbacks and callback queries when the resolver is absent', async () => {
+    const contexts: Array<{ record: Record<string, unknown>; customFields: Record<string, unknown> }> = []
+    const hydratedRecords: Record<string, unknown>[] = []
+    const queryEngine = {
+      query: async (entityId: string) => entityId === 'demo:item'
+        ? { items: [{ id: 'missing-resolver', name: 'Visible', cf_note: 'PRIVATE-ALIAS', 'cf:secret': 'PRIVATE-CUSTOM' }], total: 1 }
+        : { items: [{ id: 'related', 'cf:secret': 'PRIVATE-RELATED', cf_note: 'PRIVATE-RELATED-ALIAS' }], total: 1 },
+    } as unknown as QueryEngine
+    const capture = (context: { record: Record<string, unknown>; customFields: Record<string, unknown> }) => {
+      contexts.push({ record: { ...context.record }, customFields: { ...context.customFields } })
+    }
+    const service = createService({
+      driver: createDriver(),
+      embeddingService: createEmbeddingService({ value: null }),
+      queryEngine,
+      encryptedCustomFieldKeysResolver: null,
+      moduleConfigs: [{ entities: [{
+        entityId: 'demo:item',
+        buildSource: async (context) => {
+          capture(context)
+          const hydrated = await context.queryEngine!.query('demo:related', { tenantId: 'tenant-closed' })
+          hydratedRecords.push(hydrated.items[0])
+          return { input: 'Visible source' }
+        },
+        formatResult: (context) => { capture(context); return { title: 'Visible' } },
+        resolveLinks: (context) => { capture(context); return [] },
+        resolveUrl: (context) => { capture(context); return null },
+      }] }],
+    })
+
+    await service.indexRecord({ entityId: 'demo:item', recordId: 'missing-resolver', tenantId: 'tenant-closed' })
+
+    expect(contexts).toHaveLength(4)
+    for (const context of contexts) {
+      expect(context.record).toEqual({ id: 'missing-resolver', name: 'Visible' })
+      expect(context.customFields).toEqual({})
+    }
+    expect(hydratedRecords).toEqual([{ id: 'related' }])
+  })
+
+  it('memoizes normalized resolver failures for one reindex operation and retries on the next operation', async () => {
+    mockReportError.mockClear()
+    const records = [
+      { id: 'first', title: 'First', 'cf:secret': 'PRIVATE-FIRST' },
+      { id: 'second', title: 'Second', 'cf:secret': 'PRIVATE-SECOND' },
+    ]
+    const queryEngine = {
+      query: async (entityId: string, options?: { page?: unknown; filters?: unknown }) => {
+        if (entityId === 'demo:item') {
+          return { items: options?.page ? records : [records[0]], total: options?.page ? 2 : 1 }
+        }
+        return { items: [{ id: 'related', 'cf:secret': 'PRIVATE-RELATED' }], total: 1 }
+      },
+    } as unknown as QueryEngine
+    const resolver = jest.fn<ReturnType<EncryptedCustomFieldKeysResolver>, Parameters<EncryptedCustomFieldKeysResolver>>(() => {
+      throw { secret: 'PRIVATE-REJECTION' }
+    })
+    const hydrate = async (context: { queryEngine?: QueryEngine }) => {
+      const result = await context.queryEngine!.query('demo:related', {
+        tenantId: 'tenant-failure',
+        customFieldSources: [{
+          entityId: 'demo:source',
+          join: { fromField: 'id', toField: 'related_id' },
+        }],
+      })
+      expect(result.items).toEqual([{ id: 'related' }])
+    }
+    const service = createService({
+      driver: createDriver(),
+      embeddingService: createEmbeddingService({ value: null }),
+      queryEngine,
+      encryptedCustomFieldKeysResolver: resolver,
+      moduleConfigs: [{ entities: [{
+        entityId: 'demo:item',
+        buildSource: async (context) => { await hydrate(context); return { input: String(context.record.title) } },
+        formatResult: async (context) => { await hydrate(context); return { title: String(context.record.title) } },
+        resolveLinks: async (context) => { await hydrate(context); return [] },
+        resolveUrl: async (context) => { await hydrate(context); return null },
+      }] }],
+    })
+
+    await service.reindexEntity({ entityId: 'demo:item', tenantId: 'tenant-failure' })
+
+    expect(resolver).toHaveBeenCalledTimes(3)
+    expect(resolver.mock.calls).toEqual(expect.arrayContaining([
+      ['demo:item', 'tenant-failure'],
+      ['demo:related', 'tenant-failure'],
+      ['demo:source', 'tenant-failure'],
+    ]))
+    expect(mockReportError).toHaveBeenCalledTimes(3)
+    for (const [error, context] of mockReportError.mock.calls) {
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toBe('[internal] Encrypted custom-field resolver rejected with a non-Error value')
+      expect((error as Error).message).not.toContain('PRIVATE-REJECTION')
+      expect(context).toEqual(expect.objectContaining({ code: 'search.encrypted_custom_fields_unresolved' }))
+    }
+
+    await service.indexRecord({ entityId: 'demo:item', recordId: 'first', tenantId: 'tenant-failure' })
+
+    expect(resolver).toHaveBeenCalledTimes(6)
+    expect(mockReportError).toHaveBeenCalledTimes(6)
+  })
+
+  it('keeps encrypted metadata-like values in the checksum without embedding or storing them', async () => {
+    let record = {
+      id: 'checksum-record',
+      public_label: 'Visible',
+      'cf:title': 'PRIVATE-TITLE-FIRST',
+      'cf:summary': 'PRIVATE-SUMMARY-FIRST',
+    }
+    const capturedInputs: string[] = []
+    const driver = createDriver()
+    const service = createService({
+      driver,
+      embeddingService: {
+        available: true,
+        createEmbedding: async (input: string | string[]) => {
+          capturedInputs.push(Array.isArray(input) ? input.join('\n') : input)
+          return [0.1, 0.2, 0.3]
+        },
+      } as EmbeddingService,
+      queryEngine: { query: async () => ({ items: [record], total: 1 }) } as unknown as QueryEngine,
+      encryptedCustomFieldKeysResolver: async () => new Set(['title', 'summary']),
+      moduleConfigs: [{ entities: [{ entityId: 'demo:item' }] }],
+    })
+
+    await service.indexRecord({ entityId: 'demo:item', recordId: 'checksum-record', tenantId: 'tenant-checksum' })
+    record = {
+      ...record,
+      'cf:title': 'PRIVATE-TITLE-SECOND',
+      'cf:summary': 'PRIVATE-SUMMARY-SECOND',
+    }
+    await service.indexRecord({ entityId: 'demo:item', recordId: 'checksum-record', tenantId: 'tenant-checksum' })
+
+    expect(capturedInputs).toHaveLength(2)
+    expect(capturedInputs.join('\n')).not.toContain('PRIVATE-')
+    expect(JSON.stringify(driver.upsertCalls)).not.toContain('PRIVATE-')
+    expect(driver.upsertCalls[0].checksum).not.toBe(driver.upsertCalls[1].checksum)
+  })
+})
+
+describe('Built-in customer search eligibility (issue #8135)', () => {
+  const tenantId = 'tenant-8135'
+  const organizationId = 'org-8135'
+
+  it.each(['single', 'by-id', 'batch', 'bulk'] as const)('skips customer record embeddings through %s indexing and preserves fulltext writes', async (mode) => {
+    const driver = createDriver()
+    const embeddingService = createEmbeddingService({ value: null })
+    const embed = jest.spyOn(embeddingService, 'createEmbedding')
+    const fulltextIndex = jest.fn(async () => undefined)
+    const fulltext = new FullTextSearchStrategy({
+      id: 'meilisearch',
+      ensureReady: async () => undefined,
+      isHealthy: async () => true,
+      search: async () => [],
+      index: fulltextIndex,
+      delete: async () => undefined,
+    })
+    const records = [
+      { entityId: 'customers:customer_person_profile', record: { id: 'person', entity_id: 'related-customer', first_name: 'Alice' } },
+      { entityId: 'customers:customer_person_profile', record: { id: 'sparse-person' } },
+      { entityId: 'customers:customer_company_profile', record: { id: 'company', entity_id: 'related-customer', size_bucket: 'large' } },
+      { entityId: 'customers:customer_company_profile', record: { id: 'sparse-company' } },
+      { entityId: 'customer_accounts:customer_user', record: { id: 'account-with-id-only' } },
+      { entityId: 'customer_accounts:customer_role', record: { id: 'role', name: 'Warehouse access' } },
+    ].map(({ entityId, record }) => ({ entityId, record, recordId: record.id, tenantId, organizationId }))
+    const query: QueryEngine['query'] = async <RecordType>(entityId: string, options?: QueryOptions) => {
+      const record = entityId === 'customers:customer_entity'
+        ? { id: 'related-customer', status: 'active', display_name: 'Existing customer' }
+        : records.find((entry) => entry.entityId === entityId && entry.recordId === options?.filters?.id)?.record
+      return { items: record ? [record as RecordType] : [], total: record ? 1 : 0 }
+    }
+    const indexer = createCustomerIndexer({
+      driver, embeddingService, queryEngine: { query }, otherStrategy: fulltext,
+    })
+
+    switch (mode) {
+      case 'single':
+        for (const record of records) await indexer.indexRecord(record)
+        break
+      case 'by-id':
+        for (const record of records) await indexer.indexRecordById(record)
+        break
+      case 'batch':
+        await indexer.indexRecordsById({ items: records, tenantId, organizationId })
+        break
+      case 'bulk':
+        await indexer.bulkIndexRecords(records)
+        break
+    }
+
+    expect(embed).toHaveBeenCalledTimes(1)
+    expect(embed).toHaveBeenCalledWith(expect.stringContaining('Warehouse access'))
+    expect(driver.upsertCalls.map(({ recordId }) => recordId)).toEqual(['role'])
+    expect(fulltextIndex).toHaveBeenCalledTimes(records.length)
+    for (const { entityId, recordId } of records) {
+      expect(fulltextIndex).toHaveBeenCalledWith(expect.objectContaining({ entityId, recordId, tenantId, organizationId }))
+    }
+  })
+
+  it.each([true, false])('skips the three customer types during vector reindex (queued: %s)', async (useQueue) => {
+    const driver = createDriver({ purge: jest.fn() })
+    const captured: CapturedEmbeddingInput = { value: null }
+    const query = jest.fn()
+    const indexer = createCustomerIndexer({ driver, embeddingService: createEmbeddingService(captured), queryEngine: { query } })
+
+    for (const entityId of customerVectorEntityIds) {
+      await expect(indexer.reindexEntityToVector({ entityId, tenantId, organizationId, useQueue, purgeFirst: true }))
+        .resolves.toMatchObject({ success: true, jobsEnqueued: 0, recordsIndexed: 0 })
+    }
+
+    expect(query).not.toHaveBeenCalled()
+    expect(driver.purge).not.toHaveBeenCalled()
+    expect(captured.value).toBeNull()
+    expect(driver.upsertCalls).toHaveLength(0)
+  })
+})
+
 describe('Customer vector privacy at provider and storage boundaries (issue #7826)', () => {
   it.each(['true', 'false'].flatMap((toggle) => ['single', 'by-id', 'batch', 'bulk'].map((mode) => ({ toggle, mode }))))(
     'protects real-service live declarations with encryption $toggle through $mode indexing', async ({ toggle, mode }) => {
@@ -195,6 +531,7 @@ describe('Customer vector privacy at provider and storage boundaries (issue #782
         const record = { id: 'real-policy-company', entity_id: 'real-policy-entity', size_bucket: 'private-size' }
         const indexer = createCustomerIndexer({
           driver, embeddingService: createEmbeddingService(captured), encryptionService,
+          overrideCustomerVectorEligibility: true,
           queryEngine: { query: async (entityId: string) => ({ items: [entityId === 'customers:customer_entity' ? { id: 'real-policy-entity', status: 'private-status' } : record], total: 1 }) } as QueryEngine,
           otherStrategy: { id: 'fulltext', name: 'Fake fulltext', priority: 1, ensureReady: async () => {}, isAvailable: async () => true, search: async () => [], index: otherIndex, delete: async () => {} },
         })
@@ -236,11 +573,15 @@ describe('Customer vector privacy at provider and storage boundaries (issue #782
         ? { id: 'live-entity', organization_id: scope === 'related-scope' ? 'protected-scope' : undefined, status: 'private-status', lifecycleStage: 'private-stage' }
         : record,
     ], total: 1 }) } as QueryEngine
-    const indexer = createCustomerIndexer({ driver, embeddingService: createEmbeddingService(captured), queryEngine, encryptionService: { getEncryptedFieldNames } })
+    const indexer = createCustomerIndexer({ driver, embeddingService: createEmbeddingService(captured), queryEngine, encryptionService: { getEncryptedFieldNames }, overrideCustomerVectorEligibility: true })
     await indexer.indexRecordById({ entityId: 'customers:customer_company_profile', recordId: record.id, tenantId: 'tenant-privacy', organizationId })
     expect(driver.upsertCalls).toHaveLength(1)
-    if (scope !== 'other-scope') expect(JSON.stringify(captured.value)).not.toContain('private-')
-    else expect(JSON.stringify(captured.value)).toContain('private-custom-size')
+    if (scope === 'other-scope') {
+      expect(JSON.stringify(captured.value)).toContain('private-size')
+      expect(JSON.stringify(captured.value)).not.toContain('private-custom-size')
+    } else {
+      expect(JSON.stringify(captured.value)).not.toContain('private-')
+    }
     for (const entityId of ['customers:customer_company_profile', 'customers:customer_entity']) {
       expect(getEncryptedFieldNames).toHaveBeenCalledWith(entityId, 'tenant-privacy', organizationId, { ignoreRuntimeHealth: true })
     }
@@ -251,6 +592,7 @@ describe('Customer vector privacy at provider and storage boundaries (issue #782
     const captured: CapturedEmbeddingInput = { value: null }
     const indexer = createCustomerIndexer({
       driver, embeddingService: createEmbeddingService(captured),
+      overrideCustomerVectorEligibility: true,
       queryEngine: createQueryEngine({ id: 'policy-failure', size_bucket: 'private-size' }),
       encryptionService: { getEncryptedFieldNames: async () => { throw new Error('[internal] Policy unavailable') } },
     })
@@ -364,7 +706,7 @@ describe('Customer vector privacy at provider and storage boundaries (issue #782
       items: [queriedEntity === 'customers:customer_entity' ? related : record],
       total: 1,
     }))
-    const indexer = createCustomerIndexer({ driver, embeddingService: createEmbeddingService(captured), queryEngine: { query } as unknown as QueryEngine })
+    const indexer = createCustomerIndexer({ driver, embeddingService: createEmbeddingService(captured), queryEngine: { query } as unknown as QueryEngine, overrideCustomerVectorEligibility: true })
 
     const params = {
       entityId,

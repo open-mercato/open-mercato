@@ -13,7 +13,6 @@ import { EntityManager } from '@mikro-orm/core'
 import {
   WorkflowInstance,
   WorkflowBranchInstance,
-  WorkflowDefinition,
   StepInstance,
   UserTask,
   WorkflowEvent,
@@ -37,6 +36,7 @@ import {
 import { logWorkflowEvent } from './event-logger'
 import { DRY_RUN_EVENT_TYPES, isDryRunInstance } from './dry-run'
 import { findDefinitionForInstance } from './find-definition'
+import type { WorkflowFailureCode } from './workflow-failure-message'
 import { resolveDefinitionInterpolationMode, type WorkflowInterpolationMode } from './interpolation-pipeline'
 import {
   collectResolvedEntityTypes,
@@ -50,6 +50,7 @@ import {
 } from './task-resolution'
 import { scheduleUserTaskSla } from './task-sla'
 import type { TaskQuickActionInput } from './task-quick-action'
+import { resolveTaskCompletion } from './task-completion'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findWorkflowDefinition } from './find-definition'
 import { validateAgainstPorts } from './port-contract'
@@ -80,6 +81,7 @@ export interface StepExecutionResult {
   nextSteps?: string[] // For parallel forks (Phase 7)
   waitReason?: 'USER_TASK' | 'SIGNAL' | 'TIMER' | 'FORK' | 'CONDITION'
   error?: string
+  errorCode?: WorkflowFailureCode
 }
 
 export class StepExecutionError extends Error {
@@ -199,7 +201,7 @@ async function emitStepMilestone(em: EntityManager, stepInstance: StepInstance):
   try {
     const instance = await em.findOne(WorkflowInstance, { id: stepInstance.workflowInstanceId })
     if (!instance) return
-    const definition = await em.findOne(WorkflowDefinition, { id: instance.definitionId })
+    const definition = await findDefinitionForInstance(em, instance)
     const stepDef = definition?.definition?.steps?.find((step: any) => step.stepId === stepInstance.stepId)
     const milestoneKey = typeof stepDef?.milestone === 'string' ? stepDef.milestone : null
     if (!milestoneKey) return
@@ -297,6 +299,7 @@ export async function markStepInstanceFailed(
   stepInstance: StepInstance,
   failure: {
     error: string
+    code?: WorkflowFailureCode
     details?: unknown
     branchInstanceId?: string | null
     userId?: string
@@ -308,6 +311,7 @@ export async function markStepInstanceFailed(
   stepInstance.status = 'FAILED'
   stepInstance.errorData = {
     error: failure.error,
+    ...(failure.code ? { code: failure.code } : {}),
     details: failure.details ?? undefined,
   }
   stepInstance.exitedAt = now
@@ -401,6 +405,7 @@ export async function executeStep(
       // caller was free to tolerate. The row is now terminal on both paths.
       await markStepInstanceFailed(em, stepInstance, {
         error: result.error ?? 'Step execution failed',
+        code: result.errorCode,
         details: result.outputData,
         branchInstanceId: branch?.id ?? null,
         userId: context.userId,
@@ -659,6 +664,7 @@ async function handleAutomatedStep(
       workflowContext: context.workflowContext,
       stepContext: { stepId: stepDef.stepId, stepName: stepDef.stepName },
       stepInstanceId: stepInstance.id,
+      branchInstanceId: branch?.id,
       userId: context.userId,
       interpolationMode: context.interpolationMode,
     })
@@ -695,9 +701,11 @@ async function handleAutomatedStep(
     const failures = results.filter(r => !r.success && !r.async)
     if (failures.length > 0) {
       const errorMessages = failures.map(f => `${f.activityName || f.activityId}: ${f.error}`).join('; ')
+      const errorCode = failures.length === 1 ? failures[0].errorCode : undefined
       return {
         status: 'FAILED',
         error: `${failures.length} activity(ies) failed: ${errorMessages}`,
+        ...(errorCode ? { errorCode } : {}),
         outputData: {
           failures: failures.map(f => ({
             activityId: f.activityId,
@@ -887,6 +895,9 @@ async function emitTaskAssignedEvent(
         // customers module writes a `CustomerTodoLink` from this. Workflows
         // never reaches into another module's tables to do it itself.
         entityBindings: userTask.entityBindings ?? null,
+        // Additive: a host-owned task (issue #7179) deep-links to its host and
+        // never offers a quick action. Absent for every core-completed task.
+        ...(userTask.completion ? { completion: userTask.completion } : {}),
         tenantId: instance.tenantId,
         organizationId: instance.organizationId ?? null,
       },
@@ -989,6 +1000,7 @@ async function handleUserTaskStep(
   const instructions = resolveTaskText(userTaskConfig.instructions, interpolate)
   const decisions = resolveTaskDecisions(userTaskConfig.decisions, interpolate)
   const deadlineDuration = resolveTaskDeadlineDuration(userTaskConfig)
+  const completion = resolveTaskCompletion(userTaskConfig.completion, interpolate)
 
   // Create user task
   const now = new Date()
@@ -1059,6 +1071,7 @@ async function handleUserTaskStep(
     // Null for a task about nothing, which is what the vacuous-pass rule reads.
     entityTypes: bindings.length ? collectResolvedEntityTypes(bindings) : null,
     priority: userTaskConfig.priority ?? null,
+    completion,
     dueDate: deadlineDuration
       ? resolveUserTaskDeadline(stepDef.stepId, deadlineDuration)
       : null,
@@ -1094,6 +1107,7 @@ async function handleUserTaskStep(
     decisions: decisions.map((decision) => ({ id: decision.id })),
     formSchema: userTask.formSchema ?? null,
     editablePrefilled: userTaskConfig.editablePrefilled ?? null,
+    ...(completion ? { completion } : {}),
   })
 
   // Reminders and the deadline breach are scheduled HERE, once, with the
@@ -1212,7 +1226,7 @@ async function handleSubWorkflowStep(
       },
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
-    })
+    }, container)
 
     // Log sub-workflow invocation event
     await logStepEvent(em, {

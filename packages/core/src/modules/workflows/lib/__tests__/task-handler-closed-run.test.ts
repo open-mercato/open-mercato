@@ -29,6 +29,7 @@ jest.mock('../transition-handler', () => ({
 }))
 
 jest.mock('../workflow-executor', () => ({
+  findReservedContextKeys: jest.requireActual<typeof import('../workflow-executor')>('../workflow-executor').findReservedContextKeys,
   executeWorkflow: jest.fn(),
 }))
 
@@ -79,7 +80,7 @@ function makeTask(overrides: Row = {}): Row {
     assignedToRoles: null,
     claimedBy: null,
     branchInstanceId: null,
-    formSchema: null,
+    formSchema: { properties: { approved: { type: 'boolean' } } },
     formData: null,
     completedBy: null,
     completedAt: null,
@@ -134,10 +135,10 @@ function makeEm(task: Row, instance: Row | null) {
 
   return {
     em: { findOne, flush, create, persist, nativeUpdate } as unknown as EntityManager,
-    nativeUpdate,
     flush,
     create,
     persist,
+    nativeUpdate,
     stepInstance,
     events,
   }
@@ -163,6 +164,7 @@ function expectNothingWritten(
   instanceStatus?: string,
 ) {
   expect(harness.flush).not.toHaveBeenCalled()
+  expect(harness.nativeUpdate).not.toHaveBeenCalled()
   expect(harness.create).not.toHaveBeenCalled()
   expect(harness.persist).not.toHaveBeenCalled()
   expect(harness.events).toEqual([])
@@ -394,9 +396,15 @@ describe('workflows.instance.resumed bus emission (#7186)', () => {
     expect(resumedCalls()[0][1]).not.toHaveProperty('context')
   })
 
-  test('overlapping completions of one PAUSED run: only the winning resume write publishes resumed and drives the run', async () => {
+  test('overlapping completions of one PAUSED run: the task close is the claim, so only the winner records, publishes and drives', async () => {
     let row: Row = { ...makeInstance('PAUSED'), waitVersion: 3 }
-    const claim = async (_entity: unknown, where: Row, data: Row) => {
+    let taskOpen = true
+    const claim = async (entity: { name?: string }, where: Row, data: Row) => {
+      if (entity?.name === 'UserTask') {
+        if (!taskOpen) return 0
+        taskOpen = false
+        return 1
+      }
       if (!Object.entries(where).every(([key, value]) => row[key] === value)) return 0
       row = { ...row, status: data.status, waitVersion: (row.waitVersion as number) + 1 }
       return 1
@@ -406,12 +414,18 @@ describe('workflows.instance.resumed bus emission (#7186)', () => {
     first.nativeUpdate.mockImplementation(claim as never)
     second.nativeUpdate.mockImplementation(claim as never)
 
-    await Promise.all([complete(first.em), complete(second.em)])
+    const results = await Promise.allSettled([complete(first.em), complete(second.em)])
 
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+    const loser = results.find((result) => result.status === 'rejected') as PromiseRejectedResult
+    expect(loser.reason).toMatchObject({ code: 'TASK_NOT_FOUND' })
+    const completedAudits = [...first.events, ...second.events].filter((event) => event.eventType === 'USER_TASK_COMPLETED')
+    expect(completedAudits).toHaveLength(1)
     expect(resumedCalls()).toHaveLength(1)
     expect(transitionHandler.executeTransition).toHaveBeenCalledTimes(1)
     expect(executeWorkflow).toHaveBeenCalledTimes(1)
-    expect(first.nativeUpdate).toHaveBeenCalledWith(
+    const winner = first.events.length > 0 ? first : second
+    expect(winner.nativeUpdate).toHaveBeenCalledWith(
       expect.anything(),
       { id: INSTANCE_ID, tenantId: TENANT, organizationId: ORG, status: 'PAUSED', currentStepId: 'review', waitVersion: 3 },
       expect.objectContaining({ status: 'RUNNING' }),
@@ -420,7 +434,8 @@ describe('workflows.instance.resumed bus emission (#7186)', () => {
 
   test('a run another caller already resumed is neither driven nor announced again', async () => {
     const harness = makeEm(makeTask(), makeInstance('PAUSED'))
-    harness.nativeUpdate.mockResolvedValue(0 as never)
+    harness.nativeUpdate.mockImplementation((async (entity: { name?: string }) =>
+      entity?.name === 'UserTask' ? 1 : 0) as never)
 
     await complete(harness.em)
 

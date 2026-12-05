@@ -10,6 +10,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 jest.mock('../workflow-executor', () => ({
   dispatchAgentOutcomeForCurrentStep: jest.fn(),
+  handleTransitionFailure: jest.fn(),
 }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: jest.fn(),
@@ -27,7 +28,7 @@ import {
   sendSignalByCorrelationKeyWithResults,
   SignalError,
 } from '../signal-handler'
-import { dispatchAgentOutcomeForCurrentStep } from '../workflow-executor'
+import { dispatchAgentOutcomeForCurrentStep, handleTransitionFailure } from '../workflow-executor'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { StepInstance, WorkflowDefinition, WorkflowInstance } from '../../data/entities'
 
@@ -150,6 +151,11 @@ describe('Workflow Signals - Phase 9.1', () => {
     mockExecuteWorkflow.mockResolvedValue({} as any)
     mockCompleteWorkflow.mockResolvedValue(undefined)
     ;(dispatchAgentOutcomeForCurrentStep as jest.Mock).mockResolvedValue(null)
+    ;(handleTransitionFailure as jest.Mock).mockImplementation(async (...args: unknown[]) => ({
+      kind: 'failed',
+      error: (args[3] as { error?: string }).error ?? 'Transition failed',
+      notes: [],
+    }))
     mockFindValidTransitions.mockResolvedValue([
       {
         transition: { toStepId: 'process', fromStepId: 'wait_approval', trigger: 'auto' },
@@ -1199,6 +1205,42 @@ describe('Workflow Signals - Phase 9.1', () => {
   })
 
   describe('Transition Execution', () => {
+    it('hands a fork opened by an agent completion signal back to the executor', async () => {
+      const agentInstance = { ...mockInstance, currentStepId: 'agent' }
+      const forkTransition = { transitionId: 'agent-to-fork', fromStepId: 'agent', toStepId: 'fork', trigger: 'auto' }
+      const agentDefinition = {
+        ...mockDefinition,
+        definition: {
+          steps: [
+            { stepId: 'agent', stepType: 'AUTOMATED', activities: [{ activityType: 'INVOKE_AGENT' }] },
+            { stepId: 'fork', stepType: 'PARALLEL_FORK' },
+          ],
+          transitions: [forkTransition],
+        },
+      }
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(agentInstance as never)
+        .mockResolvedValueOnce(agentDefinition as never)
+        .mockResolvedValueOnce({ ...mockStepInstance, stepId: 'agent' } as never)
+      mockFindValidTransitions.mockResolvedValueOnce([{ transition: forkTransition, isValid: true }])
+      mockExecuteTransition.mockImplementationOnce(async () => {
+        agentInstance.status = 'FORKED'
+        agentInstance.currentStepId = 'fork'
+        return { success: true, paused: false }
+      })
+
+      await sendSignal(mockEm, mockContainer, {
+        instanceId,
+        signalName: 'agent_orchestrator.proposal.ready',
+        userId,
+        tenantId,
+        organizationId,
+      })
+
+      expect(mockExecuteWorkflow).toHaveBeenCalledWith(mockEm, mockContainer, instanceId, { userId })
+      expect(agentInstance.status).toBe('FORKED')
+    })
+
     it('completes the instance when a resumed agent outcome is unhandled', async () => {
       const agentInstance = { ...mockInstance, currentStepId: 'agent' }
       const agentDefinition = {
@@ -1365,7 +1407,204 @@ describe('Workflow Signals - Phase 9.1', () => {
       )
     })
   })
+  describe('External signal origin (#10609)', () => {
+    const agentDefinition = (signalConfig?: { signalName: string }) => ({
+      ...mockDefinition,
+      definition: {
+        steps: [
+          {
+            stepId: 'agent',
+            stepType: 'WAIT_FOR_SIGNAL',
+            ...(signalConfig ? { signalConfig } : {}),
+            activities: [{ activityType: 'INVOKE_AGENT' }],
+          },
+          { stepId: 'end', stepType: 'END' },
+        ],
+        transitions: [{ transitionId: 't1', fromStepId: 'agent', toStepId: 'end', trigger: 'auto' }],
+      },
+    })
 
+    it.each([
+      ['agent_orchestrator.proposal.ready'],
+      ['workflows.sub_workflow.completed'],
+    ])('refuses the engine-internal signal name %s before reading anything', async (signalName) => {
+      await expect(
+        sendSignal(mockEm, mockContainer, {
+          instanceId,
+          signalName,
+          payload: { disposition: 'approved' },
+          origin: 'external',
+          tenantId,
+          organizationId,
+        }),
+      ).rejects.toMatchObject({ code: 'RESERVED_SIGNAL_NAME' })
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['__agentOutcome', { stepId: 'wait_approval', outcome: 'approved' }],
+      ['__guardrailBlock', { phase: 'input' }],
+      ['__result', { ok: true }],
+      ['__park', { signalName: 'approval_granted' }],
+      ['__error', { message: 'forged' }],
+      ['_pendingAsyncActivities', []],
+    ])('refuses a payload carrying the reserved key %s and leaves the run untouched', async (key, value) => {
+      const error = await sendSignal(mockEm, mockContainer, {
+        instanceId,
+        signalName: 'approval_granted',
+        payload: { approved: true, [key]: value },
+        origin: 'external',
+        tenantId,
+        organizationId,
+      }).catch((caught: unknown) => caught)
+
+      expect(error).toBeInstanceOf(SignalError)
+      expect(error).toMatchObject({ code: 'RESERVED_SIGNAL_PAYLOAD_KEY', details: { reservedKeys: [key] } })
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+      expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+    })
+
+    it('refuses an external signal to an INVOKE_AGENT step even under a custom signal name', async () => {
+      const agentInstance = { ...mockInstance, currentStepId: 'agent', context: {} }
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(agentInstance as any)
+        .mockResolvedValueOnce(agentDefinition({ signalName: 'custom.review' }) as any)
+
+      await expect(
+        sendSignal(mockEm, mockContainer, {
+          instanceId,
+          signalName: 'custom.review',
+          payload: { disposition: 'approved' },
+          origin: 'external',
+          tenantId,
+          organizationId,
+        }),
+      ).rejects.toMatchObject({ code: 'RESERVED_SIGNAL_TARGET' })
+      expect(agentInstance.context).toEqual({})
+      expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+      expect(dispatchAgentOutcomeForCurrentStep).not.toHaveBeenCalled()
+    })
+
+    it('refuses an external signal to a parked SUB_WORKFLOW step', async () => {
+      const parentInstance = { ...mockInstance, currentStepId: 'child', context: {} }
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(parentInstance as any)
+        .mockResolvedValueOnce({
+          ...mockDefinition,
+          definition: {
+            steps: [
+              { stepId: 'child', stepType: 'SUB_WORKFLOW', signalConfig: { signalName: 'child.done' } },
+              { stepId: 'end', stepType: 'END' },
+            ],
+            transitions: [],
+          },
+        } as any)
+
+      await expect(
+        sendSignal(mockEm, mockContainer, {
+          instanceId,
+          signalName: 'child.done',
+          origin: 'external',
+          tenantId,
+          organizationId,
+        }),
+      ).rejects.toMatchObject({ code: 'RESERVED_SIGNAL_TARGET' })
+      expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+    })
+
+    it('refuses engine-owned outcome options from an external sender', async () => {
+      await expect(
+        sendSignal(mockEm, mockContainer, {
+          instanceId,
+          signalName: 'approval_granted',
+          agentOutcome: 'approved',
+          origin: 'external',
+          tenantId,
+          organizationId,
+        }),
+      ).rejects.toMatchObject({ code: 'RESERVED_SIGNAL_TARGET' })
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    })
+
+    it('still delivers an ordinary external signal and merges its payload', async () => {
+      const testInstance = { ...mockInstance, context: { orderId: 'order-123' } }
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(testInstance as any)
+        .mockResolvedValueOnce({ ...mockDefinition } as any)
+        .mockResolvedValueOnce({ ...mockStepInstance } as any)
+
+      await sendSignal(mockEm, mockContainer, {
+        instanceId,
+        signalName: 'approval_granted',
+        payload: { approved: true, disposition: 'approved' },
+        origin: 'external',
+        userId,
+        tenantId,
+        organizationId,
+      })
+
+      expect(testInstance.context).toMatchObject({ orderId: 'order-123', approved: true, disposition: 'approved' })
+      expect(testInstance.context).not.toHaveProperty('__agentOutcome')
+      expect(mockExecuteTransition).toHaveBeenCalled()
+    })
+
+    it('keeps the engine sender trusted: proposal.ready still records the agent outcome', async () => {
+      const agentInstance = { ...mockInstance, currentStepId: 'agent', context: {} as Record<string, unknown> }
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(agentInstance as any)
+        .mockResolvedValueOnce(agentDefinition() as any)
+        .mockResolvedValueOnce({ ...mockStepInstance, stepId: 'agent' } as any)
+
+      await sendSignal(mockEm, mockContainer, {
+        instanceId,
+        signalName: 'agent_orchestrator.proposal.ready',
+        payload: { disposition: 'rejected', proposalId: 'proposal-1' },
+        tenantId,
+        organizationId,
+      })
+
+      expect(agentInstance.context).toHaveProperty('__agentOutcome')
+    })
+
+    it('refuses a reserved key on the correlation fan-out before touching any instance', async () => {
+      await expect(
+        sendSignalByCorrelationKeyWithResults(mockEm, mockContainer, {
+          correlationKey: 'batch-001',
+          signalName: 'approval_granted',
+          payload: { __agentOutcome: { outcome: 'approved' } },
+          origin: 'external',
+          tenantId,
+          organizationId,
+        }),
+      ).rejects.toMatchObject({ code: 'RESERVED_SIGNAL_PAYLOAD_KEY' })
+      expect(mockFindWithDecryption).not.toHaveBeenCalled()
+    })
+
+    it('reports an engine-owned wait as a per-instance refusal on the correlation fan-out', async () => {
+      const agentInstance = { ...mockInstance, id: 'instance-agent', currentStepId: 'agent', correlationKey: 'batch-002' }
+      mockFindWithDecryption.mockResolvedValueOnce([agentInstance] as any)
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce({ ...agentInstance } as any)
+        .mockResolvedValueOnce(agentDefinition({ signalName: 'custom.review' }) as any)
+
+      const result = await sendSignalByCorrelationKeyWithResults(mockEm, mockContainer, {
+        correlationKey: 'batch-002',
+        signalName: 'custom.review',
+        payload: { disposition: 'approved' },
+        origin: 'external',
+        tenantId,
+        organizationId,
+      })
+
+      expect(result.count).toBe(0)
+      expect(result.failures).toEqual([
+        expect.objectContaining({ instanceId: 'instance-agent', code: 'RESERVED_SIGNAL_TARGET' }),
+      ])
+      expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+    })
+  })
   describe('workflows.instance.resumed bus emission (#7186)', () => {
     let busEmit: jest.Mock
 

@@ -2,14 +2,20 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { format } from 'date-fns/format'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import * as calendarTimezone from '../../../lib/calendar/timezone'
 import { CompanyPeopleSection, type CompanyPersonSummary } from '../CompanyPeopleSection'
+import { EndEmploymentDialog } from '../EndEmploymentDialog'
 
 const pushMock = jest.fn()
 const flashMock = jest.fn()
 const apiCallOrThrowMock = jest.fn()
 const readApiResultOrThrowMock = jest.fn()
+const mockScopedHeaders = jest.fn()
+let mockGrantedFeatures: string[] = []
+let mockCalendarTimezone: string | undefined
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
@@ -22,6 +28,29 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCallOrThrow: (...args: unknown[]) => apiCallOrThrowMock(...args),
   readApiResultOrThrow: (...args: unknown[]) => readApiResultOrThrowMock(...args),
+  withScopedApiRequestHeaders: (headers: Record<string, string>, operation: () => Promise<unknown>) => {
+    mockScopedHeaders(headers)
+    return operation()
+  },
+}))
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
+  useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures } }),
+}))
+
+jest.mock('../../../lib/calendar/timezone', () => {
+  const actual = jest.requireActual<typeof calendarTimezone>('../../../lib/calendar/timezone')
+  return {
+    ...actual,
+    defaultCalendarTimezone: () => mockCalendarTimezone ?? actual.defaultCalendarTimezone(),
+  }
+})
+
+jest.mock('@open-mercato/ui/primitives/date-picker', () => ({
+  DatePicker: ({ 'aria-label': label, onChange, maxDate }: { 'aria-label': string; onChange: (date: Date) => void; maxDate?: Date }) => (
+    <button type="button" data-max-date={maxDate && format(maxDate, 'yyyy-MM-dd')} onClick={() => onChange(new Date(2024, 1, 29))}>{label}</button>
+  ),
 }))
 
 jest.mock('../RolesSection', () => ({
@@ -36,19 +65,17 @@ jest.mock('../CreatePersonDialog', () => ({
   }) => (open ? <div>Add new person</div> : null),
 }))
 
-jest.mock('../PersonCard', () => ({
-  PersonCard: ({
-    person,
-    onUnlink,
-  }: {
-    person: CompanyPersonSummary
-    onUnlink: (personId: string) => void
-  }) => (
-    <div>
-      <span>{person.displayName}</span>
-      <button type="button" onClick={() => onUnlink(person.id)}>Unlink</button>
-    </div>
-  ),
+const mockNoInjectedDataWidgets = { widgets: [], isLoading: false, error: null }
+
+jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({
+  useInjectionDataWidgets: () => mockNoInjectedDataWidgets,
+}))
+
+jest.mock('@open-mercato/shared/modules/widgets/injection-loader', () => ({
+  getInjectionRegistryVersion: () => 0,
+  subscribeToInjectionRegistryChanges: () => () => {},
+  loadInjectionWidgetsForSpot: jest.fn(async () => []),
+  loadInjectionDataWidgetsForSpot: jest.fn(async () => []),
 }))
 
 jest.mock('../DecisionMakersFooter', () => ({
@@ -78,6 +105,7 @@ describe('CompanyPeopleSection', () => {
     const searchItems = options?.searchItems ?? []
     readApiResultOrThrowMock.mockImplementation(async (url: string) => {
       if (url.startsWith('/api/customers/companies/company-123/people')) {
+        if (url.includes('employmentStatus=ended')) return { items: [], page: 1, total: 0, totalPages: 1 }
         return {
           items: linkedPeople,
           page: 1,
@@ -97,14 +125,202 @@ describe('CompanyPeopleSection', () => {
     flashMock.mockReset()
     apiCallOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockReset()
+    mockScopedHeaders.mockReset()
+    mockGrantedFeatures = []
     mockCompanyPeopleApi()
   })
 
   async function waitForInitialPeopleLoad() {
     await waitFor(() => {
-      expect(screen.queryByText(/Loading people/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/Loading data/)).not.toBeInTheDocument()
     })
   }
+
+  async function openRowActions(personName: string) {
+    const row = (await screen.findByRole('link', { name: personName })).closest('tr') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'Open actions' }))
+  }
+
+  function columnHeaderLabels() {
+    return screen.getAllByRole('columnheader').map((header) => header.textContent)
+  }
+
+  function renderSectionWithPeople(people: CompanyPersonSummary[]) {
+    mockCompanyPeopleApi({ linkedPeople: people })
+    return renderWithProviders(
+      <CompanyPeopleSection
+        companyId="company-123"
+        initialPeople={people}
+        addActionLabel="Add person"
+        emptyLabel="No linked people yet."
+        emptyState={emptyState}
+      />,
+    )
+  }
+
+  function peopleUrls() {
+    return readApiResultOrThrowMock.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => url.startsWith('/api/customers/companies/company-123/people') && !url.includes('employmentStatus=ended'))
+  }
+
+  describe('column collapse with the container width', () => {
+    const OriginalResizeObserver = globalThis.ResizeObserver
+    let resizeCallbacks: ResizeObserverCallback[] = []
+
+    beforeEach(() => {
+      resizeCallbacks = []
+      globalThis.ResizeObserver = class {
+        constructor(callback: ResizeObserverCallback) {
+          resizeCallbacks.push(callback)
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver
+    })
+
+    afterEach(() => {
+      globalThis.ResizeObserver = OriginalResizeObserver
+    })
+
+    function resizeContainer(width: number) {
+      act(() => {
+        const entries = [{ contentRect: { width } }] as unknown as ResizeObserverEntry[]
+        resizeCallbacks.forEach((callback) => callback(entries, {} as ResizeObserver))
+      })
+    }
+
+    it('keeps only the name below 576px and adds columns from the right as the card widens', async () => {
+      renderSectionWithPeople([
+        { id: 'person-1', displayName: 'Ada Lovelace', primaryEmail: 'ada@example.com' },
+      ])
+      await screen.findByRole('link', { name: 'Ada Lovelace' })
+
+      resizeContainer(480)
+      expect(columnHeaderLabels()).toEqual(['Name', 'Actions'])
+      expect(screen.queryByRole('link', { name: 'ada@example.com' })).not.toBeInTheDocument()
+
+      resizeContainer(576)
+      expect(columnHeaderLabels()).toEqual(['Name', 'Email', 'Linked', 'Actions'])
+      expect(screen.getByRole('link', { name: 'ada@example.com' })).toBeInTheDocument()
+
+      resizeContainer(768)
+      expect(columnHeaderLabels()).toEqual(['Name', 'Email', 'Phone', 'Linked', 'Actions'])
+
+      resizeContainer(896)
+      expect(columnHeaderLabels()).toEqual(['Name', 'Email', 'Phone', 'Lifecycle stage', 'Linked', 'Actions'])
+
+      resizeContainer(1024)
+      expect(columnHeaderLabels()).toEqual(['Name', 'Email', 'Phone', 'Lifecycle stage', 'Source', 'Linked', 'Actions'])
+    })
+  })
+
+  it('sends the search query to the people endpoint, back on page 1', async () => {
+    renderSectionWithPeople([{ id: 'person-1', displayName: 'Ada Lovelace' }])
+    await screen.findByRole('link', { name: 'Ada Lovelace' })
+
+    fireEvent.change(screen.getByPlaceholderText('Search by name, role, email...'), {
+      target: { value: 'ada' },
+    })
+
+    await waitFor(() => {
+      expect(peopleUrls().at(-1)).toContain('search=ada')
+    }, { timeout: 3000 })
+    expect(peopleUrls().at(-1)).toContain('page=1')
+  })
+
+  it('pages through the server results from the table footer, and only when there is a next page', async () => {
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+      const page = Number(new URL(url, 'http://localhost').searchParams.get('page') ?? '1')
+      return {
+        items: [{ id: `person-${page}`, displayName: `Person ${page}` }],
+        page,
+        total: 21,
+        totalPages: 2,
+      }
+    })
+
+    renderWithProviders(
+      <CompanyPeopleSection
+        companyId="company-123"
+        initialPeople={[]}
+        addActionLabel="Add person"
+        emptyLabel="No linked people yet."
+        emptyState={emptyState}
+      />,
+    )
+
+    await screen.findByRole('link', { name: 'Person 1' })
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+
+    expect(await screen.findByRole('link', { name: 'Person 2' })).toBeInTheDocument()
+    expect(peopleUrls().at(-1)).toContain('page=2')
+    expect(peopleUrls().at(-1)).toContain('pageSize=20')
+  })
+
+  it('keeps keyboard focus on the star button when toggling it', async () => {
+    renderSectionWithPeople([{ id: 'person-1', displayName: 'Ada Lovelace' }])
+    await screen.findByRole('link', { name: 'Ada Lovelace' })
+
+    const starButton = screen.getByRole('button', { name: 'Star' })
+    starButton.focus()
+    fireEvent.click(starButton)
+
+    expect(await screen.findByRole('button', { name: 'Remove star' })).toBe(starButton)
+    expect(starButton).toHaveFocus()
+  })
+
+  it('shows no pager for a single page of people', async () => {
+    renderSectionWithPeople([{ id: 'person-1', displayName: 'Ada Lovelace' }])
+    await screen.findByRole('link', { name: 'Ada Lovelace' })
+
+    expect(screen.queryByRole('button', { name: 'Next page' })).not.toBeInTheDocument()
+  })
+
+  it('offers open and unlink from the row menu without making the row itself a link', async () => {
+    renderSectionWithPeople([{ id: 'person-1', displayName: 'Ada Lovelace', primaryEmail: 'ada@example.com' }])
+
+    const nameLink = await screen.findByRole('link', { name: 'Ada Lovelace' })
+    fireEvent.click(nameLink.closest('td') as HTMLElement)
+    expect(pushMock).not.toHaveBeenCalled()
+
+    await openRowActions('Ada Lovelace')
+    expect(await screen.findByRole('menuitem', { name: 'Open person' })).toHaveAttribute('href', '/backend/customers/people-v2/person-1')
+    expect(screen.getByRole('menuitem', { name: 'Unlink' })).toBeInTheDocument()
+  })
+
+  it('reloads with the recent sort from a Linked header the default zone 2 width shows', async () => {
+    mockCompanyPeopleApi({ linkedPeople: [{ id: 'person-1', displayName: 'Ada Lovelace' }] })
+
+    renderWithProviders(
+      <CompanyPeopleSection
+        companyId="company-123"
+        initialPeople={[]}
+        addActionLabel="Add person"
+        emptyLabel="No linked people yet."
+        emptyState={emptyState}
+      />,
+    )
+
+    const linkedHeader = await screen.findByRole('button', { name: 'Linked' })
+    expect(linkedHeader.closest('th')).toHaveAttribute('aria-sort', 'none')
+    expect(peopleUrls().join()).not.toContain('sort=recent')
+
+    fireEvent.click(linkedHeader)
+
+    await waitFor(() => {
+      expect(peopleUrls().at(-1)).toContain('sort=recent')
+    })
+    const sortedHeader = await screen.findByRole('button', { name: 'Linked' })
+    await waitFor(() => expect(sortedHeader.closest('th')).toHaveAttribute('aria-sort', 'descending'))
+    expect(screen.getByRole('button', { name: 'Name' }).closest('th')).toHaveAttribute('aria-sort', 'none')
+
+    const readsAfterSort = peopleUrls().length
+    fireEvent.click(sortedHeader)
+    await waitFor(() => expect(sortedHeader.closest('th')).toHaveAttribute('aria-sort', 'descending'))
+    expect(peopleUrls()).toHaveLength(readsAfterSort)
+  })
 
   it('opens the inline create dialog from the empty state', async () => {
     renderWithProviders(
@@ -519,12 +735,11 @@ describe('CompanyPeopleSection', () => {
       />,
     )
 
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Unlink' })).toBeInTheDocument()
-    })
+    await openRowActions('Grace Hopper')
+    const unlinkItem = await screen.findByRole('menuitem', { name: 'Unlink' })
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Unlink' }))
+      fireEvent.click(unlinkItem)
     })
 
     expect(runGuardedMutation).toHaveBeenCalled()
@@ -534,7 +749,7 @@ describe('CompanyPeopleSection', () => {
       expect.any(Object),
     )
     await waitFor(() => {
-      expect(screen.queryByRole('button', { name: 'Unlink' })).toBeNull()
+      expect(screen.queryByRole('link', { name: 'Grace Hopper' })).toBeNull()
     })
   })
 
@@ -635,7 +850,7 @@ describe('CompanyPeopleSection', () => {
     expect(await screen.findByText('Grace Hopper')).toBeInTheDocument()
   })
 
-  it('shows the people search controls by default when linked people exist', () => {
+  it('shows the search box and sortable headers by default when linked people exist', async () => {
     mockCompanyPeopleApi({
       linkedPeople: [
         {
@@ -663,8 +878,176 @@ describe('CompanyPeopleSection', () => {
     )
 
     expect(screen.getByPlaceholderText('Search by name, role, email...')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Filters' })).toBeInTheDocument()
-    expect(screen.getByRole('combobox')).toBeInTheDocument()
+    const nameHeader = await screen.findByRole('columnheader', { name: 'Name' })
+    await waitFor(() => expect(nameHeader).toHaveAttribute('aria-sort', 'ascending'))
+    expect(screen.getByRole('button', { name: 'Linked' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /search and sort/i })).not.toBeInTheDocument()
+  })
+
+  it('ends the selected version and refreshes current people and employment history', async () => {
+    mockGrantedFeatures = ['customers.people.manage', 'customers.people.view']
+    const person = { id: 'person-1', displayName: 'Ada Lovelace', updatedAt: '2025-02-20T12:34:56.000Z' }
+    const onDataRefresh = jest.fn()
+    let ended = false
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+      const items = url.includes('employmentStatus=ended')
+        ? ended ? [{ ...person, employmentEndedOn: '2024-02-29' }] : []
+        : ended ? [] : [person]
+      return { items, page: 1, total: items.length, totalPages: 1 }
+    })
+    apiCallOrThrowMock.mockImplementation(async () => {
+      ended = true
+      return { ok: true }
+    })
+
+    function FilteredCompanyPeople() {
+      const [activePeopleCount, setActivePeopleCount] = React.useState(1)
+      return <CompanyPeopleSection
+        companyId="company-123"
+        initialPeople={[person]}
+        activePeopleCount={activePeopleCount}
+        addActionLabel="Add person"
+        emptyLabel="No linked people yet."
+        emptyState={emptyState}
+        onDataRefresh={() => { onDataRefresh(); setActivePeopleCount(0) }}
+      />
+    }
+    renderWithProviders(<FilteredCompanyPeople />)
+    await screen.findByRole('link', { name: person.displayName })
+    fireEvent.change(screen.getByPlaceholderText('Search by name, role, email...'), { target: { value: 'Ada' } })
+    await waitFor(() => expect(peopleUrls().at(-1)).toContain('search=Ada'), { timeout: 3000 })
+    await openRowActions(person.displayName)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'End employment' }))
+    const dialog = within(screen.getByTestId('dialog-content'))
+    expect(dialog.getByText(/last day Ada Lovelace worked/)).toBeInTheDocument()
+    fireEvent.click(dialog.getByRole('button', { name: 'Departure date' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'End employment' }))
+
+    const history = within(await screen.findByRole('region', { name: 'Former employees' }))
+    expect(history.getByRole('link', { name: person.displayName })).toHaveAttribute('href', '/backend/customers/people-v2/person-1')
+    expect(history.getByText('Feb 29, 2024')).toHaveAttribute('datetime', '2024-02-29')
+    expect(screen.getAllByRole('link', { name: person.displayName })).toHaveLength(1)
+    expect(screen.getByText('No linked people yet.')).toBeInTheDocument()
+    expect(screen.queryByTestId('dialog-content')).not.toBeInTheDocument()
+    expect(mockScopedHeaders).toHaveBeenCalledWith({ 'x-om-ext-optimistic-lock-expected-updated-at': person.updatedAt })
+    expect(apiCallOrThrowMock).toHaveBeenCalledWith(
+      '/api/customers/people/person-1/companies/company-123/end',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ endedOn: '2024-02-29', timezone: calendarTimezone.defaultCalendarTimezone() }),
+      }),
+      expect.anything(),
+    )
+    expect(onDataRefresh).toHaveBeenCalled()
+  })
+
+  describe('employment date picker calendar day', () => {
+    afterEach(() => {
+      mockCalendarTimezone = undefined
+      jest.useRealTimers()
+    })
+
+    it.each([
+      { now: '2026-11-24T23:30:00Z', timezone: 'Europe/Warsaw', expected: '2026-11-25' },
+      { now: '2026-11-25T00:30:00Z', timezone: 'America/New_York', expected: '2026-11-24' },
+    ])('caps departures at $expected in $timezone at $now', ({ now, timezone, expected }) => {
+      jest.useFakeTimers({ now: new Date(now) })
+      mockCalendarTimezone = timezone
+      renderWithProviders(
+        <EndEmploymentDialog
+          companyId="company-123"
+          personId="person-1"
+          personName="Ada Lovelace"
+          updatedAt="2026-11-20T12:34:56.000Z"
+          onClose={jest.fn()}
+          onEnded={jest.fn()}
+        />,
+      )
+
+      expect(screen.getByRole('button', { name: 'Departure date' })).toHaveAttribute('data-max-date', expected)
+    })
+  })
+
+  it.each([
+    { features: ['customers.people.view'], updatedAt: '2025-02-20T12:34:56.000Z' },
+    { features: ['customers.people.manage'], updatedAt: null },
+  ])('requires both manage access and a version for the end action ($features, $updatedAt)', async ({ features, updatedAt }) => {
+    mockGrantedFeatures = features
+    renderSectionWithPeople([{ id: 'person-1', displayName: 'Ada Lovelace', updatedAt }])
+
+    await openRowActions('Ada Lovelace')
+    expect(screen.getByRole('menuitem', { name: 'Open person' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'End employment' })).not.toBeInTheDocument()
+  })
+
+  it('retries the former employee request and omits an empty history', async () => {
+    mockGrantedFeatures = ['customers.people.view']
+    let attempts = 0
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+      if (url.includes('employmentStatus=ended') && attempts++ === 0) throw new Error('[internal] history read failed')
+      return { items: [], page: 1, total: 0, totalPages: 1 }
+    })
+    renderWithProviders(
+      <CompanyPeopleSection
+        companyId="company-123"
+        initialPeople={[]}
+        addActionLabel="Add person"
+        emptyLabel="No linked people yet."
+        emptyState={emptyState}
+      />,
+    )
+
+    const history = within(await screen.findByRole('region', { name: 'Former employees' }))
+    expect(history.getByRole('alert')).toHaveTextContent('Failed to load former employees.')
+    fireEvent.click(history.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => {
+      expect(attempts).toBe(2)
+      expect(screen.queryByRole('region', { name: 'Former employees' })).not.toBeInTheDocument()
+    })
+  })
+
+  it('skips employment history for a viewer with only company access', async () => {
+    mockGrantedFeatures = ['customers.companies.view']
+    renderSectionWithPeople([{ id: 'person-1', displayName: 'Ada Lovelace' }])
+
+    await screen.findByRole('link', { name: 'Ada Lovelace' })
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(expect.stringContaining('employmentStatus=ended'), expect.anything(), expect.anything())
+    expect(screen.queryByRole('region', { name: 'Former employees' })).not.toBeInTheDocument()
+  })
+
+  it('moves the final active person into history after a remote departure', async () => {
+    mockGrantedFeatures = ['customers.people.view']
+    const person = { id: 'person-1', displayName: 'Ada Lovelace' }
+    let ended = false
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+      const items = url.includes('employmentStatus=ended')
+        ? ended ? [{ ...person, employmentEndedOn: '2024-02-29' }] : []
+        : ended ? [] : [person]
+      return { items, page: 1, total: items.length, totalPages: 1 }
+    })
+    renderWithProviders(
+      <CompanyPeopleSection
+        companyId="company-123"
+        initialPeople={[person]}
+        addActionLabel="Add person"
+        emptyLabel="No linked people yet."
+        emptyState={emptyState}
+      />,
+    )
+    expect(await screen.findByRole('link', { name: person.displayName })).toBeInTheDocument()
+    ended = true
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('om:event', {
+        detail: {
+          id: 'customers.person_company_link.updated',
+          payload: { companyEntityId: 'company-123', personEntityId: person.id },
+        },
+      }))
+    })
+
+    expect(await screen.findByText('No linked people yet.')).toBeInTheDocument()
+    const history = within(await screen.findByRole('region', { name: 'Former employees' }))
+    expect(history.getByRole('link', { name: person.displayName })).toBeInTheDocument()
   })
 
   // Live refresh for a detach performed in ANOTHER session. A link-backed detach broadcasts
@@ -672,6 +1055,8 @@ describe('CompanyPeopleSection', () => {
   // broadcasts `customers.person.company_assignment.detached` instead (#5114). This tab must
   // reload on both, or it keeps listing someone who is already gone.
   describe.each([
+    ['customers.person_company_link.created'],
+    ['customers.person_company_link.updated'],
     ['customers.person_company_link.deleted'],
     ['customers.person.company_assignment.detached'],
   ])('%s', (eventId) => {

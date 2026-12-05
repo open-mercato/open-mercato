@@ -558,6 +558,10 @@ describe('WAIT_FOR_TIMER step', () => {
       await Promise.all([fire(), fire()])
 
       expect(busEmit.mock.calls.filter((call: unknown[]) => call[0] === 'workflows.instance.resumed')).toHaveLength(1)
+      // The losing delivery writes nothing: the claim precedes the audit row
+      // and the step exit, so neither is recorded twice.
+      expect(mockLogWorkflowEvent.mock.calls.filter((call: unknown[]) => (call[1] as { eventType?: string }).eventType === 'TIMER_FIRED')).toHaveLength(1)
+      expect(mockExitStep).toHaveBeenCalledTimes(1)
       expect(mockExecuteTransition).toHaveBeenCalledTimes(1)
       expect(mockExecuteWorkflow).toHaveBeenCalledTimes(1)
       expect(mockEm.nativeUpdate).toHaveBeenCalledWith(
@@ -565,6 +569,41 @@ describe('WAIT_FOR_TIMER step', () => {
         { id: instanceId, tenantId, organizationId, status: 'PAUSED', currentStepId: 'timer_step', waitVersion: 7 },
         expect.objectContaining({ status: 'RUNNING' }),
       )
+    })
+
+    test('a delivery that loses the claim records no TIMER_FIRED and exits no step', async () => {
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(makeInstance({ status: 'PAUSED' }) as any)
+        .mockResolvedValueOnce(makeDefinition({ duration: 'PT5M' }) as any)
+      ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(0 as never)
+
+      await fireTimer(mockEm, mockContainer, { instanceId, stepInstanceId: 'step-instance-1', tenantId, organizationId })
+
+      expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+      expect(mockExitStep).not.toHaveBeenCalled()
+      expect(mockExecuteTransition).not.toHaveBeenCalled()
+      expect(mockExecuteWorkflow).not.toHaveBeenCalled()
+    })
+
+    test('a failure while recording the fire hands the wait back and publishes nothing', async () => {
+      const busEmit = jest.fn(async () => {})
+      setGlobalEventBus({ emit: busEmit as never })
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(makeInstance({ status: 'PAUSED' }) as any)
+        .mockResolvedValueOnce(makeDefinition({ duration: 'PT5M' }) as any)
+      mockLogWorkflowEvent.mockRejectedValueOnce(new Error('audit write failed'))
+
+      await expect(
+        fireTimer(mockEm, mockContainer, { instanceId, stepInstanceId: 'step-instance-1', tenantId, organizationId }),
+      ).rejects.toThrow('audit write failed')
+
+      expect(mockEm.nativeUpdate).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ id: instanceId, status: 'RUNNING' }),
+        expect.objectContaining({ status: 'PAUSED' }),
+      )
+      expect(busEmit.mock.calls.filter((call: unknown[]) => call[0] === 'workflows.instance.resumed')).toHaveLength(0)
+      expect(mockExecuteTransition).not.toHaveBeenCalled()
     })
 
     test('parking on a future timer emits paused exactly once', async () => {
