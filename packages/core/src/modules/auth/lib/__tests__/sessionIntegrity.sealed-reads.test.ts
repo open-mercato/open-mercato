@@ -4,6 +4,7 @@ import { AuthService } from '@open-mercato/core/modules/auth/services/authServic
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { areSealedReadsKept, isUnavailableKeyLookupKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
+import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
 type ScopeSeen = { kept: boolean; driverOutage: boolean }
 
@@ -74,5 +75,29 @@ describe('staff identity reads during a key outage (F1, F2)', () => {
     await service.findByEmail('customer@example.test', '22222222-2222-4222-8222-222222222222')
 
     expect(seen).toEqual([{ kept: true, driverOutage: false }])
+  })
+
+  it('runs the access-control lookups with sealed reads kept, also for a selected-driver outage', async () => {
+    const recordingEm = {
+      findOne: jest.fn(async () => {
+        recordScope()
+        return null
+      }),
+      find: jest.fn(async () => {
+        recordScope()
+        return []
+      }),
+    }
+    const em = { ...recordingEm, fork: () => recordingEm }
+    const rbac = new RbacService(em as never)
+    const scope = { tenantId: '22222222-2222-4222-8222-222222222222', organizationId: null }
+
+    await rbac.loadAcl(userId, scope)
+    await rbac.loadAclWithEntityManager(em as never, userId, scope)
+    await rbac.userHasAllFeatures(userId, ['customers.people.view'], scope)
+
+    expect(seen.length).toBeGreaterThanOrEqual(3)
+    expect(seen.every((entry) => entry.kept && entry.driverOutage)).toBe(true)
+    expect(areSealedReadsKept()).toBe(false)
   })
 })

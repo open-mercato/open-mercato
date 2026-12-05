@@ -8,6 +8,7 @@ import {
   parseDecryptedFieldValue,
   resolveEncryptionKeyId,
   resetPlaintextWriteWarningsForTests,
+  runWithSealedReadsKept,
   type WriteDecision,
 } from './tenantDataEncryptionService'
 import { forgetEncryptionPolicyMemo } from './policyMemo'
@@ -628,16 +629,24 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     await this.encrypt(entity, decided, args.em, args.changeSet as any)
   }
 
+  /**
+   * The row is already written: a value still sealed because its key is unavailable stays
+   * sealed in memory instead of failing a write that has happened (D51).
+   */
   async afterCreate(args: EventArgs<any>) {
-    await this.decrypt(args.entity as Record<string, unknown>, args.meta, args.em, { syncOriginal: true })
+    await this.decryptAfterWrite(args)
   }
 
   async afterUpdate(args: EventArgs<any>) {
-    await this.decrypt(args.entity as Record<string, unknown>, args.meta, args.em, { syncOriginal: true })
+    await this.decryptAfterWrite(args)
   }
 
   async afterUpsert(args: EventArgs<any>) {
-    await this.decrypt(args.entity as Record<string, unknown>, args.meta, args.em, { syncOriginal: true })
+    await this.decryptAfterWrite(args)
+  }
+
+  private async decryptAfterWrite(args: EventArgs<any>) {
+    await runWithSealedReadsKept(() => this.decrypt(args.entity as Record<string, unknown>, args.meta, args.em, { syncOriginal: true }))
   }
 
   async onLoad(args: EventArgs<any>) {

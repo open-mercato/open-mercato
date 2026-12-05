@@ -6,6 +6,7 @@ import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { isSessionBoundApiKey, resolveApiKeyRoleIds } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { buildOrgScopeUserCacheTag, buildOrgScopeTenantCacheTag } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
@@ -539,6 +540,10 @@ export class RbacService {
     features: string[]
     organizations: string[] | null
   }> {
+    return runWithSealedReadsKept(() => this.loadAclWithSealedReads(userId, scope), { driverOutage: true })
+  }
+
+  private async loadAclWithSealedReads(userId: string, scope: { tenantId: string | null; organizationId: string | null }): Promise<AclData> {
     const cacheKey = this.getCacheKey(userId, scope)
     const cached = userId.startsWith('api_key:') ? null : await this.getFromCache(cacheKey)
     if (cached) return cached
@@ -769,6 +774,14 @@ export class RbacService {
    * read observes the exact transaction that performs the mutation.
    */
   async loadAclWithEntityManager(
+    em: EntityManager,
+    userId: string,
+    scope: { tenantId: string | null; organizationId: string | null },
+  ): Promise<AclData> {
+    return runWithSealedReadsKept(() => this.loadAclWithEntityManagerAndSealedReads(em, userId, scope), { driverOutage: true })
+  }
+
+  private async loadAclWithEntityManagerAndSealedReads(
     em: EntityManager,
     userId: string,
     scope: { tenantId: string | null; organizationId: string | null },
@@ -1058,6 +1071,14 @@ export class RbacService {
     tenantId: string,
     organizationIds: readonly string[] | null,
   ): Promise<Map<string | null, AclData>> {
+    return runWithSealedReadsKept(() => this.loadOrganizationAclsWithSealedReads(userId, tenantId, organizationIds), { driverOutage: true })
+  }
+
+  private async loadOrganizationAclsWithSealedReads(
+    userId: string,
+    tenantId: string,
+    organizationIds: readonly string[] | null,
+  ): Promise<Map<string | null, AclData>> {
     if (organizationIds?.length === 0) return new Map()
     const organizations = await findWithDecryption(
       this.em.fork(),
@@ -1131,6 +1152,14 @@ export class RbacService {
   }
 
   async resolveFeatureOrganizationAccess(
+    userId: string,
+    required: readonly string[],
+    input: { tenantId: string | null },
+  ): Promise<FeatureOrganizationAccess> {
+    return runWithSealedReadsKept(() => this.resolveFeatureOrganizationAccessWithSealedReads(userId, required, input), { driverOutage: true })
+  }
+
+  private async resolveFeatureOrganizationAccessWithSealedReads(
     userId: string,
     required: readonly string[],
     input: { tenantId: string | null },
