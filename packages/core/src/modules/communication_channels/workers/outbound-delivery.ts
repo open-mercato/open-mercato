@@ -125,6 +125,7 @@ export default async function handle(
   const commandCtx = {
     container: containerProxy as never,
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId ?? null,
     organizationIds: scope.organizationId ? [scope.organizationId] : null,

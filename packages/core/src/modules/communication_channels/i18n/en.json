@@ -127,7 +127,7 @@
   "communication_channels.profile.connect.unavailable": "No channel connection options are available",
   "communication_channels.profile.disconnect.cancel": "Cancel",
   "communication_channels.profile.disconnect.confirm": "Disconnect",
-  "communication_channels.profile.disconnect.description": "This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime.",
+  "communication_channels.profile.disconnect.description": "This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime, but mail received while disconnected may not be imported automatically.",
   "communication_channels.profile.disconnect.submitting": "Disconnecting…",
   "communication_channels.profile.disconnect.title": "Disconnect channel",
   "communication_channels.profile.empty": "You have no connected channels yet. Add one using the menu at the top of this page.",

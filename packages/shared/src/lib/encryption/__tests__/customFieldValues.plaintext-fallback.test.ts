@@ -1,3 +1,4 @@
+import { decryptWithAesGcm } from '../aes'
 import { isCrudHttpError } from '../../crud/errors'
 import type { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 import {
@@ -5,6 +6,7 @@ import {
   encryptCustomFieldValue,
   resetEncryptedFieldPlaintextFallbackWarnCache,
 } from '../customFieldValues'
+import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
 
 jest.mock('../../logger', () => {
   const warn = jest.fn()
@@ -31,14 +33,14 @@ const fixedKey = Buffer.alloc(32, 1).toString('base64')
 
 /** Encryption is on and the tenant is scoped, but no DEK can be read or created. */
 function unresolvableDekService(overrides: Record<string, unknown> = {}) {
-  return {
+  return withRequireWriteDek({
     isEnabled: () => true,
     getWriteDek: jest.fn(async () => null),
     getCurrentReadDek: jest.fn(async () => null),
     getReadDeks: jest.fn(async () => []),
     createDek: jest.fn(async () => null),
     ...overrides,
-  } as unknown as TenantDataEncryptionService
+  }) as unknown as TenantDataEncryptionService
 }
 
 describe('encryptCustomFieldValue with an unavailable tenant key', () => {
@@ -92,10 +94,57 @@ describe('encryptCustomFieldValue with an unavailable tenant key', () => {
     expect(warnCalls()[0][1]).toMatchObject({ tenantId: 'tenant-1', entity: null, field: null })
   })
 
-  it('rejects when the encryption service is unhealthy or missing', async () => {
+  it('rejects when the encryption service is unhealthy and has no cached key, or is missing', async () => {
     await expectUnavailable(encryptCustomFieldValue('protected', 'tenant-1', unresolvableDekService({ isEnabled: () => false })))
     await expectUnavailable(encryptCustomFieldValue('protected', 'tenant-2', null))
     expect(warnCalls()).toHaveLength(2)
+  })
+
+  it.each(['reject', 'plaintext'])('encrypts with a cached key while the encryption service is unhealthy (%s policy)', async (policy) => {
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = policy
+    try {
+      const service = unresolvableDekService({ isEnabled: () => false, getWriteDek: jest.fn(async () => ({ key: fixedKey })) })
+      const encrypted = await encryptCustomFieldValue('protected', 'tenant-1', service)
+      expect(typeof encrypted).toBe('string')
+      expect(encrypted).not.toBe('protected')
+      expect(service.createDek).not.toHaveBeenCalled()
+    } finally {
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    }
+  })
+
+  it('stores the value as is under the plaintext policy when no key is available', async () => {
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    try {
+      await expect(encryptCustomFieldValue('protected', 'tenant-1', unresolvableDekService({ isEnabled: () => false }))).resolves.toBe('protected')
+      await expect(encryptCustomFieldValue('protected', 'tenant-1', null)).resolves.toBe('protected')
+      expect(warnCalls()).toHaveLength(0)
+    } finally {
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    }
+  })
+
+  it('adds Retry-After to the 503 while Vault is configured', async () => {
+    process.env.VAULT_ADDR = 'http://127.0.0.1:8200'
+    try {
+      const error = await encryptCustomFieldValue('protected', 'tenant-1', unresolvableDekService()).catch((err: unknown) => err)
+      expect((error as { headers?: Record<string, string> }).headers?.['Retry-After']).toMatch(/^\d+$/)
+    } finally {
+      delete process.env.VAULT_ADDR
+    }
+  })
+
+  it('omits Retry-After when no remote key store is configured', async () => {
+    delete process.env.VAULT_ADDR
+    const error = await encryptCustomFieldValue('protected', 'tenant-1', unresolvableDekService()).catch((err: unknown) => err)
+    expect((error as { headers?: Record<string, string> }).headers).toBeUndefined()
+  })
+
+  it('seals through the bridge when a replacement service lacks requireWriteDek (D42)', async () => {
+    const legacy = { isEnabled: () => true, getWriteDek: async () => ({ key: fixedKey }) } as unknown as TenantDataEncryptionService
+    const sealed = await encryptCustomFieldValue('protected', 'tenant-1', legacy)
+    expect(sealed).not.toBe('protected')
+    expect(decryptWithAesGcm(String(sealed), fixedKey)).toBe('protected')
   })
 
   it.each(['getWriteDek', 'createDek'])('maps a failing %s call to an unavailable-key error', async (method) => {
@@ -143,9 +192,9 @@ describe('encryptCustomFieldValue with an unavailable tenant key', () => {
 
   it('can create a key for a write after a read cached a miss', async () => {
     const cache = new Map<string | null, string | null>()
-    const service = unresolvableDekService({
+    const service = unresolvableDekService(withRequireWriteDek({
       createDek: jest.fn(async () => ({ key: fixedKey })),
-    })
+    }))
 
     await expect(decryptCustomFieldValue('previous value', 'tenant-1', service, cache)).resolves.toBe('previous value')
     expect(cache.get('tenant-1')).toBeNull()
@@ -192,7 +241,7 @@ describe('encryptCustomFieldValue with an unavailable tenant key', () => {
   // hide every later one — the exact blind spot this warning exists to remove.
   it('reports a second outage after the key has recovered in between', async () => {
     const field = { entityId: 'customers:person', fieldKey: 'national_id' }
-    const recovered = { isEnabled: () => true, getWriteDek: async () => ({ key: fixedKey }), getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }] } as unknown as TenantDataEncryptionService
+    const recovered = withRequireWriteDek({ isEnabled: () => true, getWriteDek: async () => ({ key: fixedKey }), getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }] }) as unknown as TenantDataEncryptionService
 
     await expectUnavailable(encryptCustomFieldValue('a', 'tenant-1', unresolvableDekService(), undefined, field))
     expect(warnCalls()).toHaveLength(1)
@@ -232,7 +281,7 @@ describe('encryptCustomFieldValue with an unavailable tenant key', () => {
 
   it('does not let one tenant recovering unthrottle another tenant still degraded', async () => {
     const field = { entityId: 'customers:person', fieldKey: 'national_id' }
-    const recovered = { isEnabled: () => true, getWriteDek: async () => ({ key: fixedKey }), getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }] } as unknown as TenantDataEncryptionService
+    const recovered = withRequireWriteDek({ isEnabled: () => true, getWriteDek: async () => ({ key: fixedKey }), getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }] }) as unknown as TenantDataEncryptionService
 
     await expectUnavailable(encryptCustomFieldValue('a', 'tenant-1', unresolvableDekService(), undefined, field))
     await expectUnavailable(encryptCustomFieldValue('b', 'tenant-2', unresolvableDekService(), undefined, field))
