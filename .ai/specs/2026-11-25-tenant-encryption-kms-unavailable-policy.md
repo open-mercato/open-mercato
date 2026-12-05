@@ -5,7 +5,7 @@ Extends: .ai/specs/2026-11-01-7231-compose-encryption-key.md
 Extends: .ai/specs/2026-11-06-setup-encryption-preflight.md
 Prerequisite of: .ai/specs/2026-11-25-pluggable-kms-drivers.md (#10670)
 
-Status: In progress — Phase 1 shipped (#10711, #11251, #11582); Phase 2 shipped (#11616, merged 2026-12-05); Phase 3 revised after its first pre-implementation audit (2026-12-05, D53–D64); no decision open; re-audited the same day (conditional; written in by D65–D70); 3a and 3b may start, 3c waits for the D53 hotfix (#11793).
+Status: In progress — Phase 1 shipped (#10711, #11251, #11582); Phase 2 shipped (#11616, merged 2026-12-05); Phase 3 revised after its first pre-implementation audit (2026-12-05, D53–D64) and re-audited the same day (conditional; D65–D70); D67 and D70 await maintainer confirmation; 3a and 3b may start, 3c waits for the D53 hotfix (#11793).
 
 ## 📝 TLDR
 
@@ -842,7 +842,7 @@ Every affected API path and key UI path, with the test that covers it. "Integrat
 - **Lessons applied as review rules:** check pending compatibility disclosures as a union (harness budget, Risks); request-path work runs per call (D55, D57, `fetch`-spy tests); keep fallible document preparation outside encryption guards (index-doc and vector writes refused in a Vault+fallback outage, tested at the persistence boundary); system encryption map discovery must fail closed (`system:` keys follow the strict resolver); avoid identity-map stale snapshots (integration assertions decrypt with the Vault key).
 - **Backward compatibility:** the Phase 3 contract surfaces are listed in Migration & BC; one record plus an index line, no Emergency entry; `VaultKmsErrorCode` widening is ADDITIVE; the `KmsMode` literal is kept (D61).
 - **Internal consistency:** the write and read key per mode is stated once in Step 3c (strict map for writes, strict map or KMS cache as the current read key, `getTenantReadDeks` for the others); Edge Cases now split Phase 2 and Phase 3 rows; the exit gate names the live scenario table.
-- **Decisions:** none open (D63, D64 taken 2026-12-05). 3a and 3b may start; 3c starts after the D53 hotfix (#11793) is merged. #11768 merged 2026-12-05.
+- **Decisions:** D63 and D64 taken 2026-12-05; D67 and D70 proposed, awaiting confirmation (they affect 3c and 3d only). 3a and 3b may start; 3c starts after the D53 hotfix (#11793) is merged. #11768 merged 2026-12-05.
 
 ### Verdict
 - **Phase 1: ready to implement** (2026-12-03). The Phase 1 audit of 2026-12-03 (`.ai/analysis/pre-implement-2026-11-25-tenant-encryption-kms-unavailable-policy-2026-12-03.md`, code read at `main` @ `67e6432c32`) found three blockers in the previous revision; all three and its other findings are written into the spec, and the four owner decisions it raised are recorded as D22–D25, with D26 added by the maintainer. No open question is left for Phase 1.
