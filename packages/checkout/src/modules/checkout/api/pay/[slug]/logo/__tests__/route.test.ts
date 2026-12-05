@@ -281,6 +281,45 @@ describe('GET /api/checkout/pay/[slug]/logo', () => {
     expect(readScopedForOwner).not.toHaveBeenCalled()
   })
 
+  it('uses a distinct fallback quota for each published link and looks each link up only once', async () => {
+    const { enforceCheckoutRateLimit: enforceRealCheckoutRateLimit } =
+      jest.requireActual<typeof import('../../../../../lib/rateLimiter')>('../../../../../lib/rateLimiter')
+    jest.mocked(enforceCheckoutRateLimit).mockImplementation(enforceRealCheckoutRateLimit)
+    const consume = jest.fn().mockResolvedValue({
+      allowed: true,
+      remainingPoints: 59,
+      msBeforeNext: 0,
+      consumedPoints: 1,
+    })
+    jest.mocked(createRequestContainer).mockResolvedValue({
+      hasRegistration: (name: string) => name === 'attachmentService' || name === 'rateLimiterService',
+      resolve: (name: string) => {
+        if (name === 'em') return {}
+        if (name === 'attachmentService') return { readScopedForOwner }
+        if (name === 'rateLimiterService') return { trustProxyDepth: 0, consume }
+        throw new Error(`[internal] Unknown dependency: ${name}`)
+      },
+    } as never)
+    jest.mocked(findOneWithDecryption)
+      .mockResolvedValueOnce(link() as never)
+      .mockResolvedValueOnce(link({ id: '66666666-6666-4666-8666-666666666666', slug: 'support' }) as never)
+
+    const first = await logoRequest()
+    const second = await GET(
+      new Request('https://merchant.example/api/checkout/pay/support/logo'),
+      { params: { slug: 'support' } },
+    )
+
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    expect(consume).toHaveBeenCalledTimes(2)
+    const [firstKey, secondKey] = consume.mock.calls.map(([key]) => key)
+    expect(firstKey).toMatch(/^checkout-public-logo:link:[a-f0-9]{64}$/)
+    expect(secondKey).toMatch(/^checkout-public-logo:link:[a-f0-9]{64}$/)
+    expect(firstKey).not.toEqual(secondKey)
+    expect(findOneWithDecryption).toHaveBeenCalledTimes(2)
+  })
+
   it('requires the preview context for a preview of an unpublished link', async () => {
     jest.mocked(findOneWithDecryption).mockResolvedValue(link({ status: 'draft' }) as never)
     const context = previewContext(TENANT_ID, ORGANIZATION_ID)
