@@ -395,6 +395,7 @@ const releasePickWaveCommand: CommandHandler<PickWaveReleaseInput, ReleaseResult
     return {
       actionLabel: translate('wms.audit.pickWave.release', 'Release pick wave'),
       resourceKind: 'wms.pickWave',
+      context: { cacheAliases: ['PickWave', 'PickTask'] },
       resourceId: input?.id ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
@@ -506,6 +507,7 @@ const cancelPickWaveCommand: CommandHandler<PickWaveCancelInput, { waveId: strin
     return {
       actionLabel: translate('wms.audit.pickWave.cancel', 'Cancel pick wave'),
       resourceKind: 'wms.pickWave',
+      context: { cacheAliases: ['PickWave', 'PickTask', 'PackingTask'] },
       resourceId: result?.waveId ?? input?.id ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,

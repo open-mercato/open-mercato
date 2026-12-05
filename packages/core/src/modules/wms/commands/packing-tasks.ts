@@ -6,6 +6,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
+import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -112,6 +113,17 @@ async function dataEngineOf(ctx: CommandRuntimeContext): Promise<DataEngine | nu
   }
 }
 
+async function invalidatePackingQueue(ctx: CommandRuntimeContext, task: PackingTask, reason: string): Promise<void> {
+  await invalidateCrudCache(
+    ctx.container,
+    'wms.packingTask',
+    { id: task.id, organizationId: task.organizationId, tenantId: task.tenantId },
+    task.tenantId,
+    reason,
+    ['PackingTask', 'PickWave'],
+  )
+}
+
 async function emitUpdated(ctx: CommandRuntimeContext, entity: PackingTask): Promise<void> {
   const dataEngine = await dataEngineOf(ctx)
   if (!dataEngine) return
@@ -214,6 +226,7 @@ const startPackingTaskCommand: CommandHandler<PackingTaskStartInput, { ok: true 
     return {
       actionLabel: translate('wms.audit.packingTask.start', 'Start packing task'),
       resourceKind: 'wms.packingTask',
+      context: { cacheAliases: ['PackingTask', 'PickWave'] },
       resourceId: input?.id ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
@@ -279,6 +292,7 @@ const completePackingTaskCommand: CommandHandler<PackingTaskCompleteInput, { ok:
     return {
       actionLabel: translate('wms.audit.packingTask.complete', 'Complete packing task'),
       resourceKind: 'wms.packingTask',
+      context: { cacheAliases: ['PackingTask', 'PickWave'] },
       resourceId: input?.id ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
@@ -358,9 +372,21 @@ const linkPackingShipmentCommand: CommandHandler<PackingTaskLinkShipmentInput, {
       }
       return { task: locked.task, changed: true }
     })
-    if (linked.changed) await emitUpdated(ctx, linked.task)
+    if (linked.changed) {
+      await emitUpdated(ctx, linked.task)
+      await invalidatePackingQueue(ctx, linked.task, 'wms.packing-tasks.link-shipment')
+    }
     return { ok: true as const, salesShipmentId: parsed.salesShipmentId }
   },
+  buildLog: async ({ input, ctx }) => ({
+    skipLog: true,
+    actionLabel: '[internal] Link packing shipment',
+    resourceKind: 'wms.packingTask',
+    context: { cacheAliases: ['PackingTask', 'PickWave'] },
+    resourceId: input?.id ?? null,
+    tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
+    organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+  }),
 }
 
 const packingShipmentLinksCommand: CommandHandler<
@@ -415,7 +441,10 @@ const recordPackingLinkBlockCommand: CommandHandler<PackingTaskRecordLinkBlockIn
       await trx.flush()
       return { task: locked.task, changed: true }
     })
-    if (recorded.changed) await emitUpdated(ctx, recorded.task)
+    if (recorded.changed) {
+      await emitUpdated(ctx, recorded.task)
+      await invalidatePackingQueue(ctx, recorded.task, 'wms.packing-tasks.record-link-block')
+    }
     return { ok: true as const }
   },
 }
@@ -899,6 +928,7 @@ const shipPackingTaskCommand: CommandHandler<PackingTaskShipInput, ShipResponse>
     return {
       actionLabel: translate('wms.audit.packingTask.ship', 'Ship packing task'),
       resourceKind: 'wms.packingTask',
+      context: { cacheAliases: ['PackingTask', 'PickWave'] },
       resourceId: input?.id ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
@@ -990,6 +1020,7 @@ const requestPackingLabelCommand: CommandHandler<PackingTaskRequestLabelInput, L
     return {
       actionLabel: translate('wms.audit.packingTask.requestLabel', 'Request packing label'),
       resourceKind: 'wms.packingTask',
+      context: { cacheAliases: ['PackingTask', 'PickWave'] },
       resourceId: input?.id ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,

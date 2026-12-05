@@ -386,7 +386,7 @@ export async function linkShipmentForCompletedPacking(
   const execute =
     executeCommand ??
     (async (commandId: string, input: Record<string, unknown>) => {
-      const command = commandRegistry.get(commandId)
+      const command = await commandRegistry.load(commandId)
       if (!command?.execute) throw new Error(`[internal] missing command ${commandId}`)
       return command.execute(input, commandContext(ctx, scope))
     })

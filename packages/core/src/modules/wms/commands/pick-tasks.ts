@@ -1038,6 +1038,7 @@ const assignPickTaskCommand: CommandHandler<PickTaskAssignInput, { ok: true }> =
     return {
       actionLabel: translate('wms.audit.pickTask.assign', 'Assign pick task'),
       resourceKind: 'wms.pickTask',
+      context: { cacheAliases: ['PickTask', 'PickWave'] },
       resourceId: input?.id ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
@@ -1085,6 +1086,7 @@ const startPickTaskCommand: CommandHandler<PickTaskStartInput, { ok: true }> = {
     return {
       actionLabel: translate('wms.audit.pickTask.start', 'Start pick task'),
       resourceKind: 'wms.pickTask',
+      context: { cacheAliases: ['PickTask', 'PickWave'] },
       resourceId: input?.id ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
@@ -1248,6 +1250,7 @@ const confirmPickTaskCommand: CommandHandler<PickTaskConfirmInput, ConfirmRespon
     return {
       actionLabel: translate('wms.audit.pickTask.confirm', 'Confirm pick task'),
       resourceKind: 'wms.pickTask',
+      context: { cacheAliases: ['PickTask', 'PickWave'] },
       resourceId: input?.id ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
@@ -1424,6 +1427,7 @@ const shortPickTaskCommand: CommandHandler<PickTaskShortInput, ShortResponse> = 
     return {
       actionLabel: translate('wms.audit.pickTask.short', 'Short pick task'),
       resourceKind: 'wms.pickTask',
+      context: { cacheAliases: ['PickTask', 'PickWave', 'PackingTask'] },
       resourceId: input?.id ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
@@ -1498,6 +1502,7 @@ const cancelPickTaskCommand: CommandHandler<PickTaskCancelInput, { ok: true }> =
     return {
       actionLabel: translate('wms.audit.pickTask.cancel', 'Cancel pick task'),
       resourceKind: 'wms.pickTask',
+      context: { cacheAliases: ['PickTask', 'PickWave'] },
       resourceId: input?.id ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
@@ -1848,6 +1853,7 @@ const applyOrderCancellationCommand: CommandHandler<PickOrderCancellationInput, 
     return {
       actionLabel: translate('wms.audit.pickTask.applyOrderCancellation', 'Apply sales order cancellation to picks'),
       resourceKind: 'wms.pickTask',
+      context: { cacheAliases: ['PickTask', 'PickWave'] },
       resourceId: input?.orderId ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
