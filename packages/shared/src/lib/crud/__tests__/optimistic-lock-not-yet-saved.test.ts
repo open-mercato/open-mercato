@@ -3,6 +3,7 @@ import {
   enforceRecordGoneIsConflict,
   optimisticLockConflictFromUniqueViolation,
 } from '../optimistic-lock-command'
+import { UniqueConstraintViolationException } from '@mikro-orm/core'
 import { CrudHttpError } from '../errors'
 import {
   OPTIMISTIC_LOCK_CONFLICT_CODE,
@@ -148,6 +149,19 @@ describe('optimisticLockConflictFromUniqueViolation', () => {
         constraintName: CONSTRAINT,
       }),
     ).toBeInstanceOf(CrudHttpError)
+  })
+
+  it('maps the MikroORM exception that wraps a real pg unique violation', () => {
+    const pgError = Object.assign(new Error(`duplicate key value violates unique constraint "${CONSTRAINT}"`), {
+      code: '23505',
+      constraint: CONSTRAINT,
+      detail: 'Key (toggle_id, tenant_id) already exists.',
+    })
+    const conflict = optimisticLockConflictFromUniqueViolation(new UniqueConstraintViolationException(pgError), {
+      expected: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+      constraintName: CONSTRAINT,
+    })
+    expect(conflict?.status).toBe(409)
   })
 
   it('returns null for a violation of a different constraint', () => {

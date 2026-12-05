@@ -460,7 +460,7 @@ describe('feature_toggles.overrides commands', () => {
 
             const result = await command.redo!({ input, ctx, logEntry })
 
-            expect(result).toMatchObject({ overrideToggleId: overrideId })
+            expect(result).toEqual({ overrideToggleId: overrideId, updatedAt: restoredUpdatedAt })
             expect(em.create).toHaveBeenCalledWith(expect.any(Function), {
                 id: overrideId,
                 toggle: state.toggle,

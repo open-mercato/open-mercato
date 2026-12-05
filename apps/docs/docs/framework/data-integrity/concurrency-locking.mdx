@@ -508,8 +508,10 @@ A site may opt in only when all of these hold:
   quick second save does not 409 against the user's own row.
 
 Opted in so far: feature toggle overrides (`PUT /api/feature_toggles/overrides`,
-whose response carries `updatedAt`), plus customer group terms and global search
-settings, which already sent the epoch.
+whose response carries `updatedAt`). Customer group terms and global search
+settings already send the epoch, but a concurrent insert there still answers a
+non-standard 409 (terms) or a 500 (search); their unique-violation mapping is
+the next phase of the spec.
 
 ---
 

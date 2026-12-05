@@ -20,6 +20,7 @@ import {
   featureToggleOverrideListResponseSchema,
   featureToggleErrorSchema,
   changeOverrideStateResponseSchema,
+  optimisticLockConflictResponseSchema,
 } from '../openapi'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -240,7 +241,7 @@ const overridePutDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Validation failed', schema: featureToggleErrorSchema },
     { status: 401, description: 'Authentication required', schema: featureToggleErrorSchema },
     { status: 404, description: 'Not found', schema: featureToggleErrorSchema },
-    { status: 409, description: 'The override changed since it was loaded (optimistic lock)', schema: featureToggleErrorSchema },
+    { status: 409, description: 'The override changed since it was loaded (optimistic lock)', schema: optimisticLockConflictResponseSchema },
     { status: 500, description: 'Internal server error', schema: featureToggleErrorSchema },
   ],
 }

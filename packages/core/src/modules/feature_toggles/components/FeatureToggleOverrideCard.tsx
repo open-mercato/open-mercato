@@ -56,6 +56,9 @@ export function FeatureToggleOverrideCard({ toggleId }: { toggleId: string }) {
             }
             return call.result
         },
+        onMutate: async () => {
+            await queryClient.cancelQueries({ queryKey: overrideQueryKey })
+        },
         onSuccess: (result) => {
             if (!result || result.updatedAt === undefined) return
             queryClient.setQueryData<FeatureToggleOverrideResponse>(overrideQueryKey, (previous) =>

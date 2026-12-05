@@ -19,6 +19,7 @@ import {
   readOptimisticLockExpected,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { getUniqueViolationConstraint } from '@open-mercato/shared/lib/db/pg-errors'
 
 type OverrideSnapshot = {
   id: string | null
@@ -146,13 +147,10 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
     try {
       await em.flush()
     } catch (error) {
-      const lostFirstSave = expectsAbsent
-        && optimisticLockConflictFromUniqueViolation(error, { expected, constraintName: OVERRIDE_UNIQUE_CONSTRAINT })
-      if (!lostFirstSave) throw error
-      const winnerUpdatedAt = await readWinnerUpdatedAt(em, input.toggleId, input.tenantId)
+      if (!expectsAbsent || getUniqueViolationConstraint(error) !== OVERRIDE_UNIQUE_CONSTRAINT) throw error
       throw optimisticLockConflictFromUniqueViolation(error, {
         expected,
-        current: winnerUpdatedAt,
+        current: await readWinnerUpdatedAt(em, input.toggleId, input.tenantId),
         constraintName: OVERRIDE_UNIQUE_CONSTRAINT,
       }) ?? error
     }
