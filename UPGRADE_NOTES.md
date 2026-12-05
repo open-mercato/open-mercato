@@ -2190,6 +2190,14 @@ uses exact decimals. Public contracts keep their `number` fields (a float copy) 
   rounded away, and values beyond the old integer digits make the rollback fail with
   "numeric field overflow". Back up before rolling back.
 
+### WMS variant pickers read a label endpoint, not the catalog
+
+WMS pickers and variant labels call `GET /api/wms/catalog-variant-labels`. The route requires `wms.view` and returns only `id`, `sku`, `name`, and `is_active`. It does not grant `catalog.products.view`, so a WMS supervisor still cannot call `GET /api/catalog/prices` or the rest of the catalog read API. No ACL sync is required.
+
+If a pre-release of this change already added `catalog.products.view` to the seeded `supervisor` role, remove that feature from the role. `yarn mercato auth sync-role-acls` is additive and will not revoke it.
+
+ASN receipt retries now store the client attempt id on `wms_receiving_lines.applied_receive_idempotency_keys`. The column is nullable and is not part of the receiving-line API. Apply the WMS migration before retrying a receipt that already committed.
+
 ### Encryption maintenance safety confirmations (#6767)
 
 Use `TENANT_DATA_ENCRYPTION_OLD_KEY` from your secret manager for key rotation with `entities rotate-encryption-key` and `auth rotate-encryption-key`. On both commands the deprecated `--old-key`/`--oldKey` compatibility bridge now requires `--allow-unsafe-old-key`; it still exposes the secret to operating-system process listings and should be used only for an unavoidable legacy invocation. No removal date is scheduled. `auth rotate-encryption-key` now also refuses an empty or whitespace-only `TENANT_DATA_ENCRYPTION_OLD_KEY` (and an empty `--old-key`) before touching the database.

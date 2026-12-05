@@ -499,6 +499,7 @@ export class ReceivingLine extends WmsScopedEntity {
     | 'rejectionReason'
     | 'receivedQty'
     | 'qcStatus'
+    | 'appliedReceiveIdempotencyKeys'
 
   @ManyToOne(() => Asn, { fieldName: 'asn_id' })
   asn!: Asn
@@ -526,6 +527,9 @@ export class ReceivingLine extends WmsScopedEntity {
 
   @Property({ name: 'rejection_reason', type: 'text', nullable: true })
   rejectionReason?: string | null
+
+  @Property({ name: 'applied_receive_idempotency_keys', type: 'jsonb', nullable: true })
+  appliedReceiveIdempotencyKeys?: string[] | null
 }
 
 @Entity({ tableName: 'wms_putaway_tasks' })

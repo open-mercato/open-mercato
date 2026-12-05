@@ -269,6 +269,11 @@ export const inventoryReservationCreateSchema = scopedSchema.extend({
   metadata: metadataSchema,
 })
 
+/** Command-only. `reservedBefore` is the caller's cumulative hint and must not be accepted on the public route. */
+export const inventoryReservationCommandInputSchema = inventoryReservationCreateSchema.extend({
+  reservedBefore: nonNegativeQuantity.optional(),
+})
+
 export const inventoryReservationReleaseSchema = scopedSchema.extend({
   reservationId: uuid(),
   reason: z.string().trim().min(1).max(120),
@@ -436,7 +441,10 @@ export const asnReceiveLineSchema = scopedSchema
      * delta alone — QC-fail still advances audit receivedQty.
      */
     targetReceivedQty: positiveQuantity.optional(),
-    /** Optional client-stable attempt id; extra stabilizer alongside absolute target. */
+    /**
+     * Client-stable attempt id. Once that id has committed, a repeat is a replay
+     * even when targetReceivedQty is higher. A new batch uses a new id.
+     */
     idempotencyKey: uuid().optional(),
     targetStagingLocationId: uuid().optional(),
     lotId: uuid().optional(),
@@ -541,7 +549,7 @@ export type ProductInventoryProfileUpdateInput = z.infer<typeof productInventory
 export type InventoryLotCreateInput = z.infer<typeof inventoryLotCreateSchema>
 export type InventoryLotUpdateInput = z.infer<typeof inventoryLotUpdateSchema>
 export type InventoryReceiveInput = z.infer<typeof inventoryReceiveSchema>
-export type InventoryReservationCreateInput = z.infer<typeof inventoryReservationCreateSchema>
+export type InventoryReservationCreateInput = z.infer<typeof inventoryReservationCommandInputSchema>
 export type InventoryReservationReleaseInput = z.infer<typeof inventoryReservationReleaseSchema>
 export type InventoryReservationAllocateInput = z.infer<typeof inventoryReservationAllocateSchema>
 export type InventoryAdjustInput = z.infer<typeof inventoryAdjustSchema>
@@ -586,7 +594,10 @@ export const scanReceiveSchema = scopedSchema
      * prior+delta in scan resolve — that doubles stock/audit qty on retry.
      */
     targetReceivedQty: positiveQuantity.optional(),
-    /** Optional client-stable attempt id; extra stabilizer alongside absolute target. */
+    /**
+     * Client-stable attempt id. Once that id has committed, a repeat is a replay
+     * even when targetReceivedQty is higher. A new batch uses a new id.
+     */
     idempotencyKey: uuid().optional(),
     qcStatus: z.enum(['passed', 'failed']),
     rejectionReason: z.string().trim().max(500).optional(),

@@ -46,6 +46,8 @@ import {
   buildAsnReceiveReferenceId,
   hasAsnDeleteBlockingLineActivity,
   isAsnCloseable,
+  hasAppliedReceiveAttempt,
+  rememberAppliedReceiveAttempt,
   resolveAsnReceiveAttempt,
   resolvePutawayQuantityForAlreadyAtTargetRetry,
   shouldEnsurePutawayOnAlreadyAtTarget,
@@ -56,6 +58,7 @@ import {
   computeUncommittedPutawaySourceQuantity,
   selectCoveringOpenPutawayTask,
 } from '../lib/putaway'
+import { buildSqlInClause } from '../lib/sqlInClause'
 import {
   applyInventoryReceiveInTransaction,
   emitInventoryReceiveSideEffects,
@@ -624,6 +627,65 @@ function assertIncomingSerialsAreNew(
     if (known.has(serialNumber)) {
       throw new CrudHttpError(422, { error: 'duplicate_serial' })
     }
+  }
+}
+
+function activeSerialLockKey(scope: Scope, catalogVariantId: string, serialNumber: string): string {
+  return [
+    'wms:active-serial',
+    scope.organizationId,
+    scope.tenantId,
+    catalogVariantId,
+    serialNumber,
+  ].join(':')
+}
+
+function compareSerialNumber(left: string, right: string): number {
+  if (left < right) return -1
+  if (left > right) return 1
+  return 0
+}
+
+/**
+ * Reject a serial that still has on-hand stock for this variant, including on another ASN.
+ * An empty list issues no statements. Any non-empty list issues exactly two, independent of
+ * how many serials arrived: one ordered advisory-lock batch, then one scoped balance read.
+ * em.execute keeps both inside the caller's transaction.
+ */
+async function assertNoActiveSerialBalance(
+  em: EntityManager,
+  scope: Scope,
+  catalogVariantId: string,
+  serialNumbers: string[],
+): Promise<void> {
+  if (serialNumbers.length === 0) return
+  const orderedSerials = [...serialNumbers].sort(compareSerialNumber)
+  const lockKeys = orderedSerials.map((serialNumber) =>
+    activeSerialLockKey(scope, catalogVariantId, serialNumber),
+  )
+  const lockRows = lockKeys.map(() => '(?)').join(', ')
+  await em.execute(
+    `select pg_advisory_xact_lock(hashtextextended(lock_key, 0))
+     from (values ${lockRows}) as lock_keys(lock_key)
+     order by lock_key`,
+    lockKeys,
+  )
+  const serials = buildSqlInClause('serial_number', orderedSerials)
+  const rows = await em.execute<Array<{ id: string }>>(
+    `select id
+     from wms_inventory_balances
+     where organization_id = ?
+       and tenant_id = ?
+       and catalog_variant_id = ?
+       and deleted_at is null
+       and quantity_on_hand > 0
+       and ${serials.sql}
+     limit 1
+     for update`,
+    [scope.organizationId, scope.tenantId, catalogVariantId, ...serials.params],
+  )
+  if (rows.length > 0) {
+    throw new CrudHttpError(422, { error: 'duplicate_serial' })
   }
 }
 
@@ -1548,6 +1610,7 @@ type ReceiveAsnLineResult = {
   lineId: string
   asnId: string
   receivedQty: number
+  appliedQty: number
   asnUpdatedAt: string
 }
 
@@ -1578,12 +1641,6 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         ensureTenantScope(ctx, asn.tenantId)
         ensureOrganizationScope(ctx, asn.organizationId)
         assertAsnMutable(asn)
-        await enforceCommandOptimisticLockWithGuards(ctx.container, {
-          resourceKind: WMS_ASN_RESOURCE,
-          resourceId: asn.id,
-          current: asn.updatedAt,
-          request: ctx.request ?? null,
-        })
 
         const line = await findOneWithDecryption(
           trx,
@@ -1600,6 +1657,24 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         if (lineAsnId !== asn.id) {
           throw new CrudHttpError(422, { error: 'line_asn_mismatch' })
         }
+        if (hasAppliedReceiveAttempt(line.appliedReceiveIdempotencyKeys, input.idempotencyKey)) {
+          const warehouseId = typeof asn.warehouse === 'string' ? asn.warehouse : asn.warehouse.id
+          return {
+            asn,
+            line,
+            warehouseId,
+            previousStatus: asn.status,
+            receivingStarted: false,
+            lineUpdated: false,
+            applyQty: 0,
+          }
+        }
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: WMS_ASN_RESOURCE,
+          resourceId: asn.id,
+          current: asn.updatedAt,
+          request: ctx.request ?? null,
+        })
         assertAsnQcTransition(line.qcStatus, input.qcStatus)
 
         const priorReceivedQty = toNumber(line.receivedQty)
@@ -1623,6 +1698,11 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           }
           line.receivedQty = toNumericString(attempt.targetReceivedQty)
           line.qcStatus = 'failed'
+          const rememberedAttempt = rememberAppliedReceiveAttempt(
+            line.appliedReceiveIdempotencyKeys,
+            input.idempotencyKey,
+          )
+          if (rememberedAttempt) line.appliedReceiveIdempotencyKeys = rememberedAttempt
           line.rejectionReason =
             normalizeOptionalString(input.rejectionReason) ?? line.rejectionReason ?? null
           if (input.lotNumber !== undefined) {
@@ -1643,6 +1723,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           previousStatus,
           receivingStarted,
           lineUpdated,
+          applyQty: lineUpdated ? attempt.applyQty : 0,
         }
       })
 
@@ -1679,6 +1760,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         lineId: locked.line.id,
         asnId: locked.asn.id,
         receivedQty: toNumber(locked.line.receivedQty),
+        appliedQty: locked.applyQty,
         asnUpdatedAt: locked.asn.updatedAt.toISOString(),
       }
     }
@@ -1719,12 +1801,6 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       ensureTenantScope(ctx, asn.tenantId)
       ensureOrganizationScope(ctx, asn.organizationId)
       assertAsnMutable(asn)
-      await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: WMS_ASN_RESOURCE,
-        resourceId: asn.id,
-        current: asn.updatedAt,
-        request: ctx.request ?? null,
-      })
 
       const line = await findOneWithDecryption(
         trx,
@@ -1741,6 +1817,28 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       if (lineAsnId !== asn.id) {
         throw new CrudHttpError(422, { error: 'line_asn_mismatch' })
       }
+      if (hasAppliedReceiveAttempt(line.appliedReceiveIdempotencyKeys, input.idempotencyKey)) {
+        const warehouseId = typeof asn.warehouse === 'string' ? asn.warehouse : asn.warehouse.id
+        return {
+          movementResults: [],
+          putaways: [],
+          lineUpdated: false,
+          asn,
+          line,
+          warehouseId,
+          previousStatus: asn.status,
+          receivingStarted: false,
+          applyQty: 0,
+          alreadyAtTarget: true,
+          currentReceivedQty: toNumber(line.receivedQty),
+        }
+      }
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: WMS_ASN_RESOURCE,
+        resourceId: asn.id,
+        current: asn.updatedAt,
+        request: ctx.request ?? null,
+      })
       assertAsnQcTransition(line.qcStatus, input.qcStatus)
 
       const warehouseId = typeof asn.warehouse === 'string' ? asn.warehouse : asn.warehouse.id
@@ -1871,6 +1969,9 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       if (serialNumbers.length > 0 && serialNumbers.length !== attempt.applyQty) {
         throw new CrudHttpError(422, { error: 'tracking_required' })
       }
+      if (serialNumbers.length > 0) {
+        await assertNoActiveSerialBalance(trx, scope, line.catalogVariantId, serialNumbers)
+      }
 
       const movementResults: InventoryReceiveMutationResult[] = []
       const receiveOnce = async (quantity: number, serialNumber?: string) => {
@@ -1945,6 +2046,11 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       if (currentReceived + 0.000001 < attempt.targetReceivedQty) {
         line.receivedQty = toNumericString(attempt.targetReceivedQty)
         line.qcStatus = 'passed'
+        const rememberedAttempt = rememberAppliedReceiveAttempt(
+          line.appliedReceiveIdempotencyKeys,
+          input.idempotencyKey,
+        )
+        if (rememberedAttempt) line.appliedReceiveIdempotencyKeys = rememberedAttempt
         line.targetStagingLocationId = input.targetStagingLocationId
         line.rejectionReason = null
         if (input.lotNumber !== undefined) {
@@ -1982,6 +2088,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         lineId: outcome.line.id,
         asnId: outcome.asn.id,
         receivedQty: outcome.currentReceivedQty,
+        appliedQty: 0,
         asnUpdatedAt: outcome.asn.updatedAt.toISOString(),
       }
     }
@@ -2029,6 +2136,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       lineId: outcome.line.id,
       asnId: outcome.asn.id,
       receivedQty: toNumber(outcome.line.receivedQty),
+      appliedQty: outcome.applyQty,
       asnUpdatedAt: outcome.asn.updatedAt.toISOString(),
     }
   },
