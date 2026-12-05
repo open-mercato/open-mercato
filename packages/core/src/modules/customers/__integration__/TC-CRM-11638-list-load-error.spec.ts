@@ -15,7 +15,7 @@ for (const list of ['people', 'companies', 'deals']) {
       const table = page.getByRole('main').getByRole('table').first()
       const error = table.getByRole('alert')
       await expect(error).toBeVisible()
-      await expect(error).toHaveText(`Unable to load ${list} list`)
+      await expect(error).toHaveText(list === 'people' ? 'Synthetic failure' : `Unable to load ${list} list`)
       const empty = table.getByText(`No ${list} yet`, { exact: true })
       await expect(empty).toHaveCount(0)
       if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
@@ -51,7 +51,7 @@ test('a failed refresh hides the previous page and its cache status until recove
 
   unavailable = true
   await refresh.click()
-  await expect(main.getByText('Unable to load people list')).toBeVisible()
+  await expect(main.getByRole('table').first().getByRole('alert')).toHaveText('Synthetic failure')
   await expect(record).toHaveCount(0)
   await expect(cacheStatus).toHaveCount(0)
 
@@ -59,4 +59,20 @@ test('a failed refresh hides the previous page and its cache status until recove
   await refresh.click()
   await expect(record).toBeVisible()
   await expect(cacheStatus).toBeVisible()
+})
+
+test('the people list falls back to the localized message when the server sends none', async ({ page }) => {
+  await login(page, 'admin')
+  let unavailable = true
+  await page.route('**/api/customers/people?**', (route) => route.fulfill(unavailable
+    ? { status: 503, json: {} }
+    : { json: { items: [], total: 0, totalPages: 1 } }))
+  await page.goto('/backend/customers/people')
+  const table = page.getByRole('main').getByRole('table').first()
+  await expect(table.getByRole('alert')).toHaveText('Unable to load people list')
+  await expect(table.getByText('No people yet', { exact: true })).toHaveCount(0)
+  unavailable = false
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(table.getByText('No people yet', { exact: true })).toBeVisible()
+  await expect(table.getByRole('alert')).toHaveCount(0)
 })

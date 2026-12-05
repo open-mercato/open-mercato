@@ -260,7 +260,7 @@ export default function CustomersPeoplePage() {
     setPage(1)
   }, [filterPanel])
   const [isLoading, setIsLoading] = React.useState(true)
-  const [loadFailed, setLoadFailed] = React.useState(false)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
   const scopeVersion = useOrganizationScopeVersion()
@@ -412,14 +412,15 @@ export default function CustomersPeoplePage() {
         const call = await apiCall<PeopleResponse>(`/api/customers/people?${queryParams}`, undefined, { fallback })
         if (!call.ok) {
           if (cancelled) return
-          setLoadFailed(true)
           const payload = call.result as { error?: string } | undefined
-          flash(typeof payload?.error === 'string' ? payload.error : t('customers.people.list.error.load'), 'error')
+          const message = typeof payload?.error === 'string' && payload.error.trim() ? payload.error : t('customers.people.list.error.load')
+          setLoadError(message)
+          flash(message, 'error')
           return
         }
         const payload = call.result ?? fallback
         if (cancelled) return
-        setLoadFailed(false)
+        setLoadError(null)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
         setRows(items.map((item) => mapApiItem(item as Record<string, unknown>)).filter((row): row is PersonRow => !!row))
@@ -428,8 +429,9 @@ export default function CustomersPeoplePage() {
         setTotalIsCapped(payload?.totalIsCapped === true)
       } catch (err) {
         if (!cancelled) {
-          setLoadFailed(true)
-          flash(err instanceof Error && !(err instanceof TypeError) ? err.message : t('customers.people.list.error.load'), 'error')
+          const message = err instanceof Error && !(err instanceof TypeError) && err.message.trim() ? err.message : t('customers.people.list.error.load')
+          setLoadError(message)
+          flash(message, 'error')
         }
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -986,7 +988,7 @@ export default function CustomersPeoplePage() {
           )}
           virtualized
           pagination={{ page, pageSize, total, totalPages, totalIsCapped, onPageChange: setPage, cacheStatus, pageSizeOptions: [10, 25, 50, 100], onPageSizeChange: handlePageSizeChange }}
-          error={loadFailed ? t('customers.people.list.error.load') : null}
+          error={loadError}
           isLoading={isLoading || customFieldDefsLoading}
         />
         <AdvancedFilterPanel
