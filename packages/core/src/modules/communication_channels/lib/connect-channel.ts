@@ -5,6 +5,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { CommunicationChannel } from '../data/entities'
 import type { ChannelAdapter } from './adapter'
 import { channelConnectionLockKey } from './channel-restore'
+import { syncState } from './channel-state-write'
 import { isUniqueViolation } from './pg-errors'
 
 /**
@@ -189,7 +190,9 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
     target.status = credentialsAvailable ? 'connected' : 'requires_reauth'
     target.lastError = credentialsAvailable ? null : 'credentials_persist_failed'
     target.connectedAt = new Date()
-    if (initialChannelState && !target.channelState) target.channelState = initialChannelState
+    if (initialChannelState && Object.keys(syncState(target.channelState)).length === 0) {
+      target.channelState = { ...target.channelState, ...initialChannelState }
+    }
   }
 
   if (dedupeFilter) {

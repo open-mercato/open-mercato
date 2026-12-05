@@ -52,6 +52,7 @@ import {
 import { resolveSearchConfig, type SearchConfig } from '@open-mercato/shared/lib/search/config'
 import { isEncryptedLikeField, resolveEncryptedLikeFieldSet } from '@open-mercato/shared/lib/query/engine'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   createSearchTokenAvailability,
   isSearchFilterOp,
@@ -1587,6 +1588,7 @@ export class HybridQueryEngine implements QueryEngine {
             const decrypted = await decrypt(entity, next, decision.tenantId, decision.organizationId, { em: this.em })
             next = { ...next, ...decrypted }
           } catch (err) {
+            if (isEncryptionUnavailableError(err)) throw err
             logger.error('Error decrypting entity payload', { err })
           }
         }
@@ -1603,7 +1605,9 @@ export class HybridQueryEngine implements QueryEngine {
               next, cfScope, encSvc as any, dekKeyCache,
               resolveKinds(cfScope.organizationId, cfScope.tenantId),
             )
-          } catch { /* keep next as-is */ }
+          } catch (err) {
+            if (isEncryptionUnavailableError(err)) throw err
+          }
         }
         return next
       }

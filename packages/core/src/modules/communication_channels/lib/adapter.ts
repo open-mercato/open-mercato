@@ -498,9 +498,10 @@ export interface ExchangeOAuthCodeResult {
   /** Optional access-token expiry timestamp. */
   expiresAt?: Date
   /**
-   * Resumption cursor taken at connect time, for polled providers whose first
-   * poll would otherwise start from the mailbox state at poll time. Stored as
-   * `channelState` only when the channel has none.
+   * Resumption cursor read during the exchange, for providers whose first poll
+   * would otherwise start from the mailbox state at poll time and skip what
+   * arrived since the connect. The OAuth callback stores it as `channelState`
+   * only when the channel has none, so a reconnect keeps its existing cursor.
    */
   initialChannelState?: Record<string, unknown>
 }
