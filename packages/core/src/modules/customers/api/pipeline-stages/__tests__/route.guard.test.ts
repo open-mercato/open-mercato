@@ -31,6 +31,8 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: jest.fn(async () => ({
     selectedId: organizationId,
     filterIds: [organizationId],
+    allowedIds: [organizationId],
+    tenantId,
   })),
 }))
 
@@ -40,6 +42,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { POST, PUT, DELETE } from '../route'
 
 const jsonRequest = (method: string, body: unknown) =>
@@ -96,6 +99,36 @@ describe('customers pipeline-stages route mutation guard', () => {
       expect.objectContaining({ resourceKind: 'customers.pipelineStage', resourceId: stageId, operation: 'update' }),
     )
     expect(mutationGuard.afterMutationSuccess).toHaveBeenCalled()
+  })
+
+  it('refuses an explicit outside organization before running the update guard', async () => {
+    const response = await PUT(jsonRequest('PUT', { id: stageId, organizationId: userId }))
+
+    expect(response.status).toBe(404)
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('applies update guard edits with the original record id', async () => {
+    registerMutationGuards([{ moduleId: 'example', guards: [{
+      id: 'example.update-pipeline-stages',
+      targetEntity: 'customers.pipelineStage',
+      operations: ['update'],
+      validate: async () => ({
+        ok: true,
+        modifiedPayload: { id: userId, label: 'Guard edit' },
+      }),
+    }] }])
+    try {
+      const response = await PUT(jsonRequest('PUT', { id: stageId, organizationId, label: 'Requested' }))
+
+      expect(response.status).toBe(200)
+      expect(commandBusExecuteMock).toHaveBeenCalledWith('customers.pipeline-stages.update', expect.objectContaining({
+        input: expect.objectContaining({ id: stageId, label: 'Guard edit' }),
+      }))
+    } finally {
+      registerMutationGuards([])
+    }
   })
 
   it('short-circuits delete when the guard blocks the mutation', async () => {

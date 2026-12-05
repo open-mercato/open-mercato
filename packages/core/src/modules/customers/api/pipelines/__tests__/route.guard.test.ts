@@ -30,6 +30,8 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: jest.fn(async () => ({
     selectedId: organizationId,
     filterIds: [organizationId],
+    allowedIds: [organizationId],
+    tenantId,
   })),
 }))
 
@@ -125,6 +127,36 @@ describe('customers pipelines route mutation guard', () => {
     )
     expect(commandBusExecuteMock).toHaveBeenCalledWith('customers.pipelines.update', expect.anything())
     expect(mutationGuard.afterMutationSuccess).toHaveBeenCalled()
+  })
+
+  it('refuses an explicit outside organization before running the update guard', async () => {
+    const response = await PUT(jsonRequest('PUT', { id: pipelineId, organizationId: userId }))
+
+    expect(response.status).toBe(404)
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('applies update guard edits with the original record id', async () => {
+    registerMutationGuards([{ moduleId: 'example', guards: [{
+      id: 'example.update-pipelines',
+      targetEntity: 'customers.pipeline',
+      operations: ['update'],
+      validate: async () => ({
+        ok: true,
+        modifiedPayload: { id: userId, name: 'Guard edit' },
+      }),
+    }] }])
+    try {
+      const response = await PUT(jsonRequest('PUT', { id: pipelineId, organizationId, name: 'Requested' }))
+
+      expect(response.status).toBe(200)
+      expect(commandBusExecuteMock).toHaveBeenCalledWith('customers.pipelines.update', expect.objectContaining({
+        input: expect.objectContaining({ id: pipelineId, name: 'Guard edit' }),
+      }))
+    } finally {
+      registerMutationGuards([])
+    }
   })
 
   it('short-circuits delete when the guard blocks the mutation', async () => {
