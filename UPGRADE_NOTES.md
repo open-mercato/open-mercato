@@ -219,6 +219,46 @@ Message action history and CSV exports now apply Messages visibility to saved sn
 
 If your resolver checks records that have per-user access rules, evaluate them for `scope.principal` and return `not_found`, with no version, for a record the principal cannot read. Otherwise the rule can tell an agent that a restricted record exists, and its version. When `principal` is absent, treat the lookup as a service call with no user. The shipped `attachments.document_section` resolver now does this: it applies the same attachment read check as the document-structure read path. No database migration or configuration change is required.
 
+## Outbound delivery adopts a provider copy stored before its success write
+
+When a channel adapter's inbound feed returns the messages it sent under the same provider id,
+the provider's copy can be ingested while the send is still in flight. It then takes
+`external_messages_channel_external_uq` before the delivery records its own row. Since the
+accepted-send receipts of #8589 the worker no longer sends the message again, but the delivery
+still stopped on that unique violation: the link stayed `pending` and
+`communication_channels.message.sent` never fired. `deliverOutboundMessage` now records the
+delivery on the stored row instead, also when a receipt retry hits it: the link becomes `sent`
+(or `queued`), and `communication_channels.message.sent` and the command result carry that row's
+id as `externalMessageId`.
+
+- **Who is affected:** custom adapters, and Microsoft 365 when the channel's own mailbox
+  receives the message it sends (addressed, CC'd or BCC'd to itself, or through a list that
+  includes it): MS365 stores both directions under the bare Message-ID. Gmail and IMAP store
+  outbound and inbound ids in different forms, and Discord drops bot-authored messages, so they
+  cannot hit this.
+- **Still shown twice:** the ingested copy is still a separate inbound hub message, and the CRM
+  timeline can show the message twice: once from the copy's `message.received`, once from the
+  delivery's `message.sent`. Filter your adapter's own messages out of its inbound feed, as the
+  Discord adapter does.
+- **Reactions:** two links can now share one `ExternalMessage` row. An inbound reaction to it
+  goes to the outbound (sent) message when both sit in the same organization; reactions and
+  reply threading never cross organizations, so a copy stored under another organization (which
+  the shipped ingest paths do not produce) keeps reactions on that organization's own message,
+  and hub replies to the sent message go out unthreaded. The same happens to replies when the
+  copy was ingested into a different conversation. A later `ingest_inbound` duplicate of the copy
+  reports the inbound link (`messageId`, `channelLinkId`), matching `existingDirection`.
+- **Still failing as before:** any other error on the success write. A unique violation the
+  delivery cannot attribute to this message is also reported to telemetry as
+  `communication_channels.outbound_success_persist_conflict`, with `reason` set to
+  `empty_provider_message_id`, `no_stored_copy`, `delivery_rows_missing` or
+  `stored_row_of_other_message`, and then follows the #8589 receipt path. When recording the
+  delivery on the stored row fails, that error is reported with `reason`
+  `stored_copy_write_failed`, and the receipt is retried if the error is transient. The stored
+  row and the link are locked while the delivery is recorded, so when an overlapping delivery
+  of the same message already marked the link delivered, the late worker
+  returns `already_delivered` and emits nothing. A provider copy that another outbound delivery
+  already claimed is refused as `stored_row_of_other_message`.
+
 ## Opt-in enterprise tenant RLS (#9424)
 
 Enterprise `tenant_boundaries` adds an optional database boundary. Existing installations

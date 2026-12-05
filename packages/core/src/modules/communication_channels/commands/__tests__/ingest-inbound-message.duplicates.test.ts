@@ -262,6 +262,32 @@ describe('ingest_inbound — duplicate results identify the stored message (#111
     expect(result.existingDirection).toBe('outbound')
   })
 
+  it('pre-check: names the inbound link of a provider copy an outbound delivery also points at', async () => {
+    const store = createStore()
+    seedChannel(store)
+    const conversation = seedConversation(store)
+    const { external, link } = seedStoredMessage(store, conversation, { direction: 'inbound' })
+    store.table(MessageChannelLink).unshift({
+      id: randomUUID(),
+      messageId: randomUUID(),
+      externalConversationId: conversation.id,
+      externalMessageId: external.id,
+      direction: 'outbound',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+    const { ctx } = createRuntime(store)
+
+    const result = await ingestInboundMessageCommand.execute(emailInput() as never, ctx)
+
+    expect(result).toMatchObject({
+      status: 'duplicate',
+      messageId: link.messageId,
+      channelLinkId: link.id,
+      existingDirection: 'inbound',
+    })
+  })
+
   it('pre-check: leaves the link ids out when the stored message has no link', async () => {
     const store = createStore()
     seedChannel(store)
