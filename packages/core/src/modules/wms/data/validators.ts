@@ -264,6 +264,8 @@ export const inventoryReservationCreateSchema = scopedSchema.extend({
   quantity: positiveQuantity,
   sourceType: inventoryReservationSourceTypeSchema,
   sourceId: uuid(),
+  priorReservationCount: z.coerce.number().int().min(0).optional(),
+  requiredQuantity: positiveQuantity.optional(),
   expiresAt: z.coerce.date().optional(),
   strategy: inventoryStrategySchema.optional(),
   metadata: metadataSchema,

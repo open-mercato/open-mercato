@@ -44,6 +44,7 @@ import {
   ProductInventoryProfile,
   Warehouse,
   WarehouseLocation,
+  type InventoryReservationSourceType,
   type InventoryStrategy,
 } from '../data/entities'
 import {
@@ -111,7 +112,7 @@ type ReservationMetadata = {
 }
 
 type ReservationCommandResult = {
-  reservationId: string
+  reservationId: string | null
   allocatedBuckets: Array<{ locationId: string; lotId: string | null; quantity: string }>
 }
 
@@ -958,10 +959,52 @@ function enforceNonNegativeBalance(
   setNumeric(balance as unknown as Record<string, unknown>, field, nextValue)
 }
 
+const RESERVATION_DEMAND_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
+
+function reservationDemandLockKey(
+  scope: Scope,
+  input: { sourceType: InventoryReservationSourceType; sourceId: string; catalogVariantId: string },
+): string {
+  return [
+    'wms:inventory-reservation-demand',
+    scope.organizationId.toLowerCase(),
+    input.sourceType,
+    input.sourceId.toLowerCase(),
+    input.catalogVariantId.toLowerCase(),
+  ].join(':')
+}
+
+async function loadActiveReservedQuantity(
+  em: EntityManager,
+  scope: Scope,
+  input: { sourceType: InventoryReservationSourceType; sourceId: string; catalogVariantId: string },
+): Promise<number> {
+  const rows = await findWithDecryption(
+    em,
+    InventoryReservation,
+    {
+      sourceType: input.sourceType,
+      sourceId: input.sourceId,
+      catalogVariantId: input.catalogVariantId,
+      status: 'active',
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+  return rows.reduce((sum, row) => sum + toNumber(row.quantity), 0)
+}
+
 const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, ReservationCommandResult> = {
   id: 'wms.inventory.reserve',
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
+  /**
+   * Takes a per (organization, source type, source id, variant) advisory lock before
+   * building the idempotency key, so two concurrent reserve calls for the same order+variant
+   * serialize even when they pick different warehouses; `requiredQuantity` then caps the
+   * reservation to what committed reservations inside the lock still leave outstanding.
+   */
   async execute(rawInput, ctx) {
     const input = inventoryReservationCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
@@ -970,12 +1013,14 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
       await requireWarehouse(trx, ctx, input.warehouseId, scope)
+      await trx.execute(RESERVATION_DEMAND_LOCK_SQL, [reservationDemandLockKey(scope, input)])
       const reservationIdempotencyKey = buildReservationIdempotencyKey({
         sourceType: input.sourceType,
         sourceId: input.sourceId,
         catalogVariantId: input.catalogVariantId,
         warehouseId: input.warehouseId,
         quantity: input.quantity,
+        priorReservationCount: input.priorReservationCount,
       })
       const existingReservation = await findExistingActiveReservationByIdempotencyKey(
         trx,
@@ -1000,6 +1045,26 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           idempotentReplay: true,
         }
       }
+      let effectiveQuantity = input.quantity
+      if (typeof input.requiredQuantity === 'number') {
+        const alreadyReserved = await loadActiveReservedQuantity(trx, scope, input)
+        const remainingDemand = Math.max(0, input.requiredQuantity - alreadyReserved)
+        effectiveQuantity = Math.min(input.quantity, remainingDemand)
+        if (effectiveQuantity <= 0.000001) {
+          return {
+            reservationId: null,
+            allocatedBuckets: [] as Array<{ locationId: string; lotId: string | null; quantity: string }>,
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+            warehouseId: input.warehouseId,
+            catalogVariantId: input.catalogVariantId,
+            quantity: 0,
+            reservationEntity: null as InventoryReservation | null,
+            touchedBalances: [] as InventoryBalance[],
+            idempotentReplay: true,
+          }
+        }
+      }
       const strategy = await resolveReservationStrategy(trx, ctx, input, scope)
       const balances = await listCandidateBalances(trx, ctx, input, scope)
       const receiptMap = await loadReceivedAtByBucket(trx, balances, scope)
@@ -1011,7 +1076,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         strategy,
         receiptMap,
       )
-      let remaining = input.quantity
+      let remaining = effectiveQuantity
       const buckets: AllocationBucket[] = []
       const touchedBalances: InventoryBalance[] = []
       for (const balance of ordered) {
@@ -1057,7 +1122,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           catalogVariantId: input.catalogVariantId,
           lot: buckets.length === 1 && buckets[0].lotId ? trx.getReference(InventoryLot, buckets[0].lotId) : null,
           serialNumber: buckets.length === 1 ? buckets[0].serialNumber : null,
-          quantity: toNumericString(input.quantity),
+          quantity: toNumericString(effectiveQuantity),
           sourceType: input.sourceType,
           sourceId: input.sourceId,
           expiresAt: input.expiresAt ?? null,
@@ -1104,13 +1169,13 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         organizationId: scope.organizationId,
         warehouseId: input.warehouseId,
         catalogVariantId: input.catalogVariantId,
-        quantity: input.quantity,
+        quantity: effectiveQuantity,
         reservationEntity: reservation,
         touchedBalances,
         idempotentReplay: false,
       }
     })
-    if (!result.idempotentReplay) {
+    if (!result.idempotentReplay && result.reservationEntity && result.reservationId) {
       await emitInventorySideEffects(ctx, {
         reservations: [{ entity: result.reservationEntity, action: 'created' }],
         balances: result.touchedBalances.map((entity) => ({ entity, action: 'updated' as const })),
