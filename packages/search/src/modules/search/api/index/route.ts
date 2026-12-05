@@ -1,3 +1,5 @@
+import { filterResultsByVisibility, resolveConfiguredResultFilter } from '../../../../lib/result-visibility'
+import type { SearchResult } from '../../../../types'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -116,13 +118,23 @@ export async function GET(req: Request) {
       limit,
       offset,
     })
-    const entries = listedEntries.filter((entry) =>
+    const scopedEntries = listedEntries.filter((entry) =>
       entry.tenantId === tenantId && readableScopes.some(({ organizationId, entityIds }) =>
         (organizationId === null || organizationId === entry.organizationId)
         && (entityIds === null || entityIds.includes(entry.entityId)),
       ),
     )
 
+    const candidates = scopedEntries.map((entry) => ({
+      entry,
+      result: { entityId: entry.entityId, recordId: entry.recordId, organizationId: entry.organizationId, score: 1, source: 'vector' } satisfies SearchResult,
+    }))
+    const visible = new Set(await filterResultsByVisibility(
+      candidates.map((candidate) => candidate.result),
+      { tenantId, organizationId: selectedOrganizationId, organizationIds, viewer: { auth, container } },
+      (entityId) => resolveConfiguredResultFilter(searchIndexer.getEntityConfig(entityId)),
+    ))
+    const entries = candidates.filter((candidate) => visible.has(candidate.result)).map((candidate) => candidate.entry)
     return NextResponse.json({ entries, limit, offset })
   } catch (error: unknown) {
     const err = error as { status?: number; statusCode?: number }
