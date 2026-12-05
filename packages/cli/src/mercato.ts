@@ -82,6 +82,7 @@ import { createDevEnvReloader, watchDevEnvFiles } from './lib/dev-env-reload'
 import { quotePostgresIdentifier } from './lib/db/identifiers'
 import { getRegisteredDevSupervisorManifest } from './lib/dev-supervisor-manifest'
 import { buildNextDevArgs } from './lib/next-dev-bundler'
+import { buildNextStartArgs } from './lib/next-start-args'
 // Lazy-imported to avoid pulling in `testcontainers` (devDependency) at startup
 const lazyIntegration = () => import('./lib/testing/integration')
 import type { ChildProcess } from 'node:child_process'
@@ -2919,7 +2920,7 @@ export async function run(argv = process.argv) {
 
           try {
             // Start Next.js production server
-            const nextProcess = spawn('node', [nextBin, 'start'], {
+            const nextProcess = spawn('node', buildNextStartArgs(nextBin, runtimeEnv), {
               stdio: 'inherit',
               env: runtimeEnv,
               cwd: appDir,
