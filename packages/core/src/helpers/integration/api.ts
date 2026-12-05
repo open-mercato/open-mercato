@@ -159,7 +159,7 @@ export async function postForm(
  * routing them through this helper fixed both.
  */
 export async function withCredentialIsolatedRequest<T>(
-  use: (request: APIRequestContext) => Promise<T>,
+  provideFixture: (request: APIRequestContext) => Promise<T>,
 ): Promise<T> {
   // A hand-built context does not inherit the project's `use.baseURL` the way the
   // `request` fixture does, so it has to repeat the config's own resolution — otherwise
@@ -169,7 +169,7 @@ export async function withCredentialIsolatedRequest<T>(
     baseURL: BASE_URL ?? 'http://localhost:3000',
   });
   try {
-    return await use(context);
+    return await provideFixture(context);
   } finally {
     await context.dispose();
   }
