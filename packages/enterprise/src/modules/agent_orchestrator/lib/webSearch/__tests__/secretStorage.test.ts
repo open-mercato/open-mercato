@@ -31,7 +31,8 @@ const containerWith = (dek: string | null, enabled = true) =>
       if (name !== 'tenantEncryptionService') throw new Error(`unexpected resolve: ${name}`)
       return {
         isEnabled: () => enabled,
-        getDek: async () => (dek ? { key: dek } : null),
+        getWriteDek: async () => (dek ? { key: dek } : null),
+        getReadDeks: async () => (dek ? [{ key: dek }] : []),
         createDek: async () => null,
       }
     },
@@ -146,7 +147,7 @@ describe('adapter secret storage', () => {
           if (name !== 'tenantEncryptionService') throw new Error(`unexpected resolve: ${name}`)
           return {
             isEnabled: () => true,
-            getDek: async () => ({ key: newDek }),
+            getWriteDek: async () => ({ key: newDek }),
             createDek: async () => null,
             getReadDeks: async () => readKeys.map((key) => ({ key })),
           }
@@ -298,5 +299,100 @@ describe('adapter secret storage', () => {
       expect(isEncryptedPayloadShape((stored.serp as Record<string, unknown>).apiKey)).toBe(true)
       expect(await canEncryptSecrets(container, tenantId)).toBe(true)
     })
+  })
+})
+
+describe('adapter secret storage key selection', () => {
+  const writeKey = generateDek()
+  const derivedKey = generateDek()
+
+  const containerWithService = (service: Record<string, unknown>) =>
+    ({
+      resolve: (name: string) => {
+        if (name !== 'tenantEncryptionService') throw new Error(`unexpected resolve: ${name}`)
+        return { isEnabled: () => true, ...service }
+      },
+    }) as never
+
+  it('provisions a key on the first save for a tenant that has none', async () => {
+    let created: string | null = null
+    const createDek = jest.fn(async () => {
+      created = writeKey
+      return { key: writeKey }
+    })
+    const container = containerWithService({
+      getWriteDek: async () => (created ? { key: created } : null),
+      getReadDeks: async () => (created ? [{ key: created }] : []),
+      createDek,
+    })
+
+    const result = await encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-first' } }, FIELDS)
+
+    expect(createDek).toHaveBeenCalledTimes(1)
+    expect(result.encrypted).toBe(true)
+    expect(isEncryptedPayloadShape((result.adapterOptions.serp as Record<string, unknown>).apiKey)).toBe(true)
+  })
+
+  it('answers the save preview from the write key, not from a read key alone', async () => {
+    const createDek = jest.fn(async () => ({ key: writeKey }))
+    const withoutWriteKey = containerWithService({
+      getWriteDek: async () => null,
+      getReadDeks: async () => [{ key: derivedKey }],
+      createDek,
+    })
+    const withWriteKey = containerWithService({
+      getWriteDek: async () => ({ key: writeKey }),
+      getReadDeks: async () => [{ key: writeKey }, { key: derivedKey }],
+      createDek,
+    })
+
+    await expect(canEncryptSecrets(withoutWriteKey, 'tenant-1')).resolves.toBe(false)
+    await expect(canEncryptSecrets(withWriteKey, 'tenant-1')).resolves.toBe(true)
+    expect(createDek).not.toHaveBeenCalled()
+  })
+
+  it('keeps encrypting and decrypting through a replacement that only implements getDek and createDek', async () => {
+    const getDek = jest.fn(async () => ({ key: writeKey }))
+    const createDek = jest.fn(async () => ({ key: writeKey }))
+    const container = containerWithService({ getDek, createDek })
+
+    await expect(canEncryptSecrets(container, 'tenant-1')).resolves.toBe(true)
+    const sealed = await encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-plain' } }, FIELDS)
+    expect(sealed.encrypted).toBe(true)
+    expect(JSON.stringify(sealed.adapterOptions)).not.toContain('sk-plain')
+    await expect(decryptAdapterSecrets(container, 'tenant-1', sealed.adapterOptions, FIELDS))
+      .resolves.toEqual({ serp: { apiKey: 'sk-plain' } })
+    expect(createDek).not.toHaveBeenCalled()
+  })
+
+  it('provisions through createDek when a getDek-only replacement has no key yet', async () => {
+    const createDek = jest.fn(async () => ({ key: writeKey }))
+    const container = containerWithService({ getDek: async () => null, createDek })
+
+    await expect(canEncryptSecrets(container, 'tenant-1')).resolves.toBe(false)
+    expect(createDek).not.toHaveBeenCalled()
+    const sealed = await encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-plain' } }, FIELDS)
+    expect(sealed.encrypted).toBe(true)
+    expect(createDek).toHaveBeenCalledWith('tenant-1')
+  })
+
+  it('fails the save instead of storing plaintext when the service has no key accessor', async () => {
+    const createDek = jest.fn(async () => ({ key: writeKey }))
+    const container = containerWithService({
+      getReadDeks: async () => [{ key: writeKey }],
+      createDek,
+    })
+
+    await expect(
+      encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-plain' } }, FIELDS),
+    ).rejects.toThrow(/getWriteDek/)
+    expect(createDek).not.toHaveBeenCalled()
+    await expect(canEncryptSecrets(container, 'tenant-1')).resolves.toBe(false)
+  })
+
+  it('still reports the degradation when the service is disabled and has no getWriteDek', async () => {
+    const container = containerWithService({ isEnabled: () => false, getReadDeks: async () => [] })
+    const result = await encryptAdapterSecrets(container, 'tenant-1', { serp: { apiKey: 'sk-plain' } }, FIELDS)
+    expect(result.encrypted).toBe(false)
   })
 })
