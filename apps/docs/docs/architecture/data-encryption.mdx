@@ -26,7 +26,7 @@ This document outlines the data-encryption architecture so module owners can wir
   - Cached in the same cache layer as DEKs; invalidated when definitions change.
 - **MikroORM hooks** – per-entity interceptor that:
   - On `beforeCreate/beforeUpdate`: finds mapped fields and replaces values with ciphertext (plus storing the clear-text hash where configured, e.g., `users.email_hash`).
-  - On `afterFind`: decrypts mapped fields using the tenant DEK; falls back silently when encryption is disabled or KMS is unhealthy.
+  - On `afterFind`: decrypts mapped fields using the tenant DEK. While the KMS is unhealthy it uses only cached keys; a row whose key is not cached keeps its stored value, and reads through the query engines answer 503 (`EncryptionUnavailableError`) instead of returning ciphertext. With encryption disabled the hooks no-op.
 - **Auth adjustments** – `users` table gains `email_hash` (indexed) so login can query by hash even when `email` is encrypted.
 - **Tenant bootstrap** – tenant creation flow generates and stores a DEK via `kmsService.createTenantDek` with the `tenant_key_<tenantId>` prefix.
 - **Observability** – warning rows (or audit logs) emitted when KMS is unavailable; set `TENANT_DATA_ENCRYPTION_DEBUG=yes` to log map evaluation plus Vault KMS reads/writes.
@@ -48,6 +48,7 @@ Apps register KMS driver packages in `src/providers/kms.ts` (`kmsDrivers`), alon
 - **Selector unset (default)** – nothing changes: `TENANT_DATA_ENCRYPTION`, `VAULT_*` and the fallback secrets select Vault, the derived key or no encryption exactly as before. The legacy path uses the same extracted Vault client through the `HashicorpVaultKmsService` compatibility export.
 - **Selector set** – the web app, workers, scheduler, setup, key-consuming CLI commands and the encryption preflight resolve the registration, check its static `package.json` metadata (contract version, id, edition) before importing driver code, validate its settings, start it within `OM_KMS_DRIVER_STARTUP_TIMEOUT_MS` and run its readiness probe. Any failure stops the process instead of falling back. `createKmsService()` and the `kmsService` DI key return the same initialized handle.
 - **Explicit-driver safety** – a selected driver returns `null` only for a proven absent key. Timeouts, denied access or invalid keys throw `KMS_UNAVAILABLE`, so a protected write fails rather than landing as plaintext or under another key. `/api/healthz` reports `503` while the selected driver's bounded readiness probe fails; the response shape is unchanged.
+- **Unavailable policy** – `OM_ENCRYPTION_UNAVAILABLE_POLICY` does not apply to a selected driver: a driver outage always ends in a 503 `ENCRYPTION_UNAVAILABLE`, for writes and for reads with no cached key (no plaintext, no ciphertext in responses).
 - **Editions** – drivers declaring `edition: "enterprise"` require Enterprise activation (`OM_ENABLE_ENTERPRISE_MODULES`). The `open-mercato/` id namespace is reserved for `@open-mercato/*` packages.
 
 Packaging Vault changes no `VAULT_*` setting, key path or stored key, and requires no key rotation or database migration. The opt-in OpenBao package and the Enterprise cloud drivers follow the [KMS driver specification](https://github.com/open-mercato/open-mercato/pull/10670) as separate releases.
@@ -222,7 +223,9 @@ production-only encryption map still needs a test.
 
 ### Failure modes
 
-- **KMS unreachable** – encryption layer logs a warning and (per requirements) continues without encryption; maps are still evaluated so we can re-enable later.
+- **KMS unreachable** – every write of an encrypted field goes through `requireWriteDek`. A tenant whose key is cached keeps encrypting. Otherwise `OM_ENCRYPTION_UNAVAILABLE_POLICY` decides: `reject` (default) throws `EncryptionUnavailableError` (503, `code: ENCRYPTION_UNAVAILABLE`, `Retry-After` while Vault is configured but down), `plaintext` stores the value unencrypted and warns. Commands take the key before the handler runs and pin it until they return (`runWithPinnedWriteDek`), so a command never ends half-sealed. Reads stay cache-only while the KMS is unhealthy and never call Vault per row. A read path that catches decrypt errors MUST rethrow `EncryptionUnavailableError` (`isEncryptionUnavailableError`) and keep its own handling only for other errors, so the request answers 503 instead of returning ciphertext or a silently changed result; this applies to catches around `findWithDecryption`, `decryptEntityPayload` and search `filterResults` hooks.
+- **Replacement `tenantEncryptionService`** – a DI replacement written before the policy (only `getDek`/`createDek`, or `getWriteDek`) keeps working: write paths go through the `serviceKeys.ts` bridge, which takes its key, provisions with `createDek` and follows the policy. It gets no write-key pin, so an outage that starts inside an operation can leave it partly written, and under `reject` with no key an edit of an unrelated column on a row with encrypted fields is refused. Implement `requireWriteDek`, `runWithPinnedWriteDek`, `resolveWriteDecision` and `sealWithWriteDecision` to get the full behaviour.
+- **Key rotation** – the `rotate-encryption-key` commands build their service with `strictProvider: true`: a KMS error keeps its message and they never write plaintext under either policy.
 - **Decryption error** – returns masked values or null plus a warning log; never throws raw crypto errors to clients.
 
 ## Encryption maps
@@ -299,7 +302,9 @@ Code that branches on encryption must distinguish an operator opt-out from a KMS
 | --- | --- | --- |
 | `disabled` | `TENANT_DATA_ENCRYPTION=no` | Plaintext is the intended outcome — degrade to it. |
 | `active` | Encryption on, DEK reachable | Encrypt. |
-| `unavailable` | Encryption on, no DEK reachable | Fail closed. Never write a secret in the clear. |
+| `unavailable` | Encryption on, no DEK reachable | Fail closed. Never write a secret in the clear. Ordinary encrypted fields follow `OM_ENCRYPTION_UNAVAILABLE_POLICY` through `requireWriteDek`. |
+
+New encrypt paths MUST call `requireWriteDek` rather than skipping on `isEnabled()`; a repository test fails on an `isEnabled()` gate in front of an encrypt path that is not allowlisted. Under a selected driver `resolveEncryptionMode` never reports `unavailable`, so do not decide "plaintext" from health there.
 
 Do **not** branch on `kmsService.isHealthy()` alone. `NoopKmsService.isHealthy()` is deliberately
 inverted — it reports healthy exactly when encryption is off, so that `enabled && healthy`

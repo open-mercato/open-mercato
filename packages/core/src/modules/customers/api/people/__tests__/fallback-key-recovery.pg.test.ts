@@ -10,6 +10,7 @@ import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds
 import { createDerivedKeyKmsService, createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
@@ -232,8 +233,8 @@ describeWithPostgres('people sealed with the env fallback key during a Vault out
       expect(await readPersonDetail(outageId)).toEqual({
         displayName: 'Bravo Outage', primaryEmail: 'bravo@example.com', firstName: 'Bravo', protected: 'outage secret',
       })
-      const control = await readPersonDetail(controlId)
-      expect([control.displayName, control.primaryEmail, control.firstName].map(sealedUnder)).toEqual(['vault', 'vault', 'vault'])
+      await expect(GET(new Request(`http://localhost/api/customers/people/${controlId}`), { params: { id: controlId } }))
+        .rejects.toBeInstanceOf(EncryptionUnavailableError)
     }
     expect((vault?.requestCount() ?? 0) - requestsBeforeReads).toBeLessThanOrEqual(1)
 
