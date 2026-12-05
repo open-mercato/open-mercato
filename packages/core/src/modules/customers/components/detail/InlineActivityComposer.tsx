@@ -14,7 +14,7 @@ import { usePersistedBooleanFlag } from '@open-mercato/ui/backend/crud/usePersis
 import { ActivityTypeSelector, type ActivityType } from './ActivityTypeSelector'
 import { MiniWeekCalendar } from './MiniWeekCalendar'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
 
@@ -136,7 +136,7 @@ export function InlineActivityComposer({
       onActivityCreated?.()
     } catch (error) {
       logger.error('customers.inlineActivityComposer.save failed', { err: error })
-      getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.activity_composer_save_failed' })
+      reportTelemetryError(error, { module: 'customers', code: 'customers.activity_composer_save_failed' })
       flash(t('customers.activityComposer.error', 'Failed to save activity'), 'error')
     } finally {
       setSaving(false)
