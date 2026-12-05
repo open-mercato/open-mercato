@@ -189,6 +189,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
               fromStepId: null,
               error: stepResult.error,
               details: stepResult.details,
+              errorCode: stepResult.errorCode,
               userId: auth.sub,
               definition,
               source: 'rerunStep',

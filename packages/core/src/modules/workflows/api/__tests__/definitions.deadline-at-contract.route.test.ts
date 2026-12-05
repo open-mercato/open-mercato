@@ -11,6 +11,8 @@
  */
 
 import { NextRequest } from 'next/server'
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { GET as listDefinitions, POST as createDefinition } from '../definitions/route'
 import { GET as getDefinition, PUT as updateDefinition } from '../definitions/[id]/route'
 import {
@@ -82,7 +84,9 @@ describe('definition routes: an absolute deadline keeps the published response c
   beforeEach(() => {
     clearCodeWorkflowRegistry()
     rows = []
-    const em = {
+    const em: Record<string, unknown> = {
+      fork: jest.fn(() => em),
+      transactional: jest.fn(async (write: (manager: unknown) => Promise<unknown>) => write(em)),
       create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
       persist: jest.fn(function persist(this: unknown, row: StoredRow) {
         if (!rows.includes(row)) rows.push(row)
@@ -95,9 +99,14 @@ describe('definition routes: an absolute deadline keeps the published response c
       find: jest.fn(async () => rows),
       count: jest.fn(async () => rows.length),
     }
-    const container = {
+    const commandBus = new CommandBus()
+    const container: { resolve: jest.Mock } = {
       resolve: jest.fn((name: string) => {
         if (name === 'em') return em
+        if (name === 'commandBus') return commandBus
+        if (name === 'dataEngine') return dataEngine
+        if (name === 'eventBus') return { emitEvent: jest.fn(async () => undefined) }
+        if (name === 'actionLogService') return { log: jest.fn(async () => null) }
         if (name === 'rbacService') {
           return {
             userHasAllFeatures: jest.fn().mockResolvedValue(true),
@@ -107,6 +116,7 @@ describe('definition routes: an absolute deadline keeps the published response c
         return null
       }),
     }
+    const dataEngine = new DefaultDataEngine(em as never, container as never)
     const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
     createRequestContainer.mockResolvedValue(container)
     const { getAuthFromRequest } = require('@open-mercato/shared/lib/auth/server')

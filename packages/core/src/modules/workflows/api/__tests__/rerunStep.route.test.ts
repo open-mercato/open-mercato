@@ -377,7 +377,12 @@ describe('POST /api/workflows/instances/[id]/rerun-step', () => {
 
   test('a replayed step that fails again goes through the failure contract instead of being skipped', async () => {
     const details = { stepId: 'charge', i18n: { key: 'workflows.some.key', params: {} } }
-    executeStep.mockResolvedValueOnce({ status: 'FAILED', error: 'still broken', details })
+    executeStep.mockResolvedValueOnce({
+      status: 'FAILED',
+      error: 'still broken',
+      details,
+      errorCode: 'invoke_agent_trigger_grant_required',
+    })
     handleExecutedStepFailure.mockResolvedValueOnce({ continueExecution: false })
 
     const response = await rerunStep(makeRequest({ stepId: 'charge' }), routeContext)
@@ -391,6 +396,7 @@ describe('POST /api/workflows/instances/[id]/rerun-step', () => {
         failedStepId: 'charge',
         error: 'still broken',
         details,
+        errorCode: 'invoke_agent_trigger_grant_required',
         userId,
         source: 'rerunStep',
       })

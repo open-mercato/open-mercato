@@ -84,7 +84,7 @@ describe('the deadline contract stays duration-only', () => {
     const preReviewKeys = [
       'allowedActions', 'assignedTo', 'assignedToRoles', 'assigneeKind', 'assignmentRule', 'deadline',
       'decisions', 'editablePrefilled', 'entityBindings', 'escalationRules', 'formKey', 'formSchema',
-      'instructions', 'onBreach', 'priority', 'reminders', 'slaDuration',
+      'instructions', 'onBreach', 'priority', 'reminders', 'slaDuration', 'completion',
     ]
     const added = Object.keys(userTaskConfigSchema.shape).filter((key) => !preReviewKeys.includes(key))
     expect(added).toEqual(['deadlineAt'])
