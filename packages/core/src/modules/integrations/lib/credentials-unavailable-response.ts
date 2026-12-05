@@ -9,3 +9,11 @@ export async function credentialsUnavailableResponse(): Promise<NextResponse> {
     { status: 503 },
   )
 }
+
+export async function credentialsSealedWhileDisabledResponse(): Promise<NextResponse> {
+  const { t } = await resolveTranslations()
+  return NextResponse.json(
+    { error: t('integrations.credentials.errors.sealedWhileDisabled'), code: 'CREDENTIALS_SEALED_WHILE_DISABLED' },
+    { status: 409 },
+  )
+}

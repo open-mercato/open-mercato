@@ -128,6 +128,23 @@ describe('integrations health POST route — mutation guard contract', () => {
     expect(runIntegrationMutationGuardAfterSuccess).not.toHaveBeenCalled()
   })
 
+  it('answers 409 when the credentials were sealed and encryption is now off', async () => {
+    ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({
+      ok: true,
+      afterSuccessCallbacks: [{ guard: {}, metadata: null }],
+    })
+    runHealthCheckMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'sealed-while-disabled'))
+
+    const response = await POST(buildRequest(), { params: { id: 'sync_akeneo' } })
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toEqual({
+      error: 'integrations.credentials.errors.sealedWhileDisabled',
+      code: 'CREDENTIALS_SEALED_WHILE_DISABLED',
+    })
+    expect(runIntegrationMutationGuardAfterSuccess).not.toHaveBeenCalled()
+  })
+
   it('does not swallow other probe failures', async () => {
     ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true, afterSuccessCallbacks: [] })
     runHealthCheckMock.mockRejectedValue(new Error('boom'))

@@ -4,6 +4,7 @@
   "integrations.bundle.sharedCredentials": "Credenciales compartidas",
   "integrations.bundle.title": "Paquete",
   "integrations.credentials.errors.destinationChanged": "Vuelve a introducir los secretos guardados después de cambiar el destino de la conexión.",
+  "integrations.credentials.errors.sealedWhileDisabled": "Las credenciales se guardaron cifradas y el cifrado está ahora desactivado. Pida al operador del sistema que lo vuelva a activar. Si las introduce de nuevo, se guardarán sin cifrar.",
   "integrations.credentials.errors.unavailable": "No se pueden leer ni guardar las credenciales de la integración en este momento. Inténtelo más tarde.",
   "integrations.credentials.errors.undecryptable": "Las credenciales guardadas ya no se pueden abrir con ninguna clave de cifrado disponible. Vuelve a introducir todos los secretos y guarda el conjunto completo.",
   "integrations.detail.analytics.errorRate": "Tasa de error (30 d.): {rate}",

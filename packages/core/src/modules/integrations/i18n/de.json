@@ -4,6 +4,7 @@
   "integrations.bundle.sharedCredentials": "Gemeinsame Zugangsdaten",
   "integrations.bundle.title": "Paket",
   "integrations.credentials.errors.destinationChanged": "Geben Sie gespeicherte Geheimnisse nach einer Änderung des Verbindungsziels erneut ein.",
+  "integrations.credentials.errors.sealedWhileDisabled": "Die gespeicherten Zugangsdaten wurden verschlüsselt gespeichert, die Verschlüsselung ist jetzt deaktiviert. Bitten Sie Ihren Systembetreiber, sie wieder zu aktivieren. Eine erneute Eingabe speichert sie unverschlüsselt.",
   "integrations.credentials.errors.unavailable": "Die Zugangsdaten der Integration können derzeit weder gelesen noch gespeichert werden. Versuchen Sie es später erneut.",
   "integrations.credentials.errors.undecryptable": "Die gespeicherten Zugangsdaten lassen sich mit keinem verfügbaren Verschlüsselungsschlüssel mehr öffnen. Geben Sie alle Geheimnisse erneut ein und speichern Sie den vollständigen Satz.",
   "integrations.detail.analytics.errorRate": "Fehlerrate (30 T.): {rate}",
