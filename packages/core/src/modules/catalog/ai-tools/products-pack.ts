@@ -29,6 +29,7 @@ import {
 } from '../data/entities'
 import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
 import { resolveEm } from './_shared'
+import { emitCatalogCitations, toProductCitation, withCitationsTag } from './_citations'
 
 const listProductsInput = z
   .object({
@@ -85,7 +86,7 @@ type ListProductsOutput = {
   offset: number
 }
 
-const listProductsTool = defineApiBackedAiTool<
+const listProductsTool = withCitationsTag(defineApiBackedAiTool<
   ListProductsInput,
   ListProductsApiResponse,
   ListProductsOutput
@@ -118,43 +119,45 @@ const listProductsTool = defineApiBackedAiTool<
     }
     return operation
   },
-  mapResponse: (response, input) => {
+  mapResponse: (response, input, ctx) => {
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     const data = (response.data ?? {}) as ListProductsApiResponse
     const rawItems: ListProductsApiItem[] = Array.isArray(data.items) ? data.items : []
+    const items = rawItems.map((row) => {
+      const createdAtRaw = row.created_at ?? row.createdAt ?? null
+      const createdAt = createdAtRaw ? new Date(String(createdAtRaw)).toISOString() : null
+      const updatedAtRaw = row.updated_at ?? row.updatedAt ?? null
+      const updatedAt = updatedAtRaw ? new Date(String(updatedAtRaw)).toISOString() : null
+      return {
+        id: row.id,
+        title: row.title ?? null,
+        subtitle: row.subtitle ?? null,
+        sku: row.sku ?? null,
+        handle: row.handle ?? null,
+        productType: row.product_type ?? row.productType ?? null,
+        statusEntryId: row.status_entry_id ?? row.statusEntryId ?? null,
+        primaryCurrencyCode: row.primary_currency_code ?? row.primaryCurrencyCode ?? null,
+        defaultMediaId: row.default_media_id ?? row.defaultMediaId ?? null,
+        defaultMediaUrl: row.default_media_url ?? row.defaultMediaUrl ?? null,
+        imageUrl: row.default_media_url ?? row.defaultMediaUrl ?? null,
+        isActive: !!(row.is_active ?? row.isActive),
+        isConfigurable: !!(row.is_configurable ?? row.isConfigurable),
+        organizationId: row.organization_id ?? row.organizationId ?? null,
+        tenantId: row.tenant_id ?? row.tenantId ?? null,
+        createdAt,
+        updatedAt,
+      }
+    })
+    emitCatalogCitations(ctx, items.map(toProductCitation))
     return {
-      items: rawItems.map((row) => {
-        const createdAtRaw = row.created_at ?? row.createdAt ?? null
-        const createdAt = createdAtRaw ? new Date(String(createdAtRaw)).toISOString() : null
-        const updatedAtRaw = row.updated_at ?? row.updatedAt ?? null
-        const updatedAt = updatedAtRaw ? new Date(String(updatedAtRaw)).toISOString() : null
-        return {
-          id: row.id,
-          title: row.title ?? null,
-          subtitle: row.subtitle ?? null,
-          sku: row.sku ?? null,
-          handle: row.handle ?? null,
-          productType: row.product_type ?? row.productType ?? null,
-          statusEntryId: row.status_entry_id ?? row.statusEntryId ?? null,
-          primaryCurrencyCode: row.primary_currency_code ?? row.primaryCurrencyCode ?? null,
-          defaultMediaId: row.default_media_id ?? row.defaultMediaId ?? null,
-          defaultMediaUrl: row.default_media_url ?? row.defaultMediaUrl ?? null,
-          imageUrl: row.default_media_url ?? row.defaultMediaUrl ?? null,
-          isActive: !!(row.is_active ?? row.isActive),
-          isConfigurable: !!(row.is_configurable ?? row.isConfigurable),
-          organizationId: row.organization_id ?? row.organizationId ?? null,
-          tenantId: row.tenant_id ?? row.tenantId ?? null,
-          createdAt,
-          updatedAt,
-        }
-      }),
+      items,
       total: typeof data.total === 'number' ? data.total : 0,
       limit,
       offset,
     }
   },
-}) as unknown as CatalogAiToolDefinition
+}) as unknown as CatalogAiToolDefinition)
 
 const getProductInput = z.object({
   productId: z.string().uuid().describe('Catalog product id (UUID).'),
@@ -173,7 +176,7 @@ const getProductTool: CatalogAiToolDefinition = {
     'Fetch a catalog product by id with core fields and (optionally) categories, tags, variants, prices, media metadata, unit conversions, and custom fields. Returns { found: false } when the record is outside tenant/org scope or missing.',
   inputSchema: getProductInput,
   requiredFeatures: ['catalog.products.view'],
-  tags: ['read', 'catalog'],
+  tags: ['read', 'catalog', 'citations'],
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
     const input = getProductInput.parse(rawInput)
@@ -332,6 +335,7 @@ const getProductTool: CatalogAiToolDefinition = {
       }
     }
 
+    emitCatalogCitations(ctx, [toProductCitation({ id: product.id, title: product.title, sku: product.sku, handle: product.handle })])
     return {
       found: true as const,
       product: {

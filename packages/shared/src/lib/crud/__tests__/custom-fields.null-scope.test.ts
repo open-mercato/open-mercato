@@ -96,7 +96,7 @@ describe('loadCustomFieldValues with organization-wide definitions (#6029)', () 
       definitions: [definitionRow({ key: 'note', organizationId: null, configJson: { encrypted: true } })],
       values: [valueRow({ fieldKey: 'note', valueText: encryptWithAesGcm('secret-note', dek).value })],
     })
-    const encryptionService = { isEnabled: () => true, getDek: async () => ({ key: dek }) }
+    const encryptionService = { isEnabled: () => true, getWriteDek: async () => ({ key: dek }), getCurrentReadDek: async () => ({ key: dek }), getReadDeks: async () => [{ key: dek }] }
 
     const values = await loadCustomFieldValues({ em: em as any, ...scope, encryptionService: encryptionService as any })
 
