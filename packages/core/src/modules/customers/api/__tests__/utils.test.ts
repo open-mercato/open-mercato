@@ -1,3 +1,4 @@
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type RawBuilder } from 'kysely'
 import {
   withScopedPayload,
   findMatchingEntityIdsBySearchTokensAcrossSources,
@@ -253,6 +254,15 @@ describe('customers api utils - mapping a very large token match (#11537)', () =
 
     expect(result).toEqual(['person-1'])
     expect(mappingWhereCalls[0]).toHaveLength(1)
+    const compiler = new Kysely<any>({ dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    } })
+    const mappingPredicate = (mappingWhereCalls[0][0] as RawBuilder<boolean>).compile(compiler)
+    expect(mappingPredicate.sql).toBe('"id" = any($1)')
+    expect(mappingPredicate.parameters).toEqual([personIds])
     expect(mappingWhereCalls.some(([column, operator]) => column === 'id' && operator === 'in')).toBe(false)
   })
 })
