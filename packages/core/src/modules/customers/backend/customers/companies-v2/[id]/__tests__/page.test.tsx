@@ -8,6 +8,7 @@ import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optim
 import CompanyDetailV2Page from '../page'
 
 const readApiResultOrThrowMock = jest.fn()
+const mockBuildCompanyEditPayload = jest.fn()
 const apiCallOrThrowMock = jest.fn()
 const mockReportTelemetryError = jest.fn()
 const mockEndEmployment = jest.fn()
@@ -128,8 +129,8 @@ jest.mock('../../../../../components/formConfig', () => ({
   createCompanyEditSchema: () => ({}),
   createCompanyEditFields: () => [],
   createCompanyDaneFiremyGroups: () => [],
-  mapCompanyOverviewToFormValues: () => ({}),
-  buildCompanyEditPayload: () => ({}),
+  mapCompanyOverviewToFormValues: (overview: { parentCompanyId?: string }) => ({ parentCompanyId: overview.parentCompanyId ?? '' }),
+  buildCompanyEditPayload: (...args: unknown[]) => mockBuildCompanyEditPayload(...args),
 }))
 
 jest.mock('../../../../../components/detail/CompanyDetailHeader', () => ({
@@ -143,7 +144,7 @@ jest.mock('../../../../../components/detail/CompanyKpiBar', () => ({
 jest.mock('../../../../../components/detail/CompanyDetailTabs', () => ({
   COMPANY_DETAIL_TAB_IDS: jest.requireActual<typeof import('../../../../../components/detail/CompanyDetailTabs')>('../../../../../components/detail/CompanyDetailTabs').COMPANY_DETAIL_TAB_IDS,
   resolveLegacyTab: (tab?: string | null) => {
-    if (tab === 'activity-log' || tab === 'files') {
+    if (tab === 'activity-log' || tab === 'files' || tab === 'hierarchy') {
       return tab
     }
     return 'people'
@@ -216,6 +217,16 @@ jest.mock('../../../../../components/detail/ScheduleActivityDialog', () => ({
 
 jest.mock('../../../../../components/detail/DealsSection', () => ({
   DealsSection: () => <div>deals</div>,
+}))
+
+jest.mock('../../../../../components/detail/usePeopleAccess', () => ({
+  usePeopleAccess: () => ({ canViewPeople: true, isReady: true }),
+}))
+
+jest.mock('../../../../../components/detail/CompanyHierarchySection', () => ({
+  CompanyHierarchySection: ({ companyId, refreshKey }: { companyId: string; refreshKey: number }) => (
+    <div data-testid="hierarchy">{companyId}:{refreshKey}</div>
+  ),
 }))
 
 jest.mock('../../../../../components/detail/CompanyPeopleSection', () => ({
@@ -315,6 +326,21 @@ describe('CompanyDetailV2Page', () => {
         expect.objectContaining({ method: 'POST' }),
       )
     })
+  })
+
+  it('opens a hierarchy deep link and refreshes it after saving against the initial parent', async () => {
+    activeTabParam = 'hierarchy'
+    readApiResultOrThrowMock.mockResolvedValue({
+      company: { id: 'child', displayName: 'Child' }, parentCompanyId: 'old-parent', people: [], tags: [],
+    })
+    mockBuildCompanyEditPayload.mockReturnValue({})
+    renderWithProviders(<CompanyDetailV2Page params={{ id: 'child' }} />)
+    expect(await screen.findByTestId('hierarchy')).toHaveTextContent('child:0')
+    const values = { id: 'child', parentCompanyId: 'new-parent' }
+    const submit = crudFormPropsCapture.current?.onSubmit as (record: typeof values) => Promise<void>
+    await act(() => submit(values))
+    expect(mockBuildCompanyEditPayload).toHaveBeenCalledWith(values, 'org-1', expect.anything(), { initialParentCompanyId: 'old-parent' })
+    expect(screen.getByTestId('hierarchy')).toHaveTextContent('child:1')
   })
 
   it('renders the shared attachments section on the files tab', async () => {

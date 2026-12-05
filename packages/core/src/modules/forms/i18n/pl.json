@@ -499,6 +499,7 @@
   "forms.studio.logic.visibility.combineLabel": "Łącz przez:",
   "forms.studio.logic.visibility.compiledJson": "Skompilowany jsonlogic",
   "forms.studio.logic.visibility.heading": "Pokaż gdy",
+  "forms.studio.logic.visibility.invalidNumber": "Wpisz prawidłową liczbę, aby zapisać tę regułę.",
   "forms.studio.logic.visibility.op.contains": "zawiera",
   "forms.studio.logic.visibility.op.eq": "równa się",
   "forms.studio.logic.visibility.op.gt": "jest większe niż",
