@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { decryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
@@ -196,8 +197,7 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
     expect(await storedSealing(DURING_OUTAGE_ID)).toEqual({ outer: 'derived', envelope: 'derived' })
 
     const vaultSealedBefore = await readStoredColumn(BEFORE_OUTAGE_ID)
-    const outageRead = await getCredentials(BEFORE_OUTAGE_ID)
-    expect(outageRead.status).toBe(503)
+    await expect(getCredentials(BEFORE_OUTAGE_ID)).rejects.toBeInstanceOf(EncryptionUnavailableError)
     expect(await readStoredColumn(BEFORE_OUTAGE_ID)).toBe(vaultSealedBefore)
 
     fakeVault().setMode('up')
