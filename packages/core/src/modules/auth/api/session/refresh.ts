@@ -60,11 +60,12 @@ function isKeyStoreUnavailableError(error: unknown): boolean {
 }
 
 /**
- * Checks the session token, or answers `'unavailable'` when the key store could not be reached
+ * Checks the session token, or answers `{ unavailable }` when the key store could not be reached
  * (the selected KMS driver never started, or a key lookup failed): the session is not known to be
- * invalid, so the caller keeps the cookies. Any other error propagates.
+ * invalid, so the caller keeps the cookies. `retryAfter` is the error's own `Retry-After`, or the
+ * default when the error carries none. Any other error propagates.
  */
-async function refreshSession(token: string): Promise<RefreshedSession | null | 'unavailable'> {
+async function refreshSession(token: string): Promise<RefreshedSession | null | KeyStoreUnavailable> {
   try {
     const container = await createRequestContainer()
     const auth = container.resolve<AuthService>('authService')
@@ -73,8 +74,21 @@ async function refreshSession(token: string): Promise<RefreshedSession | null | 
     if (!isKeyStoreUnavailableError(error)) throw error
     logger.warn('Session refresh could not check the session because the key store is unavailable', { err: error })
     reportError(error, { module: 'auth', code: 'auth.session_refresh_unavailable' })
-    return 'unavailable'
+    return { unavailable: true, retryAfter: readRetryAfter(error) }
   }
+}
+
+type KeyStoreUnavailable = { unavailable: true; retryAfter: string }
+
+const DEFAULT_UNAVAILABLE_RETRY_AFTER = '2'
+
+function readRetryAfter(error: unknown): string {
+  const headers = isEncryptionUnavailableError(error) && error.headers ? new Headers(error.headers) : null
+  return headers?.get('Retry-After') ?? DEFAULT_UNAVAILABLE_RETRY_AFTER
+}
+
+function isKeyStoreUnavailable(ctx: RefreshedSession | null | KeyStoreUnavailable): ctx is KeyStoreUnavailable {
+  return ctx !== null && 'unavailable' in ctx
 }
 
 type RefreshedSession = NonNullable<Awaited<ReturnType<AuthService['refreshFromSessionToken']>>>
@@ -128,7 +142,7 @@ export async function GET(req: Request) {
     )
   }
   const ctx = await refreshSession(token)
-  if (ctx === 'unavailable') {
+  if (isKeyStoreUnavailable(ctx)) {
     return buildSafeRedirectResponse(
       req,
       '/login?redirect=' + encodeURIComponent(redirectTo) + '&reason=' + SESSION_CHECK_UNAVAILABLE_REASON,
@@ -190,11 +204,11 @@ export async function POST(req: Request) {
 
   const ctx = await refreshSession(token)
 
-  if (ctx === 'unavailable') {
+  if (isKeyStoreUnavailable(ctx)) {
     return NextResponse.json({
       ok: false,
       error: translate('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.'),
-    }, { status: 503, headers: { 'Retry-After': '2' } })
+    }, { status: 503, headers: { 'Retry-After': ctx.retryAfter } })
   }
 
   if (!ctx) {

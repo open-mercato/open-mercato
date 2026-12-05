@@ -1,4 +1,5 @@
 import { requestPasswordResetSchema } from '@open-mercato/core/modules/auth/data/validators'
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -93,7 +94,7 @@ export async function POST(req: Request) {
   try {
     const em = c.resolve<EntityManager>('em')
     await sendStaffCredentialEmail(em, String(user.id), {
-      to: user.email,
+      to: isEncryptedPayloadShape(user.email) ? parsed.data.email : user.email,
       subject,
       react: ResetPasswordEmail({ resetUrl, copy }),
       tenantId: user.tenantId ? String(user.tenantId) : undefined,

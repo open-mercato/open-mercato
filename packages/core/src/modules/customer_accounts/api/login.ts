@@ -3,6 +3,7 @@ import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/run
 import { getPasswordHasher, isPasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { handleAuthRouteError, passwordHasherBusyResponse } from '@open-mercato/core/modules/auth/api/routeError'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { loginSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
@@ -170,9 +171,12 @@ async function handlePortalLoginRequest(req: Request) {
       const userAgent = req.headers.get('user-agent') || null
       const { rawToken, jwt } = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
 
+      const presentedEmail = isEncryptedPayloadShape(user.email) ? email : user.email
+      const presentedDisplayName = isEncryptedPayloadShape(user.displayName) ? '' : user.displayName
+
       await emitCustomerAccountsEvent('customer_accounts.login.success', {
         id: user.id,
-        email: user.email,
+        email: presentedEmail,
         tenantId,
         organizationId: user.organizationId,
       }).catch(reportLoginEventError)
@@ -181,8 +185,8 @@ async function handlePortalLoginRequest(req: Request) {
         ok: true,
         user: {
           id: user.id,
-          email: user.email,
-          displayName: user.displayName,
+          email: presentedEmail,
+          displayName: presentedDisplayName,
           emailVerified: !!user.emailVerifiedAt,
         },
         resolvedFeatures,

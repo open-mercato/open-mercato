@@ -92,12 +92,22 @@ describe('/api/auth/session/refresh while the key store is unavailable (F2)', ()
     await expect(response.json()).resolves.toEqual({ ok: false, error: 'Translated unavailable' })
   })
 
+  it('POST passes the error\'s own Retry-After through', async () => {
+    refreshFromSessionToken.mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+
+    const response = await POST(apiRefresh())
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('retry-after')).toBe('30')
+  })
+
   it('POST answers the same 503 when the selected KMS driver never started', async () => {
     createRequestContainer.mockRejectedValue(new KmsDriverError('not_initialized', '[internal] not initialized'))
 
     const response = await POST(apiRefresh())
 
     expect(response.status).toBe(503)
+    expect(response.headers.get('retry-after')).toBe('2')
     await expect(response.json()).resolves.toEqual({ ok: false, error: 'Translated unavailable' })
   })
 

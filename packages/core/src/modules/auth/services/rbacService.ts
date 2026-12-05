@@ -860,7 +860,7 @@ export class RbacService {
     }
 
     const user = await findOneWithDecryption(
-      em, User, { id: userId }, {}, { tenantId: null, organizationId: null },
+      em, User, { id: userId }, { disableIdentityMap: true }, { tenantId: null, organizationId: null },
     )
     if (!user) return { isSuperAdmin: false, features: [], organizations: null }
     if (await this.isGlobalSuperAdmin(em, userId, user.tenantId ?? null, false)) {

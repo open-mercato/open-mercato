@@ -507,9 +507,10 @@ export class TenantDataEncryptionService {
   /**
    * Whether a value of `keyId` that is still sealed after every read key was left sealed because
    * the key is unavailable right now, rather than because no key ever opens it. True when the KMS
-   * is unhealthy and holds no key for `keyId`, or when the KMS lists more than one read key but its
-   * current key is not in hand (with Vault down and an env fallback key, a cold tenant gets only the
-   * derived key, which does not open Vault-sealed values). A selected driver throws instead, and a
+   * is unhealthy and holds no key for `keyId`, or when the KMS can list several read keys (Vault with
+   * an env fallback key) and holds no cached key for `keyId` (with Vault down, a cold tenant gets only
+   * the derived key, which does not open Vault-sealed values). A healthy KMS of that kind that has no
+   * key for `keyId` answers true too, so a value it cannot open fails closed rather than being shown. A selected driver throws instead, and a
    * `strictProvider` service never answers true. A KMS without `getCachedTenantDek` (a custom KMS,
    * the env key alone) answers true only while unhealthy.
    */
