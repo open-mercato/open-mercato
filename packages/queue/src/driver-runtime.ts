@@ -482,17 +482,21 @@ function decodeQueueEnvelope(encoded: string, name: string, maxBytes: number): Q
 }
 
 function toLoggableError(error: unknown): Error & { code?: string | number } {
-  if (!(error instanceof Error)) return new Error(String(error))
-  const chain: Array<Error & { code?: unknown }> = []
-  for (let current: unknown = error; current instanceof Error && !chain.includes(current); current = current.cause) {
-    chain.push(current)
+  try {
+    if (!(error instanceof Error)) return new Error(String(error))
+    const chain: Array<Error & { code?: unknown }> = []
+    for (let current: unknown = error; current instanceof Error && !chain.includes(current); current = current.cause) {
+      chain.push(current)
+    }
+    const loggable: Error & { code?: string | number } = new Error(chain.map((entry) => entry.message).join(': '))
+    loggable.name = error.name === 'Error' ? error.constructor.name : error.name
+    loggable.stack = chain.map((entry) => entry.stack ?? entry.message).join('\ncaused by: ')
+    const code = chain.map((entry) => entry.code).find((value) => typeof value === 'string' || typeof value === 'number')
+    if (code !== undefined) loggable.code = code
+    return loggable
+  } catch {
+    return new Error('Handler threw a value that could not be formatted')
   }
-  const loggable: Error & { code?: string | number } = new Error(chain.map((entry) => entry.message).join(': '))
-  loggable.name = error.name === 'Error' ? error.constructor.name : error.name
-  loggable.stack = chain.map((entry) => entry.stack ?? entry.message).join('\ncaused by: ')
-  const code = chain.map((entry) => entry.code).find((value) => typeof value === 'string' || typeof value === 'number')
-  if (code !== undefined) loggable.code = code
-  return loggable
 }
 
 export function createExternalQueueProducer<Payload = unknown>(name: string): {
@@ -575,9 +579,13 @@ export async function startExternalQueueWorker<Payload = unknown>(
       return 'ack'
     } catch (error) {
       logger.error('Job failed', { ...delivery, disposition: 'retry', err: toLoggableError(error) })
-      getTelemetryRuntime()?.reportError(error, {
-        module: 'queue', code: 'queue.external_job_failed', attributes: context,
-      })
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'queue', code: 'queue.external_job_failed', attributes: context,
+        })
+      } catch {
+        logger.warn('Job error reporting failed', delivery)
+      }
       return 'retry'
     } finally {
       inflight -= 1

@@ -297,6 +297,15 @@ test('logs one line per delivery outcome and reports the handler error without l
 
     const recorded = [logger.debug, logger.info, logger.warn, logger.error, reportError].flatMap((mock) => mock.mock.calls)
     expect(JSON.stringify(recorded)).not.toContain(secret)
+
+    const unformattable: unknown = Object.create(null)
+    handler.mockRejectedValueOnce(unformattable)
+    reportError.mockImplementationOnce(() => { throw new Error('Telemetry unavailable') })
+    await expect(deliver(raw, 3)).resolves.toBe('retry')
+    expect(reportError.mock.lastCall?.[0]).toBe(unformattable)
+    expect(logger.warn).toHaveBeenLastCalledWith('Job error reporting failed', {
+      ...context, jobId: 'test-id', attemptNumber: 3,
+    })
   } finally {
     unregister()
     await consumer.close({ signal: AbortSignal.timeout(timeoutMs) })
