@@ -42,6 +42,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AdapterRow, SECRET_PLACEHOLDER, type AdapterHealth, type InstalledAdapter } from './AdapterRow'
 import { WebSearchPreview } from './WebSearchPreview'
 
@@ -448,10 +449,15 @@ export default function WebSearchSettingsPage() {
           setBaseline((current) => ({ ...current, ...nextBaseline }))
           flash(t('agent_orchestrator.settings.webSearch.saved', 'Saved.'), 'success')
         },
-      }).catch(() => {
+      }).catch((error: unknown) => {
         flash(t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'), 'error')
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'agent_orchestrator',
+          code: 'agent_orchestrator.web_search_settings_save_failed',
+        })
+      }).finally(() => {
+        setSavingSection(null)
       })
-      setSavingSection(null)
     },
     [runMutation, t],
   )
@@ -596,10 +602,13 @@ export default function WebSearchSettingsPage() {
   }
 
   const updateOption = (adapterId: string, field: string, value: unknown) => {
+    const adapter = installed.find((entry) => entry.id === adapterId)
+    const isSecret = adapter?.fields.find((option) => option.name === field)?.secret
     setAdapterOptions((current) => {
       const next = { ...(current[adapterId] ?? {}) }
       const savedOptions = (baseline.adapterOptions ?? {}) as AdapterOptions
-      const clearedUnsavedSecret = value === SECRET_PLACEHOLDER && savedOptions[adapterId]?.[field] === undefined
+      const clearedUnsavedSecret =
+        isSecret && value === SECRET_PLACEHOLDER && savedOptions[adapterId]?.[field] === undefined
       if (value === undefined || clearedUnsavedSecret) delete next[field]
       else next[field] = value
       return { ...current, [adapterId]: next }

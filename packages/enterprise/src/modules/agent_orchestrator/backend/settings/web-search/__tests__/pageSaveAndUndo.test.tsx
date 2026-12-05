@@ -56,7 +56,10 @@ const SETTINGS = {
     id,
     kind: 'api',
     packageName: `@open-mercato/web-research-${id}`,
-    fields: id === 'tavily' ? [{ name: 'apiKey', kind: 'string', required: true, secret: true }] : [],
+    fields: id === 'tavily' ? [
+      { name: 'apiKey', kind: 'string', required: true, secret: true },
+      { name: 'userAgent', kind: 'string', required: false, secret: false },
+    ] : [],
     options: {},
     configured: true,
     configurationHint: null,
@@ -107,5 +110,13 @@ describe('web search settings save and undo', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(flash).toHaveBeenCalledWith('Could not save web search settings.', 'error'))
     await waitFor(expectDirty)
+  })
+
+  it('keeps the placeholder text when entered in an ordinary string option', () => {
+    fireEvent.click(screen.getAllByRole('button', { name: /configure/i })[0])
+    const input = document.querySelector('input[name="om-adapter-userAgent"]') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '__om_secret_unchanged__' } })
+    expect(input.value).toBe('__om_secret_unchanged__')
+    expectDirty()
   })
 })
