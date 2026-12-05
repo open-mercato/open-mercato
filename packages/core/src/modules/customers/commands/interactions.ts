@@ -702,6 +702,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         linkedEntities: parsed.linkedEntities ?? null,
         guestPermissions: parsed.guestPermissions ?? null,
       })
+      if (legacyActivity) interaction.updatedAt = legacyActivity.updatedAt
       trx.persist(interaction)
       await trx.flush()
 
