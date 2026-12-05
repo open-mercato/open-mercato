@@ -654,4 +654,58 @@ describe('loadOperationalDashboard helpers', () => {
 
     jest.useRealTimers()
   })
+
+  it('loadExpiringSoonDailyCounts requires available stock like the expiring-soon KPI', async () => {
+    findWithDecryptionMock.mockResolvedValue([])
+    const execute = jest.fn().mockResolvedValue([])
+    const em = {
+      getConnection: () => ({ execute }),
+    } as never
+
+    await loadOperationalDashboard(em, {
+      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    })
+
+    const expiringSoonSparklineSql = execute.mock.calls
+      .map((call) => String(call[0]))
+      .find((sql) => sql.includes('expires_at >= bucket.day') && sql.includes('generate_series'))
+
+    expect(expiringSoonSparklineSql).toBeDefined()
+    expect(expiringSoonSparklineSql).toContain('join wms_inventory_balances b')
+    expect(expiringSoonSparklineSql).toContain('quantity_allocated')
+    expect(expiringSoonSparklineSql).toContain('b.organization_id = l.organization_id')
+    expect(expiringSoonSparklineSql).toContain('b.tenant_id = l.tenant_id')
+    expect(expiringSoonSparklineSql).not.toContain('b.warehouse_id = ?')
+  })
+
+  it('loadExpiringSoonDailyCounts requires available stock in the selected warehouse', async () => {
+    const warehouseId = '11111111-1111-4111-8111-111111111111'
+    findOneWithDecryptionMock.mockResolvedValue({ id: warehouseId } as Warehouse)
+    findWithDecryptionMock.mockResolvedValue([])
+    const execute = jest.fn().mockResolvedValue([])
+    const em = {
+      getConnection: () => ({ execute }),
+    } as never
+
+    await loadOperationalDashboard(em, {
+      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      warehouseId,
+    })
+
+    const expiringSoonSparklineCall = execute.mock.calls.find(
+      (call) => String(call[0]).includes('expires_at >= bucket.day') && String(call[0]).includes('generate_series'),
+    )
+
+    expect(String(expiringSoonSparklineCall?.[0])).toContain('quantity_allocated')
+    expect(String(expiringSoonSparklineCall?.[0])).toContain('b.warehouse_id = ?')
+    expect(expiringSoonSparklineCall?.[1]).toEqual([
+      expect.any(Date),
+      expect.any(Date),
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      warehouseId,
+    ])
+  })
 })
