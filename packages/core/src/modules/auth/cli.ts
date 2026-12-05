@@ -322,7 +322,7 @@ const rotateEncryptionKey: ModuleCli = {
           printedDek.add(scopeTenantId)
           const [oldDek, newDek] = await Promise.all([
             oldKms?.getTenantDek(scopeTenantId) ?? Promise.resolve(null),
-            encryptionService.getDek(scopeTenantId),
+            encryptionService.getWriteDek(scopeTenantId),
           ])
           console.log('[rotate-encryption-key] dek fingerprints', {
             tenantId: scopeTenantId,
@@ -367,7 +367,7 @@ const rotateEncryptionKey: ModuleCli = {
             }
             const maybeEmail = decryptWithOldKey(rawEmail, oldDek)
             if (typeof maybeEmail !== 'string' || isEncryptedPayload(maybeEmail)) {
-              if (currentDek === undefined) currentDek = await encryptionService.getDek(scopeTenantId)
+              if (currentDek === undefined) currentDek = await encryptionService.getWriteDek(scopeTenantId)
               if (currentDek && decryptWithAesGcm(rawEmail, currentDek.key) !== null) continue
               unrecoverableRows.push({ rowId: row.id, tenantId: scopeTenantId, organizationId: scopeOrganizationId })
               continue

@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveReadScope } from '@open-mercato/core/modules/directory/utils/readScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { AccessLogService } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { loadAuditLogDisplayMaps } from '../display'
-import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../readScope'
+import { canViewTenantAuditLogs, requireResolvedTenantScope, validateAuditLogOrganizationIdBeforeNormalization } from '../readScope'
+import { listAccessLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -84,14 +85,19 @@ export async function GET(req: Request) {
   if (tenantScopeGuard) return tenantScopeGuard
 
   const container = await createRequestContainer()
-  const { organizationId: defaultOrganizationId, scope } = await resolveFeatureCheckContext({ container, auth, request: req })
+  const url = new URL(req.url)
+  const queryOrgId = url.searchParams.get('organizationId')
+  const { scope: readScope, organizationId } = await resolveReadScope({
+    container,
+    auth,
+    request: req,
+    requestedOrganizationId: queryOrgId,
+  })
 
   const rbac = (container.resolve('rbacService') as RbacService)
   const accessLogs = (container.resolve('accessLogService') as AccessLogService)
   const em = (container.resolve('em') as EntityManager)
 
-  const url = new URL(req.url)
-  const queryOrgId = url.searchParams.get('organizationId')
   const actorQuery = url.searchParams.get('actorUserId')
   const actorScope = url.searchParams.get('actorScope') === 'all' ? 'all' : 'self'
   const resourceKind = url.searchParams.get('resourceKind')
@@ -100,13 +106,6 @@ export async function GET(req: Request) {
   const pageSize = parseNumber(url.searchParams.get('pageSize'), { min: 1, max: 200, fallback: 50 })
   const before = parseDate(url.searchParams.get('before'))
   const after = parseDate(url.searchParams.get('after'))
-
-  let organizationId = defaultOrganizationId
-  if (queryOrgId) {
-    if (scope.allowedIds === null || scope.allowedIds.includes(queryOrgId)) {
-      organizationId = queryOrgId
-    }
-  }
 
   const canViewTenant = await canViewTenantAuditLogs({ rbac, auth, organizationId, requestedOrganizationId: queryOrgId })
 
@@ -117,17 +116,10 @@ export async function GET(req: Request) {
     actorUserId = undefined
   }
 
-  const readsOtherActors = actorUserId !== auth.sub
-  const organizationIds = readsOtherActors && !organizationId && Array.isArray(scope.allowedIds)
-    ? scope.allowedIds
-    : undefined
-
-  let list: Awaited<ReturnType<AccessLogService['list']>>
+  let list: Awaited<ReturnType<AccessLogService['listScoped']>>
   try {
-    list = await accessLogs.list({
-      tenantId: auth.tenantId ?? undefined,
-      organizationId: organizationId ?? undefined,
-      organizationIds,
+    validateAuditLogOrganizationIdBeforeNormalization(organizationId)
+    list = await listAccessLogsWithReadScope(accessLogs, readScope, {
       actorUserId,
       resourceKind: resourceKind ?? undefined,
       accessType: accessType ?? undefined,

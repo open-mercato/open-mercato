@@ -1,13 +1,15 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { readJsonSafe as parseJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import {
   createClaimFixture,
   readClaim,
   requestJson,
-  submitAndExpect,
+  submitClaim,
+  transitionClaim,
   transitionAndExpect,
   uniqueLabel,
   type ClaimLineItem,
@@ -26,20 +28,13 @@ async function readLinePage(request: APIRequestContext, token: string, claimId: 
 async function cleanupClaim(request: APIRequestContext, token: string, claimId: string) {
   let claim = await readClaim(request, token, claimId)
   if (claim.status === 'received' || claim.status === 'inspecting') {
-    const firstPage = await readLinePage(request, token, claimId, 1)
-    const lines = [...(firstPage.items ?? [])]
-    for (let page = 2; page <= (firstPage.totalPages ?? 1); page += 1) {
-      lines.push(...((await readLinePage(request, token, claimId, page)).items ?? []))
-    }
-    const deleteLine = async (line: ClaimLineItem) => {
-      const response = await requestJson(request, 'DELETE', `/api/warranty_claims/lines?id=${line.id}`, token, undefined, line.updatedAt)
-      expect(response.status(), 'cleanup should delete each fixture line').toBe(200)
-    }
-    const finalLine = lines.pop()
-    for (let offset = 0; offset < lines.length; offset += 4) {
-      await Promise.all(lines.slice(offset, offset + 4).map(deleteLine))
-    }
-    if (finalLine) await deleteLine(finalLine)
+    const { tenantId, organizationId } = getTokenScope(token)
+    await withClient((client) => client.query(
+      `update warranty_claim_lines set line_status = 'rejected', updated_at = now()
+       where claim_id = $1 and tenant_id = $2 and organization_id = $3
+         and deleted_at is null and line_status not in ('resolved', 'rejected')`,
+      [claimId, tenantId, organizationId],
+    ))
     if (claim.status === 'received') claim = await transitionAndExpect(request, token, claim, 'inspecting')
     claim = await transitionAndExpect(request, token, claim, 'resolved')
   }
@@ -82,9 +77,12 @@ test.describe('TC-WC-7974: every accepted line is available in the claims desk',
         const line = lastPage.items?.find((item) => item.lineNo === lineCount)
         expect(line?.id).toBeTruthy()
         lastLine = line!
-        claim = await submitAndExpect(request, token, claim)
+        const submitted = await submitClaim(request, token, claimId, claim.updatedAt)
+        expect(submitted.status()).toBe(200)
         for (const status of ['in_review', 'approved', 'awaiting_return', 'received']) {
-          claim = await transitionAndExpect(request, token, claim, status)
+          claim = await readClaim(request, token, claimId)
+          const transitioned = await transitionClaim(request, token, { id: claimId, toStatus: status }, claim.updatedAt)
+          expect(transitioned.status(), `fixture transition to ${status}`).toBe(200)
         }
       })
 
