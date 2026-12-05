@@ -99,7 +99,6 @@ maybe('query_index reindex CLI during a key outage (real PostgreSQL)', () => {
         .start()
       connectionString = `postgres://reindex_outage_test:reindex_outage_test@${postgres.getHost()}:${postgres.getMappedPort(5432)}/reindex_outage_test`
     }
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { Pool } = require('pg')
     db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString }) }) })
     await sql`drop table if exists todos, entity_indexes, entity_index_jobs, custom_field_values, search_tokens`.execute(db)
