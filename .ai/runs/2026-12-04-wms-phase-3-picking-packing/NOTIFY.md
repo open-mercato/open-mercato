@@ -130,3 +130,11 @@
 - An item edit that lands before claim leaves `wms_packing_task_id` unset. Ship returns `409 shipment_link_missing` and pack balances stay.
 - Ephemeral Playwright: `yarn test:integration:ephemeral TC-WMS-P3-INT-06-16-22-23-24-25` — 6 passed.
 - Next: step 5.4, cover pick undo and concurrent packing creation (INT-13 through INT-21, INT-26).
+
+## 2026-12-05T07:40:00Z — step 5.4 landed
+- Commit `987be7a` covers INT-13 through INT-21 and INT-26 in `TC-WMS-P3-INT-13-14-15-17-18-19-20-21-26`.
+- Confirm and short undo keep the original movement, raise `movement_attempt`, and the next confirm or short writes a new movement id. Packing complete issues no undo token. Undo after packing is done returns `409 pick_undo_blocked` and leaves the linked shipment.
+- Concurrent confirms of one order's last two picks create one packing task. Complete racing confirm undo has a single winner. A remainder picked on a second wave blocks short undo. Cancel undo reopens the pick while packing is open, and is blocked once packing is done or another wave has confirmed that quantity.
+- Pick undo now reads `__redoInput` from the audit envelope, and custom WMS writes return `x-om-operation` when the command can be undone.
+- Ephemeral Playwright: `yarn test:integration:ephemeral TC-WMS-P3-INT-13-14-15-17-18-19-20-21-26` — 9 passed. Pick undo unit tests — 8 passed.
+- Next: step 5.5, cover order cancellation and label races (INT-09, INT-27 through INT-35).

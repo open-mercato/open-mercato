@@ -1,20 +1,19 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-05T00:30:00Z
+**Last updated:** 2026-12-05T07:40:00Z
 **Branch:** feat/wms-phase-3-picking-packing
 **PR:** https://github.com/open-mercato/open-mercato/pull/11674
-**Current phase/step:** Phase 5 Step 5.4 (next)
-**Last commit:** edf8fba — test(wms): cover shipment link and claim races
+**Current phase/step:** Phase 5 Step 5.5 (next)
+**Last commit:** 987be7a — fix(wms): replay pick undo from the stored command input
 
 ## What just happened
-- Step 5.3 adds `TC-WMS-P3-INT-06-16-22-23-24-25`. Completing packing creates one sales shipment, sets `wms_packing_task_id`, and a second link plus create-for-packing returns that same shipment.
-- A hand-created shipment for the packed quantity is claimed. Fulfilled quantity does not increase again. A second packing task for the remainder gets its own shipment.
-- Pausing the first link lets a metadata update land without changing fulfilled quantity. The second task does not take that shipment, and the first link then stores it.
-- Delete and item replacement return `409 shipment_claimed` for both a created and a claimed shipment. A notes update still saves. Ship then decrements pack on-hand once and leaves fulfilled quantity in place. Delete racing ship does the same.
-- Editing a matching shipment's items before packing completes leaves it unclaimed. Ship returns `409 shipment_link_missing` and pack balances stay.
+- Step 5.4 adds `TC-WMS-P3-INT-13-14-15-17-18-19-20-21-26`. Confirm and short undo keep the first movement, increment `movement_attempt`, and a later confirm or short writes a new movement. Packing complete has no undo token. Undo after packing is done returns `409 pick_undo_blocked` and leaves the linked shipment.
+- Two confirms of the last picks on one wave create one packing task. Complete racing confirm undo has one winner. A short remainder picked on a second wave blocks short undo and leaves both packing tasks.
+- Cancel undo while packing is open soft-deletes it and a later confirm creates a new task. Cancel undo after packing is done, or after another wave confirms that quantity, returns `409 pick_undo_blocked`.
+- Audit undo stores the command body under `__redoInput`. Pick undo now reads that envelope. Custom WMS POST routes return `x-om-operation` when the command is undoable.
 
 ## Next concrete action
-- Step 5.4: cover pick undo and concurrent packing creation (INT-13 through INT-21, INT-26).
+- Step 5.5: cover order cancellation and label races (INT-09, INT-27 through INT-35).
 
 ## Blockers / open questions
 - WMS inventory reservation and movement `idempotency_key` columns are on the entities and still have no migration. `yarn db:generate` keeps offering that migration plus a warehouse-assignment foreign-key rename. Do not fold it into a later step by accident; add it on its own when the branch is migrated.
