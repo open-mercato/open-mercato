@@ -15,6 +15,7 @@ import { compileTreeToWhere, type AdvancedFilterTree } from '@open-mercato/share
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
+import { buildArrayBoundListPredicate } from '@open-mercato/shared/lib/query/array-bound-list'
 
 const { withScopedPayload, parseScopedCommandInput } = createScopedApiHelpers({
   messages: {
@@ -161,10 +162,11 @@ async function mapScopedEntityIds({
   const tenantColumn = config.tenantColumn ?? 'tenant_id'
   const organizationColumn = config.organizationColumn ?? 'organization_id'
 
-  let mapQuery = db
+  const baseQuery = db
     .selectFrom(config.table)
     .select(config.targetColumn)
-    .where(sourceColumn, 'in', ids)
+  const arrayPredicate = buildArrayBoundListPredicate(sourceColumn, 'in', ids)
+  let mapQuery = arrayPredicate ? baseQuery.where(arrayPredicate) : baseQuery.where(sourceColumn, 'in', ids)
 
   if (ctx.auth?.tenantId !== undefined) {
     mapQuery = mapQuery.where(sql<boolean>`${sql.ref(tenantColumn)} is not distinct from ${ctx.auth?.tenantId ?? null}`)
