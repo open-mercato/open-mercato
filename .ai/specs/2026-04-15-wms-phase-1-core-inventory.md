@@ -360,6 +360,7 @@ All list routes:
 - `POST /api/wms/inventory/adjust`
 - Request: `{ "warehouseId": "uuid", "locationId": "uuid", "catalogVariantId": "uuid", "delta": "-2", "reason": "damage" }`
 - Response: `{ "ok": true, "movementId": "uuid" }`
+- Errors: `409 insufficient_stock`, `422 invalid_location`, `422 lot_required` / `serial_required`
 
 #### Move inventory
 - `POST /api/wms/inventory/move`
@@ -371,7 +372,7 @@ All list routes:
 - `POST /api/wms/inventory/cycle-count`
 - Request: `{ "warehouseId": "uuid", "locationId": "uuid", "catalogVariantId": "uuid", "countedQuantity": "12", "reason": "cycle_count" }`
 - Response: `{ "ok": true, "adjustmentDelta": "1" }`
-- Errors: `409 insufficient_stock` (body adds `countedQuantity`, `committedQuantity`) when a negative variance would drop on-hand below the bucket's `quantity_reserved + quantity_allocated`; the same availability bound as a negative `adjust`. Release the affected reservations first, then recount. Positive variances are never blocked.
+- Errors: `409 insufficient_stock` (body adds `countedQuantity`, `committedQuantity`) when a negative variance would drop on-hand below the bucket's `quantity_reserved + quantity_allocated`; the same availability bound as a negative `adjust`. Release the affected reservations first, then recount. Positive variances are never blocked. `422 lot_required` / `serial_required` as for adjust.
 
 ### Inventory Strategy Rules
 
@@ -687,6 +688,7 @@ None.
 
 ### 2026-11-28
 - Archiving a warehouse that still had stock left its balances live, so the stock kept counting as available while the warehouse disappeared from the configuration page and pickers. `wms.warehouses.delete` and the undo of `wms.warehouses.create` now refuse with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity. Warehouses already archived with stock are not repaired. Coverage: `configuration.warehouseDeleteStock.test.ts`, `TC-WMS-WAREHOUSE-DELETE-001`.
+- Adjust and cycle count did not apply the variant's `track_lot` / `track_serial`, so a call without a lot or serial created an untracked balance row next to the tracked rows, and a later positive adjustment or upward count could still top up that row. They now return `422 lot_required` / `serial_required` when they would create such a row or increase one that already exists; a corrective decrease or no-op count is still allowed. The CSV import preview reports these rows with the same codes. Coverage: `inventory-actions.trackingEnforcement.test.ts`, `inventoryImportService.test.ts`, `TC-WMS-TRACK-001`.
 
 ### 2026-11-22
 - A lot update that sent only one or two dates compared them with each other but not with the lot's stored dates, so `PUT /api/wms/lots` with just `expiresAt` could save an expiry earlier than the stored manufactured or best-before date. `wms.lots.update` now checks the stored dates merged with the patched ones before writing and answers with the same 400 validation error as create. Updates that don't touch a date are not re-checked, and existing lots are not repaired. Coverage: `configuration.lotDateOrdering.test.ts`, `TC-WMS-036`.
