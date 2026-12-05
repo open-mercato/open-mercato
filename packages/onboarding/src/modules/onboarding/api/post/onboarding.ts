@@ -5,6 +5,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { getSecurityEmailBaseUrl, mapSecurityEmailUrlError } from '@open-mercato/shared/lib/url'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { defaultLocale, locales, type Locale } from '@open-mercato/shared/lib/i18n/config'
@@ -143,13 +144,13 @@ export async function POST(req: Request) {
     }
 
     return await runWithContainerWritePin(container, ONBOARDING_REQUEST_KEY_ID, async () => {
-      const existingUser = await findOneWithDecryption(em, User, {
+      const existingUser = await runWithSealedReadsKept(() => findOneWithDecryption(em, User, {
         deletedAt: null,
         $or: [
           { email: parsed.data.email },
           { emailHash: { $in: lookupHashCandidates(parsed.data.email) } },
         ],
-      })
+      }))
       if (existingUser) {
         // The notice goes to the account owner, not to the submitter, so it is rendered in the
         // instance default locale rather than the one this request carried — the submitter must

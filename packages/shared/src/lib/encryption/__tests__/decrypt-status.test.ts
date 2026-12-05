@@ -1,5 +1,6 @@
 import { encryptWithAesGcm, generateDek } from '../aes'
 import { decryptCustomFieldValue } from '../customFieldValues'
+import { EncryptionUnavailableError } from '../encryptionUnavailableError'
 import { decryptIndexDocCustomFields } from '../indexDoc'
 import { createDerivedKeyKmsService, type KmsService } from '../kms'
 import { TenantDataEncryptionService, type DecryptStatus } from '../tenantDataEncryptionService'
@@ -116,11 +117,12 @@ describe('decrypt status signal (D18)', () => {
     const sealed = encryptWithAesGcm('secret', generateDek()).value as string
     const status: DecryptStatus = { readKeyAvailable: true }
 
-    await expect(decryptCustomFieldValue(sealed, tenantId, service, undefined, { status })).resolves.toBe(sealed)
+    await expect(decryptCustomFieldValue(sealed, tenantId, service, undefined, { status })).rejects.toBeInstanceOf(EncryptionUnavailableError)
 
     expect(service.isEnabled()).toBe(false)
     expect(status.readKeyAvailable).toBe(false)
   })
+
 
   it('reports false for an envelope-shaped value typed into a plain custom field (accepted D18 trade-off)', async () => {
     const tenantId = nextTenant()

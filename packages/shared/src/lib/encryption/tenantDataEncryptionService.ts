@@ -182,6 +182,11 @@ function assertNotSealedUnderAnotherKey(value: unknown, field: string): void {
   )
 }
 
+function isSealedField(payload: Record<string, unknown>, field: string): boolean {
+  const key = findKey(payload, field)
+  return key !== null && isEncryptedPayloadShape(payload[key])
+}
+
 function isUnopenedEnvelope(
   decrypted: Record<string, unknown>,
   original: Record<string, unknown>,
@@ -319,6 +324,43 @@ const writeDekPins = (pinRegistry[writeDekPinStorageKey] ??= new AsyncLocalStora
 function readActiveWriteDekPin(keyId: string): WriteDekPin | null {
   const pin = writeDekPins.getStore()?.get(keyId)
   return pin && !pin.revoked ? pin : null
+}
+
+type KeptSealedReads = { driverOutage: boolean }
+
+const keptSealedReadsStorageKey = Symbol.for('open-mercato.encryption.kept-sealed-reads')
+const keptSealedReadsRegistry = globalThis as typeof globalThis & {
+  [keptSealedReadsStorageKey]?: AsyncLocalStorage<KeptSealedReads>
+}
+const keptSealedReads = (keptSealedReadsRegistry[keptSealedReadsStorageKey] ??= new AsyncLocalStorage<KeptSealedReads>())
+
+/**
+ * Runs `fn` so that a read whose key is unavailable keeps the stored value instead of failing with
+ * `EncryptionUnavailableError`. Only for staff identity checks that never
+ * show an encrypted field's plaintext (they match the e-mail by its hash), so they keep working
+ * during a key outage while every other read of the same rows still fails closed.
+ *
+ * `driverOutage: true` also keeps the stored value when a selected KMS driver throws (D27, D32);
+ * the session check and the session refresh use it so a signed-in user keeps a working session.
+ * Without it a driver outage still fails the read, so staff login answers its generic error (D43).
+ */
+export function runWithSealedReadsKept<T>(fn: () => Promise<T>, options?: { driverOutage?: boolean }): Promise<T> {
+  const current = keptSealedReads.getStore()
+  const driverOutage = options?.driverOutage === true || current?.driverOutage === true
+  return keptSealedReads.run({ driverOutage }, fn)
+}
+
+/** True inside a `runWithSealedReadsKept` scope. */
+export function areSealedReadsKept(): boolean {
+  return keptSealedReads.getStore() !== undefined
+}
+
+/**
+ * True when an `EncryptionUnavailableError` thrown by a key lookup should leave the stored value in
+ * place: inside a `runWithSealedReadsKept` scope opened with `driverOutage: true`.
+ */
+export function isUnavailableKeyLookupKept(err: unknown): boolean {
+  return keptSealedReads.getStore()?.driverOutage === true && isEncryptionUnavailableError(err)
 }
 
 /** True when a `runWithPinnedWriteDek` scope for `keyId` is active in the current async context. */
@@ -460,6 +502,37 @@ export class TenantDataEncryptionService {
 
   isEnabled(): boolean {
     return isTenantDataEncryptionEnabled() && this.kms.isHealthy()
+  }
+
+  /**
+   * Whether a value of `keyId` that is still sealed after every read key was left sealed because
+   * the key is unavailable right now, rather than because no key ever opens it. True when the KMS
+   * is unhealthy and holds no key for `keyId`, or when the KMS lists more than one read key but its
+   * current key is not in hand (with Vault down and an env fallback key, a cold tenant gets only the
+   * derived key, which does not open Vault-sealed values). A selected driver throws instead, and a
+   * `strictProvider` service never answers true. A KMS without `getCachedTenantDek` (a custom KMS,
+   * the env key alone) answers true only while unhealthy.
+   */
+  isReadKeyUnavailable(keyId: string | null | undefined): boolean {
+    if (!keyId || this.strictProvider || !isTenantDataEncryptionEnabled()) return false
+    if (this.kms.readKeyListingIsComplete === true) return false
+    const cached = this.kms.getCachedTenantDek?.(keyId) ?? null
+    if (cached) return false
+    if (!this.kms.isHealthy()) return true
+    return typeof this.kms.getTenantReadDeks === 'function' && typeof this.kms.getCachedTenantDek === 'function'
+  }
+
+  /**
+   * The answer of a read that found an encrypted field still sealed: when the key is unavailable
+   * (`isReadKeyUnavailable`) it throws `EncryptionUnavailableError`, so the stored ciphertext is never
+   * handed out. `OM_ENCRYPTION_UNAVAILABLE_POLICY` covers writes only and does not change this. Inside
+   * `runWithSealedReadsKept`, and for a value no available key opens, the caller keeps the stored value.
+   */
+  assertSealedReadAllowed(keyId: string | null | undefined): void {
+    if (areSealedReadsKept()) return
+    if (!this.isReadKeyUnavailable(keyId)) return
+    debug('⛔️ read.reject.no-dek', { keyId })
+    throw new EncryptionUnavailableError({ retryAfterSeconds: encryptionRetryAfterSeconds() })
   }
 
   private isDekExpired(dek: TenantDek): boolean {
@@ -1196,25 +1269,41 @@ export class TenantDataEncryptionService {
       return payload
     }
     const status = options?.status
+    const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
+    const keepStored = () => {
+      if (status) status.readKeyAvailable = false
+      return payload
+    }
     const finish = (result: Record<string, unknown>) => {
-      if (status) {
-        const sealed = fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field))
-        status.readKeyAvailable = !sealed && status.readKeyAvailable !== false
-      }
+      const sealed = fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field))
+      if (status) status.readKeyAvailable = !sealed && status.readKeyAvailable !== false
+      if (sealed) this.assertSealedReadAllowed(keyId)
       return result
     }
-    const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
-    const dek = keyId ? await this.lookupCurrentDek(keyId) : null
+    let dek: TenantDek | null
+    try {
+      dek = keyId ? await this.lookupCurrentDek(keyId) : null
+    } catch (err) {
+      if (isUnavailableKeyLookupKept(err)) return keepStored()
+      throw err
+    }
     if (!dek) {
       debug('⚠️ decrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
-      if (status) status.readKeyAvailable = false
+      keepStored()
+      if (fields.some((rule) => isSealedField(payload, rule.field))) this.assertSealedReadAllowed(keyId)
       return payload
     }
     debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
     const decrypted = this.decryptFields(payload, fields, [dek])
     const unopened = fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
     if (!unopened.length || !keyId) return finish(decrypted)
-    const otherDeks = await this.getOtherReadDeks(keyId, dek)
+    let otherDeks: TenantDek[]
+    try {
+      otherDeks = await this.getOtherReadDeks(keyId, dek)
+    } catch (err) {
+      if (isUnavailableKeyLookupKept(err)) return keepStored()
+      throw err
+    }
     if (!otherDeks.length) return finish(decrypted)
     debug('🔓 decrypt_entity.other_keys', { entityId, tenantId, fields: unopened.length })
     return finish(this.decryptFields(decrypted, unopened, otherDeks))

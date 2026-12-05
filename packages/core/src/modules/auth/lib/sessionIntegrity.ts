@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { Role, RoleAcl, Session, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
@@ -31,7 +32,23 @@ function resolveActorOrganizationId(auth: NonNullable<AuthContext>): NormalizedS
   return normalizeScopeId(actorOrgId ?? auth.orgId ?? null)
 }
 
-export async function resolveCanonicalStaffAuthContext(
+/**
+ * The session check never shows the user's encrypted fields (it matches the e-mail by its hash), so
+ * it keeps the stored values when the tenant key is unavailable, also during a selected-driver
+ * outage: a signed-in user keeps a working session and each page shows its own 503.
+ */
+export function resolveCanonicalStaffAuthContext(
+  em: EntityManager,
+  auth: AuthContext,
+  resolveAuthService?: () => Pick<AuthService, 'isSessionEligible'>,
+): Promise<AuthContext> {
+  return runWithSealedReadsKept(
+    () => resolveCanonicalStaffAuthContextWithSealedReads(em, auth, resolveAuthService),
+    { driverOutage: true },
+  )
+}
+
+async function resolveCanonicalStaffAuthContextWithSealedReads(
   em: EntityManager,
   auth: AuthContext,
   resolveAuthService?: () => Pick<AuthService, 'isSessionEligible'>,

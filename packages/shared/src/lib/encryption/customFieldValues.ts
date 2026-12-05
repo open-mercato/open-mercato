@@ -4,6 +4,7 @@ import { createLogger } from '../logger'
 import { encryptWithAesGcm, decryptWithAesGcm, isEncryptedPayloadShape } from './aes'
 import {
   TenantDataEncryptionService,
+  isUnavailableKeyLookupKept,
   type DecryptStatus,
 } from './tenantDataEncryptionService'
 import { EncryptionUnavailableError, isEncryptionUnavailableError } from './encryptionUnavailableError'
@@ -243,6 +244,25 @@ export async function decryptWithOtherReadKeys(
   return null
 }
 
+/**
+ * A sealed custom-field value that no read key opened fails closed when its key is unavailable
+ * (`TenantDataEncryptionService.assertSealedReadAllowed`); a replacement service without the
+ * method keeps the stored value.
+ */
+function assertSealedValueReadable(
+  service: TenantDataEncryptionService | null,
+  tenantId: string | null | undefined,
+  options?: DecryptCustomFieldOptions,
+): void {
+  if (!service || !tenantId || typeof service.assertSealedReadAllowed !== 'function') return
+  try {
+    service.assertSealedReadAllowed(tenantId)
+  } catch (error) {
+    if (options?.writeContext && isTenantDataEncryptionEnabled()) rejectEncryptedWrite(tenantId, options.writeContext, error)
+    throw error
+  }
+}
+
 export async function decryptCustomFieldValue(
   value: unknown,
   tenantId: string | null | undefined,
@@ -252,6 +272,11 @@ export async function decryptCustomFieldValue(
 ): Promise<unknown> {
   if (value === undefined || value === null || typeof value !== 'string') return value
   const keyLookupAttempted = Boolean(tenantId && isEncryptedReadEnabled(service))
+  const status = options?.status
+  const keepSealed = () => {
+    if (status) status.readKeyAvailable = false
+    return value
+  }
   let key: string | null
   try {
     key = await resolveReadDekKey(service, tenantId, cache)
@@ -259,16 +284,30 @@ export async function decryptCustomFieldValue(
     if (tenantId && options?.writeContext && isTenantDataEncryptionEnabled()) {
       rejectEncryptedWrite(tenantId, options.writeContext, error)
     }
+    if (isUnavailableKeyLookupKept(error) && isEncryptedPayloadShape(value)) return keepSealed()
     throw error
   }
-  const status = options?.status
   if (!key) {
-    if (status && keyLookupAttempted && isEncryptedPayloadShape(value)) status.readKeyAvailable = false
+    if (keyLookupAttempted && isEncryptedPayloadShape(value)) {
+      keepSealed()
+      assertSealedValueReadable(service, tenantId, options)
+      return value
+    }
     return value
   }
-  const decrypted = decryptWithAesGcm(value, key) ?? await decryptWithOtherReadKeys(value, tenantId, service, key)
+  let decrypted: string | null
+  try {
+    decrypted = decryptWithAesGcm(value, key) ?? await decryptWithOtherReadKeys(value, tenantId, service, key)
+  } catch (error) {
+    if (isUnavailableKeyLookupKept(error)) return keepSealed()
+    throw error
+  }
   if (decrypted === null) {
-    if (status && isEncryptedPayloadShape(value)) status.readKeyAvailable = false
+    if (isEncryptedPayloadShape(value)) {
+      keepSealed()
+      assertSealedValueReadable(service, tenantId, options)
+      return value
+    }
     return value
   }
   if (shouldPreserveAsString(options?.kind ?? null)) return decrypted

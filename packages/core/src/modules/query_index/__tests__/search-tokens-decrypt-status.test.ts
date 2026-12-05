@@ -1,5 +1,7 @@
 import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { decryptIndexDocForSearch } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { decryptIndexDocForTokens } from '../lib/decrypt-for-tokens'
 import {
   createDerivedKeyKmsService,
   createKmsService,
@@ -75,15 +77,9 @@ async function indexRow(
   doc: Record<string, unknown>,
   status?: DecryptStatus,
 ) {
-  const tokenDoc = await decryptIndexDocForSearch(
-    ENTITY_TYPE,
-    doc,
-    { tenantId, organizationId: null },
-    service,
-    new Map<string | null, string | null>(),
-    undefined,
-    status,
-  )
+  const tokenDoc = status
+    ? await decryptIndexDocForTokens(ENTITY_TYPE, doc, { tenantId, organizationId: null }, service, new Map(), status)
+    : await decryptIndexDocForSearch(ENTITY_TYPE, doc, { tenantId, organizationId: null }, service, new Map())
   const guardCiphertext = resolveCiphertextGuard(service, status)
   const rows = buildSearchTokenRows({ entityType: ENTITY_TYPE, recordId: 'row-1', tenantId, organizationId: null, doc: tokenDoc, guardCiphertext })
   return { tokenDoc, guardCiphertext, fields: new Set(rows.map((row) => row.field)) }
@@ -95,15 +91,7 @@ async function indexRowWithAggregate(
   doc: Record<string, unknown>,
   status: DecryptStatus,
 ) {
-  const tokenDoc = await decryptIndexDocForSearch(
-    ENTITY_TYPE,
-    doc,
-    { tenantId, organizationId: null },
-    service,
-    new Map<string | null, string | null>(),
-    undefined,
-    status,
-  )
+  const tokenDoc = await decryptIndexDocForTokens(ENTITY_TYPE, doc, { tenantId, organizationId: null }, service, new Map(), status)
   const guardCiphertext = resolveCiphertextGuard(service, status)
   const searchDoc = rebuildAggregateSearchField(tokenDoc, { entityType: ENTITY_TYPE, guardCiphertext })
   const rows = buildSearchTokenRows({ entityType: ENTITY_TYPE, recordId: 'row-1', tenantId, organizationId: null, doc: searchDoc, guardCiphertext })
@@ -237,19 +225,17 @@ describe('the search-token guard follows the decrypt outcome (D18)', () => {
     expect(result.fields).toEqual(new Set())
   })
 
-  it('keeps today’s result for a call without a status object', async () => {
+  it('answers EncryptionUnavailableError for a direct search decrypt of a cold tenant under reject (F1)', async () => {
     configureVault({ fallback: true })
     const tenantId = nextTenant('no-status')
     const vaultKey = generateDek()
     installVault({ [tenantId]: vaultKey }, { down: true })
     const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms: createKmsService() })
-    const sealed = seal('renewal for acme', vaultKey)
 
-    const result = await indexRow(service, tenantId, { title: sealed })
-
-    expect(result.tokenDoc.title).toBe(sealed)
-    expect(result.guardCiphertext).toBe(false)
+    await expect(indexRow(service, tenantId, { title: seal('renewal for acme', vaultKey) }))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
   })
+
 
   it('reads a boolean status before the service health', () => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'

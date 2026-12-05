@@ -51,7 +51,8 @@ What the rule covers:
 
 - **Commands.** A tenant-scoped command checks for the key before its handler runs and holds that key until it returns, so its custom fields, audit entry and index document are sealed with the same key even if Vault fails half-way.
 - **Logged reads.** List and detail reads that write an access-log entry check the key first and answer 503 instead of serving data they cannot log.
-- **Reads during an outage.** A tenant whose key is already cached keeps reading and writing normally. A tenant with no cached key gets 503 for reads that would otherwise return ciphertext; the runtime does not call Vault for every row while it is down.
+- **Reads during an outage.** A tenant whose key is already cached keeps reading and writing normally. A tenant with no cached key gets 503 for reads that would otherwise return ciphertext, also under `plaintext` (the policy covers writes only); the runtime does not call Vault for every row while it is down. A value that no available key opens while the tenant's current key is in hand is still returned as stored.
+- **Signed-in staff sessions** keep working during an outage: the session check matches the user by e-mail hash and needs no key, so each page loads and shows its own 503 for the data it cannot read. If the session cannot be checked at all (for example a selected KMS driver that never started), the browser lands on the sign-in page with a "Service temporarily unavailable" notice and keeps its session cookies.
 - **Custom fields and web-search secrets** follow the policy: refused under `reject`, stored in plaintext under `plaintext`. Mapped secret fields in ordinary encryption maps follow it too.
 - **Clearing a value** (empty string, `{}` or `[]`) needs no key, so erasing credentials works during an outage.
 - **New tenants** get their key before anything is written; without a key under `reject`, tenant creation and first-tenant setup fail and leave no rows.

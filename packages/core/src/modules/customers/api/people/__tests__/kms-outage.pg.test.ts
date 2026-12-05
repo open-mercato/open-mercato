@@ -9,7 +9,10 @@ import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
-import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { TenantDataEncryptionService, runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
@@ -176,5 +179,33 @@ describeWithPostgres('people create on a Vault-only instance during a Vault outa
     const vaultKey = vault?.keyFor(scope.tenantId)
     expect(row.display_name).not.toBe(`Rita Recovered ${mode}`)
     expect(vaultKey && decryptWithAesGcm(row.display_name, vaultKey)).toBe(`Rita Recovered ${mode}`)
+  }, 60_000)
+
+  it.each<FakeVaultMode>(['hang', '5xx'])('fails a cold detail read with EncryptionUnavailableError while Vault is %s, never returning ciphertext (F1)', async (mode) => {
+    vault?.setMode('up')
+    const seeded = await startAppProcess()
+    await seeded.kms.createTenantDek(scope.tenantId)
+    const created = await POST(createRequest({ firstName: 'Cora', lastName: 'Cold', displayName: `Cora Cold ${mode}` }))
+    expect(created.status).toBe(201)
+    const { id } = (await created.json()) as { id: string }
+
+    vault?.setMode(mode)
+    const outage = await startAppProcess()
+    const readDuringOutage = () => findOneWithDecryption(
+      outage.orm.em.fork(),
+      customerEntities.CustomerEntity,
+      { id },
+      undefined,
+      scope,
+    )
+
+    await expect(readDuringOutage()).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    const kept = await runWithSealedReadsKept(readDuringOutage)
+    expect(isEncryptedPayloadShape(kept?.displayName)).toBe(true)
+
+    vault?.setMode('up')
+    const recovered = await startAppProcess()
+    const read = await findOneWithDecryption(recovered.orm.em.fork(), customerEntities.CustomerEntity, { id }, undefined, scope)
+    expect(read?.displayName).toBe(`Cora Cold ${mode}`)
   }, 60_000)
 })

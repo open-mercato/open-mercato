@@ -5,7 +5,7 @@ import { registerEntityIds } from '../entityIds'
 import { findWithDecryption } from '../find'
 import { decryptIndexDocCustomFields, decryptIndexDocForSearch } from '../indexDoc'
 import { createKmsService, type KmsService, type TenantDek } from '../kms'
-import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
+import { TenantDataEncryptionService, runWithSealedReadsKept } from '../tenantDataEncryptionService'
 
 jest.mock('../../logger', () => {
   const logger: Record<string, unknown> = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
@@ -121,30 +121,63 @@ describe('reads follow the key cache during a Vault-only outage (Step 13)', () =
     expect((await service.getCurrentReadDek(tenantA))?.key).toBe(keyA)
   })
 
-  it('returns the stored value for a cold tenant and makes no KMS request while unhealthy', async () => {
+  it('fails every read path for a cold tenant with EncryptionUnavailableError under reject and makes no KMS request', async () => {
+    const storedOrm = seal('orm secret', keyB)
+    const entity: Record<string, unknown> = { tenantId: tenantB, secret: storedOrm, note: null, __meta: meta }
+    const { service, em, fetchMock, requestsBefore } = await outage([entity])
+    const storedDoc = { secret: seal('doc secret', keyB), 'cf:extra': seal('doc custom', keyB) }
+
+    await expect(service.decryptEntityPayload(entityId, { secret: seal('payload secret', keyB) }, tenantB))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(decryptCustomFieldValue(seal('custom value', keyB), tenantB, service))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(decryptIndexDocForSearch(entityId, storedDoc, { tenantId: tenantB }, service))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(findWithDecryption(em as never, 'ReadsCacheEntity', {}, undefined, {
+      tenantId: tenantB,
+      encryptionService: service,
+    })).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    expect(fetchMock.mock.calls.length).toBe(requestsBefore)
+  })
+
+  it('keeps answering a plaintext field and an empty encrypted field for a cold tenant under reject', async () => {
+    const { service } = await outage()
+
+    await expect(service.decryptEntityPayload(entityId, { secret: null, note: 'plain note' }, tenantB))
+      .resolves.toEqual({ secret: null, note: 'plain note' })
+    await expect(decryptCustomFieldValue('typed text', tenantB, service)).resolves.toBe('typed text')
+  })
+
+  it('keeps the stored value for a cold tenant inside runWithSealedReadsKept', async () => {
     const storedOrm = seal('orm secret', keyB)
     const entity: Record<string, unknown> = { tenantId: tenantB, secret: storedOrm, note: null, __meta: meta }
     const { service, em, fetchMock, requestsBefore } = await outage([entity])
     const storedPayload = seal('payload secret', keyB)
     const storedCustom = seal('custom value', keyB)
-    const storedDoc = { secret: seal('doc secret', keyB), 'cf:extra': seal('doc custom', keyB) }
-    const status: { readKeyAvailable?: boolean } = {}
 
-    const payload = await service.decryptEntityPayload(entityId, { secret: storedPayload }, tenantB)
-    const customField = await decryptCustomFieldValue(storedCustom, tenantB, service)
-    const indexDoc = await decryptIndexDocForSearch(entityId, storedDoc, { tenantId: tenantB }, service, undefined, null, status)
-    const found = await findWithDecryption(em as never, 'ReadsCacheEntity', {}, undefined, {
-      tenantId: tenantB,
-      encryptionService: service,
-    })
-    const other = await decryptWithOtherReadKeys(storedCustom, tenantB, service, keyB)
+    const [payload, customField, found] = await runWithSealedReadsKept(async () => [
+      await service.decryptEntityPayload(entityId, { secret: storedPayload }, tenantB),
+      await decryptCustomFieldValue(storedCustom, tenantB, service),
+      await findWithDecryption(em as never, 'ReadsCacheEntity', {}, undefined, { tenantId: tenantB, encryptionService: service }),
+    ] as const)
 
     expect(payload.secret).toBe(storedPayload)
     expect(customField).toBe(storedCustom)
-    expect(indexDoc).toEqual(storedDoc)
-    expect(status.readKeyAvailable).toBe(false)
     expect((found[0] as Record<string, unknown>).secret).toBe(storedOrm)
-    expect(other).toBeNull()
+    expect(fetchMock.mock.calls.length).toBe(requestsBefore)
+    await expect(service.decryptEntityPayload(entityId, { secret: storedPayload }, tenantB))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('fails a cold tenant read under the plaintext policy too and makes no KMS request', async () => {
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    const { service, fetchMock, requestsBefore } = await outage()
+
+    await expect(service.decryptEntityPayload(entityId, { secret: seal('payload secret', keyB) }, tenantB))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(decryptCustomFieldValue(seal('custom value', keyB), tenantB, service))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
+    expect(await decryptWithOtherReadKeys(seal('custom value', keyB), tenantB, service, keyB)).toBeNull()
     expect(await service.getCurrentReadDek(tenantB)).toBeNull()
     expect(fetchMock.mock.calls.length).toBe(requestsBefore)
   })

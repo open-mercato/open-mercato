@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionErrorCode } from '../aes'
 import { decryptCustomEntityDocument, encryptCustomEntityDocument, type CustomEntityDocumentField } from '../customEntityDoc'
 import { decryptCustomFieldValue } from '../customFieldValues'
+import { EncryptionUnavailableError } from '../encryptionUnavailableError'
 import { createLogger } from '../../logger'
 import { registerTelemetryErrorReporter } from '../../telemetry/runtime'
 import { registerEntityIds } from '../entityIds'
@@ -320,12 +321,14 @@ describe('read keys while Vault hangs, across services that each build their own
 
     for (let request = 0; request < 3; request += 1) {
       const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
-      const values = await Promise.all(
+      const values = await Promise.allSettled(
         Array.from({ length: 5 }, () => decryptCustomFieldValue(vaultSealed, tenantId, service, undefined, { kind: 'text' })),
       )
-      expect(values).toEqual(Array(5).fill(vaultSealed))
-      const entity = await service.decryptEntityPayload(entityId, { secret: vaultSealed, note: outageSealed }, tenantId)
-      expect(entity).toEqual({ secret: vaultSealed, note: 'sealed during the outage' })
+      expect(values.every((value) => value.status === 'rejected' && value.reason instanceof EncryptionUnavailableError)).toBe(true)
+      await expect(service.decryptEntityPayload(entityId, { secret: vaultSealed, note: outageSealed }, tenantId))
+        .rejects.toBeInstanceOf(EncryptionUnavailableError)
+      const entity = await service.decryptEntityPayload(entityId, { note: outageSealed }, tenantId)
+      expect(entity).toEqual({ note: 'sealed during the outage' })
     }
 
     expect(fetchMock.mock.calls.length - probesAfterKeyLookup).toBeLessThanOrEqual(1)
@@ -342,7 +345,8 @@ describe('read keys while Vault hangs, across services that each build their own
     const outageSealed = encryptWithAesGcm('sealed during the outage', derived).value
 
     const duringOutage = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
-    expect(await duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId)).toEqual({ secret: vaultSealed })
+    await expect(duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
 
     paused = false
     duringOutage.invalidateDek(tenantId)
@@ -364,7 +368,8 @@ describe('read keys while Vault hangs, across services that each build their own
     const outageSealed = encryptWithAesGcm('sealed during the outage', derived).value
 
     const duringOutage = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
-    expect(await duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId)).toEqual({ secret: vaultSealed })
+    await expect(duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
     expect((await duringOutage.getDek(tenantId))?.key).toBe(derived)
 
     paused = false
