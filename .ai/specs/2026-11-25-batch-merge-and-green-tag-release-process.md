@@ -188,7 +188,7 @@ An area label implies `ci-targeted`. The grouping is a first sketch (see [Decisi
 
 How CI understands them:
 
-- **One file is the source of truth**, `.github/ci-scope.json`: levels, each area's modules, labels that imply a level, the docs-only path allow-list, and `packageScopedJobs` (required jobs that do real work only when turbo's `[HEAD^1]...` affected set contains one of their packages, or a listed path changed; otherwise they finish green as "out of scope"). Adding a module to an area is a one-line PR.
+- **One file is the source of truth**, `.github/ci-scope.json`: levels, each area's modules, labels that imply a level, the docs-only path allow-list, and `packageScopedJobs` (required jobs scoped by directly changed paths in their workspaces, area labels, and listed infrastructure paths. They finish green as "out of scope" when none match, and run in full when trusted scope data is unavailable). Adding a module to an area is a one-line PR.
 - **Read from the base branch, protected by maintainers.** CI loads `.github/ci-scope.json` and `scripts/ci/resolve-ci-scope.mts` from the PR's base commit (`git show <base_sha>:<path>`), never from the PR checkout, so a PR cannot narrow its own scope. Both paths go into `CODEOWNERS` for `@open-mercato/maintainers`, and a PR that changes either one gets the full suite (part of the floor).
 - **Labels are generated from the file** by a sync job; a check fails on an unknown `ci-*` label (a typo).
 - **CI computes the scope** in the `prepare` job: level = highest of the path-based floor, the level label and implied labels; modules = affected modules ∪ modules of every `ci-area:*` label.
@@ -870,6 +870,8 @@ Other:
 - Integration tests: not applicable to application paths. `scripts/__tests__/ci-stabilization-batch.test.mjs` covers the Phase 0 CI base filter and executes the merge-back runbook, including failed fetch, tag creation and tag publication. Each remaining phase lists the tests it must add: `merge-queue` guard tests (PR #10757, Phase 0), resolver parity and `ci-scope` aggregator tests (Phase 2), `ci-triage` decision tests (Phases 4–5), and `cut --at`, `green_tag` validation and changelog split tests (Phase 6). Exit criteria also require observed runs on real PRs.
 
 ## Changelog
+
+- 2026-12-04: The `prepare` job computes package-scoped required checks before restoring caches or installing dependencies. It passes the first-parent Git diff and workspace metadata from the base tree to the base resolver. Missing Git data, new workspace manifests, and older resolvers without direct workspace scoping leave the gates set to run all suites. Regression coverage checks the step order, base-tree manifest selection, and full-run fallbacks.
 
 - 2026-11-29: Allow same-repository `stabilize/*` drafts to run the full CI suite; ordinary and fork drafts retain the existing gate, and mutation testing still waits for ready-for-review. Executable workflow regression tests cover the exception and its repository boundary.
 
