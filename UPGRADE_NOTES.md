@@ -1,5 +1,14 @@
 # Upgrade Notes
 
+## Optimistic locking: reserved version zero for records created on first save (#11705)
+
+Spec: `.ai/specs/2026-12-05-optimistic-lock-not-yet-saved-version.md`. No migration.
+
+- **New, additive:** `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION` (`'1970-01-01T00:00:00.000Z'`) and `isNotYetSavedVersion` in `@open-mercato/shared/lib/crud/optimistic-lock-headers`, `optimisticLockConflictFromUniqueViolation` in `@open-mercato/shared/lib/crud/optimistic-lock-command`, and `buildUpsertOptimisticLockHeader` in `@open-mercato/ui/backend/utils/optimisticLock`. A settings/preference/override page sends the reserved version while no row exists, so a stale first save answers 409 instead of overwriting another admin's first save. `buildOptimisticLockHeader(null)` is unchanged: pages opt in one at a time.
+- **Deprecated (same value, kept until at least 0.13.0):** `TERMS_NOT_YET_CREATED_LOCK_TOKEN` (`@open-mercato/core/modules/customer_groups/components/CustomerGroupTermsSection`) and `GLOBAL_SEARCH_NOT_YET_SAVED_VERSION` (`@open-mercato/search/modules/search/lib/global-search-config`). Import `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION` instead.
+- **Behaviour change, `enforceRecordGoneIsConflict`:** a request whose expected version is exactly the reserved version no longer gets a 409 when the record is missing; the caller continues with its create (or its own 404). Any other version still answers 409. No first-party client sends the reserved version to these callers yet.
+- **Feature toggle overrides:** `PUT /api/feature_toggles/overrides` accepts the reserved version: it creates the override when none exists and answers the standard 409 when one does, including when another admin's insert wins the race. A reserved-version "inherit" (remove) against a missing override is a no-op. The response gains `updatedAt` (the override's version after the save, `null` after a removal). Requests without the header behave as before.
+
 ## MCP reports unavailable encryption separately from an expired session (#11701)
 
 An MCP `tools/call` whose `_sessionToken` cannot be verified because tenant encryption is unavailable now returns `code: ENCRYPTION_UNAVAILABLE` (audit outcome `error`) instead of `SESSION_EXPIRED` (`denied`). The call is still refused. Expired and revoked sessions, and the `x-om-session-token` header (HTTP 401), behave as before. Clients that treat every non-`SESSION_EXPIRED` code as fatal should treat this one as retryable.
