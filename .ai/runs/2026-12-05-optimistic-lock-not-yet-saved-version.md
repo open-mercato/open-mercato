@@ -52,17 +52,17 @@ Ship Phase 1 of the spec: the shared "reserved version zero" contract, the first
 
 ### Phase 1: Shared contract
 
-- [ ] 1.1 Constant + predicate in `optimistic-lock-headers.ts`, with tests
-- [ ] 1.2 Unique-violation helper + `enforceRecordGoneIsConflict` token branch, with tests
-- [ ] 1.3 `buildUpsertOptimisticLockHeader`, with tests
-- [ ] 1.4 Deprecated aliases, consumers switched, UPGRADE_NOTES
+- [x] 1.1 Constant + predicate in `optimistic-lock-headers.ts`, with tests — 1272653fae
+- [x] 1.2 Unique-violation helper + `enforceRecordGoneIsConflict` token branch, with tests — 51d2ddada6
+- [x] 1.3 `buildUpsertOptimisticLockHeader`, with tests — e59b9f49a6
+- [x] 1.4 Deprecated aliases, consumers switched, UPGRADE_NOTES — 0ce3bcc0d8
 
 ### Phase 2: feature_toggles opt-in
 
-- [ ] 2.1 Command-level check, collision mapping, updatedAt in response, server tests
-- [ ] 2.2 Override card uses the upsert header and adopts the saved version, client test
+- [x] 2.1 Command-level check, collision mapping, updatedAt in response, server tests — da7766e8a7
+- [x] 2.2 Override card uses the upsert header and adopts the saved version, client test — 67725c2e9c
 - [ ] 2.3 Integration test for the stale first save
 
 ### Phase 3: Documentation
 
-- [ ] 3.1 Docs section, review checklist rule, search AGENTS.md example
+- [x] 3.1 Docs section, review checklist rule, search AGENTS.md example — 6acf14e85a
