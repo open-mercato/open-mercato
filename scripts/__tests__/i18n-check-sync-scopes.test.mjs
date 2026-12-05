@@ -71,3 +71,56 @@ test('the sync checker keeps checking an app variant locale such as ca-valencia'
   assert.match(result.stdout, /apps\/mercato: en, ca-valencia, xh\b/)
   assert.match(result.stdout, /\[app\/records\] MISSING FILES: ca-valencia\.json/)
 })
+
+test('pre-commit checks staged translations independently of unstaged edits in either direction', () => {
+  const root = makeFixtureRepo()
+  for (const file of ['i18n-check-values.mjs', 'i18n-values-scanner.mjs', 'i18n-check-staged.mjs']) {
+    writeFile(root, 'scripts/' + file, fs.readFileSync(path.join(REPO_ROOT, 'scripts', file)))
+  }
+  const budget = spawnSync(process.execPath, ['scripts/i18n-check-values.mjs', '--print-baseline'], { cwd: root })
+  assert.equal(budget.status, 0, budget.stderr.toString())
+  writeFile(root, 'scripts/i18n-baseline.json', budget.stdout)
+  // Only the unrelated template stages need stand-ins for the fixture's missing template.
+  writeFile(root, 'bin/yarn', '#!/bin/sh\n[ "$1" = template:sync:fix ]\n')
+  fs.chmodSync(path.join(root, 'bin/yarn'), 0o755)
+  for (const subdir of ['app', 'modules']) writeFile(root, `packages/create-app/template/src/${subdir}/fixture`, '')
+  const hook = () => spawnSync('sh', [path.join(REPO_ROOT, '.husky/pre-commit')], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, PATH: path.join(root, 'bin') + path.delimiter + process.env.PATH },
+  })
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout
+  }
+  git('init', '-q')
+  git('add', 'scripts', 'packages', 'apps')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'base')
+  const en = 'packages/core/src/modules/auth/i18n/en.json'
+  const pl = 'packages/core/src/modules/auth/i18n/pl.json'
+  const format = (fields) => JSON.stringify(fields, null, 2) + '\n'
+  writeFile(root, en, format({ 'records.new': 'Save', 'records.title': 'Records' }))
+  git('add', en)
+  const localized = format({ 'records.new': 'Zapisz', 'records.title': 'Records' })
+  writeFile(root, pl, localized)
+  const indexBefore = git('ls-files', '--stage')
+  const missing = hook()
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr)
+  assert.match(missing.stdout, /records\.new/)
+  assert.equal(fs.readFileSync(path.join(root, pl), 'utf8'), localized)
+  assert.equal(git('ls-files', '--stage'), indexBefore)
+
+  writeFile(root, pl, format({ 'records.new': 'Save', 'records.title': 'Records' }))
+  git('add', pl)
+  writeFile(root, pl, localized)
+  const untranslated = hook()
+  assert.equal(untranslated.status, 1, untranslated.stdout + untranslated.stderr)
+  assert.match(untranslated.stderr, /New short translations in pl\/auth: records\.new/)
+
+  git('add', pl)
+  writeFile(root, pl, '{}\n')
+  const validIndex = git('ls-files', '--stage')
+  const valid = hook()
+  assert.equal(valid.status, 0, valid.stdout + valid.stderr)
+  assert.equal(fs.readFileSync(path.join(root, pl), 'utf8'), '{}\n')
+  assert.equal(git('ls-files', '--stage'), validIndex)
+})
