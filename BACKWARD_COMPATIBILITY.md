@@ -478,6 +478,10 @@ STABLE shared projections return NULL for private email subjects and unresolved 
 
 FROZEN schemas/STABLE CLI+service+API: policy bypass is the vulnerability; a bridge retains it. Piotr Karwatka (@pkarw) waived steps 1–3. [Scope, approval, migration](.ai/specs/2026-11-12-credential-policy-enforcement.md#migration--backward-compatibility).
 
+## InboxOps inbound attachments (2026-11-09, #6282)
+
+STABLE additive. Intentional: webhook duplicate 200 (was 500), enqueue failure or unconstructible attachment service 500; reprocess requeues pending ingest (was 409) and runs registered mutation guards; non-uuid email id 404 (was 500); `inbox_ops.email.received` for Resend mail with attachments is emitted after storage. [Migration](UPGRADE_NOTES.md#inboxops-stores-the-attachments-of-resend-inbound-mail-6282)
+
 ## Comment authors (2026-11-12, #8759)
 
 STABLE command/API: unrestricted attribution permits forgery; a bridge retains it. Piotr Karwatka (@pkarw) waived steps 1–3 for #8782. [Migration](UPGRADE_NOTES.md#customer-comment-update-attribution-8759).
