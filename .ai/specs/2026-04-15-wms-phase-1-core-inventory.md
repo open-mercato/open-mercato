@@ -160,6 +160,7 @@ Events consumed by WMS (subscribers):
 |-------|-------------|------------|
 | `sales.order.confirmed` | Sales | Create inventory reservation for order line items (`source_type = order`) |
 | `sales.order.cancelled` | Sales | Release active reservations that have no non-cancelled pick task, including an allocated reservation with no pick task. A reservation with a non-cancelled pick task follows the phase 3 order-cancel rules |
+| `sales.document.totals.calculated` | Sales | For a confirmed order, trim each reservation above what its lines need down to the required quantity in place (variants with an allocated reservation are skipped) |
 
 Undo expectations:
 - CRUD-style configuration commands are undoable by reverting fields or soft-deleting the created row.
@@ -684,6 +685,9 @@ None.
 - **Fully compliant**: Approved — ready for implementation
 
 ## Changelog
+
+### 2026-11-27
+- Lowering or deleting a line on a confirmed sales order left the reservation made at confirmation in place, so the excess stayed locked until the order was cancelled. WMS now subscribes to `sales.document.totals.calculated` (emitted after committed line, adjustment and totals-changing order writes): for a confirmed order it trims each reservation that holds more than its variant's lines need down to the required quantity, releasing only the excess from the reservation's own bucket(s) in one transaction so the still-needed stock stays reserved in the same warehouse/lot throughout. Variants with an allocated reservation are left as they are. Coverage: `salesOrderInventoryAutomation.test.ts`, `TC-WMS-017`.
 
 ### 2026-11-28
 - Archiving a warehouse that still had stock left its balances live, so the stock kept counting as available while the warehouse disappeared from the configuration page and pickers. `wms.warehouses.delete` and the undo of `wms.warehouses.create` now refuse with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity. Warehouses already archived with stock are not repaired. Coverage: `configuration.warehouseDeleteStock.test.ts`, `TC-WMS-WAREHOUSE-DELETE-001`.
