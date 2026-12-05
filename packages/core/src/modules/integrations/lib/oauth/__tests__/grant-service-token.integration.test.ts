@@ -1437,7 +1437,7 @@ describeWithPostgres('integrationOAuthGrantService.getAccessToken against real P
       }
     }, CASE_TIMEOUT_MS)
 
-    it('answers platform_unavailable with no DEK before any Grant Lock attempt and calls no KMS after the failed resolution (A23)', async () => {
+    it('answers platform_unavailable with no read key before any Grant Lock attempt, creating no key (A23, D56)', async () => {
       const owner = createOwner()
       await connectOwner(owner)
       await expireStoredGrant(owner)
@@ -1447,12 +1447,12 @@ describeWithPostgres('integrationOAuthGrantService.getAccessToken against real P
       await expectGrantError(getToken(owner, { deps: { kms: noDekKms } }), 'platform_unavailable')
 
       expect(mockWithAdvisoryXactLock).not.toHaveBeenCalled()
-      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 1 })
+      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 0 })
       expect(refreshCalls()).toBe(0)
       expect(reportedCodes()).toEqual([PLATFORM_UNAVAILABLE])
     }, CASE_TIMEOUT_MS)
 
-    it('resolves the DEK once while it backs off several times behind a held Grant Lock (A23)', async () => {
+    it('lists the read key once and resolves the write key once while it backs off several times behind a held Grant Lock (A23, D56)', async () => {
       const owner = createOwner()
       await connectOwner(owner)
       await expireStoredGrant(owner)
@@ -1476,7 +1476,7 @@ describeWithPostgres('integrationOAuthGrantService.getAccessToken against real P
       const token = await refreshing
 
       expect(token.degraded).toBe(false)
-      expect(pinKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 0 })
+      expect(pinKms.calls).toEqual({ getTenantDek: 2, createTenantDek: 0 })
       expect(refreshCalls()).toBe(1)
     }, CASE_TIMEOUT_MS)
 

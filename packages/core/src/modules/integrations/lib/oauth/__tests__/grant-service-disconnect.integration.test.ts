@@ -659,7 +659,7 @@ describeWithPostgres('integrationOAuthGrantService disconnect against real Postg
       expect(reportedCodes()).toEqual([REVOCATION_FAILED])
     }, CASE_TIMEOUT_MS)
 
-    it('erases with force and no DEK through an id-only lookup, with no KMS call after the failed resolution', async () => {
+    it('erases with force and no DEK through an id-only lookup after one read that creates no key (D56)', async () => {
       const owner = createOwner()
       await connectOwner(owner)
       const noDekKms = createTestKms({ behavior: 'no_dek' })
@@ -669,8 +669,8 @@ describeWithPostgres('integrationOAuthGrantService disconnect against real Postg
       const result = expectErased(await disconnect(owner, { deps: { kms: noDekKms }, options: { force: true } }))
 
       expect(result).toMatchObject({ revocation: 'failed', failureReason: 'undecryptable' })
-      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 1 })
-      expect(mockReadCredentialRowLayered).not.toHaveBeenCalled()
+      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 0 })
+      expect(mockReadCredentialRowLayered).toHaveBeenCalledTimes(1)
       expect(mockWithAdvisoryXactLock).toHaveBeenCalledTimes(1)
       expect(await readTombstoneCredentials(owner)).toEqual({})
     }, CASE_TIMEOUT_MS)
@@ -830,7 +830,7 @@ describeWithPostgres('integrationOAuthGrantService disconnect against real Postg
   })
 
   describe('DEK pin (A23, disconnect)', () => {
-    it('answers disconnect_tokens_unreadable with no DEK before any Grant Lock attempt and calls no KMS after the failed resolution', async () => {
+    it('answers disconnect_tokens_unreadable with no DEK from the read under the Grant Lock, creating no key and writing nothing (D56)', async () => {
       const owner = createOwner()
       await connectOwner(owner)
       const before = await readRawRows(owner)
@@ -839,8 +839,8 @@ describeWithPostgres('integrationOAuthGrantService disconnect against real Postg
 
       await expectGrantError(disconnect(owner, { deps: { kms: noDekKms } }), 'disconnect_tokens_unreadable')
 
-      expect(mockWithAdvisoryXactLock).not.toHaveBeenCalled()
-      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 1 })
+      expect(mockWithAdvisoryXactLock).toHaveBeenCalledTimes(1)
+      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 0 })
       expect(await readRawRows(owner)).toEqual(before)
       expect(reportedCodes()).toEqual([PLATFORM_UNAVAILABLE])
     }, CASE_TIMEOUT_MS)
