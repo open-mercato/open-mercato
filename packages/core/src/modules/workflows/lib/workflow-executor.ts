@@ -108,6 +108,15 @@ export interface StartWorkflowOptions {
    */
   isDryRun?: boolean
   /**
+   * Let an explicit `version` select a retained, non-latest CODE workflow
+   * version. Only trusted, code-authored pins (SUB_WORKFLOW `config.version`,
+   * the error handler's `version`, read from a parent that
+   * `instanceRunsCodeDefinition`) set it; caller-supplied
+   * start input never does, so a public start always runs the latest code
+   * version. See `findWorkflowDefinition`.
+   */
+  allowRetainedCodeVersion?: boolean
+  /**
    * Idempotency key: starts carrying the same key for the same `workflowId`
    * in one tenant/organization converge on one instance (#7182). Trimmed,
    * 1..255 characters, stored in plaintext — never put personal data in it.
@@ -270,6 +279,7 @@ export async function startOrReuseWorkflow(
     correlationKey,
     metadata,
     isDryRun = false,
+    allowRetainedCodeVersion = false,
     reusePolicy = DEFAULT_WORKFLOW_BUSINESS_KEY_REUSE_POLICY,
     tenantId,
     organizationId,
@@ -313,6 +323,7 @@ export async function startOrReuseWorkflow(
     version,
     tenantId,
     organizationId,
+    allowRetainedCodeVersion,
   })
 
   if (!definition) {
