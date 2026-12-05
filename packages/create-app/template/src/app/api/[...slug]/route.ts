@@ -1,4 +1,6 @@
+import { API_KEY_VERIFICATION_THROTTLE_HEADER } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { runWithDatabaseRequest } from '@open-mercato/shared/lib/db/request'
+import { attachRequestCostHeaders } from '@open-mercato/shared/lib/db/requestCost'
 import { isDatabaseRuntimeEnabled, isInvalidDatabaseExecutionContextError, runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { crudFormSectionsPrivateHeaders, crudFormSectionsResolvePath } from '@open-mercato/shared/lib/crud/form-sections/protocol'
 import { NextResponse, type NextRequest } from 'next/server'
@@ -49,6 +51,7 @@ function warnDeprecatedRequireRoles(pathname: string, method: HttpMethod): void 
 
 type MethodMetadata = {
   requireAuth?: boolean
+  skipPlatformAuth?: boolean
   /** @deprecated Ignored at runtime — role names are mutable and can be spoofed. Use `requireFeatures` instead. */
   requireRoles?: string[]
   requireFeatures?: string[]
@@ -142,6 +145,7 @@ function extractMethodMetadata(metadata: unknown, method: HttpMethod): MethodMet
     : metadata as Record<string, unknown>
   const normalized: MethodMetadata = {}
   if (typeof source.requireAuth === 'boolean') normalized.requireAuth = source.requireAuth
+  if (source.skipPlatformAuth === true) normalized.skipPlatformAuth = true
   if (Array.isArray(source.requireRoles)) {
     normalized.requireRoles = source.requireRoles.filter((role): role is string => typeof role === 'string' && role.length > 0)
   }
@@ -487,7 +491,9 @@ async function handleRequest(
   req: NextRequest,
   paramsPromise: Promise<{ slug: string[] }>
 ): Promise<Response> {
-  const response = await runInOwnedRequestScope(() => runWithDatabaseRequest(req, () => dispatchRequest(method, req, paramsPromise)))
+  const response = await runInOwnedRequestScope(async () =>
+    attachRequestCostHeaders(await runWithDatabaseRequest(req, () => dispatchRequest(method, req, paramsPromise))),
+  )
   if (req.method.toUpperCase() !== 'HEAD') return response
   void cancelHeadResponseBody(response)
   return new Response(null, {
@@ -591,7 +597,12 @@ async function routeAdmittedRequest(
     }
   }
   const methodMetadata = extractMethodMetadata(routeMetadata, method)
-  const authResolution = await resolveAuthFromRequestDetailed(req)
+  const skipPlatformAuth = methodMetadata?.requireAuth === false
+    && methodMetadata.skipPlatformAuth === true
+    && !methodMetadata.requireFeatures?.length
+  const authResolution = skipPlatformAuth
+    ? { auth: null, status: 'missing' as const }
+    : await resolveAuthFromRequestDetailed(req)
   const auth = authResolution.auth
   const sharedResolution = shareDispatcherAuthResolution(req, authResolution)
   if (!sharedResolution && isDatabaseRuntimeEnabled() && authResolution.status === 'authenticated' && auth) {
@@ -615,13 +626,19 @@ async function routeAdmittedRequest(
       // Auth could not be verified because of a transient/unexpected failure (DB
       // unavailable, pool exhausted, timeout). Do NOT clear the session cookies or
       // return 401 — that would force-log-out every active user at once during a
-      // shared infrastructure blip (issue #4176). Return a retryable 503 instead
+      // shared infrastructure blip (issue #4176). Return a retryable 503 or verification-throttle 429 instead
       // and leave the cookies intact so the session survives once the DB recovers.
       if (authResolution.status === 'error' && authError.status === 401) {
-        const response = NextResponse.json(
-          { error: t('api.errors.serviceUnavailable', 'Service temporarily unavailable') },
-          { status: 503, headers: { 'retry-after': '2' } },
-        )
+        const retryAfterMs = authResolution.retryAfterMs
+        const response = retryAfterMs !== undefined
+          ? NextResponse.json(
+            { error: t('api.errors.rateLimit', 'Too many requests. Please try again later.') },
+            { status: 429, headers: { 'retry-after': String(Math.ceil(retryAfterMs / 1000)), [API_KEY_VERIFICATION_THROTTLE_HEADER]: '1' } },
+          )
+          : NextResponse.json(
+            { error: t('api.errors.serviceUnavailable', 'Service temporarily unavailable') },
+            { status: 503, headers: { 'retry-after': '2' } },
+          )
         await emitLifecycleEvent(applicationLifecycleEvents.requestAuthorizationDenied, {
           ...receivedPayload,
           status: response.status,
