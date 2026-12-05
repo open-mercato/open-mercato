@@ -4,7 +4,12 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SalesOrder, SalesOrderLine, SalesShipment, SalesShipmentItem } from '../../data/entities'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { linkShipmentForCompletedPacking, type PackingCommandExecutor } from '../packingShipmentLink'
+
+jest.mock('@open-mercato/shared/lib/commands/registry', () => ({
+  commandRegistry: { load: jest.fn() },
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
@@ -82,6 +87,20 @@ describe('linkShipmentForCompletedPacking', () => {
     em.fork.mockReturnValue(em)
     findOne.mockReset()
     findMany.mockReset()
+    ;(commandRegistry.load as jest.Mock).mockReset()
+  })
+
+  it('no-ops when the WMS link command is absent', async () => {
+    ;(commandRegistry.load as jest.Mock).mockResolvedValue(null)
+    await linkShipmentForCompletedPacking(event(), ctx)
+    expect(findOne).not.toHaveBeenCalled()
+    expect(commandRegistry.load).toHaveBeenCalledWith('wms.packing-tasks.link-shipment')
+  })
+
+  it('no-ops when loading the WMS link command throws', async () => {
+    ;(commandRegistry.load as jest.Mock).mockRejectedValue(new Error('module absent'))
+    await linkShipmentForCompletedPacking(event(), ctx)
+    expect(findOne).not.toHaveBeenCalled()
   })
 
   it('creates one shipment and links it when nothing matches', async () => {

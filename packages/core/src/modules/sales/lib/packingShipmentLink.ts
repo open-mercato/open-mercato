@@ -375,6 +375,19 @@ async function runPass(
   }
 }
 
+async function loadCommand(commandId: string) {
+  try {
+    return await commandRegistry.load(commandId)
+  } catch {
+    return null
+  }
+}
+
+async function peerCommandExists(commandId: string): Promise<boolean> {
+  const command = await loadCommand(commandId)
+  return typeof command?.execute === 'function'
+}
+
 export async function linkShipmentForCompletedPacking(
   payload: unknown,
   ctx: LinkContext,
@@ -383,11 +396,15 @@ export async function linkShipmentForCompletedPacking(
   const event = readEvent(payload)
   if (!event) return
   const scope: Scope = { tenantId: event.tenantId, organizationId: event.organizationId }
+  if (!executeCommand && !(await peerCommandExists('wms.packing-tasks.link-shipment'))) return
   const execute =
     executeCommand ??
     (async (commandId: string, input: Record<string, unknown>) => {
-      const command = await commandRegistry.load(commandId)
-      if (!command?.execute) throw new Error(`[internal] missing command ${commandId}`)
+      const command = await loadCommand(commandId)
+      if (!command?.execute) {
+        if (commandId.startsWith('wms.')) return null
+        throw new Error(`[internal] missing command ${commandId}`)
+      }
       return command.execute(input, commandContext(ctx, scope))
     })
   const em = resolveEm(ctx)

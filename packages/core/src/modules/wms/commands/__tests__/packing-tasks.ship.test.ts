@@ -70,6 +70,7 @@ type StoreOptions = {
   allocatedOnB?: string
   reservationQuantityB?: string
   extraOpenPacking?: boolean
+  openPickOnOtherOrder?: boolean
 }
 
 function createStore(options: StoreOptions = {}) {
@@ -164,7 +165,7 @@ function createStore(options: StoreOptions = {}) {
       tenantId: TENANT,
       organizationId: ORG,
       reservationId: RES_B,
-      status: 'done',
+      status: 'done' as string,
       deletedAt: null,
       pickWave: { id: WAVE_ID },
     },
@@ -173,11 +174,22 @@ function createStore(options: StoreOptions = {}) {
       tenantId: TENANT,
       organizationId: ORG,
       reservationId: RES_A,
-      status: 'done',
+      status: 'done' as string,
       deletedAt: null,
       pickWave: { id: WAVE_ID },
     },
   ]
+  if (options.openPickOnOtherOrder) {
+    picks.push({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',
+      tenantId: TENANT,
+      organizationId: ORG,
+      reservationId: RES_A,
+      status: 'open',
+      deletedAt: null,
+      pickWave: { id: WAVE_ID },
+    })
+  }
   const reservationA = {
     id: RES_A,
     tenantId: TENANT,
@@ -420,6 +432,15 @@ describe('wms packing ship', () => {
     expect(store.balanceB.quantityOnHand).toBe('0')
     expect(store.em.flush).toHaveBeenCalledTimes(1)
     expect(emitWmsEvent).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the wave in progress when another order still has an open pick', async () => {
+    const store = createStore({ openPickOnOtherOrder: true })
+    const ship = commandRegistry.get('wms.packing-tasks.ship')!
+    await ship.execute(scoped(), createCtx(store.em, ['wms.manage_packing']) as never)
+    expect(store.task.status).toBe('shipped')
+    expect(store.wave.status).toBe('in_progress')
+    expect(emitWmsEvent).not.toHaveBeenCalledWith('wms.pick_wave.completed', expect.anything())
   })
 
   it('keeps the wave in progress while another packing task is open', async () => {

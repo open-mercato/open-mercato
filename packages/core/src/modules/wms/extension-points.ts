@@ -19,6 +19,7 @@ export const extensionPoints = defineModuleExtensionPoints({
     skuActivityTable: dataTableExtensionHost({ tableId: 'wms.sku.activity', source: 'components/backend/WmsSkuDetailPage.tsx' }),
     asnsTable: dataTableExtensionHost({ tableId: 'wms.asns.list', source: 'components/backend/WmsAsnsListPage.tsx' }),
     putawayTasksTable: dataTableExtensionHost({ tableId: 'wms.putaway.tasks', source: 'components/backend/WmsPutawayQueuePage.tsx' }),
+    pickWavesTable: dataTableExtensionHost({ tableId: 'wms.pickWaves.list', source: 'components/backend/WmsPickWavesPage.tsx' }),
     pickTasksTable: dataTableExtensionHost({ tableId: 'wms.picking.tasks', source: 'components/backend/WmsPickingQueuePage.tsx' }),
     packingTasksTable: dataTableExtensionHost({ tableId: 'wms.packing.tasks', source: 'components/backend/WmsPackingQueuePage.tsx' }),
   },

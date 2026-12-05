@@ -35,6 +35,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitWmsEvent } from '../events'
 import { findNonCancelledPickTasks } from '../lib/livePickTasks'
+import { resolveReceivedAtForBalance } from '../lib/movementReceipt'
 import {
   bucketLedgerState,
   recomputeAllocationState,
@@ -790,37 +791,6 @@ async function upsertBalanceBucket(
   em.persist(balance)
   await em.flush()
   return { balance, created: true }
-}
-
-async function resolveReceivedAtForBalance(
-  em: EntityManager,
-  balance: InventoryBalance | null,
-  scope: Scope,
-  fallback: Date,
-): Promise<Date> {
-  if (!balance) return fallback
-  const warehouseId = typeof balance.warehouse === 'string' ? balance.warehouse : balance.warehouse.id
-  const locationId = typeof balance.location === 'string' ? balance.location : balance.location.id
-  const lotIdRaw = balance.lot ?? null
-  const lotId = typeof lotIdRaw === 'string' ? lotIdRaw : lotIdRaw?.id ?? null
-  const movement = await findOneWithDecryption(
-    em,
-    InventoryMovement,
-    {
-      warehouse: warehouseId,
-      catalogVariantId: balance.catalogVariantId,
-      lot: lotId,
-      serialNumber: balance.serialNumber ?? null,
-      deletedAt: null,
-      $or: [
-        { locationFrom: locationId },
-        { locationTo: locationId },
-      ],
-    },
-    { orderBy: { receivedAt: 'asc' } },
-    scope,
-  )
-  return movement?.receivedAt ?? fallback
 }
 
 async function createMovement(

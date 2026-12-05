@@ -58,6 +58,8 @@ const TASK_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2'
 const OTHER_WAVE = '55555555-5555-4555-8555-555555555556'
 const OTHER_ORDER = '66666666-6666-4666-8666-666666666667'
 const USER_ID = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1'
+const BUCKET_RECEIVED_AT = new Date('2024-03-01T00:00:00.000Z')
+const OTHER_LOCATION_RECEIVED_AT = new Date('2020-01-01T00:00:00.000Z')
 const OTHER_USER = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2'
 
 function createStore(overrides: {
@@ -226,6 +228,21 @@ function createStore(overrides: {
           : (balance.location as { id?: string } | null)?.id
         return locationId === where.location && balance.catalogVariantId === where.catalogVariantId
       }) ?? null
+    }
+    if (entity === InventoryMovement && Array.isArray(where.$or)) {
+      const locationMatched = where.$or.some((clause: Record<string, unknown>) =>
+        clause.locationFrom === LOCATION_A || clause.locationTo === LOCATION_A,
+      )
+      if (
+        locationMatched
+        && where.warehouse === WAREHOUSE_ID
+        && where.catalogVariantId === VARIANT_ID
+        && where.lot == null
+        && where.serialNumber == null
+      ) {
+        return { receivedAt: BUCKET_RECEIVED_AT }
+      }
+      return { receivedAt: OTHER_LOCATION_RECEIVED_AT }
     }
     if (entity === InventoryMovement && typeof where.idempotencyKey === 'string') {
       return movements.find((movement) => movement.idempotencyKey === where.idempotencyKey) ?? null
@@ -427,6 +444,7 @@ describe('pick task assign, start, confirm, and short', () => {
       referenceType: 'so',
       referenceId: ORDER_ID,
       idempotencyKey: `pick-confirm:${TASK_ID}:1`,
+      receivedAt: BUCKET_RECEIVED_AT,
     }))
     expect(store.wave.status).toBe('in_progress')
 
@@ -704,6 +722,7 @@ describe('pick task assign, start, confirm, and short', () => {
       idempotencyKey: `pick-undo:${TASK_ID}:1`,
       locationFrom: { id: PACK_LOCATION_ID },
       locationTo: { id: LOCATION_A },
+      receivedAt: BUCKET_RECEIVED_AT,
     }))
     expect(store.packingTasks[0]?.deletedAt).toEqual(expect.any(Date))
     expect(store.packingLines[0]?.deletedAt).toEqual(expect.any(Date))
