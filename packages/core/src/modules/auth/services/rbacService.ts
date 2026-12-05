@@ -33,7 +33,7 @@ function canResolveSubjectAcl(subject: string): boolean {
 }
 
 function noAccessAcl(): AclData {
-  return { isSuperAdmin: false, features: [], organizations: null }
+  return { isSuperAdmin: false, features: [], organizations: [] }
 }
 
 function intersectDelegatedAcl(keyAcl: AclData, ownerAcl: AclData): AclData {

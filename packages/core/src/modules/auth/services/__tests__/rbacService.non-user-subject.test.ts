@@ -3,11 +3,14 @@ import { createMemoryStrategy } from '@open-mercato/cache'
 import { CommandBus, commandRegistry, registerCommand } from '@open-mercato/shared/lib/commands'
 import { registerCommandInterceptors } from '@open-mercato/shared/lib/commands/command-interceptor-store'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveOrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/core/modules/directory/constants'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const foreignOrganizationId = '33333333-3333-4333-8333-333333333333'
 const scope = { tenantId, organizationId }
-const noAccess = { isSuperAdmin: false, features: [], organizations: null }
+const noAccess = { isSuperAdmin: false, features: [], organizations: [] }
 const nonUserSubjects = ['system:demo', 'system:example_customers_sync:outbound', 'ecommerce:storefront']
 
 function createAbortingEm() {
@@ -60,6 +63,47 @@ describe('RbacService with a namespaced non-user subject (#8633)', () => {
     expect(serviceEm.findOne).not.toHaveBeenCalled()
     expect(serviceEm.find).not.toHaveBeenCalled()
     expect(serviceEm.fork).not.toHaveBeenCalled()
+  })
+})
+
+describe('organization scope for a namespaced non-user subject (#8633)', () => {
+  function createScopeEm() {
+    return {
+      find: jest.fn(async () => [
+        { id: organizationId, descendantIds: [] },
+        { id: foreignOrganizationId, descendantIds: [] },
+      ]),
+    }
+  }
+
+  it.each(nonUserSubjects)('does not widen %s to every organization on an all-organizations selection', async (subject) => {
+    const { service } = createService()
+
+    const scope = await resolveOrganizationScope({
+      em: createScopeEm() as never,
+      rbac: service,
+      auth: { sub: subject, tenantId, orgId: null } as never,
+      selectedId: ALL_ORGANIZATIONS_COOKIE_VALUE,
+    })
+
+    expect(scope.allowedIds).toEqual([])
+    expect(scope.filterIds).toEqual([])
+    expect(scope.selectedId).toBeNull()
+  })
+
+  it.each(nonUserSubjects)('does not let %s select an organization it was never granted', async (subject) => {
+    const { service } = createService()
+
+    const scope = await resolveOrganizationScope({
+      em: createScopeEm() as never,
+      rbac: service,
+      auth: { sub: subject, tenantId, orgId: null } as never,
+      selectedId: foreignOrganizationId,
+    })
+
+    expect(scope.selectedId).toBeNull()
+    expect(scope.filterIds).toEqual([])
+    expect(scope.allowedIds).toEqual([])
   })
 })
 
