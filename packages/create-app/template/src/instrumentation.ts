@@ -44,15 +44,29 @@ export async function register(): Promise<void> {
     }
   }
 
-  if (
-    process.env.NEXT_RUNTIME === 'nodejs'
-    && process.env.NEXT_PHASE !== 'phase-production-build'
-    && parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT, false)
-  ) {
-    const { bootstrap } = await import('./bootstrap-api')
-    bootstrap()
-    const { initializeProcessContainer } = await import('@open-mercato/shared/lib/di/container')
-    await initializeProcessContainer()
+  if (process.env.NEXT_RUNTIME === 'nodejs' && process.env.NEXT_PHASE !== 'phase-production-build') {
+    const { initializeQueueProviders } = await import('@open-mercato/queue/driver-runtime')
+    try {
+      const queueManifest = await import('@/.mercato/generated/queue-providers.generated')
+      await initializeQueueProviders(queueManifest.queueProviders, {
+        qualifications: queueManifest.queueRouteQualifications,
+      })
+    } catch (error) {
+      const nodeProcess = process
+      nodeProcess.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+      nodeProcess.exit(1)
+    }
+    const { enabledModuleIds } = await import('@/.mercato/generated/enabled-module-ids.generated')
+    if (enabledModuleIds.includes('maintenance')) {
+      await import('@open-mercato/enterprise/modules/maintenance/di')
+    }
+
+    if (parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT, false)) {
+      const { bootstrap } = await import('./bootstrap-api')
+      bootstrap()
+      const { initializeProcessContainer } = await import('@open-mercato/shared/lib/di/container')
+      await initializeProcessContainer()
+    }
   }
 
 }

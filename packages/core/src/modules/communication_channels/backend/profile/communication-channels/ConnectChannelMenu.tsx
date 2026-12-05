@@ -4,6 +4,7 @@ import * as React from 'react'
 import { ChevronDown } from 'lucide-react'
 import { extensionPoints } from '@open-mercato/core/modules/communication_channels/extension-points'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { InjectionSpot, useInjectionWidgets } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -37,7 +38,7 @@ export function ConnectChannelMenu({ onConnected }: ConnectChannelMenuProps): Re
   const triggerRef = React.useRef<HTMLButtonElement>(null)
 
   const context = React.useMemo(() => ({ reload: onConnected }), [onConnected])
-  const { widgets } = useInjectionWidgets(spotId, { context, triggerOnLoad: true })
+  const { widgets, loading, error } = useInjectionWidgets(spotId, { context, triggerOnLoad: true })
 
   React.useEffect(() => {
     if (!open) return
@@ -75,7 +76,16 @@ export function ConnectChannelMenu({ onConnected }: ConnectChannelMenuProps): Re
     }
   }, [open])
 
-  if (widgets.length === 0) return null
+  if (widgets.length === 0) {
+    if (loading || error) return null
+    return (
+      <EmptyState
+        size="sm"
+        variant="subtle"
+        title={t('communication_channels.profile.connect.unavailable', 'No channel connection options are available')}
+      />
+    )
+  }
 
   return (
     <div ref={containerRef} className="relative inline-block text-left">

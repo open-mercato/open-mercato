@@ -28,6 +28,7 @@ export type ConversationShareGrant = {
 export type ConversationShareScope = {
   tenantId: string
   organizationId: string | null
+  organizationIds?: string[]
 }
 
 type ShareRow = {
@@ -42,6 +43,7 @@ type ShareRow = {
 function scopeWhere(scope: ConversationShareScope): Record<string, unknown> {
   const where: Record<string, unknown> = { tenantId: scope.tenantId, deletedAt: null }
   if (scope.organizationId) where.organizationId = scope.organizationId
+  else if (scope.organizationIds !== undefined) where.organizationId = { $in: scope.organizationIds }
   return where
 }
 
@@ -214,12 +216,7 @@ export async function listSharedChannelIds(
 ): Promise<string[]> {
   if (!viewerUserId || viewerUserId.startsWith('api_key:')) return []
   try {
-    const where: Record<string, unknown> = {
-      tenantId: scope.tenantId,
-      visibility: 'shared',
-      deletedAt: null,
-    }
-    if (scope.organizationId) where.organizationId = scope.organizationId
+    const where = { ...scopeWhere(scope), visibility: 'shared' }
     const rows = (await em.find('CommunicationChannel' as never, where as never, {
       limit: SHARED_CHANNEL_ARM_MAX + 1,
     })) as unknown as Array<{ id?: string; userId?: string | null }>

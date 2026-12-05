@@ -9,8 +9,8 @@ const mockCreate = jest.fn()
 const mockPersist = jest.fn()
 const mockFlush = jest.fn()
 const mockNativeUpdate = jest.fn()
-const mockValidateCrudMutationGuard = jest.fn()
-const mockRunCrudMutationGuardAfterSuccess = jest.fn()
+const mockValidateMutation = jest.fn()
+const mockAfterMutationSuccess = jest.fn()
 const mockCheckAuthRateLimit = jest.fn()
 
 const mockEm: any = {
@@ -24,6 +24,7 @@ mockPersist.mockImplementation(function persist(this: any) { return mockEm })
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
+    if (token === 'crudMutationGuardService') return { validateMutation: mockValidateMutation, afterMutationSuccess: mockAfterMutationSuccess }
     if (token === 'em') return mockEm
     if (token === 'rbacService') return { loadAcl: mockLoadAcl }
     return null
@@ -69,11 +70,6 @@ jest.mock('@open-mercato/shared/lib/ratelimit/config', () => ({
 
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   rateLimitErrorSchema: {},
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn((...args: unknown[]) => mockValidateCrudMutationGuard(...args)),
-  runCrudMutationGuardAfterSuccess: jest.fn((...args: unknown[]) => mockRunCrudMutationGuardAfterSuccess(...args)),
 }))
 
 const mockFindOneWithDecryption = jest.fn()
@@ -138,7 +134,7 @@ describe('POST /api/auth/users/resend-invite', () => {
     })
     mockLoadAcl.mockResolvedValue({ isSuperAdmin: false })
     mockCheckAuthRateLimit.mockResolvedValue({ error: null })
-    mockValidateCrudMutationGuard.mockResolvedValue(null)
+    mockValidateMutation.mockResolvedValue(null)
     mockFindOne.mockResolvedValue(makeUser())
     mockFindOneWithDecryption.mockResolvedValue(makeUser())
     mockCreate.mockReturnValue({ id: 'new-token-row' })
@@ -262,10 +258,11 @@ describe('POST /api/auth/users/resend-invite', () => {
     expect(res.status).toBe(200)
     expect(body.ok).toBe(true)
     expect(body.warning).toBe('invite_email_failed')
+    expect(mockSendEmail).toHaveBeenCalledWith(expect.objectContaining({ delivery: 'sync' }))
   })
 
   test('rejects when mutation guard blocks', async () => {
-    mockValidateCrudMutationGuard.mockResolvedValueOnce({
+    mockValidateMutation.mockResolvedValueOnce({
       ok: false,
       status: 423,
       body: { error: 'Record locked' },

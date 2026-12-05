@@ -151,6 +151,8 @@ The existing activity-type dictionary POST/PATCH accepts optional `behavior`; ot
 
 Appearance and behavior update in one command/transaction and one undo record. Creating a local override uses the existing POST path. Reset deletes only the local row, revealing the lower-precedence definition. Cache invalidation and side effects run after commit.
 
+Activity-type POST retains its existing upsert semantics. A caller can send `createOnly: true` if it intends to create a new entry or a local override. The activity-type editor uses this option for both operations. If the normalized value already exists in the current organization, including after a concurrent insert, the response is `409 optimistic_lock_conflict` with the winning row's version in both `currentUpdatedAt` and `expectedUpdatedAt`. Create-only still allows a local override of an inherited entry when no local entry exists. When an upsert supplies a version, the standard optimistic-lock guard checks that version.
+
 ### Interaction mutations
 
 Existing interaction update input adds optional `confirmDiscardInapplicableValues: boolean`. Create/update resolves the effective type in the authenticated scope before persistence.
@@ -220,6 +222,7 @@ Structured logs include tenant/organization IDs, type key, resolver source count
 - Existing routes, methods, custom-field spots, and stored interaction type values remain unchanged.
 - Calendar-picker writes explicitly request strict selectability/applicability enforcement. Existing public interaction clients that do not opt in retain legacy acceptance for hidden/arbitrary keys and same-type fields; destructive type changes still require the typed confirmation handshake.
 - Activity-type dictionary reads intentionally narrow from every readable organization to the selected organization plus its ancestors, preventing sibling configuration disclosure; callers select another organization explicitly when needed.
+- Clients updating a local activity type via POST can send the `updatedAt` from the dictionary response as the expected version. Clients can also use PATCH with the local entry's ID and version.
 - The deprecated resolver bridge and `UPGRADE_NOTES.md` entry remain for at least one minor version.
 - The canonical schema, six definitions, fallback, resolver, and read route come from the prerequisite foundation; scoped dictionary overlays remain above widget/programmatic sources and cannot execute React.
 - Old application code ignores the nullable column and continues using current fallbacks.
@@ -301,6 +304,10 @@ All fixtures are API-created and removed in `finally`; no test uses demo data.
 Approved for review. The original combined brief was split by capability with the foundation dependency made explicit; no assumption requires human confirmation.
 
 ## Changelog
+
+### 2026-11-21 — Protect activity-type overrides from concurrent creation
+
+- Add create-only activity-type POSTs for the editor, preserve versionless upserts for existing clients, and report create-only collisions through the existing optimistic-lock response (#7269).
 
 ### 2026-09-28 — Initial proposal
 
