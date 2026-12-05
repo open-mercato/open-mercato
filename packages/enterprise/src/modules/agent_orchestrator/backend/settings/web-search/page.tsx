@@ -42,7 +42,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AdapterRow, SECRET_PLACEHOLDER, type AdapterHealth, type InstalledAdapter } from './AdapterRow'
 import { WebSearchPreview } from './WebSearchPreview'
 
@@ -451,7 +451,7 @@ export default function WebSearchSettingsPage() {
         },
       }).catch((error: unknown) => {
         flash(t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'), 'error')
-        getTelemetryRuntime()?.reportError(error, {
+        reportTelemetryError(error, {
           module: 'agent_orchestrator',
           code: 'agent_orchestrator.web_search_settings_save_failed',
         })
