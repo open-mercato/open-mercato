@@ -35,7 +35,9 @@ Non-goals: Phase 3 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-po
 
 ## Progress
 
-- [ ] Phase 1 Step 1.1
-- [ ] Phase 1 Step 1.2
-- [ ] Phase 2 Step 2.1
-- [ ] Phase 2 Step 2.2
+PR: #11793
+
+- [x] Phase 1 Step 1.1 bafb2ef0b3
+- [x] Phase 1 Step 1.2 bafb2ef0b3
+- [x] Phase 2 Step 2.1 892ed708ec
+- [x] Phase 2 Step 2.2 892ed708ec
