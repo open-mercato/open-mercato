@@ -22,19 +22,21 @@ Source doc: .ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md (Ph
 
 ## Risks
 
-- A 404 body that is not JSON or carries an unknown error is treated as `bad_route` (fails closed, no create, breaker opens) instead of `absent`.
+- A 404 body that is not JSON, has no `errors` list or carries an unknown error is treated as `bad_route` (fails closed, no create, breaker opens) instead of `absent`.
 - A legacy (non-strict) `createTenantDek` on a slot that answers 200 without a key no longer attempts a CAS:0 write (it returned `null` after the CAS conflict anyway).
 
 ## Progress
+
+PR: #11800
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Classification and fixtures
 
-- [ ] 1.1 Classify Vault read responses in readVault and gate createTenantDek on absent
-- [ ] 1.2 Record Vault 2.2.2 fixtures and extend the fake Vault
-- [ ] 1.3 Unit, service and real-Postgres tests for step 3a.4
-- [ ] 1.4 Spec Changelog line
+- [x] 1.1 Classify Vault read responses in readVault and gate createTenantDek on absent — f527276159, 021ddd2843
+- [x] 1.2 Record Vault 2.2.2 fixtures and extend the fake Vault — 7ec6d2a791, 021ddd2843
+- [x] 1.3 Unit, service and real-Postgres tests for step 3a.4 — b8f47accca, 810ec286fb, 021ddd2843
+- [x] 1.4 Spec Changelog line — 4fab8e1b25
 
 ### Phase 2: Validation and review
 
