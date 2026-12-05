@@ -12,7 +12,9 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import SsoConfigListPage from '../backend/page'
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn(), back: jest.fn() }),
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn() }),
+  usePathname: () => '/backend/sso/config',
+  useSearchParams: () => new URLSearchParams(),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
