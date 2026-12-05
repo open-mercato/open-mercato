@@ -158,6 +158,7 @@ function createHarness(interaction = createInteraction(), authOverrides: Record<
         if (token === 'organizationHierarchyService') return { resolveAncestorIds: async () => [] }
         if (token === 'rbacService') return { userHasAllFeatures }
         if (token === 'commandBus') return commandBus
+        if (token === 'tenantEncryptionService') return undefined
         if (token === 'crudMutationGuardService' || token === 'featureTogglesService') return null
         throw new Error(`[internal] Unexpected dependency: ${token}`)
       },
