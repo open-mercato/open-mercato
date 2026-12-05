@@ -65,6 +65,16 @@ type ModuleConfigServiceLike = {
     name: string,
     scope?: { tenantId?: string | null },
   ): Promise<{ value: unknown; source?: string; updatedAt?: string } | null>
+  invalidate?(moduleId: string, name?: string, scope?: { tenantId?: string | null }): Promise<void>
+}
+
+/**
+ * With a per-process cache another instance's save never reaches this one, so a
+ * cached row can carry an old version (letting a stale save through) and old
+ * values (which a partial save would write back).
+ */
+async function dropCachedSettings(service: ModuleConfigServiceLike, tenantId: string): Promise<void> {
+  await service.invalidate?.(WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME, { tenantId })
 }
 
 /**
@@ -73,6 +83,7 @@ type ModuleConfigServiceLike = {
  * errors propagate, so a failed read can never pass for "nothing saved yet".
  */
 async function readTenantVersion(service: ModuleConfigServiceLike, tenantId: string): Promise<string | null> {
+  await dropCachedSettings(service, tenantId)
   const record = await service.getRecord?.(WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME, { tenantId })
   return record?.source === 'tenant' ? (record.updatedAt ?? null) : null
 }
@@ -220,6 +231,7 @@ export async function PUT(req: Request) {
   // Secrets are never sent to the browser, so the client echoes a placeholder
   // back for any it did not change. Restore those from what is already stored,
   // or a save from the settings form would wipe every key it was not shown.
+  await dropCachedSettings(service, auth.tenantId)
   const current = await resolveWebSearchSettings(container, auth.tenantId)
   const registry = loadRegistry(container)
   const incomingOptions = (parsed.data.adapterOptions ?? {}) as Record<string, Record<string, unknown>>

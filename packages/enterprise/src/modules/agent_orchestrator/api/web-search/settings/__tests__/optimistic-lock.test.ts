@@ -18,11 +18,21 @@ const URL = 'http://localhost/api/agent_orchestrator/web-search/settings'
 const LOCK_HEADER = 'x-om-ext-optimistic-lock-expected-updated-at'
 const NOT_YET_SAVED_VERSION = new Date(0).toISOString()
 
-function makeFixture() {
-  const rows: ModuleConfig[] = []
-  const flush = jest.fn(async () => {})
+function memoryCache() {
+  const entries = new Map<string, unknown>()
+  return {
+    get: async (key: string) => entries.get(key) ?? null,
+    set: async (key: string, value: unknown) => {
+      entries.set(key, value)
+    },
+    delete: async (key: string) => entries.delete(key),
+  }
+}
+
+function makeInstance(rows: ModuleConfig[], flush: () => Promise<void>) {
   const container = createContainer() as AppContainer
   container.register({
+    cache: asValue(memoryCache()),
     em: asValue({
       getRepository: () => ({
         findOne: async (query: Pick<ModuleConfig, 'moduleId' | 'name' | 'tenantId'>) =>
@@ -36,10 +46,19 @@ function makeFixture() {
     }),
   })
   container.register({ moduleConfigService: asValue(createModuleConfigService(container)) })
+  return container
+}
+
+function makeFixture() {
+  const rows: ModuleConfig[] = []
+  const flush = jest.fn(async () => {})
+  const container = makeInstance(rows, flush)
   jest.mocked(createRequestContainer).mockResolvedValue(container)
   jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'fixture-user', tenantId: TENANT } as never)
   const storedValue = () => rows.find((row) => row.tenantId === TENANT)?.valueJson as Record<string, unknown> | undefined
-  return { rows, flush, storedValue }
+  const useInstance = (instance: AppContainer) => jest.mocked(createRequestContainer).mockResolvedValue(instance)
+  const secondInstance = makeInstance(rows, flush)
+  return { useInstance, firstInstance: container, secondInstance, rows, flush, storedValue }
 }
 
 async function read(): Promise<{ updatedAt: string | null }> {
@@ -130,5 +149,34 @@ describe('web-search settings optimistic lock (#11736)', () => {
     jest.spyOn(service, 'getRecord').mockRejectedValue(new Error('[internal] store down'))
     await expect(save({ softDeadlineMs: 4000 }, NOT_YET_SAVED_VERSION)).rejects.toThrow('store down')
     expect(flush).not.toHaveBeenCalled()
+  })
+
+  it('rejects a stale save on an instance that still caches the old row', async () => {
+    const { storedValue, firstInstance, secondInstance, useInstance } = makeFixture()
+    expect((await save({ hardDeadlineMs: 60000 })).status).toBe(200)
+    useInstance(secondInstance)
+    const loaded = (await read()).updatedAt as string
+
+    useInstance(firstInstance)
+    expect((await save({ hardDeadlineMs: 61000 }, loaded)).status).toBe(200)
+
+    useInstance(secondInstance)
+    expect((await save({ hardDeadlineMs: 60000 }, loaded)).status).toBe(409)
+    expect(storedValue()).toMatchObject({ hardDeadlineMs: 61000 })
+  })
+
+  it('serves and merges over the current row on an instance that cached an older one', async () => {
+    const { storedValue, firstInstance, secondInstance, useInstance } = makeFixture()
+    expect((await save({ hardDeadlineMs: 60000 })).status).toBe(200)
+    useInstance(secondInstance)
+    await read()
+
+    useInstance(firstInstance)
+    expect((await save({ hardDeadlineMs: 61000 })).status).toBe(200)
+
+    useInstance(secondInstance)
+    expect((await save({ softDeadlineMs: 4500 })).status).toBe(200)
+    expect(storedValue()).toMatchObject({ softDeadlineMs: 4500, hardDeadlineMs: 61000 })
+    expect(await read()).toMatchObject({ policy: { softDeadlineMs: 4500, hardDeadlineMs: 61000 } })
   })
 })

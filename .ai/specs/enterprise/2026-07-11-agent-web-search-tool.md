@@ -456,6 +456,9 @@ Notes: `tsconfig.json` sets `types: ["node"]` — this pure-lib package pulls no
   `409 optimistic_lock_conflict` to a stale `x-om-ext-optimistic-lock-expected-updated-at`.
   The page sends the epoch while `updatedAt` is `null`, so a competing first save conflicts
   too (#11705 tracks a shared constant). Requests without the header keep last-write-wins.
+  GET and PUT drop the cached settings row before reading it, so an instance with a per-process
+  cache cannot accept a stale save or write old values back. On a conflict the page scrolls to
+  the top, where the conflict bar is.
 - 2026-11-25 — Fixed keyed-adapter credentials being stored in plaintext despite healthy
   tenant data encryption: `lib/webSearch/secretStorage.ts` resolved the unregistered DI name
   `tenantDataEncryptionService` instead of `tenantEncryptionService`. Save now provisions a missing

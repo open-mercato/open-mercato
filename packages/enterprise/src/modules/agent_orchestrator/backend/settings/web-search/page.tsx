@@ -448,7 +448,11 @@ export default function WebSearchSettingsPage() {
             () => apiCall<{ error?: unknown; updatedAt?: string | null }>(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(patch) }),
           )
           if (!call.ok) {
-            if (surfaceRecordConflict({ status: call.status, body: call.result }, t, { onRefresh: () => void load() })) return
+            if (surfaceRecordConflict({ status: call.status, body: call.result }, t, { onRefresh: () => void load() })) {
+              // The conflict bar sits at the top of the page, while Save is pinned to the bottom.
+              window.scrollTo({ top: 0 })
+              return
+            }
             const serverMessage = typeof call.result?.error === 'string' ? call.result.error.trim() : ''
             flash(
               serverMessage || t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'),
