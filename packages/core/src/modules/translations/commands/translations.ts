@@ -7,6 +7,10 @@ import { type Kysely, sql } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { emitTranslationsEvent, type TranslationsEventId } from '../events'
 import { invalidateTranslationOverlayCache } from '@open-mercato/shared/lib/crud/cache'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+
+const logger = createLogger('translations').child({ component: 'commands/translations' })
 
 type TranslationSnapshot = {
   id: string | null
@@ -78,7 +82,21 @@ async function emitTranslationChange(
     entityId: target.entityId,
     organizationId: target.organizationId,
     tenantId: target.tenantId,
-  }, { persistent: true }).catch(() => undefined)
+  }, { persistent: true }).catch((err: unknown) => {
+    const attributes = {
+      eventId,
+      entityType: target.entityType,
+      entityId: target.entityId,
+      organizationId: target.organizationId ?? undefined,
+      tenantId: target.tenantId,
+    }
+    logger.error('Failed to enqueue translation reindex event', { err, ...attributes })
+    reportTelemetryError(err, {
+      module: 'translations',
+      code: 'translations.reindex_event_enqueue_failed',
+      attributes,
+    })
+  })
 }
 
 async function dropTranslatedListCache(

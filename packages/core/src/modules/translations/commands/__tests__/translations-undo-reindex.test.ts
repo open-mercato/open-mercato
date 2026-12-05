@@ -1,4 +1,5 @@
 import { registerCommand, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitTranslationsEvent } from '../../events'
 import '../translations'
 
@@ -6,6 +7,10 @@ jest.mock('@open-mercato/shared/lib/commands', () => ({ registerCommand: jest.fn
 jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
   invalidateTranslationOverlayCache: jest.fn().mockResolvedValue(undefined),
 }))
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({ child: () => ({ error: jest.fn() }) }),
+}))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ reportTelemetryError: jest.fn() }))
 jest.mock('../../events', () => ({ emitTranslationsEvent: jest.fn().mockResolvedValue(undefined) }))
 
 const target = {
@@ -62,6 +67,7 @@ function fixture() {
 describe('translation undo reindex events', () => {
   beforeEach(() => {
     jest.mocked(emitTranslationsEvent).mockClear()
+    jest.mocked(reportTelemetryError).mockClear()
   })
 
   it('emits deleted using the removed row scope when undoing a create with an older log', async () => {
@@ -145,4 +151,24 @@ describe('translation undo reindex events', () => {
 
     expect(emitTranslationsEvent).not.toHaveBeenCalled()
   })
+
+  it.each([['save', undoSave], ['delete', undoDelete]] as const)(
+    'reports an enqueue failure without failing the committed %s undo',
+    async (kind, undo) => {
+      const { ctx, selectRow, updateRow, insertRow } = fixture()
+      if (kind === 'save') selectRow.mockResolvedValue({ id: before.id })
+      const queueError = new Error('test enqueue failure')
+      jest.mocked(emitTranslationsEvent).mockRejectedValueOnce(queueError)
+
+      await expect(undo({ ctx, input: undefined, logEntry: restoreLog })).resolves.toBeUndefined()
+
+      expect(kind === 'save' ? updateRow : insertRow).toHaveBeenCalledTimes(1)
+      expect(reportTelemetryError).toHaveBeenCalledTimes(1)
+      expect(reportTelemetryError).toHaveBeenCalledWith(queueError, {
+        module: 'translations',
+        code: 'translations.reindex_event_enqueue_failed',
+        attributes: { eventId: 'translations.translation.updated', ...target },
+      })
+    },
+  )
 })
