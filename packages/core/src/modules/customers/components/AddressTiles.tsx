@@ -549,6 +549,7 @@ export function CustomerAddressTiles({
             errors={fieldErrors}
             showFormatHint={!formatLoading}
             showCoordinateFields={showCoordinateFields}
+            addressTypesEnabled
             showPhoneField
             showRecipientNameField
           />

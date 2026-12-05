@@ -359,8 +359,12 @@ describe('module-facts BC resolve guard (T2)', () => {
       expect.objectContaining({ id: 'sales.catalog-image:sales:sales_quote_line', kind: 'response-enricher' }),
       expect.objectContaining({ id: 'sales.catalog-image:sales:sales_order_line', kind: 'response-enricher' }),
     ]))
-    expect(factsByModule.wms.extensionSurfaces?.contributions).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: 'wms.sales-order-inventory', kind: 'response-enricher' }),
+    const salesInventoryEnricher = expect.objectContaining({ id: 'wms.sales-order-inventory', kind: 'response-enricher' })
+    expect(factsByModule.wms_sales.extensionSurfaces?.contributions).toEqual(expect.arrayContaining([
+      salesInventoryEnricher,
+    ]))
+    expect(factsByModule.wms.extensionSurfaces?.contributions).not.toEqual(expect.arrayContaining([
+      salesInventoryEnricher,
     ]))
   })
 

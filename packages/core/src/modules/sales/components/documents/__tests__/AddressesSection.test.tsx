@@ -5,8 +5,13 @@
 import * as React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { registerEnabledModuleIds } from '@open-mercato/shared/modules/widgets/injection-loader'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { SalesDocumentAddressesSection } from '../AddressesSection'
+
+beforeEach(() => {
+  registerEnabledModuleIds(['customers', 'sales'])
+})
 
 type TabEmptyStateMockProps = Pick<
   React.ComponentProps<typeof import('@open-mercato/ui/backend/detail').TabEmptyState>,

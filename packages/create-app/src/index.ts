@@ -86,7 +86,7 @@ ${pc.bold('Options:')}
                      (set GITHUB_TOKEN for a private one). Prints owner/repo@sha
                      and whether that commit is verified before the download
   --keep-name        With --template, keep the template's package.json name
-  --preset <id>      Starter preset: classic, empty, crm, or wms (omit to choose interactively)
+  --preset <id>      Starter preset: ${VALID_PRESET_IDS.join(', ')} (omit to choose interactively)
   --init-git         Initialize a local Git repository after scaffolding
   --no-init-git      Do not prompt for or initialize a local Git repository
   --agents <list>    Set up agent tooling non-interactively (skips the wizard):
@@ -113,6 +113,7 @@ ${pc.bold('Examples:')}
   npx create-mercato-app my-store --preset empty
   npx create-mercato-app my-store --preset crm
   npx create-mercato-app my-warehouse --preset wms
+  npx create-mercato-app my-inventory --preset wms-inventory
   npx create-mercato-app my-store --init-git
   npx create-mercato-app my-store --agents claude-code,codex
   npx create-mercato-app my-store --agents codex --experimental-hooks-validator
@@ -229,7 +230,8 @@ const PRESET_PROMPT_OPTIONS = [
   { number: '1', id: 'classic', label: 'Classic     (default)', hint: 'full demo-ready starter' },
   { number: '2', id: 'empty', label: 'Empty', hint: 'minimal builder-ready baseline' },
   { number: '3', id: 'crm', label: 'CRM', hint: 'minimal CRM starter' },
-  { number: '4', id: 'wms', label: 'WMS', hint: 'warehouse and inventory starter' },
+  { number: '4', id: 'wms', label: 'WMS', hint: 'warehouse and sales fulfillment starter' },
+  { number: '5', id: 'wms-inventory', label: 'WMS Inventory', hint: 'warehouse and inventory starter' },
 ] as const
 
 export function normalizePresetAnswer(answer: string): string {
@@ -242,7 +244,7 @@ export function normalizePresetAnswer(answer: string): string {
   ))
 
   if (!selected) {
-    throw new Error(`Unknown preset "${answer}". Choose classic, empty, crm, or wms.`)
+    throw new Error(`Unknown preset "${answer}". Choose from ${VALID_PRESET_IDS.join(', ')}.`)
   }
 
   return selected.id

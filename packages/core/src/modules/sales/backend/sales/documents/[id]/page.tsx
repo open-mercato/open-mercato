@@ -62,6 +62,7 @@ import { SalesDocumentExtensionSpot, type SalesDocumentExtensionContext } from '
 import { E } from '#generated/entities.ids.generated'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import { useCurrencyDictionary } from '@open-mercato/core/modules/customers/components/detail/hooks/useCurrencyDictionary'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import type { SalesAdjustmentKind } from '@open-mercato/core/modules/sales/data/entities'
 import { DictionaryValue, createDictionaryMap, renderDictionaryColor, renderDictionaryIcon, type DictionaryMap } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 import { DictionaryEntrySelect } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
@@ -110,6 +111,7 @@ function CurrencyInlineEditor({
   value,
   options,
   labels,
+  dictionaryEnabled,
   emptyLabel,
   onSave,
   error,
@@ -121,6 +123,7 @@ function CurrencyInlineEditor({
   value: string | null | undefined
   options: { value: string; label: string; color?: string | null; icon?: string | null }[]
   labels: DictionarySelectLabels
+  dictionaryEnabled: boolean
   emptyLabel: string
   onSave: (next: string | null) => Promise<void>
   error: string | null
@@ -225,7 +228,7 @@ function CurrencyInlineEditor({
                 }
               }}
             >
-              <DictionaryEntrySelect
+              {dictionaryEnabled ? <DictionaryEntrySelect
                 value={draft}
                 onChange={(next) => setDraft(next ? next.toUpperCase() : undefined)}
                 fetchOptions={fetchOptions}
@@ -234,7 +237,14 @@ function CurrencyInlineEditor({
                 selectClassName="w-full"
                 sortOptions="none"
                 labels={labels}
-              />
+              /> : (
+                <Input
+                  aria-label={label}
+                  value={draft ?? ''}
+                  maxLength={3}
+                  onChange={(event) => setDraft(event.target.value.toUpperCase())}
+                />
+              )}
               <DictionaryValue
                 value={draft ?? normalizedValue ?? null}
                 map={appearanceMap}
@@ -344,6 +354,7 @@ function createSnapshotDraft(
 
 function CustomerInlineEditor({
   label,
+  customersEnabled,
   customerId,
   customerName,
   customerEmail,
@@ -360,6 +371,7 @@ function CustomerInlineEditor({
   onClearError,
 }: {
   label: string
+  customersEnabled: boolean
   customerId: string | null
   customerName: string | null
   customerEmail: string | null | undefined
@@ -778,7 +790,7 @@ function CustomerInlineEditor({
       kind={customerSnapshot?.customer?.kind === 'person' ? 'person' : 'company'}
       className="h-full"
       onEditSnapshot={handleSnapshotActivate}
-      onSelectCustomer={handleSelectActivate}
+      onSelectCustomer={customersEnabled ? handleSelectActivate : undefined}
     />
   )
 }
@@ -1127,6 +1139,7 @@ function ContactEmailInlineEditor({
   onSave,
   renderDisplay,
   recordId,
+  customersEnabled,
 }: {
   label: string
   value: string | null | undefined
@@ -1135,6 +1148,7 @@ function ContactEmailInlineEditor({
   renderDisplay: (params: { value: string | null | undefined; emptyLabel: string }) => React.ReactNode
   onSave: (next: string | null) => Promise<void>
   recordId?: string | null
+  customersEnabled: boolean
 }) {
   const t = useT()
   const [editing, setEditing] = React.useState(false)
@@ -1148,7 +1162,7 @@ function ContactEmailInlineEditor({
   }, [trimmedDraft])
   const { duplicate, checking } = useEmailDuplicateCheck(draft, {
     recordId: typeof recordId === 'string' ? recordId : null,
-    disabled: !editing || !!error || saving || !trimmedDraft.length || !isValidEmail,
+    disabled: !customersEnabled || !editing || !!error || saving || !trimmedDraft.length || !isValidEmail,
     matchMode: 'prefix',
   })
 
@@ -1969,6 +1983,7 @@ export default function SalesDocumentDetailPage({
   const t = useT()
   const locale = useLocale()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
+  const customersEnabled = useModuleEnabled('customers') === true
   const router = useRouter()
   const searchParams = useSearchParams()
   const pathname = usePathname()
@@ -2076,7 +2091,7 @@ export default function SalesDocumentDetailPage({
     }),
   )
   const clearCustomerError = React.useCallback(() => setCustomerError(null), [])
-  const { data: currencyDictionary } = useCurrencyDictionary()
+  const { data: currencyDictionary } = useCurrencyDictionary(customersEnabled)
   const scopeVersion = useOrganizationScopeVersion()
   const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
   const canSendQuote = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'sales.quotes.manage')
@@ -2200,6 +2215,7 @@ export default function SalesDocumentDetailPage({
 
   const loadCustomers = React.useCallback(
     async (query?: string) => {
+      if (!customersEnabled) return []
       setCustomerLoading(true)
       try {
         const params = new URLSearchParams({ page: '1', pageSize: '20' })
@@ -2229,7 +2245,7 @@ export default function SalesDocumentDetailPage({
         setCustomerLoading(false)
       }
     },
-    [t]
+    [customersEnabled, t]
   )
 
   const loadChannels = React.useCallback(
@@ -2422,6 +2438,7 @@ export default function SalesDocumentDetailPage({
 
   const fetchCustomerEmail = React.useCallback(
     async (id: string, kindHint?: 'person' | 'company'): Promise<string | null> => {
+      if (!customersEnabled) return null
       try {
         const kind = kindHint ?? customerOptions.find((item) => item.id === id)?.kind ?? null
         const endpoint = kind === 'company' ? '/api/customers/companies' : '/api/customers/people'
@@ -2444,7 +2461,7 @@ export default function SalesDocumentDetailPage({
         return null
       }
     },
-    [customerOptions],
+    [customerOptions, customersEnabled],
   )
 
   const ensureChannelOption = React.useCallback(
@@ -4852,6 +4869,7 @@ export default function SalesDocumentDetailPage({
           <div className="md:col-span-3">
             <CustomerInlineEditor
               label={t('sales.documents.detail.customer', 'Customer')}
+              customersEnabled={customersEnabled}
               customerId={record.customerEntityId ?? null}
               customerName={customerName}
               customerEmail={contactEmail ?? null}
@@ -4903,6 +4921,7 @@ export default function SalesDocumentDetailPage({
                   onSave={handleUpdateContactEmail}
                   renderDisplay={renderEmailDisplay}
                   recordId={contactRecordId}
+                  customersEnabled={customersEnabled}
                 />
               )
             }
@@ -4971,6 +4990,7 @@ export default function SalesDocumentDetailPage({
                   emptyLabel={card.emptyLabel ?? t('sales.documents.detail.empty', 'Not set')}
                   options={currencyOptions}
                   labels={currencyLabels}
+                  dictionaryEnabled={customersEnabled}
                   error={currencyError}
                   onClearError={() => setCurrencyError(null)}
                   locked={currencyLocked}

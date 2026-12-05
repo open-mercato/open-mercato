@@ -25,7 +25,6 @@ import { E } from "#generated/entities.ids.generated";
 import * as F from "#generated/entities/catalog_product";
 import { sanitizeSearchTerm } from "../helpers";
 import type { CrudCtx } from "@open-mercato/shared/lib/crud/factory";
-import { buildScopedWhere } from "@open-mercato/shared/lib/api/crud";
 import {
   resolvePriceChannelId,
   resolvePriceOfferId,
@@ -35,8 +34,7 @@ import {
   type PriceRow,
 } from "../../lib/pricing";
 import type { CatalogPricingService } from "../../services/catalogPricingService";
-import { SalesChannel } from "@open-mercato/core/modules/sales/data/entities";
-import { isSalesModuleAvailable } from "../../lib/salesModuleAvailability";
+import { resolveCatalogCommerceLookup } from "../../services/catalogCommerceLookup";
 import {
   createCatalogCrudOpenApi,
   createPagedListResponseSchema,
@@ -168,31 +166,16 @@ async function decorateProductsAfterList(
           ),
       ),
     );
-    const channelLookup = new Map<
-      string,
-      { name?: string | null; code?: string | null }
-    >();
-    if (channelIds.length && isSalesModuleAvailable(em, SalesChannel)) {
-      const scopedChannelsWhere = buildScopedWhere(
-        { id: { $in: channelIds } },
-        {
-          organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-          organizationIds: Array.isArray(ctx.organizationIds)
-            ? ctx.organizationIds
-            : undefined,
-          tenantId: ctx.auth?.tenantId ?? null,
-        },
-      );
-      const channels = await findWithDecryption(em, SalesChannel, scopedChannelsWhere, {
-        fields: ["id", "name", "code"],
-      });
-      for (const channel of channels) {
-        channelLookup.set(channel.id, {
-          name: channel.name,
-          code: channel.code ?? null,
-        });
-      }
-    }
+    const lookup = resolveCatalogCommerceLookup(ctx.container);
+    const channels = channelIds.length ? await lookup?.loadChannelLabels(
+      em,
+      {
+        ...scope,
+        organizationIds: Array.isArray(ctx.organizationIds) ? ctx.organizationIds : undefined,
+      },
+      channelIds,
+    ) : undefined;
+    const channelLookup = new Map(channels?.map((channel) => [channel.id, channel]));
     const offersByProduct = new Map<string, Array<Record<string, unknown>>>();
     for (const offer of offers) {
       const productId =

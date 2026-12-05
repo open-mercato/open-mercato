@@ -23,6 +23,7 @@ describe('wmsIntegrationToggles', () => {
     const persist = jest.fn()
     const create = jest.fn((_, data) => data)
     const em = {
+      getMetadata: () => ({ find: () => ({}) }),
       persist,
       create,
       flush: jest.fn().mockResolvedValue(undefined),
@@ -38,6 +39,7 @@ describe('wmsIntegrationToggles', () => {
   it('auto-seeds and resolves enabled when toggle row is missing', async () => {
     findOneWithDecryptionMock.mockResolvedValue(null)
     const em = {
+      getMetadata: () => ({ find: () => ({}) }),
       persist: jest.fn(),
       create: jest.fn((_, data) => data),
       flush: jest.fn().mockResolvedValue(undefined),

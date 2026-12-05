@@ -18,8 +18,7 @@ import {
   subscribeSalesDocumentTotalsRefresh,
 } from '@open-mercato/core/modules/sales/lib/frontend/documentTotalsEvents'
 import type { SectionAction } from '@open-mercato/core/modules/customers/components/detail/types'
-import { generateTempId } from '@open-mercato/core/modules/customers/lib/detailHelpers'
-import { formatAddressString, type AddressValue } from '@open-mercato/core/modules/customers/utils/addressFormat'
+import { formatAddressString, type AddressValue } from '@open-mercato/ui/backend/detail/addressFormat'
 import { ShipmentDialog } from './ShipmentDialog'
 import { handleSectionMutationError, readRowUpdatedAt } from './optimisticLock'
 import { extractCustomFieldValues } from './customFieldHelpers'
@@ -249,7 +248,7 @@ export function SalesShipmentsSection({
                     ? Number((entry as any).quantity)
                     : 0
               return {
-                id: typeof entry.id === 'string' ? entry.id : generateTempId(),
+                id: typeof entry.id === 'string' ? entry.id : globalThis.crypto?.randomUUID?.() ?? `tmp-${Math.random().toString(36).slice(2)}`,
                 orderLineId: lineId,
                 orderLineName:
                   typeof entry.orderLineName === 'string'

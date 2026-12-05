@@ -43,6 +43,7 @@ import {
 import { Building2, Mail, Plus, Store, UserRound } from 'lucide-react'
 import { useEmailDuplicateCheck } from '@open-mercato/core/modules/customers/backend/hooks/useEmailDuplicateCheck'
 import { useCurrencyDictionary } from '@open-mercato/core/modules/customers/components/detail/hooks/useCurrencyDictionary'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import {
   buildCompanyPayload,
   buildPersonPayload,
@@ -72,7 +73,7 @@ import { normalizeAddressDraft } from './normalizeAddressDraft'
 const logger = createLogger('sales')
 
 // Before this change, `CrudForm` auto-derived its injection spot id from
-// `entityIds[0]` (`E.customers.customer_entity`), which resolves to this id.
+// `entityIds[0]`, which held the Customers entity ID.
 // Declaring `injectionSpotId` below on the two quick-create dialogs replaces
 // that auto-derived id with the customers module's declared host — bridge the
 // legacy one for one minor version per BACKWARD_COMPATIBILITY.md §6.
@@ -107,6 +108,7 @@ export type SalesDocumentFormValues = {
   currencyCode: string
   channelId?: string | null
   customerEntityId?: string | null
+  customerDisplayName?: string | null
   customerEmail?: string | null
   shippingAddressId?: string | null
   billingAddressId?: string | null
@@ -385,7 +387,7 @@ function CustomerQuickCreate({ t, onCreated }: CustomerQuickCreateProps) {
                 onSubmit={(values) => handlePersonCreate(values)}
                 injectionSpotId={customersExtensionPoints.hosts.personForm.spotId}
                 legacyInjectionSpotId={CUSTOMER_QUICK_CREATE_LEGACY_INJECTION_SPOT_ID}
-                entityIds={[E.customers.customer_entity, E.customers.customer_person_profile]}
+                entityIds={['customers:customer_entity', 'customers:customer_person_profile']}
               />
             </div>
           </div>
@@ -421,7 +423,7 @@ function CustomerQuickCreate({ t, onCreated }: CustomerQuickCreateProps) {
                 onSubmit={(values) => handleCompanyCreate(values)}
                 injectionSpotId={customersExtensionPoints.hosts.companyForm.spotId}
                 legacyInjectionSpotId={CUSTOMER_QUICK_CREATE_LEGACY_INJECTION_SPOT_ID}
-                entityIds={[E.customers.customer_entity, E.customers.customer_company_profile]}
+                entityIds={['customers:customer_entity', 'customers:customer_company_profile']}
               />
             </div>
           </div>
@@ -457,6 +459,7 @@ type DocumentNumberFieldProps = CrudCustomFieldRenderProps & { t: Translator }
 
 type BillingAddressSectionFieldProps = CrudCustomFieldRenderProps & {
   t: Translator
+  customersEnabled: boolean
   addressesLoading: boolean
   addressOptions: AddressOption[]
   addressFormat: AddressFormatStrategy
@@ -464,6 +467,7 @@ type BillingAddressSectionFieldProps = CrudCustomFieldRenderProps & {
 
 type CustomerGroupComponentProps = CrudFormGroupComponentProps & {
   t: Translator
+  customersEnabled: boolean
   customers: CustomerOption[]
   setCustomers: React.Dispatch<React.SetStateAction<CustomerOption[]>>
   customerQuerySetter: React.MutableRefObject<((value: string) => void) | null>
@@ -554,13 +558,13 @@ function DocumentNumberField({ value, setValue, values, t }: DocumentNumberField
   )
 }
 
-function BillingAddressSectionField({ values, setFormValue, t, addressesLoading, addressOptions, addressFormat }: BillingAddressSectionFieldProps) {
+function BillingAddressSectionField({ values, setFormValue, t, customersEnabled, addressesLoading, addressOptions, addressFormat }: BillingAddressSectionFieldProps) {
   const formValues = (values ?? {}) as Partial<SalesDocumentFormValues>
   const updateValue = setFormValue ?? (() => {})
   const useCustom = formValues.useCustomBilling === true
   const selectedId = typeof formValues.billingAddressId === 'string' ? formValues.billingAddressId : ''
   const draft = (formValues.billingAddressDraft ?? {}) as AddressDraft
-  const customerRequired = !formValues.customerEntityId
+  const customerRequired = !customersEnabled || !formValues.customerEntityId
   const sameAsShipping = formValues.sameAsShipping !== false
   const shippingId = typeof formValues.shippingAddressId === 'string' ? formValues.shippingAddressId : null
   const shippingDraft = (formValues.shippingAddressDraft ?? {}) as AddressDraft
@@ -665,14 +669,15 @@ function BillingAddressSectionField({ values, setFormValue, t, addressesLoading,
                 hidePrimaryToggle
                 showPhoneField
                 showTaxIdField
+                addressTypesEnabled={customersEnabled}
               />
-              <SwitchField
+              {customersEnabled ? <SwitchField
                 containerClassName="col-span-2"
                 label={t('sales.documents.form.address.saveToCustomer', 'Save this address to the customer')}
                 flip
                 checked={formValues.saveBillingAddress === true}
                 onCheckedChange={(checked) => updateValue('saveBillingAddress', checked)}
-              />
+              /> : null}
             </div>
           ) : null}
         </>
@@ -681,20 +686,21 @@ function BillingAddressSectionField({ values, setFormValue, t, addressesLoading,
   )
 }
 
-function CustomerGroupComponent({ values, setValue, t, customers, setCustomers, customerQuerySetter, loadAddresses, loadCustomers, fetchCustomerEmail, resetAddressFormState }: CustomerGroupComponentProps) {
+function CustomerGroupComponent({ values, setValue, t, customersEnabled, customers, setCustomers, customerQuerySetter, loadAddresses, loadCustomers, fetchCustomerEmail, resetAddressFormState }: CustomerGroupComponentProps) {
   const emailValue = typeof values.customerEmail === 'string' ? values.customerEmail : ''
   const emailFieldId = React.useId()
+  const nameFieldId = React.useId()
   // The e-mail the form filled in from the picked customer. Clearing that customer takes
   // it away again, so the duplicate check does not offer the customer the user just removed.
   const autoFilledEmailRef = React.useRef<string | null>(null)
   const { duplicate, checking } = useEmailDuplicateCheck(emailValue, {
-    disabled: false,
+    disabled: !customersEnabled,
     debounceMs: 400,
     matchMode: 'prefix',
   })
   return (
     <div className="space-y-4">
-      <div className="space-y-3">
+      {customersEnabled && <div className="space-y-3">
         <LookupSelect
           value={typeof values.customerEntityId === 'string' ? values.customerEntityId : null}
           onChange={(next) => {
@@ -790,7 +796,17 @@ function CustomerGroupComponent({ values, setValue, t, customers, setCustomers, 
           emptyLabel={t('sales.documents.form.customer.empty', 'No customers found.')}
           selectedHintLabel={(id) => t('sales.documents.form.customer.selected', 'Selected customer: {{id}}', { id })}
         />
-      </div>
+      </div>}
+      {!customersEnabled ? (
+        <div className="space-y-2">
+          <Label htmlFor={nameFieldId}>{t('sales.documents.detail.customer', 'Customer')}</Label>
+          <Input
+            id={nameFieldId}
+            value={typeof values.customerDisplayName === 'string' ? values.customerDisplayName : ''}
+            onChange={(event) => setValue('customerDisplayName', event.target.value)}
+          />
+        </div>
+      ) : null}
       <div className="space-y-2">
         <Label htmlFor={emailFieldId}>{t('sales.documents.form.email.label', 'Send to')}</Label>
         <EmailInput
@@ -835,6 +851,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
   const canEditDocumentNumber = backendChromeReady && hasFeature(backendChrome?.grantedFeatures, 'sales.documents.number.edit')
   const { organizationId, tenantId } = useOrganizationScopeDetail()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
+  const customersEnabled = useModuleEnabled('customers') === true
   const [customers, setCustomers] = React.useState<CustomerOption[]>([])
   const [customerLoading, setCustomerLoading] = React.useState(false)
   const [channels, setChannels] = React.useState<ChannelOption[]>([])
@@ -867,7 +884,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
     loadingLabel: t('sales.documents.form.currency.loading', 'Loading currencies…'),
     manageTitle: t('sales.documents.form.currency.manage', 'Manage currency dictionary'),
   }), [t])
-  const { data: currencyDictionary, refetch: refetchCurrencyDictionary } = useCurrencyDictionary()
+  const { data: currencyDictionary, refetch: refetchCurrencyDictionary } = useCurrencyDictionary(customersEnabled)
 
   const fetchCurrencyOptions = React.useCallback(async (): Promise<DictionaryOption[]> => {
     try {
@@ -888,6 +905,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
   }, [currencyDictionary, refetchCurrencyDictionary])
 
   const loadCustomers = React.useCallback(async (query?: string) => {
+    if (!customersEnabled) return []
     setCustomerLoading(true)
     try {
       const params = new URLSearchParams({ page: '1', pageSize: '20' })
@@ -908,10 +926,11 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
     } finally {
       setCustomerLoading(false)
     }
-  }, [t])
+  }, [customersEnabled, t])
 
   const fetchCustomerEmail = React.useCallback(
     async (id: string, kindHint?: 'person' | 'company'): Promise<string | null> => {
+      if (!customersEnabled) return null
       try {
         const kind = kindHint ?? customers.find((item) => item.id === id)?.kind ?? null
         const endpoint = kind === 'company' ? '/api/customers/companies' : '/api/customers/people'
@@ -934,7 +953,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
         return null
       }
     },
-    [customers],
+    [customers, customersEnabled],
   )
 
   const loadChannels = React.useCallback(async (query?: string) => {
@@ -999,7 +1018,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
       addressAbortRef.current = null
     }
 
-    if (!customerId) {
+    if (!customersEnabled || !customerId) {
       setAddressesError(null)
       setAddressOptions([])
       setAddressesLoading(false)
@@ -1077,7 +1096,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
       }
     }
     return []
-  }, [addressFormat, t])
+  }, [addressFormat, customersEnabled, t])
 
   React.useEffect(() => {
     loadCustomers().catch(() => {})
@@ -1110,6 +1129,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
   }, [addressFormat])
 
   React.useEffect(() => {
+    if (!customersEnabled) return
     let cancelled = false
     async function fetchAddressFormat() {
       try {
@@ -1127,7 +1147,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [customersEnabled])
 
   const resetAddressFormState = React.useCallback(
     (updateValue: (key: string, value: unknown) => void) => {
@@ -1199,7 +1219,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
       label: t('sales.documents.form.currency', 'Currency'),
       type: 'custom',
       required: true,
-      component: ({ value, setValue }) => (
+      component: ({ value, setValue }) => customersEnabled ? (
         <DictionaryEntrySelect
           value={typeof value === 'string' ? value : undefined}
           onChange={(next) => setValue(next ?? '')}
@@ -1209,6 +1229,13 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
           selectClassName="w-full"
           sortOptions="none"
           labels={currencyLabels}
+        />
+      ) : (
+        <Input
+          aria-label={t('sales.documents.form.currency', 'Currency')}
+          value={typeof value === 'string' ? value : ''}
+          maxLength={3}
+          onChange={(event) => setValue(event.target.value.toUpperCase())}
         />
       ),
     },
@@ -1245,7 +1272,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
         const useCustom = formValues.useCustomShipping === true
         const selectedId = typeof formValues.shippingAddressId === 'string' ? formValues.shippingAddressId : ''
         const draft = (formValues.shippingAddressDraft ?? {}) as AddressDraft
-        const customerRequired = !formValues.customerEntityId
+        const customerRequired = !customersEnabled || !formValues.customerEntityId
         const customerId = typeof formValues.customerEntityId === 'string' ? formValues.customerEntityId : null
         return (
           <div className="space-y-3">
@@ -1302,14 +1329,15 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
                   hidePrimaryToggle
                   showPhoneField
                   showTaxIdField
+                  addressTypesEnabled={customersEnabled}
                 />
-                <SwitchField
+                {customersEnabled ? <SwitchField
                   containerClassName="col-span-2"
                   label={t('sales.documents.form.address.saveToCustomer', 'Save this address to the customer')}
                   flip
                   checked={formValues.saveShippingAddress === true}
                   onCheckedChange={(checked) => updateValue('saveShippingAddress', checked)}
-                />
+                /> : null}
               </div>
             ) : null}
             {addressesError && customerId ? (
@@ -1335,7 +1363,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
       id: 'billingAddressSection',
       label: '',
       type: 'custom',
-      component: (props) => <BillingAddressSectionField {...props} t={t} addressesLoading={addressesLoading} addressOptions={addressOptions} addressFormat={addressFormat} />,
+      component: (props) => <BillingAddressSectionField {...props} t={t} customersEnabled={customersEnabled} addressesLoading={addressesLoading} addressOptions={addressOptions} addressFormat={addressFormat} />,
     },
     {
       id: 'comments',
@@ -1365,6 +1393,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
     addressesLoading,
     canEditDocumentNumber,
     channelsEnabled,
+    customersEnabled,
     currencyLabels,
     defaultCurrency,
     organizationId,
@@ -1384,7 +1413,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
       title: '',
       column: 1,
       fields: [],
-      component: (ctx) => <CustomerGroupComponent {...ctx} t={t} customers={customers} setCustomers={setCustomers} customerQuerySetter={customerQuerySetter} loadAddresses={loadAddresses} loadCustomers={loadCustomers} fetchCustomerEmail={fetchCustomerEmail} resetAddressFormState={resetAddressFormState} />,
+      component: (ctx) => <CustomerGroupComponent {...ctx} t={t} customersEnabled={customersEnabled} customers={customers} setCustomers={setCustomers} customerQuerySetter={customerQuerySetter} loadAddresses={loadAddresses} loadCustomers={loadCustomers} fetchCustomerEmail={fetchCustomerEmail} resetAddressFormState={resetAddressFormState} />,
     },
     { id: 'channels-comments', title: '', column: 1, fields: channelsEnabled ? ['channelId', 'comments'] : ['comments'] },
     { id: 'currency', title: '', column: 2, fields: ['currencyCode'] },
@@ -1396,6 +1425,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
     canEditDocumentNumber,
     channelsEnabled,
     customers,
+    customersEnabled,
     fetchCustomerEmail,
     loadAddresses,
     loadCustomers,
@@ -1448,6 +1478,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
         Object.entries(safeValues).filter(([key]) => !key.startsWith('cf_') && !key.startsWith('cf:'))
       ) as SalesDocumentFormValues
       const documentKind: DocumentKind = base.documentKind === 'order' ? 'order' : 'quote'
+      const customerDisplayName = typeof base.customerDisplayName === 'string' ? base.customerDisplayName.trim() : ''
       const payload: Record<string, unknown> = {
         currencyCode: typeof base.currencyCode === 'string' && base.currencyCode.trim().length
           ? base.currencyCode.trim().toUpperCase()
@@ -1455,6 +1486,9 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
         customerEntityId: base.customerEntityId || undefined,
         comments: base.comments ?? undefined,
         metadata: base.customerEmail ? { customerEmail: base.customerEmail } : undefined,
+      }
+      if (!customersEnabled && customerDisplayName) {
+        payload.customerSnapshot = { customer: { displayName: customerDisplayName } }
       }
       payload.channelId = base.channelId || undefined
       if (canEditDocumentNumber) {
@@ -1505,7 +1539,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
       try {
         let shippingId = payload.shippingAddressId as string | undefined
         let billingId = payload.billingAddressId as string | undefined
-        if (base.customerEntityId && shippingSnapshot && base.saveShippingAddress) {
+        if (customersEnabled && base.customerEntityId && shippingSnapshot && base.saveShippingAddress) {
           const res = await createCrud<{ id?: string }>('customers/addresses', {
             entityId: base.customerEntityId,
             addressLine1: shippingSnapshot.addressLine1 ?? shippingSnapshot.name ?? 'Address',
@@ -1522,7 +1556,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
           })
           if (res?.result?.id) shippingId = res.result.id
         }
-        if (base.customerEntityId && billingSnapshot && base.saveBillingAddress) {
+        if (customersEnabled && base.customerEntityId && billingSnapshot && base.saveBillingAddress) {
           const res = await createCrud<{ id?: string }>('customers/addresses', {
             entityId: base.customerEntityId,
             addressLine1: billingSnapshot.addressLine1 ?? billingSnapshot.name ?? 'Address',
@@ -1562,7 +1596,7 @@ export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind
         throw createCrudFormError(t('sales.documents.form.errors.submit', 'Failed to create document.'))
       }
     },
-    [canEditDocumentNumber, onCreated, t],
+    [canEditDocumentNumber, customersEnabled, onCreated, t],
   )
 
   const cancelHref = initialKind === 'order' ? '/backend/sales/orders' : '/backend/sales/quotes'

@@ -1,6 +1,5 @@
 "use client"
 
-import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
 import Link from 'next/link'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -33,6 +32,7 @@ import { Skeleton } from '@open-mercato/ui/primitives/skeleton'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
@@ -311,8 +311,8 @@ function ScopedDealsTimelineBoard({
   const queryClient = useQueryClient()
   const isNarrowViewport = useIsMobile()
   const activeOrgId = useCurrentOrganization()?.id ?? null
-  const currentUserId = useCurrentUserId()
   const staffEnabled = useModuleEnabled('staff') === true
+  const currentUserId = useCurrentUserId()
   const todayKey = React.useMemo(() => toUtcDateKey(new Date()) ?? '', [])
   const { bucket, groupBy, filters } = state
   const fromKey = resolveTimelineFrom(state, todayKey)

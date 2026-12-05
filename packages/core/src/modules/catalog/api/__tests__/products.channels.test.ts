@@ -1,6 +1,7 @@
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CatalogOffer } from '../../data/entities'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
+import { salesCatalogCommerceLookup } from '@open-mercato/core/modules/sales/services/salesCatalogCommerceLookup'
 import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 
 const mockMakeCrudRoute = jest.fn((_config: unknown) => ({ metadata: {}, GET: jest.fn(), POST: jest.fn(), PUT: jest.fn(), DELETE: jest.fn() }))
@@ -34,8 +35,7 @@ describe('catalog product offer channel labels', () => {
   afterEach(() => jest.restoreAllMocks())
 
   async function listProducts(salesEnabled: boolean, channelId = 'channel-1') {
-    const has = jest.fn().mockReturnValue(salesEnabled)
-    const em = { getMetadata: () => ({ has }) }
+    const em = {}
     const resolvePriceMany = jest.fn().mockResolvedValue([null])
     mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
       if (entity === CatalogOffer) return [{ id: 'offer-1', product: 'product-1', channelId, title: 'Offer', isActive: true }]
@@ -46,7 +46,13 @@ describe('catalog product offer channel labels', () => {
       return []
     })
     const ctx = {
-      container: { resolve: (key: string) => key === 'em' ? { fork: () => em } : { resolvePriceMany } },
+      container: {
+        resolve: (key: string) => {
+          if (key === 'em') return { fork: () => em }
+          if (key === 'catalogCommerceLookup') return salesEnabled ? salesCatalogCommerceLookup : undefined
+          return { resolvePriceMany }
+        },
+      },
       auth: { tenantId: 'tenant-1', orgId: 'auth-org' },
       selectedOrganizationId: 'selected-org',
       organizationIds: ['selected-org', 'other-org'],
@@ -54,7 +60,7 @@ describe('catalog product offer channel labels', () => {
     } as unknown as CrudCtx
     const payload: { items: Product[] } = { items: [{ id: 'product-1' }] }
     await afterList(payload, ctx)
-    return { payload, has, resolvePriceMany }
+    return { payload, resolvePriceMany }
   }
 
   it('keeps offers and pricing readable without SalesChannel metadata', async () => {
@@ -80,19 +86,17 @@ describe('catalog product offer channel labels', () => {
   })
 
   it('does not query channels for offers without a channel identifier', async () => {
-    const { payload, has } = await listProducts(false, '')
+    const { payload } = await listProducts(false, '')
     expect(payload.items[0].offers).toHaveLength(1)
     expect(payload.items[0].channelIds).toEqual([])
-    expect(has).not.toHaveBeenCalled()
     expect(mockFindWithDecryption.mock.calls.some(([, entity]) => entity === SalesChannel)).toBe(false)
   })
 
   it('follows the module registry over entity metadata when the registry is bootstrapped', async () => {
     jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
     const isModuleEnabled = jest.spyOn(enabledModulesRegistry, 'isModuleEnabled').mockReturnValue(true)
-    const { payload, has } = await listProducts(true)
+    const { payload } = await listProducts(true)
     expect(isModuleEnabled).toHaveBeenCalledWith('sales')
-    expect(has).not.toHaveBeenCalled()
     expect(payload.items[0].offers).toEqual([expect.objectContaining({ channelName: 'Web store', channelCode: 'web' })])
   })
 })

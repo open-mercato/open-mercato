@@ -9,6 +9,7 @@ import type {
 import type { LoadedInjectionSpotWidget } from '../InjectionSpot'
 
 const loadInjectionWidgetsForSpotMock = jest.fn()
+const loadConfiguredFormWidgetsForSpotMock = jest.fn()
 const loadInjectionDataWidgetsForSpotMock = jest.fn()
 const onLoadVisibleMock = jest.fn()
 const onLoadHiddenMock = jest.fn()
@@ -24,6 +25,7 @@ jest.mock('@open-mercato/shared/modules/widgets/injection-loader', () => ({
   isInjectionRegistryReady: () => true,
   subscribeToInjectionRegistryChanges: () => () => {},
   loadInjectionWidgetsForSpot: (...args: unknown[]) => loadInjectionWidgetsForSpotMock(...args),
+  loadConfiguredFormWidgetsForSpot: (...args: unknown[]) => loadConfiguredFormWidgetsForSpotMock(...args),
   loadInjectionDataWidgetsForSpot: (...args: unknown[]) => loadInjectionDataWidgetsForSpotMock(...args),
 }))
 
@@ -40,7 +42,7 @@ jest.mock('../WidgetSharedState', () => ({
   getWidgetSharedState: () => ({}),
 }))
 
-import { InjectionSpot, useInjectionSpotEvents } from '../InjectionSpot'
+import { InjectionSpot, useInjectionSpotEvents, useInjectionWidgets } from '../InjectionSpot'
 import { useInjectionDataWidgets } from '../useInjectionDataWidgets'
 
 const SPOT_ID = 'data-table:test.widgets:toolbar'
@@ -114,9 +116,21 @@ describe('Injection widget feature gating', () => {
   beforeEach(() => {
     setGrantedFeatures([])
     loadInjectionWidgetsForSpotMock.mockReset()
+    loadConfiguredFormWidgetsForSpotMock.mockReset()
     loadInjectionDataWidgetsForSpotMock.mockReset()
     onLoadVisibleMock.mockReset()
     onLoadHiddenMock.mockReset()
+  })
+
+  it('surfaces failures loading a configured widget when the host requires it', async () => {
+    loadConfiguredFormWidgetsForSpotMock.mockRejectedValueOnce(new Error('Widget chunk unavailable'))
+
+    const { result } = renderHook(() => useInjectionWidgets(SPOT_ID, { requireConfiguredWidgets: true }))
+
+    expect(result.current.loading).toBe(true)
+    await waitFor(() => expect(result.current).toEqual({ widgets: [], loading: false, error: 'Widget chunk unavailable' }))
+    expect(loadConfiguredFormWidgetsForSpotMock).toHaveBeenCalledWith(SPOT_ID, 'render')
+    expect(loadInjectionWidgetsForSpotMock).not.toHaveBeenCalled()
   })
 
   it('does not render or load component widgets when metadata features are missing', async () => {

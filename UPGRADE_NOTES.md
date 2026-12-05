@@ -19,6 +19,23 @@ Phase 1 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. N
 
 **Deprecated key getters (module authors).** `TenantDataEncryptionService.getDek()` and `createDek()` are `@deprecated`; the `KmsService.getTenantDek()`/`createTenantDek()` members are marked "do not call directly". All keep today's results until at least 0.14.0. Decrypt with `getReadDeks(keyId)` (or `resolveReadDeks(kms, keyId)`), trying each key in order; choose the key a write seals under with `getWriteDek(keyId)` (or `resolveWriteDek(kms, keyId, { createIfMissing })`). A custom `KmsService` may add the optional `getTenantReadDeks(tenantId)` to offer more read keys; without it only `getTenantDek` is used. A KMS that adds it should also implement `getCachedTenantDek(tenantId)`: integration credentials report a blob no key opens as `undecryptable` (re-enter in the form) only when that method returns the current key, and as `no-dek` (503) otherwise. `resolveTenantWriteDek` is consulted only by the `resolveWriteDek(kms, …)` helper in this release; `getWriteDek` keeps the legacy selection until the strict write resolver ships. New additive members: `TenantDataEncryptionService.getCurrentReadDek(keyId)` (the first read key, without listing the others), the `DecryptStatus` type and optional `status` arguments on `decryptEntityPayload`, `decryptIndexDocForSearch`, `decryptIndexDocCustomFields` and `DecryptCustomFieldOptions`. A replacement encryption service registered in DI should implement `getReadDeks` and `getWriteDek` (optionally `getCurrentReadDek`). One that only implements the deprecated `getDek()` keeps working until at least 0.14.0: custom-field, custom-entity, audit-log, contact-lookup, lookup-rehash and web-search secret paths fall back to that single key, so they cannot open values sealed under any other key. Saving web-search adapter settings fails when the enabled service has neither `getWriteDek` nor `getDek` (the secret was stored in plaintext before). A subclass that overrides `getDek()` is still used by entity-field encryption and decryption and by `getReadDeks()`, `getWriteDek()` and `getCurrentReadDek()`.
 
+## WMS inventory and optional Sales fulfillment (#5260)
+
+The `wms-inventory` starter enables Catalog and WMS for warehouse, receiving, stock and reservation operations. The `wms` and Classic starters include `wms_sales` for order assignment and automatic stock reservation and `wms_customers` for ASN vendor validation and labels.
+
+For existing apps, regenerate after the upgrade. A compatibility bridge enables each integration for at least one minor release when its corresponding built-in Core modules are enabled. An explicit conditional registration with a false condition keeps that integration disabled. To make the configuration explicit before that bridge is retired, add the applicable registrations to the `enabledModules` array in `src/modules.ts`:
+
+```ts
+{ id: 'wms_sales', from: '@open-mercato/core' },
+{ id: 'wms_customers', from: '@open-mercato/core' },
+```
+
+`wms_sales` requires WMS, Sales, and Catalog. `wms_customers` requires WMS and Customers. The integrations preserve existing warehouse assignments and the WMS Sales-order endpoints. Existing widget overrides continue to use `wms:order-items-stock-column:widget` and `wms:sales-order-stock-context:widget`, including overrides that disable a widget. Sales can also run with document snapshots when Customers is absent. Modules that require Customers at runtime must declare their own Customers dependency.
+
+When upgrading ejected Catalog or Sales source, synchronize the channel ACL declarations with the current Core modules. Keep one declaration for each existing `sales.channels.view` and `sales.channels.manage` feature with `module: 'sales'`. Ejected Sales source also needs the current catalog commerce lookup contribution to supply channel and tax data to Catalog.
+
+See the [standalone WMS specification](.ai/specs/2026-11-30-wms-standalone-inventory.md) for the supported combinations and verification plan.
+
 <a id="fail-closed-read-scope-audit-logs"></a>
 
 ## Audit-log reads take a required `ReadScope`; `list` / `count` deprecated
@@ -745,7 +762,8 @@ Production installs seed sample portal accounts only when provided a private `OM
 
 ## `ecommerce` treats `customer_groups` and `customer_accounts` as optional peers (#9196)
 
-`ecommerce` now declares `requires: ['catalog', 'sales']`. With `customer_groups` disabled,
+`ecommerce` declares `requires: ['catalog', 'sales', 'customers']`. The Customers requirement was previously inherited through Sales.
+With `customer_groups` disabled,
 storefront buyer context falls back to channel-only pricing and assortment (no group terms,
 no purchase on account, no approval threshold). With `customer_accounts` disabled, hostname
 routing returns 404, and slug-based storefront requests require `OM_ECOMMERCE_DEV_STORE_SLUG=true`.

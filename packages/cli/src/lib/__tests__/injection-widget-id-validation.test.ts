@@ -1,8 +1,14 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript-js'
+import { applyInjectionWidgetOverridesToEntries, applyInjectionWidgetOverridesToTables } from '@open-mercato/shared/modules/overrides'
+import type { ModuleInjectionWidgetEntry } from '@open-mercato/shared/modules/registry'
+import { injectionTable } from '../../../../core/src/modules/wms_sales/widgets/injection-table'
 import { createInjectionWidgetsExtension } from '../generators/extensions/injection-widgets'
 import type { ModuleScanContext } from '../generators/extension'
+import { resolveModuleFile } from '../generators/scanner'
 
 // A widget's `metadata.id` and the `widgetId` that mounts it are two hand-typed literals in two
 // different files. Nothing linked them, so a typo in either failed silently — the widget was never
@@ -181,4 +187,51 @@ describe('injection widget id reconciliation at generate time', () => {
   it('stays silent for a module with no injection widgets and no table', () => {
     expect(runGenerate([makeModule('delta', [], [])])).toEqual([])
   })
+})
+
+it.each([
+  ['sales-order-stock-context', 'sales.document.detail.order:details'],
+  ['order-items-stock-column', 'data-table:sales.order.items:columns'],
+])('keeps WMS registry-key overrides for the moved %s widget', (widgetName, spotId) => {
+  const moduleDir = path.resolve(__dirname, '../../../../core/src/modules/wms_sales')
+  const extension = createInjectionWidgetsExtension()
+  extension.scanModule({
+    ...makeModule('wms_sales', [], []),
+    roots: { appBase: path.join(tmpRoot, 'app'), pkgBase: moduleDir },
+    imps: { appBase: '@/modules/wms_sales', pkgBase: '@open-mercato/core/modules/wms_sales' },
+    resolveModuleFile,
+  })
+
+  const source = extension.generateOutput().get('injection-widgets.generated.ts') ?? ''
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const generated: { injectionWidgetEntries?: ModuleInjectionWidgetEntry[] } = {}
+  runInNewContext(compiled.outputText, { exports: generated })
+  const entries = generated.injectionWidgetEntries ?? []
+  const legacyKey = `wms:${widgetName}:widget`
+  const widgetId = `wms.injection.${widgetName}`
+  expect(entries.filter((entry) => entry.widgetId === widgetId)).toEqual([
+    expect.objectContaining({ key: legacyKey, moduleId: 'wms_sales' }),
+  ])
+  expect(source).toContain(`@open-mercato/core/modules/wms_sales/widgets/injection/${widgetName}/widget`)
+
+  const disabled = { [legacyKey]: null }
+  const remaining = applyInjectionWidgetOverridesToEntries(entries, disabled)
+  expect(remaining).toHaveLength(1)
+  expect(remaining[0].widgetId).not.toBe(widgetId)
+  const [filteredTable] = applyInjectionWidgetOverridesToTables(
+    [{ moduleId: 'wms_sales', table: injectionTable }], disabled, entries,
+  )
+  expect(filteredTable.table).not.toHaveProperty([spotId])
+  expect(Object.keys(filteredTable.table)).toHaveLength(1)
+
+  const replacement: ModuleInjectionWidgetEntry = {
+    key: legacyKey,
+    widgetId,
+    moduleId: 'wms',
+    source: 'app',
+    loader: jest.fn(),
+  }
+  expect(applyInjectionWidgetOverridesToEntries(entries, { [legacyKey]: replacement })).toContain(replacement)
 })

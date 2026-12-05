@@ -5,6 +5,7 @@ import * as React from 'react'
 import { act, render, waitFor } from '@testing-library/react'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { extensionSpotChildId } from '@open-mercato/shared/modules/widgets/extension-points'
+import { registerEnabledModuleIds } from '@open-mercato/shared/modules/widgets/injection-loader'
 import { extensionPoints as customersExtensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 
 jest.setTimeout(20000)
@@ -180,6 +181,7 @@ async function renderQuickCreateDialogs(): Promise<{
 describe('SalesDocumentForm customer quick-create injection hosts', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    registerEnabledModuleIds(['customers', 'sales'])
     mockApiCall.mockResolvedValue({ ok: true, result: { items: [], number: 'ORD-001' } })
   })
 

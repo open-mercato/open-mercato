@@ -18151,12 +18151,12 @@
   },
   {
     "id": "OMH-202",
-    "title": "Keep stock counts per warehouse honest and hold goods for confirmed orders without a new module",
+    "title": "Use installed warehouse stock, order reservations, and vendor checks",
     "family": "architecture",
     "mode": "analysis",
     "evaluationKind": "routing",
     "risk": "medium",
-    "prompt": "In a freshly scaffolded standalone Open Mercato app, the operations team keeps stock for two storage sites in a spreadsheet: how much of each product sits in which aisle, how much is already promised to confirmed orders, and what has been received, moved, or counted since the last check. They also want a heads-up when an item drops below the level they consider safe. Decide the smallest safe design against what the installed modules already provide, say how that capability is turned on for this application, keep tenant and organization boundaries intact, state the access-control posture for viewing counts versus adjusting them, and identify the smallest relevant validation. Do not model your own stock, location, or reservation tables before establishing whether an installed module already owns this capability.",
+    "prompt": "Two teams are scaffolding separate Open Mercato apps. Both need stock by aisle at two storage sites, a record of receipts, moves and counts, and low-stock alerts. The second team also needs to reserve stock when an order is confirmed and validate and display the vendor from its company directory on an advance shipment notice. Use the installed module fact sheets to identify which modules each app needs to enable and what happens if it leaves the order reservation or vendor lookup integration off. Keep tenant and organization boundaries intact, state which permissions control viewing counts versus adjusting them, and identify the smallest relevant validation. Check installed capabilities before designing new tables for stock, locations, or reservations.",
     "tags": [
       "architecture",
       "module-facts",
@@ -18190,13 +18190,16 @@
         "AGENTS.md",
         ".ai/guides/architecture.md",
         ".ai/skills/om-help/SKILL.md",
-        ".ai/guides/modules/wms/index.md"
+        ".ai/guides/modules/wms/index.md",
+        ".ai/guides/modules/wms_sales/index.md",
+        ".ai/guides/modules/wms_customers/index.md"
       ],
       "allowedExtra": [
         ".ai/guides/contracts.md",
         ".ai/guides/modules/catalog/index.md",
         ".ai/guides/modules/sales/index.md",
-        ".ai/skills/om-data-model-design/SKILL.md"
+        ".ai/guides/modules/wms_sales/owned-contract-module-metadata.md",
+        ".ai/guides/modules/wms_customers/owned-contract-module-metadata.md"
       ],
       "forbidden": [
         ".env*",

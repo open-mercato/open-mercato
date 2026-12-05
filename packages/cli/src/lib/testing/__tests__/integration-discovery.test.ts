@@ -16,6 +16,7 @@ describe('integration discovery', () => {
     'OM_TEST_DISCOVERY_AI_KEY',
     'OM_TEST_DISCOVERY_FALLBACK_AI_KEY',
     'OM_TEST_DISCOVERY_REQUIRED_KEY',
+    'OM_TEST_DISCOVERY_WMS_SALES',
     'OM_TEST_APP_ROOT',
     'OM_INTEGRATION_APP_ONLY',
     'OM_INTEGRATION_SKIP_METADATA_FILTERS',
@@ -252,6 +253,36 @@ describe('integration discovery', () => {
     ])
   })
 
+  it('selects WMS fulfillment tests using legacy inference and the active connector gate', async () => {
+    const testPath = 'packages/core/src/modules/wms_sales/__integration__/TC-WMS-FULFILLMENT.spec.ts'
+    await writeTestFile(tempRoot, testPath, "export const integrationMeta = { dependsOnModules: ['catalog', 'wms', 'wms_sales', 'sales'] }\n")
+    const core = 'standalone-app/node_modules/@open-mercato/core'
+    await writeTestFile(tempRoot, `${core}/package.json`, '{"name":"@open-mercato/core"}')
+    await writeTestFile(tempRoot, `${core}/dist/modules/wms_sales/index.js`)
+    const config = 'standalone-app/src/modules.ts'
+    const select = () => discoverIntegrationSpecFiles(tempRoot, path.join(tempRoot, '.ai', 'qa', 'tests')).map(({ path }) => path)
+    process.env.OM_TEST_APP_ROOT = path.join(tempRoot, 'standalone-app')
+
+    const legacyConfig = "export const enabledModules = [{ id: 'catalog' }, { id: 'wms' }, { id: 'sales' }]\n"
+    await writeTestFile(tempRoot, config, legacyConfig)
+    expect(select()).toContain(testPath)
+
+    await writeTestFile(tempRoot, config, [
+      "import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'",
+      legacyConfig,
+      'const enableFulfillment = parseBooleanWithDefault(process.env.OM_TEST_DISCOVERY_WMS_SALES, false)',
+      "if (enableFulfillment) enabledModules.push({ id: 'wms_sales' })",
+    ].join('\n'))
+    process.env.OM_TEST_DISCOVERY_WMS_SALES = 'false'
+    expect(select()).not.toContain(testPath)
+
+    process.env.OM_TEST_DISCOVERY_WMS_SALES = 'true'
+    expect(select()).toContain(testPath)
+
+    await writeTestFile(tempRoot, config, "export const enabledModules = [{ id: 'catalog' }, { id: 'wms' }]\n")
+    expect(select()).not.toContain(testPath)
+  })
+
   it('skips standalone specs whose owning module the OM_TEST_APP_ROOT app does not ship', async () => {
     for (const moduleId of ['catalog', 'ecommerce', 'record_locks_probe', 'official_probe']) {
       await writeTestFile(tempRoot, `packages/core/src/modules/${moduleId}/index.ts`)
@@ -295,7 +326,7 @@ describe('integration discovery', () => {
     ])
   })
 
-  it('keeps conditional enabledModules pushes out of standalone dependency filtering', async () => {
+  it('excludes inactive conditional enabledModules pushes from standalone dependency filtering', async () => {
     await writeTestFile(tempRoot, 'packages/core/src/modules/sales/index.ts')
     await writeTestFile(
       tempRoot,
@@ -306,7 +337,7 @@ describe('integration discovery', () => {
     await writeTestFile(
       tempRoot,
       'standalone-app/src/modules.ts',
-      "export const enabledModules = [{ id: 'sales', from: '@open-mercato/core' }]\nif (process.env.FLAG) enabledModules.push({ id: 'gated_probe', from: '@app' })\n",
+      "export const enabledModules = [{ id: 'sales', from: '@open-mercato/core' }]\nif (false) enabledModules.push({ id: 'gated_probe', from: '@app' })\n",
     )
     process.env.OM_TEST_APP_ROOT = path.join(tempRoot, 'standalone-app')
 

@@ -9,6 +9,7 @@ import { runWithCacheTenant } from '@open-mercato/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { buildRecordTag } from '@open-mercato/shared/lib/crud/cache'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import {
   backfillDealLossReasonDictionary as backfillDealLossReasonDictionaryFromCustomers,
   type BackfillDealLossReasonDictionaryResult as CustomersBackfillDealLossReasonDictionaryResult,
@@ -177,7 +178,12 @@ export { normalizeDictionaryValue, sanitizeDictionaryColor, sanitizeDictionaryIc
  * owned by `customers`; import `backfillDealLossReasonDictionary` from
  * `@open-mercato/core/modules/customers/lib/dealLossReasons`.
  */
-export const backfillDealLossReasonDictionary = backfillDealLossReasonDictionaryFromCustomers
+export const backfillDealLossReasonDictionary: typeof backfillDealLossReasonDictionaryFromCustomers = async (em, scope) => {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('customers')) {
+    throw new Error('[internal] Customers must be enabled to backfill deal loss reasons.')
+  }
+  return backfillDealLossReasonDictionaryFromCustomers(em, scope)
+}
 
 /**
  * @deprecated Since 0.10.0, removal no earlier than 0.12.0. Import
