@@ -78,6 +78,7 @@ const crud = makeCrudRoute({
       catalogVariantId: 'catalog_variant_id',
       default_uom: 'default_uom',
       defaultUom: 'default_uom',
+      default_strategy: 'default_strategy',
     },
     buildFilters: async (query) => {
       const filters: Record<string, unknown> = {}
