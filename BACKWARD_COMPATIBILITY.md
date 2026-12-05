@@ -600,7 +600,7 @@ STABLE: message attachments require participant access. A bridge leaks private f
 
 ## 2026-11-25 — #9140
 
-STABLE portal URLs/lookup via unique slugs. Fix links/cache. Rollback keeps renames. Named waiver due. [Guide](UPGRADE_NOTES.md#organization-portal-slugs-are-globally-unique-9140).
+STABLE portal URLs/lookup: unique slugs. Fix links/cache. Rollback keeps renames. Named waiver due. [Guide][up].
 
 ## 2026-12-03 — #11582
 
