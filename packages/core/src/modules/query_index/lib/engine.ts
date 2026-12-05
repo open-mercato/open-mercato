@@ -20,6 +20,7 @@ import { readCoverageSnapshot, refreshCoverageSnapshot } from './coverage'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { decryptIndexDocCustomFields } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { canResolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { decryptCustomEntityDocument, isCustomEntityDocumentCiphertext } from '@open-mercato/shared/lib/encryption/customEntityDoc'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
@@ -51,6 +52,7 @@ import {
 import { resolveSearchConfig, type SearchConfig } from '@open-mercato/shared/lib/search/config'
 import { isEncryptedLikeField, resolveEncryptedLikeFieldSet } from '@open-mercato/shared/lib/query/engine'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   createSearchTokenAvailability,
   isSearchFilterOp,
@@ -76,6 +78,7 @@ import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/l
 import { resolveCfDefIndexOrgCandidates } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createDefinitionsCacheTags } from '@open-mercato/core/modules/entities/api/definitions.cache'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
@@ -91,6 +94,27 @@ const phoneCallLiteralSearchFields = ['external_call_id', 'external_conversation
 function customDocumentValue(row: Record<string, unknown>, field: string): unknown {
   const bare = field.replace(/^cf[:_]/, '')
   return row[field] ?? row[`cf_${bare.replace(/[^a-zA-Z0-9_]/g, '_')}`] ?? row[`cf:${bare}`] ?? row[bare]
+}
+
+const SEALED_DOCUMENT_SERVICE_ERROR_CODE = 'query_index.custom_entity_document_service_incompatible'
+
+/**
+ * A custom-entity document is opened with the tenant's read keys (`getReadDeks`, or the single
+ * `getDek` key of an older replacement), so an encryption
+ * service that offers neither leaves every protected value sealed. Returning those values would
+ * hand ciphertext to the caller as if it were the field's content, so the query fails instead. A
+ * service that reports encryption as switched off is exempt: sealed values are that state's
+ * expected reading.
+ */
+function createSealedDocumentServiceError(entity: string): Error {
+  const error = new Error('[internal] QueryEngine: tenantEncryptionService cannot open custom entity documents because it does not implement isEnabled() and either getReadDeks() or getDek()')
+  logger.error('Custom entity documents stay sealed: the registered tenantEncryptionService does not implement isEnabled() and either getReadDeks() or getDek()', { entity })
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'query_index', code: SEALED_DOCUMENT_SERVICE_ERROR_CODE, attributes: { entity } })
+  } catch (telemetryError) {
+    logger.warn('Failed to report an incompatible tenantEncryptionService', { entity, err: telemetryError })
+  }
+  return error
 }
 
 function assertCustomDocumentPlaintext(actual: unknown): void {
@@ -1564,6 +1588,7 @@ export class HybridQueryEngine implements QueryEngine {
             const decrypted = await decrypt(entity, next, decision.tenantId, decision.organizationId, { em: this.em })
             next = { ...next, ...decrypted }
           } catch (err) {
+            if (isEncryptionUnavailableError(err)) throw err
             logger.error('Error decrypting entity payload', { err })
           }
         }
@@ -1580,7 +1605,9 @@ export class HybridQueryEngine implements QueryEngine {
               next, cfScope, encSvc as any, dekKeyCache,
               resolveKinds(cfScope.organizationId, cfScope.tenantId),
             )
-          } catch { /* keep next as-is */ }
+          } catch (err) {
+            if (isEncryptionUnavailableError(err)) throw err
+          }
         }
         return next
       }
@@ -2450,8 +2477,8 @@ export class HybridQueryEngine implements QueryEngine {
 
     const normalizedFilters = normalizeFilters(opts.filters)
     const encryptionService = resolveDecryptEnabled(opts) ? this.getEncryptionService() : null
-    const documentEncryptionService = encryptionService && 'getDek' in encryptionService
-      && typeof encryptionService.getDek === 'function' && typeof encryptionService.isEnabled === 'function'
+    const documentEncryptionService = encryptionService && typeof encryptionService.isEnabled === 'function'
+      && canResolveServiceReadDeks(encryptionService as TenantKeyService)
       ? encryptionService as TenantDataEncryptionService
       : null
     const definitions = encryptionService ? await this.resolveCustomFieldDefs([entity], opts.tenantId, true) : []
@@ -2655,6 +2682,18 @@ export class HybridQueryEngine implements QueryEngine {
     const page = opts.page?.page ?? 1
     const pageSize = opts.page?.pageSize ?? 20
 
+    const serviceReportsDisabled = (): boolean =>
+      typeof encryptionService?.isEnabled === 'function' && encryptionService.isEnabled() === false
+    let sealedDocumentServiceError: Error | null = null
+    const assertDocumentOpened = (doc: Record<string, unknown>): void => {
+      if (documentEncryptionService || !encryptedKeys.size) return
+      const sealed = Object.entries(doc).some(([key, value]) => isProtected(key)
+        && (isCustomEntityDocumentCiphertext(value) || (Array.isArray(value) && value.some(isCustomEntityDocumentCiphertext))))
+      if (!sealed || serviceReportsDisabled()) return
+      sealedDocumentServiceError ??= createSealedDocumentServiceError(entity)
+      throw sealedDocumentServiceError
+    }
+
     const decryptRow = async (item: Record<string, unknown>): Promise<Record<string, unknown>> => {
       let next = item
       if (encryptionService) {
@@ -2668,6 +2707,7 @@ export class HybridQueryEngine implements QueryEngine {
         if (decision.decrypt) {
           const fields = Object.entries(resolveKinds(decision.organizationId, decision.tenantId)).map(([key, kind]) => ({ key, kind, encrypted: encryptedKeys.has(key) }))
           next = await decryptCustomEntityDocument(item, fields, decision.tenantId, documentEncryptionService)
+          assertDocumentOpened(next)
         }
       }
       const projected = { ...next }

@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { resolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -80,7 +81,7 @@ export async function findPeopleByAddresses(
 const INBOUND_EMAIL_CONTACT_PAGE_SIZE = 100
 const logger = createLogger('customers').child({ component: 'inbound-email-contact-lookup' })
 
-type ContactEmailEncryption = Pick<TenantDataEncryptionService, 'isEnabled' | 'getEncryptedFieldNames' | 'getDek'>
+type ContactEmailEncryption = Pick<TenantDataEncryptionService, 'getEncryptedFieldNames'> & TenantKeyService
 
 type ContactScope = { tenantId: string; organizationId: string | null }
 
@@ -136,11 +137,11 @@ async function loadInboundEmailContacts(
     for (const person of people) {
       if (isEncryptedPayloadShape(person.primaryEmail)) {
         if (unreadableCount === 0) {
-          const fields = encryption?.isEnabled()
-            ? await encryption.getEncryptedFieldNames('customers:customer_entity', scope.tenantId, scope.organizationId, { em })
+          const fields = encryption
+            ? await encryption.getEncryptedFieldNames('customers:customer_entity', scope.tenantId, scope.organizationId, { em, ignoreRuntimeHealth: true })
             : []
           const hasEmailPolicy = fields.includes('primary_email') || fields.includes('primaryEmail')
-          if (!hasEmailPolicy || !(await encryption?.getDek(scope.tenantId))) {
+          if (!hasEmailPolicy || !encryption || !(await resolveServiceReadDeks(encryption, scope.tenantId)).length) {
             throw new Error('[internal] CRM contact email decryption is unavailable')
           }
           firstUnreadablePersonId = person.id

@@ -893,6 +893,11 @@ jobs:
         # scripts/logger-console-allowlist.json.
         run: yarn logger:check-console:ci
 
+      - name: Guard against client-side telemetry runtime reporting
+        # The browser registers no telemetry runtime, so a "use client" file calling
+        # getTelemetryRuntime()?.reportError silently drops the error.
+        run: yarn telemetry:check-client
+
   # ── Design showcase ─────────────────────────────────────────────────────────
   # apps/design is a statically exported Next.js app that reads packages/ui,
   # packages/core and packages/shared from source. The Mercato build never

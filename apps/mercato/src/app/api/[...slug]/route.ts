@@ -6,6 +6,7 @@ import { crudFormSectionsPrivateHeaders, crudFormSectionsResolvePath } from '@op
 import { NextResponse, type NextRequest } from 'next/server'
 import { findApiRouteManifestMatch, getApiRouteManifests, registerApiRouteManifests, type ApiRouteBeforeAuth, type HttpMethod } from '@open-mercato/shared/modules/registry'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { ENCRYPTION_UNAVAILABLE_ERROR_KEY, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiRouteFacades } from '@/.mercato/generated/api-route-shards.generated'
 import { attachTrustedAuthContext, resolveAuthFromRequestDetailed, shareDispatcherAuthResolution } from '@open-mercato/shared/lib/auth/server'
@@ -760,7 +761,12 @@ async function routeAdmittedRequest(
       // decision — so it is answered with its own status and body here rather than
       // funnelled through the 5xx path below.
       if (isCrudHttpError(error)) {
-        const response = NextResponse.json(error.body, { status: error.status })
+        const response = isEncryptionUnavailableError(error)
+          ? NextResponse.json(
+            { ...error.body, error: t(ENCRYPTION_UNAVAILABLE_ERROR_KEY, 'Service temporarily unavailable') },
+            { status: error.status, headers: error.headers },
+          )
+          : NextResponse.json(error.body, { status: error.status })
         await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
           ...receivedPayload,
           status: response.status,

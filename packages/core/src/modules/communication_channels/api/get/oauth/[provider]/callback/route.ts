@@ -299,6 +299,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       userId: auth.sub as string,
       scope: { tenantId: statePayload.tenantId, organizationId: statePayload.organizationId ?? null },
       adoptUnidentifiedChannel: Boolean(externalIdentifier),
+      initialChannelState: exchange.initialChannelState,
     })
   } catch (err) {
     // Same mailbox already connected via another provider — don't create a second
