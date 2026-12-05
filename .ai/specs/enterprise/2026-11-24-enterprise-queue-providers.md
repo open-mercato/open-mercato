@@ -336,4 +336,4 @@ Phase 2 builds on the stock strategy registry from phase 1. The four commercial 
 - 2026-11-24 — Clarified Pub/Sub dead-letter guarantees and added cutover checks for resolved built-in queue resources.
 - 2026-11-26 — Adopted explicit app registry configuration and shared early bootstrap for infrastructure providers.
 - 2026-11-26 — Scheduled extraction of local and BullMQ into default npm packages, with existing resource and factory compatibility gates.
-- 2026-12-05 — Clarified that "payload-free" failure logs and telemetry mean the external worker never logs the envelope or payload itself. The handler's error (class, message, stack) is logged and reported as thrown, matching the local and BullMQ providers (#11712).
+- 2026-12-05 — Clarified that "payload-free" failure logs and telemetry mean the external worker never logs the envelope or payload itself. The worker logs the handler error's class, message and stack, without its other properties or `cause`, and passes the thrown error to the telemetry error reporter (#11712).

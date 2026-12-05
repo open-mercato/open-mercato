@@ -268,16 +268,26 @@ test('logs one line per delivery outcome and reports the handler error without l
     expect(logger.error).not.toHaveBeenCalled()
     expect(reportError).not.toHaveBeenCalled()
 
-    const failure = new Error('handler failed')
+    const attached = 'attached-sensitive-test'
+    class HandlerFailure extends Error {
+      readonly parameters = [attached]
+    }
+    const failure = new HandlerFailure('handler failed', { cause: new Error(attached) })
     handler.mockRejectedValueOnce(failure)
     await expect(deliver(raw, 2)).resolves.toBe('retry')
     expect(logger.error.mock.calls).toEqual([
-      ['Job failed', { ...context, jobId: 'test-id', attemptNumber: 2, disposition: 'retry', err: failure }],
+      ['Job failed', { ...context, jobId: 'test-id', attemptNumber: 2, disposition: 'retry', err: expect.any(Error) }],
     ])
+    const logged = logger.error.mock.calls[0][1]?.err as Error
+    expect(logged).toMatchObject({ name: 'HandlerFailure', message: 'handler failed', stack: failure.stack })
+    expect(Object.keys(logged)).toEqual(['name'])
+    expect(logged.cause).toBeUndefined()
     expect(reportError.mock.calls).toEqual([
       [failure, { module: 'queue', code: 'queue.external_job_failed', attributes: context }],
     ])
     expect(reportError.mock.calls[0][0]).toBe(failure)
+
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(attached)
 
     const recorded = [logger.debug, logger.info, logger.warn, logger.error, reportError].flatMap((mock) => mock.mock.calls)
     expect(JSON.stringify(recorded)).not.toContain(secret)

@@ -481,6 +481,14 @@ function decodeQueueEnvelope(encoded: string, name: string, maxBytes: number): Q
   return parsed.data
 }
 
+function toLoggableError(error: unknown): Error {
+  if (!(error instanceof Error)) return new Error(String(error))
+  const loggable = new Error(error.message)
+  loggable.name = error.name === 'Error' ? error.constructor.name : error.name
+  loggable.stack = error.stack
+  return loggable
+}
+
 export function createExternalQueueProducer<Payload = unknown>(name: string): {
   name: string
   enqueue(payload: Payload, options?: EnqueueOptions): Promise<string>
@@ -560,7 +568,7 @@ export async function startExternalQueueWorker<Payload = unknown>(
       logger.info('Job completed', { ...delivery, disposition: 'ack' })
       return 'ack'
     } catch (error) {
-      logger.error('Job failed', { ...delivery, disposition: 'retry', err: error })
+      logger.error('Job failed', { ...delivery, disposition: 'retry', err: toLoggableError(error) })
       getTelemetryRuntime()?.reportError(error, {
         module: 'queue', code: 'queue.external_job_failed', attributes: context,
       })
