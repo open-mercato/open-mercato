@@ -61,7 +61,8 @@ describe('SsoConfigService.delete', () => {
     expect(releaseDomainProofs).toHaveBeenCalledWith(transaction, expect.objectContaining({ ssoConfigId: 'config-1', reason: 'config_deleted' }))
     const lockedKeys = transaction.getConnection().execute.mock.calls.map((call: unknown[]) => (call[1] as string[])[0])
     expect(lockedKeys).toEqual(['sso:sso_config:config-1', 'sso:allowed_domain:example.com'])
-    expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.deleted', expect.objectContaining({ id: 'config-1' }))
+    const eventScope = { tenantId: config.tenantId, organizationId: config.organizationId }
+    expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.deleted', { id: 'config-1', ...eventScope }, eventScope)
   })
 
   it('fails the whole delete when the claim release fails, so no deleted config keeps a claim', async () => {

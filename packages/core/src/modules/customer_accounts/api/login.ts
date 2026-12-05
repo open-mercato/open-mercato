@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { getPasswordHasher, isPasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordHasher'
@@ -99,26 +100,26 @@ async function handlePortalLoginRequest(req: Request) {
   // conveyed out-of-band (e.g. email), never in the synchronous response.
   if (!user || !user.passwordHash || !(await isCustomerTenantActive(container.resolve('em') as EntityManager, tenantId))) {
     await getPasswordHasher().equalizeTiming(password)
-    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_credentials', tenantId }).catch(reportLoginEventError)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_credentials', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   if (!user.isActive) {
     await getPasswordHasher().equalizeTiming(password)
-    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'inactive', tenantId }).catch(reportLoginEventError)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'inactive', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   if (customerUserService.checkLockout(user)) {
     await getPasswordHasher().equalizeTiming(password)
-    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }).catch(reportLoginEventError)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   const passwordValid = await customerUserService.verifyPassword(user, password)
   if (!passwordValid) {
     await customerUserService.incrementFailedAttempts(user)
-    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_password', tenantId }).catch(reportLoginEventError)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_password', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
@@ -127,7 +128,7 @@ async function handlePortalLoginRequest(req: Request) {
       email,
       reason: 'email_not_verified',
       tenantId,
-    }).catch(reportLoginEventError)
+    }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
@@ -139,7 +140,7 @@ async function handlePortalLoginRequest(req: Request) {
       const customerRbacService = tenantContainer.resolve('customerRbacService') as CustomerRbacService
 
       if (!(await customerUserService.resetFailedAttemptsUnlessLocked(user))) {
-        void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }).catch(reportLoginEventError)
+        void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
         return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
       }
       await customerUserService.updateLastLoginAt(user)
@@ -153,10 +154,11 @@ async function handlePortalLoginRequest(req: Request) {
         await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
       }
 
-      const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, {
+      const loginScope = {
         tenantId,
         organizationId: user.organizationId,
-      })
+      }
+      const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, loginScope)
 
       const ip = getClientIp(req, 0)
       const userAgent = req.headers.get('user-agent') || null
@@ -165,9 +167,8 @@ async function handlePortalLoginRequest(req: Request) {
       await emitCustomerAccountsEvent('customer_accounts.login.success', {
         id: user.id,
         email: user.email,
-        tenantId,
-        organizationId: user.organizationId,
-      }).catch(reportLoginEventError)
+        ...loginScope,
+      }, loginScope).catch(reportLoginEventError)
 
       const res = NextResponse.json({
         ok: true,
