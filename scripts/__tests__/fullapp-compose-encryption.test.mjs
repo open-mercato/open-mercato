@@ -68,7 +68,7 @@ for (const filename of productionFiles) {
       fs.writeFileSync(setup, 'exit "$SETUP_STATUS"\n')
       const [shell, flags, script] = config.services.app.command
       const command = script.replaceAll('/app/docker/scripts/init-or-migrate.sh', '"$SETUP_FIXTURE"')
-        .replace('yarn start', 'printf "%s\\n" application-started')
+        .replace(/yarn start|exec sh \.\/scripts\/start-production\.sh/, 'printf "%s\\n" application-started')
       for (const setupStatus of [0, 1, 78]) {
         const run = spawnSync(shell, [flags, command], {
           encoding: 'utf8',
