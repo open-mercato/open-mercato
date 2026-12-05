@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { useQuery, type UseQueryResult, type QueryClient } from '@tanstack/react-query'
 import { readApiResultOrThrow } from './apiCall'
+import { useOptionalT } from '@open-mercato/shared/lib/i18n/context'
 import type { CustomFieldOptionDto } from '@open-mercato/shared/modules/entities/options'
 
 export type CustomFieldDefDto = {
@@ -14,6 +15,7 @@ export type CustomFieldDefDto = {
   multi?: boolean
   filterable?: boolean
   formEditable?: boolean
+  sectionOnly?: true
   listVisible?: boolean
   editor?: string
   input?: string
@@ -181,6 +183,23 @@ export function useCustomFieldDefs<TData = CustomFieldDefDto[]>(
     fetchImpl,
     fieldset,
   } = options
+  const t = useOptionalT()
+  const select = React.useCallback((definitions: CustomFieldDefDto[]): TData => {
+    const localized = t ? definitions.map((definition) => {
+      if (!definition.entityId) return definition
+      const prefix = `entities.customFieldText.${definition.entityId}.${definition.key}`
+      const label = typeof definition.label === 'string'
+        ? t(`${prefix}.label`, definition.label)
+        : definition.label
+      const description = typeof definition.description === 'string'
+        ? t(`${prefix}.description`, definition.description)
+        : definition.description
+      return label === definition.label && description === definition.description
+        ? definition
+        : { ...definition, label, description }
+    }) : definitions
+    return options.select ? options.select(localized) : localized as TData
+  }, [options.select, t])
   const normalizedIds = React.useMemo(() => normalizeEntityIds(entityIds), [entityIds])
   const idsSignature = React.useMemo(() => JSON.stringify(normalizedIds), [normalizedIds])
   const extrasSignature = React.useMemo(() => JSON.stringify(keyExtras ?? []), [keyExtras])
@@ -202,17 +221,19 @@ export function useCustomFieldDefs<TData = CustomFieldDefDto[]>(
     enabled,
     staleTime: staleTime ?? 5 * 60 * 1000,
     gcTime: gcTime ?? 30 * 60 * 1000,
-    select: options.select,
+    select,
   })
 }
 
-export type CustomFieldVisibility = 'list' | 'form' | 'filter'
+export type CustomFieldVisibility = 'list' | 'form' | 'filter' | 'section-form'
 
 export function isDefVisible(def: CustomFieldDefDto, mode: CustomFieldVisibility): boolean {
   switch (mode) {
     case 'list':
       return def.listVisible !== false
     case 'form':
+      return def.formEditable !== false && def.sectionOnly !== true
+    case 'section-form':
       return def.formEditable !== false
     case 'filter':
       return !!def.filterable

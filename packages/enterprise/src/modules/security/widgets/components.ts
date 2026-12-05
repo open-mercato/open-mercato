@@ -19,6 +19,7 @@ import {
   TotpProviderSetupComponent,
 } from '../components/mfa-provider-components'
 import MfaChallengePanel, { type MfaChallengeMethod } from '../components/MfaChallengePanel'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 
 type LoginResponseDetail = {
   mfa_required?: unknown
@@ -63,20 +64,48 @@ function parseMfaRequiredState(detail: unknown): MfaRequiredState | null {
   if (typeof challengeIdRaw !== 'string' || challengeIdRaw.length === 0) return null
   if (typeof tokenRaw !== 'string' || tokenRaw.length === 0) return null
 
-  const availableMethods = Array.isArray(methodsRaw)
-    ? methodsRaw
-      .filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object')
-      .map((entry) => ({
-        type: typeof entry.type === 'string' ? entry.type : 'unknown',
-        label: typeof entry.label === 'string' ? entry.label : (typeof entry.type === 'string' ? entry.type : ''),
-        icon: typeof entry.icon === 'string' ? entry.icon : '',
-      }))
-    : []
+  const availableMethods = parseChallengeMethods(methodsRaw)
 
   return {
     challengeId: challengeIdRaw,
     availableMethods,
   }
+}
+
+function parseChallengeMethods(methodsRaw: unknown): MfaChallengeMethod[] {
+  if (!Array.isArray(methodsRaw)) return []
+  return methodsRaw
+    .filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object')
+    .map((entry) => ({
+      type: typeof entry.type === 'string' ? entry.type : 'unknown',
+      label: typeof entry.label === 'string' ? entry.label : (typeof entry.type === 'string' ? entry.type : ''),
+      icon: typeof entry.icon === 'string' ? entry.icon : '',
+    }))
+}
+
+function readRedirectedChallengeId(): string | null {
+  if (typeof window === 'undefined') return null
+  const params = new URLSearchParams(window.location.search)
+  if (params.get('mfa') !== 'sso') return null
+  const challengeId = params.get('challengeId')
+  return challengeId && challengeId.length > 0 ? challengeId : null
+}
+
+function clearRedirectedChallengeParams(): void {
+  if (typeof window === 'undefined') return
+  const url = new URL(window.location.href)
+  url.searchParams.delete('mfa')
+  url.searchParams.delete('challengeId')
+  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+}
+
+async function loadRedirectedChallenge(challengeId: string): Promise<MfaRequiredState | null> {
+  const response = await apiCall<{ ok?: boolean; challengeId?: unknown; availableMethods?: unknown }>(
+    `/api/security/mfa/challenge?challengeId=${encodeURIComponent(challengeId)}`,
+  )
+  const result = response.result
+  if (!response.ok || !result || result.ok !== true || typeof result.challengeId !== 'string') return null
+  return { challengeId: result.challengeId, availableMethods: parseChallengeMethods(result.availableMethods) }
 }
 
 function createMfaLoginFormWrapper(
@@ -100,11 +129,28 @@ function createMfaLoginFormWrapper(
       }
     }, [])
 
+    React.useEffect(() => {
+      const challengeId = readRedirectedChallengeId()
+      if (!challengeId) return
+      let cancelled = false
+      void loadRedirectedChallenge(challengeId)
+        .then((state) => {
+          if (!cancelled && state) setMfaRequiredState(state)
+        })
+        .catch(() => undefined)
+      return () => {
+        cancelled = true
+      }
+    }, [])
+
     if (mfaRequiredState) {
       return React.createElement(MfaChallengePanel, {
         challengeId: mfaRequiredState.challengeId,
         availableMethods: mfaRequiredState.availableMethods,
-        onBack: () => setMfaRequiredState(null),
+        onBack: () => {
+          clearRedirectedChallengeParams()
+          setMfaRequiredState(null)
+        },
       })
     }
 

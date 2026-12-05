@@ -3,6 +3,8 @@
   "integrations.bundle.integrationToggles": "Integraciones",
   "integrations.bundle.sharedCredentials": "Credenciales compartidas",
   "integrations.bundle.title": "Paquete",
+  "integrations.credentials.errors.destinationChanged": "Vuelve a introducir los secretos guardados después de cambiar el destino de la conexión.",
+  "integrations.credentials.errors.undecryptable": "Las credenciales guardadas ya no se pueden abrir con ninguna clave de cifrado disponible. Vuelve a introducir todos los secretos y guarda el conjunto completo.",
   "integrations.detail.analytics.errorRate": "Tasa de error (30 d.): {rate}",
   "integrations.detail.analytics.lastActivity": "Última actividad",
   "integrations.detail.analytics.never": "Sin actividad en los últimos 30 días",
@@ -87,6 +89,8 @@
   "integrations.detail.version.select": "Seleccionar versión",
   "integrations.detail.version.stable": "Estable",
   "integrations.detail.version.sunsetAt": "Fin de soporte: {date}",
+  "integrations.hubs.data_sync": "Sincronización de datos",
+  "integrations.hubs.payment_gateways": "Pasarelas de pago",
   "integrations.marketplace.analytics.errorRate": "Tasa de error: {rate}",
   "integrations.marketplace.analytics.events": "{count} eventos de registro (30 d.)",
   "integrations.marketplace.categories.all": "Todas",
@@ -131,5 +135,7 @@
   "integrations.marketplace.sort.order": "Orden",
   "integrations.marketplace.sort.title": "Título",
   "integrations.marketplace.title": "Integraciones",
-  "integrations.nav.title": "Integraciones"
+  "integrations.nav.title": "Integraciones",
+  "integrations.optionalRequires.data_sync": "Programaciones y detalles de ejecución de sincronización",
+  "integrations.optionalRequires.scheduler": "Comprobaciones programadas de integraciones y reintentos de envío"
 }

@@ -4,6 +4,12 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  ENCRYPTION_UNAVAILABLE_CODE,
+  ENCRYPTION_UNAVAILABLE_ERROR_KEY,
+  isEncryptionUnavailableError,
+} from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   describeOptionsSchema,
   instantiateAdapter,
@@ -20,7 +26,7 @@ import {
   storedSettingsSchema,
 } from '../../../lib/webSearch/policy'
 import { invalidateWebSearchHealthCache } from '../../../lib/webSearch/healthCache'
-import { adapterSecretFields, canEncryptSecrets, encryptAdapterSecrets } from '../../../lib/webSearch/secretStorage'
+import { adapterSecretFields, canEncryptSecrets, describeSecretsWithoutKey, encryptAdapterSecrets } from '../../../lib/webSearch/secretStorage'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { hostCapabilitiesFor } from '../../../lib/webSearch/registry'
 import { agentOrchestratorTag } from '../../openapi'
@@ -149,6 +155,7 @@ export async function GET(req: Request) {
     rejected,
     // Answered before the operator pastes a key, not after it is on disk.
     secretsEncrypted: await canEncryptSecrets(container, auth.tenantId ?? null),
+    secretsWithoutKey: describeSecretsWithoutKey(),
   })
 }
 
@@ -213,12 +220,43 @@ export async function PUT(req: Request) {
   // only the row is ciphertext. `encrypted: false` means no DEK was available —
   // it is reported to the operator rather than swallowed, because an API key
   // they believe is protected and is not is worse than one they know is bare.
-  const { adapterOptions: storedAdapterOptions, encrypted } = await encryptAdapterSecrets(
-    container,
-    auth.tenantId,
-    adapterOptions,
-    adapterSecretFields(container),
-  )
+  let sealed: Awaited<ReturnType<typeof encryptAdapterSecrets>>
+  try {
+    sealed = await encryptAdapterSecrets(
+      container,
+      auth.tenantId,
+      adapterOptions,
+      adapterSecretFields(container),
+      current.adapterOptions,
+    )
+  } catch (err) {
+    if (!isEncryptionUnavailableError(err)) throw err
+    logger.warn('Web-search settings were not saved because the tenant encryption key is unavailable', {
+      tenantId: auth.tenantId,
+      err,
+    })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        error: translate(ENCRYPTION_UNAVAILABLE_ERROR_KEY, 'Service temporarily unavailable. Please try again in a moment.'),
+        code: ENCRYPTION_UNAVAILABLE_CODE,
+      },
+      { status: err.status, headers: err.headers },
+    )
+  }
+  const { adapterOptions: storedAdapterOptions, encrypted, unreadableStoredSecret } = sealed
+  if (unreadableStoredSecret) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        error: translate(
+          'agent_orchestrator.settings.webSearch.unreadableStoredSecret',
+          'A saved search adapter key could not be decrypted. Restore the tenant encryption key or replace the adapter key.',
+        ),
+      },
+      { status: 503 },
+    )
+  }
   if (!encrypted) {
     logger.warn(
       'Tenant data encryption is unavailable; web-search adapter credentials are stored in plaintext',
@@ -253,7 +291,8 @@ export async function PUT(req: Request) {
     guardrails: settings.guardrails,
     source: settings.source,
     installed,
-    secretsEncrypted: encrypted,
+    secretsEncrypted: encrypted && (await canEncryptSecrets(container, auth.tenantId ?? null)),
+    secretsWithoutKey: describeSecretsWithoutKey(),
   })
 }
 
@@ -277,6 +316,8 @@ const settingsResponseSchema = z.object({
   rejected: z
     .array(z.object({ id: z.string().nullable(), packageName: z.string(), reason: z.string() }))
     .optional(),
+  secretsEncrypted: z.boolean().optional(),
+  secretsWithoutKey: z.enum(['plaintext', 'refused']).optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {
@@ -302,7 +343,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid settings or missing tenant', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Missing agent_orchestrator.agents.manage', schema: z.object({ error: z.string() }) },
-        { status: 503, description: 'Config store unavailable', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'Config store unavailable, the tenant encryption key is unavailable for a secret value (code ENCRYPTION_UNAVAILABLE), or a retained credential is sealed under a key that is no longer readable', schema: z.object({ error: z.string(), code: z.string().optional() }) },
       ],
     },
   },

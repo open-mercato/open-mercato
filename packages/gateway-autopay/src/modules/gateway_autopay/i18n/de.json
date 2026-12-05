@@ -24,6 +24,7 @@
   "gateway_autopay.launch.title": "Redirecting to Autopay",
   "gateway_autopay.launch.unavailable": "This payment link is invalid, has expired, or the payment is no longer pending. Go back to the shop and start the payment again.",
   "gateway_autopay.launch.unavailableTitle": "Payment link unavailable",
+  "gateway_autopay.optionalRequires.scheduler": "Geplanter Abgleich des Autopay-Zahlungsstatus",
   "gateway_autopay.return.done": "You can close this window and return to the shop.",
   "gateway_autopay.return.doneTitle": "Payment status updated",
   "gateway_autopay.return.unavailable": "We could not match this return to a payment. Go back to the shop to check the payment status.",
