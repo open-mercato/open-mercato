@@ -1414,6 +1414,7 @@ const deleteWarehouseZoneCommand: CommandHandler<{ id?: string }, { zoneId: stri
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureZoneCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     const record = await restoreZoneFromSnapshot(em, before)
     await em.flush()
     await writeZoneCustomFields(ctx, record, buildCustomFieldResetMap(before.custom, undefined))
@@ -1630,6 +1631,7 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureLocationCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     await restoreLocationFromSnapshot(em, before)
     await em.flush()
   },
