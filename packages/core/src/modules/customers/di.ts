@@ -12,6 +12,7 @@ import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth
 import { CustomerEntity, CustomerAddress, CustomerInteraction } from './data/entities'
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
 import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
+import { customerInteractionReader } from './services/customerInteractionReader'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
 
@@ -81,6 +82,7 @@ export function register(container: AppContainer) {
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
     'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),
     customerReferenceReader: asValue(customerReferenceReader),
+    customerInteractionReader: asValue(customerInteractionReader),
     CustomerEntity: asValue(CustomerEntity),
     CustomerAddress: asValue(CustomerAddress),
     CustomerInteraction: asValue(CustomerInteraction),
