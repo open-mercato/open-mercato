@@ -2,6 +2,7 @@ import type { AwilixContainer } from 'awilix'
 import { createAttachmentAccessContext, type AttachmentAccessContext } from '../access-runner'
 import { registerAttachmentAccessResolvers } from '../access-registry'
 import type { AttachmentAccessDecision, AttachmentAccessInput } from '../access-types'
+import { QueryOrder } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import sharp from 'sharp'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -1342,6 +1343,32 @@ describe('DefaultAttachmentService.readScopedForOwner', () => {
     })
 
     await expectStatus(service.readScopedForOwner(ownerInput), 404)
+    expect(driver.read).not.toHaveBeenCalled()
+  })
+
+  it('checks the owner policy of the most specific visible partition before reading storage', async () => {
+    const { service, em, driver } = createHarness({ attachment: ownedAttachment() })
+    const scope = { tenantId: ownerInput.tenantId, organizationId: ownerInput.organizationId }
+    const globalScope = { tenantId: null, organizationId: null }
+    const candidates = [
+      partition(globalScope),
+      partition({ ...scope, accessResolverRequirements: [{ resolverId: 'documents.owner-test', targetEntity: 'documents:document' }] }),
+    ]
+    em.findOne.mockResolvedValueOnce(ownedAttachment()).mockImplementationOnce((
+      _entity: unknown,
+      where: { $or?: (typeof globalScope | typeof scope)[] },
+      options?: { orderBy?: { organizationId?: string } },
+    ) => {
+      const visible = candidates.filter((row) => where.$or?.some((item) =>
+        item.tenantId === row.tenantId && item.organizationId === row.organizationId))
+      return options?.orderBy?.organizationId === QueryOrder.ASC_NULLS_LAST ? visible.at(-1) : visible[0]
+    })
+
+    await expectStatus(service.readScopedForOwner(ownerInput), 404)
+    expect(em.findOne).toHaveBeenCalledWith(AttachmentPartition, {
+      code: 'privateAttachments',
+      $or: [globalScope, { tenantId: scope.tenantId, organizationId: null }, scope],
+    }, { orderBy: { tenantId: QueryOrder.ASC_NULLS_LAST, organizationId: QueryOrder.ASC_NULLS_LAST } }, scope)
     expect(driver.read).not.toHaveBeenCalled()
   })
 

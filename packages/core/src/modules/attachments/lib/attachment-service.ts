@@ -735,15 +735,8 @@ export class DefaultAttachmentService implements AttachmentService {
     if (!attachment || attachment.tenantId !== tenantId || attachment.organizationId !== organizationId) {
       throw new CrudHttpError(404, { error: 'Attachment not found' })
     }
-    const partition = await findOneWithDecryption(
-      this.em,
-      AttachmentPartition,
-      { code: attachment.partitionCode },
-      undefined,
-      scope,
-    )
-    if (!partition) throw new CrudHttpError(500, { error: '[internal] Attachment partition is not configured' })
-    if (!partitionMatchesScope(partition, tenantId, organizationId)) {
+    const partition = await resolveAttachmentPartition(this.em, attachment.partitionCode, scope, { decrypt: true })
+    if (!partition || !partitionMatchesScope(partition, tenantId, organizationId)) {
       throw new CrudHttpError(404, { error: 'Attachment not found' })
     }
     if (requiresOwnerAccessResolver(attachment, partition)) {
