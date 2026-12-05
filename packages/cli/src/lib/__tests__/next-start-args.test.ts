@@ -22,6 +22,15 @@ describe('next start arguments', () => {
     expect(resolveNextKeepAliveTimeoutMs({ OM_SERVER_KEEP_ALIVE_TIMEOUT_MS: ' 75000.9 ' })).toBe(75_000)
   })
 
+  it('caps huge overrides at the Node timer maximum instead of emitting exponent notation', () => {
+    expect(buildNextStartArgs(nextBinary, { OM_SERVER_KEEP_ALIVE_TIMEOUT_MS: '1e21' })).toEqual([
+      nextBinary,
+      'start',
+      '--keepAliveTimeout',
+      '2147483647',
+    ])
+  })
+
   it.each(['', '   ', '0', '-1', '0.5', 'abc', 'Infinity', 'NaN'])(
     'falls back to the default for %p',
     (value) => {
