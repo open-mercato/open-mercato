@@ -26,9 +26,10 @@ Deleting credentials rows on disconnect or delete, organization-owned channels (
 ## Migration & Backward Compatibility
 
 - Schema: one nullable column and one index are added. `integration_credentials_user_lookup_idx` keeps its name and gets a narrower predicate. Existing rows keep `credential_key = null`, and existing `credentialsRef` values keep working.
-- Data: user-owned channels of different mailboxes that share a `credentials_ref` go to `requires_reauth` with the reference cleared. Rows of the same mailbox (delete and reconnect) and superseded duplicates are not counted.
+- Data (one-time): for each user and provider that ever had two different mailboxes (disconnected and deleted channels count), every channel still holding a `credentials_ref` goes to `requires_reauth` with the reference cleared. Disconnect clears the reference, so current sharing alone would miss a survivor holding the other mailbox's secrets. Some reconnects are precautionary. Superseded duplicates are not counted. Known limit: undoing a pre-upgrade disconnect restores the old shared reference.
 - Service: three methods are added. Scope-based reads no longer return credentials of mailboxes connected after the upgrade; third-party readers move to `resolveById`. A DI replacement of the service must add the new methods.
-- Rollback: the down migration retires instance rows, so mailboxes connected after the upgrade need reconnecting.
+- Rolling upgrade and rollback: previous code retires every other row of the user's scope on save, so old processes must be stopped first. The down migration blanks and retires instance rows; run it before any code rollback and reconnect those mailboxes.
+- Discord channels are user-owned and read through `credentials_ref`; interaction jobs carry it, and jobs queued earlier look it up on the channel.
 - Operator and module author steps: `UPGRADE_NOTES.md`.
 
 ## Integration coverage

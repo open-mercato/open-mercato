@@ -3,7 +3,8 @@ import { ImapFlow } from 'imapflow'
 import nodemailer from 'nodemailer'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { deleteChannelIfExists } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+import { createPersonFixture, deletePersonIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
+import { deleteChannelIfExists, listInboxSubjects } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
 /**
  * TC-CHANNEL-EMAIL-036 — two live IMAP mailboxes of one user poll and send with
@@ -113,9 +114,7 @@ async function expectPollReadsOwnMailbox(
     .poll(
       async () => {
         await apiRequest(request, 'POST', `/api/communication_channels/channels/${input.channelId}/poll-now`, { token })
-        const inbox = await apiRequest(request, 'GET', '/api/messages?folder=inbox&pageSize=50', { token })
-        const body = await readJsonSafe<{ items?: Array<{ subject?: string }> }>(inbox)
-        return body?.items?.some((message) => message.subject === input.subject) ?? false
+        return (await listInboxSubjects(request, token)).includes(input.subject)
       },
       { timeout: 60_000, intervals: [2_000] },
     )
@@ -133,12 +132,12 @@ test.describe('TC-CHANNEL-EMAIL-036: two IMAP mailboxes of one user', () => {
     const sender = `tc036-${stamp}@example.com`
     let personId: string | null = null
     try {
-      const created = await apiRequest(request, 'POST', '/api/customers/people', {
-        token,
-        data: { firstName: 'TC036', lastName: 'Sender', displayName: `TC036 Sender ${stamp}`, primaryEmail: sender },
+      personId = await createPersonFixture(request, token, {
+        firstName: 'TC036',
+        lastName: 'Sender',
+        displayName: `TC036 Sender ${stamp}`,
+        primaryEmail: sender,
       })
-      expect(created.status(), await created.text()).toBe(201)
-      personId = (await readJsonSafe<{ id?: string }>(created))?.id ?? null
 
       const alphaId = await connectMailbox(request, token, 'alpha')
       channelIds.push(alphaId)
@@ -171,7 +170,7 @@ test.describe('TC-CHANNEL-EMAIL-036: two IMAP mailboxes of one user', () => {
       })
     } finally {
       for (const channelId of channelIds) await deleteChannelIfExists(request, token, channelId)
-      if (personId) await apiRequest(request, 'DELETE', `/api/customers/people?id=${personId}`, { token })
+      await deletePersonIfExists(request, token, personId)
     }
   })
 })
