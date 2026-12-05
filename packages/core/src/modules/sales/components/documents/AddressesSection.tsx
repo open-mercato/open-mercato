@@ -1011,6 +1011,11 @@ export function SalesDocumentAddressesSection({
     [confirm, documentAddresses, documentId, editingAddressId, guardLocked, handleCancelEdit, kind, loadDocumentAddresses, runGuardedMutation, t]
   )
 
+  const primaryFieldsBlocked =
+    ((useCustomShipping || Boolean(shippingAddressIdState)) && shippingFields.blocked) ||
+    (!sameAsShipping && (useCustomBilling || Boolean(billingAddressIdState)) && billingFields.blocked) ||
+    (mirrorBillingFields && fieldStructure.status !== 'ready')
+
   const handleSave = React.useCallback(async () => {
     if (guardLocked()) return
     const shippingSnapshot = useCustomShipping
@@ -1683,7 +1688,7 @@ export function SalesDocumentAddressesSection({
           </div>
         ) : null}
         <div className="flex justify-end gap-2 sm:justify-start">
-          <Button type="button" onClick={handleSave} disabled={saving || locked}>
+          <Button type="button" onClick={handleSave} disabled={saving || locked || primaryFieldsBlocked}>
             {saving ? (
               t('sales.documents.form.address.saving', 'Saving…')
             ) : (
