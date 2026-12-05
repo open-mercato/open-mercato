@@ -77,19 +77,28 @@ describe('DataTable column resize grip', () => {
     renderTable()
 
     const { handle, grip } = firstGrip()
-    expect(grip).toHaveClass('w-0.5', 'h-3.5', 'bg-border', 'group-hover/resize:h-full')
-    expect(grip).not.toHaveClass('bg-muted-foreground')
+    expect(grip).toHaveClass('w-0', 'border-l-2', 'h-3.5', 'border-border', 'group-hover/resize:h-full')
+    expect(grip).not.toHaveClass('border-muted-foreground')
     expect(grip.className).not.toMatch(/(^|\s)group-hover:/)
-    expect(grip.className).not.toMatch(/group-hover\/resize:bg-/)
+    expect(grip.className).not.toMatch(/group-hover\/resize:(bg|border)-/)
 
     fireEvent.pointerDown(handle, { button: 0, clientX: 100 })
-    expect(firstGrip().grip).toHaveClass('h-full', 'bg-muted-foreground')
+    expect(firstGrip().grip).toHaveClass('h-full', 'border-muted-foreground')
 
     act(() => {
       fireEvent.pointerUp(document)
     })
     const settled = firstGrip().grip
-    expect(settled).toHaveClass('h-3.5', 'bg-border')
-    expect(settled).not.toHaveClass('bg-muted-foreground')
+    expect(settled).toHaveClass('h-3.5', 'border-border')
+    expect(settled).not.toHaveClass('border-muted-foreground')
+  })
+
+  it('draws the line as a border on a non-transformed hit area so Chromium keeps it pixel-snapped', () => {
+    renderTable()
+
+    const { handle, grip } = firstGrip()
+    expect(handle).toHaveClass('-right-1.5', 'w-3')
+    expect(handle.className).not.toMatch(/(^|\s)-?translate-/)
+    expect(grip.className).not.toMatch(/(^|\s)(w-0\.5|bg-)/)
   })
 })
