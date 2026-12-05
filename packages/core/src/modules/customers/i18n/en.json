@@ -2049,6 +2049,7 @@
   "customers.email.visibility.flipToShared.success": "Email shared with teammates",
   "customers.errors.access_denied": "Access denied",
   "customers.errors.activity_required": "Activity id is required",
+  "customers.errors.address_owner_changed": "The address now belongs to another customer.",
   "customers.errors.address_required": "Address id is required",
   "customers.errors.assign_failed": "Failed to assign tag",
   "customers.errors.assignable_staff_load_failed": "Failed to load assignable staff",

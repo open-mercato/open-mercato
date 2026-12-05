@@ -2049,6 +2049,7 @@
   "customers.email.visibility.flipToShared.success": "E-Mail mit Teammitgliedern geteilt",
   "customers.errors.access_denied": "Zugriff verweigert",
   "customers.errors.activity_required": "Aktivitäts-ID ist erforderlich",
+  "customers.errors.address_owner_changed": "Die Adresse gehört jetzt zu einem anderen Kunden.",
   "customers.errors.address_required": "Adressen-ID ist erforderlich",
   "customers.errors.assign_failed": "Tag konnte nicht zugewiesen werden",
   "customers.errors.assignable_staff_load_failed": "Verfügbare Mitarbeitende konnten nicht geladen werden",
