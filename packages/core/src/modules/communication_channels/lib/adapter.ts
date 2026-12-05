@@ -497,6 +497,12 @@ export interface ExchangeOAuthCodeResult {
   displayName?: string
   /** Optional access-token expiry timestamp. */
   expiresAt?: Date
+  /**
+   * Resumption cursor taken at connect time, for polled providers whose first
+   * poll would otherwise start from the mailbox state at poll time. Stored as
+   * `channelState` only when the channel has none.
+   */
+  initialChannelState?: Record<string, unknown>
 }
 
 // ── Credential refresh + validation ──────────────────────────

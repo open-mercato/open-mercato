@@ -89,7 +89,7 @@ export type Ms365UserCredentials = z.infer<typeof ms365UserCredentialsSchema>
  *                        cursor, advanced only after a full page drain.
  *   nextLink           — opaque Graph next link, present only while a
  *                        multi-page drain is in progress (mid-drain resume).
- *   receivedWatermark  — ISO `receivedDateTime` floor for the next bootstrap or
+ *   receivedWatermark  — ISO `receivedDateTime` floor, seeded at connect, for the next bootstrap or
  *                        re-sync after a `410 Gone` (expired delta token). Not
  *                        an ingest filter: incremental pages have no cutoff, so
  *                        mail moved into the Inbox is still ingested. Never

@@ -147,8 +147,12 @@ function isTransientGraphError(error: unknown): boolean {
  *     as `credentials`, and to `refreshCredentials` as `oauthClient`.
  *
  * Sync model (spec § Inbound sync model):
- *   - Bootstrap: start an Inbox delta filtered to the last `BOOTSTRAP_OVERLAP_MS`,
- *     drain to a deltaLink, persist `{ deltaLink, receivedWatermark }`.
+ *   - Connect: `exchangeOAuthCode` returns `receivedWatermark` set to
+ *     `BOOTSTRAP_OVERLAP_MS` before the connect, so a late first poll loses
+ *     nothing received since then.
+ *   - Bootstrap: start an Inbox delta filtered from `receivedWatermark` (or the
+ *     last `BOOTSTRAP_OVERLAP_MS` for a channel without one), drain to a
+ *     deltaLink, persist `{ deltaLink, receivedWatermark }`.
  *   - Incremental: follow `nextLink` (mid-drain) or `deltaLink`; ingest every
  *     non-draft, non-tombstone item the page reports, without a client-side
  *     `receivedDateTime` cutoff. A message moved *into* the Inbox later (rescued
@@ -357,6 +361,9 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     if (!codeVerifier) {
       throw new Error('[internal] Microsoft 365 OAuth callback is missing the PKCE verifier from the initiate step')
     }
+    const connectFloor: Ms365ChannelState = {
+      receivedWatermark: new Date(Date.now() - BOOTSTRAP_OVERLAP_MS).toISOString(),
+    }
     const scopes = Array.isArray(extra.scopes)
       ? extra.scopes.filter((value): value is string => typeof value === 'string')
       : parseScopes(client.scopes)
@@ -417,6 +424,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
       externalIdentifier: email,
       displayName: displayName ?? email,
       expiresAt,
+      initialChannelState: connectFloor,
     }
   }
 
@@ -634,9 +642,10 @@ class Ms365ChannelAdapter implements ChannelAdapter {
    * Start a fresh Inbox delta from a floor and ingest its first page like any
    * other page (later pages resume through `nextLink` on subsequent ticks).
    *
-   * - First connect: the floor is `now - BOOTSTRAP_OVERLAP_MS`, so at most two
-   *   minutes of already-present mail are imported (dedup at the hub) and the
-   *   race with mail received while the token is minted is closed.
+   * - First connect: the floor is the watermark seeded at connect, which is
+   *   `BOOTSTRAP_OVERLAP_MS` before it, so at most two minutes of mail from
+   *   before the connect are imported (dedup at the hub). A channel without a
+   *   seeded watermark falls back to `now - BOOTSTRAP_OVERLAP_MS`.
    * - Re-sync after an expired token (`410`): the floor is the persisted
    *   watermark, so nothing received while the token was dead is lost.
    */

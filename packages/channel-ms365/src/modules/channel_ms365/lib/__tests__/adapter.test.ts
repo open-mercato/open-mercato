@@ -474,6 +474,49 @@ describe('Ms365ChannelAdapter.fetchHistory', () => {
     expect(new Date(String(state.receivedWatermark)).getTime()).toBe(new Date(recent).getTime())
   })
 
+  it('bootstrap: ingests mail received after the connect when the first successful poll is late', async () => {
+    const connectedAt = Date.parse('2026-09-04T10:00:00.000Z')
+    const minutesAfterConnect = (minutes: number) => connectedAt + minutes * 60_000
+    const inbox = [{ id: 'after-connect-1', receivedDateTime: new Date(minutesAfterConnect(1)).toISOString() }]
+    jest.useFakeTimers({
+      now: connectedAt,
+      doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'setTimeout', 'setInterval', 'clearImmediate', 'clearTimeout', 'clearInterval'],
+    })
+    try {
+      setMicrosoftOAuthClient(stubOAuth({ fetchProfile: async () => ({ mail: 'alice@contoso.com' }) }))
+      const exchange = await getMs365ChannelAdapter().exchangeOAuthCode!({
+        code: 'code',
+        redirectUri: 'https://x/cb',
+        credentials: clientCredentials,
+        scope,
+        stateExtra: { codeVerifier: 'verifier-123' },
+      })
+      let graphAvailable = false
+      setGraphMailClient({
+        ...emptyGraph(),
+        startInboxDelta: async (_auth, input) => {
+          if (!graphAvailable) throw new GraphApiError('unavailable', 503, 'serviceNotAvailable')
+          const since = input.receivedSince!.getTime()
+          return {
+            value: inbox.filter((item) => Date.parse(item.receivedDateTime) >= since),
+            deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=seed',
+          }
+        },
+      })
+
+      jest.setSystemTime(minutesAfterConnect(5))
+      await expect(fetchHistory(exchange.initialChannelState ?? {})).rejects.toThrow()
+
+      graphAvailable = true
+      jest.setSystemTime(minutesAfterConnect(10))
+      const page = await fetchHistory(exchange.initialChannelState ?? {})
+
+      expect(page.messages.map((message) => message.externalMessageId)).toEqual(['after-connect-1@example.com'])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('bootstrap: a multi-page initial drain resumes through nextLink on the following tick', async () => {
     setGraphMailClient({
       ...emptyGraph(),
