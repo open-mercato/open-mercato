@@ -15,6 +15,7 @@ import type * as stepHandlerModule from './step-handler'
 import type * as transitionHandlerModule from './transition-handler'
 import type * as workflowExecutorModule from './workflow-executor'
 import { resolveCodeDefinitionForInstance } from './find-definition'
+import { observeInstanceWait, resumeObservedInstanceWait } from './instance-resume-claim'
 
 export interface FireTimerOptions {
   instanceId: string
@@ -111,6 +112,8 @@ export async function fireTimer(
     )
   }
 
+  const observedWait = observeInstanceWait(instance)
+
   const definition = (await findOneWithDecryption(
     em as PostgreSqlEntityManager,
     WorkflowDefinition,
@@ -143,62 +146,70 @@ export async function fireTimer(
     )
   }
 
+  // Two deliveries of one timer job both pass the PAUSED check above, so
+  // leaving the wait is a claim on the observed wait, taken BEFORE anything is
+  // written: only the winner records TIMER_FIRED, exits the step, drives the
+  // transition and publishes `resumed`. The claim also has to precede the
+  // transition — the executor's defense-in-depth PAUSED check would otherwise
+  // stop the run at the very first step the timer traverses. A failure while
+  // recording the fire hands the wait back, so a retried job can still win it.
   const now = new Date()
-  instance.updatedAt = now
+  const resumed = await resumeObservedInstanceWait(em, instance, observedWait, async () => {
+    instance.updatedAt = now
 
-  await eventLogger.logWorkflowEvent(em, {
-    workflowInstanceId: instance.id,
-    stepInstanceId,
-    eventType: 'TIMER_FIRED',
-    eventData: {
-      stepId: instance.currentStepId,
-      firedAt: now.toISOString(),
-    },
-    userId,
-    tenantId: instance.tenantId,
-    organizationId: instance.organizationId,
-  })
-
-  const stepInstance = stepInstanceId
-    ? await findOneWithDecryption(
-        em as PostgreSqlEntityManager,
-        StepInstance,
-        {
-          id: stepInstanceId,
-          workflowInstanceId: instance.id,
-          tenantId: instance.tenantId,
-          organizationId: instance.organizationId,
-        },
-        undefined,
-        { tenantId: instance.tenantId, organizationId: instance.organizationId },
-      )
-    : await findOneWithDecryption(
-        em as PostgreSqlEntityManager,
-        StepInstance,
-        {
-          workflowInstanceId: instance.id,
-          stepId: instance.currentStepId,
-          status: 'ACTIVE',
-          tenantId: instance.tenantId,
-          organizationId: instance.organizationId,
-        },
-        undefined,
-        { tenantId: instance.tenantId, organizationId: instance.organizationId },
-      )
-
-  if (stepInstance) {
-    await stepHandler.exitStep(em, stepInstance, {
-      firedAt: now.toISOString(),
+    await eventLogger.logWorkflowEvent(em, {
+      workflowInstanceId: instance.id,
+      stepInstanceId,
+      eventType: 'TIMER_FIRED',
+      eventData: {
+        stepId: instance.currentStepId,
+        firedAt: now.toISOString(),
+      },
+      userId,
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
     })
-  }
+
+    const stepInstance = stepInstanceId
+      ? await findOneWithDecryption(
+          em as PostgreSqlEntityManager,
+          StepInstance,
+          {
+            id: stepInstanceId,
+            workflowInstanceId: instance.id,
+            tenantId: instance.tenantId,
+            organizationId: instance.organizationId,
+          },
+          undefined,
+          { tenantId: instance.tenantId, organizationId: instance.organizationId },
+        )
+      : await findOneWithDecryption(
+          em as PostgreSqlEntityManager,
+          StepInstance,
+          {
+            workflowInstanceId: instance.id,
+            stepId: instance.currentStepId,
+            status: 'ACTIVE',
+            tenantId: instance.tenantId,
+            organizationId: instance.organizationId,
+          },
+          undefined,
+          { tenantId: instance.tenantId, organizationId: instance.organizationId },
+        )
+
+    if (stepInstance) {
+      await stepHandler.exitStep(em, stepInstance, {
+        firedAt: now.toISOString(),
+      })
+    }
+  })
+  if (!resumed) return
 
   const autoTransitions = (definition.definition.transitions || []).filter(
     (t: any) => t.fromStepId === instance.currentStepId && t.trigger === 'auto'
   )
 
   if (autoTransitions.length === 0) {
-    instance.status = 'RUNNING'
-    await em.flush()
     return
   }
 
@@ -218,17 +229,8 @@ export async function fireTimer(
   const firstValidTransition = validTransitions.find((t) => t.isValid)
 
   if (!firstValidTransition || !firstValidTransition.transition) {
-    instance.status = 'RUNNING'
-    await em.flush()
     return
   }
-
-  // Resume from the paused wait BEFORE executing the transition, exactly as
-  // `sendSignal` does. Without it the executor's defense-in-depth PAUSED check
-  // stops the run at the very first step the timer traverses, so the instance
-  // sits at that step (typically END) as PAUSED and never completes.
-  instance.status = 'RUNNING'
-  await em.flush()
 
   const transitionResult = await transitionHandler.executeTransition(
     em,

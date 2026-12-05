@@ -1177,6 +1177,7 @@
   "workflows.instances.detail.type": "Typ instancji",
   "workflows.instances.duration": "Czas Trwania",
   "workflows.instances.elapsed": "Czas trwania",
+  "workflows.instances.errors.alreadyResumed": "To uruchomienie zostało już wznowione przez inne żądanie.",
   "workflows.instances.errors.compensatedNotAdvanceable": "To uruchomienie zostało skompensowane i nie można go kontynuować.",
   "workflows.instances.fields.cancelledAt": "Anulowano",
   "workflows.instances.fields.completedAt": "Ukończono",
