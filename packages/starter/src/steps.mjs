@@ -15,6 +15,7 @@ import { describeInfraProblem, startInfra } from './infra.mjs'
 import { configureServiceMode } from './service-modes.mjs'
 import { assertDatabaseWriteAllowed } from './database-write-guard.mjs'
 import { assertEncryptionCompatible } from './encryption-preflight.mjs'
+import { fillFreshInstallEncryptionKey } from './fresh-install-encryption-key.mjs'
 import { WITHOUT_DOCKER_GUIDE_URL, findUnhealthyServices, requestExistingServicesConsent } from './infra-preflight.mjs'
 import { ensureLlmProvider } from './providers.mjs'
 import { verifyServiceConnections } from './service-connections.mjs'
@@ -729,6 +730,15 @@ export const databaseStep = {
         })
         ctx.env = { ...ctx.env, ...compatibility.settings }
         ctx.log(`🔒 encryption preflight: ${compatibility.status}`)
+        const appDir = path.join(ctx.repoRoot, 'apps', 'mercato')
+        const env = { ...ctx.env }
+        await (ctx.fillFreshInstallEncryptionKeyImpl ?? fillFreshInstallEncryptionKey)({
+          envPath: path.join(appDir, '.env'),
+          env,
+          projectDir: appDir,
+          log: (line) => ctx.log(line),
+        })
+        ctx.env = env
       } finally {
         ctx.logs?.resume()
         ctx.logs?.resumeActivity?.()

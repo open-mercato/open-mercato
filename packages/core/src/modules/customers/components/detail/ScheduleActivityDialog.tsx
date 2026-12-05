@@ -153,6 +153,7 @@ export function ScheduleActivityDialog({
     [editData, initialActivityType],
   )
   const state = useScheduleFormState({ open, editData: resolvedEditData ?? null })
+  const saveInFlightRef = React.useRef(false)
   const presentationType = resolveScheduleActivityType(state.activityType)
   const [typeChanged, setTypeChanged] = React.useState(false)
   React.useEffect(() => { setTypeChanged(false) }, [open, editData])
@@ -423,7 +424,7 @@ export function ScheduleActivityDialog({
     recurrenceEndsBeforeStart
 
   const handleSave = React.useCallback(async () => {
-    if (catalogPending || !isCurrentScope()) return
+    if (saveInFlightRef.current || catalogPending || !isCurrentScope()) return
     if (!state.title.trim()) return
     if (isDateMissing) {
       flash(t('customers.activities.errors.dateRequired', 'Date is required'), 'error')
@@ -455,6 +456,7 @@ export function ScheduleActivityDialog({
         setCallPhoneNumber(phoneNumberForPayload)
       }
     }
+    saveInFlightRef.current = true
     state.setSaving(true)
     try {
       // An undated activity (a backlog task) has no moment to compute — sending
@@ -486,8 +488,10 @@ export function ScheduleActivityDialog({
       const preservesNoteDetails = isSaveEdit && isNote && interactionType === editData?.interactionType
       const hiddenFieldValue = isSaveEdit && (keepsCustomType || preservesNoteDetails) ? undefined : null
       const preservesSchedule = isSaveEdit && (keepsCustomType || preservesNoteDetails) && !visibleFields.has('date')
-      const preservesNoteVisibility = preservesNoteDetails && editData?.visibility !== null
+      const preservesNoteVisibility = preservesNoteDetails && !editedNullableFields.current.has('visibility')
         && state.visibility === (editData?.visibility ?? 'team')
+      const preserveNullableField = (field: 'allDay' | 'reminderMinutes' | 'visibility') =>
+        isSaveEdit && editData?.[field] === null && !editedNullableFields.current.has(field)
       const body = state.description.trim() || null
       const bodyChanged = !isSaveEdit || state.description !== (editData?.body ?? '')
       const linkedEntities = state.linkedEntities.map(({ id, type, label }) => ({ id, type, label }))
@@ -497,8 +501,6 @@ export function ScheduleActivityDialog({
           const existing = existingLinks[index]
           return link.id === existing.id && link.type === existing.type && link.label === existing.label
         })
-      const preserveNullableField = (field: 'allDay' | 'reminderMinutes' | 'visibility') =>
-        isSaveEdit && editData?.[field] === null && !editedNullableFields.current.has(field)
       const payload = {
         ...(isSaveEdit ? { id: editData!.id } : {}),
         entityId: payloadEntityId,
@@ -532,9 +534,7 @@ export function ScheduleActivityDialog({
         guestPermissions: visibleFields.has('participants') ? (state.participants.length > 0 ? state.guestPermissions : null) : hiddenFieldValue,
         linkedEntities: preservesNoteLinks ? undefined : linkedEntities.length > 0 ? linkedEntities : null,
         reminderMinutes: preserveNullableField('reminderMinutes') ? undefined : visibleFields.has('reminder') ? state.reminderMinutes : hiddenFieldValue,
-        visibility: preservesNoteVisibility || preserveNullableField('visibility')
-          ? undefined
-          : visibleFields.has('visibility') ? state.visibility : hiddenFieldValue,
+        visibility: preservesNoteVisibility || preserveNullableField('visibility') ? undefined : visibleFields.has('visibility') ? state.visibility : hiddenFieldValue,
         ...(Object.keys(customValues).length > 0 ? { customValues } : {}),
       }
       await runGuardedMutation(
@@ -585,6 +585,7 @@ export function ScheduleActivityDialog({
         'error',
       )
     } finally {
+      saveInFlightRef.current = false
       state.setSaving(false)
     }
   }, [callDirection, callPhoneInvalidMessage, callPhoneNumber, catalogPending, isCurrentScope, keepsCustomType, isDateMissing, isRecurrenceCountInvalid, recurrenceEndsBeforeStart, isTimeMissing, presentationType, state.activityType, state.allDay, state.date, state.description, dealId, state.duration, editData, entityId, state.guestPermissions, state.linkedEntities, state.location, state.markdownEnabled, onActivityCreated, onClose, state.participants, recurrenceCountValue, state.recurrenceDays, state.recurrenceEnabled, state.recurrenceEndDate, state.recurrenceEndType, state.reminderMinutes, runGuardedMutation, seededTaskPriority, state.startTime, t, taskPriority, state.title, translateErrorMessage, trimmedCallPhone, trimmedDate, trimmedStartTime, state.visibility, visibleFields]) // eslint-disable-line react-hooks/exhaustive-deps

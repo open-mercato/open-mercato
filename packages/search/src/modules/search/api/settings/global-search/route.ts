@@ -3,10 +3,13 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   resolveGlobalSearchStrategiesResult,
-  saveGlobalSearchStrategies,
+  saveGlobalSearchStrategiesRecord,
   DEFAULT_GLOBAL_SEARCH_STRATEGIES,
+  GLOBAL_SEARCH_STRATEGIES_KEY,
 } from '../../../lib/global-search-config'
 import type { GlobalSearchSource } from '../../../lib/global-search-config'
 import type { SearchStrategyId } from '@open-mercato/shared/modules/search'
@@ -24,6 +27,7 @@ export const metadata = {
 type SettingsResponse = {
   enabledStrategies: SearchStrategyId[]
   source?: GlobalSearchSource
+  updatedAt: string | null
 }
 
 const toJson = (payload: SettingsResponse, init?: ResponseInit) => NextResponse.json(payload, init)
@@ -39,12 +43,12 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   try {
-    const { strategies: enabledStrategies, source } = await resolveGlobalSearchStrategiesResult(container, {
+    const { strategies: enabledStrategies, source, updatedAt } = await resolveGlobalSearchStrategiesResult(container, {
       defaultValue: DEFAULT_GLOBAL_SEARCH_STRATEGIES,
       scope: { tenantId: auth.tenantId },
     })
 
-    return toJson({ enabledStrategies, source })
+    return toJson({ enabledStrategies, source, updatedAt })
   } finally {
     const disposable = container as unknown as { dispose?: () => Promise<void> }
     if (typeof disposable.dispose === 'function') {
@@ -78,12 +82,27 @@ export async function POST(req: Request) {
 
   const container = await createRequestContainer()
   try {
-    await saveGlobalSearchStrategies(container, parsed.data.enabledStrategies, {
-      scope: { tenantId: auth.tenantId },
+    const scope = { tenantId: auth.tenantId }
+    const current = await resolveGlobalSearchStrategiesResult(container, {
+      defaultValue: DEFAULT_GLOBAL_SEARCH_STRATEGIES,
+      scope,
+    })
+    await enforceCommandOptimisticLockWithGuards(container, {
+      resourceKind: 'search.global_search_settings',
+      resourceId: `${auth.tenantId ?? 'instance'}:${GLOBAL_SEARCH_STRATEGIES_KEY}`,
+      current: current.updatedAt,
+      request: req,
     })
 
-    return NextResponse.json({ ok: true, enabledStrategies: parsed.data.enabledStrategies })
+    const record = await saveGlobalSearchStrategiesRecord(container, parsed.data.enabledStrategies, { scope })
+
+    return NextResponse.json({
+      ok: true,
+      enabledStrategies: parsed.data.enabledStrategies,
+      updatedAt: record?.updatedAt ?? null,
+    })
   } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     return NextResponse.json(
       { error: error instanceof Error ? error.message : t('api.errors.internal', 'Internal error') },
       { status: 500 }
