@@ -22,7 +22,7 @@ const SOURCE_PATHSPECS = ['packages', 'apps'].flatMap((dir) =>
   ['ts', 'tsx', 'js', 'mjs', 'cjs'].map((extension) => `${dir}/**/*.${extension}`),
 )
 const IGNORED = /(^|\/)(node_modules|dist|generated|__tests__|__mocks__|__integration__|template)\/|\.(test|spec)\.[a-z]+$|\.d\.ts$|\.generated\./
-const REMOVAL = /\bearliest-removal=(\d+\.\d+\.\d+)(?![\w.-]*\d)/
+const REMOVAL = /\bearliest-removal=(\d+\.\d+\.\d+)(?=[.,;:!?)\]'"`]*(?:\s|$))/
 const NEXT_TAG = /^@[a-zA-Z]+(?=[\s{]|$)/
 const COMMENT_TAG = /^\s*(?:\*|\/\*\*?|\/\/)\s*@deprecated\b|^\s*\/\*(?:(?!\*\/).)*@deprecated\b|^[^'"`]*\/\*(?:(?!\*\/).)*@deprecated\b/
 

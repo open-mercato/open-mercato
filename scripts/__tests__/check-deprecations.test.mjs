@@ -28,6 +28,13 @@ test('reads CRLF files and single-line comments containing quotes', () => {
 
 test('rejects incomplete versions and ignores string literals', () => {
   assert.equal(findDeprecations(`/** ${tag} earliest-removal=0.13 */`)[0].removal, null)
+  for (const malformed of ['0.13.0beta', '0.13.0-rc', '0.13.0-rc.1', '0.13.0.1', '0.13.0_x']) {
+    assert.equal(findDeprecations(`/** ${tag} earliest-removal=${malformed} */`)[0].removal, null, malformed)
+  }
+  for (const punctuated of ['0.13.0.', '0.13.0,', '0.13.0;', '0.13.0)', '`0.13.0`']) {
+    const marker = punctuated.startsWith('`') ? `\`earliest-removal=0.13.0\`` : `earliest-removal=${punctuated}`
+    assert.equal(findDeprecations(`/** ${tag} Use b (${marker} then) */`)[0].removal, '0.13.0', punctuated)
+  }
   assert.equal(findDeprecations(`const text = '${tag} in a string'`).length, 0)
 })
 
