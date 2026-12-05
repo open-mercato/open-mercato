@@ -265,13 +265,14 @@ describe('GET /api/gateway_autopay/return', () => {
   it.each(['undecryptable', 'no-dek'] as const)(
     'still completes the return for the verifying tenant when another candidate has %s credentials',
     async (reason) => {
+      const unreadableTenantId = `tenant-${reason}`
       const reportError = jest.fn()
       registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
-      const tenantA = makeTransaction({ id: 'txn-a', tenantId: 'tenant-a', organizationId: 'org-a' })
+      const tenantA = makeTransaction({ id: 'txn-a', tenantId: unreadableTenantId, organizationId: 'org-a' })
       const tenantB = makeTransaction({ id: 'txn-b', tenantId: 'tenant-b', organizationId: 'org-b' })
       findMock.mockResolvedValue([tenantA, tenantB] as never)
       credentialsService.resolve.mockImplementationOnce(async () => {
-        throw new CredentialsEncryptionUnavailableError('tenant-a', reason)
+        throw new CredentialsEncryptionUnavailableError(unreadableTenantId, reason)
       })
       paymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'captured' })
 
@@ -282,10 +283,30 @@ describe('GET /api/gateway_autopay/return', () => {
       expect(paymentGatewayService.getPaymentStatus).toHaveBeenCalledWith('txn-b', { organizationId: 'org-b', tenantId: 'tenant-b' })
       expect(reportError).toHaveBeenCalledWith(expect.any(CredentialsEncryptionUnavailableError), {
         module: 'gateway_autopay',
-        code: 'gateway_autopay.return_failed',
+        code: 'gateway_autopay.return_credentials_unavailable',
+        attributes: { tenantId: unreadableTenantId, reason },
       })
     },
   )
+
+  it('reports unreadable credentials once per tenant, not on every return', async () => {
+    const reportError = jest.fn()
+    registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
+    const unreadable = async (_integrationId: string, scope: { tenantId: string }): Promise<Record<string, unknown>> => {
+      throw new CredentialsEncryptionUnavailableError(scope.tenantId, 'no-dek')
+    }
+    const request = () => returnGet(new Request(returnUrl(signedReturn('key-a'))))
+
+    for (const tenantId of ['tenant-once-1', 'tenant-once-1', 'tenant-once-2']) {
+      findMock.mockResolvedValue([makeTransaction({ tenantId })] as never)
+      credentialsService.resolve.mockImplementationOnce(unreadable)
+      const response = await request()
+      expect(response.status).toBe(503)
+      await expect(response.text()).resolves.toContain('Payment status temporarily unavailable')
+    }
+
+    expect(reportError).toHaveBeenCalledTimes(2)
+  })
 
   it('answers 503 with Retry-After when nothing verifies and a candidate was skipped for a key outage', async () => {
     findMock.mockResolvedValue([makeTransaction()] as never)

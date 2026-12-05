@@ -24,6 +24,10 @@ jest.mock('@open-mercato/shared/modules/integrations/types', () => ({
   getIntegration: jest.fn(),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({ t: (key: string) => key })),
+}))
+
 jest.mock('../guards', () => ({
   resolveUserFeatures: jest.fn(() => []),
   runIntegrationMutationGuards: jest.fn(),

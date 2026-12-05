@@ -535,6 +535,64 @@ describe('integrations credentials route — full replacement, unreadable flag a
     expect(saveMock).not.toHaveBeenCalled()
   })
 
+  it('PUT ignores keys the schema does not declare', async () => {
+    schema = { fields: [{ key: 'accessToken', label: 'Token', type: 'secret', required: false }] }
+    resolveMock.mockRejectedValue(undecryptable())
+
+    const response = await PUT(buildRequest({ foo: false }), { params: { id: integrationId } })
+
+    expect(response.status).toBe(409)
+    expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  it('PUT needs a secret when no field is required but a secret field is shown', async () => {
+    schema = {
+      fields: [
+        { key: 'label', label: 'Label', type: 'text', required: false },
+        { key: 'accessToken', label: 'Token', type: 'secret', required: false },
+      ],
+    }
+    resolveMock.mockRejectedValue(undecryptable())
+
+    const withoutSecret = await PUT(buildRequest({ label: 'push' }), { params: { id: integrationId } })
+    expect(withoutSecret.status).toBe(409)
+
+    const withSecret = await PUT(buildRequest({ accessToken: 'fresh' }), { params: { id: integrationId } })
+    expect(withSecret.status).toBe(200)
+  })
+
+  it('PUT accepts any declared value when no field is required and none is secret', async () => {
+    schema = { fields: [{ key: 'notify', label: 'Notify', type: 'boolean', required: false }] }
+    resolveMock.mockRejectedValue(undecryptable())
+
+    const response = await PUT(buildRequest({ notify: false }), { params: { id: integrationId } })
+
+    expect(response.status).toBe(200)
+  })
+
+  it.each(['GET', 'PUT'] as const)('%s answers a translated 503 with its code during a key outage', async (method) => {
+    resolveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'no-dek'))
+
+    const response = method === 'GET'
+      ? await getCredentials()
+      : await PUT(buildRequest({ apiUrl: 'https://akeneo.example' }), { params: { id: integrationId } })
+
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toEqual({
+      error: 'integrations.credentials.errors.unavailable',
+      code: 'ENCRYPTION_UNAVAILABLE',
+    })
+  })
+
+  it.each(['undecryptable', 'sealed-while-disabled'] as const)('GET names the reason %s', async (reason) => {
+    resolveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', reason))
+
+    await expect((await getCredentials()).json()).resolves.toMatchObject({
+      storedCredentialsUnreadable: true,
+      storedCredentialsUnreadableReason: reason,
+    })
+  })
+
   it('PUT still accepts an empty payload when the stored credentials are readable', async () => {
     resolveMock.mockResolvedValue({ apiUrl: 'https://akeneo.example', clientSecret: 'stored' })
     const response = await PUT(buildRequest({}), { params: { id: integrationId } })

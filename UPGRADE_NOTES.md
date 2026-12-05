@@ -1,5 +1,17 @@
 # Upgrade Notes
 
+## Integration credentials that cannot be read: status fields, error code and replacement rule (#11585)
+
+No database migration.
+
+- `GET /api/integrations` and `GET /api/integrations/:id` add an optional `credentialsStatus`: `unreadable` (stored credentials that no key opens, or sealed while encryption is now off) or `unavailable` (the key is temporarily unavailable). `healthStatus` values are unchanged and stay `unconfigured` in both cases.
+- `GET /api/integrations/:id/credentials` adds an optional `storedCredentialsUnreadableReason`: `undecryptable` or `sealed-while-disabled`.
+- The `503` answers of the credentials routes, the integration health check and the S3 signed upload now carry `code: ENCRYPTION_UNAVAILABLE`. The English `error` text changed and is translated; match on `code`.
+- **Behaviour change.** `PUT /storage-providers/s3/signed-upload/:token` answers `409` (`CREDENTIALS_UNDECRYPTABLE` or `CREDENTIALS_SEALED_WHILE_DISABLED`) instead of `400` "not configured" when the stored credentials cannot be opened.
+- **Behaviour change.** Replacing unreadable credentials: keys the integration's schema does not declare no longer count, and an integration with no required field but with a secret field (for example Expo) needs at least one secret.
+- Credentials already sealed with a Vault key cannot be replaced while that key is unavailable, even with a full set; the save answers `503`. To rotate a leaked secret, revoke it at the provider and save the new one after the key store recovers.
+- Autopay payer returns during a key outage show their own "temporarily unavailable" page. Unreadable credentials are reported to telemetry as `gateway_autopay.return_credentials_unavailable`, once per tenant per process.
+
 ## `createModuleQueue` rejects `enqueue` for an externally routed queue (#11711)
 
 `enqueue` on a queue created with `createModuleQueue` now throws `QueueProducerRouteError` (a `QueueDriverError`, code `invalid_route`) when `QUEUE_ROUTES` routes that queue to an external driver. Before, the job was written to Local or BullMQ, where no worker consumed it. Publish with `createRoutedQueueProducer`, or remove the queue from `QUEUE_ROUTES`. Drain old Local or BullMQ jobs before routing a queue: a handler that re-enqueues to its own queue with `createModuleQueue` throws while the route is set. `createQueue` is unchanged and is not checked.

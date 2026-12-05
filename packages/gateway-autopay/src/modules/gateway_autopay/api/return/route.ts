@@ -24,6 +24,19 @@ function isCredentialsEncryptionUnavailable(error: unknown): error is Error & { 
     && (error as Error & { code?: unknown }).code === CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE
 }
 
+const MAX_REPORTED_TENANTS = 1000
+const tenantsWithReportedCredentialsError = new Set<string>()
+
+function reportUnreadableCredentialsOnce(error: Error & { reason?: string }, tenantId: string): void {
+  if (tenantsWithReportedCredentialsError.has(tenantId)) return
+  if (tenantsWithReportedCredentialsError.size >= MAX_REPORTED_TENANTS) tenantsWithReportedCredentialsError.clear()
+  tenantsWithReportedCredentialsError.add(tenantId)
+  reportAutopayError(error, 'gateway_autopay.return_credentials_unavailable', {
+    tenantId,
+    ...(error.reason ? { reason: error.reason } : {}),
+  })
+}
+
 export const metadata = {
   path: '/gateway_autopay/return',
   GET: { requireAuth: false },
@@ -65,14 +78,23 @@ export async function GET(req: Request) {
         })
       } catch (error: unknown) {
         if (!isCredentialsEncryptionUnavailable(error)) throw error
-        reportAutopayError(error, 'gateway_autopay.return_failed')
+        reportUnreadableCredentialsOnce(error, candidate.tenantId)
         if (error.reason === 'no-dek') skippedForMissingKey = true
         continue
       }
       if (credentials && isValidReturnSignature(credentials, query)) verified.push(candidate)
     }
     if (verified.length === 0 && skippedForMissingKey) {
-      const response = unavailable(503)
+      const response = messageResponse(
+        {
+          title: t('gateway_autopay.return.temporarilyUnavailableTitle', 'Payment status temporarily unavailable'),
+          message: t(
+            'gateway_autopay.return.temporarilyUnavailable',
+            'We cannot check this payment right now. Try again shortly, or check the payment status in the shop.',
+          ),
+        },
+        503,
+      )
       response.headers.set('Retry-After', KEY_OUTAGE_RETRY_AFTER_SECONDS)
       return response
     }
