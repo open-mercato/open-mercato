@@ -12,9 +12,12 @@ import {
   createKmsService,
   resolveEncryptionMode,
   resolveReadDeks,
+  resolveWriteDek,
   type KmsService,
   type TenantDek,
 } from '@open-mercato/shared/lib/encryption/kms'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { encryptWithAesGcm, decryptWithAesGcm, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { getSharedApiKeyAuthCache } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
@@ -45,37 +48,63 @@ const BCRYPT_COST = 12
  * index all sit in plaintext -- and it is what keeps the AI chat working when an operator opts
  * out. A DEK that is merely unreachable is a different situation and still yields null: writing a
  * secret in the clear because Vault happens to be down is not a downgrade anyone asked for.
+ *
+ * The key comes from `encryptionService.requireWriteDek(tenantId, { secret: true })` when the
+ * caller passes the DI `tenantEncryptionService`, whose key maps are process-wide, so a tenant whose
+ * key the process holds keeps getting sessions during a KMS outage (D55). Without it (CLIs, tests)
+ * the KMS resolves the key directly.
  */
 async function encryptSessionSecret(
   secret: string,
   tenantId: string | null,
-  kmsService?: KmsService,
+  options: Pick<SessionSecretOptions, 'kms' | 'encryptionService'> = {},
 ): Promise<string | null> {
   if (!tenantId) return null
 
-  const kms = kmsService ?? createKmsService()
-  const mode = resolveEncryptionMode(kms)
-  if (mode === 'disabled') return secret
-  if (mode === 'unavailable') {
-    logger.warn(
-      'Tenant data encryption is enabled but no DEK is reachable; session secret not stored. '
-        + 'MCP session-token auth will fail until the KMS recovers.',
-      { tenantId },
-    )
+  const dek = options.encryptionService
+    ? await requireSessionSecretWriteDek(options.encryptionService, tenantId)
+    : await resolveSessionSecretWriteDekFromKms(options.kms ?? createKmsService(), tenantId)
+  if (dek === 'disabled') return secret
+  if (!dek) return null
+  return encryptWithAesGcm(secret, dek.key).value
+}
+
+function warnSessionSecretNotStored(tenantId: string, err?: unknown): void {
+  logger.warn(
+    'Tenant data encryption is enabled but no DEK is reachable; session secret not stored. '
+      + 'MCP session-token auth will fail until the KMS recovers.',
+    err === undefined ? { tenantId } : { tenantId, err },
+  )
+}
+
+async function requireSessionSecretWriteDek(
+  encryptionService: Pick<TenantDataEncryptionService, 'requireWriteDek'>,
+  tenantId: string,
+): Promise<TenantDek | 'disabled' | null> {
+  if (!isTenantDataEncryptionEnabled()) return 'disabled'
+  try {
+    const dek = await encryptionService.requireWriteDek(tenantId, { secret: true })
+    if (dek?.key) return dek
+  } catch (err) {
+    warnSessionSecretNotStored(tenantId, err)
     return null
   }
+  warnSessionSecretNotStored(tenantId)
+  return null
+}
 
-  const dek = await kms.getTenantDek(tenantId)
-  if (!dek) {
-    // Try to create a DEK if one doesn't exist
-    const created = await kms.createTenantDek(tenantId)
-    if (!created) return null
-    const encrypted = encryptWithAesGcm(secret, created.key)
-    return encrypted.value
+async function resolveSessionSecretWriteDekFromKms(
+  kms: KmsService,
+  tenantId: string,
+): Promise<TenantDek | 'disabled' | null> {
+  const mode = resolveEncryptionMode(kms)
+  if (mode === 'disabled') return 'disabled'
+  if (mode === 'unavailable') {
+    warnSessionSecretNotStored(tenantId)
+    return null
   }
-
-  const encrypted = encryptWithAesGcm(secret, dek.key)
-  return encrypted.value
+  const dek = await resolveWriteDek(kms, tenantId, { createIfMissing: true })
+  return dek?.key ? dek : null
 }
 
 type SessionSecretRecovery =
@@ -308,6 +337,11 @@ export function hashSessionToken(sessionToken: string): string {
 export type SessionSecretOptions = {
   /** The process KMS (DI `kmsService`); without it each call builds its own, losing its DEK cache. */
   kms?: KmsService
+  /**
+   * The DI `tenantEncryptionService`: `createSessionApiKey` seals the session secret with its
+   * `requireWriteDek(tenantId, { secret: true })`. Without it the write key comes from `kms`.
+   */
+  encryptionService?: Pick<TenantDataEncryptionService, 'requireWriteDek'>
   /** Retry recovery through the default KMS when the supplied provider cannot open a session. */
   retryWithFreshKms?: boolean
 }
@@ -323,7 +357,7 @@ export async function createSessionApiKey(
   const keyHash = await hashApiKey(secret)
 
   // Encrypt the secret for later retrieval (used by MCP server for API calls)
-  const encryptedSecret = await encryptSessionSecret(secret, input.tenantId ?? null, options.kms)
+  const encryptedSecret = await encryptSessionSecret(secret, input.tenantId ?? null, options)
 
   // Hash before storage (#2254) — the row (and its `name` column, previously embedding the raw
   // token for operator visibility) must never carry the live bearer credential in the clear.
