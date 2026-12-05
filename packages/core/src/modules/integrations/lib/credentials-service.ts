@@ -238,6 +238,7 @@ async function resolveCredentialsReadKeys(kms: KmsService, tenantId: string): Pr
 
 function isCurrentKeyInHand(kms: KmsService, tenantId: string): boolean {
   if (typeof kms.getTenantReadDeks !== 'function') return true
+  if (kms.readKeyListingIsComplete === true) return true
   return Boolean(kms.getCachedTenantDek?.(tenantId)?.key)
 }
 
