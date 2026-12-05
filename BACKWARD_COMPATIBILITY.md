@@ -611,4 +611,4 @@ STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up]
 
 ## #6490
 
-FROZEN `section:customers.{companies,people}.detailHeader.avatar`: `data: CompanyOverview/PersonOverview`, `displayName: string`.
+FROZEN `section:customers.{companies,people}.detailHeader.avatar`: `data:CompanyOverview/PersonOverview`, `displayName:string`.
