@@ -10,7 +10,7 @@ No database migration.
 - **Behaviour change.** `PUT /storage-providers/s3/signed-upload/:token` answers `409` (`CREDENTIALS_UNDECRYPTABLE` or `CREDENTIALS_SEALED_WHILE_DISABLED`) instead of `400` "not configured" when the stored credentials cannot be opened.
 - **Behaviour change.** Replacing unreadable credentials: keys the integration's schema does not declare no longer count, and an integration with no required field but with a secret field (for example Expo) needs at least one secret.
 - Credentials already sealed with a Vault key cannot be replaced while that key is unavailable, even with a full set; the save answers `503`. To rotate a leaked secret, revoke it at the provider and save the new one after the key store recovers.
-- Autopay payer returns during a key outage show their own "temporarily unavailable" page. Unreadable credentials are reported to telemetry as `gateway_autopay.return_credentials_unavailable`, once per tenant per process.
+- Autopay payer returns during a key outage show their own "temporarily unavailable" page. Unreadable credentials are reported to telemetry as `gateway_autopay.return_credentials_unavailable`, once per tenant and reason per process.
 
 ## `createModuleQueue` rejects `enqueue` for an externally routed queue (#11711)
 

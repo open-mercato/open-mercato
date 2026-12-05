@@ -24,13 +24,14 @@ function isCredentialsEncryptionUnavailable(error: unknown): error is Error & { 
     && (error as Error & { code?: unknown }).code === CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE
 }
 
-const MAX_REPORTED_TENANTS = 1000
-const tenantsWithReportedCredentialsError = new Set<string>()
+const MAX_REPORTED_CREDENTIALS_ERRORS = 1000
+const reportedCredentialsErrors = new Set<string>()
 
 function reportUnreadableCredentialsOnce(error: Error & { reason?: string }, tenantId: string): void {
-  if (tenantsWithReportedCredentialsError.has(tenantId)) return
-  if (tenantsWithReportedCredentialsError.size >= MAX_REPORTED_TENANTS) tenantsWithReportedCredentialsError.clear()
-  tenantsWithReportedCredentialsError.add(tenantId)
+  const reportKey = `${tenantId}:${error.reason ?? ''}`
+  if (reportedCredentialsErrors.has(reportKey)) return
+  if (reportedCredentialsErrors.size >= MAX_REPORTED_CREDENTIALS_ERRORS) reportedCredentialsErrors.clear()
+  reportedCredentialsErrors.add(reportKey)
   reportAutopayError(error, 'gateway_autopay.return_credentials_unavailable', {
     tenantId,
     ...(error.reason ? { reason: error.reason } : {}),
