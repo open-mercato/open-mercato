@@ -55,11 +55,9 @@ import {
   lookupSessionApiKeyWithSecret,
   type SessionApiKeyUnavailableReason,
 } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
-import { TenantDataEncryptionError, TenantDataEncryptionErrorCode } from '@open-mercato/shared/lib/encryption/aes'
-import {
-  ENCRYPTION_UNAVAILABLE_CODE,
-  isEncryptionUnavailableError,
-} from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { isKmsUnavailableError } from '@open-mercato/core/modules/api_keys/services/kmsUnavailable'
+import { ENCRYPTION_UNAVAILABLE_CODE } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveVerifiedSessionKeyUserId } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
 import { isLoopbackHost, resolveMcpHost } from './mcp-host-resolution'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
@@ -184,11 +182,6 @@ type SessionResolution =
   | { status: 'rejected' }
   | { status: 'unavailable'; reason: SessionApiKeyUnavailableReason }
 
-function isKmsUnavailableError(error: unknown): boolean {
-  if (isEncryptionUnavailableError(error)) return true
-  return error instanceof TenantDataEncryptionError && error.code === TenantDataEncryptionErrorCode.KMS_UNAVAILABLE
-}
-
 async function lookupSessionKey(
   em: EntityManager,
   sessionToken: string,
@@ -202,6 +195,7 @@ async function lookupSessionKey(
   } catch (error) {
     if (!isKmsUnavailableError(error)) throw error
     logger.warn('Tenant encryption is unavailable; cannot verify the session token', { err: error })
+    reportTelemetryError(error, { module: 'ai_assistant', code: 'ai_assistant.mcp_session_encryption_unavailable' })
     return { status: 'unavailable' as const, reason: 'key-unavailable' as const }
   }
 }

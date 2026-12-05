@@ -22,6 +22,7 @@ import { ApiKey } from '../data/entities'
 import * as aes from '@open-mercato/shared/lib/encryption/aes'
 import { generateDek, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   createApiKey,
   createSessionApiKey,
@@ -443,6 +444,19 @@ describe('session key lookup reasons', () => {
     owner.isConfirmed = false
 
     await expect(lookup(em, kmsWith(null))).resolves.toEqual({ status: 'rejected' })
+  })
+
+  it.each([
+    ['an encryption outage', new EncryptionUnavailableError(), { status: 'unavailable', reason: 'secret-missing' }],
+    ['any other error', new Error('[internal] database unavailable'), { status: 'rejected' }],
+  ])('handles an owner check that fails with %s on a key without a secret', async (_label, error, expected) => {
+    const { em } = await mint(kmsWith(null))
+    em.findOne.mockImplementation(async (entity: unknown) => {
+      if (entity === User) throw error
+      return entity === ApiKey ? { id: 'key-1', tenantId: TENANT, organizationId: 'org-1', sessionUserId: 'user-alice' } : null
+    })
+
+    await expect(lookup(em, kmsWith(null))).resolves.toEqual(expected)
   })
 
   it('rejects unknown, expired and ownerless keys while the KMS is unreachable', async () => {

@@ -7,6 +7,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { ApiKey } from '../data/entities'
+import { isKmsUnavailableError } from './kmsUnavailable'
 import {
   createKmsService,
   resolveEncryptionMode,
@@ -505,6 +506,8 @@ async function lookupWithoutStoredSecret(
     if (!await isSessionOwnerEligible(em, record)) return { status: 'rejected' }
   } catch (err) {
     logger.warn('Cannot check the owner of a session key without a stored secret', { apiKeyId: record.id, err })
+    reportTelemetryError(err, { module: 'api_keys', code: 'api_keys.session_owner_check_failed', attributes: { tenantId } })
+    if (!isKmsUnavailableError(err)) return { status: 'rejected' }
   }
   return { status: 'unavailable', reason: 'secret-missing' }
 }
