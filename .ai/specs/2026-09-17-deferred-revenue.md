@@ -189,13 +189,12 @@ independent implementations of the same pattern, not a shared library
    functions without it, recognizing deferred amounts via manual
    journal entries in the meantime, exactly as this project's own GL
    core engine already supports from Phase 1.
-8. **A new liability-side account, `840`, is needed — the seeded chart
-   has the asset side (`640`, RMK) but not the liability side.**
-   Checked directly against `2026-09-15-default-chart-of-accounts.md`:
-   Zespół 6 has `640 Rozliczenia międzyokresowe kosztów czynne` but
-   Zespół 8 has no equivalent RMP row. Proposed as a forward-pointer
-   patch (`840 Rozliczenia międzyokresowe przychodów`, CREDIT normal
-   side), mirroring `640`'s own addition.
+8. **Each organization needs a deferred-revenue liability account.**
+   The default chart template in `2026-09-15-default-chart-of-accounts.md`
+   includes `840 Rozliczenia międzyokresowe przychodów` with a CREDIT
+   normal balance, mirroring the asset-side account `640`. Provisioning
+   depends on whether the chart is empty and whether the importer has
+   shipped (Migration & Backward Compatibility).
 9. **The RMP liability account is frozen on the deferral, not re-read
    from config — added, maintainer-review round.** Only
    `originalRevenueAccountId` was snapshotted in the initial draft;
@@ -842,10 +841,11 @@ upstream: that spec landed with `840`
 `592356afda`, PR #6137). There is **no remaining patch to a sibling
 spec**, only pinned dependencies:
 
-- `2026-09-15-default-chart-of-accounts.md` (on `main`) — supplies the
-  `840` account in its opt-in import template, **not** automatically
-  (Migration & Backward Compatibility, "Existing-tenant account
-  provisioning").
+- `2026-09-15-default-chart-of-accounts.md` (on `main`) specifies account
+  `840` in the opt-in template. The importer implementation is tracked in
+  PR #6439 and is a prerequisite for the empty-chart import option.
+  Manual provisioning is available independently (Migration & Backward
+  Compatibility, "Account `840` provisioning").
 - The ledger contract — `ledger.postJournalEntry`/`reverseJournalEntry`
   with `withPostingTransaction` and post-commit event emission — shipped
   in PR #9860 at `fdc0bb3d77` and is documented in
@@ -1397,11 +1397,11 @@ risked rebuilding commands, API, and UI if the answer differed.
    2026-10-16 (for the no-refund case). No longer a gate on the steps
    below; a business owner of the decision is not named and does not
    block (Design decision 6).
-1. Confirm account `840` is available in the target organizations (the
-   sibling spec's opt-in `ledger.importDefaultChartOfAccounts` command
-   already carries it — no patch remains, Migration & Backward
-   Compatibility), and document the import/manual-creation prerequisite
-   for new and existing organizations (Design decision 8).
+1. Document provisioning by chart state (Design decision 8 and
+   Migration & Backward Compatibility). An accountant creates or selects
+   the liability account for a non-empty chart. An empty chart also
+   supports the template import once the importer ships. Configure
+   `deferredRevenueLiabilityAccountId` before creating deferrals.
 2. Scaffold `deferred_revenue`: entities (including
    `deferredRevenueLiabilityAccountId`, `currencyCode`, `updatedAt` —
    Design decisions 9/10 and Data Model), `AGENTS.md`, module
@@ -1441,36 +1441,29 @@ compatibility note — the initial draft had none).
   existing `beforeTransactionalWrite` contract when given the owned
   transaction lifetime. Ordinary and manager-only callers keep their
   established behavior. Existing API, event and entity shapes are preserved.
-  The `840` chart-of-accounts template entry has already shipped.
+  The merged chart-of-accounts specification includes template entry `840`.
 - **Dependency/activation order.** `deferred_revenue` requires `ledger` and
   detects `sales` and `sales_invoices_gl_posting` as optional peers. Creating a
   deferral requires a scoped posted invoice line from both peers. Saved schedules
-  remain readable when a peer is disabled. Account `840` existing in
-  the tenant's chart (next bullet) is a prerequisite for enabling
-  `deferred_revenue` for that tenant — `deferRevenueRecognition`
-  otherwise fails closed with **422 `DEFERRED_REVENUE_ACCOUNT_UNSET`**
-  (Design decision 5), never defaults.
-- **Account `840` provisioning is an explicit step, for new and
-  existing organizations alike.** Corrected 2026-11-18 (review round,
-  Medium): the earlier text said `840` arrives through "the
-  chart-of-accounts seed at initial module activation, matching `640`'s
-  precedent". That is not how the sibling works. `ledger` deliberately
-  seeds **no** `LedgerAccountType`/`LedgerAccount` rows — tenants build
-  their own (#5663) — and the `840` row now lives in the template of the
-  **opt-in** `ledger.importDefaultChartOfAccounts` command
-  (`2026-09-15-default-chart-of-accounts.md:34-58`,
-  `:503-511`). Adding `840` to that template provisions it for nobody:
-  a newly created organization still starts with an empty chart, and an
-  organization that ran the import before `840` was added keeps the old
-  set. The prerequisite for `deferred_revenue` is therefore explicit in
-  both cases: an accountant runs `ledger.importDefaultChartOfAccounts`
-  (which is idempotent and now includes `840`), or creates an
-  equivalent account by hand, **and then** sets
-  `deferredRevenueLiabilityAccountId` in the module configuration. The
-  same step applies to a brand-new organization — creation alone does
-  not provision the chart. This is an operational/deployment step, not
-  a data migration, since no `RevenueDeferral` rows can exist for a
-  tenant that has never run this module.
+  remain readable when a peer is disabled. Each organization must configure
+  its deferred-revenue liability account before creating a deferral.
+  Otherwise, `deferRevenueRecognition` fails closed with
+  **422 `DEFERRED_REVENUE_ACCOUNT_UNSET`** (Design decision 5).
+- **Account `840` provisioning.** Ledger activation leaves the chart
+  empty. The default chart specification includes `840`, but
+  `ledger.importDefaultChartOfAccounts` is still an implementation
+  dependency (PR #6439). Each organization provisions its account as
+  follows.
+  - **Empty chart.** Once the importer is available, an accountant can
+    opt in to import the template containing `840`. Manual creation of
+    an equivalent liability account also works before the importer ships.
+  - **Non-empty chart.** An accountant creates or selects the equivalent
+    liability account manually. The importer refuses a chart with any
+    non-deleted `LedgerAccountType` or `LedgerAccount` rows. This includes
+    organizations that already imported a template without `840`.
+  After either path, set `deferredRevenueLiabilityAccountId` in the
+  module configuration. This is an operator setup step and requires no
+  data migration.
 - **Unconfigured-module behavior.** With
   `deferredRevenueLiabilityAccountId` unset, every
   `deferRevenueRecognition` call rejects (**422**); `sales_invoices_gl_posting`
@@ -1918,6 +1911,9 @@ implementation evidence. This review round updates the specification only.
 
 ## Changelog
 
+- **2026-12-05** — Clarified the empty-chart import prerequisite and the
+  manual account setup required for existing charts. The importer
+  implementation remains an explicit dependency (PR #6439).
 - **2026-09-17** — Initial draft. Step 1 corrected a scope
   misattribution from an earlier informal summary (no leasing/loan
   signal in the actual Event Storming source files — see Problem
