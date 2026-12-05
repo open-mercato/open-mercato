@@ -8,7 +8,9 @@
 
 **Scope:** the command, its classification and coverage rules, its report, and its tests.
 
-**Out of scope:** re-sealing, `rotate-encryption-key` fixes and the stale encryption maps (all #11662); KMS driver behaviour; the dual-key read path; third-party KMS drivers; any UI.
+**Out of scope:** re-sealing and every other repair (#11662); KMS driver behaviour; the dual-key read path and derived-key writes (Phases 1–3 of the [KMS-unavailable policy](2026-11-25-tenant-encryption-kms-unavailable-policy.md)); third-party KMS drivers; any UI.
+
+**Depends on:** #11662 and Phase 3 of the KMS-unavailable policy spec. See [Relationship to other work](#relationship-to-other-work).
 
 Tracks #11658. Related: #11662, #11582, #11616, [KMS-unavailable policy](2026-11-25-tenant-encryption-kms-unavailable-policy.md), [pluggable KMS drivers](2026-11-25-pluggable-kms-drivers.md).
 
@@ -23,11 +25,24 @@ The audience is an operator moving a deployment from the implicit Vault-plus-fal
 In the implicit profile, `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` backs Vault up. Values can be sealed with the key derived from that secret:
 
 - during a Vault outage;
-- permanently, for a tenant that has no Vault key: `FallbackKmsService.getTenantDek` returns the derived key when Vault answers "not found", so none is ever provisioned.
+- for a tenant that has no Vault key: `FallbackKmsService.getTenantDek` returns the derived key when Vault answers "not found", so none is provisioned.
+
+Phase 3 of the KMS-unavailable policy stops both kinds of write: after it, no new value is sealed with the derived key while Vault is configured, and a tenant without a Vault key gets one on its first write. Values written before Phase 3 stay on the derived key until they are written again, and many never are.
 
 An explicitly selected driver never holds the fallback key. After the switch those values read as ciphertext, and integration credentials have to be re-entered.
 
-Nothing detects this. `entities decrypt-database --check` samples 100 rows per scope, walks only `encryption_maps` entities, and accepts any read key, so it cannot say which key opened a value.
+Nothing detects this. `entities decrypt-database --check` samples 100 rows per scope (`entities/cli.ts:1126-1128`), walks only active `encryption_maps` rows of one tenant, and accepts any read key, so it cannot say which key opened a value.
+
+## Relationship to other work
+
+| Work | What this spec needs from it |
+|------|------------------------------|
+| #11662 (repair) | A repair for every store this command can report as blocking: mapped columns, `custom_field_values`, `custom_entities_storage`, the integration-credentials inner blob, API-key session secrets, web-search secrets in `module_configs`, and `system:` scoped rows. A reindex instruction for `entity_indexes` and `vector_search`. Today `rotate-encryption-key` visits only mapped columns, custom-entity documents and the outer credentials column. #11662's goal ("re-seals every tenant-encrypted store") covers the rest, but its list does not name `custom_field_values`, `vector_search` or system-scoped rows; those are added to it as requirements. |
+| KMS-unavailable policy, Phase 3 Step 2 | (a) `readVault` classification (`absent` / `denied` / `bad-route`). Today strict mode treats every HTTP 404 as "not found" (`kms-driver-vault/src/client.ts:267`), including "no handler for route" from a wrong mount, so a wrong `VAULT_KV_PATH` would report every tenant as "no Vault key". (b) The write resolver creates a Vault key for a tenant that has none, so rotating such a tenant re-seals under a Vault key. Before Phase 3 the implicit service returns the derived key as the new key and rotation re-seals derived to derived. |
+| KMS-unavailable policy, Phase 3 Step 3 | Rotation CLIs never skip a derived-sealed value as "already current" and re-seal it under the Vault write key when `--old-key` is the fallback secret. This is the remediation the command prints. |
+| KMS-unavailable policy, Phase 1 docs | The encryption guide already tells operators to re-seal fallback-sealed data before setting `OM_KMS_DRIVER`. This command is documented in that same paragraph. |
+
+Order: #11662 and Phase 3 first, then this command. Recommended operator sequence: upgrade to a release with Phase 3, run the repair, run this command, switch the driver.
 
 ## Proposed Solution
 
@@ -37,7 +52,7 @@ One new command that:
 2. derives the fallback key for the same tenant;
 3. scans every place a tenant-sealed value can live, in full, in batches;
 4. tries each key separately on every sealed value and reports the counts;
-5. exits `0` only when everything was inspected and everything opens with the Vault key.
+5. exits `0` only when everything was inspected and everything opens with a Vault key the driver accepts.
 
 ### Design decisions
 
@@ -45,8 +60,9 @@ One new command that:
 |----------|-----------|
 | New command, not a `decrypt-database` flag | "Is any ciphertext left" and "can I switch drivers" are different questions. Existing exit-code meaning stays unchanged. Namespace `entities` follows `rotate-encryption-key` and `decrypt-database`. |
 | Full scan, no sampling | A sample cannot prove absence, and the switch depends on the answer. |
-| Discover columns from the database schema, not from `encryption_maps` | Covers custom fields, session secrets, module config and deactivated maps, and cannot silently miss a store added later. Stale maps do not block the check. |
+| Discover tables and columns from the database schema, across every non-system schema | Covers custom fields, session secrets, module config, deactivated maps and the pgvector table in its own schema. A store added later cannot be silently missed. |
 | A strict Vault reader, not `createKmsService()` | The implicit service swallows Vault failures and returns the derived key, which would make an outage look like fallback-only data. |
+| Vault keys validated with the driver's own rule | A key the driver host would reject must not count as `vault`. |
 | Fail closed | Anything not inspected makes the result "not ready". |
 
 ### Alternatives considered
@@ -56,6 +72,7 @@ One new command that:
 | Extend `decrypt-database --check` | Mixes two questions and changes an existing command. |
 | A hand-written list of stores | Goes stale; each missed store is a false "ready". |
 | Report only `encryption_maps`, credentials and sessions | A false "ready" is worse than no tool. |
+| Ship before Phase 3 as a diagnostic | The printed repair would not work for tenants without a Vault key, and a later outage could invalidate a `READY`. |
 
 ## User Stories
 
@@ -68,55 +85,87 @@ One new command that:
 
 | Condition | Behaviour when unmet |
 |-----------|----------------------|
-| Tenant data encryption enabled | Abort, non-zero: nothing can be verified |
+| Tenant data encryption enabled (`isTenantDataEncryptionEnabled`) | Abort, non-zero: nothing can be verified |
 | `VAULT_ADDR`, `VAULT_TOKEN` set (`VAULT_KV_PATH` optional) | Abort, non-zero |
-| The client's `preflight()` passes (reachable, unsealed, token accepted, `read` and `create` allowed on the key path; writes nothing) | Abort, non-zero, "unverifiable". Never count values as fallback-only. A read-only token would pass key reads and still fail the driver on new tenants |
-| A derived secret resolves | Continue. Values that Vault cannot open are reported as "opens with neither", with a note that no fallback secret was configured |
+| The client's `preflight()` passes (reachable, unsealed, token accepted, `read` and `create` allowed on the key path; writes nothing) | Abort, non-zero, "unverifiable". Never count values as fallback-only. `preflight()` checks capabilities on a probe path (`00000000-…`), not per tenant; a per-tenant `denied` during the scan also aborts as "unverifiable" |
+| Any tenant key read is classified `bad-route` | Abort, non-zero, "unverifiable: the configured mount does not exist" |
+| A derived secret resolves | Continue. Values that Vault cannot open are reported as `neither`, with a note that no fallback secret was configured |
 
-The command does not require a particular `OM_KMS_DRIVER` value and never uses the selected driver service. It targets the packaged Vault driver. The operator must run it with the same Vault address and mount the driver will use. Settings are parsed with the driver's own settings schema and the environment mapping of `apps/mercato/src/providers/kms.ts`, so quoting and whitespace in `VAULT_KV_PATH` resolve the same way; the report prints both (never the token).
+The command does not require a particular `OM_KMS_DRIVER` value and never uses the selected driver service. It targets the packaged Vault driver, run with the same Vault address and mount the driver will use. Settings are resolved through the driver registry exactly as the driver would resolve them (see Keys), so quoting, whitespace and path normalization in `VAULT_KV_PATH` match. The report prints the address and the resolved path (never the token), and warns when the implicit profile's raw `VAULT_KV_PATH` (`kms.ts:352`) differs from the driver's normalized one (`kms-driver-vault/src/index.ts:93`).
 
 ### Keys
 
-- **Vault key:** the `@open-mercato/kms-driver-vault` client in `strict` mode. `null` only means "not found"; denied, unavailable and invalid responses throw. Exposed to `core` through a small additive factory in `packages/shared/src/lib/encryption/kms.ts`, since `shared` already depends on that package.
-- **Fallback key:** `createDerivedKeyKmsService(secret)` with the same secret precedence and quote handling as the implicit profile, exposed by an additive export rather than copied.
-- The command must not call `createDek`, `createTenantDek`, `requireWriteDek`, `resolveWriteDek({ createIfMissing: true })` or `encryptEntityPayload`.
-- Keys are never printed or logged.
+Three additive exports in `packages/shared/src/lib/encryption/` (which already depends on `@open-mercato/kms-driver-vault`; `core` does not):
+
+| Export | Purpose |
+|--------|---------|
+| `createStrictVaultKeyReader(settings)` | The `@open-mercato/kms-driver-vault` client in `strict` mode with the Phase 3 classification. Returns the key, or `null` only for `absent`; `denied`, `bad-route`, unavailable and invalid responses throw. Never writes. |
+| `resolveDerivedKeySecret()` | The implicit profile's secret precedence, made public: `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, then `TENANT_DATA_ENCRYPTION_KEY`, then the non-production dev default when `ALLOW_DERIVED_KMS_FALLBACK` is on. Returns the secret and which source was used. |
+| `resolveKmsDriverSettings(driverId)` | Parses a registered driver's settings from the environment without activating it (no probe, no key reads). Replaces the app-only mapping in `apps/mercato/src/providers/kms.ts:20-26` for this use. |
+
+Plus `isDekKey` from `kms-driver.ts:376` exported unchanged, so the command applies the same canonical-32-byte-base64 rule the driver host applies at `kms-driver.ts:338`. A Vault key that fails it is reported per tenant as "Vault key rejected by the driver"; every value of that tenant counts as `neither`.
+
+The fallback key comes from `createDerivedKeyKmsService(secret)`, with one instance per tenant batch so its 10,000-key-id cap (`kms.ts:478`, `ROTATION_COVERAGE_UNSUPPORTED`) is never reached. The secret is passed already normalized and must not be normalized a second time.
+
+**Write safety, as a structural rule:** the command never constructs `createKmsService()`, `TenantDataEncryptionService` or any service that resolves a write key, never calls a `pin*` or `*WriteDek` helper, and never flushes an EntityManager. Every query is a raw `SELECT`. A unit test asserts the fake Vault receives no `POST`/`PUT` during a full run.
+
+Keys are never printed or logged.
 
 ### Classification
 
 | Class | Meaning | Blocks |
 |-------|---------|--------|
-| `vault` | Opens with the Vault key | No |
+| `vault` | Opens with the tenant's Vault key, and that key passes `isDekKey` | No |
 | `fallback_only` | Opens only with the derived key | Yes |
 | `neither` | Sealed shape, opens with neither key | Yes |
-| `reindex_needed` | A `fallback_only` or `neither` value inside `entity_indexes.doc` | Yes |
+| `reindex_needed` | A `fallback_only` or `neither` value in a derived copy: `entity_indexes.doc` or the pgvector table | Yes |
 
-Sealed shape is decided by `isEncryptedPayloadShape`. Plaintext values are ignored and never tried. Inside JSON the walk recurses through objects and arrays, and it also recurses into a decrypted plaintext that is itself JSON or an envelope, so the integration-credentials inner blob (`__om_encrypted_credentials_blob_v1`) is checked even when the outer column already opens with the Vault key.
+Sealed shape is decided by `isEncryptedPayloadShape` (`aes.ts:118-132`). Every tenant-sealed store uses the same `iv:ct:tag:v1` envelope. Plaintext values are ignored and never tried. Inside JSON the walk recurses through objects and arrays. It also recurses into a decrypted plaintext that is itself JSON or an envelope, so the integration-credentials inner blob (`__om_encrypted_credentials_blob_v1`) is checked even when the outer column already opens with the Vault key.
 
-A tenant with no Vault key is reported by name as such, in addition to its counts.
+A tenant with no Vault key (`absent`) is reported by name as such, in addition to its counts.
 
 ### Coverage
 
-**Database.** Every character-typed column (`text`, `character varying`, `character`, and arrays of these) and every JSON column of every application table, discovered from `information_schema`. The key id comes from the row:
+**Database.** Every table in every non-system schema of the primary database (all schemas except `pg_catalog`, `information_schema` and `pg_toast*`), discovered once at the start of the run. Within each table: every character-typed column (`text`, `character varying`, `character`, and arrays of these) and every JSON column.
+
+This includes, among others: mapped entity columns, `custom_field_values`, `custom_entities_storage.doc`, `integration_credentials` (both layers, including OAuth grant rows), `api_keys.session_secret_encrypted` (AI and MCP session secrets), the web-search secrets in `module_configs.value_json`, `entity_indexes.doc`, and the pgvector table (`SEARCH_PGVECTOR_SCHEMA`.`SEARCH_PGVECTOR_TABLE`, default `public.vector_search`). For example, `process_instances.subject_title` is an encrypted `varchar(300)`.
+
+The key id comes from the row:
 
 | Row | Key id |
 |-----|--------|
-| Has `tenant_id` | that value |
-| System-scoped entity (today `onboarding_requests`) | `system:<entityId>`, even when `tenant_id` is also set |
-| Known table without `tenant_id` (`customer_user_sessions`) | tenant of the related `customer_users` row |
-| Sealed value with no resolvable key id | reported as `neither` |
+| Shared store keyed by entity type (`entity_indexes`, the pgvector table, `custom_entities_storage`, `custom_field_values`) | From the row's entity type: `system:<entityType>` when it is system-scoped, else the row's `tenant_id` |
+| Table of a system-scoped entity (from `getSystemScopedEntityIds()`, today only `onboarding:onboarding_request`) | `system:<entityId>`, even when `tenant_id` is set |
+| Other row with `tenant_id` | That value |
+| Sealed value with no resolvable key id | `neither` |
 
-This includes, among others: mapped entity columns, `custom_field_values`, `custom_entities_storage.doc`, `integration_credentials` (both layers, including OAuth grant rows), `api_keys.session_secret_encrypted` (AI and MCP session secrets), the web-search secrets in `module_configs.value_json`, and `entity_indexes.doc`.
+`customer_user_sessions` has no `tenant_id` and holds no sealed values today. It needs no special rule; a sealed value appearing there is reported as `neither`.
 
-For example, `process_instances.subject_title` is an encrypted `varchar`.
+**Batching.** Keyset batches over a single-column, orderable primary key. A table without one is not scanned and makes the result `INCOMPLETE`, with the table named.
 
-**Outside the primary database.** Agent run and tool-call artifacts in object storage, and vector rows in a separate vector database, hold values sealed with tenant keys too. Each is covered by an additional source that its owning module registers in DI; `core` resolves them softly and never imports `enterprise` or `search`. "Configured" is decided by data, not by current settings: if any row references a stored artifact and the store cannot be read (including removed, disabled or unopenable storage credentials), the result is "incomplete". The same applies to a vector store that is or was in use and cannot be reached.
+**Tables no loaded module owns.** A non-empty table that is not mapped by a loaded module's entity metadata, not declared by a registered source (below), and not on a short infrastructure allowlist (`mikro_orm_migrations` and the migrations tables of registered packages) makes the result `INCOMPLETE`, with the table named. This is how a disabled module's leftover data is caught, for example `enterprise` turned off while `agent_runs` still references stored artifacts. To clear it, the operator re-enables the module for the check or removes the data.
 
-**Not tenant-sealed, so not checked:** forms (their own master key), backups (age keys), signed cookies, seed files and search token hashes.
+**Outside the primary database.** Agent run and tool-call artifacts in object storage are sealed with tenant keys (`agent_orchestrator/lib/trace/sealArtifactPayload.ts:32-53`). They are covered by a source the owning module registers in DI; `core` resolves sources softly and never imports `enterprise`.
 
-### Warning, not a failure
+| Contract | Value |
+|----------|-------|
+| DI key | `kmsReadinessSource:<moduleId>` (precedent: `databaseUsageRetentionProvider:<moduleId>`) |
+| Type | `KmsReadinessSource`, exported from `@open-mercato/shared/lib/encryption/kmsReadiness` |
+| Shape | `{ id, ownsTables: string[], derivedCopyTables?: string[], scan(ctx): AsyncIterable<{ keyId, store, class }> }`, where `ctx` gives the classifier and the two key readers, never a write path |
+| Discovery | `core` enumerates registrations whose name starts with `kmsReadinessSource:` |
 
-When `LOOKUP_HASH_PEPPER` is unset, lookup hashes use `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, or else `TENANT_DATA_ENCRYPTION_KEY`, as pepper. The command names the variable in use and warns that removing it after the switch breaks lookups such as sign-in by e-mail, even when every value is Vault-sealed.
+The agent-artifact source reads every reference: `agent_runs.output_artifact_key`, `agent_tool_calls.request_artifact_key` and `response_artifact_key`, `agent_context_bundles.payload_ref`, `agent_run_artifacts.storage_key`, the `contentRequestKey` / `contentResponseKey` attributes in `agent_spans.attributes`, and the guardrail raw-output key. Rules:
+
+- An object deleted by content retention (`lib/trace/contentRetention.ts`; the read route answers 410) is dead data: reported on its own line, not blocking, like expired session secrets.
+- Storage that cannot be reached, including storage credentials that cannot be opened, makes the result `INCOMPLETE`.
+- The source opens storage credentials with the implicit profile, which is still active when the check runs. Credentials that open only with the derived key are themselves reported as `fallback_only` by the database scan.
+- References whose organization no longer exists, so no storage credentials resolve, are reported as "unreachable, organization deleted" with a row count and make the result `INCOMPLETE`.
+
+**Not tenant-sealed, so not checked:** forms (their own master key), backups (age keys), signed cookies, seed files, search token hashes, attachment bytes, Meilisearch documents, webhook delivery logs and audit-log snapshots. Queue and cache payloads were spot-checked only; they are short-lived and are not scanned.
+
+### Warnings, not failures
+
+When `LOOKUP_HASH_PEPPER` is unset, lookup hashes use `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, or else `TENANT_DATA_ENCRYPTION_KEY`, as pepper (`aes.ts:198-221`). The command names the variable in use and warns that removing it after the switch breaks lookups such as sign-in by e-mail, even when every value is Vault-sealed. It warns the same way that checkout and backups read `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`.
 
 ### Commands and events
 
@@ -128,7 +177,7 @@ No entity, column or migration changes.
 
 ## API Contracts
 
-No HTTP routes. One new CLI command (an additive contract surface).
+No HTTP routes.
 
 ```
 yarn mercato entities check-kms-readiness [--tenant <uuid>] [--batch-size <n>]
@@ -145,22 +194,19 @@ Report, one line per tenant and store, with the entity id where a table maps to 
 tenant <uuid>  customers:customer_person_profile  customer_people.first_name  vault=1204 fallback_only=3 neither=0
 ```
 
-The summary states `READY`, `NOT READY`, `INCOMPLETE` or `PARTIAL`, the number of rows scanned, and the stores not inspected. It never prints plaintext, ciphertext or keys.
+Progress is printed per table. The summary states `READY`, `NOT READY`, `INCOMPLETE` or `PARTIAL`, the number of rows scanned, and the stores and tables not inspected, each with its reason. It never prints plaintext, ciphertext or keys.
 
-Remediation printed when blocked. The command only names a repair that actually reaches the row:
+Remediation printed when blocked. All repairs come from #11662 and Phase 3; the command only names a repair that reaches the row:
 
 | Blocking values | Remediation |
 |-----------------|-------------|
-| `fallback_only` that rotation visits (mapped columns, custom fields and documents, integration credentials once #11662 covers the inner blob) | `entities rotate-encryption-key` with the fallback secret as the old key, then run the check again |
-| `reindex_needed` | Reindex the affected entity types; delete index rows whose source record is gone |
-| Live API-key session secrets, web-search secrets | #11662 must cover them; otherwise revoke the session key or re-enter the secret |
-| System-scoped rows (rotation skips them, and `backfill-system-encryption` only handles plaintext) | No tool today; reported as "manual repair required" |
-| Rows rotation does not select (no tenant id, or an organization that no longer exists) | "manual repair required", with table and row count |
+| `fallback_only` in a store #11662 re-seals (mapped columns, custom field values, custom-entity documents, both credentials layers, API-key session secrets, web-search secrets, system-scoped rows) | The #11662 repair command with the fallback secret as the old key, then run the check again |
+| `reindex_needed` | Reindex the affected entity types (search index and vector index); delete index rows whose source record is gone |
+| Rows the repair does not select: no resolvable key id, an organization that no longer exists, or no `encryption_maps` row for that tenant and entity | "manual repair required", with table and row count |
+| A tenant whose Vault key fails `isDekKey` | Replace the key in Vault, then run the check again |
 | `neither` | Not repairable by rotation; restore the key that sealed the value or re-enter it |
 
-Session secrets of expired or soft-deleted API keys are dead data: reported in their own line and not blocking.
-
-A deployment with `fallback_only` system-scoped rows cannot reach `READY` until a repair path exists. Adding it is a requirement on #11662 or a follow-up issue, to be settled before Phase 1 ships.
+Session secrets of expired or soft-deleted API keys (`expires_at < now`, `deleted_at` set) are dead data: reported on their own line and not blocking.
 
 ## Internationalization
 
@@ -170,55 +216,63 @@ CLI output is plain English, as for the neighbouring commands. No locale keys.
 
 None.
 
-## Migration & Compatibility
+## Migration & Backward Compatibility
 
-Additive only: one CLI command, two exports in `shared`, one optional DI source contract. No existing behaviour changes. Rollback is removing the command. Document the command in the encryption guide's driver-selection section and in `UPGRADE_NOTES.md`.
+All changes are additive:
+
+| `BACKWARD_COMPATIBILITY.md` category | Change |
+|--------------------------------------|--------|
+| 2 Types, 3 Function signatures, 4 Import paths | New `shared` exports: `createStrictVaultKeyReader`, `resolveDerivedKeySecret`, `resolveKmsDriverSettings`, `isDekKey`, type `KmsReadinessSource` (`@open-mercato/shared/lib/encryption/kmsReadiness`) |
+| 9 DI Service Names | New key pattern `kmsReadinessSource:<moduleId>`; STABLE once released, to be listed in category 9 |
+| 13 CLI Commands | New command `entities check-kms-readiness` |
+
+No existing behaviour changes. Rollback is removing the command and the exports. Document the command in the encryption guide's driver-selection paragraph and add an `UPGRADE_NOTES.md` entry with the operator sequence.
 
 ## Implementation Plan
 
-Implementation starts after #11662 lands, so that the printed remediation works on a stock tenant (see Resolved assumptions).
+Starts after #11662 and Phase 3 of the KMS-unavailable policy have merged.
 
 ### Phase 1: database check
-1. Export the strict Vault reader and the derived-secret resolver from `shared`, with unit tests.
+1. Add the four `shared` exports and the `KmsReadinessSource` type, with unit tests.
 2. Add the classifier and the recursive walker, with unit tests.
-3. Add schema discovery, keyset batching by primary key, and key-id resolution.
+3. Add schema discovery across schemas, keyset batching, key-id resolution, and the unowned-table rule.
 4. Add the command, report, exit codes and preconditions.
-5. Add the integration test and the docs.
+5. Add the integration tests, the docs, the `UPGRADE_NOTES.md` entry and the category 9 line in `BACKWARD_COMPATIBILITY.md`.
 
-### Phase 2: sources outside the primary database
-1. Add the optional source contract.
-2. Register the object-storage artifact source in `enterprise` and the external vector source in `search`.
+### Phase 2: agent artifacts in object storage
+1. Register the agent-artifact source in `enterprise` (`agent_orchestrator`).
 
-Until Phase 2 ships, a deployment that has either store configured gets `INCOMPLETE`.
+Until Phase 2 ships, a deployment with any artifact reference gets `INCOMPLETE`, because the `agent_orchestrator` tables are not declared by any registered source.
 
 ### Testing
 
-Unit: each class; a `varchar` column; dead session secrets; `--tenant` never exits 0; nested JSON and the credentials inner blob; system key ids; Vault unavailable and denied abort without counting; no key is ever created; exit codes.
+Unit: each class; a `varchar` column; a non-`public` pgvector schema; a Vault key that fails `isDekKey`; dead session secrets; `--tenant` never exits 0; nested JSON and the credentials inner blob; system key ids from the row's entity type; a table without a single-column primary key; an unowned non-empty table; Vault unavailable, `denied` and `bad-route` abort without counting; the fake Vault receives no write request; exit codes.
 
-Integration (fake Vault, own fixtures, cleanup in `finally`; no API or UI paths are affected):
+Integration tests use the containerized Vault setup (`scripts/test-vault-people.mjs`), made configurable for the KV path. They run serially in a dedicated CI job with a fresh environment, not the shared reusable test environment, and use their own fixtures with cleanup in `finally`. No API or UI paths are affected.
 
 | ID | Scenario | Expected |
 |----|----------|----------|
 | TC-KMS-READY-001 | Freshly seeded tenant, healthy Vault with a tenant key | `READY`, exit 0 |
-| TC-KMS-READY-002 | A mapped value, an integration credential inner blob and an API-key session secret sealed with the derived key | Reported per tenant and store, exit non-zero |
-| TC-KMS-READY-003 | The same values re-sealed with the Vault key | `READY`, exit 0 |
+| TC-KMS-READY-002 | A mapped value, a custom field value, an integration-credentials inner blob and an API-key session secret sealed with the derived key | Reported per tenant and store, exit non-zero |
+| TC-KMS-READY-003 | The same values after the #11662 repair | `READY`, exit 0 |
 | TC-KMS-READY-004 | Vault unreachable | Non-zero, "unverifiable", no `fallback_only` counts |
+| TC-KMS-READY-005 | Wrong `VAULT_KV_PATH` mount | Non-zero, "unverifiable: the configured mount does not exist" |
 
 ## Risks & Impact Review
 
 #### False "ready"
-- **Scenario:** a sealed value lives somewhere the scan does not look, or in a column type it skips.
+- **Scenario:** a sealed value lives somewhere the scan does not look, in a column type it skips, or under a Vault key the driver rejects.
 - **Severity:** High
 - **Affected area:** any module's data after the switch
-- **Mitigation:** schema discovery instead of a list; configured outside sources that cannot be inspected give `INCOMPLETE`; the report lists what was not inspected.
-- **Residual risk:** a third-party module that seals values outside the primary database without registering a source.
+- **Mitigation:** schema discovery across all schemas; the unowned-table rule; external stores that cannot be inspected give `INCOMPLETE`; `isDekKey` on every Vault key; the report lists what was not inspected.
+- **Residual risk:** a third-party module that seals values outside the primary database without registering a source and whose tables are owned by a loaded module.
 
-#### Writes during or after the check
-- **Scenario:** a Vault outage between the check and the switch seals new values with the derived key.
-- **Severity:** Medium
+#### Writes after the check
+- **Scenario:** a value is sealed with the derived key between the check and the switch.
+- **Severity:** Low once Phase 3 has shipped
 - **Affected area:** rows written in that window
-- **Mitigation:** docs say to run the check immediately before the switch and again before removing the fallback secret.
-- **Residual risk:** a short window remains while the implicit profile is still writing.
+- **Mitigation:** Phase 3 stops derived-key writes while Vault is configured; the command requires it. Docs still say to run the check immediately before the switch.
+- **Residual risk:** a replica still running a pre-Phase-3 build during a rolling deploy.
 
 #### Load on a large database
 - **Scenario:** the full scan runs long and adds read load.
@@ -234,55 +288,77 @@ Integration (fake Vault, own fixtures, cleanup in `finally`; no API or UI paths 
 - **Mitigation:** counts and identifiers only; the key id always comes from the row being read.
 - **Residual risk:** tenant ids are visible to whoever may run a deployment-wide maintenance command.
 
+#### Wrong diagnosis on misconfiguration
+- **Scenario:** the operator runs the check with a different Vault mount or token than the driver will use.
+- **Severity:** Medium
+- **Affected area:** readiness result
+- **Mitigation:** settings come from the driver's own resolver; `bad-route` and `denied` abort; the report prints the resolved address and path and warns about a raw/normalized path mismatch.
+- **Residual risk:** a path pointing at another real mount that holds keys cannot be detected; the values then show as `neither`, which fails closed.
+
 #### User text shaped like an envelope
 - **Scenario:** plaintext matches the envelope shape and is counted as `neither`, so the check never passes.
 - **Severity:** Low
 - **Affected area:** readiness result
-- **Mitigation:** the shape check validates IV and tag byte lengths; the report names the store.
+- **Mitigation:** the shape check validates IV and tag byte lengths (its base64 decoding is lenient); the report names the store.
 - **Residual risk:** needs a manual fix of that value.
 
-## Resolved assumptions (autonomous defaults)
+## Resolved assumptions
 
-Command shape, coverage and full scan were decided by the task owner. The rest are defaults open to override.
+Command shape, coverage and full scan were decided by the task owner. A1 and A10 were confirmed by the owner on 2026-12-05; the rest are defaults open to override.
 
-| # | Question | Default | Why |
-|---|----------|---------|-----|
-| A1 | Order relative to #11662 | Implement after it | The remediation must work. The owner has not confirmed this. |
+| # | Question | Decision | Why |
+|---|----------|----------|-----|
+| A1 | Order relative to #11662 and the KMS-unavailable policy | After #11662 and Phase 3 (owner, 2026-12-05) | The printed repair must work, and `READY` must not go stale at the next outage. |
 | A2 | Do values that open with neither key block? | Yes | Fail closed. |
 | A3 | One spec or a split for outside-database sources | One spec, two phases | Phase 1 is safe alone because it reports `INCOMPLETE`. |
-| A4 | How to cover "every store" | Schema discovery plus registered outside sources | A hand list goes stale. |
+| A4 | How to cover "every store" | Schema discovery, the unowned-table rule, registered sources | A hand list goes stale. |
 | A5 | Which drivers | Packaged Vault driver only | The only target of the issue. |
 | A6 | Default tenant scope | All tenants | The driver switch is deployment-wide. |
 | A7 | `reindex_needed` blocks | Yes | Stale index copies read as ciphertext too. |
-| A8 | Do expired or deleted session secrets block? | No, reported only | Nothing reads them again. |
+| A8 | Do expired or deleted session secrets, and retention-deleted artifacts, block? | No, reported only | Nothing reads them again. |
 | A9 | Can a `--tenant` run exit 0? | No | It does not establish readiness. |
-| A10 | Repair of system-scoped rows | Outside this spec | The check reports; #11662 or a follow-up repairs. |
+| A10 | Who repairs custom field values, the vector index and system-scoped rows | #11662 (owner, 2026-12-05) | Every blocking class needs a working repair. |
 
 ## Final Compliance Report — 2026-12-05
 
 ### AGENTS.md files reviewed
-Root, `.ai/specs/AGENTS.md`, `packages/core/AGENTS.md`.
+Root, `.ai/specs/AGENTS.md`, `packages/core/AGENTS.md`, `BACKWARD_COMPATIBILITY.md`.
 
 ### Compliance matrix
 
 | Rule source | Rule | Status | Notes |
 |-------------|------|--------|-------|
 | root | No cross-tenant exposure | Compliant | Counts only; key per row |
-| root | Never bypass encryption helpers | Compliant | Uses the existing AES helpers and KMS clients |
+| root | Never bypass encryption helpers | Compliant | Uses the existing AES helpers, KMS clients and `isDekKey` |
 | root | No direct ORM relations between modules | Compliant | None added; the scan is read-only SQL |
-| root | Backward compatibility | Compliant | Additive |
-| root | Integration coverage listed | Compliant | TC-KMS-READY-001–004 |
-| core | Optional peers resolved softly | Compliant | Outside sources registered through DI |
+| root | Backward compatibility | Compliant | Additive; categories 2, 3, 4, 9, 13 listed |
+| root | Integration coverage listed | Compliant | TC-KMS-READY-001–005 |
+| core | Optional peers resolved softly | Compliant | `kmsReadinessSource:<moduleId>`; no `enterprise` import |
 | core | `findWithDecryption` for encrypted reads | N/A | The check must see raw stored values |
+| lessons | Security registries fail closed | Compliant | Unowned tables, unreadable stores and unverifiable Vault give non-zero |
 
 ### Internal consistency
-Data models, API contracts and risks agree; no cache, UI or domain-command surface.
+Data models, API contracts, dependencies and risks agree; no cache, UI or domain-command surface.
 
 ### Verdict
-Compliant. Ready for implementation once #11662 lands.
+Compliant. Ready for implementation once #11662 and Phase 3 of the KMS-unavailable policy have merged.
 
 ## Changelog
 
 ### 2026-12-05
 - Initial specification.
 - Review: added character-typed columns, `preflight()` precondition, driver-identical settings parsing, data-driven outside-store detection, per-class remediation, `--tenant` as partial.
+- Pre-implementation audit, revised:
+  - Vault keys are validated with the driver's `isDekKey`.
+  - The pgvector table is in the primary database, so it moves to Phase 1. Discovery covers every non-system schema, and pgvector values count as `reindex_needed`.
+  - Every remediation now comes from #11662, which is extended to custom field values, the vector index and system-scoped rows.
+  - Added the unowned-table rule, so data left by a disabled module gives `INCOMPLETE`.
+  - Widened "manual repair" to rows without an `encryption_maps` row.
+  - Three named `shared` exports; avoid the derived-key cap; a structural write-safety rule.
+  - Named the DI source contract and listed the BC categories.
+  - Agent-artifact references, retention and deleted organizations specified.
+  - Removed the `customer_user_sessions` key-id rule (no sealed values there).
+  - Key id taken per row from the entity type in shared stores.
+  - `bad-route` and `denied` abort.
+  - Added the Vault integration test setup and TC-KMS-READY-005.
+  - Added the dependency on Phase 3 of the KMS-unavailable policy (A1, A10 confirmed by the owner).
