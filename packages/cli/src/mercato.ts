@@ -83,6 +83,7 @@ import { createDevEnvReloader, watchDevEnvFiles } from './lib/dev-env-reload'
 import { quotePostgresIdentifier } from './lib/db/identifiers'
 import { getRegisteredDevSupervisorManifest } from './lib/dev-supervisor-manifest'
 import { buildNextDevArgs } from './lib/next-dev-bundler'
+import { buildNextStartArgs } from './lib/next-start-args'
 // Lazy-imported to avoid pulling in `testcontainers` (devDependency) at startup
 const lazyIntegration = () => import('./lib/testing/integration')
 import type { ChildProcess } from 'node:child_process'
@@ -90,6 +91,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 
 let envLoaded = false
+let loadedEnvFilePath: string | null = null
 const initialProcessEnvironmentEntries = Object.entries(process.env)
 
 async function runWithCapturedExitCode(action: () => Promise<void>): Promise<number> {
@@ -335,8 +337,13 @@ function formatInitFailureMessage(error: unknown): string {
   return fallbackMessage
 }
 
-async function ensureDatabaseExists(dbUrl: string): Promise<boolean> {
+// `create: false` only probes `pg_database` and never issues `CREATE DATABASE` — used by
+// the ordinary (non-reinstall) init flow to decide *whether* a fresh database is about to
+// be created, before credentials are validated. Creating eagerly there would persist a new
+// database for a rejected fresh init with a missing/placeholder production password (#8974).
+async function ensureDatabaseExists(dbUrl: string, options: { create?: boolean } = {}): Promise<boolean> {
   if (isDatabaseRuntimeEnabled()) return true
+  const { create = true } = options
   let parsed: URL
   try {
     parsed = new URL(dbUrl)
@@ -358,6 +365,7 @@ async function ensureDatabaseExists(dbUrl: string): Promise<boolean> {
 
     const result = await adminClient.query('SELECT 1 FROM pg_database WHERE datname = $1', [dbName])
     if (result.rows.length > 0) return true
+    if (!create) return false
 
     console.log(`   Database "${dbName}" does not exist. Attempting to create it...`)
     try {
@@ -433,6 +441,7 @@ async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boo
     if (fs.existsSync(envPath)) {
       const dotenv = await import('dotenv')
       dotenv.config({ path: envPath, quiet: quietDotenv })
+      loadedEnvFilePath = envPath
       return
     }
   } catch {
@@ -452,6 +461,44 @@ async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boo
       else process.env.DOTENV_CONFIG_QUIET = previousDotenvQuiet
     }
   }
+}
+
+/** The app `.env` that {@link ensureEnvLoaded} loaded, or null when it fell back to the cwd `dotenv/config`. */
+export function getLoadedEnvFilePath(): string | null {
+  return loadedEnvFilePath
+}
+
+/**
+ * `mercato init` tenant-key gate: fills an empty key on a fresh install (D31, D40), then checks
+ * the key source (Step 10). Returns an exit code to stop with, or null to continue.
+ */
+async function runInitEncryptionGate(options: { reinstall: boolean }): Promise<number | null> {
+  const { fillFreshInstallEncryptionKey } = await import('./lib/fresh-install-encryption-key')
+  const fill = await fillFreshInstallEncryptionKey({ envPath: loadedEnvFilePath, reinstall: options.reinstall })
+  const [{ resolveEncryptionUnavailablePolicy }, { runInitEncryptionPreflight }, { HashicorpVaultKmsService }] = await Promise.all([
+    import('@open-mercato/shared/lib/encryption/toggles'),
+    import('./lib/init-encryption-preflight'),
+    import('@open-mercato/shared/lib/encryption/kms'),
+  ])
+  const result = await runInitEncryptionPreflight({
+    policy: resolveEncryptionUnavailablePolicy(),
+    envPath: loadedEnvFilePath,
+    fill,
+    prepareDriver: async () => {
+      const [{ createResolver }, { generateKmsDrivers }, { prepareKmsDriverFromAppRoot }] = await Promise.all([
+        import('./lib/resolver'),
+        import('./lib/generators'),
+        import('@open-mercato/shared/lib/bootstrap/dynamicLoader'),
+      ])
+      const resolver = createResolver()
+      await generateKmsDrivers({ resolver, quiet: true })
+      await prepareKmsDriverFromAppRoot(resolver.getAppDir())
+    },
+    createVaultClient: () => new HashicorpVaultKmsService(),
+  })
+  const print = result.status === 'abort' ? console.error : result.status === 'warn' ? console.warn : console.log
+  for (const line of result.lines) print(line)
+  return result.status === 'abort' ? result.exitCode : null
 }
 
 function resolveInstalledBinary(baseDirs: string[], relativeBinPath: string): string {
@@ -960,6 +1007,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getOpenApiWatchInputs },
     { getWebResearchAdapterWatchInputs },
     { getCacheProviderManifestPaths },
+    { getKmsDriverManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -969,6 +1017,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/openapi'),
     import('./lib/generators/web-research-adapters'),
     import('./lib/generators/cache-providers'),
+    import('./lib/generators/kms-drivers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -1014,6 +1063,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       webResearchAdapterInputs: adapterInputs.manifestPaths,
       webResearchAdapterFullReasons: adapterInputs.fullReasons,
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
+      kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
@@ -1162,7 +1212,15 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         delete process.env.OM_INIT_REINSTALL
       }
       const skipIfInitialized = initArgs.includes('--skip-if-initialized')
-      const credentials = skipIfInitialized && !reinstall ? undefined : resolveInitSuperadminCredentials(initArgs)
+      // Only --reinstall needs credentials resolved up front, since it drops every table
+      // before this point is reached. Ordinary init (with or without --skip-if-initialized)
+      // defers credential resolution until after the existing-users check below ONLY when the
+      // target database already exists, so a preserved production database without its init
+      // marker still reaches the recoverable "existing user(s)" abort instead of failing on a
+      // missing/placeholder password first. A genuinely fresh database (one that does not
+      // exist yet) still validates credentials before anything is created — see the
+      // non-creating ensureDatabaseExists probe below.
+      let credentials = reinstall ? resolveInitSuperadminCredentials(initArgs) : undefined
       const skipExamples = initArgs.includes('--no-examples')
       const skipDemoUsers = initArgs.includes('--no-demo-users')
       const stressTestEnabled =
@@ -1221,7 +1279,6 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         if (selection.mode === 'npm') {
           throw new Error('[internal] Database reinstall is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
         }
-        console.log('♻️  Reinstall mode enabled: dropping all database tables...')
         const dbUrl = process.env.DATABASE_URL
         if (!dbUrl) {
           console.error('DATABASE_URL is not set. Aborting reinstall.')
@@ -1229,6 +1286,9 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         }
         const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
         if (!dbExists) return 1
+        const reinstallEncryptionExit = await runInitEncryptionGate({ reinstall: true })
+        if (reinstallEncryptionExit !== null) return reinstallEncryptionExit
+        console.log('♻️  Reinstall mode enabled: dropping all database tables...')
         const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()
@@ -1310,8 +1370,20 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           return 1
         }
 
-        const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
-        if (!dbExists) return 1
+        // Read-only probe first: a database that already exists may hold the preserved
+        // production data this flow needs to recover (the existing-users check below), so
+        // credential validation stays deferred for it. A database that does NOT exist yet is
+        // a genuinely fresh init — validate credentials before creating anything, so a
+        // rejected fresh init (missing/placeholder production password) never leaves a new
+        // empty database behind (#8974).
+        if (!ephemeralDatabaseGuard) {
+          const databaseAlreadyExists = await ensureDatabaseExists(dbUrl, { create: false })
+          if (!databaseAlreadyExists) {
+            credentials = resolveInitSuperadminCredentials(initArgs)
+            const created = await ensureDatabaseExists(dbUrl, { create: true })
+            if (!created) return 1
+          }
+        }
         const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()
@@ -1347,6 +1419,8 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             await client.end()
           } catch {}
         }
+        const encryptionExit = await runInitEncryptionGate({ reinstall: false })
+        if (encryptionExit !== null) return encryptionExit
       }
 
       const { email, password, skipPasswordPolicy } = credentials ?? resolveInitSuperadminCredentials(initArgs)
@@ -1354,7 +1428,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateQueueProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1363,6 +1437,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateModulePackageSources({ resolver, quiet: true })
       await generateWebResearchAdapters({ resolver, quiet: true })
       await generateCacheProviders({ resolver, quiet: true })
+      await generateKmsDrivers({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
@@ -2902,7 +2977,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
 
           try {
             // Start Next.js production server
-            const nextProcess = spawn('node', [nextBin, 'start'], {
+            const nextProcess = spawn('node', buildNextStartArgs(nextBin, runtimeEnv), {
               stdio: 'inherit',
               env: runtimeEnv,
               cwd: appDir,
