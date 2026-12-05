@@ -18,6 +18,8 @@ import {
   readCatalogProductTitleInDb,
 } from './helpers/aiAssistantFixtures';
 
+export const integrationMeta = { dependsOnModules: ['catalog'] };
+
 /**
  * TC-AI-ACTIONS-OWNER-008 — pending actions are resolvable only by their creator,
  * and confirm re-checks the tool's required features against the confirming user.
@@ -37,7 +39,7 @@ import {
 const ACTIONS = '/api/ai_assistant/ai/actions';
 const AGENT_ID = 'catalog.merchandising_assistant';
 const TOOL_NAME = 'catalog.update_product';
-const PASSWORD = 'Secret123!';
+const PASSWORD = 'QaSecret123!';
 
 type Cleanup = () => Promise<void>;
 

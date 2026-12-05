@@ -1,12 +1,10 @@
+import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { actionEditSchema, validateActionPayloadForType } from '../../../../../data/validators'
 import { emitInboxOpsEvent } from '../../../../../events'
 import { resolveCache, invalidateCountsCache } from '../../../../../lib/cache'
@@ -24,6 +22,10 @@ export const metadata = {
   PATCH: { requireAuth: true, requireFeatures: ['inbox_ops.proposals.manage'] },
 }
 
+function invalidPayloadResponse(error: ZodError) {
+  return NextResponse.json({ error: 'Invalid payload', details: error.issues }, { status: 400 })
+}
+
 export async function PATCH(req: Request) {
   try {
     let body: unknown
@@ -34,9 +36,7 @@ export async function PATCH(req: Request) {
     }
 
     const parsed = actionEditSchema.safeParse(body)
-    if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid payload', details: parsed.error.issues }, { status: 400 })
-    }
+    if (!parsed.success) return invalidPayloadResponse(parsed.error)
 
     const ctx = await resolveRequestContext(req)
     const resolved = await resolveActionAndProposal(new URL(req.url), ctx)
@@ -62,49 +62,46 @@ export async function PATCH(req: Request) {
       throw err
     }
 
-    const mergedPayload = { ...action.payload as Record<string, unknown>, ...parsed.data.payload }
+    let mergedPayload = { ...action.payload as Record<string, unknown>, ...parsed.data.payload }
     const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
     const definition = getInboxAction(action.actionType)
-    const payloadValidation = validateActionPayloadForType(
-      action.actionType,
-      mergedPayload,
-      definition?.payloadSchema,
-    )
-    if (!payloadValidation.success) {
-      return NextResponse.json({ error: payloadValidation.error }, { status: 400 })
+    const validatePayload = (payload: Record<string, unknown>) => {
+      const result = validateActionPayloadForType(action.actionType, payload, definition?.payloadSchema)
+      return result.success ? null : NextResponse.json({ error: result.error }, { status: 400 })
     }
+    let payloadError = validatePayload(mergedPayload)
+    if (payloadError) return payloadError
 
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      userId: ctx.userId,
-      resourceKind: 'inbox_ops:inbox_proposal_action',
-      resourceId: action.id,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: parsed.data,
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: {
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        userId: ctx.userId,
+      },
+      input: {
+        resourceKind: 'inbox_ops:inbox_proposal_action',
+        resourceId: action.id,
+        operation: 'update',
+        mutationPayload: parsed.data,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      const updated = actionEditSchema.safeParse(guardResult.modifiedPayload)
+      if (!updated.success) return invalidPayloadResponse(updated.error)
+      mergedPayload = { ...action.payload as Record<string, unknown>, ...updated.data.payload }
+      payloadError = validatePayload(mergedPayload)
+      if (payloadError) return payloadError
     }
 
     action.payload = mergedPayload
     await ctx.em.flush()
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-        userId: ctx.userId,
-        resourceKind: 'inbox_ops:inbox_proposal_action',
-        resourceId: action.id,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const cache = resolveCache(ctx.container)
     await runWithCacheTenant(ctx.tenantId, () => invalidateCountsCache(cache, ctx.tenantId))

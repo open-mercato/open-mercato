@@ -4,6 +4,8 @@ import { login } from '@open-mercato/core/helpers/integration/auth'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 
+export const integrationMeta = { dependsOnModules: ['sales'] }
+
 type TaxRateFixture = {
   id: string
   name: string
