@@ -17,6 +17,7 @@ import {
   willExceedAttachmentTenantQuota,
 } from '@open-mercato/core/modules/attachments/lib/upload-limits'
 import { isS3KeyScopedToTenant } from '../../../../lib/key-scope'
+import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../lib/s3-driver'
 import type { AttachmentQuotaService } from '@open-mercato/core/modules/attachments/lib/quota-service'
 import { reconcileTenantS3Objects } from '../../../../lib/quota-accounting'
@@ -120,7 +121,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: t('storage_s3.errors.maxUploadSize', 'Attachment exceeds the maximum upload size.') }, { status: 413 })
   }
 
-  const driver = await resolveDriver(auth.tenantId, auth.orgId)
+  let driver: S3StorageDriver | null
+  try {
+    driver = await resolveDriver(auth.tenantId, auth.orgId)
+  } catch (error) {
+    return credentialsErrorResponse(error, t, auth.tenantId)
+  }
   if (!driver) {
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
   }
@@ -241,6 +247,8 @@ export const openApi: OpenApiRouteDoc = {
       },
       responses: [{ status: 200, description: 'Upload result', schema: responseSchema }],
       errors: [
+        { status: 409, description: 'Stored S3 credentials cannot be opened (with `code`), or the target storage key already exists (`error` only)', schema: z.object({ error: z.string(), code: z.string().optional() }) },
+        { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Missing file, blocked file type, or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Key override not scoped to this tenant', schema: z.object({ error: z.string() }) },

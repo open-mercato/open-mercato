@@ -5,6 +5,8 @@ import {
   deliveryWindowUpdateSchema,
   paymentMethodCreateSchema,
   paymentMethodUpdateSchema,
+  salesTagCreateSchema,
+  salesTagUpdateSchema,
   shippingMethodCreateSchema,
   shippingMethodUpdateSchema,
 } from '../validators'
@@ -42,6 +44,40 @@ describe.each([
   })
 
   it.each([42, false, {}, [], 'x'.repeat(2001)])(
+    'rejects invalid descriptions (case %#)',
+    (description) => {
+      const result = schema.safeParse({ ...input, description })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.issues).toEqual(
+          expect.arrayContaining([expect.objectContaining({ path: ['description'] })]),
+        )
+      }
+    },
+  )
+})
+
+describe.each([
+  ['tag create', salesTagCreateSchema, { ...scope, slug: 'promo', label: 'Promo' }],
+  ['tag update', salesTagUpdateSchema, { id: recordId }],
+] as const)('%s description', (_label, schema, input) => {
+  it.each([null, '', '   ', '  Promo tag  ', 'x'.repeat(400)])(
+    'accepts a nullable description and preserves string normalization (case %#)',
+    (description) => {
+      const result = schema.parse({ ...input, description })
+
+      expect(result.description).toBe(description === null ? null : description.trim())
+    },
+  )
+
+  it('keeps an omitted description distinct from null', () => {
+    const result = schema.parse(input)
+
+    expect(result).not.toHaveProperty('description')
+  })
+
+  it.each([42, false, {}, [], 'x'.repeat(401)])(
     'rejects invalid descriptions (case %#)',
     (description) => {
       const result = schema.safeParse({ ...input, description })
