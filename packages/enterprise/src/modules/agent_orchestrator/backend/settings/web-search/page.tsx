@@ -42,7 +42,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { AdapterRow, type AdapterHealth, type InstalledAdapter } from './AdapterRow'
+import { AdapterRow, SECRET_PLACEHOLDER, type AdapterHealth, type InstalledAdapter } from './AdapterRow'
 import { WebSearchPreview } from './WebSearchPreview'
 
 const SETTINGS_URL = '/api/agent_orchestrator/web-search/settings'
@@ -150,6 +150,7 @@ function mergeAdapters(policy: Policy, installed: InstalledAdapter[]): AdapterEn
         },
     )
     .sort((left, right) => left.order - right.order)
+    .map((entry, index) => ({ ...entry, order: index }))
 }
 
 /**
@@ -447,6 +448,8 @@ export default function WebSearchSettingsPage() {
           setBaseline((current) => ({ ...current, ...nextBaseline }))
           flash(t('agent_orchestrator.settings.webSearch.saved', 'Saved.'), 'success')
         },
+      }).catch(() => {
+        flash(t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'), 'error')
       })
       setSavingSection(null)
     },
@@ -595,7 +598,9 @@ export default function WebSearchSettingsPage() {
   const updateOption = (adapterId: string, field: string, value: unknown) => {
     setAdapterOptions((current) => {
       const next = { ...(current[adapterId] ?? {}) }
-      if (value === undefined) delete next[field]
+      const savedOptions = (baseline.adapterOptions ?? {}) as AdapterOptions
+      const clearedUnsavedSecret = value === SECRET_PLACEHOLDER && savedOptions[adapterId]?.[field] === undefined
+      if (value === undefined || clearedUnsavedSecret) delete next[field]
       else next[field] = value
       return { ...current, [adapterId]: next }
     })
