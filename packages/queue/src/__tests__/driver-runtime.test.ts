@@ -6,6 +6,13 @@ import type {
   QueuePreparedRoute,
   QueueProviderRegistration,
 } from '../driver'
+import type { TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const mocked = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(), child: jest.fn() }
+  mocked.child.mockImplementation(() => mocked)
+  return { createLogger: jest.fn(() => mocked) }
+})
 
 const queueName = 'example-todos-bulk-complete'
 const packageName = '@partner/example-queue'
@@ -207,6 +214,75 @@ test('reuses a single configuration and dispatches validated envelopes with boun
     delete process.env.QUEUE_ROUTES
     await expect(host.resolveExternalQueue('events')).rejects.toMatchObject({ code: 'invalid_configuration' })
   } finally {
+    await consumer.close({ signal: AbortSignal.timeout(timeoutMs) })
+  }
+})
+
+test('logs one line per delivery outcome and reports the handler error without logging payloads', async () => {
+  select()
+  const runtime = fixture()
+  await host.initializeQueueProviders([runtime.registration])
+  const { createLogger } = await import('@open-mercato/shared/lib/logger')
+  const logger = jest.mocked(createLogger('queue'))
+  const { registerTelemetryRuntime } = await import('@open-mercato/shared/lib/telemetry/runtime')
+  const reportError = jest.fn<TelemetryRuntime['reportError']>()
+  const unregister = registerTelemetryRuntime({
+    canUseGlobalTracePropagation: () => false,
+    captureTraceContext: () => ({}),
+    continueTrace: (_carrier, _name, fn) => fn(),
+    recordHttpDuration: () => undefined,
+    reportError,
+    shutdown: async () => undefined,
+  })
+  const secret = 'payload-sensitive-test'
+  const queue = host.createExternalQueueProducer(queueName)
+  await queue.enqueue({ secret }, { jobId: 'test-id' })
+  const raw = runtime.publish.mock.calls[0][1]
+  const inProgress = Promise.withResolvers<void>()
+  const handler = jest.fn(() => inProgress.promise)
+  const consumer = await host.startExternalQueueWorker(queueName, handler, { concurrency: 1 })
+  if (!consumer || !runtime.dispatch.options) throw new Error('[internal] Expected consumer fixture')
+  const { deliver } = runtime.dispatch.options
+  const context = { queueName, packageName }
+  try {
+    await expect(deliver(`{${secret}`, 1)).resolves.toBe('quarantine')
+    expect(logger.warn).toHaveBeenLastCalledWith('Job quarantined', {
+      ...context, jobId: undefined, attemptNumber: 1, disposition: 'quarantine',
+    })
+    await expect(deliver(raw, 0)).resolves.toBe('quarantine')
+    expect(logger.warn).toHaveBeenLastCalledWith('Job quarantined', {
+      ...context, jobId: 'test-id', attemptNumber: 0, disposition: 'quarantine',
+    })
+    expect(logger.warn).toHaveBeenCalledTimes(2)
+
+    const active = deliver(raw, 1)
+    await expect(deliver(raw, 1)).resolves.toBe('retry')
+    expect(logger.debug.mock.calls).toEqual([
+      ['Job delivery refused', { ...context, jobId: 'test-id', attemptNumber: 1, disposition: 'retry' }],
+    ])
+    inProgress.resolve()
+    await expect(active).resolves.toBe('ack')
+    expect(logger.info.mock.calls).toEqual([
+      ['Job completed', { ...context, jobId: 'test-id', attemptNumber: 1, disposition: 'ack' }],
+    ])
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(reportError).not.toHaveBeenCalled()
+
+    const failure = new Error('handler failed')
+    handler.mockRejectedValueOnce(failure)
+    await expect(deliver(raw, 2)).resolves.toBe('retry')
+    expect(logger.error.mock.calls).toEqual([
+      ['Job failed', { ...context, jobId: 'test-id', attemptNumber: 2, disposition: 'retry', err: failure }],
+    ])
+    expect(reportError.mock.calls).toEqual([
+      [failure, { module: 'queue', code: 'queue.external_job_failed', attributes: context }],
+    ])
+    expect(reportError.mock.calls[0][0]).toBe(failure)
+
+    const recorded = [logger.debug, logger.info, logger.warn, logger.error, reportError].flatMap((mock) => mock.mock.calls)
+    expect(JSON.stringify(recorded)).not.toContain(secret)
+  } finally {
+    unregister()
     await consumer.close({ signal: AbortSignal.timeout(timeoutMs) })
   }
 })
