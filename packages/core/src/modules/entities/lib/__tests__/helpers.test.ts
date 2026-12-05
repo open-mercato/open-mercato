@@ -47,7 +47,8 @@ const TEST_DEK = Buffer.alloc(32, 7).toString('base64')
 function createEnabledEncryptionService(): TenantDataEncryptionService {
   return {
     isEnabled: () => true,
-    getDek: async () => ({ key: TEST_DEK }),
+    getWriteDek: async () => ({ key: TEST_DEK }),
+    getCurrentReadDek: async () => ({ key: TEST_DEK }), getReadDeks: async () => [{ key: TEST_DEK }],
     createDek: async () => ({ key: TEST_DEK }),
   } as unknown as TenantDataEncryptionService
 }
@@ -94,7 +95,9 @@ describe('setRecordCustomFields', () => {
         const { em, emMock } = createValueStore(true)
         const encryptionService = {
           isEnabled: () => true,
-          getDek: async () => null,
+          getWriteDek: async () => null,
+          getCurrentReadDek: async () => null,
+          getReadDeks: async () => [],
           createDek: async () => null,
         } as unknown as TenantDataEncryptionService
         const onChanged = jest.fn()
@@ -126,7 +129,9 @@ describe('setRecordCustomFields', () => {
       const cause = new Error('[internal] test key provider failure')
       const encryptionService = {
         isEnabled: () => true,
-        getDek: async () => { throw cause },
+        getWriteDek: async () => { throw cause },
+        getCurrentReadDek: async () => { throw cause },
+        getReadDeks: async () => { throw cause },
       } as unknown as TenantDataEncryptionService
 
       await expect(setRecordCustomFields(em, {
@@ -147,7 +152,7 @@ describe('setRecordCustomFields', () => {
         const { rows, em, emMock } = createValueStore(true)
         rows.push({ ...scope, id: 'existing', fieldKey: 'protected', valueText: 'existing value' })
         const getDek = jest.fn(async () => { throw new Error('[internal] test key provider failure') })
-        const encryptionService = { isEnabled: () => true, getDek } as unknown as TenantDataEncryptionService
+        const encryptionService = { isEnabled: () => true, getWriteDek: getDek, getCurrentReadDek: getDek, getReadDeks: getDek } as unknown as TenantDataEncryptionService
 
         await setRecordCustomFields(em, { ...scope, encryptionService, values: { protected: values } })
 

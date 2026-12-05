@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { PushNotificationDelivery } from '../../data/entities'
 import { enqueuePushDelivery } from '../queue'
 import { emitPushNotificationsEvent } from '../../events'
@@ -69,6 +70,7 @@ function makeHarness(opts: {
   channel?: Record<string, unknown> | null
   sendResult?: SendResult
   adapterPresent?: boolean
+  receiptCapable?: boolean
 }) {
   const channel = opts.channel === undefined
     ? { providerKey: 'push_stub', credentialsRef: 'cred-1', userId: null }
@@ -77,7 +79,13 @@ function makeHarness(opts: {
 
   const sendMessage = jest.fn(async (): Promise<SendResult> => opts.sendResult ?? { externalMessageId: 'm1', status: 'sent', metadata: { stub: true } })
   const convertOutbound = jest.fn(async ({ body }: { body: string }) => ({ content: { text: body, bodyFormat: 'text' as const } }))
-  const adapter = { providerKey: 'push_stub', channelType: 'push', sendMessage, convertOutbound }
+  const adapter = {
+    providerKey: 'push_stub',
+    channelType: 'push',
+    sendMessage,
+    convertOutbound,
+    checkReceipts: opts.receiptCapable ? jest.fn(async () => []) : undefined,
+  }
   const registry = { get: jest.fn(() => (opts.adapterPresent === false ? undefined : adapter)) }
   const credentialsService = { resolve: jest.fn(async () => ({})) }
   const commandBus = { execute: jest.fn(async () => ({})) }
@@ -141,6 +149,28 @@ describe('processPushDeliveryJob', () => {
     expect(h.sendMessage).toHaveBeenCalledTimes(1)
     expect(enqueueMock).not.toHaveBeenCalled()
     expect(emitMock).toHaveBeenCalledWith('push_notifications.delivery.sent', expect.any(Object), expect.any(Object))
+  })
+
+  it('records the generation actually sent when the device is refreshed during the provider call', async () => {
+    const sentAtVersion = new Date('2026-07-01T11:40:00.000Z')
+    const delivery = makeDelivery()
+    const device = { ...makeDevice(), pushTokenUpdatedAt: sentAtVersion }
+    const { em, resolve, sendMessage } = makeHarness({ delivery, device, receiptCapable: true })
+    sendMessage.mockImplementationOnce(async () => {
+      device.pushTokenUpdatedAt = new Date('2026-07-01T11:40:01.000Z')
+      return { externalMessageId: 'ticket-1', status: 'sent', metadata: { stub: true } }
+    })
+
+    await processPushDeliveryJob(em as never, job, resolve)
+
+    expect(delivery.providerResponse).toEqual({
+      externalMessageId: 'ticket-1',
+      stub: true,
+      sentTokenGeneration: {
+        hash: createHash('sha256').update(device.pushToken).digest('hex'),
+        updatedAt: sentAtVersion.toISOString(),
+      },
+    })
   })
 
   it('increments and persists attempts in the atomic claim, before the provider send', async () => {

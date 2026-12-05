@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { expressionBuilder, type OperationNode } from 'kysely'
 import { HybridQueryEngine, coerceSortDirection, clearBaseColumnsCache, clearBaseTableExistsCache } from '../../query_index/lib/engine'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
 import { SortDir, type Filter } from '@open-mercato/shared/lib/query/types'
@@ -8,6 +9,7 @@ import { encryptCustomFieldValue } from '@open-mercato/shared/lib/encryption/cus
 import { registerSyncSubscribers, type SyncSubscriberEntry } from '@open-mercato/shared/lib/crud/sync-subscriber-store'
 import type { QueryResult } from '@open-mercato/shared/lib/query/types'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createMemoryStrategy, type CacheStrategy } from '@open-mercato/cache'
 import { invalidateDefinitionsCache } from '@open-mercato/core/modules/entities/api/definitions.cache'
 
@@ -414,6 +416,27 @@ describe('HybridQueryEngine', () => {
     })
   })
 
+  test('joins an in-flight coverage refresh for every concurrent reader', async () => {
+    process.env.QUERY_INDEX_COVERAGE_CACHE_MS = '1000'
+    process.env.OPTIMIZE_INDEX_COVERAGE_STATS = 'true'
+    const db = createFakeKysely({ baseTable: 'todos', hasIndexAny: true, baseCount: 10, indexCount: 4, coverageRefreshedAt: new Date(0) })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const emitEvent = jest.fn(async () => { await gate })
+    const engine = new HybridQueryEngine(buildEm(db), { query: jest.fn() } as never, () => ({ emitEvent }))
+    const reader = engine as unknown as { getStoredCoverageSnapshot: (entity: string, tenant: string, org: string, deleted: boolean) => Promise<unknown> }
+    let settled = 0
+    const read = () => reader.getStoredCoverageSnapshot('example:todo', 't1', 'org1', false).then(() => { settled += 1 })
+    const first = read()
+    const second = read()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(emitEvent).toHaveBeenCalledTimes(1)
+    expect(settled).toBe(0)
+    release()
+    await Promise.all([first, second])
+    expect(settled).toBe(2)
+  })
+
   test('falls back when wantsCf but no index rows exist', async () => {
     const db = createFakeKysely({ baseTable: 'todos', hasIndexAny: false, baseCount: 5, indexCount: 0 })
     const em = buildEm(db)
@@ -468,6 +491,42 @@ describe('HybridQueryEngine', () => {
       entity: 'example:todo', baseCount: 10, indexedCount: 1,
     }))
     expect((mockLogger.warn.mock.calls[0] || [])[0]).toContain('Partial index coverage')
+  })
+
+  test('sorts a base-table page by the first non-null date and breaks ties by id', async () => {
+    const table = 'sales_quotes'
+    const db = createFakeKysely({
+      baseTable: table,
+      hasIndexAny: true,
+      baseCount: 4,
+      indexCount: 4,
+      columns: ['id', 'tenant_id', 'organization_id', 'placed_at', 'valid_until', 'created_at'].map((column_name) => ({
+        table_name: table,
+        column_name,
+      })),
+    })
+    const fallback = { query: jest.fn() }
+    const engine = new HybridQueryEngine(
+      buildEm(db),
+      fallback as unknown as BasicQueryEngine,
+      () => ({ emitEvent: jest.fn().mockResolvedValue(undefined) }),
+    )
+
+    await engine.query('sales:sales_quote', {
+      fields: ['id'],
+      sort: [{ field: 'placed_at', fallbackFields: ['valid_until', 'created_at'], dir: SortDir.Asc }],
+      organizationId: 'org1',
+      tenantId: 't1',
+      page: { page: 2, pageSize: 2 },
+    })
+
+    expect(fallback.query).not.toHaveBeenCalled()
+    const dataQuery = db._chains.find((chain: ChainLog) => chain.table === table && chain.orderBys.length > 0)
+    expect(dataQuery).toBeDefined()
+    const [[expression, direction], tiebreak] = dataQuery!.orderBys
+    expect(JSON.stringify(expression.toOperationNode())).toMatch(/coalesce\(.*placed_at.*valid_until.*created_at/)
+    expect(direction).toBe('asc')
+    expect(tiebreak).toEqual(['b.id', 'asc'])
   })
 
   test('casts a numeric-kind cf sort to numeric instead of ordering it as jsonb text (#5674)', async () => {
@@ -1001,6 +1060,65 @@ describe('HybridQueryEngine', () => {
     expect(page3.items.map((item: any) => item.display_name)).toEqual(['Eve'])
   })
 
+  test('keeps order and page boundaries of an encrypted sort across ties, folding, numbers and nulls', async () => {
+    const namesById: Record<string, string | null> = {
+      '1': 'item 10', '2': 'Éclair', '3': null, '4': 'eclair', '5': 'item 2', '6': 'ECLAIR',
+    }
+    const db = createFakeKysely({
+      baseTable: 'customer_entities',
+      hasIndexAny: true,
+      baseCount: 6,
+      indexCount: 6,
+      columns: [
+        { table_name: 'customer_entities', column_name: 'id' },
+        { table_name: 'customer_entities', column_name: 'tenant_id' },
+        { table_name: 'customer_entities', column_name: 'organization_id' },
+        { table_name: 'customer_entities', column_name: 'deleted_at' },
+        { table_name: 'customer_entities', column_name: 'display_name' },
+      ],
+      rows: {
+        customer_entities: ['3', '6', '1', '4', '5', '2'].map((id) => ({
+          id, tenant_id: 't1', organization_id: 'org1', display_name: `cipher-${id}`,
+        })),
+      },
+    })
+    const em = buildEm(db)
+    const fallback = new BasicQueryEngine(em)
+    const fallbackQuery = jest.spyOn(fallback, 'query')
+    const engine = new HybridQueryEngine(
+      em,
+      fallback,
+      () => ({ emitEvent: jest.fn().mockResolvedValue(undefined) }),
+      undefined,
+      () => ({
+        isEnabled: () => true,
+        getEncryptedFieldNames: async () => ['display_name'],
+        decryptEntityPayload: async (_entityId, payload) => ({
+          display_name: namesById[String(payload.id)],
+        }),
+      }),
+    )
+
+    const pageIds = async (dir: SortDir) => {
+      const pages: string[][] = []
+      for (const page of [1, 2, 3]) {
+        const result = await engine.query<{ id: string }>('customers:customer_entity', {
+          fields: ['id', 'display_name'],
+          organizationId: 'org1',
+          tenantId: 't1',
+          sort: [{ field: 'display_name', dir }],
+          page: { page, pageSize: 2 },
+        })
+        pages.push(result.items.map(({ id }) => id))
+      }
+      return pages
+    }
+
+    expect(await pageIds(SortDir.Asc)).toEqual([['2', '4'], ['6', '5'], ['1', '3']])
+    expect(await pageIds(SortDir.Desc)).toEqual([['3', '1'], ['5', '2'], ['4', '6']])
+    expect(fallbackQuery).not.toHaveBeenCalled()
+  })
+
   test('sorts encrypted base fields in all-organization scope', async () => {
     const db = createFakeKysely({
       baseTable: 'customer_entities',
@@ -1399,7 +1517,8 @@ describe('HybridQueryEngine custom-field kind resolution (#5968)', () => {
   const fixedKey = Buffer.alloc(32, 9).toString('base64')
   const kindService = {
     isEnabled: () => true,
-    getDek: async () => ({ key: fixedKey }),
+    getWriteDek: async () => ({ key: fixedKey }),
+    getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
   } as any
 
   test("resolves each row's cf value by its own organization's definition, not a shared last-row-wins map", async () => {
@@ -2327,11 +2446,16 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
     else process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = originalFlag
   })
 
-  const buildEngine = () => {
+  const buildEngine = (baseTable = 'todos') => {
+    const fields = baseTable === 'phone_calls'
+      ? ['external_call_id', 'external_conversation_id', 'provider_key']
+      : ['title']
+    const columns = ['id', 'tenant_id', 'organization_id', 'deleted_at', ...fields]
+      .map((columnName) => ({ table_name: baseTable, column_name: columnName }))
     const db = createFakeKysely({
-      baseTable: 'todos', hasIndexAny: true, baseCount: 10, indexCount: 10, customFieldKeys: {},
+      baseTable, hasIndexAny: true, baseCount: 10, indexCount: 10, customFieldKeys: {}, columns,
     })
-    const em = buildEm(db)
+    const em = buildEmWithOrmMetadata(db, { PhoneCall: 'phone_calls', Todo: 'todos' })
     const readEncryptedFieldNames = jest.fn().mockResolvedValue([])
     const engine = new HybridQueryEngine(
       em,
@@ -2345,7 +2469,7 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
       hasTokens: async () => true,
       anySourceHasTokens: async () => true,
     })
-    return { engine, readEncryptedFieldNames }
+    return { db, engine, readEncryptedFieldNames }
   }
 
   // `2026-08` tokenizes to {202, 2026} -- exactly the set `2026-01` produces -- so reaching the
@@ -2383,9 +2507,80 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
       'example:todo', 't1', null, { ignoreRuntimeHealth: true },
     )
   })
+
+  test('phone list data and count use literal ILIKE for plaintext IDs with the global flag unset', async () => {
+    const { db, engine } = buildEngine('phone_calls')
+    const pattern = '%provider\\_ref%'
+    const fields = ['external_call_id', 'external_conversation_id', 'provider_key']
+
+    await engine.query('phone_calls:phone_call', {
+      fields: ['id'],
+      organizationId: 'org1',
+      tenantId: 't1',
+      filters: { $or: fields.map((field) => ({ [field]: { $ilike: pattern } })) },
+    })
+
+    const builder = expressionBuilder<{ b: Record<string, string> }, 'b'>()
+    const expected = builder.or(fields.map((field) => builder(`b.${field}`, 'ilike', pattern))).toOperationNode()
+    const predicates: OperationNode[] = (db._chains as ChainLog[])
+      .filter((chain) => chain.table === 'phone_calls')
+      .flatMap((chain) => chain.wheres)
+      .flatMap(([predicate]) => typeof predicate === 'function' ? [predicate(builder).toOperationNode()] : [])
+
+    expect(predicates.filter((predicate) => predicate.kind === 'ParensNode')).toEqual([expected, expected])
+  })
 })
 
 describe('HybridQueryEngine encrypted-search response diagnostics', () => {
+  test('warns about encrypted base and joined equality filters while retaining SQL filtering', async () => {
+    mockLogger.warn.mockClear()
+    const db = createFakeKysely({
+      baseTable: 'todos', hasIndexAny: true, baseCount: 0, indexCount: 0, customFieldKeys: {},
+      columns: [
+        { table_name: 'todos', column_name: 'id' },
+        { table_name: 'todos', column_name: 'tenant_id' },
+        { table_name: 'todos', column_name: 'notes' },
+        { table_name: 'users', column_name: 'id' },
+        { table_name: 'users', column_name: 'email' },
+      ],
+    })
+    const em = buildEm(db)
+    const service = {
+      getEncryptedFieldNames: async (entity: string) => entity === 'example:todo' ? ['notes'] : ['email'],
+      getEncryptedFieldNamesBatch: jest.fn(async (entities: readonly string[]) => new Map(
+        entities.map((entity) => [entity, entity === 'example:todo' ? ['notes'] : ['email']] as const),
+      )),
+    }
+    const fallback = new BasicQueryEngine(em)
+    const fallbackQuery = jest.spyOn(fallback, 'query')
+    const engine = new HybridQueryEngine(
+      em, fallback, undefined, undefined, () => service as unknown as TenantDataEncryptionService,
+    )
+    const result = await engine.query('example:todo', {
+      tenantId: 'synthetic-equality-tenant', fields: ['id'],
+      joins: [{
+        alias: 'assignee', table: 'users', entityId: 'auth:user',
+        from: { field: 'id' }, to: { field: 'id' },
+      }],
+      filters: { notes: { $nin: ['synthetic-note'] }, 'assignee.email': { $eq: 'synthetic-email' } },
+    })
+
+    expect(fallbackQuery).not.toHaveBeenCalled()
+    expect(service.getEncryptedFieldNamesBatch).toHaveBeenCalledTimes(1)
+    expect(service.getEncryptedFieldNamesBatch).toHaveBeenCalledWith(['example:todo', 'auth:user'], 'synthetic-equality-tenant', null, { ignoreRuntimeHealth: true })
+    expect(db._chains.filter(({ table }) => table === 'todos').flatMap(({ wheres }) => wheres))
+      .toContainEqual(['b.notes', 'not in', ['synthetic-note']])
+    expect(db._chains.some(({ table }) => table === 'search_tokens')).toBe(false)
+    expect(result.meta?.ciphertextSearchWarnings).toBeUndefined()
+    const warnings = mockLogger.warn.mock.calls
+      .map(([, details]) => details)
+      .filter((details) => details?.reason === 'equality-on-ciphertext')
+    expect(warnings).toEqual([
+      { entity: 'example:todo', field: 'notes', reason: 'equality-on-ciphertext', hint: expect.any(String) },
+      { entity: 'auth:user', field: 'email', reason: 'equality-on-ciphertext', hint: expect.any(String) },
+    ])
+  })
+
   test.each([
     ['missing-base', 'development'],
     ['omit-automatic-scope', 'development'],
@@ -2851,7 +3046,11 @@ describe('HybridQueryEngine custom-document encryption (#7810)', () => {
 
   function fixture(rows: Array<Record<string, unknown>>, definitions = [definition('code')], options: { missingKey?: boolean } = {}) {
     const getDek = jest.fn(async () => options.missingKey ? null : { tenantId: tenant, key: fixedKey, fetchedAt: 0 })
-    const service = { isEnabled: () => true, getDek } as unknown as TenantDataEncryptionService
+    const getReadDeks = jest.fn(async () => {
+      const dek = await getDek()
+      return dek ? [dek] : []
+    })
+    const service = { isEnabled: () => true, getReadDeks, getCurrentReadDek: getDek, getWriteDek: getDek } as unknown as TenantDataEncryptionService
     const fallback = { query: jest.fn() }
     const db = createFakeKysely({
       baseTable: 'custom_entities_storage', hasIndexAny: false, baseCount: rows.length, indexCount: 0,
@@ -2894,6 +3093,106 @@ describe('HybridQueryEngine custom-document encryption (#7810)', () => {
     expect(fallback.query).not.toHaveBeenCalled()
     const selections = (db._chains as ChainLog[]).filter((chain) => chain.table === 'custom_entities_storage').flatMap((chain) => chain.selects.flat())
     expect(selections).toEqual(expect.arrayContaining(['ce.tenant_id as __om_ce_tenant_id', 'ce.organization_id as __om_ce_organization_id']))
+  })
+
+  describe('an encryption service that cannot list read keys', () => {
+    const dek = { tenantId: tenant, key: fixedKey, fetchedAt: 0 }
+    const reportError = jest.fn()
+    let unregisterTelemetry: () => void = () => undefined
+
+    function engineWith(service: Record<string, unknown>, rows: Array<Record<string, unknown>>, definitions = [definition('code')]) {
+      const { db } = fixture(rows, definitions)
+      return new HybridQueryEngine(buildEm(db), { query: jest.fn() } as never, undefined, undefined, () => service as never)
+    }
+
+    beforeEach(() => {
+      mockLogger.error.mockClear()
+      reportError.mockReset()
+      unregisterTelemetry = registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
+    })
+
+    afterEach(() => {
+      unregisterTelemetry()
+    })
+
+    test.each([
+      ['a bare field', { code: 'sealed' }, ['id', 'code']],
+      ['a cf_ projection', { cf_code: 'sealed' }, ['id', 'cf:code']],
+      ['a multi-value field', { code: ['sealed'] }, ['id', 'code']],
+    ] as const)('fails the query instead of returning %s still sealed', async (_label, values, fields) => {
+      const { seal } = fixture([])
+      const ciphertext = await seal('123')
+      const sealedValues = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, Array.isArray(value) ? [ciphertext] : ciphertext]))
+      const engine = engineWith({ isEnabled: () => true }, [row('doc-1', sealedValues)])
+
+      await expect(engine.query(entity, { fields: [...fields], tenantId: tenant, forceCustomEntityStorage: true }))
+        .rejects.toThrow('[internal] QueryEngine: tenantEncryptionService cannot open custom entity documents because it does not implement isEnabled() and either getReadDeks() or getDek()')
+
+      expect(mockLogger.error).toHaveBeenCalledWith(expect.stringContaining('does not implement isEnabled() and either getReadDeks() or getDek()'), { entity })
+      expect(reportError).toHaveBeenCalledWith(expect.any(Error), {
+        module: 'query_index',
+        code: 'query_index.custom_entity_document_service_incompatible',
+        attributes: { entity },
+      })
+    })
+
+    test('opens sealed documents through a replacement that only implements getDek', async () => {
+      const { seal } = fixture([])
+      const engine = engineWith({ isEnabled: () => true, getDek: async () => dek }, [row('doc-1', { code: await seal('123') })])
+
+      const result = await engine.query(entity, { fields: ['id', 'code'], tenantId: tenant, forceCustomEntityStorage: true })
+
+      expect(result.items).toEqual([expect.objectContaining({ id: 'doc-1', code: '123' })])
+      expect(reportError).not.toHaveBeenCalled()
+    })
+
+    test('logs and reports once for a page of sealed documents', async () => {
+      const { seal } = fixture([])
+      const rows = [row('doc-1', { code: await seal('1') }), row('doc-2', { code: await seal('2') }), row('doc-3', { code: await seal('3') })]
+      const engine = engineWith({ isEnabled: () => true }, rows)
+
+      await expect(engine.query(entity, { fields: ['id', 'code'], tenantId: tenant, forceCustomEntityStorage: true })).rejects.toThrow('does not implement isEnabled() and either getReadDeks() or getDek()')
+
+      expect(reportError).toHaveBeenCalledTimes(1)
+    })
+
+    test('still fails the query when the telemetry sink throws', async () => {
+      const { seal } = fixture([])
+      reportError.mockImplementation(() => { throw new Error('sink down') })
+      const engine = engineWith({ isEnabled: () => true }, [row('doc-1', { code: await seal('123') })])
+
+      await expect(engine.query(entity, { fields: ['id', 'code'], tenantId: tenant, forceCustomEntityStorage: true })).rejects.toThrow('does not implement isEnabled() and either getReadDeks() or getDek()')
+    })
+
+    test('returns documents that hold no sealed value', async () => {
+      const engine = engineWith({ isEnabled: () => true }, [row('doc-1', { code: 'plain', title: 'visible' })])
+
+      const result = await engine.query(entity, { fields: ['id', 'code', 'title'], tenantId: tenant, forceCustomEntityStorage: true })
+
+      expect(result.items).toEqual([{ id: 'doc-1', code: 'plain', title: 'visible' }])
+      expect(reportError).not.toHaveBeenCalled()
+    })
+
+    test('returns sealed values as they are when the service reports encryption as off', async () => {
+      const { seal } = fixture([])
+      const ciphertext = await seal('123')
+      const engine = engineWith({ isEnabled: () => false, getDek: async () => dek }, [row('doc-1', { code: ciphertext })])
+
+      const result = await engine.query(entity, { fields: ['id', 'code'], tenantId: tenant, forceCustomEntityStorage: true })
+
+      expect(result.items).toEqual([{ id: 'doc-1', code: ciphertext }])
+      expect(reportError).not.toHaveBeenCalled()
+    })
+
+    test('leaves an envelope-shaped value of an unprotected field alone', async () => {
+      const { seal } = fixture([])
+      const ciphertext = await seal('123')
+      const engine = engineWith({ isEnabled: () => true }, [row('doc-1', { code: 'plain', title: ciphertext })])
+
+      const result = await engine.query(entity, { fields: ['id', 'code', 'title'], tenantId: tenant, forceCustomEntityStorage: true })
+
+      expect(result.items).toEqual([{ id: 'doc-1', code: 'plain', title: ciphertext }])
+    })
   })
 
   test('selects bare protected arrays as JSONB instead of converting their ciphertext entries to JSON text', async () => {
