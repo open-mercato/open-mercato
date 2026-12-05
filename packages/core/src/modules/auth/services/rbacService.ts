@@ -25,6 +25,17 @@ interface AclData {
   organizations: string[] | null
 }
 
+const API_KEY_SUBJECT_PREFIX = 'api_key:'
+
+function canResolveSubjectAcl(subject: string): boolean {
+  if (subject.startsWith(API_KEY_SUBJECT_PREFIX)) return !subject.includes(':', API_KEY_SUBJECT_PREFIX.length)
+  return !subject.includes(':')
+}
+
+function noAccessAcl(): AclData {
+  return { isSuperAdmin: false, features: [], organizations: null }
+}
+
 function intersectDelegatedAcl(keyAcl: AclData, ownerAcl: AclData): AclData {
   const keyFeatures = keyAcl.isSuperAdmin ? ['*'] : keyAcl.features
   const ownerFeatures = ownerAcl.isSuperAdmin ? ['*'] : ownerAcl.features
@@ -539,6 +550,7 @@ export class RbacService {
     features: string[]
     organizations: string[] | null
   }> {
+    if (!canResolveSubjectAcl(userId)) return noAccessAcl()
     const cacheKey = this.getCacheKey(userId, scope)
     const cached = userId.startsWith('api_key:') ? null : await this.getFromCache(cacheKey)
     if (cached) return cached
@@ -773,6 +785,7 @@ export class RbacService {
     userId: string,
     scope: { tenantId: string | null; organizationId: string | null },
   ): Promise<AclData> {
+    if (!canResolveSubjectAcl(userId)) return noAccessAcl()
     if (userId.startsWith('api_key:')) {
       const key = await em.findOne(ApiKey, {
         id: userId.slice('api_key:'.length),
