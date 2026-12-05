@@ -133,3 +133,27 @@ export function tokenizeText(text: string, config?: SearchConfig): TokenizationR
   const hashes = tokens.map((token) => hashToken(token, cfg))
   return { tokens, hashes }
 }
+
+/**
+ * Tokenize a search QUERY into one token per distinct word, without prefix expansion.
+ *
+ * `tokenizeText` is the index-side tokenizer: with partials enabled it emits every prefix of a
+ * word (`lin`, `lina`). Every indexed word carries all of its own prefixes, so a record holding
+ * the hash of the full query word `lina` necessarily also holds `lin`. Looking up the shorter
+ * prefixes therefore never narrows a require-all match; it only reads more postings, and a short
+ * prefix such as `lin` (every `linkedin…` URL) can touch nearly every record of a tenant (#11484).
+ *
+ * The returned words still match indexed words they prefix (`smi` matches `Smith`), because the
+ * index holds `smi` as a prefix of `smith`. Normalization, the minimum token length and the
+ * field/token limits are the same as `tokenizeText`, so a query word is reachable exactly when
+ * its full spelling is.
+ */
+export function tokenizeQuery(text: string, config?: SearchConfig): TokenizationResult {
+  const cfg = config ?? resolveSearchConfig()
+  const limits = resolveSearchTokenLimits(cfg)
+  const boundedText = limits.maxFieldChars > 0 ? text.slice(0, limits.maxFieldChars) : text
+  const tokenLimit = limits.maxTokensPerField > 0 ? limits.maxTokensPerField : Number.POSITIVE_INFINITY
+  const tokens = Array.from(new Set(splitTokens(boundedText, cfg.minTokenLength))).slice(0, tokenLimit)
+  const hashes = tokens.map((token) => hashToken(token, cfg))
+  return { tokens, hashes }
+}

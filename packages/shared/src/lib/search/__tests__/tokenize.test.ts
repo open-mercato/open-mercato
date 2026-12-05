@@ -1,5 +1,5 @@
 import type { SearchConfig } from '../config'
-import { tokenizeText } from '../tokenize'
+import { hashToken, tokenizeQuery, tokenizeText } from '../tokenize'
 
 const baseConfig: SearchConfig = {
   enabled: true,
@@ -154,4 +154,75 @@ describe('tokenizeText limits', () => {
 
     expect(tokens).toEqual(['alpha', 'beta', 'gamma', 'delta'])
   })
+})
+
+describe('tokenizeQuery', () => {
+  test('looks up one full-word hash per query word instead of every prefix', () => {
+    const { tokens, hashes } = tokenizeQuery('Lina', baseConfig)
+
+    expect(tokens).toEqual(['lina'])
+    expect(hashes).toEqual([hashToken('lina', baseConfig)])
+    expect(tokenizeText('Lina', baseConfig).tokens).toEqual(['lin', 'lina'])
+  })
+
+  test('returns one deduped token per distinct word', () => {
+    const { tokens, hashes } = tokenizeQuery('Elar  DELL elar Dell', baseConfig)
+
+    expect(tokens).toEqual(['elar', 'dell'])
+    expect(hashes).toHaveLength(2)
+  })
+
+  test('shares normalization, minimum length and folding with the index tokenizer', () => {
+    expect(tokenizeQuery('Łukasz Żółć ab x', baseConfig).tokens).toEqual(['lukasz', 'zolc'])
+    expect(tokenizeQuery('ab', baseConfig).hashes).toEqual([])
+  })
+
+  test('is unaffected by the partials switch', () => {
+    const config = { ...baseConfig, enablePartials: false }
+
+    expect(tokenizeQuery('Lina Lowe', config).tokens).toEqual(tokenizeText('Lina Lowe', config).tokens)
+  })
+
+  test('honors the field and token limits', () => {
+    expect(tokenizeQuery('aaaa bbbb cccc', { ...baseConfig, maxFieldChars: 10 }).tokens).toEqual(['aaaa', 'bbbb'])
+    expect(tokenizeQuery('aaaa bbbb cccc', { ...baseConfig, maxTokensPerField: 2 }).tokens).toEqual(['aaaa', 'bbbb'])
+  })
+})
+
+describe('tokenizeQuery require-all parity with prefix-expanded queries (#11484)', () => {
+  const corpus = [
+    'Lina Lowe',
+    'Lin Smith',
+    'Linus Lindqvist',
+    'https://www.linkedin.com/in/lina-lowe',
+    'lina.lowe@example.com',
+    'Elar Dell',
+    'Elara Dellacroix',
+    'Examination Room',
+    'Łukasz Żółć',
+    'Coren Kalon Vinis',
+    'Order 2026-08 for ACME',
+    'Smithson',
+  ]
+  const queries = [
+    'Lina', 'lin', 'Lowe', 'Lin Lowe', 'lina lowe', 'Elar Dell', 'Elar', 'Dell Elar', 'exam', 'example',
+    'smi', 'Smith', 'smithson', 'lukasz', 'Łukasz Zolc', 'linkedin', 'https', 'www linkedin', 'coren vinis',
+    '2026-08', 'acme 2026', 'zz', 'lina lina', 'Lindqvist Linus', 'nomatch',
+  ]
+
+  const matches = (queryHashes: string[], indexed: Set<string>) => queryHashes.every((hash) => indexed.has(hash))
+
+  for (const config of [baseConfig, { ...baseConfig, enablePartials: false }, { ...baseConfig, minTokenLength: 2 }]) {
+    test(`returns the same records for every query (partials=${config.enablePartials}, min=${config.minTokenLength})`, () => {
+      const index = corpus.map((text) => new Set(tokenizeText(text, config).hashes))
+      for (const query of queries) {
+        const expanded = tokenizeText(query, config).hashes
+        const reduced = tokenizeQuery(query, config).hashes
+        const before = index.map((indexed) => expanded.length > 0 && matches(expanded, indexed))
+        const after = index.map((indexed) => reduced.length > 0 && matches(reduced, indexed))
+        expect({ query, after }).toEqual({ query, after: before })
+        expect(reduced.length).toBeLessThanOrEqual(expanded.length)
+      }
+    })
+  }
 })

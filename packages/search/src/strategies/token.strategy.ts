@@ -13,7 +13,10 @@ import { buildIndexDocFilterExists } from '../lib/index-doc-filter'
  * Configuration for TokenSearchStrategy.
  */
 export type TokenStrategyConfig = {
-  /** Minimum number of query tokens that must match (0-1 ratio, default 0.5) */
+  /**
+   * Share of query words a record must match (0-1 ratio, default 1 = every word). Each word is
+   * looked up as one full-word hash, which also matches longer indexed words it prefixes.
+   */
   minMatchRatio?: number
   /** Default limit for search results */
   defaultLimit?: number
@@ -96,7 +99,7 @@ export class TokenSearchStrategy implements SearchStrategy {
     private readonly db: Kysely<any>,
     config?: TokenStrategyConfig,
   ) {
-    this.minMatchRatio = config?.minMatchRatio ?? 0.5
+    this.minMatchRatio = config?.minMatchRatio ?? 1
     this.defaultLimit = config?.defaultLimit ?? 50
   }
 
@@ -113,7 +116,7 @@ export class TokenSearchStrategy implements SearchStrategy {
     if (organizationIds && organizationIds.length === 0) return []
 
     // Dynamically import tokenization to avoid circular dependencies
-    const { tokenizeText } = await import('@open-mercato/shared/lib/search/tokenize')
+    const { tokenizeQuery } = await import('@open-mercato/shared/lib/search/tokenize')
     const { resolveSearchConfig } = await import('@open-mercato/shared/lib/search/config')
     const { listSearchTokenExcludedEntityTypes } = await import(
       '@open-mercato/core/modules/query_index/lib/search-entity-policy'
@@ -133,10 +136,10 @@ export class TokenSearchStrategy implements SearchStrategy {
       : undefined
     if (options.entityTypes?.length && !requestedEntityTypes?.length) return []
 
-    const { hashes } = tokenizeText(query, config)
+    const { hashes } = tokenizeQuery(query, config)
     if (hashes.length === 0) return []
 
-    const minMatches = Math.max(1, Math.ceil(hashes.length * this.minMatchRatio))
+    const minMatches = Math.min(hashes.length, Math.max(1, Math.ceil(hashes.length * this.minMatchRatio)))
     const limit = options.limit ?? this.defaultLimit
 
     // Entity types declared as platform-wide catalogues are indexed once, under the

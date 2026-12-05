@@ -1,6 +1,6 @@
 import { type Kysely, sql } from 'kysely'
 import { resolveSearchConfig, type SearchConfig } from './config'
-import { tokenizeText } from './tokenize'
+import { tokenizeQuery } from './tokenize'
 
 export type SearchTokenDatabase = {
   search_tokens: {
@@ -55,10 +55,10 @@ export type FindEntityIdsBySearchTokensInput = {
  * `ilike '%term%'` silently matches nothing, while the token index stores
  * hashes of the plaintext and keeps matching. See issue #2990.
  *
- * Matching requires ALL query tokens to be present on the record. The token
- * search strategy in `@open-mercato/search` uses a looser match ratio; list
- * endpoints want the stricter behavior so a two-word query narrows rather than
- * widens the result set.
+ * Matching requires ALL query words to be present on the record, each as a
+ * whole indexed word or as a prefix of one. Only the full query word is looked
+ * up (see `tokenizeQuery`): a record carrying `lina` also carries `lin`, so the
+ * shorter prefixes add postings to read without changing the result (#11484).
  */
 export async function findEntityIdsBySearchTokens({
   db,
@@ -74,7 +74,7 @@ export async function findEntityIdsBySearchTokens({
   const searchConfig = config ?? resolveSearchConfig()
   if (!searchConfig.enabled) return { matched: false, reason: 'search-disabled' }
 
-  const { hashes } = tokenizeText(trimmed, searchConfig)
+  const { hashes } = tokenizeQuery(trimmed, searchConfig)
   if (!hashes.length) return { matched: false, reason: 'no-tokens' }
 
   let builder = db
