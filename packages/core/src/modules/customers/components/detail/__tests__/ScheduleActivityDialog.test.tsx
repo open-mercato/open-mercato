@@ -633,6 +633,52 @@ describe('ScheduleActivityDialog', () => {
     expect(screen.getByText('Update activity')).toBeInTheDocument()
   })
 
+  it('preserves a completed historical note schedule and visibility on a title-only edit', async () => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={() => undefined}
+        entityId="person-1"
+        entityType="person"
+        editData={{
+          id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          interactionType: 'note',
+          title: 'Historical note',
+          status: 'done',
+          scheduledAt: null,
+          occurredAt: '2026-11-10T13:00:00.000Z',
+          visibility: null,
+          body: 'Keep this body',
+        }}
+      />,
+    )
+    fireEvent.change(screen.getByDisplayValue('Historical note'), { target: { value: 'Renamed historical note' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload).toMatchObject({ title: 'Renamed historical note' })
+    for (const field of ['body', 'bodyFormat', 'scheduledAt', 'date', 'time', 'visibility', 'occurredAt', 'status']) {
+      expect(payload).not.toHaveProperty(field)
+    }
+  })
+
+  it('persists an intentional visibility change on an existing note', async () => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={() => undefined}
+        entityId="person-1"
+        entityType="person"
+        editData={{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', interactionType: 'note', title: 'Historical note', visibility: null }}
+      />,
+    )
+    fireEvent.change(screen.getByDisplayValue('Team only'), { target: { value: 'public' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload.visibility).toBe('public')
+  })
+
   describe('undated backlog task (regression #5941)', () => {
     function lastSavedPayload() {
       const requestInit = apiCallOrThrowMock.mock.calls.at(-1)?.[1] as { body?: string } | undefined

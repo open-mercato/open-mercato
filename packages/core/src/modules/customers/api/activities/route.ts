@@ -29,6 +29,7 @@ import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkRes
 import {
   mapInteractionRecordToActivitySummary,
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
+  LEGACY_ACTIVITY_WRITE,
 } from '../../lib/interactionCompatibility'
 import { withOperationMetadata } from '../../lib/operationMetadata'
 import { resolveCustomerInteractionFeatureFlags } from '../../lib/interactionFeatureFlags'
@@ -638,6 +639,7 @@ export async function POST(request: Request): Promise<Response> {
       assertActivitySchedule({ id: parsed.entityId, date: parsed.date, time: parsed.time }, translate)
     }
     const commandBus = container.resolve('commandBus') as CommandBus
+    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { result, logEntry } = await commandBus.execute('customers.interactions.create', {
       input: {
         tenantId: auth.tenantId,
@@ -659,7 +661,7 @@ export async function POST(request: Request): Promise<Response> {
         customFields: (parsed as Record<string, unknown>).customFields,
         customValues: (parsed as Record<string, unknown>).customValues,
       },
-      ctx: commandContext,
+      ctx: adapterContext,
     })
     await guardResult.runAfterSuccess()
 
@@ -751,6 +753,7 @@ export async function PUT(request: Request): Promise<Response> {
       ? parsed.id
       : await resolveCanonicalActivityTargetId(em, commandBus, commandContext, parsed.id, auth.tenantId)
 
+    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { logEntry } = await commandBus.execute('customers.interactions.update', {
       input: {
         id: interactionId,
@@ -772,7 +775,7 @@ export async function PUT(request: Request): Promise<Response> {
         customFields: (parsed as Record<string, unknown>).customFields,
         customValues: (parsed as Record<string, unknown>).customValues,
       },
-      ctx: commandContext,
+      ctx: adapterContext,
     })
     await guardResult.runAfterSuccess()
 
@@ -835,9 +838,10 @@ export async function DELETE(request: Request): Promise<Response> {
     const interactionId = flags.unified
       ? parsed.id
       : await resolveCanonicalActivityTargetId(em, commandBus, commandContext, parsed.id, auth.tenantId)
+    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { logEntry } = await commandBus.execute('customers.interactions.delete', {
       input: { id: interactionId },
-      ctx: commandContext,
+      ctx: adapterContext,
     })
     await guardResult.runAfterSuccess()
     return withAdapterHeaders(
