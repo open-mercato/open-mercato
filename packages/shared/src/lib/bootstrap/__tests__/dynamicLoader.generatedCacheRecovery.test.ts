@@ -164,7 +164,7 @@ describe('compileAndImport — generated-cache recovery is reachable (#4526)', (
     const run = spawnSync(process.execPath, [TSX_CLI_PATH, runnerPath, LOADER_PATH, target], {
       encoding: 'utf8',
       timeout: CHILD_SPAWN_TIMEOUT_MS,
-      env: { ...process.env, OM_LOG_LEVEL: 'error' },
+      env: { ...process.env, OM_LOG_LEVEL: 'error', TMPDIR: '/tmp' },
     })
 
     const markerIndex = (run.stdout ?? '').lastIndexOf(RESULT_MARKER)
