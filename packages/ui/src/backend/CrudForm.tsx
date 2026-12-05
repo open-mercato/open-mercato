@@ -113,7 +113,7 @@ import { parseLocaleDecimal, parseLocaleNumber, resolveLocaleNumberSeparators } 
 import { addDecimals, decimalToString, isDecimalInput } from '@open-mercato/shared/lib/decimal'
 import { cn, isRecord } from '@open-mercato/shared/lib/utils'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { useInjectionDataWidgets } from './injection/useInjectionDataWidgets'
 import { mergeInjectionEventParticipants } from './injection/injectionEventParticipants'
 import { useRegisteredComponent } from './injection/useRegisteredComponent'
@@ -3186,7 +3186,7 @@ function CrudFormImpl<
       try {
         sectionValues = await readSectionValues()
       } catch (error) {
-        getTelemetryRuntime()?.reportError(error, { module: 'ui', code: 'ui.form_section_transform_failed' })
+        reportTelemetryError(error, { module: 'ui', code: 'ui.form_section_transform_failed' })
         setFormError(saveErrorMessage)
         return
       }
@@ -3275,7 +3275,7 @@ function CrudFormImpl<
         }
       } catch (error) {
         if (acceptedSectionPolicy) {
-          getTelemetryRuntime()?.reportError(error, { module: 'ui', code: 'ui.form_section_custom_fields_failed' })
+          reportTelemetryError(error, { module: 'ui', code: 'ui.form_section_custom_fields_failed' })
           setFormError(saveErrorMessage)
           return
         }
@@ -3491,7 +3491,7 @@ function CrudFormImpl<
         await onSubmitSuccess?.(coreSubmitValues, submitResult)
       } catch (err) {
         logger.error('Error in onSubmitSuccess', { err })
-        getTelemetryRuntime()?.reportError(err, { module: 'ui', code: 'ui.form_submit_success_failed' })
+        reportTelemetryError(err, { module: 'ui', code: 'ui.form_submit_success_failed' })
       }
       const successRedirectTarget = typeof successRedirect === 'function'
         ? successRedirect(coreSubmitValues, submitResult)

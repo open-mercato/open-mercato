@@ -497,6 +497,13 @@ export interface ExchangeOAuthCodeResult {
   displayName?: string
   /** Optional access-token expiry timestamp. */
   expiresAt?: Date
+  /**
+   * Resumption cursor read during the exchange, for providers whose first poll
+   * would otherwise start from the mailbox state at poll time and skip what
+   * arrived since the connect. The OAuth callback stores it as `channelState`
+   * only when the channel has none, so a reconnect keeps its existing cursor.
+   */
+  initialChannelState?: Record<string, unknown>
 }
 
 // ── Credential refresh + validation ──────────────────────────
@@ -566,6 +573,13 @@ export interface ValidateCredentialsResult {
    * heals the existing channel instead of inserting a duplicate row.
    */
   externalIdentifier?: string
+  /**
+   * Resumption cursor read while validating, for polled providers whose first
+   * poll would otherwise start from the mailbox state at poll time and skip what
+   * arrived since the connect. The connect flow stores it as `channelState` only
+   * when the channel has none, so a reconnect keeps its existing cursor.
+   */
+  initialChannelState?: Record<string, unknown>
 }
 
 // ── The adapter contract ─────────────────────────────────────

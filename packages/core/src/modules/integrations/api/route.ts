@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { CredentialsEncryptionUnavailableError, type CredentialsService } from '../lib/credentials-service'
+import { isCredentialsEncryptionUnavailableError, type CredentialsService } from '../lib/credentials-service'
 import type { IntegrationStateService } from '../lib/state-service'
 import type { IntegrationLogService } from '../lib/log-service'
 import { deriveIntegrationHealthStatus, getEffectiveHealthCheckConfig } from '../lib/health-service'
@@ -108,7 +108,7 @@ export async function GET(req: Request) {
     getAllIntegrations().map(async (integration) => {
       const [resolvedCredentials, state] = await Promise.all([
         credentialsService.resolve(integration.id, scope).catch((err) => {
-          if (err instanceof CredentialsEncryptionUnavailableError) return null
+          if (isCredentialsEncryptionUnavailableError(err)) return null
           throw err
         }),
         stateService.resolveState(integration.id, scope),

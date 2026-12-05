@@ -127,7 +127,7 @@
   "communication_channels.profile.connect.unavailable": "No hay opciones disponibles para conectar canales",
   "communication_channels.profile.disconnect.cancel": "Cancelar",
   "communication_channels.profile.disconnect.confirm": "Desconectar",
-  "communication_channels.profile.disconnect.description": "Esto elimina la conexión y detiene la sincronización. Los correos ya importados permanecen en tus cronologías. Puedes volver a conectarlo cuando quieras.",
+  "communication_channels.profile.disconnect.description": "Esto elimina la conexión y detiene la sincronización. Los correos ya importados permanecen en tus cronologías. Puedes volver a conectarlo cuando quieras, pero es posible que los correos recibidos mientras esté desconectado no se importen automáticamente.",
   "communication_channels.profile.disconnect.submitting": "Desconectando…",
   "communication_channels.profile.disconnect.title": "Desconectar canal",
   "communication_channels.profile.empty": "Aún no tienes canales conectados. Añade uno con el menú de la parte superior de esta página.",

@@ -4,7 +4,7 @@
 
 > **Commercial package.** Licensed under the [Open Mercato Enterprise license](LICENSE.md). It is `private` in the monorepo, is not part of the public npm publish set or the default app install, and ships only through the commercial distribution channel.
 >
-> **Support status: no profile is supported yet.** Every profile below is **unverified** until it passes the live gate against an authorized, non-production ElastiCache deployment (see [Supported matrix](#supported-matrix)). Container preflight is not live evidence.
+> **Support status:** `aws-valkey-node-cmd-disabled-iam-tls` passed the live gate on 2026-12-04 against an authorized, non-production ElastiCache deployment ([EVIDENCE.md](EVIDENCE.md#live-run-2026-12-04)). Every other profile is **unverified** (see [Supported matrix](#supported-matrix)). Container preflight is not live evidence.
 
 ## Install (commercial channel)
 
@@ -90,7 +90,7 @@ Strict zod schema discriminated by `engine`; each engine variant pins `deploymen
 
 | Profile id | ElastiCache configuration | Status |
 |---|---|---|
-| `aws-valkey-node-cmd-disabled-iam-tls` (first profile) | Valkey · node-based · cluster mode disabled · IAM · TLS | **Unverified (blocked: no approved sandbox/credentials)** |
+| `aws-valkey-node-cmd-disabled-iam-tls` (first profile) | Valkey · node-based · cluster mode disabled · IAM · TLS | **Passed live gate (2026-12-04)** |
 
 Container preflight (not live evidence): `valkey/valkey:8.1` TLS-only with an ACL user whose password rotates through a fake token source standing in for IAM — v1 conformance kit incl. an independent process, live re-AUTH on rotation, reconnect with the rotated credential, denied credential, CA + hostname verification, non-mutating healthcheck, idempotent close, gate closed ⇒ zero connections, packed install.
 

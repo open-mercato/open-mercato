@@ -169,6 +169,7 @@ describe('GET /api/communication_channels/oauth/[provider]/callback', () => {
     mockExchangeOAuthCode.mockResolvedValueOnce({
       credentials: { access_token: 'tok' },
       externalIdentifier,
+      initialChannelState: { cursor: 'at-connect' },
     })
     jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ id: 'saved-credentials' })
     const credentialsService = { save: jest.fn().mockResolvedValue(undefined) }
@@ -194,7 +195,28 @@ describe('GET /api/communication_channels/oauth/[provider]/callback', () => {
       externalIdentifier: externalIdentifier ?? null,
       scope: { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
       adoptUnidentifiedChannel,
+      initialChannelState: { cursor: 'at-connect' },
     }))
+  })
+
+  it('hands the connect-time cursor from the code exchange to the channel row', async () => {
+    const initialChannelState = { receivedWatermark: '2026-09-04T09:58:00.000Z' }
+    mockExchangeOAuthCode.mockResolvedValueOnce({
+      credentials: { access_token: 'tok' },
+      externalIdentifier: 'user@example.com',
+      initialChannelState,
+    })
+    const memCache = createMemoryCache()
+    mockContainerResolve.mockImplementation((token: string) => {
+      if (token === 'cache') return memCache
+      if (token === 'em') return { fork: () => ({ findOne: jest.fn() }) }
+      return undefined
+    })
+
+    const cookie = makeStateCookie({ organizationId: ORGANIZATION_ID })
+    await GET(buildRequest('?code=auth-code-123&state=test-state-nonce', cookie), { params: { provider: PROVIDER } })
+
+    expect(mockCreateConnectedChannelRow).toHaveBeenCalledWith(expect.objectContaining({ initialChannelState }))
   })
 
   it('returns setup guidance instead of exchanging a code when client configuration becomes incomplete', async () => {

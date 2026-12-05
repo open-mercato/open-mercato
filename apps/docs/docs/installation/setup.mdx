@@ -82,6 +82,7 @@ Follow these steps after the [prerequisites](./prerequisites) are in place:
    ```bash
    cp apps/mercato/.env.example apps/mercato/.env
    ```
+   `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `mercato init` (run by `yarn dev:greenfield`, `yarn setup` or `yarn initialize`) generates a key into `apps/mercato/.env`. Keep that key — data encrypted with it is unreadable without it.
    Make sure these required variables are set in `apps/mercato/.env` before continuing:
    ```env
    DATABASE_URL=postgres://postgres:postgres@localhost:5432/open-mercato
@@ -607,6 +608,11 @@ POSTGRES_USER=postgres
 POSTGRES_PASSWORD=postgres
 POSTGRES_DB=open-mercato
 DATABASE_URL=postgres://postgres:postgres@postgres:5432/open-mercato
+
+# Tenant encryption — required in production, where no key is generated.
+# Generate with `openssl rand -hex 32` (or configure VAULT_ADDR and VAULT_TOKEN).
+# Keep it: data encrypted with it is unreadable without it.
+TENANT_DATA_ENCRYPTION_FALLBACK_KEY=
 
 # Authentication — required. Generate with `openssl rand -hex 32`.
 # Compose reads this from the .env file next to the compose file, not apps/mercato/.env.

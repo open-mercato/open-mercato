@@ -141,6 +141,20 @@ describe('POST /api/auth/reset', () => {
     )
   })
 
+  test('mails the submitted address when the stored e-mail is still sealed during a key outage (D50)', async () => {
+    const sealed = 'AAAAAAAAAAAAAAAA:YWJj:AAAAAAAAAAAAAAAAAAAAAA==:v1'
+    mockRequestPasswordReset.mockResolvedValueOnce({
+      user: { id: 'user-1', email: sealed, tenantId: null, organizationId: null },
+      token: 'reset-token-1',
+    })
+
+    const res = await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+    expect(res.status).toBe(200)
+    expect(mockSendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: 'staff@example.com' }))
+    expect(JSON.stringify(mockSendEmail.mock.calls)).not.toContain(sealed)
+  })
+
   test('allows local loopback origin mismatches outside production', async () => {
     process.env = {
       ...process.env,

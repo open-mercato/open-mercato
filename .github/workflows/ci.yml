@@ -889,6 +889,11 @@ jobs:
         # scripts/logger-console-allowlist.json.
         run: yarn logger:check-console:ci
 
+      - name: Guard against client-side telemetry runtime reporting
+        # The browser registers no telemetry runtime, so a "use client" file calling
+        # getTelemetryRuntime()?.reportError silently drops the error.
+        run: yarn telemetry:check-client
+
   # ── DS lint (advisory) ──────────────────────────────────────────────────────
   # Reports per-rule DS lint counts and the delta vs the base branch on every
   # PR. Advisory by construction: joins no `needs` chain and is not a required

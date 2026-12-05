@@ -10,6 +10,8 @@ import { InboxProposal, InboxProposalAction } from '../data/entities'
 import type { CrossModuleEntities } from '../lib/executionEngine'
 import { resolveOptionalEventBus } from '../lib/eventBus'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('inbox_ops')
 
@@ -153,9 +155,13 @@ export function toExecutionContext(ctx: RequestContext, entities?: CrossModuleEn
   }
 }
 
-export function handleRouteError(err: unknown, label: string): NextResponse {
+export async function handleRouteError(err: unknown, label: string): Promise<NextResponse> {
   if (err instanceof UnauthorizedError) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  if (isCrudHttpError(err)) {
+    logger.warn('Request refused', { label, status: err.status })
+    return crudHttpErrorResponse(err)
   }
   logger.error('Request failed', { label, err })
   return NextResponse.json({ error: `Failed to ${label}` }, { status: 500 })

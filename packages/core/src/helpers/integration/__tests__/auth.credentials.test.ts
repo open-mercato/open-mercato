@@ -94,7 +94,8 @@ describe('native role credentials', () => {
     const post = jest.fn().mockResolvedValue({
       ok: () => true, status: () => 200, text: async () => JSON.stringify({ token: 'synthetic-token' }),
     })
-    await expect(getAuthToken({ post } as unknown as APIRequestContext, role)).resolves.toBe('synthetic-token')
+    const storageState = jest.fn().mockResolvedValue({ cookies: [], origins: [] })
+    await expect(getAuthToken({ post, storageState } as unknown as APIRequestContext, role)).resolves.toBe('synthetic-token')
     const [requestUrl, options] = post.mock.calls[0] as [string, { data: string }]
     expect(requestUrl).toMatch(/\/api\/auth\/login$/)
     const form = new URLSearchParams(options.data)
@@ -109,7 +110,8 @@ describe('native role credentials', () => {
     const post = jest.fn().mockResolvedValue({
       ok: () => true, status: () => 200, text: async () => JSON.stringify({ token: 'synthetic-token' }),
     })
-    await getAuthToken({ post } as unknown as APIRequestContext, 'admin', 'synthetic-explicit-password')
+    const storageState = jest.fn().mockResolvedValue({ cookies: [], origins: [] })
+    await getAuthToken({ post, storageState } as unknown as APIRequestContext, 'admin', 'synthetic-explicit-password')
     const options = post.mock.calls[0][1] as { data: string }
     expect(new URLSearchParams(options.data).get('password')).toBe('synthetic-explicit-password')
   })

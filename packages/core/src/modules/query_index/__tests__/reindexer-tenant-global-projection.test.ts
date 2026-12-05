@@ -277,7 +277,9 @@ describe('a tenant-scoped sweep of a declared platform-wide catalogue', () => {
     )
   })
 
-  it('binds the pre-sweep force purge to the null tenant', async () => {
+  // A forced sweep deletes nothing before writing (D37): rows are removed only by the
+  // post-write orphan sweep, which spares records the run failed to rewrite.
+  it('leaves stale rows of a forced sweep to the orphan sweep under the null tenant', async () => {
     const { em, deletes } = makeEm(CATALOGUE, 'feature_toggles', TENANT_LESS_COLUMNS, [{ id: 'toggle-1' }])
 
     await reindexEntity(em, {
@@ -288,11 +290,11 @@ describe('a tenant-scoped sweep of a declared platform-wide catalogue', () => {
       resetCoverage: true,
     })
 
-    const purge = deletes.find((entry) => entry.table === 'entity_indexes')
-    expect(purge).toBeDefined()
-    // The caller's tenant must appear in no predicate of the purge; if it did, the purge
-    // would delete a scope this run does not rebuild.
-    expect(purge!.predicates.join('|')).not.toContain(TENANT)
+    expect(deletes.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
+    expect(mockPurgeOrphans).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ entityType: CATALOGUE, tenantId: null }),
+    )
   })
 
   // Every case above passes `organizationId: null`, which is exactly the value that leaves
@@ -340,7 +342,7 @@ describe('a tenant-scoped sweep of a declared platform-wide catalogue', () => {
       expect(result.scopes).toEqual([{ tenantId: null, organizationId: null }])
     })
 
-    it('binds the pre-sweep force purge to neither the caller\'s tenant nor organization', async () => {
+    it('leaves stale rows of a forced sweep to the orphan sweep under neither the caller\'s tenant nor organization', async () => {
       const { em, deletes } = makeEm(CATALOGUE, 'feature_toggles', TENANT_LESS_COLUMNS, [{ id: 'toggle-1' }])
 
       await reindexEntity(em, {
@@ -351,10 +353,11 @@ describe('a tenant-scoped sweep of a declared platform-wide catalogue', () => {
         resetCoverage: true,
       })
 
-      const purge = deletes.find((entry) => entry.table === 'entity_indexes')
-      expect(purge).toBeDefined()
-      expect(purge!.predicates.join('|')).not.toContain(TENANT)
-      expect(purge!.predicates.join('|')).not.toContain(ORG)
+      expect(deletes.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
+      expect(mockPurgeOrphans).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ entityType: CATALOGUE, tenantId: null, organizationId: null }),
+      )
     })
 
     // `entity_indexes` is unique on (entity_type, entity_id, organization_id_coalesced), so the

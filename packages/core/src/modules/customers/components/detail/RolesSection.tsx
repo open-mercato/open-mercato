@@ -16,13 +16,13 @@ import type { DictionaryEntryOption } from '@open-mercato/core/modules/dictionar
 import { RoleAssignmentRow, type RoleAssignment } from './RoleAssignmentRow'
 import { AssignRoleDialog } from './AssignRoleDialog'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
 
 function reportRoleError(error: unknown, code: string) {
   try {
-    getTelemetryRuntime()?.reportError(error, { module: 'customers', code })
+    reportTelemetryError(error, { module: 'customers', code })
   } catch (reportingError) {
     logger.warn('Failed to report role error', { err: reportingError })
   }

@@ -72,7 +72,12 @@ if (!skipUnlessContainers(SUITE)) {
     workDir = mkdtempSync(path.join(os.tmpdir(), 'om-ispn-packed-'))
     const packDir = path.join(workDir, 'pack')
     mkdirSync(packDir)
-    const tarballs = packCacheWorkspaces(packDir, ['shared', ...CACHE_HOST_WORKSPACES, 'cache-provider-infinispan'])
+    const tarballs = packCacheWorkspaces(packDir, [
+      'kms-driver-vault',
+      'shared',
+      ...CACHE_HOST_WORKSPACES,
+      'cache-provider-infinispan',
+    ])
 
     appDir = path.join(workDir, 'app')
     mkdirSync(appDir)
@@ -114,7 +119,7 @@ if (!skipUnlessContainers(SUITE)) {
   describe(SUITE, () => {
     it('installs from tarballs without sibling adapters or workspace links', () => {
       const scope = path.join(appDir, 'node_modules', '@open-mercato')
-      expect(readdirSync(scope).sort()).toEqual([...CACHE_HOST_WORKSPACES, 'cache-provider-infinispan', 'shared'].sort())
+      expect(readdirSync(scope).sort()).toEqual([...CACHE_HOST_WORKSPACES, 'cache-provider-infinispan', 'kms-driver-vault', 'shared'].sort())
       const installed = path.join(scope, 'cache-provider-infinispan')
       expect(readdirSync(installed).sort()).toEqual(['README.md', 'dist', 'package.json', 'src'])
       expect(existsSync(path.join(installed, 'src', '__tests__'))).toBe(false)

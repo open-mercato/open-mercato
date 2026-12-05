@@ -4,6 +4,8 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { enqueueBulkJob } from '../../lib/enqueueBulkJob'
 import {
   CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS,
   resolveCatalogProgressService,
@@ -95,16 +97,30 @@ export async function POST(req: Request) {
     },
   )
 
-  const queue = getCatalogQueue(CATALOG_PRODUCT_BULK_DELETE_QUEUE)
-  await queue.enqueue({
-    progressJobId: progressJob.id,
-    ids,
-    scope: {
-      organizationId,
-      tenantId: auth.tenantId,
-      userId: auth.sub,
+  const { translate } = await resolveTranslations()
+  const queued = await enqueueBulkJob({
+    queueName: CATALOG_PRODUCT_BULK_DELETE_QUEUE,
+    getQueue: getCatalogQueue,
+    payload: {
+      progressJobId: progressJob.id,
+      ids,
+      scope: {
+        organizationId,
+        tenantId: auth.tenantId,
+        userId: auth.sub,
+      },
     },
+    progressService,
+    progressContext: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+    failureMessage: translate('catalog.bulk.errors.enqueueFailed', 'The bulk operation could not be queued'),
   })
+  if (!queued) {
+    return NextResponse.json(responseSchema.parse({
+      ok: false,
+      progressJobId: progressJob.id,
+      message: translate('catalog.bulk.errors.enqueueFailed', 'The bulk operation could not be queued'),
+    }), { status: 500 })
+  }
 
   return NextResponse.json(responseSchema.parse({
     ok: true,

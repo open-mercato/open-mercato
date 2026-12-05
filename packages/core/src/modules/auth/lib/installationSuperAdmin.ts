@@ -4,6 +4,7 @@ import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantE
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 
 const logger = createLogger('auth').child({ component: 'installation-super-admin' })
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -69,10 +70,10 @@ export async function isLiveInstallationSuperAdmin(
 
   try {
     const fork = typeof em.fork === 'function' ? em.fork() : em
-    const user = await fork.findOne(User, {
+    const user = await runWithSealedReadsKept(() => fork.findOne(User, {
       id: auth.sub,
       deletedAt: null,
-    } as FilterQuery<User>)
+    } as FilterQuery<User>), { driverOutage: true })
     if (!user) return false
     if (user.isConfirmed === false) return false
     if (user.kind && user.kind !== 'human') return false

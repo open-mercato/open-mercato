@@ -106,6 +106,7 @@ export function buildCommandContext(
   return {
     container,
     auth: null,
+    tenantId: routeContext.tenantId,
     organizationScope: null,
     selectedOrganizationId: routeContext.organizationId,
     organizationIds: null,

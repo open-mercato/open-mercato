@@ -95,7 +95,7 @@
         "@open-mercato/queue"
       ],
       "modules": {
-        "@open-mercato/core": ["auth", "availability", "cart", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customer_groups", "customers", "devices", "ecommerce", "entities", "eudr", "integrations", "notifications", "payment_gateways", "progress", "promotions", "query_index", "sales", "staff", "translations", "warranty_claims", "wms", "workflows"]
+        "@open-mercato/core": ["auth", "availability", "cart", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customer_groups", "customers", "devices", "directory", "ecommerce", "entities", "eudr", "integrations", "notifications", "payment_gateways", "progress", "promotions", "query_index", "sales", "staff", "translations", "warranty_claims", "wms", "workflows"]
       },
       "paths": [
         "package.json",

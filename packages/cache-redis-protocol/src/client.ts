@@ -1,9 +1,14 @@
 import { Cluster, Redis } from 'ioredis'
 import type { ClusterOptions, RedisOptions } from 'ioredis'
+import type { EventEmitter } from 'node:events'
 import type { RespSettings, RespTlsSettings } from './settings'
 import { isClusterClient } from './cluster'
 
 export type RespClient = Redis | Cluster
+
+export function respEvents(client: RespClient): EventEmitter {
+  return client
+}
 
 export type RespClientFactory = () => RespClient | Promise<RespClient>
 
@@ -148,7 +153,7 @@ export function createIoredisClientFactory(settings: RespSettings, options: Resp
       })
       : new Redis({ ...redisOptions, host: settings.host, port: settings.port, db: settings.db })
 
-    client.on('error', (error: Error) => options.onError?.(error))
+    respEvents(client).on('error', (error: Error) => options.onError?.(error))
 
     let refreshTimer: ReturnType<typeof setTimeout> | null = null
     let disposed = false

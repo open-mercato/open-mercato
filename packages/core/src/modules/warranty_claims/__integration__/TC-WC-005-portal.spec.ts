@@ -575,7 +575,11 @@ headerTest.describe('TC-WC-005: portal claim detail header', () => {
 
     await page.setViewportSize({ width: 390, height: 844 })
     await expect(heading).toHaveText(`${label}, Warranty claim`)
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), {
+        message: 'portal claim detail should not overflow horizontally at 390px',
+      })
+      .toBe(true)
     await page.screenshot({ path: testInfo.outputPath('custom-label-mobile.png'), fullPage: true })
   })
 

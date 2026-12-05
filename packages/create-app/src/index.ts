@@ -700,6 +700,7 @@ function printTemplateNextSteps(
   console.log('')
   console.log('Using your own PostgreSQL, Redis and Meilisearch instead of Docker:')
   console.log(pc.cyan('  cp .env.example .env'))
+  console.log(pc.dim('  # TENANT_DATA_ENCRYPTION_FALLBACK_KEY stays empty in the copy; on a fresh database setup/initialize generates it (keep it).'))
   console.log(pc.dim('  # Point DATABASE_URL (and Redis/Meilisearch settings) at your services, then:'))
   console.log(pc.cyan('  yarn setup --no-infra'))
   console.log(pc.dim('  # Makes no Docker calls and keeps your URLs'))
@@ -721,6 +722,7 @@ function printTemplateNextSteps(
   console.log(pc.dim('  # Before Docker: cp .env.example .env && yarn install'))
   console.log(pc.cyan('  # Dev (recommended on Windows): docker compose -f docker-compose.fullapp.dev.yml up --build'))
   console.log(pc.cyan('  # Production-style: docker compose -f docker-compose.fullapp.yml up --build'))
+  console.log(pc.dim('  # Production-style needs TENANT_DATA_ENCRYPTION_FALLBACK_KEY (or VAULT_ADDR/VAULT_TOKEN) set in .env first; it never generates one.'))
   console.log('')
 
   printCiWorkflowSummary(targetDir)

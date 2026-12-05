@@ -712,6 +712,15 @@
           "unique": false
         },
         {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_addresses_located_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_addresses_located_idx\" on \"customer_addresses\" (\"tenant_id\", \"organization_id\", \"entity_id\") where \"latitude\" is not null and \"longitude\" is not null"
+        },
+        {
           "columnNames": [
             "id"
           ],
@@ -4702,6 +4711,15 @@
         }
       },
       "indexes": [
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "customer_interactions_deal_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"customer_interactions_deal_idx\" on \"customer_interactions\" (\"tenant_id\", \"organization_id\", \"deal_id\") where \"deal_id\" is not null and \"deleted_at\" is null"
+        },
         {
           "columnNames": [],
           "composite": false,

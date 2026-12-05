@@ -7,7 +7,7 @@ import { isTransientLockDbError } from '@open-mercato/shared/lib/db/pg-errors'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { IntegrationCredentials, IntegrationLog } from '../../../data/entities'
-import { createTestKms, startPgTestOrm, type PgTestOrm, type TestKms } from '../../../__tests__/support/pgTestOrm'
+import { createOutageKms, createTestKms, startPgTestOrm, type PgTestOrm, type TestKms } from '../../../__tests__/support/pgTestOrm'
 import {
   createCredentialsService,
   eraseIntegrationCredentials,
@@ -938,9 +938,8 @@ describeWithPostgres('integrationOAuthGrantService.getAccessToken against real P
       {
         label: 'field-level ciphertext the layer cannot open',
         prepare: async () => {
-          const grantKms = activeKms
           harness().setKms(createTestKms({ behavior: 'no_dek' }))
-          return { kms: grantKms }
+          return { kms: createOutageKms() }
         },
       },
       {

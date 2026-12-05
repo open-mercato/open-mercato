@@ -6,6 +6,7 @@ import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/
 import { isPublicExamplePortalCredential } from '../lib/exampleAccounts'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 
 const MAX_FAILED_ATTEMPTS = 5
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000 // 15 minutes
@@ -46,7 +47,7 @@ export class CustomerUserService {
   }
 
   async findByEmail(email: string, tenantId: string): Promise<CustomerUser | null> {
-    return findOneWithDecryption(
+    return runWithSealedReadsKept(() => findOneWithDecryption(
       this.em,
       CustomerUser,
       {
@@ -56,7 +57,7 @@ export class CustomerUserService {
       } as any,
       undefined,
       { tenantId },
-    )
+    ))
   }
 
   async findById(

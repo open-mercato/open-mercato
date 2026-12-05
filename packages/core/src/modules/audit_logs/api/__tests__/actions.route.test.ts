@@ -1,4 +1,7 @@
 /** @jest-environment node */
+import { getAuthFromRequest as getAuthFromRequestMock } from '@open-mercato/shared/lib/auth/server'
+import { resolveFeatureCheckContext as resolveFeatureCheckContextMock } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { describeReadScopeCharacterization } from './readScopeCharacterization'
 import { GET } from '@open-mercato/core/modules/audit_logs/api/audit-logs/actions/route'
 import { actionLogListSchema } from '@open-mercato/core/modules/audit_logs/data/validators'
 import {
@@ -1007,4 +1010,20 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       expect(mockRbac.getGrantedFeatures).not.toHaveBeenCalled()
     })
   })
+})
+
+describeReadScopeCharacterization({
+  label: 'GET /api/audit_logs/audit-logs/actions',
+  handler: GET,
+  kind: 'actions',
+  path: 'actions',
+  service: mockActionLogs,
+  rbac: mockRbac,
+  setAuth: (auth) => {
+    ;(getAuthFromRequestMock as jest.Mock).mockResolvedValue(auth)
+  },
+  setFeatureContext: (context) => {
+    ;(resolveFeatureCheckContextMock as jest.Mock).mockResolvedValue(context)
+  },
+  listSchema: actionLogListSchema,
 })

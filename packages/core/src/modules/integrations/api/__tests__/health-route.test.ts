@@ -9,6 +9,7 @@ import {
   runIntegrationMutationGuards,
 } from '../guards'
 import { POST } from '../[id]/health/route'
+import { CredentialsEncryptionUnavailableError } from '../../lib/credentials-service'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -104,5 +105,25 @@ describe('integrations health POST route — mutation guard contract', () => {
     expect(guardCallOrder).toBeLessThan(probeCallOrder)
     expect(probeCallOrder).toBeLessThan(afterSuccessCallOrder)
     expect(runIntegrationMutationGuardAfterSuccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers 503 and skips after-success callbacks when the credentials key is unavailable', async () => {
+    ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({
+      ok: true,
+      afterSuccessCallbacks: [{ guard: {}, metadata: null }],
+    })
+    runHealthCheckMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'no-dek'))
+
+    const response = await POST(buildRequest(), { params: { id: 'sync_akeneo' } })
+
+    expect(response.status).toBe(503)
+    expect(runIntegrationMutationGuardAfterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('does not swallow other probe failures', async () => {
+    ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true, afterSuccessCallbacks: [] })
+    runHealthCheckMock.mockRejectedValue(new Error('boom'))
+
+    await expect(POST(buildRequest(), { params: { id: 'sync_akeneo' } })).rejects.toThrow('boom')
   })
 })

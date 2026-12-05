@@ -41,6 +41,19 @@ describe('CustomerSessionService.signCustomerJwt', () => {
     })
   })
 
+  it('leaves sealed e-mail and name out of the claims during a key outage (D50)', () => {
+    const sealed = 'AAAAAAAAAAAAAAAA:YWJj:AAAAAAAAAAAAAAAAAAAAAA==:v1'
+    const token = service.signCustomerJwt({ ...user, email: sealed, displayName: sealed }, [], 'session-3')
+    const payload = verifyAudienceJwt(CUSTOMER_JWT_AUDIENCE, token)
+
+    expect(payload).toMatchObject({ email: '', displayName: '' })
+  })
+
+  it('keeps readable e-mail and name in the claims', () => {
+    const token = service.signCustomerJwt(user, [], 'session-4')
+    expect(verifyAudienceJwt(CUSTOMER_JWT_AUDIENCE, token)).toMatchObject({ email: 'customer@example.test', displayName: 'Customer' })
+  })
+
   it('produces tokens that fail verification under the staff audience', () => {
     const token = service.signCustomerJwt(user, [], 'session-2')
     expect(verifyAudienceJwt('staff', token)).toBeNull()

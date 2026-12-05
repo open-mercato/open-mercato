@@ -48,6 +48,7 @@
   "catalog.audit.variants.create": "Crear variante",
   "catalog.audit.variants.delete": "Eliminar variante",
   "catalog.audit.variants.update": "Actualizar variante",
+  "catalog.bulk.errors.enqueueFailed": "No se pudo poner en cola la operación masiva",
   "catalog.bulk.errors.progressUnavailable": "Las operaciones masivas no están disponibles porque el módulo de progreso no está habilitado.",
   "catalog.bulkDelete.confirm": "Eliminar",
   "catalog.bulkDelete.error": "No se pudieron eliminar los productos.",

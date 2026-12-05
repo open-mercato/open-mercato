@@ -1,5 +1,8 @@
 {
   "storage_s3.errors.activeContentBlocked": "No se permite la carga de contenido activo.",
+  "storage_s3.errors.credentialsSealedWhileDisabled": "Las credenciales de S3 se guardaron cifradas y el cifrado está ahora desactivado. Pida al operador del sistema que lo vuelva a activar. Si introduce de nuevo las credenciales, se guardarán sin cifrar.",
+  "storage_s3.errors.credentialsUnavailable": "Las credenciales de S3 guardadas no se pueden leer en este momento. Vuelva a intentarlo en breve.",
+  "storage_s3.errors.credentialsUndecryptable": "Las credenciales de S3 guardadas no se pueden abrir. Vuelva a introducirlas en la configuración de la integración.",
   "storage_s3.errors.dangerousExecutable": "No se permiten archivos ejecutables como adjuntos.",
   "storage_s3.errors.fileNotFound": "Archivo no encontrado",
   "storage_s3.errors.fileRequired": "El campo file es obligatorio",

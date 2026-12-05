@@ -632,6 +632,11 @@ export class CustomerActivity {
   expression:
     `create index "customer_interactions_email_channel_idx" on "customer_interactions" ("channel_id", "entity_id") where "interaction_type" = 'email' and "channel_id" is not null and "deleted_at" is null`,
 })
+@Index({
+  name: 'customer_interactions_deal_idx',
+  expression:
+    `create index "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deal_id" is not null and "deleted_at" is null`,
+})
 export class CustomerInteraction {
   [OptionalProps]?: 'status' | 'pinned' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'timezone' | 'durationMinutes' | 'location' | 'allDay' | 'recurrenceRule' | 'recurrenceEnd' | 'participants' | 'reminderMinutes' | 'visibility' | 'linkedEntities' | 'guestPermissions' | 'externalMessageId' | 'channelProviderKey' | 'channelId'
 
@@ -832,6 +837,11 @@ export class CustomerComment {
 
 @Entity({ tableName: 'customer_addresses' })
 @Index({ name: 'customer_addresses_entity_idx', properties: ['entity'] })
+@Index({
+  name: 'customer_addresses_located_idx',
+  expression:
+    `create index "customer_addresses_located_idx" on "customer_addresses" ("tenant_id", "organization_id", "entity_id") where "latitude" is not null and "longitude" is not null`,
+})
 export class CustomerAddress {
   [OptionalProps]?: 'createdAt' | 'updatedAt'
 

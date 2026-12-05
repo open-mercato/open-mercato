@@ -124,6 +124,8 @@ Generate a strong `JWT_SECRET`:
 openssl rand -hex 32
 ```
 
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `mercato init` (run by `yarn dev:greenfield`, `yarn setup` or `yarn initialize`) generates a key into `apps/mercato/.env`. Keep that key — data encrypted with it is unreadable without it.
+
 ---
 
 ## Install dependencies and bootstrap
@@ -270,6 +272,8 @@ Generate a strong `JWT_SECRET`:
 ```bash
 openssl rand -hex 32
 ```
+
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `mercato init` (run by `yarn dev:greenfield`, `yarn setup` or `yarn initialize`) generates a key into `apps/mercato/.env`. Keep that key — data encrypted with it is unreadable without it.
 
 ---
 
@@ -491,6 +495,8 @@ DATABASE_URL=postgres://postgres:<password>@localhost:5432/open-mercato
 JWT_SECRET=change-me-dev-secret
 REDIS_URL=redis://localhost:6379
 ```
+
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `mercato init` (run by `yarn dev:greenfield`, `yarn setup` or `yarn initialize`) generates a key into `apps/mercato/.env`. Keep that key — data encrypted with it is unreadable without it.
 
 ---
 

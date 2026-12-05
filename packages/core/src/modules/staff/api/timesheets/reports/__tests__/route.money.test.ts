@@ -41,6 +41,8 @@ const projectId = '55555555-5555-4555-8555-555555555555'
 const reportsView = 'staff.timesheets.reports.view'
 const row = {
   id: reportId,
+  organization_id: organizationId,
+  tenant_id: tenantId,
   title: 'Weekly report',
   status: 'closed',
   total_billable_minutes: 120,

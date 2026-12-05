@@ -2347,6 +2347,20 @@ describe('CRUD Factory', () => {
     })
   })
 
+  it('POST command route forwards CrudHttpError headers such as Retry-After on a 503', async () => {
+    commandBus.execute.mockRejectedValue(
+      new CrudHttpError(503, { error: 'api.errors.serviceUnavailable', code: 'ENCRYPTION_UNAVAILABLE' }, {
+        headers: { 'Retry-After': '30' },
+      }),
+    )
+
+    const res = await postInterceptorErrorRequest(interceptorErrorRoute())
+
+    expect(res.status).toBe(503)
+    expect(res.headers.get('Retry-After')).toBe('30')
+    await expect(res.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+  })
+
   // `translateZodIssues` (factory.ts) is the opt-in mechanism that routes a `.refine()`/
   // `superRefine` issue's message through the resolved translate() when the issue's `params`
   // carries `i18nKey`/`i18nFallback` (see `ledger/data/validators.ts` for the first real schema

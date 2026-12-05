@@ -29,10 +29,11 @@ type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
 }
 
-function buildCommandContext(ctx: HandlerContext, organizationId: string): CommandRuntimeContext {
+function buildCommandContext(ctx: HandlerContext, organizationId: string, tenantId: string): CommandRuntimeContext {
   return {
     container: { resolve: ctx.resolve } as unknown as CommandRuntimeContext['container'],
     auth: null,
+    tenantId,
     organizationScope: null,
     selectedOrganizationId: organizationId,
     organizationIds: [organizationId],
@@ -53,7 +54,7 @@ async function completeCapturedCheckoutTransaction(
       organizationId: transaction.organizationId,
       tenantId: transaction.tenantId,
     },
-    ctx: buildCommandContext(ctx, transaction.organizationId),
+    ctx: buildCommandContext(ctx, transaction.organizationId, transaction.tenantId),
   })
 }
 
@@ -132,7 +133,7 @@ export default async function handle(job: QueuedJob<CheckoutExpiryJob>, ctx: Han
                 organizationId: transaction.organizationId,
                 tenantId: transaction.tenantId,
               },
-              ctx: buildCommandContext(ctx, transaction.organizationId),
+              ctx: buildCommandContext(ctx, transaction.organizationId, transaction.tenantId),
             })
             const refund = await paymentGatewayService.refundPayment(
               transaction.gatewayTransactionId,
@@ -175,7 +176,7 @@ export default async function handle(job: QueuedJob<CheckoutExpiryJob>, ctx: Han
             organizationId: transaction.organizationId,
             tenantId: transaction.tenantId,
           },
-          ctx: buildCommandContext(ctx, transaction.organizationId),
+          ctx: buildCommandContext(ctx, transaction.organizationId, transaction.tenantId),
         })
       } catch (error) {
         logger.error('Failed to expire transaction', { transactionId: transaction.id, err: error })

@@ -72,6 +72,7 @@ import {
 import { parseModuleInstallArgs } from './lib/module-install-args'
 import type { ModuleCommandResult } from './lib/module-install'
 import { resolveNextBuildIdCandidate } from './lib/next-build-id'
+import type { ServerStartDiscovery, ServerStartServices } from './lib/server-start-discovery'
 import { acquireServerStartLock } from './lib/server-start-lock'
 import {
   assertSingleInstanceStrategies,
@@ -82,6 +83,7 @@ import { createDevEnvReloader, watchDevEnvFiles } from './lib/dev-env-reload'
 import { quotePostgresIdentifier } from './lib/db/identifiers'
 import { getRegisteredDevSupervisorManifest } from './lib/dev-supervisor-manifest'
 import { buildNextDevArgs } from './lib/next-dev-bundler'
+import { buildNextStartArgs } from './lib/next-start-args'
 // Lazy-imported to avoid pulling in `testcontainers` (devDependency) at startup
 const lazyIntegration = () => import('./lib/testing/integration')
 import type { ChildProcess } from 'node:child_process'
@@ -89,6 +91,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 
 let envLoaded = false
+let loadedEnvFilePath: string | null = null
 const initialProcessEnvironmentEntries = Object.entries(process.env)
 
 async function runWithCapturedExitCode(action: () => Promise<void>): Promise<number> {
@@ -438,6 +441,7 @@ async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boo
     if (fs.existsSync(envPath)) {
       const dotenv = await import('dotenv')
       dotenv.config({ path: envPath, quiet: quietDotenv })
+      loadedEnvFilePath = envPath
       return
     }
   } catch {
@@ -457,6 +461,44 @@ async function ensureEnvLoaded(options: { createIfMissing?: boolean; quiet?: boo
       else process.env.DOTENV_CONFIG_QUIET = previousDotenvQuiet
     }
   }
+}
+
+/** The app `.env` that {@link ensureEnvLoaded} loaded, or null when it fell back to the cwd `dotenv/config`. */
+export function getLoadedEnvFilePath(): string | null {
+  return loadedEnvFilePath
+}
+
+/**
+ * `mercato init` tenant-key gate: fills an empty key on a fresh install (D31, D40), then checks
+ * the key source (Step 10). Returns an exit code to stop with, or null to continue.
+ */
+async function runInitEncryptionGate(options: { reinstall: boolean }): Promise<number | null> {
+  const { fillFreshInstallEncryptionKey } = await import('./lib/fresh-install-encryption-key')
+  const fill = await fillFreshInstallEncryptionKey({ envPath: loadedEnvFilePath, reinstall: options.reinstall })
+  const [{ resolveEncryptionUnavailablePolicy }, { runInitEncryptionPreflight }, { HashicorpVaultKmsService }] = await Promise.all([
+    import('@open-mercato/shared/lib/encryption/toggles'),
+    import('./lib/init-encryption-preflight'),
+    import('@open-mercato/shared/lib/encryption/kms'),
+  ])
+  const result = await runInitEncryptionPreflight({
+    policy: resolveEncryptionUnavailablePolicy(),
+    envPath: loadedEnvFilePath,
+    fill,
+    prepareDriver: async () => {
+      const [{ createResolver }, { generateKmsDrivers }, { prepareKmsDriverFromAppRoot }] = await Promise.all([
+        import('./lib/resolver'),
+        import('./lib/generators'),
+        import('@open-mercato/shared/lib/bootstrap/dynamicLoader'),
+      ])
+      const resolver = createResolver()
+      await generateKmsDrivers({ resolver, quiet: true })
+      await prepareKmsDriverFromAppRoot(resolver.getAppDir())
+    },
+    createVaultClient: () => new HashicorpVaultKmsService(),
+  })
+  const print = result.status === 'abort' ? console.error : result.status === 'warn' ? console.warn : console.log
+  for (const line of result.lines) print(line)
+  return result.status === 'abort' ? result.exitCode : null
 }
 
 function resolveInstalledBinary(baseDirs: string[], relativeBinPath: string): string {
@@ -751,6 +793,17 @@ function lookupModuleCommand(
     status: 'ok',
     module: mod,
     command,
+  }
+}
+
+export function getServerStartDiscovery(): ServerStartDiscovery {
+  const modules = getCliModules()
+  if (isDatabaseRuntimeEnabled() || modules.some((module) => module.id === 'server')) return 'full'
+  return {
+    workers: getRegisteredCliWorkers(modules).map(({ id, moduleId, queue, concurrency }) => ({
+      id, moduleId, queue, concurrency,
+    })),
+    schedulerStartStatus: lookupModuleCommand(modules, 'scheduler', 'start').status,
   }
 }
 
@@ -1113,7 +1166,7 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   }
 }
 
-export async function run(argv = process.argv) {
+export async function run(argv = process.argv, serverStartServices?: ServerStartServices) {
   const [, , ...parts] = argv
   const [first, second, ...remaining] = parts
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
@@ -1226,7 +1279,6 @@ export async function run(argv = process.argv) {
         if (selection.mode === 'npm') {
           throw new Error('[internal] Database reinstall is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
         }
-        console.log('♻️  Reinstall mode enabled: dropping all database tables...')
         const dbUrl = process.env.DATABASE_URL
         if (!dbUrl) {
           console.error('DATABASE_URL is not set. Aborting reinstall.')
@@ -1234,6 +1286,9 @@ export async function run(argv = process.argv) {
         }
         const dbExists = ephemeralDatabaseGuard ? true : await ensureDatabaseExists(dbUrl)
         if (!dbExists) return 1
+        const reinstallEncryptionExit = await runInitEncryptionGate({ reinstall: true })
+        if (reinstallEncryptionExit !== null) return reinstallEncryptionExit
+        console.log('♻️  Reinstall mode enabled: dropping all database tables...')
         const client = await createCliMaintenanceClient(dbUrl)
         try {
           await client.connect()
@@ -1364,6 +1419,8 @@ export async function run(argv = process.argv) {
             await client.end()
           } catch {}
         }
+        const encryptionExit = await runInitEncryptionGate({ reinstall: false })
+        if (encryptionExit !== null) return encryptionExit
       }
 
       const { email, password, skipPasswordPolicy } = credentials ?? resolveInitSuperadminCredentials(initArgs)
@@ -2200,7 +2257,20 @@ export async function run(argv = process.argv) {
         run: async () => {
           try {
             const queues = [...new Set(getRegisteredCliWorkers().map((worker) => worker.queue))]
-            console.log(JSON.stringify(await describeQueueRouting(queues), null, 2))
+            const routing = await describeQueueRouting(queues)
+            console.log(JSON.stringify(routing, null, 2))
+            if (routing.selection.mode === 'npm') {
+              const externalQueues = routing.routes
+                .filter((route) => route.transport === routing.selection.packageName)
+                .map((route) => route.queueName)
+              if (externalQueues.length > 0) {
+                console.error(
+                  `Verify producers for external queues (${externalQueues.join(', ')}) before cutover. ` +
+                  'Publish with createRoutedQueueProducer. A createModuleQueue producer will reject enqueue; ' +
+                  'remove its route from QUEUE_ROUTES if it still uses the baseline producer.',
+                )
+              }
+            }
           } finally {
             await closeQueueProviders()
           }
@@ -2850,7 +2920,8 @@ export async function run(argv = process.argv) {
           assertSingleInstanceStrategies(runtimeEnv, {
             snapshot: readInfraStrategySnapshot(runtimeEnv, { cacheProvider }),
           })
-          const schedulerCommand = lookupModuleCommand(getCliModules(), 'scheduler', 'start')
+          const schedulerStartStatus = serverStartServices?.schedulerStartStatus
+            ?? lookupModuleCommand(getCliModules(), 'scheduler', 'start').status
           const serverStartLock = acquireServerStartLock(appDir, {
             port: runtimeEnv.PORT ?? process.env.PORT ?? null,
           })
@@ -2919,7 +2990,7 @@ export async function run(argv = process.argv) {
 
           try {
             // Start Next.js production server
-            const nextProcess = spawn('node', [nextBin, 'start'], {
+            const nextProcess = spawn('node', buildNextStartArgs(nextBin, runtimeEnv), {
               stdio: 'inherit',
               env: runtimeEnv,
               cwd: appDir,
@@ -2931,7 +3002,7 @@ export async function run(argv = process.argv) {
 
             // Start workers if enabled
             if (autoSpawnWorkersMode !== 'off') {
-              const discoveredWorkers = getRegisteredCliWorkers()
+              const discoveredWorkers = serverStartServices?.workers ?? getRegisteredCliWorkers()
               const discoveredWorkerQueues = [...new Set(discoveredWorkers.map((worker) => worker.queue))]
               if (discoveredWorkerQueues.length === 0) {
                 console.error('[server] AUTO_SPAWN_WORKERS is enabled, but no queues were discovered from CLI modules. Run `yarn generate` and verify `.mercato/generated/modules.cli.generated.ts` contains worker entries. Continuing without auto-spawned workers.')
@@ -2963,8 +3034,8 @@ export async function run(argv = process.argv) {
             }
 
             if (autoSpawnSchedulerMode !== 'off' && queueStrategy === 'local') {
-              if (schedulerCommand.status !== 'ok') {
-                console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand(schedulerCommand)}`)
+              if (schedulerStartStatus !== 'ok') {
+                console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand({ status: schedulerStartStatus })}`)
               } else if (autoSpawnSchedulerMode === 'lazy') {
                 console.log('[server] Lazy scheduler auto-spawn enabled - scheduler will start when an enabled schedule exists.')
                 activeLazySchedulerSupervisor = startLazySchedulerSupervisor({

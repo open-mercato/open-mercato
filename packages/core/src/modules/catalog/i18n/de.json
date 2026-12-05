@@ -48,6 +48,7 @@
   "catalog.audit.variants.create": "Variante erstellen",
   "catalog.audit.variants.delete": "Variante löschen",
   "catalog.audit.variants.update": "Variante aktualisieren",
+  "catalog.bulk.errors.enqueueFailed": "Der Sammelvorgang konnte nicht in die Warteschlange eingereiht werden",
   "catalog.bulk.errors.progressUnavailable": "Massenvorgänge sind nicht verfügbar, da das Fortschrittsmodul nicht aktiviert ist.",
   "catalog.bulkDelete.confirm": "Löschen",
   "catalog.bulkDelete.error": "Produkte konnten nicht gelöscht werden.",

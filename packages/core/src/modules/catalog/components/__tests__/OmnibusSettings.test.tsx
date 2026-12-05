@@ -59,7 +59,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
 
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 
 jest.mock('../prices/PriceScopeSelectors', () => ({

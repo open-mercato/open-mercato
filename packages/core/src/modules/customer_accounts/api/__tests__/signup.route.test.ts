@@ -1,4 +1,6 @@
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/signup'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 
 const mockCheckAuthRateLimit = jest.fn()
 const mockResolveTranslations = jest.fn()
@@ -44,9 +46,25 @@ const mockEm = {
   nativeUpdate: mockNativeUpdate,
 }
 
+let mockEncryptionService: TenantDataEncryptionService | null = null
+const mockReportError = jest.fn()
+const mockLoggerError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const logger = {
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    warn: jest.fn(),
+    info: jest.fn(),
+    debug: jest.fn(),
+    child: () => logger,
+  }
+  return { createLogger: () => logger }
+})
+
 const mockContainer = {
   dispose: jest.fn(async () => undefined),
   resolve: jest.fn((token: string) => {
+    if (token === 'tenantEncryptionService') return mockEncryptionService
     if (token === 'customerUserService') return mockCustomerUserService
     if (token === 'customerTokenService') return mockCustomerTokenService
     if (token === 'em') return { ...mockEm, transactional: (operation: (tx: typeof mockEm) => unknown) => operation(mockEm) }
@@ -63,6 +81,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/passwordHasher', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/auth/passwordHasher'),
   getPasswordHasher: jest.fn(() => mockPasswordHasher),
 }))
 
@@ -78,6 +97,10 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => 
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => mockResolveTranslations()),
+}))
+
+jest.mock('@open-mercato/telemetry', () => ({
+  reportError: (...args: unknown[]) => mockReportError(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/email/send', () => ({
@@ -253,5 +276,92 @@ describe('POST /api/customer_accounts/signup', () => {
       expect.objectContaining({ isActive: false, passwordHash: null, deletedAt: expect.any(Date) }),
     )
     expect(mockCreateEmailVerification).toHaveBeenCalledWith(newUserId, tenantId, expect.any(Date), mockEm)
+  })
+
+  describe('during a tenant key outage (D34)', () => {
+    const originalEnv = { ...process.env }
+    const keyBytes = Buffer.alloc(32, 5).toString('base64')
+
+    function useEncryption(keyAvailable: boolean) {
+      const kms: KmsService = {
+        isHealthy: () => keyAvailable,
+        getTenantDek: async (keyId: string) => (keyAvailable ? { tenantId: keyId, key: keyBytes, fetchedAt: Date.now() } : null),
+        createTenantDek: async (keyId: string) => (keyAvailable ? { tenantId: keyId, key: keyBytes, fetchedAt: Date.now() } : null),
+        getCachedTenantDek: () => null,
+      }
+      mockEncryptionService = new TenantDataEncryptionService({ execute: async () => [] } as never, { kms, isolatedKeyCache: true })
+    }
+
+    async function signup(email: string) {
+      const res = await POST(makeRequest({ email, displayName: 'Probe User', tenantId, organizationId }))
+      return { status: res.status, body: await res.json() }
+    }
+
+    function existingEmail() {
+      mockFindByEmail.mockImplementation(async (email: string) =>
+        email === 'existing@example.com' ? { id: existingUserId, email, displayName: 'Existing User' } : null,
+      )
+    }
+
+    beforeEach(() => {
+      process.env = { ...originalEnv, TENANT_DATA_ENCRYPTION: 'yes' }
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+      delete process.env.OM_KMS_DRIVER
+      existingEmail()
+    })
+
+    afterEach(() => {
+      mockEncryptionService = null
+      process.env = { ...originalEnv }
+    })
+
+    test('an existing and a new e-mail get the same generic error, without an account lookup', async () => {
+      useEncryption(false)
+
+      const existing = await signup('existing@example.com')
+      const created = await signup('new@example.com')
+
+      expect(existing).toEqual(created)
+      expect(existing.status).toBe(500)
+      expect(existing.body).toEqual({ ok: false, error: 'An error occurred. Please try again.' })
+      expect(existing.body).not.toHaveProperty('code')
+      expect(JSON.stringify(existing.body)).not.toContain('ENCRYPTION_UNAVAILABLE')
+      expect(mockFindByEmail).not.toHaveBeenCalled()
+      expect(mockCreateUser).not.toHaveBeenCalled()
+      expect(mockSendEmail).not.toHaveBeenCalled()
+      expect(mockReportError).toHaveBeenCalledTimes(2)
+      expect(mockReportError).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 503 }),
+        expect.objectContaining({ module: 'auth', code: 'auth.encryption_unavailable', attributes: { scope: 'customer_accounts.signup' } }),
+      )
+      expect(mockLoggerError).toHaveBeenCalledWith(
+        'Unhandled auth route error',
+        expect.objectContaining({ scope: 'customer_accounts.signup', err: expect.objectContaining({ status: 503 }) }),
+      )
+    })
+
+    test('signup proceeds when the key is available', async () => {
+      useEncryption(true)
+
+      expect(await signup('existing@example.com')).toEqual({ status: 202, body: { ok: true } })
+      expect(await signup('new@example.com')).toEqual({ status: 202, body: { ok: true } })
+      expect(mockCreateUser).toHaveBeenCalledTimes(1)
+    })
+
+    test('signup proceeds under the plaintext policy', async () => {
+      process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+      useEncryption(false)
+
+      expect(await signup('new@example.com')).toEqual({ status: 202, body: { ok: true } })
+      expect(mockCreateUser).toHaveBeenCalledTimes(1)
+    })
+
+    test('signup proceeds with encryption off', async () => {
+      process.env.TENANT_DATA_ENCRYPTION = 'no'
+      useEncryption(false)
+
+      expect(await signup('new@example.com')).toEqual({ status: 202, body: { ok: true } })
+      expect(mockReportError).not.toHaveBeenCalled()
+    })
   })
 })

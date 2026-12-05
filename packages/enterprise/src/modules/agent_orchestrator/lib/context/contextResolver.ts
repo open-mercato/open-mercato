@@ -79,6 +79,7 @@ export interface EncryptedFieldNameSource {
     entityId: string,
     tenantId: string | null | undefined,
     organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean },
   ): Promise<string[]>
 }
 
@@ -248,6 +249,7 @@ export class ContextResolverImpl implements ContextResolver {
           entityType,
           scope.tenantId,
           scope.organizationId,
+          { ignoreRuntimeHealth: true },
         )
         for (const field of tenantFields) fields.add(field)
       } catch {

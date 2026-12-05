@@ -22,6 +22,8 @@ import type { AiAgentHttpCallSettings } from '@open-mercato/ai-assistant/modules
 import { isAgentCapacityError, resolveAdmissionMaxWaitMs } from './admission'
 import { invokeDeniedBody, principalMissingBody } from '../access/invokeDenial'
 import { integritySummarySchema, loadRunIntegritySummary, type IntegritySummary } from '../guardrails/integrity/summary'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 /**
  * The request/response/error contract shared by every HTTP door that runs one
@@ -205,12 +207,13 @@ export type AgentRunErrorResponseOptions = {
 }
 
 /** Maps a failed `agentRuntime.run` to the shared HTTP error contract. */
-export function agentRunErrorResponse(
+export async function agentRunErrorResponse(
   err: unknown,
   agentId: string,
   runId: string | null,
   options: AgentRunErrorResponseOptions = {},
-): NextResponse {
+): Promise<NextResponse> {
+  if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
   if (err instanceof AgentNotFoundError) {
     return NextResponse.json({ error: 'Agent not found', code: 'agent_not_found' }, { status: 404 })
   }

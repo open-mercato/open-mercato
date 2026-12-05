@@ -1,6 +1,6 @@
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 
-export type CliBootstrapMode = 'none' | 'dev-supervisor' | 'full' | 'database-migrate'
+export type CliBootstrapMode = 'none' | 'server-start' | 'dev-supervisor' | 'full' | 'database-migrate'
 
 const BOOTSTRAP_FREE_COMMANDS = new Set([
   'generate',
@@ -32,6 +32,7 @@ export function resolveCliBootstrapMode(argv: readonly string[]): CliBootstrapMo
   }
   if (!first || BOOTSTRAP_FREE_COMMANDS.has(first)) return 'none'
   if (first === 'server' && second === 'dev') return 'dev-supervisor'
+  if (first === 'server' && second === 'start') return 'server-start'
   return 'full'
 }
 

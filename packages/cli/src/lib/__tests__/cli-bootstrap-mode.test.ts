@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -11,8 +11,8 @@ describe('resolveCliBootstrapMode', () => {
     expect(resolveCliBootstrapMode(['node', 'mercato', 'server', 'dev', '--port', '4000'])).toBe('dev-supervisor')
   })
 
-  it('keeps production, workers, scheduler, and module commands on the full bootstrap', () => {
-    expect(resolveCliBootstrapMode(['node', 'mercato', 'server', 'start'])).toBe('full')
+  it('isolates production startup and keeps worker, scheduler and module commands on the full bootstrap', () => {
+    expect(resolveCliBootstrapMode(['node', 'mercato', 'server', 'start'])).toBe('server-start')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'queue', 'worker', '--all'])).toBe('full')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'scheduler', 'start'])).toBe('full')
     expect(resolveCliBootstrapMode(['node', 'mercato', 'customers', 'seed'])).toBe('full')
@@ -42,10 +42,12 @@ describe('requiresDatabaseRuntimeForMigration', () => {
   })
 })
 
-it('loads the RLS opt-in from the CLI environment before bootstrapping and dispatching migration', async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'om-cli-migrate-bootstrap-'))
-  try {
-    const binary = path.join(directory, 'bin.mjs')
+describe('CLI binary bootstrap', () => {
+  let directory: string
+  let binary: string
+  beforeAll(async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'om-cli-bootstrap-'))
+    binary = path.join(directory, 'bin.mjs')
     const fixtures: Record<string, string> = {
       '@open-mercato/telemetry': 'export const initTelemetry = async () => {}',
       '@open-mercato/shared/lib/encryption/kms-driver': 'export const closeKmsDriver = async () => { await new Promise(resolve => setTimeout(resolve, 10)); console.log("closed KMS driver") }',
@@ -53,13 +55,29 @@ it('loads the RLS opt-in from the CLI environment before bootstrapping and dispa
       './lib/queue-provider-manifest.js': 'export const bootstrapQueueProviders = async () => { console.log("registered queue providers") }',
       '@open-mercato/shared/lib/telemetry/runtime': 'export const isTelemetryBackendEnabled = () => false',
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
-      '@open-mercato/shared/lib/bootstrap/dynamicLoader': 'export const bootstrapFromAppRoot = async () => { console.log("registered runtime"); return { modules: [] } }',
+      '@open-mercato/shared/lib/bootstrap/dynamicLoader': `
+        export const bootstrapFromAppRoot = async () => {
+          console.log("registered runtime")
+          if (process.env.TEST_DISCOVERY_FAILURE) throw new Error("broken registry")
+          if (process.env.TEST_DISCOVERY_WAIT && process.send) {
+            console.log("discovering", process.pid)
+            await new Promise(() => {})
+          }
+          return { modules: [] }
+        }`,
       './lib/dev-supervisor-manifest.js': 'export const canUseLightweightDevSupervisor = () => false; export const loadDevSupervisorManifest = () => null; export const registerDevSupervisorManifest = () => {}',
       './lib/flush-before-exit.js': 'export const flushBeforeExit = async () => {}',
       './lib/load-env.js': 'export const loadAppEnv = async () => { process.env.OM_TENANT_RLS = process.env.TEST_APP_RLS; console.log("loaded env") }',
       './lib/resolver.js': 'export const createResolver = () => ({ getAppDir: () => "/fixture-app" })',
       './lib/rotation-kms-warning-presentation.js': 'export const runWithRotationKmsWarningPresentation = (argv, main) => main()',
-      './mercato.js': 'export const registerCliModules = () => {}; export const run = async () => { console.log("dispatched"); if (process.env.TEST_DISPATCH_ERROR) throw new Error("dispatch failed"); return 0 }',
+      './mercato.js': `
+        export const registerCliModules = () => {}
+        export const getServerStartDiscovery = () => process.env.TEST_CUSTOM_SERVER ? "full" : { workers: [], schedulerStartStatus: "ok" }
+        export const run = async (_argv, services) => {
+          console.log(services ? "dispatched " + services.schedulerStartStatus : "dispatched")
+          if (process.env.TEST_DISPATCH_ERROR) throw new Error("dispatch failed")
+          return 0
+        }`,
     }
     await build({
       entryPoints: [path.resolve(__dirname, '../../bin.ts')],
@@ -80,7 +98,11 @@ it('loads the RLS opt-in from the CLI environment before bootstrapping and dispa
         },
       }],
     })
+  })
 
+  afterAll(() => rm(directory, { recursive: true, force: true }))
+
+  it('loads the RLS opt-in before bootstrapping and dispatching migration', () => {
     const on = spawnSync(process.execPath, [binary, 'db', 'migrate'], {
       env: { ...process.env, TEST_APP_RLS: 'on', OM_KMS_DRIVER: 'fixture/key-store' }, encoding: 'utf8', timeout: 5000,
     })
@@ -104,7 +126,69 @@ it('loads the RLS opt-in from the CLI environment before bootstrapping and dispa
     expect(off.stderr).toBe('')
     expect(off.status).toBe(0)
     expect(off.stdout.trim().split('\n')).toEqual(['loaded env', 'dispatched'])
-  } finally {
-    await rm(directory, { recursive: true, force: true })
+  })
+
+  function start(env: Record<string, string> = {}) {
+    return spawnSync(process.execPath, [binary, 'server', 'start'], {
+      env: { ...process.env, TEST_APP_RLS: 'off', ...env }, encoding: 'utf8', timeout: 5000,
+    })
   }
+
+  it('waits for full discovery and child cleanup, then dispatches with just the service descriptors', () => {
+    const result = start()
+    expect(result.stderr).toBe('')
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim().split('\n')).toEqual([
+      'loaded env', 'loaded env', 'registered queue providers', 'registered runtime', 'closed queue providers',
+      'registered queue providers', 'dispatched ok', 'closed queue providers',
+    ])
+  })
+
+  it('stops startup when the child cannot bootstrap the registry', () => {
+    const result = start({ TEST_DISCOVERY_FAILURE: '1' })
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('broken registry')
+    expect(result.stdout).not.toContain('dispatched')
+  })
+
+  it('falls back to full in-process dispatch for custom server commands', () => {
+    const result = start({ TEST_CUSTOM_SERVER: '1' })
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim().split('\n').slice(-4)).toEqual([
+      'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers',
+    ])
+  })
+
+  it('preserves the registered database runtime for RLS', () => {
+    const result = start({ TEST_APP_RLS: 'on' })
+    expect(result.status).toBe(0)
+    expect(result.stdout.trim().split('\n')).toEqual([
+      'loaded env', 'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers',
+    ])
+  })
+
+  const posixTest = process.platform === 'win32' ? it.skip : it
+  posixTest('forwards SIGTERM during discovery and exits before dispatching', async () => {
+    const parent = spawn(process.execPath, [binary, 'server', 'start'], {
+      env: { ...process.env, TEST_APP_RLS: 'off', TEST_DISCOVERY_WAIT: '1' }, timeout: 5000,
+    })
+    let output = ''
+    let childPid: number | undefined
+    parent.stdout.on('data', (data) => {
+      output += data.toString()
+      const match = /discovering (\d+)\r?\n/.exec(output)
+      if (!childPid && match) {
+        childPid = Number(match[1])
+        parent.kill('SIGTERM')
+      }
+    })
+    const code = await new Promise((resolve, reject) => {
+      parent.once('error', reject)
+      parent.once('close', resolve)
+    })
+    expect(code).toBe(143)
+    expect(childPid).toBeDefined()
+    expect(() => process.kill(childPid!, 0)).toThrow()
+    expect(output).not.toContain('dispatched')
+  })
 })

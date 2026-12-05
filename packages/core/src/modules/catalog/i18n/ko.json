@@ -48,6 +48,7 @@
   "catalog.audit.variants.create": "변형 생성",
   "catalog.audit.variants.delete": "변형 삭제",
   "catalog.audit.variants.update": "변형 수정",
+  "catalog.bulk.errors.enqueueFailed": "일괄 작업을 대기열에 추가할 수 없습니다",
   "catalog.bulk.errors.progressUnavailable": "진행 모듈이 활성화되지 않아 일괄 작업을 사용할 수 없습니다.",
   "catalog.bulkDelete.confirm": "삭제",
   "catalog.bulkDelete.error": "상품 삭제에 실패했습니다.",

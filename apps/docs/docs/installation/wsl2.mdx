@@ -356,6 +356,8 @@ Copy the environment template:
 cp apps/mercato/.env.example apps/mercato/.env
 ```
 
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `mercato init` (run by `yarn dev:greenfield`, `yarn setup` or `yarn initialize`) generates a key into `apps/mercato/.env`. Keep that key — data encrypted with it is unreadable without it.
+
 Edit `apps/mercato/.env`:
 
 ```env

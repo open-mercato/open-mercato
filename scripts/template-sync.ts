@@ -72,6 +72,14 @@ const EXPLICIT_TEMPLATE_FILE_MAPPINGS = [
     rel: 'scripts/dev-env-file.mjs',
   },
   {
+    // Fresh-install tenant key fill (D31/D33/D39): `scripts/dev.mjs` calls it inside
+    // guardDatabaseMutation. The starter keeps a byte-identical copy (parity test in
+    // scripts/__tests__/fresh-install-encryption-key.test.mjs).
+    sourceFile: path.join(ROOT, 'scripts', 'fresh-install-encryption-key.mjs'),
+    templateFile: path.join(ROOT, 'packages', 'create-app', 'template', 'scripts', 'fresh-install-encryption-key.mjs'),
+    rel: 'scripts/fresh-install-encryption-key.mjs',
+  },
+  {
     sourceFile: path.join(ROOT, 'scripts', 'dev-splash.html'),
     templateFile: path.join(ROOT, 'packages', 'create-app', 'template', 'scripts', 'dev-splash.html'),
     rel: 'scripts/dev-splash.html',
