@@ -5,10 +5,11 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import { withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import WarrantyClaimDetailPage from '../backend/warranty_claims/[id]/page'
 import enDict from '../i18n/en.json'
 
-const mockReportTelemetryError = jest.fn()
+let disposeErrorReporter: (() => void) | undefined
 const mockReportError = jest.fn()
 const mockConfirm = jest.fn()
 const mockApiCall = jest.fn()
@@ -18,9 +19,6 @@ const mockRetry = jest.fn(async () => true)
 const mockRunMutation = jest.fn(async ({ operation }: { operation: () => Promise<unknown> }) => operation())
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
-}))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
   readApiResultOrThrow: (...args: unknown[]) => mockReadApiResult(...args),
@@ -98,6 +96,8 @@ beforeEach(() => {
 })
 
 describe('claim line deletion from the desk (#8012)', () => {
+  afterEach(() => { disposeErrorReporter?.() })
+
   it('confirms and deletes the selected line with its own version, then reloads the desk', async () => {
     setup()
     await openRemoveAction()
@@ -133,7 +133,7 @@ describe('claim line deletion from the desk (#8012)', () => {
 
   it('surfaces stale-version conflicts and keeps the line', async () => {
     setup()
-    mockReportTelemetryError.mockImplementation((...args) => mockReportError(...args))
+    disposeErrorReporter = registerTelemetryErrorReporter((...args) => mockReportError(...args))
     const conflict = new Error('stale line')
     mockDeleteCrud.mockRejectedValueOnce(conflict)
     jest.mocked(surfaceRecordConflict).mockReturnValue(true)
@@ -149,7 +149,7 @@ describe('claim line deletion from the desk (#8012)', () => {
 
   it.each([true, false])('reports failed deletion when telemetry is enabled: %s without removing the line', async (telemetryEnabled) => {
     setup()
-    mockReportTelemetryError.mockImplementation((...args) => { if (telemetryEnabled) mockReportError(...args) })
+    if (telemetryEnabled) disposeErrorReporter = registerTelemetryErrorReporter((...args) => mockReportError(...args))
     const deletionError = new Error('Delete failed')
     mockDeleteCrud.mockRejectedValueOnce(deletionError)
     await openRemoveAction()
