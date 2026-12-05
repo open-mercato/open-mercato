@@ -16,7 +16,7 @@ This extends [job coalescing](2026-09-08-queue-job-coalescing.md) by preserving 
 
 ## Proposed solution and architecture
 
-The shared queue codec uses the existing AES-256-GCM helper. In `read-only` mode producers keep the legacy storage shape. In `write` mode new jobs store an authenticated `sealedPayload` and only the existing top-level routing fields in `payload`. Workers verify and open the envelope before calling the handler. A failed open defers handling without spending a handler attempt. The original handler payload and public enqueue and worker interfaces stay compatible.
+The default Local and BullMQ providers share a codec in the queue provider kit that uses the existing AES-256-GCM helper. These environment variables configure those two providers. Independently installed drivers retain their own storage and encryption behavior, and the public queue driver contract stays unchanged. In `read-only` mode producers keep the legacy storage shape. In `write` mode new jobs store an authenticated `sealedPayload` and only the existing top-level routing fields in `payload`. Workers verify and open the envelope before calling the handler. A failed open defers handling without spending a handler attempt. The original handler payload and public enqueue and worker interfaces stay compatible.
 
 Both strategies preserve the sealed envelope during coalescing, pending delivery, and failed-job retention. The BullMQ completion scrub discards the sealed payload and partial ownership that cannot be reconciled against the absent plaintext. Payload-free job type and timing still support status summaries. The privileged Job Inspector never opens sealed data or attributes these jobs to a tenant by their partial cleartext scope. Its existing ACLs, tenant filter, and audit path continue to govern legacy jobs and the remaining inspection metadata.
 
@@ -66,4 +66,5 @@ The change uses the queue and encryption primitives already in the repository. T
 
 ## Changelog
 
+- 2026-12-05 — Moved encryption into the extracted default providers and documented the scope of the configuration.
 - 2026-12-01 — Documented the mixed-format rollout, rollback and queue-inspection boundary for review.

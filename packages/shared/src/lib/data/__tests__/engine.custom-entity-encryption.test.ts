@@ -72,7 +72,9 @@ function buildEngine(options: { previousDoc?: Record<string, unknown>; definitio
   const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => entity === CustomFieldDef ? definitions.filter((row) => matchesWhere(row, where)) : [])
   const service = {
     isEnabled: () => options.enabled !== false,
-    getDek: jest.fn(async () => options.missingKey ? null : { tenantId, key, fetchedAt: 0 }),
+    getWriteDek: jest.fn(async () => options.missingKey ? null : { tenantId, key, fetchedAt: 0 }),
+    getCurrentReadDek: jest.fn(async () => options.missingKey ? null : { tenantId, key, fetchedAt: 0 }),
+    getReadDeks: jest.fn(async () => options.missingKey ? [] : [{ tenantId, key, fetchedAt: 0 }]),
     createDek: jest.fn(async () => options.cannotCreate ? null : { tenantId, key, fetchedAt: 0 }),
   }
   const em = { getKysely: () => db, getMetadata: () => ({ find: () => undefined, getAll: () => [] }), find }

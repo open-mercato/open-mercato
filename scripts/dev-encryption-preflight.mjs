@@ -112,13 +112,20 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
     if (typeof value === 'string') {
       if (ENVELOPE_CANDIDATE.test(value)) {
         if (!encryptionEnabled || !keyId) throw new Error(FAILURE)
-        let dek = keys.get(keyId)
-        if (!dek) {
-          dek = await kms.getTenantDek(keyId)
-          if (!dek) throw new Error(FAILURE)
-          keys.set(keyId, dek)
+        let deks = keys.get(keyId)
+        if (!deks) {
+          const found = typeof kms.getTenantReadDeks === 'function'
+            ? await kms.getTenantReadDeks(keyId)
+            : [await kms.getTenantDek(keyId)]
+          deks = (found ?? []).filter(dek => dek?.key)
+          if (!deks.length) throw new Error(FAILURE)
+          keys.set(keyId, deks)
         }
-        const plaintext = decrypt(value, dek.key)
+        let plaintext = null
+        for (const dek of deks) {
+          plaintext = decrypt(value, dek.key)
+          if (plaintext !== null) break
+        }
         if (plaintext === null) throw new Error(FAILURE)
         ciphertexts += 1
         await inspectValue(plaintext, keyId, depth + 1)
@@ -184,7 +191,7 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       const envelopeMatch = `record::text ~ '${ENVELOPE_PATTERN}'`
       const candidatePredicate = prefilter ? `CASE WHEN possible_envelope THEN ${envelopeMatch} ELSE false END` : envelopeMatch
       await client.query(`DECLARE encryption_preflight NO SCROLL CURSOR FOR
-        WITH projected AS (SELECT to_jsonb(source) AS record${prefilter ? `, ${prefilter} AS possible_envelope` : ''} FROM (${projection}) source),
+        WITH projected AS (SELECT to_jsonb(source.*) AS record${prefilter ? `, ${prefilter} AS possible_envelope` : ''} FROM (${projection}) source),
         candidates AS (SELECT record, row_number() OVER (PARTITION BY ${partition} ORDER BY record->>'id') AS sample
           FROM projected WHERE ${candidatePredicate} ${binaryPredicate ? `OR ${binaryPredicate}` : ''})
         SELECT record FROM candidates WHERE sample <= ${SAMPLE_ROWS_PER_SCOPE}`)
@@ -234,7 +241,14 @@ async function probe(projectDir) {
   const { Client } = createRequire(requireFrom(projectDir).resolve('@open-mercato/cli'))('pg')
   const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000, query_timeout: 15_000 })
   client.on('error', () => {})
+  let closeDriver
   try {
+    if (process.env.OM_KMS_DRIVER !== undefined) {
+      const { prepareKmsDriverFromAppRoot } = await importFrom(projectDir, '@open-mercato/shared/lib/bootstrap/dynamicLoader')
+      const driver = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/kms-driver')
+      closeDriver = driver.closeKmsDriver
+      await prepareKmsDriverFromAppRoot(projectDir)
+    }
     try { await client.connect() }
     catch (error) { if (error.code === '3D000') return 'empty'; throw error }
     const { createKmsService } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/kms')
@@ -256,7 +270,10 @@ async function probe(projectDir) {
         return { unwrap: value => adapter.unwrap(value), decrypt: (organizationId, value) => service.decrypt(organizationId, value) }
       },
     })
-  } finally { await client.end() }
+  } finally {
+    try { await closeDriver?.() }
+    finally { await client.end() }
+  }
 }
 
 function isEntryPoint() {

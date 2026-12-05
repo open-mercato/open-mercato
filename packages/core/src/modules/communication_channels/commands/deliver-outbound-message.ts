@@ -377,6 +377,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       })
     }
 
+    let failedSendResult: SendMessageResult | undefined
     // (5) + (6) Convert + send.
     let converted: ChannelNativeContent
     let sendResult: SendMessageResult
@@ -389,7 +390,8 @@ const deliverOutboundMessageCommand: CommandHandler<
         ? 'html'
         : ((message.bodyFormat as 'text' | 'markdown' | 'html') ?? 'text')
 
-      let baseMetadata = link.channelMetadata ?? {}
+      const { lastErrorMetadata: _lastErrorMetadata, ...storedMetadata } = link.channelMetadata ?? {}
+      let baseMetadata = storedMetadata
       const replyRecipient = message.externalEmail
       if (
         baseMetadata.to == null &&
@@ -470,9 +472,7 @@ const deliverOutboundMessageCommand: CommandHandler<
           mergedReferences = [...mergedReferences, refId]
         }
       }
-      // Attachment bytes are read here, on every attempt, for the channel owner
-      // the send-as-user facade authorized; a file that is gone or no longer
-      // fits fails the delivery permanently rather than sending without it.
+      // Recheck attachment access as the employee who composed the message.
       const storedAttachments = readStoredOutboundAttachments(baseMetadata)
       if (storedAttachments.length && !channel.userId) {
         throw new OutboundAttachmentDeliveryError('attachment_unavailable')
@@ -481,7 +481,7 @@ const deliverOutboundMessageCommand: CommandHandler<
         ? await loadOutboundAttachments({
             container: ctx.container,
             scope: {
-              userId: channel.userId as string,
+              userId: message.senderUserId,
               tenantId: input.scope.tenantId,
               organizationId: input.scope.organizationId ?? null,
             },
@@ -536,15 +536,22 @@ const deliverOutboundMessageCommand: CommandHandler<
       })
 
       if (sendResult.status === 'failed') {
+        failedSendResult = sendResult
         throw new Error(sendResult.error ?? `Adapter '${adapter.providerKey}' reported send failure`)
       }
     } catch (sendErr) {
       // (8) Failure path — classify, persist, emit, return.
       const classification = classifyOutboundError(sendErr)
       const requiresReauth = isReauthError(classification)
+      const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = link.channelMetadata ?? {}
+      const externalMessageId = stringOrUndefined(failedSendResult?.externalMessageId)
+      const messageId = stripBrackets(stringOrUndefined(failedSendResult?.metadata?.messageId) ?? externalMessageId)
       link.deliveryStatus = 'failed'
       link.channelMetadata = {
-        ...((link.channelMetadata as Record<string, unknown> | undefined) ?? {}),
+        ...previousMetadata,
+        ...(failedSendResult?.metadata ? { lastErrorMetadata: omitRawMessage(failedSendResult.metadata) } : {}),
+        ...(externalMessageId ? { externalMessageId } : {}),
+        ...(messageId ? { messageId } : {}),
         lastError: classification.message,
         lastErrorAt: new Date().toISOString(),
         transient: classification.transient,

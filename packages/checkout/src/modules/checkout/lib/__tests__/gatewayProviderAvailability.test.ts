@@ -52,4 +52,19 @@ describe('gatewayProviderAvailability', () => {
       },
     })
   })
+
+  it('lets a gateway key outage raised by the descriptor service through as a 503 instead of a validation error', async () => {
+    const outage = new CrudHttpError(503, {
+      code: 'payment_gateway_credentials_unavailable',
+      error: 'Payment gateway credentials are temporarily unavailable. Try again in a moment.',
+    })
+
+    await expect(
+      ensureGatewayProviderConfigured(
+        'stripe',
+        { getResolved: jest.fn(async () => { throw outage }) },
+        { organizationId: 'org_test', tenantId: 'tenant_test' },
+      ),
+    ).rejects.toBe(outage)
+  })
 })

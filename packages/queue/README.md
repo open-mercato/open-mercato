@@ -48,8 +48,9 @@ well defined. Give delayed work its own key, or no key.
 
 ## Encrypt persisted job payloads
 
-The local and BullMQ strategies can seal job payloads with a dedicated AES-256-GCM key. This covers
-persistent events, inbound webhook jobs, and other jobs written through this package. The queue
+The default Local and BullMQ providers can seal job payloads with a dedicated AES-256-GCM key. This
+covers persistent events, inbound webhook jobs, and other jobs routed to either provider. Independently
+installed queue drivers use their own storage and encryption configuration. The queue
 keeps top-level `tenantId`, `organizationId`, and `jobType` readable for scoped cleanup. Job IDs,
 coalescing keys, queue metadata, and BullMQ failure diagnostics are also readable. Use opaque
 identifiers and keep personal data out of handler errors.

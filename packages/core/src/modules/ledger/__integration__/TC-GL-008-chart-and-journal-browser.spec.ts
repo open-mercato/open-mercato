@@ -4,13 +4,12 @@ import {
   createCurrencyFixture, deleteCurrenciesEntityIfExists, generateUniqueCurrencyCode,
 } from '@open-mercato/core/helpers/integration/currenciesFixtures'
 import { expectId } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { createAccountFixture, seedJournalEntryInDb } from '@open-mercato/core/helpers/integration/ledgerFixtures'
+import { createAccountFixture, createAccountTypeFixture, seedJournalEntryInDb } from '@open-mercato/core/helpers/integration/ledgerFixtures'
 import { createLedgerBrowserFixture } from './ledgerBrowserFixture'
 
-test('manages the chart of accounts and reads a posted entry as a viewer', async ({ page, browser, request, baseURL }) => {
+test('manages the chart of accounts', async ({ page, request, baseURL }) => {
+  test.slow()
   const fixture = await createLedgerBrowserFixture(request, baseURL)
-  let baseCurrencyId: string | null = null
-  let foreignCurrencyId: string | null = null
   try {
     await fixture.login(page, ['ledger.accounts.view', 'ledger.accounts.manage'])
     const main = page.getByRole('main')
@@ -25,7 +24,7 @@ test('manages the chart of accounts and reads a posted entry as a viewer', async
       main.getByRole('button', { name: 'Create', exact: true }).first().click(),
     ])
     expect(createdType.status()).toBe(201)
-    const accountTypeId = expectId((await createdType.json() as { id?: string }).id, 'Account type ID')
+    expectId((await createdType.json() as { id?: string }).id, 'Account type ID')
     const typeRow = main.getByRole('row', { name: /QA Materials/ })
     await typeRow.getByRole('button', { name: 'Open actions' }).click()
     await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
@@ -47,7 +46,7 @@ test('manages the chart of accounts and reads a posted entry as a viewer', async
       main.getByRole('button', { name: 'Create', exact: true }).first().click(),
     ])
     expect(createdAccount.status()).toBe(201)
-    const debitAccountId = expectId((await createdAccount.json() as { id?: string }).id, 'Debit account ID')
+    expectId((await createdAccount.json() as { id?: string }).id, 'Debit account ID')
     const accountRow = main.getByRole('row', { name: /QA Materials debit/ })
     await accountRow.getByRole('button', { name: 'Open actions' }).click()
     await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
@@ -55,8 +54,23 @@ test('manages the chart of accounts and reads a posted entry as a viewer', async
     await main.getByRole('textbox', { name: 'Description' }).fill('QA Stored debit account')
     await main.getByRole('button', { name: 'Save changes' }).first().click()
     await expect(main.getByRole('row', { name: /QA Stored debit account/ })).toBeVisible()
+  } finally {
+    await fixture.cleanup()
+  }
+})
 
+test('views the chart and follows a posted journal entry to its reversal', async ({ page: viewer, request, baseURL }) => {
+  const fixture = await createLedgerBrowserFixture(request, baseURL)
+  let baseCurrencyId: string | null = null
+  let foreignCurrencyId: string | null = null
+  try {
     const { scope, token, headers } = fixture
+    const accountTypeId = await createAccountTypeFixture(request, token, {
+      ...scope, number: '456', name: 'QA Renamed Materials', normalBalance: 'DEBIT',
+    }, { headers })
+    const debitAccountId = await createAccountFixture(request, token, {
+      ...scope, accountTypeId, number: '456-01', description: 'QA Stored debit account',
+    }, { headers })
     const creditAccountId = await createAccountFixture(request, token, {
       ...scope, accountTypeId, number: '456-02', description: 'QA Stored credit account',
     }, { headers })
@@ -98,68 +112,63 @@ test('manages the chart of accounts and reads a posted entry as a viewer', async
       ],
     })
 
-    const viewer = await browser.newPage({ baseURL })
-    try {
-      await fixture.login(viewer, ['ledger.accounts.view', 'ledger.entries.view'])
-      const content = viewer.getByRole('main')
-      await viewer.goto('/backend/ledger/account-types')
-      await expect(content.getByRole('row', { name: /QA Renamed Materials/ })).toBeVisible()
-      await expect(content.getByRole('link', { name: 'New account type' })).toHaveCount(0)
-      await expect(content.getByRole('button', { name: 'Open actions' })).toHaveCount(0)
+    await fixture.login(viewer, ['ledger.accounts.view', 'ledger.entries.view'])
+    const content = viewer.getByRole('main')
+    await viewer.goto('/backend/ledger/account-types')
+    await expect(content.getByRole('row', { name: /QA Renamed Materials/ })).toBeVisible()
+    await expect(content.getByRole('link', { name: 'New account type' })).toHaveCount(0)
+    await expect(content.getByRole('button', { name: 'Open actions' })).toHaveCount(0)
 
-      await viewer.goto('/backend/ledger/accounts')
-      await expect(content.getByRole('row', { name: /QA Stored debit account/ })).toBeVisible()
-      await expect(content.getByRole('link', { name: 'New account' })).toHaveCount(0)
-      await expect(content.getByRole('button', { name: 'Open actions' })).toHaveCount(0)
+    await viewer.goto('/backend/ledger/accounts')
+    await expect(content.getByRole('row', { name: /QA Stored debit account/ })).toBeVisible()
+    await expect(content.getByRole('link', { name: 'New account' })).toHaveCount(0)
+    await expect(content.getByRole('button', { name: 'Open actions' })).toHaveCount(0)
 
-      await viewer.goto('/backend/ledger/journal-entries')
-      const journal = content.getByRole('row', { name: /QA Browser journal entry/ })
-      await journal.getByRole('link', { name: String(sequenceNumber), exact: true }).click()
-      await expect(content.getByRole('heading', { name: `Journal entry #${sequenceNumber}` })).toBeVisible()
-      const table = content.getByRole('table')
-      await expect(table.getByRole('columnheader')).toHaveText([
-        'Account number', 'Account name', 'Currency', 'Exchange rate', 'Original amount', 'Debit', 'Credit',
-      ])
-      const debitCells = table.getByRole('row', { name: /QA Stored debit account/ }).getByRole('cell')
-      const creditCells = table.getByRole('row', { name: /QA Stored credit account/ }).getByRole('cell')
-      const debitFields = ['456-01', 'QA Stored debit account', baseCurrencyCode, '1.00000000', '430.0017']
-      const creditFields = ['456-02', 'QA Stored credit account', foreignCurrencyCode, '4.30001234', '100.0001']
-      await expect(debitCells).toHaveText([...debitFields, balance, ''])
-      await expect(creditCells).toHaveText([...creditFields, '', balance])
-      await viewer.screenshot({ path: test.info().outputPath('ledger-journal-detail.png') })
+    await viewer.goto('/backend/ledger/journal-entries')
+    const journal = content.getByRole('row', { name: /QA Browser journal entry/ })
+    await journal.getByRole('link', { name: String(sequenceNumber), exact: true }).click()
+    await expect(content.getByRole('heading', { name: `Journal entry #${sequenceNumber}` })).toBeVisible()
+    const table = content.getByRole('table')
+    await expect(table.getByRole('columnheader')).toHaveText([
+      'Account number', 'Account name', 'Currency', 'Exchange rate', 'Original amount', 'Debit', 'Credit',
+    ])
+    const debitCells = table.getByRole('row', { name: /QA Stored debit account/ }).getByRole('cell')
+    const creditCells = table.getByRole('row', { name: /QA Stored credit account/ }).getByRole('cell')
+    const debitFields = ['456-01', 'QA Stored debit account', baseCurrencyCode, '1.00000000', '430.0017']
+    const creditFields = ['456-02', 'QA Stored credit account', foreignCurrencyCode, '4.30001234', '100.0001']
+    await expect(debitCells).toHaveText([...debitFields, balance, ''])
+    await expect(creditCells).toHaveText([...creditFields, '', balance])
+    await viewer.screenshot({ path: test.info().outputPath('ledger-journal-detail.png') })
 
-      const [detail] = await Promise.all([
-        viewer.waitForResponse((response) => {
-          const url = new URL(response.url())
-          return response.request().method() === 'GET'
-            && url.pathname === '/api/ledger/journal-entries'
-            && url.searchParams.get('id') === reversalId
-        }),
-        content.getByRole('link', { name: '#2', exact: true }).click(),
-      ])
-      await expect(viewer).toHaveURL(new RegExp(reversalId + '$'))
-      await expect(content.getByRole('heading', { name: 'Journal entry #2' })).toBeVisible()
-      await expect(debitCells).toHaveText([...debitFields, '', balance])
-      await expect(creditCells).toHaveText([...creditFields, balance, ''])
-      await expect(content.getByRole('link', { name: '#1', exact: true })).toHaveAttribute(
-        'href', `/backend/ledger/journal-entries/${entryId}`,
-      )
-      await viewer.screenshot({ path: test.info().outputPath('ledger-journal-reversal.png') })
+    const [detail] = await Promise.all([
+      viewer.waitForResponse((response) => {
+        const url = new URL(response.url())
+        return response.request().method() === 'GET'
+          && url.pathname === '/api/ledger/journal-entries'
+          && url.searchParams.get('id') === reversalId
+      }),
+      content.getByRole('link', { name: '#2', exact: true }).click(),
+    ])
+    await expect(viewer).toHaveURL(new RegExp(reversalId + '$'))
+    await expect(content.getByRole('heading', { name: 'Journal entry #2' })).toBeVisible()
+    await expect(debitCells).toHaveText([...debitFields, '', balance])
+    await expect(creditCells).toHaveText([...creditFields, balance, ''])
+    await expect(content.getByRole('link', { name: '#1', exact: true })).toHaveAttribute(
+      'href', `/backend/ledger/journal-entries/${entryId}`,
+    )
+    await viewer.screenshot({ path: test.info().outputPath('ledger-journal-reversal.png') })
 
-      expect(detail.status()).toBe(200)
-      const detailLines = ((await detail.json()) as { items: Array<{ lines?: Array<{ currencyId: string; currencyCode: string }> }> }).items[0].lines ?? []
-      expect(detailLines.map(({ currencyId, currencyCode }) => [currencyId, currencyCode]).sort()).toEqual([
-        [baseCurrencyId, baseCurrencyCode],
-        [foreignCurrencyId, foreignCurrencyCode],
-      ].sort())
+    expect(detail.status()).toBe(200)
+    const detailLines = ((await detail.json()) as { items: Array<{ lines?: Array<{ currencyId: string; currencyCode: string }> }> }).items[0].lines ?? []
+    expect(detailLines.map(({ currencyId, currencyCode }) => [currencyId, currencyCode]).sort()).toEqual([
+      [baseCurrencyId, baseCurrencyCode],
+      [foreignCurrencyId, foreignCurrencyCode],
+    ].sort())
 
-      await viewer.goto(`/backend/ledger/journal-entries/${unresolvedEntryId}`)
-      await expect(content.getByRole('heading', { name: `Journal entry #${sequenceNumber + 2}` })).toBeVisible()
-      await expect(debitCells).toHaveText([...debitFields, balance, ''])
-      await expect(creditCells).toHaveText(['456-02', 'QA Stored credit account', unresolvedCurrencyId, '4.30001234', '100.0001', '', balance])
-    } finally {
-      await viewer.close()
-    }
+    await viewer.goto(`/backend/ledger/journal-entries/${unresolvedEntryId}`)
+    await expect(content.getByRole('heading', { name: `Journal entry #${sequenceNumber + 2}` })).toBeVisible()
+    await expect(debitCells).toHaveText([...debitFields, balance, ''])
+    await expect(creditCells).toHaveText(['456-02', 'QA Stored credit account', unresolvedCurrencyId, '4.30001234', '100.0001', '', balance])
   } finally {
     for (const currencyId of [foreignCurrencyId, baseCurrencyId]) {
       await deleteCurrenciesEntityIfExists(request, fixture.token, '/api/currencies/currencies', currencyId, { headers: fixture.headers })
