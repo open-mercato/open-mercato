@@ -691,6 +691,7 @@ const rotateEncryptionKey: ModuleCli = {
     const encryptionService = new TenantDataEncryptionService(em, {
       kms: providers?.kms ?? createKmsService(),
       isolatedKeyCache: Boolean(providers),
+      strictProvider: true,
       defaultEncryptionMaps: tenantMaps,
     })
     const oldKms = providers ? providers.previousKms : rotate && oldKey ? new DerivedKeyKmsService(oldKey) : null

@@ -47,6 +47,9 @@ import {
 } from './custom-field-definition-index'
 import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureColumns, type CrudExportFormat, type PreparedExport } from './exporters'
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors'
+import { tryResolve } from '../di/tryResolve'
+import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
+import { requireServiceWriteDek, type WriteKeyService } from '../encryption/serviceKeys'
 import { guardWriteBody, withIgnoredFieldsReport, type CrudWriteGuardConfig } from './write-payload'
 export type { CrudWriteGuardConfig } from './write-payload'
 import type { CommandBus, CommandLogMetadata } from '@open-mercato/shared/lib/commands'
@@ -747,7 +750,10 @@ async function handleError(err: unknown, request?: Request): Promise<Response> {
   if (err instanceof Response) return err
   if (isCrudHttpError(err)) {
     const { translate } = await resolveTranslations()
-    return json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    return json(translateCrudErrorBody(err.body, translate), {
+      status: err.status,
+      ...(err.headers ? { headers: err.headers } : {}),
+    })
   }
   // A command interceptor that blocked with an explicit status is a deliberate business
   // rejection, not a server fault — surface its status and message instead of a generic 500.
@@ -1086,6 +1092,13 @@ export type LogCrudAccessResult = {
   dropped?: boolean
 }
 
+async function requireAccessLogWriteKey(container: LogCrudAccessOptions['container'], tenantId: string | null): Promise<void> {
+  if (!tenantId || !isTenantDataEncryptionEnabled()) return
+  const service = tryResolve<WriteKeyService>(container, 'tenantEncryptionService')
+  if (!service) return
+  await requireServiceWriteDek(service, tenantId)
+}
+
 export async function logCrudAccess(options: LogCrudAccessOptions): Promise<LogCrudAccessResult> {
   const { container, auth, request, items, resourceKind } = options
   if (!auth) return { mode: 'skipped', count: 0, pending: pendingCrudAccessLogCount() }
@@ -1137,6 +1150,7 @@ export async function logCrudAccess(options: LogCrudAccessOptions): Promise<LogC
     payloads.push(payload)
   }
   if (!payloads.length) return { mode: 'skipped', count: 0, pending: pendingCrudAccessLogCount() }
+  await requireAccessLogWriteKey(container, tenantId)
 
   const blocking = shouldBlockAccessLogWrites()
   const dispatchMode: 'batch' | 'fanout' = typeof service.logMany === 'function' ? 'batch' : 'fanout'

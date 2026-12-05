@@ -322,6 +322,8 @@
   "ai_assistant.errors.attachmentAccessDenied": "No tienes acceso a uno o más de estos adjuntos.",
   "ai_assistant.errors.attachmentTransferDenied": "No puedes mover uno o más de estos adjuntos.",
   "ai_assistant.errors.directMutationDenied": "Las herramientas de modificación no pueden ejecutarse directamente. Use un chat de agente o una solicitud run-object con la política de aprobación de modificaciones.",
+  "ai_assistant.errors.mcpSessionKeyUnavailable": "El cifrado no está disponible temporalmente, por lo que no se pudo verificar su sesión de chat. Vuelva a intentarlo en unos momentos.",
+  "ai_assistant.errors.mcpSessionSecretMissing": "Esta sesión de chat se inició mientras el cifrado no estaba disponible. Cierre y vuelva a abrir la ventana de chat cuando el cifrado vuelva a estar disponible.",
   "ai_assistant.errors.mcpSessionTokenRequired": "Error de autenticación: esta llamada a la herramienta requiere un token de sesión (_sessionToken).",
   "ai_assistant.errors.moderationBlocked": "Tu mensaje fue bloqueado por el filtro de seguridad de contenido. Reformúlalo e inténtalo de nuevo.",
   "ai_assistant.errors.moderationUnavailable": "La verificación de seguridad de contenido no está disponible temporalmente. Inténtalo de nuevo en un momento.",

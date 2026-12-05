@@ -259,7 +259,7 @@ const rotateEncryptionKey: ModuleCli = {
     const container = await createRequestContainer()
     const { resolve } = container
     const em = resolve<EntityManager>('em')
-    const encryptionService = new TenantDataEncryptionService(em as any, { kms: createKmsService() })
+    const encryptionService = new TenantDataEncryptionService(em as any, { kms: createKmsService(), strictProvider: true })
     const oldKms = rotate && oldKey ? new DerivedKeyKmsService(oldKey) : null
     if (debug) {
       console.log('[rotate-encryption-key]', {
