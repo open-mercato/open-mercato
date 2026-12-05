@@ -18,6 +18,7 @@
  * Keeping the shared pieces query-shaped (not tool-shaped) means each tool is
  * free to project its own output shape without leaking concerns between packs.
  */
+import { isInAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   findOneWithDecryption,
@@ -30,6 +31,7 @@ import {
 } from '@open-mercato/shared/lib/crud/custom-fields'
 import { E } from '#generated/entities.ids.generated'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { filterAiToolAttachments } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
 import {
   CatalogPriceKind,
   CatalogProduct,
@@ -81,41 +83,69 @@ export function resolveEm(ctx: CatalogToolContext): EntityManager {
   return ctx.container.resolve<EntityManager>('em')
 }
 
-export function buildScope(ctx: CatalogToolContext, tenantId: string) {
-  return { tenantId, organizationId: ctx.organizationId }
+export async function listProductMediaForAiTool(
+  ctx: CatalogToolContext,
+  scope: AiToolScope,
+  productId: string,
+  limit: number,
+  offset: number,
+): Promise<{ items: Attachment[]; total: number }> {
+  if (scope.denyAll) return { items: [], total: 0 }
+  const em = resolveEm(ctx)
+  const where = { ...scope.where, entityId: E.catalog.catalog_product, recordId: productId }
+  const batchSize = 100
+  const items: Attachment[] = []
+  let total = 0
+  for (let batchOffset = 0; ; batchOffset += batchSize) {
+    const rows = await findWithDecryption(
+      em,
+      Attachment,
+      where,
+      { limit: batchSize, offset: batchOffset, orderBy: { createdAt: 'asc', id: 'asc' } },
+      scope,
+    )
+    const visible = await filterAiToolAttachments(ctx, scope, rows)
+    for (const row of visible) {
+      if (total >= offset && items.length < limit) items.push(row)
+      total += 1
+    }
+    if (rows.length < batchSize) return { items, total }
+  }
 }
 
 /**
  * Shared tenant-scoped enumeration of `CatalogPriceKind` rows.
  *
  * Uses `findWithDecryption` + post-filter. Price kinds are tenant-owned and
- * can be either organization-scoped (match `ctx.organizationId`) or
- * null-scoped (shared across the tenant); the `$or` below mirrors the
- * filter the base tool used pre-refactor so behavior stays identical.
+ * can be scoped to an organization or shared across the tenant.
  */
 export async function listPriceKindsCore(
   ctx: CatalogToolContext,
   input: ListPriceKindsCoreInput,
-  tenantId: string,
+  scope: AiToolScope,
 ): Promise<ListPriceKindsCoreResult> {
   const em = resolveEm(ctx)
   const limit = input.limit ?? 50
   const offset = input.offset ?? 0
-  const where: Record<string, unknown> = { tenantId, deletedAt: null }
-  if (ctx.organizationId) {
-    where.$or = [{ organizationId: ctx.organizationId }, { organizationId: null }]
+  if (scope.denyAll) return { items: [], total: 0, limit, offset }
+  const where = {
+    tenantId: scope.tenantId,
+    deletedAt: null,
+    ...(scope.organizationIds ? { $or: [{ organizationId: { $in: scope.organizationIds } }, { organizationId: null }] } : {}),
   }
   const [rows, total] = await Promise.all([
     findWithDecryption<CatalogPriceKind>(
       em,
       CatalogPriceKind,
-      where as any,
-      { limit, offset, orderBy: { code: 'asc' } as any } as any,
-      buildScope(ctx, tenantId),
+      where,
+      { limit, offset, orderBy: { code: 'asc' } },
+      scope,
     ),
-    em.count(CatalogPriceKind, where as any),
+    em.count(CatalogPriceKind, where),
   ])
-  const filtered = rows.filter((row) => row.tenantId === tenantId)
+  const filtered = rows.filter((row) =>
+    row.tenantId === scope.tenantId && (row.organizationId == null || isInAiToolScope(row, scope)),
+  )
   return {
     items: filtered.map((row) => ({
       id: row.id,
@@ -228,32 +258,28 @@ function summarizeDefinitionAsField(
 
 export async function resolveAttributeSchema(
   ctx: CatalogToolContext,
-  tenantId: string,
+  scope: Pick<AiToolScope, 'tenantId' | 'organizationIds' | 'denyAll'>,
   productId?: string,
   categoryId?: string,
 ): Promise<AttributeSchemaResult> {
-  const em = resolveEm(ctx)
-  const organizationIds = ctx.organizationId ? [ctx.organizationId] : []
+  const resolvedFor = {
+    ...(productId ? { productId } : {}),
+    ...(categoryId ? { categoryId } : {}),
+  }
+  if (scope.denyAll) return { fields: [], resolvedFor }
   const moduleDefs = await loadCustomFieldDefinitionIndex({
-    em,
+    em: resolveEm(ctx),
     entityIds: [E.catalog.catalog_product, E.catalog.catalog_product_category],
-    tenantId,
-    organizationIds,
+    tenantId: scope.tenantId,
+    organizationIds: scope.organizationIds,
   })
   const fields: AttributeSchemaField[] = []
   moduleDefs.forEach((entries) => {
     const pick = entries[0]
     if (!pick) return
-    const scope: AttributeSchemaField['scope'] = pick.organizationId ? 'product' : 'module'
-    fields.push(summarizeDefinitionAsField(pick, scope))
+    fields.push(summarizeDefinitionAsField(pick, pick.organizationId ? 'product' : 'module'))
   })
-  return {
-    fields,
-    resolvedFor: {
-      ...(productId ? { productId } : {}),
-      ...(categoryId ? { categoryId } : {}),
-    },
-  }
+  return { fields, resolvedFor }
 }
 
 export type ProductBundleMediaEntry = {
@@ -296,26 +322,20 @@ function resolvePricingService(ctx: CatalogToolContext): CatalogPricingService |
 export async function buildProductBundle(
   em: EntityManager,
   ctx: CatalogToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   productId: string,
 ): Promise<ProductBundleResult> {
-  const where: Record<string, unknown> = {
-    id: productId,
-    tenantId,
-    deletedAt: null,
-  }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
   const product = await findOneWithDecryption<CatalogProduct>(
     em,
     CatalogProduct,
-    where as any,
+    { ...scope.where, id: productId, deletedAt: null },
     undefined,
-    buildScope(ctx, tenantId),
+    scope,
   )
-  if (!product || product.tenantId !== tenantId) {
+  if (!product || !isInAiToolScope(product, scope)) {
     return { found: false as const, productId }
   }
-  const scope = buildScope(ctx, tenantId)
+  const productScope = { tenantId: scope.tenantId, organizationId: product.organizationId }
   const [
     categoryAssignments,
     tagAssignments,
@@ -329,44 +349,44 @@ export async function buildProductBundle(
     findWithDecryption<CatalogProductCategoryAssignment>(
       em,
       CatalogProductCategoryAssignment,
-      { tenantId, product: product.id } as any,
+      { ...productScope, product: product.id } as any,
       { limit: 100, populate: ['category'] as any } as any,
-      scope,
+      productScope,
     ),
     findWithDecryption<CatalogProductTagAssignment>(
       em,
       CatalogProductTagAssignment,
-      { tenantId, product: product.id } as any,
+      { ...productScope, product: product.id } as any,
       { limit: 100, populate: ['tag'] as any } as any,
-      scope,
+      productScope,
     ),
     findWithDecryption<CatalogProductVariant>(
       em,
       CatalogProductVariant,
-      { tenantId, product: product.id, deletedAt: null } as any,
+      { ...productScope, product: product.id, deletedAt: null } as any,
       { limit: 100, orderBy: { createdAt: 'asc' } as any } as any,
-      scope,
+      productScope,
     ),
     findWithDecryption<CatalogProductPrice>(
       em,
       CatalogProductPrice,
-      { tenantId, product: product.id } as any,
+      { ...productScope, product: product.id } as any,
       { limit: 100, orderBy: { createdAt: 'asc' } as any } as any,
-      scope,
+      productScope,
     ),
     findWithDecryption<Attachment>(
       em,
       Attachment,
-      { tenantId, entityId: E.catalog.catalog_product, recordId: product.id } as any,
+      { ...productScope, entityId: E.catalog.catalog_product, recordId: product.id } as any,
       { limit: 100, orderBy: { createdAt: 'asc' } as any } as any,
-      scope,
+      productScope,
     ),
     findWithDecryption<CatalogProductUnitConversion>(
       em,
       CatalogProductUnitConversion,
-      { tenantId, product: product.id, deletedAt: null } as any,
+      { ...productScope, product: product.id, deletedAt: null } as any,
       { limit: 100, orderBy: { sortOrder: 'asc', createdAt: 'asc' } as any } as any,
-      scope,
+      productScope,
     ),
     loadCustomFieldValues({
       em,
@@ -374,10 +394,16 @@ export async function buildProductBundle(
       recordIds: [product.id],
       tenantIdByRecord: { [product.id]: product.tenantId ?? null },
       organizationIdByRecord: { [product.id]: product.organizationId ?? null },
-      tenantFallbacks: [product.tenantId ?? tenantId].filter((value): value is string => !!value),
+      tenantFallbacks: [scope.tenantId],
     }),
-    resolveAttributeSchema(ctx, tenantId, product.id, undefined),
+    resolveAttributeSchema(ctx, {
+      tenantId: scope.tenantId,
+      organizationIds: [product.organizationId],
+      denyAll: false,
+    }, product.id),
   ])
+
+  const readableMedia = await filterAiToolAttachments(ctx, scope, mediaAttachments)
 
   const categories = categoryAssignments
     .map((assignment) => {
@@ -471,7 +497,7 @@ export async function buildProductBundle(
       all: priceRows,
       best: bestPrice,
     },
-    media: mediaAttachments.map((attachment) => ({
+    media: readableMedia.map((attachment) => ({
       mediaId: attachment.id,
       attachmentId: attachment.id,
       fileName: attachment.fileName,

@@ -1,16 +1,12 @@
 import type { AnalyticsRegistry } from '../services/analyticsRegistry'
 import type { AnalyticsEntityTypeConfig, AnalyticsFieldMapping } from '@open-mercato/shared/modules/analytics'
+import { isValidGranularity, type DateGranularity } from '@open-mercato/shared/modules/analytics/granularity'
 import { assertSafeIdentifier, isSafeIdentifier, readOwnProperty } from './identifiers'
 
 export type AggregateFunction = 'count' | 'sum' | 'avg' | 'min' | 'max'
-export type DateGranularity = 'day' | 'week' | 'month' | 'quarter' | 'year'
+export { isValidGranularity, type DateGranularity } from '@open-mercato/shared/modules/analytics/granularity'
 
-const VALID_GRANULARITIES: readonly DateGranularity[] = ['day', 'week', 'month', 'quarter', 'year']
 const VALID_AGGREGATES: readonly AggregateFunction[] = ['count', 'sum', 'avg', 'min', 'max']
-
-export function isValidGranularity(value: unknown): value is DateGranularity {
-  return typeof value === 'string' && VALID_GRANULARITIES.includes(value as DateGranularity)
-}
 
 export function isValidAggregate(value: unknown): value is AggregateFunction {
   return typeof value === 'string' && VALID_AGGREGATES.includes(value as AggregateFunction)
