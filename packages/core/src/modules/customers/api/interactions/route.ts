@@ -4,6 +4,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fields/normalize'
 import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-runner'
@@ -21,7 +23,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CustomerDeal, CustomerInteraction } from '../../data/entities'
 import { interactionUserKey, loadInteractionAuthors } from '../../lib/interactionUsers'
-import { calendarTimezoneSchema, interactionCreateSchema, interactionUpdateSchema } from '../../data/validators'
+import { calendarTimezoneSchema, interactionBodyFormatSchema, interactionCreateSchema, interactionUpdateSchema, type InteractionBodyFormat } from '../../data/validators'
 import { parseScopedCommandInput } from '../utils'
 import {
   createCustomersCrudOpenApi,
@@ -182,6 +184,7 @@ type InteractionListRow = {
   interaction_type: string
   title: string | null
   body: string | null
+  body_format: InteractionBodyFormat | null
   status: string
   scheduled_at: Date | null
   occurred_at: Date | null
@@ -328,6 +331,7 @@ const INTERACTION_LIST_COLUMNS = [
   'interaction_type',
   'title',
   'body',
+  'body_format',
   'status',
   'scheduled_at',
   'occurred_at',
@@ -661,6 +665,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
             const decrypted = await decryptPayload(CUSTOMER_INTERACTION_ENTITY_ID, row, auth.tenantId, rowOrganizationId)
             return { ...row, ...decrypted }
           } catch (err) {
+            if (isEncryptionUnavailableError(err)) throw err
             logger.error('error decrypting list candidate', { component: 'interactions.GET', err })
             return row
           }
@@ -778,7 +783,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
           return byOrganization
         }
         await Promise.all(pageOrganizationIds.map(async (organizationId) => {
-          const fields = await encryptionService.getEncryptedFieldNames(CUSTOMER_INTERACTION_ENTITY_ID, auth.tenantId, organizationId)
+          const fields = await encryptionService.getEncryptedFieldNames(CUSTOMER_INTERACTION_ENTITY_ID, auth.tenantId, organizationId, { ignoreRuntimeHealth: true })
           byOrganization.set(organizationId, fields)
         }))
         return byOrganization
@@ -806,6 +811,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       interactionType: row.interaction_type,
       title: row.title ?? null,
       body: row.body ?? null,
+      bodyFormat: row.body_format ?? null,
       status: row.status,
       scheduledAt: toIsoString(row.scheduled_at),
       occurredAt: toIsoString(row.occurred_at),
@@ -863,7 +869,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return crudHttpErrorResponse(err)
     }
     if (err instanceof z.ZodError) {
       return NextResponse.json(
@@ -888,6 +894,7 @@ const interactionListItemSchema = z
     interactionType: z.string(),
     title: z.string().nullable(),
     body: z.string().nullable(),
+    bodyFormat: interactionBodyFormatSchema.nullish(),
     status: z.string(),
     scheduledAt: z.string().nullable(),
     occurredAt: z.string().nullable(),

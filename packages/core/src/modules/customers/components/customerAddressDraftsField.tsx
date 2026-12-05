@@ -44,6 +44,8 @@ export function createCustomerAddressDraftsField(
             return {
               ...entry,
               name: payload.name ?? null,
+              recipientName: payload.recipientName ?? null,
+              phone: payload.phone ?? null,
               purpose: payload.purpose ?? null,
               companyName: payload.companyName ?? null,
               addressLine1: payload.addressLine1,

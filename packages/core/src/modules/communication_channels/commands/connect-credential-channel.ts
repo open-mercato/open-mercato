@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -105,6 +106,7 @@ const connectCredentialChannelCommand: CommandHandler<
 
     // Optional credential validation.
     let adapterIdentifier: string | null = null
+    let initialChannelState: Record<string, unknown> | undefined
     if (typeof adapter.validateCredentials === 'function') {
       const validation = await adapter.validateCredentials({
         providerKey: input.providerKey,
@@ -124,6 +126,7 @@ const connectCredentialChannelCommand: CommandHandler<
       if (typeof validation.externalIdentifier === 'string' && validation.externalIdentifier.length > 0) {
         adapterIdentifier = validation.externalIdentifier
       }
+      initialChannelState = validation.initialChannelState
     }
 
     // Persist credentials best-effort.
@@ -172,7 +175,7 @@ const connectCredentialChannelCommand: CommandHandler<
         logger.warn('credentials persist failed for provider', { providerKey: input.providerKey, err })
       }
       // Resolve the saved row id so we can link channel.credentialsRef. Best-effort.
-      if (credentialsPersisted) {
+      if (credentialsPersisted && (!hasEnabledModulesRegistry() || isModuleEnabled('integrations'))) {
         try {
           const { IntegrationCredentials } = await import(
             '@open-mercato/core/modules/integrations/data/entities'
@@ -242,6 +245,7 @@ const connectCredentialChannelCommand: CommandHandler<
         },
         pollIntervalSeconds: input.pollIntervalSeconds,
         adoptUnidentifiedChannel: adapterIdentifier !== null,
+        initialChannelState,
       })
     } catch (err) {
       // Same mailbox already connected via another provider — reject so we don't

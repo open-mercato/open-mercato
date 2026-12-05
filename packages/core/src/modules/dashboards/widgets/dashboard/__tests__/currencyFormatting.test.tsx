@@ -4,10 +4,10 @@
 import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
-import RevenueKpiWidget from '../revenue-kpi/widget.client'
-import { DEFAULT_SETTINGS as REVENUE_SETTINGS } from '../revenue-kpi/config'
-import TopCustomersWidget from '../top-customers/widget.client'
-import { DEFAULT_SETTINGS as TOP_CUSTOMERS_SETTINGS } from '../top-customers/config'
+import RevenueKpiWidget from '../../../../sales/widgets/dashboard/revenue-kpi/widget.client'
+import { DEFAULT_SETTINGS as REVENUE_SETTINGS } from '../../../../sales/widgets/dashboard/revenue-kpi/config'
+import TopCustomersWidget from '../../../../sales/widgets/dashboard/top-customers/widget.client'
+import { DEFAULT_SETTINGS as TOP_CUSTOMERS_SETTINGS } from '../../../../sales/widgets/dashboard/top-customers/config'
 
 const fetchWidgetDataMock = jest.fn()
 

@@ -37,8 +37,8 @@ export default function CreateCompanyPage() {
   const { addressDrafts, recovery, confirmAddressOutcome, submit } = useCustomerAddressDraftSubmission(t, customFields, scope)
 
   const formSchema = React.useMemo(() => createCompanyFormSchema(), [])
-  const fields = React.useMemo(() => createCompanyFormFields(t, { addressDrafts }), [addressDrafts, t])
-  const groups = React.useMemo(() => createCompanyFormGroups(t), [t])
+  const fields = React.useMemo(() => createCompanyFormFields(t, { includeParentCompany: true, addressDrafts }), [addressDrafts, t])
+  const groups = React.useMemo(() => createCompanyFormGroups(t, { includeParentCompany: true }), [t])
   const requestedReturnTo = searchParams.get('returnTo')
   const returnTo = requestedReturnTo === null ? null : resolveReturnTo(requestedReturnTo) ?? LIST_HREF
   const initialValues = React.useMemo<Partial<CompanyFormValues>>(() => ({ addresses: [] }), [])

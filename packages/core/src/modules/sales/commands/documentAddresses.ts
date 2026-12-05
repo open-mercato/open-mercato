@@ -142,7 +142,7 @@ async function applyDocumentAddressSnapshot(
 async function emitDocumentAddressIndexSideEffects(
   ctx: { container: { resolve: (name: string) => unknown } },
   action: 'created' | 'updated' | 'deleted',
-  snapshot: DocumentAddressSnapshot
+  address: SalesDocumentAddress | DocumentAddressSnapshot
 ): Promise<void> {
   let dataEngine: DataEngine | null = null
   try {
@@ -151,16 +151,13 @@ async function emitDocumentAddressIndexSideEffects(
     dataEngine = null
   }
   if (!dataEngine) return
-  const { addressCustomValues, ...address } = snapshot
+  const identifiers = { id: address.id, tenantId: address.tenantId, organizationId: address.organizationId }
+  const entity = address instanceof SalesDocumentAddress ? address : identifiers
   await emitCrudSideEffects({
     dataEngine,
     action,
-    entity: address,
-    identifiers: {
-      id: snapshot.id,
-      organizationId: snapshot.organizationId,
-      tenantId: snapshot.tenantId,
-    },
+    entity,
+    identifiers,
     indexer: { entityType: DOCUMENT_ADDRESS_ENTITY_TYPE },
   })
 }
@@ -253,7 +250,7 @@ const createDocumentAddress: CommandHandler<DocumentAddressCreateInput, { id: st
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
-    return rootEm.transactional(async (em) => {
+    const entity = await rootEm.transactional(async (em) => {
       const document = await requireDocument(em, input.documentKind, input.documentId, input.organizationId, input.tenantId)
       const customValues = await resolveAdditionalAddressValues(em, ctx, document, input, input.customerAddressId ?? null)
       const entity = em.create(SalesDocumentAddress, {
@@ -280,8 +277,10 @@ const createDocumentAddress: CommandHandler<DocumentAddressCreateInput, { id: st
         quote: input.documentKind === 'quote' ? (document as SalesQuote) : null,
       })
       await em.persist(entity).flush()
-      return { id: entity.id }
+      return entity
     })
+    await emitDocumentAddressIndexSideEffects(ctx, 'created', entity)
+    return { id: entity.id }
   },
   captureAfter: async (input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -325,7 +324,7 @@ const updateDocumentAddress: CommandHandler<DocumentAddressUpdateInput, { id: st
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
-    return rootEm.transactional(async (em) => {
+    const { result, entity } = await rootEm.transactional(async (em) => {
       const document = await requireDocument(em, input.documentKind, input.documentId, input.organizationId, input.tenantId)
       const entity = await lockDocumentAddress(em, ctx, input)
       const before = snapshotDocumentAddress(entity)
@@ -360,8 +359,10 @@ const updateDocumentAddress: CommandHandler<DocumentAddressUpdateInput, { id: st
       ), 'sales.document.address.not_found')
       const result = { id: entity.id }
       lockedAddressUpdates.set(result, { before, after: snapshotDocumentAddress(refreshed) })
-      return result
+      return { result, entity }
     })
+    await emitDocumentAddressIndexSideEffects(ctx, 'updated', entity)
+    return result
   },
   captureAfter: async (_input, result) => lockedAddressUpdates.get(result)?.after ?? null,
   buildLog: async ({ result }) => {
@@ -433,12 +434,14 @@ const deleteDocumentAddress: CommandHandler<
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
-    return rootEm.transactional(async (em) => {
+    const entity = await rootEm.transactional(async (em) => {
       await requireDocument(em, input.documentKind, input.documentId, input.organizationId, input.tenantId)
       const entity = await lockDocumentAddress(em, ctx, input)
       await em.remove(entity).flush()
-      return { ok: true, id: input.id }
+      return entity
     })
+    await emitDocumentAddressIndexSideEffects(ctx, 'deleted', entity)
+    return { ok: true, id: input.id }
   },
   buildLog: async ({ result, snapshots }) => {
     const before = snapshots.before as DocumentAddressSnapshot | undefined

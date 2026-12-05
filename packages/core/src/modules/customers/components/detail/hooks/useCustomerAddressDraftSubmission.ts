@@ -9,7 +9,7 @@ import type { CustomerAddressValue } from '../../AddressTiles'
 import type { CustomerAddressDraftOptions } from '../../customerAddressDraftsField'
 
 const optionalTextFields = [
-  'name', 'purpose', 'companyName', 'addressLine2', 'buildingNumber', 'flatNumber', 'city', 'region', 'postalCode', 'country',
+  'name', 'recipientName', 'phone', 'purpose', 'companyName', 'addressLine2', 'buildingNumber', 'flatNumber', 'city', 'region', 'postalCode', 'country',
 ] as const
 
 function buildAddressBody(entry: CustomerAddressValue) {

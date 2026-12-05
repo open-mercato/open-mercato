@@ -8,10 +8,12 @@ import {
 import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { createKmsService, resolveEncryptionMode, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
 import { isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
+import { AGGREGATE_SEARCH_FIELD } from './document'
 
 const logger = createLogger('query_index').child({ component: 'search-tokens' })
 
@@ -114,8 +116,21 @@ export type CiphertextGuardSource = { isEnabled?: () => boolean } | null | undef
  * health of the KMS whose `getDek` just called Vault, and it is the same signal
  * `decryptIndexDocForSearch` uses to skip decryption, so the decrypt and the guard cannot disagree.
  * Callers without a service keep the process-level check.
+ *
+ * When the decrypt filled in `status`, its outcome decides instead: the guard is on whenever the
+ * row had no read key or an encrypted field stayed sealed after every read key (D18). A key in
+ * hand does not mean the field opened: in Vault+fallback mode a cold tenant gets the derived key
+ * during an outage while its Vault-sealed fields stay sealed.
+ *
+ * Accepted trade-off of D18: the status cannot tell a sealed field from an envelope-shaped string a
+ * user typed into a plain custom field, so such a value also turns the guard on for its row. Only
+ * that one field of the user's own record keeps its previous tokens; every other field is indexed.
+ * When that field feeds the `search_text` aggregate, the aggregate keeps its previous tokens too,
+ * for as long as the field stays sealed: until the key returns, or for good when no key ever opens
+ * the value (then clear or re-enter the field to index the record's aggregate again).
  */
-export function resolveCiphertextGuard(encryption: CiphertextGuardSource): boolean {
+export function resolveCiphertextGuard(encryption: CiphertextGuardSource, status?: DecryptStatus): boolean {
+  if (typeof status?.readKeyAvailable === 'boolean') return !status.readKeyAvailable
   if (typeof encryption?.isEnabled !== 'function') return shouldGuardCiphertext()
   return !encryption.isEnabled()
 }
@@ -147,6 +162,33 @@ function ciphertextFieldsOf(
     if (values.length && values.some((text) => looksLikeEncryptedPayload(text))) fields.add(field)
   }
   return fields
+}
+
+/**
+ * The fields a guarded write leaves alone: the sealed ones, plus the `search_text` aggregate
+ * whenever one of them would have contributed to it.
+ *
+ * The aggregate is never an envelope itself -- it is the row's indexable values joined together --
+ * so {@link ciphertextFieldsOf} cannot see it. Rebuilt while a contributing field is sealed, it is
+ * either `<ciphertext>\n<other text>` or, with the envelope dropped, the row's text minus that
+ * field. Writing either one replaces the complete `search_text` tokens the last healthy write
+ * stored, so the aggregate is skipped with the field it depends on and rewritten once the field
+ * opens again (D18). A sealed field that never reaches the aggregate (blocklisted, enriched or an
+ * identifier) leaves it untouched and the aggregate is written as usual.
+ */
+function guardedFieldsOf(
+  doc: Record<string, unknown> | null | undefined,
+  ciphertextFields: Set<string>,
+  config: SearchConfig,
+  entityType: string | null,
+): Set<string> {
+  if (!doc || !ciphertextFields.size || !(AGGREGATE_SEARCH_FIELD in doc)) return ciphertextFields
+  for (const field of ciphertextFields) {
+    if (field === AGGREGATE_SEARCH_FIELD) continue
+    if (!shouldIndexField(field, doc[field], config, entityType)) continue
+    return new Set([...ciphertextFields, AGGREGATE_SEARCH_FIELD])
+  }
+  return ciphertextFields
 }
 
 const warnedCiphertextEntities = new Set<string>()
@@ -238,10 +280,11 @@ export function buildSearchTokenRows(params: BuildTokenOptions): SearchTokenRow[
   const fieldLimit = limits.maxTokensPerField > 0 ? limits.maxTokensPerField : Number.POSITIVE_INFINITY
   const ciphertextFields = ciphertextFieldsOf(params.doc, params.guardCiphertext ?? shouldGuardCiphertext())
   warnCiphertextSkipped(params.entityType, scope.tenantId, ciphertextFields)
+  const guardedFields = guardedFieldsOf(params.doc, ciphertextFields, config, params.entityType)
 
   for (const [field, rawValue] of Object.entries(params.doc)) {
     if (tokens.length >= recordLimit) break
-    if (ciphertextFields.has(field)) continue
+    if (guardedFields.has(field)) continue
     if (!shouldIndexField(field, rawValue, config, params.entityType)) continue
     const values = collectTextValues(rawValue)
     const seen = new Set<string>()
@@ -380,7 +423,12 @@ export async function replaceSearchTokensForRecord(
   if (!config.enabled) return
   const organizationId = params.organizationId ?? null
   const tenantId = params.tenantId ?? null
-  const ciphertextFields = ciphertextFieldsOf(params.doc, guardCiphertext)
+  const ciphertextFields = guardedFieldsOf(
+    params.doc,
+    ciphertextFieldsOf(params.doc, guardCiphertext),
+    config,
+    params.entityType,
+  )
   const fieldPairs = buildFieldPairs(String(params.recordId), params.doc, ciphertextFields)
 
   // An empty pair list normally means the document is gone, and the delete below then purges the
