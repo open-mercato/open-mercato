@@ -188,6 +188,20 @@ describe('Gmail OAuth connect then first fetch', () => {
     expect(ingested[0]).toContain('after-connect')
   })
 
+  it('replaces the seeded cursor with the watch cursor when push registration succeeds', async () => {
+    process.env.OM_GMAIL_PUBSUB_TOPIC = 'projects/p/topics/t'
+    const { deliver } = createMailbox()
+    deliver('before-connect')
+    const { channel, fetchIds } = await connect()
+    expect(channel.channelState).toMatchObject({ historyId: '101', pushStatus: 'active' })
+    deliver('after-connect')
+
+    const ingested = await fetchIds()
+
+    expect(ingested).toHaveLength(1)
+    expect(ingested[0]).toContain('after-connect')
+  })
+
   it('keeps the existing cursor on reconnect, so mail from the disconnected period is ingested', async () => {
     const { deliver } = createMailbox()
     deliver('already-ingested')

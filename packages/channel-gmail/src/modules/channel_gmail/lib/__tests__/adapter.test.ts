@@ -799,6 +799,7 @@ describe('GmailChannelAdapter OAuth flow', () => {
       expect(result.externalIdentifier).toBe('alice@gmail.com')
       expect(result.displayName).toBe('alice@gmail.com')
       expect((result.credentials as { email?: string }).email).toBe('alice@gmail.com')
+      expect(result.initialChannelState).toEqual({ historyId: '100' })
     })
 
     it('falls back to the Gmail profile address when userinfo returns no email', async () => {
@@ -811,6 +812,7 @@ describe('GmailChannelAdapter OAuth flow', () => {
       expect(result.externalIdentifier).toBe('alice@gmail.com')
       expect(result.displayName).toBe('Alice')
       expect((result.credentials as { email?: string }).email).toBe('alice@gmail.com')
+      expect(result.initialChannelState).toEqual({ historyId: '100' })
     })
 
     it('fails the exchange instead of connecting without an address when no lookup resolves one', async () => {
