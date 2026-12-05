@@ -151,6 +151,15 @@ beforeEach(() => {
 })
 
 describe('interactions list — decrypts every encryption-map field (#5945)', () => {
+  test('returns body format without interpreting or changing the decrypted body', async () => {
+    listRows = [ciphertextRow({ body_format: 'markdown' })]
+    decryptedInteractions = [decryptedInteraction({ body: 'Follow up&#x20;' })]
+
+    const [item] = await listItems()
+
+    expect(item).toMatchObject({ body: 'Follow up&#x20;', bodyFormat: 'markdown' })
+  })
+
   test('a map extended beyond title/body returns plaintext for the added fields', async () => {
     mockGetEncryptedFieldNames.mockImplementation(async () => ['title', 'body', 'location', 'participants'])
 
@@ -166,7 +175,7 @@ describe('interactions list — decrypts every encryption-map field (#5945)', ()
   test('the field set comes from the resolved map for the caller tenant and organization', async () => {
     await listItems()
 
-    expect(mockGetEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_interaction', tenantId, orgId)
+    expect(mockGetEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_interaction', tenantId, orgId, { ignoreRuntimeHealth: true })
   })
 
   test('the shipped title/body map keeps decrypting exactly those two fields', async () => {
@@ -227,7 +236,7 @@ describe('interactions list — decrypts every encryption-map field (#5945)', ()
     // Child row's own map covers `location` too — the fix resolves the covered
     // set per row's organization rather than only for the selected one.
     expect(childItem?.location).toBe('https://meet.example.test/room-child')
-    expect(mockGetEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_interaction', tenantId, orgId)
-    expect(mockGetEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_interaction', tenantId, childOrgId)
+    expect(mockGetEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_interaction', tenantId, orgId, { ignoreRuntimeHealth: true })
+    expect(mockGetEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_interaction', tenantId, childOrgId, { ignoreRuntimeHealth: true })
   })
 })

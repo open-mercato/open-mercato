@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getAppBaseUrl, toAbsoluteUrl } from '@open-mercato/shared/lib/url'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -257,7 +258,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   // row immediately afterwards. Best-effort — null is acceptable; the channel
   // creation below will downgrade to `requires_reauth` so workers don't poll
   // a credential-less channel.
-  if (credentialsPersisted) {
+  if (credentialsPersisted && (!hasEnabledModulesRegistry() || isModuleEnabled('integrations'))) {
     try {
       const { IntegrationCredentials } = await import('@open-mercato/core/modules/integrations/data/entities')
       const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
@@ -298,6 +299,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       userId: auth.sub as string,
       scope: { tenantId: statePayload.tenantId, organizationId: statePayload.organizationId ?? null },
       adoptUnidentifiedChannel: Boolean(externalIdentifier),
+      initialChannelState: exchange.initialChannelState,
     })
   } catch (err) {
     // Same mailbox already connected via another provider — don't create a second

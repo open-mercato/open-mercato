@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { GET } from '../route'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 const TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
 const ORG_ID = '123e4567-e89b-12d3-a456-426614174002'
@@ -129,5 +130,11 @@ describe('GET /api/auth/profile display name', () => {
     mockFindOneWithDecryption.mockResolvedValue(null)
     expect((await GET(profileRequest())).status).toBe(403)
     expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets a key outage reach the dispatcher as a retryable 503 instead of a 400', async () => {
+    mockFindOneWithDecryption.mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+
+    await expect(GET(profileRequest())).rejects.toBeInstanceOf(EncryptionUnavailableError)
   })
 })

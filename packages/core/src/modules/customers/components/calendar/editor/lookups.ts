@@ -1,6 +1,7 @@
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { fetchAssignableStaffMembers } from '../../../lib/assignableStaff'
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 
 export type RelatedEntityKind = 'person' | 'company'
 
@@ -189,6 +190,7 @@ export async function searchResourceOptions(
   params: { query: string; resourceTypeId?: string | null },
   signal: AbortSignal,
 ): Promise<ResourceSearchResult> {
+  if (isClientModuleEnabled('resources') === false) return { items: [], total: 0 }
   const search = new URLSearchParams({
     page: '1',
     pageSize: String(RESOURCE_PAGE_SIZE),
@@ -218,6 +220,7 @@ export async function searchResourceOptions(
 
 // Resource types with their resource counts, for the dropdown's type filter.
 export async function fetchResourceTypes(signal: AbortSignal): Promise<ResourceType[]> {
+  if (isClientModuleEnabled('resources') === false) return []
   const params = new URLSearchParams({
     page: '1',
     pageSize: '100',

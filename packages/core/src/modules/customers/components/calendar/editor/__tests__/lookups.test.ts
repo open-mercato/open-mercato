@@ -1,6 +1,9 @@
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { fetchAssignableStaffMembers } from '../../../../lib/assignableStaff'
-import { searchPeopleOptions } from '../lookups'
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
+import { fetchResourceTypes, searchPeopleOptions, searchResourceOptions } from '../lookups'
+
+jest.mock('@open-mercato/ui/backend/modules/isClientModuleEnabled', () => ({ isClientModuleEnabled: jest.fn(() => null) }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ readApiResultOrThrow: jest.fn() }))
 jest.mock('../../../../lib/assignableStaff', () => ({ fetchAssignableStaffMembers: jest.fn() }))
@@ -63,4 +66,14 @@ it('treats an empty staff roster as a successful lookup', async () => {
   expect(await searchPeopleOptions('', { includeCustomers: false, signal: new AbortController().signal })).toEqual({
     options: [], staffLoadFailed: false, customerLoadFailed: false,
   })
+})
+
+it('does not request resource APIs when the registry says Resources is disabled', async () => {
+  jest.mocked(readApiResultOrThrow).mockClear()
+  jest.mocked(isClientModuleEnabled).mockReturnValueOnce(false).mockReturnValueOnce(false)
+  const signal = new AbortController().signal
+
+  await expect(searchResourceOptions({ query: '' }, signal)).resolves.toEqual({ items: [], total: 0 })
+  await expect(fetchResourceTypes(signal)).resolves.toEqual([])
+  expect(readApiResultOrThrow).not.toHaveBeenCalled()
 })

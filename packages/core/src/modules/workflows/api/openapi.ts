@@ -1,6 +1,10 @@
 import { z } from 'zod'
 import { WORKFLOW_LIST_MAX_OFFSET } from '../data/pagination'
-import { workflowDefinitionDataSchema, workflowDefinitionDraftDataSchema } from '../data/validators'
+import {
+  taskLocalizedStringSchema,
+  workflowDefinitionDataSchema,
+  workflowDefinitionDraftDataSchema,
+} from '../data/validators'
 
 export const workflowsTag = 'Workflows'
 
@@ -69,6 +73,14 @@ export const userTaskRowSchema = userTaskSchema.extend({
   proposalId: z.string().nullable().describe('Agent proposal this task disposes, when any'),
   priority: z.union([z.string(), z.number()]).nullable(),
   entityBindings: z.array(z.unknown()).nullable().describe('Records this task is about, when authored'),
+  completion: z
+    .object({
+      surface: z.literal('host'),
+      href: z.string().nullable().describe('Same-origin path of the host surface; null renders in the task detail injection spot'),
+    })
+    .nullable()
+    .optional()
+    .describe('Set when a host module owns completion (no generic Complete form or quick action); null when core does'),
 })
 
 export const userTaskListQuerySchema = z.object({
@@ -77,6 +89,8 @@ export const userTaskListQuerySchema = z.object({
   workflowInstanceId: z.string().uuid().optional().describe('Filter by workflow instance ID'),
   overdue: z.coerce.boolean().optional().describe('Filter overdue tasks (true/false)'),
   myTasks: z.coerce.boolean().optional().describe('Show only tasks assigned to or claimable by current user'),
+  entityType: z.string().optional().describe('Show only tasks bound to a record of this type (any spelling the Work Inbox accepts)'),
+  entityId: z.string().optional().describe('Show only tasks bound to this record id'),
   limit: z.coerce.number().int().min(1).max(100).optional().default(50).describe('Number of results (max 100)'),
   offset: z.coerce.number().int().min(0).max(WORKFLOW_LIST_MAX_OFFSET).optional().default(0).describe('Pagination offset'),
 })
@@ -154,6 +168,27 @@ export const taskActionBlockReasonSchema = z.enum([
   'completion-guard',
 ])
 
+const entityRecordHrefSchema = z
+  .string()
+  .nullable()
+  .optional()
+  .describe('Record detail path, when the record type has one')
+
+/**
+ * A task-detail binding as stored: the label keeps its authored form, a plain
+ * string or a locale map (`taskLocalizedStringSchema`), and unknown keys pass
+ * through. Entries that are not `{ entityType, entityId }` records are served
+ * untouched, so the array stays as permissive as it was before `href` existed.
+ */
+export const userTaskDetailEntityBindingSchema = z
+  .object({
+    entityType: z.string(),
+    entityId: z.string(),
+    label: taskLocalizedStringSchema.nullable().optional(),
+    href: entityRecordHrefSchema,
+  })
+  .passthrough()
+
 /** A host completion guard's veto, as the task detail carries it. */
 export const taskCompletionGuardSummarySchema = z.object({
   guardId: z.string(),
@@ -173,6 +208,10 @@ export const taskCompletionGuardSummarySchema = z.object({
  */
 export const userTaskDetailResponseSchema = z.object({
   data: userTaskRowSchema.extend({
+    entityBindings: z
+      .array(z.union([userTaskDetailEntityBindingSchema, z.unknown()]))
+      .nullable()
+      .describe('Records this task is about; each carries a server-resolved `href` when its record type has a detail page'),
     stepId: z.string().nullable().describe('Definition step the task is parked on'),
     decisions: z.array(userTaskDecisionSchema),
     canComplete: z.boolean().describe('The caller may complete or decide this task'),
@@ -209,13 +248,14 @@ export const userTaskReassignResponseSchema = z.object({
 // Work Inbox (spec §6.2/§6.3 — one queue over every registered source)
 // ============================================================================
 
-export const workInboxPrioritySchema = z.enum(['extreme', 'high', 'medium', 'low'])
-
 export const workInboxEntityBindingSchema = z.object({
   entityType: z.string(),
   entityId: z.string(),
   label: z.string().nullable().optional(),
+  href: entityRecordHrefSchema,
 })
+
+export const workInboxPrioritySchema = z.enum(['extreme', 'high', 'medium', 'low'])
 
 export const workInboxActionSchema = z.object({
   id: z.string(),
@@ -267,14 +307,37 @@ export const workInboxListQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).max(WORKFLOW_LIST_MAX_OFFSET).optional().default(0).describe('Pagination offset'),
 })
 
+export const workInboxSourceIssueSchema = z.object({
+  moduleId: z.string(),
+  kind: z.string(),
+  code: z.enum(['bounded-pagination-unsupported', 'source-failed']),
+})
+
+export const workInboxDiagnosticsSchema = taskListDiagnosticsSchema.extend({
+  scope: z
+    .literal('page')
+    .optional()
+    .describe('Entity-hidden markers cover only this page\'s candidates, not the whole queue'),
+  candidateCount: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe('Candidates this page consumed (visible plus entity-hidden), at most the page size'),
+})
+
 export const workInboxListResponseSchema = z.object({
   data: z.array(workInboxRowSchema),
   pagination: paginationSchema,
   meta: z.object({
     kinds: z.array(z.string()).describe('Source kinds that answered this request'),
-    degradedKinds: z.array(z.string()).describe('Source kinds that failed; their work is missing from this page'),
+    degradedKinds: z.array(z.string()).describe('Source kinds that failed or are unsupported; their work is missing from this page'),
+    sourceIssues: z
+      .array(workInboxSourceIssueSchema)
+      .optional()
+      .describe('One entry per excluded source, with a fixed reason code'),
   }),
-  diagnostics: taskListDiagnosticsSchema.optional(),
+  diagnostics: workInboxDiagnosticsSchema.optional(),
 })
 
 export const workInboxClaimNextResponseSchema = z.object({
@@ -308,7 +371,11 @@ export const userTaskCompleteResponseSchema = z.object({
  * exposed on one surface and not the other.
  */
 export const portalTaskErrorSchema = z
-  .object({ ok: z.literal(false), error: z.string() })
+  .object({
+    ok: z.literal(false),
+    error: z.string(),
+    invalidFields: z.array(z.string()).optional().describe('Submitted formData keys the task does not accept'),
+  })
   .describe('Portal error response')
 
 export const portalTaskListQuerySchema = z.object({
@@ -519,6 +586,7 @@ export const workflowInstanceResponseSchema = z.object({
   currentStepId: z.string(),
   context: z.unknown(),
   correlationKey: z.string().nullable().optional(),
+  businessKey: z.string().nullable().optional(),
   metadata: z.unknown().nullable().optional(),
   startedAt: z.string(),
   completedAt: z.string().nullable().optional(),
