@@ -297,8 +297,8 @@ reconnect inserts a new channel row next to the old one instead of updating it.
 
 A polled provider whose first poll starts from the mailbox state at poll time should also return
 `initialChannelState` (its resumption cursor) from a successful `validateCredentials`, so nothing
-received between the connect and that poll is skipped. The hub stores it only when the channel has no
-`channelState`.
+received between the connect and that poll is skipped. An OAuth provider returns it from
+`exchangeOAuthCode` instead. The hub stores it only when the channel has no cursor; push registration keys in `channelState` do not count as one.
 
 ### 3. Write the capability contract — and be honest in it
 
