@@ -1,0 +1,8 @@
+/* 18 Saldo konta — line chart composed inside the .fin-bars grid (y axis + plot + x labels). */
+.s18-chart .fin-line { margin-top: 0; height: 9rem; }
+.s18-chart .fin-line svg { overflow: hidden; }
+.s18-chart .fin-line .band { fill: var(--fin-accent-soft); }
+.s18-chart .fin-line .area { fill: var(--fin-accent-soft); }
+.s18-chart .fin-line .path { stroke: var(--fin-bar-dark); stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+.s18-chart .fin-line .grid { vector-effect: non-scaling-stroke; }
+.s18-chart .fin-line .pt { stroke: var(--fin-bar-dark); vector-effect: non-scaling-stroke; }

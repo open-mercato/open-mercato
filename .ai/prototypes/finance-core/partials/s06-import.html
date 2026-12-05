@@ -1,0 +1,20 @@
+<!--meta
+{
+  "id": "s06-import", "order": 6.3, "label": "06c Plan kont — importuj plan kont",
+  "task": "Księgowa wskazuje plik CSV/XLSX i mapuje kolumny pliku na pola konta przed sprawdzeniem danych.",
+  "base": "s06", "overlay": "modal", "refs": ["Figma 14:41489"],
+  "notes": ["Mapowanie podpowiada się z nagłówków pliku. \"Sprawdź dane\" waliduje rekordy i pokazuje podgląd importu (06d) z liczbą poprawnych wierszy i błędów."]
+}
+meta-->
+<div class="fin-modal w-600 s-registry">
+  <div class="fin-modal-head"><div><b>Importuj plan kont</b><small>CSV lub XLSX</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s06"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Plik <span class="req">*</span></label><div class="fin-input">plan-kont.csv</div></div>
+    <div class="reg-section-title">Mapowanie kolumn</div>
+    <div class="fin-field"><label>Numer konta <span class="req">*</span></label><div class="fin-input">Numer konta</div></div>
+    <div class="fin-field"><label>Nazwa <span class="req">*</span></label><div class="fin-input">Nazwa</div></div>
+    <div class="fin-field"><label>Typ konta <span class="req">*</span></label><div class="fin-input">Typ konta</div></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s06">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s06-import-podglad">Sprawdź dane</button></div>
+</div>

@@ -1,0 +1,22 @@
+<!--meta
+{
+  "id": "s01-okres", "order": 1.1, "label": "01a Pulpit — wybór okresu",
+  "task": "Wybór miesiąca w nagłówku pulpitu otwiera siatkę miesięcy; wybór przelicza wszystkie liczby.",
+  "base": "s01", "overlay": "popover",
+  "refs": ["Figma 14:39329"],
+  "notes": ["Strzałki zmieniają rok; aktualnie wybrany miesiąc jest podświetlony akcentem. Kliknięcie miesiąca zamyka popover i odświeża pulpit."]
+}
+meta-->
+<div class="fin-popover" style="top:8.5rem;right:6.5rem;width:22.5rem">
+  <div class="fin-month-nav">
+    <button type="button" aria-label="Poprzedni rok"><svg><use href="#ic-chevron-left"/></svg></button>
+    <span>2026</span>
+    <button type="button" aria-label="Następny rok"><svg><use href="#ic-chevron-right"/></svg></button>
+  </div>
+  <div class="fin-month-grid">
+    <button type="button" data-goto="s01">Styczeń</button><button type="button" data-goto="s01">Luty</button><button type="button" data-goto="s01">Marzec</button>
+    <button type="button" data-goto="s01">Kwiecień</button><button type="button" data-goto="s01">Maj</button><button type="button" data-goto="s01">Czerwiec</button>
+    <button type="button" data-goto="s01">Lipiec</button><button type="button" data-goto="s01">Sierpień</button><button type="button" aria-selected="true" data-goto="s01">Wrzesień</button>
+    <button type="button" data-goto="s01">Październik</button><button type="button" data-goto="s01">Listopad</button><button type="button" data-goto="s01">Grudzień</button>
+  </div>
+</div>

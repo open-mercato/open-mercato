@@ -1,0 +1,87 @@
+<!--meta
+{
+  "id": "s24", "order": 24, "label": "24 Rozliczenie kursowe",
+  "title": "Rozliczenie kursowe",
+  "task": "Po wpłacie w EUR system porównuje kurs faktury i kurs wpłaty, a księgowa księguje powstałą różnicę kursową.",
+  "nav": "receivables", "crumb": "Rozliczenie kursowe", "url": "/backend/finance/receivables/FS-2026-091/fx",
+  "refs": ["SPEC-024 §Multi-currency", "Figma 14:35685"],
+  "notes": [
+    "Różnica wartości w PLN wynika z kursów z tabeli NBP na dzień faktury i dzień wpłaty; zapis różnicy jest proponowany automatycznie (konto rozrachunków / konto różnic kursowych).",
+    "\"Zaksięguj różnicę\" tworzy zapis księgowy i otwiera go w formularzu zapisu (02); \"Otwórz fakturę\" wraca do faktury sprzedaży (08)."
+  ],
+  "height": 964
+}
+meta-->
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Rozliczenie kursowe</h1><p>FS/2026/091, wpłata w EUR</p></div></div>
+  <div class="fin-head-actions">
+    <span class="fin-pill warn"><svg><use href="#ic-triangle-alert"/></svg>Do zaksięgowania</span>
+    <a class="btn btn-primary" href="#s02" data-goto="s02">Zaksięguj różnicę</a>
+  </div>
+</div>
+
+<div class="fin-form-grid c4 s24-facts">
+  <div class="fin-field"><span class="label">Klient</span><span class="static">Nord GmbH</span></div>
+  <div class="fin-field"><span class="label">Faktura</span><span class="static"><a class="fin-link u" href="#s08" data-goto="s08">FS/2026/091</a></span></div>
+  <div class="fin-field"><span class="label">Data wpłaty</span><span class="static num">25 września 2026</span></div>
+  <div class="fin-field"><span class="label">Waluta rozliczenia</span><span class="static">EUR</span></div>
+</div>
+
+<section class="fin-section s24-compare">
+  <div class="fin-section-head"><h2 class="fin-section-title"><svg><use href="#ic-file-text"/></svg>Porównanie faktury i wpłaty</h2></div>
+  <table class="fin-table">
+    <thead><tr>
+      <th><span class="sort">Dokument <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th><span class="sort">Data <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="right"><span class="sort">Kwota (EUR) <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="right"><span class="sort">Kurs EUR/PLN <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      <th class="right"><span class="sort">Wartość (PLN) <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+    </tr></thead>
+    <tbody>
+      <tr><td><a class="link u" href="#s08" data-goto="s08">FS/2026/091</a></td><td class="num">24 wrz 2026</td><td class="right num">8 000,00</td><td class="right num">4,280000</td><td class="right num">34 240,00</td></tr>
+      <tr><td><a class="link u" href="#s09" data-goto="s09">Wpłata bankowa</a></td><td class="num">25 wrz 2026</td><td class="right num">8 000,00</td><td class="right num">4,340000</td><td class="right num">34 720,00</td></tr>
+    </tbody>
+  </table>
+  <div class="fin-sum-row"><span>Różnica wartości w PLN</span><b class="big num">+480,00 PLN</b></div>
+</section>
+
+<div class="fin-grid-main-aside">
+  <section class="fin-section s24-post">
+    <div class="fin-section-head"><h2 class="fin-section-title"><svg><use href="#ic-file-text"/></svg>Księgowanie różnicy</h2></div>
+    <div class="fin-form-grid c2">
+      <div class="fin-field"><label>Data księgowania *</label><button class="fin-select" type="button"><span>25 września 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+      <div class="fin-field"><span class="label">Okres według daty</span><span class="static">Wrzesień 2026</span></div>
+    </div>
+    <table class="fin-table edit">
+      <thead><tr>
+        <th class="w-acc"><span class="sort">Konto * <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+        <th class="right"><span class="sort">Winien (PLN) <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+        <th class="right"><span class="sort">Ma (PLN) <svg><use href="#ic-chevrons-up-down"/></svg></span></th>
+      </tr></thead>
+      <tbody>
+        <tr>
+          <td class="w-acc"><button class="fin-select" type="button"><span>201-02 / Rozrachunki z klientem</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+          <td class="right num">480,00</td><td class="right num">0,00</td>
+        </tr>
+        <tr>
+          <td class="w-acc"><button class="fin-select" type="button"><span>750-01 / Dodatnie różnice kursowe</span><svg><use href="#ic-chevron-down"/></svg></button></td>
+          <td class="right num">0,00</td><td class="right num">480,00</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="fin-between totals"><b class="num">Winien 480,00 PLN</b><b class="num">Ma 480,00 PLN</b><b class="accent num">Różnica 0,00 PLN</b></div>
+  </section>
+  <aside class="fin-section s24-gain">
+    <div class="fin-section-head"><h2 class="fin-section-title"><svg><use href="#ic-file-text"/></svg>Zysk kursowy</h2></div>
+    <div class="fin-stack-sm">
+      <b class="big num">+480,00 PLN</b>
+      <span class="muted num">34 720,00 − 34 240,00 PLN</span>
+    </div>
+    <hr class="fin-divider" />
+    <div class="fin-stack-sm">
+      <b>Faktura rozliczona w całości</b>
+      <span class="muted num">Pozostało do zapłaty: 0,00 EUR</span>
+    </div>
+    <a class="btn btn-outline btn-block" href="#s08" data-goto="s08">Otwórz fakturę</a>
+  </aside>
+</div>
