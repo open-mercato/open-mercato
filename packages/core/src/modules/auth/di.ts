@@ -17,6 +17,8 @@ import {
   resetRbacFallbackCache,
 } from '@open-mercato/core/modules/auth/services/rbacDefaultCache'
 import { DefaultAuthPrincipalService } from './services/principalService'
+import { USER_TIME_ZONE_LOOKUP_DI_KEY } from '@open-mercato/shared/lib/date-locale/types'
+import { createUserTimeZoneLookup } from './lib/userTimeZone'
 
 export { resetRbacFallbackCache }
 
@@ -68,6 +70,7 @@ export function register(container: AppContainer) {
   container.register({
     authService: asClass(AuthService).scoped(),
     [databaseUsageRetentionProviderKey('auth')]: asValue(createAuthRetentionProvider()),
+    [USER_TIME_ZONE_LOOKUP_DI_KEY]: asScopedService((scope) => createUserTimeZoneLookup(scope.resolve<EntityManager>('em'))),
   })
   // Password hashing (OM_PASSWORD_HASH). Resolves the process-wide hasher on every
   // resolution so a hasher swapped in with `setPasswordHasher()` is always the one returned.

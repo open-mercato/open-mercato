@@ -57,7 +57,8 @@ test.describe('TC-CRM-5232 address contact fields through the real forms', () =>
     await expect(page.getByRole('textbox', { name: 'Address line 1' })).toBeVisible({ timeout: 15000 })
     await page.getByRole('textbox', { name: 'Address line 1' }).fill(line1)
     await page.getByRole('textbox', { name: 'Recipient name' }).fill(recipientName)
-    await page.getByPlaceholder('Phone', { exact: true }).fill(phone)
+    await page.getByRole('group').filter({ has: page.getByRole('button', { name: 'Save address' }) })
+      .getByPlaceholder('Phone', { exact: true }).fill(phone)
     await page.getByRole('button', { name: 'Save address' }).click()
 
     const companyCreated = page.waitForResponse(

@@ -5,6 +5,7 @@ import { Pool } from 'pg'
 import { resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import type { VectorDriver } from '../../vector/types'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { EmbeddingService, createPgVectorDriver, createChromaDbDriver, createQdrantDriver } from '../../vector'
 import { resolvePgVectorStorage } from '../../vector/drivers/pgvector/storage'
 import { reportSearchError } from '../../lib/debug'
@@ -91,7 +92,7 @@ function getOrCreateSingletons(): {
   let pgPool: PgPool | undefined
   const dbUrl = process.env.DATABASE_URL
   if (dbUrl) {
-    pgPool = new Pool({ connectionString: resolveDatabaseConnectionUrl('runtime', dbUrl) }) as unknown as PgPool
+    pgPool = new Pool({ connectionString: resolveDatabaseConnectionUrl('runtime', dbUrl), ...getPgSessionConfig() }) as unknown as PgPool
     g[PG_POOL_KEY] = pgPool
   }
 

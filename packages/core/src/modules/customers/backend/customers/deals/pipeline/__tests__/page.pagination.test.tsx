@@ -24,7 +24,7 @@ jest.mock('next/navigation', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key
-  return { useT: () => translate }
+  return { useT: () => translate, useLocale: () => 'en' }
 })
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockScopeVersion,

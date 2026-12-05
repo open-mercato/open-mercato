@@ -2,11 +2,12 @@ import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scop
 import { cookies, headers } from 'next/headers'
 import { backendRouteMetadata } from '@/.mercato/generated/backend-route-metadata.generated'
 import { findRouteManifestMatch } from '@open-mercato/shared/modules/registry'
-import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
 import { AppShell } from '@open-mercato/ui/backend/AppShell'
 import { resolveSupportedLocalesForRequest, resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import { resolveStaffRenderSettings } from '@/app/staff-render-settings'
+import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
 import { profilePathPrefixes } from '@open-mercato/core/modules/auth/lib/profile-sections'
 import { APP_VERSION } from '@open-mercato/shared/lib/version'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
@@ -42,7 +43,6 @@ export default async function BackendLayout(props: BackendLayoutProps) {
 }
 
 async function renderBackendLayout({ children, params }: BackendLayoutProps) {
-  const auth = await getAuthFromCookies()
   const cookieStore = await cookies()
   const headerStore = await headers()
 
@@ -64,6 +64,9 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
   // let the admin subtree render a locale the root layout already rejected.
   const supportedLocales = await resolveSupportedLocalesForRequest()
   const { translate, locale, dict } = await resolveTranslations({ supportedLocales })
+  // The root layout's settings are not re-rendered by a client-side navigation, so a login
+  // redirect into the backend would keep the anonymous defaults without this nested provider.
+  const { auth, dateLocaleSettings } = await resolveStaffRenderSettings()
   const embeddingConfigured = Boolean(
     process.env.OPENAI_API_KEY ||
     process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
@@ -111,39 +114,41 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
 
   return (
     <I18nProvider locale={locale} dict={dict} localeLocked={resolveForcedLocale(process.env) !== null} supportedLocales={supportedLocales}>
-      <AppShell
-        productName={productName}
-        email={auth?.email}
-        groups={[]}
-        currentTitle={currentTitle}
-        breadcrumb={breadcrumb}
-        sidebarCollapsedDefault={initialCollapsed}
-        rightHeaderSlot={(
-          <BackendHeaderChrome
-            email={auth?.email}
-            userId={auth?.sub ?? null}
-            embeddingConfigured={embeddingConfigured}
-            missingConfigMessage={missingConfigMessage}
-            tenantId={auth?.tenantId ?? null}
-            organizationId={auth?.orgId ?? null}
-          />
-        )}
-        adminNavApi="/api/auth/admin/nav"
-        version={APP_VERSION}
-        hideFooter={hideBackendFooter}
-        settingsPathPrefixes={collectStaticSettingsPathPrefixes()}
-        settingsSections={[]}
-        settingsSectionTitle={translate('backend.nav.settings', 'Settings')}
-        profileSections={[]}
-        profileSectionTitle={translate('profile.page.title', 'Profile')}
-        profilePathPrefixes={profilePathPrefixes}
-      >
-        <PageInjectionBoundary path={path} context={injectionContext}>
-          {children}
-        </PageInjectionBoundary>
-        {demoModeEnabled ? <DemoFeedbackWidget demoModeEnabled={demoModeEnabled} /> : null}
-        <BrowserTelemetry config={browserTelemetryConfig} />
-      </AppShell>
+      <DateLocaleSettingsProvider value={dateLocaleSettings}>
+        <AppShell
+          productName={productName}
+          email={auth?.email}
+          groups={[]}
+          currentTitle={currentTitle}
+          breadcrumb={breadcrumb}
+          sidebarCollapsedDefault={initialCollapsed}
+          rightHeaderSlot={(
+            <BackendHeaderChrome
+              email={auth?.email}
+              userId={auth?.sub ?? null}
+              embeddingConfigured={embeddingConfigured}
+              missingConfigMessage={missingConfigMessage}
+              tenantId={auth?.tenantId ?? null}
+              organizationId={auth?.orgId ?? null}
+            />
+          )}
+          adminNavApi="/api/auth/admin/nav"
+          version={APP_VERSION}
+          hideFooter={hideBackendFooter}
+          settingsPathPrefixes={collectStaticSettingsPathPrefixes()}
+          settingsSections={[]}
+          settingsSectionTitle={translate('backend.nav.settings', 'Settings')}
+          profileSections={[]}
+          profileSectionTitle={translate('profile.page.title', 'Profile')}
+          profilePathPrefixes={profilePathPrefixes}
+        >
+          <PageInjectionBoundary path={path} context={injectionContext}>
+            {children}
+          </PageInjectionBoundary>
+          {demoModeEnabled ? <DemoFeedbackWidget demoModeEnabled={demoModeEnabled} /> : null}
+          <BrowserTelemetry config={browserTelemetryConfig} />
+        </AppShell>
+      </DateLocaleSettingsProvider>
     </I18nProvider>
   )
 }

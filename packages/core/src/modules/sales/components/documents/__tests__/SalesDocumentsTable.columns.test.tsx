@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import * as React from 'react'
 import { render, act, screen } from '@testing-library/react'
 import type { SortingState } from '@tanstack/react-table'
@@ -191,6 +192,6 @@ describe('SalesDocumentsTable Date column (issue #9625)', () => {
       render(<SalesDocumentsTable kind={kind} />)
     })
 
-    expect(screen.getByText(timestamp ? new Date(timestamp).toLocaleString() : '—')).toBeInTheDocument()
+    expect(screen.getByText(timestamp ? formatDisplayDateTime(timestamp, 'pl') : '—')).toBeInTheDocument()
   })
 })

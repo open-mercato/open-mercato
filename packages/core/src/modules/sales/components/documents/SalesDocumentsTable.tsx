@@ -12,7 +12,7 @@ import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { formatDisplayDate, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
+import { formatDisplayDate, formatDisplayDateTime, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { buildCrudExportUrl, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
@@ -763,7 +763,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
         const { date, dateIsPlacedAt } = row.original
         const displayDate = dateIsPlacedAt
           ? formatDisplayDate(toUtcDateInputValue(date), locale)
-          : date && new Date(date).toLocaleString()
+          : date && formatDisplayDateTime(date, locale)
         return <span className="text-xs text-muted-foreground">{displayDate || '—'}</span>
       },
     },
