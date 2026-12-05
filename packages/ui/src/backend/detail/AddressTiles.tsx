@@ -6,9 +6,10 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { normalizeCoordinateInput, validateCoordinateInput } from '@open-mercato/shared/lib/location/coordinates'
 import { AddressView, type AddressFormatStrategy } from './addressFormat'
-import AddressEditor, { type AddressTypesAdapter } from './AddressEditor'
+import AddressEditor, { type AddressTypeOption, type AddressTypesAdapter } from './AddressEditor'
 import {
   Dialog,
   DialogContent,
@@ -27,6 +28,8 @@ export type Translator = (
 
 export type AddressInput = {
   name?: string
+  recipientName?: string | null
+  phone?: string | null
   purpose?: string
   companyName?: string
   addressLine1: string
@@ -58,6 +61,7 @@ type AddressTilesProps<C = unknown> = {
   t: Translator
   emptyLabel: string
   isSubmitting?: boolean
+  readOnly?: boolean
   gridClassName?: string
   hideAddButton?: boolean
   onAddActionChange?: (action: { openCreateForm: () => void; addDisabled: boolean } | null) => void
@@ -65,6 +69,8 @@ type AddressTilesProps<C = unknown> = {
   emptyStateActionLabel?: string
   labelPrefix?: string
   showCoordinateFields?: boolean
+  showRecipientNameField?: boolean
+  showPhoneField?: boolean
   addressTypesAdapter?: AddressTypesAdapter<C>
   addressTypesContext?: C
   loadFormat?: (context?: C) => Promise<AddressFormatStrategy>
@@ -73,6 +79,8 @@ type AddressTilesProps<C = unknown> = {
 
 type DraftAddressState = {
   name: string
+  recipientName: string
+  phone: string
   purpose: string
   companyName: string
   addressLine1: string
@@ -101,6 +109,8 @@ type AddressValidationDetail = {
 
 const defaultDraft: DraftAddressState = {
   name: '',
+  recipientName: '',
+  phone: '',
   purpose: '',
   companyName: '',
   addressLine1: '',
@@ -118,6 +128,8 @@ const defaultDraft: DraftAddressState = {
 
 const serverFieldMap: Record<string, DraftFieldKey> = {
   name: 'name',
+  recipientName: 'recipientName',
+  phone: 'phone',
   purpose: 'purpose',
   companyName: 'companyName',
   addressLine1: 'addressLine1',
@@ -176,6 +188,7 @@ export function AddressTiles<C = unknown>({
   t,
   emptyLabel,
   isSubmitting = false,
+  readOnly = false,
   gridClassName = 'grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-2 sm:gap-4',
   hideAddButton = false,
   onAddActionChange,
@@ -183,6 +196,8 @@ export function AddressTiles<C = unknown>({
   emptyStateActionLabel,
   labelPrefix = 'customers.people.detail.addresses',
   showCoordinateFields = false,
+  showRecipientNameField = false,
+  showPhoneField = false,
   addressTypesAdapter,
   addressTypesContext,
   loadFormat,
@@ -198,6 +213,7 @@ export function AddressTiles<C = unknown>({
   const [fieldErrors, setFieldErrors] = React.useState<Partial<Record<DraftFieldKey, string>>>({})
   const [format, setFormat] = React.useState<AddressFormatStrategy>('line_first')
   const [formatLoading, setFormatLoading] = React.useState(false)
+  const [addressTypes, setAddressTypes] = React.useState<AddressTypeOption[]>([])
 
   const label = React.useCallback(
     (suffix: string, fallback?: string, params?: Record<string, string | number>) =>
@@ -205,9 +221,35 @@ export function AddressTiles<C = unknown>({
     [labelPrefix, t],
   )
 
+  React.useEffect(() => {
+    let cancelled = false
+    setAddressTypes([])
+    if (!addressTypesAdapter) return
+    async function loadAddressTypes(adapter: AddressTypesAdapter<C>) {
+      try {
+        const options = await adapter.list(addressTypesContext)
+        if (!cancelled) setAddressTypes(Array.isArray(options) ? options : [])
+      } catch (error) {
+        try {
+          reportTelemetryError(error, {
+            module: 'ui',
+            code: 'ui.address_types_load_failed',
+          })
+        } catch {}
+        if (!cancelled) flash(label('types.loadError', 'Failed to load address types'), 'error')
+      }
+    }
+    void loadAddressTypes(addressTypesAdapter)
+    return () => {
+      cancelled = true
+    }
+  }, [addressTypesAdapter, addressTypesContext, label, scopeVersion])
+
   const fieldLabels = React.useMemo(
     () => ({
       name: label('fields.label', 'Label'),
+      recipientName: label('fields.recipientName', 'Recipient name'),
+      phone: label('fields.phone', 'Phone'),
       purpose: label('fields.type', 'Address type'),
       companyName: label('fields.companyName', 'Company name'),
       addressLine1: label('fields.line1', 'Address line 1'),
@@ -270,9 +312,10 @@ export function AddressTiles<C = unknown>({
   }, [formatContext, label, loadFormat, scopeVersion])
 
   const openCreateForm = React.useCallback(() => {
+    if (readOnly) return
     resetForm()
     setIsFormOpen(true)
-  }, [resetForm])
+  }, [readOnly, resetForm])
 
   const handleCancel = React.useCallback(() => {
     resetForm()
@@ -282,6 +325,8 @@ export function AddressTiles<C = unknown>({
   const handleEdit = React.useCallback((value: AddressValue) => {
     setDraft({
       name: value.name ?? '',
+      recipientName: value.recipientName ?? '',
+      phone: value.phone ?? '',
       purpose: value.purpose ?? '',
       companyName: value.companyName ?? '',
       addressLine1: value.addressLine1 ?? '',
@@ -326,7 +371,7 @@ export function AddressTiles<C = unknown>({
   }, [draft.addressLine1, draft.latitude, draft.longitude, fieldLabels, label, line1FieldLabel])
 
   const handleSave = React.useCallback(async () => {
-    if (!validate()) return
+    if (readOnly || !validate()) return
     setSaving(true)
     setGeneralError(null)
     try {
@@ -334,6 +379,15 @@ export function AddressTiles<C = unknown>({
         name: normalizeOptional(draft.name),
         purpose: normalizeOptional(draft.purpose),
         companyName: normalizeOptional(draft.companyName),
+        // An emptied contact field must be sent as `null` on edit to clear the stored value; only
+        // send it when the host actually renders that field, so a host without the input cannot
+        // wipe contact data it never showed. On create nothing is stored yet, so omit empties.
+        recipientName: showRecipientNameField
+          ? (normalizeOptional(draft.recipientName) ?? (editingId ? null : undefined))
+          : undefined,
+        phone: showPhoneField
+          ? (normalizeOptional(draft.phone) ?? (editingId ? null : undefined))
+          : undefined,
         addressLine1: draft.addressLine1.trim(),
         addressLine2: normalizeOptional(draft.addressLine2),
         buildingNumber: normalizeOptional(draft.buildingNumber),
@@ -382,7 +436,7 @@ export function AddressTiles<C = unknown>({
     } finally {
       setSaving(false)
     }
-  }, [draft, editingId, fieldLabels, label, labelPrefix, onCreate, onUpdate, resetForm, t, validate])
+  }, [draft, editingId, fieldLabels, label, labelPrefix, onCreate, onUpdate, readOnly, resetForm, t, validate])
 
   const handleDelete = React.useCallback(
     async (id: string) => {
@@ -416,8 +470,8 @@ export function AddressTiles<C = unknown>({
 
   React.useEffect(() => {
     if (!onAddActionChange) return
-    onAddActionChange({ openCreateForm, addDisabled })
-  }, [onAddActionChange, openCreateForm, addDisabled])
+    onAddActionChange(readOnly ? null : { openCreateForm, addDisabled })
+  }, [onAddActionChange, openCreateForm, addDisabled, readOnly])
 
   React.useEffect(
     () => () => {
@@ -430,7 +484,7 @@ export function AddressTiles<C = unknown>({
     (key: string) => (
       <div
         key={key}
-        className="rounded-lg border-2 border-dashed border-muted-foreground/50 bg-muted/30 p-4 text-sm"
+        className="col-span-full min-w-0 rounded-lg border-2 border-dashed border-muted-foreground/50 bg-muted/30 p-4 text-sm"
         onKeyDown={(event) => {
           if (event.defaultPrevented) return
           if (event.key === 'Escape') {
@@ -465,7 +519,13 @@ export function AddressTiles<C = unknown>({
           <AddressEditor
             value={draft}
             onChange={(next) => {
-              setDraft({ ...next, latitude: next.latitude ?? '', longitude: next.longitude ?? '' })
+              setDraft({
+                ...next,
+                recipientName: next.recipientName ?? '',
+                phone: next.phone ?? '',
+                latitude: next.latitude ?? '',
+                longitude: next.longitude ?? '',
+              })
               if (Object.keys(fieldErrors).length) {
                 const nextErrors = { ...fieldErrors }
                 ;(Object.keys(nextErrors) as DraftFieldKey[]).forEach((key) => {
@@ -483,6 +543,8 @@ export function AddressTiles<C = unknown>({
             errors={fieldErrors}
             showFormatHint={!formatLoading}
             showCoordinateFields={showCoordinateFields}
+            showRecipientNameField={showRecipientNameField}
+            showPhoneField={showPhoneField}
             labelPrefix={labelPrefix}
             addressTypesAdapter={addressTypesAdapter}
             addressTypesContext={addressTypesContext}
@@ -526,13 +588,15 @@ export function AddressTiles<C = unknown>({
       labelPrefix,
       saving,
       showCoordinateFields,
+      showPhoneField,
+      showRecipientNameField,
       t,
     ]
   )
 
   return (
     <div className="space-y-4">
-      {!hideAddButton && hasAddresses ? (
+      {!readOnly && !hideAddButton && hasAddresses ? (
         <div className="flex justify-end">
           <Button
             type="button"
@@ -549,13 +613,14 @@ export function AddressTiles<C = unknown>({
       {hasAddresses ? (
         <div className={gridClassName}>
           {addresses.map((address) => {
-            if (isFormOpen && editingId === address.id) {
+            if (!readOnly && isFormOpen && editingId === address.id) {
               return renderFormTile(`form-${address.id}`)
             }
             const isDeleting = deletingId === address.id
             return (
               <div
                 key={address.id}
+                data-testid="address-tile"
                 className="group rounded-lg border border-border/70 bg-card p-4 text-sm transition hover:border-border"
               >
                 <div className="flex items-start justify-between gap-2">
@@ -572,16 +637,25 @@ export function AddressTiles<C = unknown>({
                     </div>
                     {address.purpose ? (
                       <p className="text-xs text-muted-foreground">
-                        {address.purpose}
+                        {addressTypes.find((option) => option.value === address.purpose)?.label ?? address.purpose}
                       </p>
                     ) : null}
                     <AddressView address={address} format={format} className="text-sm text-foreground" />
+                    {(showRecipientNameField && address.recipientName) || (showPhoneField && address.phone) ? (
+                      <p className="wrap-anywhere text-xs text-muted-foreground" data-testid="address-contact">
+                        {[
+                          showRecipientNameField ? address.recipientName : null,
+                          showPhoneField ? address.phone : null,
+                        ].filter(Boolean).join(' · ')}
+                      </p>
+                    ) : null}
                   </div>
-                  <div className="flex items-center gap-1 opacity-100 md:opacity-0 transition-opacity md:group-hover:opacity-100 focus-within:opacity-100">
+                  {!readOnly ? <div className="flex items-center gap-1 opacity-100 md:opacity-0 transition-opacity md:group-hover:opacity-100 focus-within:opacity-100">
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon"
+                      aria-label={label('editAction', 'Edit address')}
                       onClick={() => handleEdit(address)}
                       disabled={disableActions}
                     >
@@ -591,6 +665,7 @@ export function AddressTiles<C = unknown>({
                       type="button"
                       variant="ghost"
                       size="icon"
+                      aria-label={label('deleteAction', 'Delete address')}
                       onClick={() => handleDelete(address.id)}
                       disabled={disableActions}
                     >
@@ -602,21 +677,21 @@ export function AddressTiles<C = unknown>({
                         <Trash2 className="h-4 w-4" />
                       )}
                     </Button>
-                  </div>
+                  </div> : null}
                 </div>
               </div>
             )
           })}
-          {isFormOpen && !editingId ? renderFormTile('create') : null}
+          {!readOnly && isFormOpen && !editingId ? renderFormTile('create') : null}
         </div>
-      ) : isFormOpen ? (
+      ) : !readOnly && isFormOpen ? (
         <div className={gridClassName}>
           {renderFormTile('create')}
         </div>
       ) : (
         <TabEmptyState
           title={emptyTitle}
-          action={{
+          action={readOnly ? undefined : {
             label: emptyActionLabel,
             onClick: openCreateForm,
             disabled: addDisabled,

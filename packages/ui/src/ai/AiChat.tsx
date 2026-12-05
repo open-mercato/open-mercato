@@ -65,7 +65,7 @@ import {
   type AiUiPartComponentId,
   type AiUiPartRegistry,
 } from './ui-part-registry'
-import { mergeConsecutiveCitationParts } from './citations/merge'
+import { collectMessageCitations } from './citations/merge'
 import {
   useAiChat,
   type AiAgentTaskSnapshot,
@@ -990,7 +990,7 @@ function MessageUiParts({
 }) {
   return (
     <div className="mt-2 flex flex-col gap-2" data-ai-message-ui-parts="">
-      {mergeConsecutiveCitationParts(parts).map((part) => (
+      {collectMessageCitations(parts).map((part) => (
         <AiUiPartRenderer
           key={part.key}
           part={{

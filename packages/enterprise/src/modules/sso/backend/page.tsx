@@ -1,16 +1,21 @@
 'use client'
 
 import React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { useRouter } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { dismissRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { surfaceSsoAdminError } from '../components/surfaceSsoAdminError'
 import Link from 'next/link'
 
 interface SsoConfigRow {
@@ -24,6 +29,7 @@ interface SsoConfigRow {
   organizationId: string
   tenantId: string | null
   createdAt: string
+  updatedAt: string
 }
 
 interface ListResponse {
@@ -43,8 +49,22 @@ export default function SsoConfigListPage() {
   const [data, setData] = React.useState<ListResponse>(fallback)
   const [isLoading, setIsLoading] = React.useState(true)
   const [page, setPage] = React.useState(1)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
+  const [mutatingRowId, setMutatingRowId] = React.useState<string | null>(null)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const { runMutation, retryLastMutation } = useGuardedMutation<Record<string, unknown>>({
+    contextId: 'sso-config-list',
+  })
+  const runMutationWithContext = React.useCallback(
+    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+      return runMutation({
+        operation,
+        mutationPayload,
+        context: { retryLastMutation },
+      })
+    },
+    [retryLastMutation, runMutation],
+  )
 
   const isSuperAdmin = !!data.isSuperAdmin
 
@@ -63,8 +83,10 @@ export default function SsoConfigListPage() {
   }, [page, search])
 
   React.useEffect(() => { fetchData() }, [fetchData])
+  React.useEffect(() => () => { dismissRecordConflict() }, [])
 
   const handleDelete = async (row: SsoConfigRow) => {
+    if (mutatingRowId === row.id) return
     if (row.isActive) {
       flash(t('sso.admin.error.deleteActive', 'Cannot delete an active SSO configuration — deactivate it first'), 'error')
       return
@@ -79,50 +101,76 @@ export default function SsoConfigListPage() {
 
     if (!confirmed) return
 
-    await apiCallOrThrow(`/api/sso/config/${row.id}`, { method: 'DELETE' }, {
-      errorMessage: t('sso.admin.error.deleteFailed', 'Failed to delete SSO configuration'),
-    })
-    flash(t('sso.admin.delete.success', 'SSO configuration deleted'), 'success')
-    fetchData()
+    setMutatingRowId(row.id)
+    try {
+      await runMutationWithContext(
+        () => withScopedApiRequestHeaders(buildOptimisticLockHeader(row.updatedAt), () =>
+          apiCallOrThrow(`/api/sso/config/${row.id}`, { method: 'DELETE' }, {
+            errorMessage: t('sso.admin.error.deleteFailed', 'Failed to delete SSO configuration'),
+          }),
+        ),
+        { id: row.id },
+      )
+      dismissRecordConflict()
+      flash(t('sso.admin.delete.success', 'SSO configuration deleted'), 'success')
+      await fetchData()
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.error.deleteFailed', 'Failed to delete SSO configuration'), { onRefresh: fetchData })
+    } finally {
+      setMutatingRowId(null)
+    }
   }
 
   const handleToggleActivation = async (row: SsoConfigRow) => {
+    if (mutatingRowId === row.id) return
+    setMutatingRowId(row.id)
     try {
-      await apiCallOrThrow(
-        `/api/sso/config/${row.id}/activate`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ active: !row.isActive }),
-        },
-        { errorMessage: t('sso.admin.error.activationFailed', 'Failed to update activation status') },
+      await runMutationWithContext(
+        () => withScopedApiRequestHeaders(buildOptimisticLockHeader(row.updatedAt), () =>
+          apiCallOrThrow(
+            `/api/sso/config/${row.id}/activate`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ active: !row.isActive }),
+            },
+            { errorMessage: t('sso.admin.error.activationFailed', 'Failed to update activation status') },
+          ),
+        ),
+        { id: row.id, active: !row.isActive },
       )
+      dismissRecordConflict()
       flash(
         row.isActive
           ? t('sso.admin.deactivated', 'SSO configuration deactivated')
           : t('sso.admin.activated', 'SSO configuration activated'),
         'success',
       )
-      fetchData()
-    } catch {
-      // apiCallOrThrow already flashes the error
+      await fetchData()
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.error.activationFailed', 'Failed to update activation status'), { onRefresh: fetchData })
+    } finally {
+      setMutatingRowId(null)
     }
   }
 
   const handleTestConnection = async (row: SsoConfigRow) => {
     try {
-      const call = await apiCallOrThrow<{ ok: boolean; error?: string }>(
-        `/api/sso/config/${row.id}/test`,
-        { method: 'POST' },
-        { errorMessage: t('sso.admin.error.testFailed', 'Connection test failed') },
+      const call = await runMutationWithContext(
+        () => apiCallOrThrow<{ ok: boolean; error?: string }>(
+          `/api/sso/config/${row.id}/test`,
+          { method: 'POST' },
+          { errorMessage: t('sso.admin.error.testFailed', 'Connection test failed') },
+        ),
+        { id: row.id },
       )
       if (call.result?.ok) {
         flash(t('sso.admin.test.success', 'Discovery successful — issuer is reachable'), 'success')
       } else {
         flash(call.result?.error || t('sso.admin.test.failed', 'Discovery failed'), 'error')
       }
-    } catch {
-      // apiCallOrThrow already flashes the error
+    } catch (err) {
+      surfaceSsoAdminError(err, t, t('sso.admin.error.testFailed', 'Connection test failed'))
     }
   }
 

@@ -202,6 +202,7 @@ The file is the `EvalSetManifest` minus generated ids, plus authoring convenienc
 - Running a file needs **no** `AgentEvalCase` rows. Replay resolves everything from the manifest. The UI renders a file case run with its manifest name and a "file case" badge, without a link to a case detail page.
 - **Import** (`POST /eval-sets/import`, command `agent_orchestrator.evalSets.import`): materializes the file into rows so the cases become editable in the UI. Cases are written with `sourceType: 'file'` (the varchar(20) accepts it, and the TS union widens additively) and `sourceId` = the deterministic id. They are `status: 'draft'` unless `approve: true`, which stamps `approvedByUserId` with the caller. Assertions are upserted by `(org, appliesTo=agentId, key)`. Undo soft-deletes the cases created by the command and restores the assertion configs it overwrote.
 - **Export** (`GET /eval-sets/:version/export?agentDefinitionId=`): returns a manifest (or the current DB state when `version=current`) as a file. Round trip: export → `--cases` produces the same hash, except when export rewrites a judge `gate` to `warn` or drops undeclared assertion refs (see the 2026-10-30 changelog).
+- **Concurrent case edits** (#11437): the Evaluation tab requests current database exports with an optional ISO UTC `updatedAt` on each case. API clients can request this with `includeCaseVersions=true`, and the CLI with `--include-case-versions true`. An import that would overwrite an existing case with a mismatched version rejects the entire file with HTTP 409 and the conflict keys, before changing cases or assertions. The import dialog and CLI show the keys and ask the operator to reconcile against a fresh export. Files without versions keep existing behavior. Importing a case missing from the target still creates it. Assertion upserts retain their existing semantics.
 - Location convention, documented and not auto-discovered: `agents/<id>/evals/*.json` for file agents and `<module>/evals/<agentId>/*.json` for code agents. No generator change, so no new auto-discovery contract.
 
 ### Reproducibility (d)
@@ -220,6 +221,7 @@ export function withToolReplayContext<T>(ctx: ToolReplayContext, fn: () => Promi
 - `argsKey = canonicalInputKey(args)`. `strict` matches `(toolName, argsKey, occurrence)`. `ordered` matches the n-th call of `toolName` regardless of args, for inputs that carry generated ids.
 - A miss with `onMiss: 'error'` throws `tool_fixture_missing`, which errors the case run (never a silent live call). `onMiss: 'live'` runs the real tool and flags the case `toolMode: 'mixed'` in the report.
 - Replay never invokes a handler. This is safe for AO because its agents are read-only, and the wrapper refuses replay for `isMutation` tools as defence in depth.
+- Tool fixtures and per-case mocks retain the live tool's `requiredFeatures` check before lookup. A denied call reports `tool_replay_forbidden` and errors the case even when the SDK catches tool errors or live fallback is enabled.
 - **Record (A-3):** `eval … --record <dir>` records tool fixtures and ordered model-call fixtures at `<dir>/<agentId>/<caseKey>.<trialIndex>.model.json`. A generic async-scoped model-factory override lives in ai-assistant; enterprise owns fixture storage and replay. Calls are captured at the SDK model boundary, so structured output and tool loops run their normal validation on replay. Failed/incomplete provider recordings are rejected.
 - **Replay (A-3):** `--replay <dir>` retains tool-only semantics. Add `--offline true` to replay both models and tools without credentials or live fallback. `fixtures.model` also opts into model replay. Validate agent/case/trial identity, input and request fingerprints (including strict response schema, tools and settings); reject unused and missing calls. Bind across the whole case, including synchronous judge scoring. Recorded tool outputs encapsulate nested inference and delegation; those child calls are not recorded again or executed on replay. Reject OpenCode dispatch before execution. Files are CLI-only, limited to 5 MiB, validated, contained beneath their fixture directory and atomically written as mode 0600. Offline does not remove database/storage requirements. Raw tenant content is sensitive.
 - **Best-effort export from a stored run:** `--fixtures-from-run <runId>` reads `agent_tool_calls`. It marks a fixture `fidelity: 'summary'` when the stored response is a redacted or truncated summary, and replay of such a fixture produces a report warning.
@@ -373,7 +375,7 @@ type EvalReport = {
 | `--min-pass-score <0..1>` | Narrowing threshold (the caller policy that `runEvalGate` deliberately does not own) |
 | `--tenant`/`--org` | Unchanged; fall back to `OM_EVAL_TENANT_ID`/`OM_EVAL_ORG_ID` (Q4) |
 
-Also new: `mercato agent_orchestrator eval-set export|validate`. `export --agent --snapshot <v|current> --out <file>` writes a set file. `validate --file <path>` checks the schema and scorer configs offline and exits 0/2.
+Also new: `mercato agent_orchestrator eval-set export|validate|import`. `export --agent --snapshot <v|current> --out <file>` writes a set file. `validate --file <path>` checks the schema and scorer configs offline and exits 0/2. `import <file> --agent --tenant --org [--approve true --user <userId>]` (added 2026-12-01, gap C-8) validates the file, refuses a file for another agent, and runs `agent_orchestrator.evalSets.import` for that organization; it exits 0, 2 (usage, invalid file, 422) or 1 (unexpected failure). `--approve true` needs `--user` (or `OM_EVAL_USER_ID`) so the approver is recorded.
 
 ## Internationalization (i18n)
 
@@ -391,6 +393,10 @@ Eval run detail (`backend/eval-runs/[id]/page.tsx`):
 - `StatusBadge` variants for "Flaky" (`warning`) and "File case" (`neutral`). The "dataset drift" `Alert` (`variant="warning"`) appears when the baseline manifest hash differs under the same label.
 - No new page. Start-run dialog: an optional "Snapshot" `Select` (latest / previous hashes from this agent's runs). The dialog keeps its `Cmd/Ctrl+Enter` submit and `Escape` cancel.
 
+Agent detail Evaluation tab, Cases section (added 2026-12-01, gap C-8):
+- "Export" menu (JSON / YAML) downloads `GET /eval-sets/current/export` through `apiCall` and a Blob. It is visible only with `eval.export`; downgraded judge assertions from `x-om-eval-set-downgraded` are named in a warning flash.
+- "Import" dialog takes an uploaded `.json`/`.yaml`/`.yml` file or pasted text, with an "Approve imported cases" checkbox, and posts to `POST /eval-sets/import` through `useGuardedMutation`. A file for another agent is refused before sending, a 422 lists its field-level issues, and success flashes the created/updated/unchanged counts and reloads cases and assertions. `Cmd/Ctrl+Enter` submits, `Escape` cancels. The tab itself already requires `eval.manage`.
+
 ### Frontend Architecture Contract (delta only)
 - **Server/Client:** the existing client page gains one menu. No new `"use client"` file.
 - **Blob guardrail:** the renderers live server-side (API route), so no report code ships to the client.
@@ -407,6 +413,10 @@ Eval run detail (`backend/eval-runs/[id]/page.tsx`):
 | `--offline true` with `--replay <dir>` (or per-case `fixtures.model`) | A-3 | Async-scoped offline model replay; no process-global scripted provider |
 
 ## Migration & Backward Compatibility
+
+The replay decision seam accepts an optional `authorized` flag; existing callers retain their signature. The AI tool adapter supplies the wildcard-aware feature decision for every invocation. The additive `forbidden` miss reason and `tool_replay_forbidden` error code let eval consumers fail denied cases without changing fixture files, HTTP APIs, or storage. Existing authorized replays need no migration.
+
+The opt-in per-case `updatedAt` on current database exports is import metadata. API and CLI default exports remain compatible with older readers. It is omitted from content hashes and historical pinned exports. Existing version 1 files remain valid and need no migration. Use the updated CLI or server to import newly exported versioned files; older strict parsers do not recognize this field. Coverage exercises JSON/YAML export parsing, stale and current imports, CLI reporting and the browser import dialog.
 
 Checked against `BACKWARD_COMPATIBILITY.md`:
 
@@ -591,6 +601,15 @@ None. One ask-first item (generated descriptor field) is open; the YAML dependen
 
 ## Changelog
 
+- **2026-12-02** Add atomic conflict reporting to live eval-set export and import for cases edited after export (#11437).
+
+### 2026-12-01
+- Gap C-8 (PR #9648 audit, row 25): eval-set import and export are now reachable without the API. The agent Evaluation tab's Cases section gains an Export menu (JSON/YAML, `eval.export`) and an Import dialog (file or pasted text, optional approve, 422 issue list); the CLI gains `eval-set import`. No API, DB, ACL or event changes. Coverage: `cli-eval-set.test.ts`, `eval-set-import-ui.test.ts`, `TC-AGENT-EVAL-SET-003`.
+
+### 2026-11-19
+
+- #8922: enforce tool feature grants before replay/mock lookup and propagate forbidden replay misses to eval case failure, including SDK-caught errors and live fallback. Regression coverage spans the AI adapter and enterprise eval consumer.
+
 ### 2026-10-21
 - Initial specification. Motivated by content-validation use cases, generalized to all AO agents. Code facts recorded: the CLI prints only a summary; `evalSetVersion` is free text and replays read live, editable rows; replayed judge results lack `evalCaseRunId`, so they never reach the suite summary, and the judge does not receive `expected`; the scripted provider scripts tool calls but tools still execute live; there are no model temperature/seed settings for agents; the registry holds 22 scorer definitions (text 4, structured 4, tools 4, economics 3, agent 6, judge 1), while the workbench spec says 21.
 - 2026-10-21 — cross-spec consistency pass: model settings aligned to the single OSS contract in the chat-tracing spec §6 (`modelSettings: AiAgentCallSettings` on definitions, forwarded from AO `defineAgent` to `defineAiAgent`; call-time `callSettings`; the eval override travels as `AgentRunCtx.callSettings` instead of an ad-hoc `evalOverrides`; `EvalGateInput.modelSettings` renamed `callSettings`); `honored` read from the observability spec's `gen_ai.request.*` span attributes; shared AO migration policy stated, `agent_eval_set_snapshots` listed in the roadmap's next-re-squash list; scorer count note (23 with the integrity spec's `guardrail_check`); `appropriate_abstention` rubric positioned against the integrity `abstain_or_review` rule; linked sibling specs and the roadmap.
@@ -645,3 +664,4 @@ Existing CLI invocations keep live model behavior unless `--offline true` or `fi
 - **2026-11-17 A-4:** hand-written per-case tool mocks extend §(d) tool replay; see [`2026-11-17-eval-case-tool-mocks.md`](./2026-11-17-eval-case-tool-mocks.md).
 - **2026-11-18 A-3 mixed model fixtures:** without `--offline true`, `fixtures.model` replays the model per case. Cases without it run live, and `summary.__evalRun.modelMode` records `mixed`; the report environment keeps its `live | scripted` enum and shows `live`. `--offline true` stays strict. `--repeat` above 1 with any `fixtures.model` case exits 2 unless `--record`/`--replay <dir>` supplies per-trial files.
 - **2026-11-18 judge-gate rule:** the file refusal of a judge `gate` is no longer called an "existing invariant". Database rows may carry it for manual runs (`judgeMayGate`). The round-trip claim now names the two exceptions. Docs only.
+- **2026-12-01 C-9 rubric library:** file-agent rubric files are delivered as specified: `agents/<id>/rubrics/<key>.json` (primaries and sub-agents) is emitted by `yarn generate` as optional `evalRubrics` on `FileAgentDescriptor`, validated at load with `parseAgentEvalRubrics` and registered with `registerAgentRubrics`; an invalid rubric keeps the agent from registering. Rubric files are baked into `sourceFiles` as not-in-context files, so they show in the Files tab and leave the agent version hash unchanged (eval manifests already freeze the resolved rubric). `GET /eval-scorers` rubric entries gain an additive `rubric` field with the full rubric, and the assertion form's `rubricRef` field becomes a picker by title with a read-only preview of the wording, evaluation steps and scoring. Admin-authored (database) rubrics remain out of scope.
