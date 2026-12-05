@@ -1,8 +1,10 @@
 import type { ValidateCredentialsResult } from '@open-mercato/core/modules/communication_channels/lib/adapter'
-import { imapCredentialsSchema } from './credentials'
+import { imapCredentialsSchema, type ImapChannelState } from './credentials'
 import {
   credentialsToConnection,
   getImapClient,
+  type ImapClient,
+  type ImapConnectionOptions,
 } from './imap-client'
 import {
   credentialsToSmtpConnection,
@@ -10,6 +12,7 @@ import {
 } from './smtp-client'
 import { INSECURE_TRANSPORT_MESSAGE, isInsecureTransportAllowed } from './transport'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('channel_imap')
 
@@ -19,11 +22,14 @@ const logger = createLogger('channel_imap')
  * Strategy:
  *   1. Zod-parse the credential payload — returns shape errors first.
  *   2. Open IMAP, capture capabilities, log out.
- *   3. Run SMTP `verify` (extends EHLO, optional STARTTLS, AUTH LOGIN ping).
+ *   3. Read the INBOX cursor, so the first poll already covers mail received
+ *      after the connect.
+ *   4. Run SMTP `verify` (extends EHLO, optional STARTTLS, AUTH LOGIN ping).
  *
  * Returns `{ ok: false, errors }` with field-level messages so the hub can pass
  * them straight to `createCrudFormError` and the CrudForm inline-highlights the
  * offending input. Returns `{ ok: true }` only when both servers accept the login.
+ * A cursor that cannot be read does not fail validation.
  */
 
 export async function validateImapCredentials(
@@ -71,6 +77,8 @@ export async function validateImapCredentials(
     }
   }
 
+  const initialChannelState = await readInboxCursor(imap, credentialsToConnection(credentials))
+
   try {
     await smtp.verify(credentialsToSmtpConnection(credentials))
   } catch (error) {
@@ -82,7 +90,27 @@ export async function validateImapCredentials(
     }
   }
 
-  return { ok: true }
+  return { ok: true, ...(initialChannelState ? { initialChannelState } : {}) }
+}
+
+async function readInboxCursor(
+  imap: ImapClient,
+  connection: ImapConnectionOptions,
+): Promise<ImapChannelState | undefined> {
+  try {
+    const { uidValidity, uidNext } = await imap.selectInbox(connection)
+    if (uidNext === undefined) {
+      logger.warn('INBOX reported no UIDNEXT at connect; mail received before the first poll will be skipped')
+      return undefined
+    }
+    return { ...(uidValidity === undefined ? {} : { uidValidity }), uidNext, lastFolder: 'INBOX' }
+  } catch (error) {
+    logger.warn('Could not read the INBOX cursor at connect; mail received before the first poll will be skipped', {
+      err: error,
+    })
+    getTelemetryRuntime()?.reportError(error, { module: 'channel_imap', code: 'channel_imap.connect_cursor_failed' })
+    return undefined
+  }
 }
 
 function classifyAuthError(error: unknown, fallback: string): string {

@@ -4,6 +4,7 @@ import { Organization } from '@open-mercato/core/modules/directory/data/entities
 import { decryptWithAesGcm, hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import type { RotationProtectionService, RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 
 // Register mock entity IDs for the test
 registerEntityIds({
@@ -98,6 +99,8 @@ const accessLogMetadata = {
     },
   },
 }
+
+const TenantDataEncryptionServiceMock = TenantDataEncryptionService as unknown as jest.Mock
 
 describe('entities rotate-encryption-key CLI', () => {
   let cli: Array<{ command: string; run: (args: string[]) => Promise<void> }>
@@ -228,6 +231,31 @@ describe('entities rotate-encryption-key CLI', () => {
     expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(true)
     expect(previous.createTenantDek).not.toHaveBeenCalled()
     expect(target.createTenantDek).not.toHaveBeenCalled()
+    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kms: target, strictProvider: true }))
+  })
+
+  it('builds a strictProvider service on the configured provider for an unprotected rotation (D41)', async () => {
+    singleMapFixture()
+    execute.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+    await cli.find(command => command.command === 'rotate-encryption-key')!.run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1'])
+    expect(TenantDataEncryptionServiceMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ strictProvider: true, isolatedKeyCache: false }))
+  })
+
+  it('aborts without overwriting a sealed row when the key is lost mid-run under plaintext (D41)', async () => {
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    try {
+      singleMapFixture()
+      const previous = { isHealthy: () => true, getTenantDek: jest.fn(async (tenantId: string) => ({ tenantId, key: 'vault-source-fixture-key', fetchedAt: 0 })), createTenantDek: jest.fn() }
+      const target = { isHealthy: () => true, getTenantDek: jest.fn(async (tenantId: string) => ({ tenantId, key: 'target-fixture-key', fetchedAt: 0 })), createTenantDek: jest.fn() }
+      mockProtectionService = { protect: async (_context, operation) => { await operation({ kms: target, previousKms: previous }) } }
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'row-1', resource_id: shapeValidCiphertext('old'), context_json: null }])
+      ;(decryptWithAesGcm as jest.Mock).mockReturnValueOnce('retained logical value')
+      encryptEntityPayload.mockRejectedValueOnce(Object.assign(new Error('[internal] encryption unavailable'), { status: 503 }))
+      await expect(cli.find(command => command.command === 'rotate-encryption-key')!.run(['--tenant', 'tenant-1', '--org', 'org-1'])).rejects.toBeDefined()
+      expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(false)
+    } finally {
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    }
   })
 
   it.each([

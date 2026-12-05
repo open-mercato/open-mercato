@@ -5,7 +5,7 @@ import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { QuoteValiditySettings } from '../../data/validators'
 import { DEFAULT_QUOTE_VALID_FOR_DAYS, normalizeQuoteValidityDays, resolveDefaultValidForDays } from '../../lib/quoteValidity'
 
@@ -43,7 +43,7 @@ export function useQuoteSendDefaults(documentId: string | null, validUntil: stri
       setSendOpen(true)
     } catch (error) {
       if (version === requestVersion.current && identity === currentIdentity.current) {
-        getTelemetryRuntime()?.reportError(error, { module: 'sales', code: 'sales.quote_send_defaults_load_failed' })
+        reportTelemetryError(error, { module: 'sales', code: 'sales.quote_send_defaults_load_failed' })
         flash(t('sales.settings.errors.load_failed', 'Failed to load sales settings'), 'error')
       }
     } finally {
