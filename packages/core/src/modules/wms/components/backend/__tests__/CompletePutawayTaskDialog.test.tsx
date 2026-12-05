@@ -238,7 +238,7 @@ describe('CompletePutawayTaskDialog', () => {
     expect(mockApiCall.mock.calls[1][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshUpdatedAt)
   })
 
-  it('translates a server error code and marks the confirmed quantity field instead of flashing the raw code', async () => {
+  it('translates a server-side quantity rejection for a stale task view and marks the confirmed quantity field', async () => {
     const { flash } = jest.requireMock('@open-mercato/ui/backend/FlashMessages') as { flash: jest.Mock }
     const { raiseCrudError } = jest.requireMock('@open-mercato/ui/backend/utils/serverErrors') as {
       raiseCrudError: jest.Mock
@@ -267,9 +267,10 @@ describe('CompletePutawayTaskDialog', () => {
     )
 
     const quantityInput = screen.getByTestId('complete-putaway-qty')
-    fireEvent.change(quantityInput, { target: { value: '8' } })
+    fireEvent.change(quantityInput, { target: { value: '4' } })
     fireEvent.click(screen.getByTestId('complete-putaway-submit'))
 
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(flash).toHaveBeenCalledWith(expectedMessage, 'error'))
     expect(flash).not.toHaveBeenCalledWith('putaway_quantity_exceeds_task', 'error')
     expect(await screen.findByText(expectedMessage)).toBeTruthy()

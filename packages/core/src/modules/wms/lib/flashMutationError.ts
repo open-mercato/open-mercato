@@ -34,23 +34,6 @@ const FORBIDDEN_FEATURE_MESSAGE_FALLBACKS: Record<string, string> = {
   'wms.import': "You don't have permission to import inventory.",
 }
 
-const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
-  lot_required: {
-    key: 'wms.backend.inventory.receive.errors.lotRequired',
-    fallback: 'Lot number is required for this variant.',
-  },
-  serial_required: {
-    key: 'wms.backend.inventory.receive.errors.serialRequired',
-    fallback: 'Serial number is required for this variant.',
-  },
-}
-
-function resolveErrorCodeMessage(rawMessage: string, t?: TranslateFn): string | null {
-  const entry = ERROR_CODE_MESSAGES[rawMessage]
-  if (!entry) return null
-  return t ? t(entry.key, entry.fallback) : entry.fallback
-}
-
 /**
  * Maps WMS command error codes (the `error` field of the response body, copied
  * onto the thrown error by `raiseCrudError`) to translated operator messages so
@@ -85,6 +68,10 @@ const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
     key: 'wms.errors.codes.lifecycleFieldForbidden',
     fallback: 'Status and assignee can only be changed with the dedicated putaway actions.',
   },
+  lot_required: {
+    key: 'wms.backend.inventory.receive.errors.lotRequired',
+    fallback: 'Lot number is required for this variant.',
+  },
   putaway_complete_quantity_conflict: {
     key: 'wms.errors.codes.putawayCompleteQuantityConflict',
     fallback: 'This putaway task was already completed with a different quantity. Refresh the list and check the task.',
@@ -101,6 +88,16 @@ const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
     key: 'wms.errors.codes.putawayQuantityExceedsTask',
     fallback: 'The confirmed quantity exceeds the open quantity of this putaway task.',
   },
+  serial_required: {
+    key: 'wms.backend.inventory.receive.errors.serialRequired',
+    fallback: 'Serial number is required for this variant.',
+  },
+}
+
+function resolveErrorCodeMessage(code: string, t?: TranslateFn): string | null {
+  if (!Object.prototype.hasOwnProperty.call(ERROR_CODE_MESSAGES, code)) return null
+  const entry = ERROR_CODE_MESSAGES[code]
+  return t ? t(entry.key, entry.fallback) : entry.fallback
 }
 
 /** Returns the WMS error code carried by a `raiseCrudError`-shaped error, if any. */
@@ -113,9 +110,7 @@ export function readWmsErrorCode(error: unknown): string | null {
 /** Resolves a translated message for a known WMS error code, or `null`. */
 export function resolveWmsErrorCodeMessage(error: unknown, t?: TranslateFn): string | null {
   const code = readWmsErrorCode(error)
-  if (!code || !Object.prototype.hasOwnProperty.call(ERROR_CODE_MESSAGES, code)) return null
-  const entry = ERROR_CODE_MESSAGES[code]
-  return t ? t(entry.key, entry.fallback) : entry.fallback
+  return code ? resolveErrorCodeMessage(code, t) : null
 }
 
 /**
