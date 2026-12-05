@@ -20,6 +20,8 @@ import {
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { readRequestCost } from '@open-mercato/core/helpers/integration/requestBudget'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 
 type AggregateStage = {
@@ -29,9 +31,15 @@ type AggregateStage = {
   byCurrency: Array<{ currency: string; totalExact: string; count: number }>
 }
 
-async function getJson<T>(request: APIRequestContext, token: string, path: string): Promise<T> {
+async function getJson<T>(request: APIRequestContext, token: string, path: string, measureCost = false): Promise<T> {
   const response = await apiRequest(request, 'GET', path, { token })
   expect(response.status(), path).toBe(200)
+  if (measureCost && parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true) {
+    const cost = readRequestCost(response)
+    expect(cost?.statements).toBeGreaterThan(0)
+    const endpoint = path.split('?')[0]
+    console.info(`TC-CRM-8385 request cost ${endpoint}: ${JSON.stringify(cost)}`)
+  }
   return await readJsonSafe(response) as T
 }
 
@@ -91,21 +99,21 @@ test('TC-CRM-8385: deal stages match the list for tree and attention filters', a
       root: { type: 'group', id: randomUUID(), combinator: 'and', children: [dealIdRule(randomUUID())] },
     })
 
-    const cases: Array<{ filters: Record<string, string>; ids: string[]; value: string }> = [
+    const cases: Array<{ filters: Record<string, string>; ids: string[]; value: string; measureCost?: boolean }> = [
       { filters: {}, ids: dealIds, value: '150.15' },
       { filters: tree, ids: [firstOverdue, current], value: '50.05' },
       { filters: { ...tree, companyId }, ids: [firstOverdue], value: '10.01' },
       { filters: { needsAttention: 'true', isStuck: 'true' }, ids: [firstOverdue, secondOverdue, stuck], value: '110.11' },
-      { filters: { ...tree, needsAttention: 'true' }, ids: [firstOverdue], value: '10.01' },
+      { filters: { ...tree, needsAttention: 'true' }, ids: [firstOverdue], value: '10.01', measureCost: true },
       { filters: noMatch, ids: [], value: '0' },
     ]
 
-    for (const { filters, ids, value } of cases) {
+    for (const { filters, ids, value, measureCost } of cases) {
       const params = new URLSearchParams({ ...filters, pipelineId })
-      const list = await getJson<{ items: Array<{ id: string }> }>(request, token, `${dealsPath}?${params}`)
+      const list = await getJson<{ items: Array<{ id: string }> }>(request, token, `${dealsPath}?${params}`, measureCost)
       expect(list.items.map(({ id }) => id).sort()).toEqual([...ids].sort())
 
-      const aggregate = await getJson<{ perStage: AggregateStage[] }>(request, token, `${dealsPath}/aggregate?${params}`)
+      const aggregate = await getJson<{ perStage: AggregateStage[] }>(request, token, `${dealsPath}/aggregate?${params}`, measureCost)
       expect(aggregate.perStage).toEqual(ids.length ? [expect.objectContaining({
         stageId,
         count: ids.length,
