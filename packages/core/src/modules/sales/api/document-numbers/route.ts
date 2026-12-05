@@ -92,7 +92,7 @@ export async function POST(req: Request) {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
     })
-    if (organization === null) throw forbidden()
+    if (organization === null) throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
     await ensureKindPermission(ctx, input, translate)
 
     const generator = ctx.container.resolve('salesDocumentNumberGenerator') as SalesDocumentNumberGenerator

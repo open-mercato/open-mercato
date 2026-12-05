@@ -611,4 +611,4 @@ STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up]
 
 ## #10338 (2026-11-25)
 
-STABLE org targets. Bridges allow unauthorized access. Waiver due. [Upgrade](UPGRADE_NOTES.md).
+STABLE scoped organization targets now get checked without an authenticated actor, and non-string values return 400. Sales numbering checks tenant membership before allocation, and CRM masks organization denials with a localized 404. See [#10543](#2026-11-27--staff-and-organization-boundaries-10503-10543) for the existing authenticated grant check. A bridge would preserve unauthorized access. [@kmrosiek acknowledged the waiver](https://github.com/open-mercato/open-mercato/pull/10585#pullrequestreview-6206695416). [Upgrade](UPGRADE_NOTES.md#scoped-api-organization-authorization-10338).

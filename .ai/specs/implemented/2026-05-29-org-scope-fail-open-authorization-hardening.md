@@ -192,7 +192,7 @@ None. (Q3-a: no feature flag; ship fail-closed.)
 
 ### Migration & Backward Compatibility
 
-The scoped payload helpers now authorize explicit organization targets (#10338). Sales numbering also validates the tenant and evaluates both permissions in the target scope. The emergency security exception is proposed for this STABLE behavior because a bridge would retain the unauthorized operation. Named human maintainer acknowledgement remains pending.
+The scoped payload helpers extend the authenticated explicit-target authorization introduced in #10543 to contexts without an authenticated actor and reject non-string organization values (#10338). Sales numbering validates tenant membership and evaluates both permissions in the target scope. Customer routes preserve their masked 404 contract with localized errors. A compatibility bridge would retain the unauthorized operation. [@kmrosiek acknowledged the Emergency Security Exception](https://github.com/open-mercato/open-mercato/pull/10585#pullrequestreview-6206695416).
 
 Clients should omit the override for the current organization or supply an authorized target. Custom routes should supply trusted request scope and retain their downstream command guards. Record updates with a masked not-found contract can supply `organizationForbiddenError` to preserve that response. Operators should review organization and sales numbering grants used by integrations. See [client and operator migration instructions](../../../UPGRADE_NOTES.md#scoped-api-organization-authorization-10338).
 
