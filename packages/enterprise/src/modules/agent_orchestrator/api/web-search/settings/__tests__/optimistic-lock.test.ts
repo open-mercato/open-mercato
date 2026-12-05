@@ -5,6 +5,7 @@ import { createModuleConfigService } from '@open-mercato/core/modules/configs/li
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME } from '../../../../lib/webSearch/policy'
+import * as secretStorage from '../../../../lib/webSearch/secretStorage'
 import { GET, PUT } from '../route'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
@@ -97,6 +98,18 @@ describe('web-search settings optimistic lock (#11736)', () => {
     await expect(stale.json()).resolves.toMatchObject({ code: 'optimistic_lock_conflict', expectedUpdatedAt: loaded })
     expect(flush).not.toHaveBeenCalled()
     expect(storedValue()).toMatchObject({ softDeadlineMs: 4000, hardDeadlineMs: 61000 })
+  })
+
+  it('rejects a stale save before preparing stored credentials', async () => {
+    makeFixture()
+    expect((await save({ softDeadlineMs: 4000 })).status).toBe(200)
+    const prepareSecrets = jest.spyOn(secretStorage, 'encryptAdapterSecrets')
+    try {
+      expect((await save({ hardDeadlineMs: 61000 }, NOT_YET_SAVED_VERSION)).status).toBe(409)
+      expect(prepareSecrets).not.toHaveBeenCalled()
+    } finally {
+      prepareSecrets.mockRestore()
+    }
   })
 
   it('accepts consecutive saves that carry the returned version', async () => {

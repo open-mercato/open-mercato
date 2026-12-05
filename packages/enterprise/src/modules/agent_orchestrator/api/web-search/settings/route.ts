@@ -30,6 +30,7 @@ import {
 import { invalidateWebSearchHealthCache } from '../../../lib/webSearch/healthCache'
 import { adapterSecretFields, canEncryptSecrets, describeSecretsWithoutKey, encryptAdapterSecrets } from '../../../lib/webSearch/secretStorage'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { hostCapabilitiesFor } from '../../../lib/webSearch/registry'
 import { agentOrchestratorTag } from '../../openapi'
 
@@ -98,6 +99,10 @@ async function readVersionForResponse(container: AwilixContainer, tenantId: stri
     const service = container.resolve('moduleConfigService') as ModuleConfigServiceLike
     return await readTenantVersion(service, tenantId)
   } catch (err) {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.web_search_settings_version_read_failed',
+    })
     logger.warn('Could not read the web-search settings version', { tenantId, err })
     return null
   }
@@ -228,10 +233,24 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Module configuration store is unavailable' }, { status: 503 })
   }
 
+  const lockTarget = {
+    resourceKind: 'agent_orchestrator.web_search_settings',
+    resourceId: auth.tenantId,
+    request: req,
+  }
+  try {
+    await enforceCommandOptimisticLockWithGuards(container, {
+      ...lockTarget,
+      current: await readTenantVersion(service, auth.tenantId),
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
+  }
+
   // Secrets are never sent to the browser, so the client echoes a placeholder
   // back for any it did not change. Restore those from what is already stored,
   // or a save from the settings form would wipe every key it was not shown.
-  await dropCachedSettings(service, auth.tenantId)
   const current = await resolveWebSearchSettings(container, auth.tenantId)
   const registry = loadRegistry(container)
   const incomingOptions = (parsed.data.adapterOptions ?? {}) as Record<string, Record<string, unknown>>
@@ -309,10 +328,8 @@ export async function PUT(req: Request) {
 
   try {
     await enforceCommandOptimisticLockWithGuards(container, {
-      resourceKind: 'agent_orchestrator.web_search_settings',
-      resourceId: auth.tenantId,
+      ...lockTarget,
       current: await readTenantVersion(service, auth.tenantId),
-      request: req,
     })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })

@@ -1,6 +1,17 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  createOrganizationFixture,
+  createRoleFixture,
+  createUserFixture,
+  deleteOrganizationIfExists,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 type Settings = {
   policy: { softDeadlineMs: number; hardDeadlineMs: number }
@@ -29,12 +40,43 @@ function saveSettings(request: APIRequestContext, token: string, data: Partial<S
  */
 test.describe('TC-AGENT-WEBSEARCH-001: web-search settings reject stale saves', () => {
   test('a stale save answers 409 and keeps the other admin’s change', async ({ request }) => {
-    let token: string | null = null
-    let original: Settings['policy'] | null = null
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const stamp = randomUUID()
+    let tenantId: string | null = null
+    let organizationId: string | null = null
+    let roleId: string | null = null
+    let userId: string | null = null
 
     try {
-      token = await getAuthToken(request, 'admin')
-      original = (await readSettings(request, token)).policy
+      const tenant = await apiRequest(request, 'POST', '/api/directory/tenants', {
+        token: superadminToken,
+        data: { name: `QA Web Search ${stamp}` },
+      })
+      expect(tenant.status()).toBe(201)
+      tenantId = expectId((await readJsonSafe<{ id?: string }>(tenant))?.id, 'Tenant fixture ID')
+      organizationId = await createOrganizationFixture(request, superadminToken, {
+        name: `QA Web Search ${stamp}`,
+        tenantId,
+      })
+      roleId = await createRoleFixture(request, superadminToken, {
+        name: `qa-web-search-${stamp}`,
+        tenantId,
+      })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: ['agent_orchestrator.agents.view', 'agent_orchestrator.agents.manage'],
+        organizations: [organizationId],
+      })
+      const email = `qa-web-search-${stamp}@test.invalid`
+      const password = `Qa1!${stamp}`
+      userId = await createUserFixture(request, superadminToken, {
+        email,
+        password,
+        organizationId,
+        roles: [roleId],
+      })
+      const token = await getAuthToken(request, email, password)
+      expect((await readSettings(request, token)).updatedAt).toBeNull()
 
       const seed = await saveSettings(request, token, { softDeadlineMs: 4000, hardDeadlineMs: 60000 })
       expect(seed.status(), 'unversioned save keeps last-write-wins').toBe(200)
@@ -58,11 +100,18 @@ test.describe('TC-AGENT-WEBSEARCH-001: web-search settings reject stale saves', 
       const retry = await saveSettings(request, token, { softDeadlineMs: 5000 }, after.updatedAt as string)
       expect(retry.status(), 'saving with the refreshed version succeeds').toBe(200)
     } finally {
-      if (token && original) {
-        await saveSettings(request, token, {
-          softDeadlineMs: original.softDeadlineMs,
-          hardDeadlineMs: original.hardDeadlineMs,
-        }).catch(() => undefined)
+      await deleteUserIfExists(request, superadminToken, userId)
+      await deleteRoleIfExists(request, superadminToken, roleId)
+      await deleteOrganizationIfExists(request, superadminToken, organizationId)
+      if (tenantId) {
+        const deleted = await apiRequest(request, 'DELETE', `/api/directory/tenants?id=${encodeURIComponent(tenantId)}`, {
+          token: superadminToken,
+        })
+        expect(deleted.ok(), 'DELETE tenant fixture should succeed').toBeTruthy()
+        await withClient((client) => client.query(
+          'delete from module_configs where tenant_id = $1 and module_id = $2 and name = $3',
+          [tenantId, 'agent_orchestrator', 'web_search'],
+        ))
       }
     }
   })
