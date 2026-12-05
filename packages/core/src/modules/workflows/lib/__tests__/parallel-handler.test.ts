@@ -347,3 +347,27 @@ describe('resumeBranchAfterActivities', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 })
+
+describe('advanceBranches', () => {
+  test('a failed branch hands its error details to the instance', async () => {
+    const { em } = makeEmStub()
+    const errorDetails = { i18n: { key: 'workflows.some.key', params: {} } }
+    em.find = async () => [
+      {
+        id: 'branch-1',
+        branchKey: 'a',
+        status: 'FAILED',
+        errorMessage: 'English',
+        errorDetails,
+        forkStepId: 'fork',
+      },
+    ]
+    const instance = { ...makeInstance(), status: 'RUNNING', activeForkStepId: 'fork' }
+
+    const result = await advanceBranches(em, {} as never, instance as never, { definition: { steps: [], transitions: [] } } as never, {
+      workflowContext: {},
+    } as never)
+
+    expect(result).toEqual({ outcome: 'failed', error: 'English', details: errorDetails })
+  })
+})
