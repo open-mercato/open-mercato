@@ -1,5 +1,5 @@
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { fetchAssignableStaffMembers } from '../../../lib/assignableStaff'
 import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 
@@ -146,10 +146,10 @@ export async function searchPeopleOptions(
   ])
   options.signal.throwIfAborted()
   if (staff.status === 'rejected') {
-    getTelemetryRuntime()?.reportError(staff.reason, { module: 'customers', code: 'customers.calendar_staff_lookup_failed' })
+    reportTelemetryError(staff.reason, { module: 'customers', code: 'customers.calendar_staff_lookup_failed' })
   }
   if (customers.status === 'rejected') {
-    getTelemetryRuntime()?.reportError(customers.reason, { module: 'customers', code: 'customers.calendar_people_lookup_failed' })
+    reportTelemetryError(customers.reason, { module: 'customers', code: 'customers.calendar_people_lookup_failed' })
   }
   const staffOptions: PersonOption[] = (staff.status === 'fulfilled' ? staff.value : []).map((member) => ({
     userId: member.userId,

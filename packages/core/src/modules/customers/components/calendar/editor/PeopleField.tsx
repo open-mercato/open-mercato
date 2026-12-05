@@ -4,7 +4,7 @@ import * as React from 'react'
 import { z } from 'zod'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -97,7 +97,7 @@ export function PeopleField({
         setCustomerLoadFailed(results.customerLoadFailed)
       } catch (error) {
         if (controller.signal.aborted) return
-        getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.calendar_people_lookup_failed' })
+        reportTelemetryError(error, { module: 'customers', code: 'customers.calendar_people_lookup_failed' })
         setOptions([])
         setStaffLoadFailed(includeStaff)
         setCustomerLoadFailed(includeCustomers)
