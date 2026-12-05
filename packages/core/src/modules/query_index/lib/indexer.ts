@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveEntityTableName as resolveFallbackEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { decryptIndexDocForSearch, encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   buildCustomFieldDefinitionIndexFromRows,
   normalizeDefinitionKey,
@@ -485,14 +486,17 @@ export async function reindexSearchTokensForRecord(
     return
   }
   const encryption = resolveTenantEncryptionService(em as any)
+  const decryptStatus: DecryptStatus = {}
   const tokenDoc = args.searchTokenDoc ?? await decryptIndexDocForSearch(
     args.entityType,
     args.doc,
     { tenantId: args.tenantId ?? null, organizationId: args.organizationId ?? null },
     encryption,
     new Map<string | null, string | null>(),
+    undefined,
+    decryptStatus,
   )
-  const guardCiphertext = resolveCiphertextGuard(encryption)
+  const guardCiphertext = resolveCiphertextGuard(encryption, decryptStatus)
   const gates = resolveSearchTokenIndexGates(args.entityType)
   if (gates.length) {
     const allowed = await passesSearchTokenIndexGates(args.entityType, gates, {
@@ -522,6 +526,7 @@ export async function reindexSearchTokensForRecord(
   const searchDoc = rebuildAggregateSearchField(omitCustomerLookupHashes(tokenDoc, args.entityType), {
     entityType: args.entityType,
     config: searchConfig,
+    guardCiphertext,
   })
   await replaceSearchTokensForRecord(db, {
     entityType: args.entityType,

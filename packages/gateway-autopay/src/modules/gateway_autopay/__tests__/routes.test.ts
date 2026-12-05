@@ -4,6 +4,7 @@ import {
   resetTelemetryRuntime,
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
+import { CredentialsEncryptionUnavailableError } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { computeAutopayHash } from '../lib/hash'
 import { createLaunchGrant } from '../lib/launch'
 import { GET as launchGet } from '../api/launch/route'
@@ -259,6 +260,67 @@ describe('GET /api/gateway_autopay/return', () => {
     expect(response.headers.get('Location')).toBe('https://other.example.com/s')
     expect(paymentGatewayService.getPaymentStatus).toHaveBeenCalledTimes(1)
     expect(paymentGatewayService.getPaymentStatus).toHaveBeenCalledWith('txn-b', { organizationId: 'org-b', tenantId: 'tenant-b' })
+  })
+
+  it.each(['undecryptable', 'no-dek'] as const)(
+    'still completes the return for the verifying tenant when another candidate has %s credentials',
+    async (reason) => {
+      const reportError = jest.fn()
+      registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
+      const tenantA = makeTransaction({ id: 'txn-a', tenantId: 'tenant-a', organizationId: 'org-a' })
+      const tenantB = makeTransaction({ id: 'txn-b', tenantId: 'tenant-b', organizationId: 'org-b' })
+      findMock.mockResolvedValue([tenantA, tenantB] as never)
+      credentialsService.resolve.mockImplementationOnce(async () => {
+        throw new CredentialsEncryptionUnavailableError('tenant-a', reason)
+      })
+      paymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'captured' })
+
+      const response = await returnGet(new Request(returnUrl(signedReturn('key-b'))))
+
+      expect(response.status).toBe(302)
+      expect(response.headers.get('Location')).toBe(SUCCESS_URL)
+      expect(paymentGatewayService.getPaymentStatus).toHaveBeenCalledWith('txn-b', { organizationId: 'org-b', tenantId: 'tenant-b' })
+      expect(reportError).toHaveBeenCalledWith(expect.any(CredentialsEncryptionUnavailableError), {
+        module: 'gateway_autopay',
+        code: 'gateway_autopay.return_failed',
+      })
+    },
+  )
+
+  it('answers 503 with Retry-After when nothing verifies and a candidate was skipped for a key outage', async () => {
+    findMock.mockResolvedValue([makeTransaction()] as never)
+    credentialsService.resolve.mockImplementationOnce(async () => {
+      throw new CredentialsEncryptionUnavailableError('tenant-a', 'no-dek')
+    })
+
+    const response = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    expect(paymentGatewayService.getPaymentStatus).not.toHaveBeenCalled()
+  })
+
+  it('answers 400 when the only candidate has credentials no key opens', async () => {
+    findMock.mockResolvedValue([makeTransaction()] as never)
+    credentialsService.resolve.mockImplementationOnce(async () => {
+      throw new CredentialsEncryptionUnavailableError('tenant-a', 'undecryptable')
+    })
+
+    const response = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+
+    expect(response.status).toBe(400)
+    expect(response.headers.get('Retry-After')).toBeNull()
+  })
+
+  it('still answers 500 when a candidate credential read fails for an unrelated reason', async () => {
+    findMock.mockResolvedValue([makeTransaction()] as never)
+    credentialsService.resolve.mockImplementationOnce(async () => {
+      throw new Error('database down')
+    })
+
+    const response = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+
+    expect(response.status).toBe(500)
   })
 
   it('fails closed when more than one candidate verifies the signature', async () => {

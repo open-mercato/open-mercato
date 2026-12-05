@@ -174,6 +174,13 @@ describe('readSelectedKmsDriverId', () => {
     expectSyncCode(() => readSelectedKmsDriverId({ OM_KMS_DRIVER: 'https://evil.test/x' }), 'invalid_selection')
     expectSyncCode(() => readSelectedKmsDriverId({ OM_KMS_DRIVER: '../x' }), 'invalid_selection')
   })
+
+  it('tells the operator that a blank selector must be removed or filled in', () => {
+    for (const blank of ['', '   ']) {
+      expect(() => readSelectedKmsDriverId({ OM_KMS_DRIVER: blank })).toThrow(/OM_KMS_DRIVER is set but empty\. Remove it or name a registered driver id/)
+    }
+    expect(() => readSelectedKmsDriverId({ OM_KMS_DRIVER: '../x' })).toThrow(/must name a registered driver id/)
+  })
 })
 
 describe('readKmsDriverManifest', () => {
