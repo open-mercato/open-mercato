@@ -42,6 +42,7 @@ import {
   codeWorkflowUuid,
   findWorkflowDefinition,
   findDefinitionForInstance,
+  instanceRunsCodeDefinition,
   resolveCodeDefinitionForInstance,
 } from '../find-definition'
 import * as workflowExecutor from '../workflow-executor'
@@ -375,6 +376,54 @@ function createInMemoryEm() {
   }
   return { em: em as unknown as EntityManager, rows: (name: string) => tableOf(name) }
 }
+
+describe('retained-pin provenance: only a code-defined parent may pin a retained code version', () => {
+  const emWithRows = (rows: Array<{ id: string }>) => ({
+    findOne: jest.fn(async (_entity: unknown, where: { id?: string }) => rows.find((row) => row.id === where?.id) ?? null),
+  }) as unknown as EntityManager
+
+  test('an instance running a registered code definition qualifies', async () => {
+    registerCodeWorkflows([codeWorkflow('prov.code', 1, 'only')])
+    const em = emWithRows([])
+
+    await expect(instanceRunsCodeDefinition(em, { definitionId: codeWorkflowUuid('prov.code'), workflowId: 'prov.code' })).resolves.toBe(true)
+  })
+
+  test('an instance running a tenant-authored DB definition does not qualify', async () => {
+    const dbDefinitionId = randomUUID()
+    const em = emWithRows([{ id: dbDefinitionId }])
+
+    await expect(instanceRunsCodeDefinition(em, { definitionId: dbDefinitionId, workflowId: 'prov.tenant' })).resolves.toBe(false)
+  })
+
+  test('an instance running a DB override of a code workflow does not qualify', async () => {
+    registerCodeWorkflows([codeWorkflow('prov.override', 1, 'only')])
+    const overrideId = randomUUID()
+    const em = emWithRows([{ id: overrideId }])
+
+    await expect(instanceRunsCodeDefinition(em, { definitionId: overrideId, workflowId: 'prov.override' })).resolves.toBe(false)
+  })
+
+  test('a DB row claiming the deterministic code UUID wins, as it does in findDefinitionForInstance', async () => {
+    registerCodeWorkflows([codeWorkflow('prov.shadow', 1, 'only')])
+    const em = emWithRows([{ id: codeWorkflowUuid('prov.shadow') }])
+
+    await expect(instanceRunsCodeDefinition(em, { definitionId: codeWorkflowUuid('prov.shadow'), workflowId: 'prov.shadow' })).resolves.toBe(false)
+  })
+
+  test('a code UUID whose workflow is no longer registered does not qualify', async () => {
+    const em = emWithRows([])
+
+    await expect(instanceRunsCodeDefinition(em, { definitionId: codeWorkflowUuid('prov.gone'), workflowId: 'prov.gone' })).resolves.toBe(false)
+  })
+
+  test('a code UUID minted for another workflow id does not qualify', async () => {
+    registerCodeWorkflows([codeWorkflow('prov.code', 1, 'only'), codeWorkflow('prov.other', 1, 'only')])
+    const em = emWithRows([])
+
+    await expect(instanceRunsCodeDefinition(em, { definitionId: codeWorkflowUuid('prov.other'), workflowId: 'prov.code' })).resolves.toBe(false)
+  })
+})
 
 describe('executor regression: an in-flight instance follows its pinned version', () => {
   const container = { resolve: jest.fn(() => { throw new Error('not registered') }) } as unknown as AwilixContainer

@@ -686,7 +686,7 @@ describe('completed child output contract is pinned to the version the child ran
   })
 })
 
-describe('SUB_WORKFLOW start-time child selection is unchanged (#7184)', () => {
+describe('SUB_WORKFLOW start-time child selection follows the parent provenance (#7184)', () => {
   const childV1 = {
     workflowId: 'child-workflow',
     workflowName: 'Child v1',
@@ -754,21 +754,108 @@ describe('SUB_WORKFLOW start-time child selection is unchanged (#7184)', () => {
     clearCodeWorkflowRegistry()
   })
 
-  test('a pinned SUB_WORKFLOW validates and starts the pinned version', async () => {
+  function registerCodeParent(parentDef: Partial<WorkflowDefinition>) {
+    registerCodeWorkflows([
+      childV1,
+      childV2,
+      {
+        workflowId: 'parent-workflow',
+        workflowName: 'Parent (code)',
+        version: 1,
+        enabled: true,
+        moduleId: 'test_module',
+        definition: parentDef.definition,
+      },
+    ] as never)
+  }
+
+  function withInputMapping(parentDef: Partial<WorkflowDefinition>, inputMapping: Record<string, string>): Partial<WorkflowDefinition> {
+    const definition = parentDef.definition!
+    return {
+      ...parentDef,
+      definition: {
+        ...definition,
+        steps: definition.steps.map((step) =>
+          step.stepId === parentStepId ? { ...step, config: { ...(step.config as Record<string, unknown>), inputMapping } } : step,
+        ),
+      },
+    }
+  }
+
+  test('a code-defined parent pinning a retained child version validates and starts that version', async () => {
     const startWorkflowSpy = jest.spyOn(workflowExecutor, 'startWorkflow')
       .mockResolvedValue({ ...childInstance } as WorkflowInstance)
     const executeWorkflowSpy = jest.spyOn(workflowExecutor, 'executeWorkflow')
       .mockResolvedValue({ status: 'COMPLETED', currentStep: 'end', context: { childResult: 'ok' }, events: [], executionTime: 1 })
-    const instance = { ...parentInstance } as WorkflowInstance
+    registerCodeParent(parentWithChildVersion(1))
+    const instance = { ...parentInstance, definitionId: codeWorkflowUuid('parent-workflow') } as WorkflowInstance
 
     const result = await stepHandler.executeStep(
       makeEm(parentWithChildVersion(1)), instance, parentStepId, { workflowContext: instance.context! }, {} as AwilixContainer,
     )
 
     expect(result.status).toBe('COMPLETED')
-    expect(startWorkflowSpy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ workflowId: 'child-workflow', version: 1, allowRetainedCodeVersion: true }))
+    expect(startWorkflowSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ workflowId: 'child-workflow', version: 1, allowRetainedCodeVersion: true }),
+      expect.anything(),
+    )
     startWorkflowSpy.mockRestore()
     executeWorkflowSpy.mockRestore()
+  })
+
+  test('a tenant-authored DB parent pinning a code child version validates against the latest version', async () => {
+    const startWorkflowSpy = jest.spyOn(workflowExecutor, 'startWorkflow')
+      .mockResolvedValue({ ...childInstance } as WorkflowInstance)
+    const instance = { ...parentInstance } as WorkflowInstance
+
+    const result = await stepHandler.executeStep(
+      makeEm(parentWithChildVersion(1)), instance, parentStepId, { workflowContext: instance.context! }, {} as AwilixContainer,
+    )
+
+    expect(result.status).toBe('FAILED')
+    expect(result.error).toContain('addedInV2')
+    expect(startWorkflowSpy).not.toHaveBeenCalled()
+    startWorkflowSpy.mockRestore()
+  })
+
+  test('a tenant-authored DB parent starts its pinned code child without the retained-version grant', async () => {
+    const startWorkflowSpy = jest.spyOn(workflowExecutor, 'startWorkflow')
+      .mockResolvedValue({ ...childInstance } as WorkflowInstance)
+    const executeWorkflowSpy = jest.spyOn(workflowExecutor, 'executeWorkflow')
+      .mockResolvedValue({ status: 'COMPLETED', currentStep: 'end', context: { childResult: 'ok' }, events: [], executionTime: 1 })
+    const parentDef = withInputMapping(parentWithChildVersion(1), { childOrderId: 'orderId', addedInV2: 'orderId' })
+    const instance = { ...parentInstance } as WorkflowInstance
+
+    const result = await stepHandler.executeStep(
+      makeEm(parentDef), instance, parentStepId, { workflowContext: instance.context! }, {} as AwilixContainer,
+    )
+
+    expect(result.status).toBe('COMPLETED')
+    expect(startWorkflowSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ workflowId: 'child-workflow', version: 1, allowRetainedCodeVersion: false }),
+      expect.anything(),
+    )
+    startWorkflowSpy.mockRestore()
+    executeWorkflowSpy.mockRestore()
+  })
+
+  test('a DB override of a code parent pinning a code child version validates against the latest version', async () => {
+    const startWorkflowSpy = jest.spyOn(workflowExecutor, 'startWorkflow')
+      .mockResolvedValue({ ...childInstance } as WorkflowInstance)
+    const override = { ...parentWithChildVersion(1), codeWorkflowId: 'parent-workflow' }
+    registerCodeParent(parentWithChildVersion(1))
+    const instance = { ...parentInstance } as WorkflowInstance
+
+    const result = await stepHandler.executeStep(
+      makeEm(override), instance, parentStepId, { workflowContext: instance.context! }, {} as AwilixContainer,
+    )
+
+    expect(result.status).toBe('FAILED')
+    expect(result.error).toContain('addedInV2')
+    expect(startWorkflowSpy).not.toHaveBeenCalled()
+    startWorkflowSpy.mockRestore()
   })
 
   test('an unpinned SUB_WORKFLOW validates against the latest version', async () => {

@@ -7,7 +7,7 @@
  * without a handler are unaffected.
  */
 
-import { describe, test, expect, jest, beforeEach } from '@jest/globals'
+import { describe, test, expect, jest, beforeEach, afterAll } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import {
@@ -24,6 +24,8 @@ import * as ruleEvaluator from '../../../business_rules/lib/rule-evaluator'
 import { compensateWorkflow } from '../compensation-handler'
 import type { WorkflowActivityJobErrorHandler } from '../activity-queue-types'
 import type { WorkflowDefinition, WorkflowInstance } from '../../data/entities'
+import { codeWorkflowUuid } from '../find-definition'
+import { clearCodeWorkflowRegistry, registerCodeWorkflows } from '../code-registry'
 
 const enqueue = jest.fn<(job: unknown) => Promise<string>>()
 
@@ -267,7 +269,7 @@ describe('workflow-level error handler — execution', () => {
         }),
         tenantId: testTenantId,
         organizationId: testOrgId,
-        allowRetainedCodeVersion: true,
+        allowRetainedCodeVersion: false,
       }),
       container,
     )
@@ -276,6 +278,82 @@ describe('workflow-level error handler — execution', () => {
 
     startWorkflowSpy.mockRestore()
     executeWorkflowSpy.mockRestore()
+  })
+
+  describe('retained handler version provenance (#7184)', () => {
+    const codeDefinitionId = codeWorkflowUuid('handled-workflow')
+    const payloadFor = (): WorkflowActivityJobErrorHandler => ({
+      kind: 'workflow_error_handler',
+      workflowInstanceId: testInstanceId,
+      handlerWorkflowId: 'oops-handler',
+      handlerVersion: 1,
+      failedStepId: 'risky',
+      error: 'boom',
+      contextSnapshot: {},
+      depth: 1,
+      tenantId: testTenantId,
+      organizationId: testOrgId,
+    })
+
+    function registerCodeFailedWorkflow() {
+      registerCodeWorkflows([
+        {
+          workflowId: 'handled-workflow',
+          workflowName: 'Handled (code)',
+          version: 1,
+          enabled: true,
+          moduleId: 'test_module',
+          definition: {
+            steps: [
+              { stepId: 'start', stepName: 'Start', stepType: 'START' },
+              { stepId: 'end', stepName: 'End', stepType: 'END' },
+            ],
+            transitions: [{ transitionId: 'start_to_end', fromStepId: 'start', toStepId: 'end', trigger: 'auto', priority: 0 }],
+            errorHandler: { workflowId: 'oops-handler', version: 1 },
+          },
+        },
+      ] as never)
+    }
+
+    async function startedOptions(em: jest.Mocked<EntityManager>) {
+      const container = { resolve: jest.fn() } as unknown as jest.Mocked<AwilixContainer>
+      const startWorkflowSpy = jest
+        .spyOn(workflowExecutor, 'startWorkflow')
+        .mockResolvedValue({ id: handlerInstanceId } as WorkflowInstance)
+      const executeWorkflowSpy = jest
+        .spyOn(workflowExecutor, 'executeWorkflow')
+        .mockResolvedValue({ status: 'COMPLETED', events: [], executionTime: 0 } as never)
+      await runWorkflowErrorHandler(em, container, payloadFor())
+      const options = startWorkflowSpy.mock.calls[0]?.[1]
+      startWorkflowSpy.mockRestore()
+      executeWorkflowSpy.mockRestore()
+      return options
+    }
+
+    beforeEach(() => clearCodeWorkflowRegistry())
+    afterAll(() => clearCodeWorkflowRegistry())
+
+    test('a code-defined failed workflow may pin a retained handler version', async () => {
+      registerCodeFailedWorkflow()
+      const instance = makeInstance({ definitionId: codeDefinitionId })
+      const em = makeEm(makeDefinition({ workflowId: 'oops-handler', version: 1 }), instance)
+
+      expect(await startedOptions(em)).toMatchObject({ workflowId: 'oops-handler', version: 1, allowRetainedCodeVersion: true })
+    })
+
+    test('a tenant-authored DB workflow pinning a handler version resolves the latest', async () => {
+      const em = makeEm(makeDefinition({ workflowId: 'oops-handler', version: 1 }), makeInstance())
+
+      expect(await startedOptions(em)).toMatchObject({ workflowId: 'oops-handler', version: 1, allowRetainedCodeVersion: false })
+    })
+
+    test('a DB override of a code workflow pinning a handler version resolves the latest', async () => {
+      registerCodeFailedWorkflow()
+      const override = { ...makeDefinition({ workflowId: 'oops-handler', version: 1 }), codeWorkflowId: 'handled-workflow' } as WorkflowDefinition
+      const em = makeEm(override, makeInstance())
+
+      expect(await startedOptions(em)).toMatchObject({ workflowId: 'oops-handler', version: 1, allowRetainedCodeVersion: false })
+    })
   })
 
   test('refuses to start a handler for an instance outside the job scope', async () => {

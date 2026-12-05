@@ -109,8 +109,9 @@ export interface StartWorkflowOptions {
   isDryRun?: boolean
   /**
    * Let an explicit `version` select a retained, non-latest CODE workflow
-   * version. Only trusted, definition-authored pins (SUB_WORKFLOW
-   * `config.version`, the error handler's `version`) set it; caller-supplied
+   * version. Only trusted, code-authored pins (SUB_WORKFLOW `config.version`,
+   * the error handler's `version`, read from a parent that
+   * `instanceRunsCodeDefinition`) set it; caller-supplied
    * start input never does, so a public start always runs the latest code
    * version. See `findWorkflowDefinition`.
    */

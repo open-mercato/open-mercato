@@ -52,7 +52,7 @@ import { scheduleUserTaskSla } from './task-sla'
 import type { TaskQuickActionInput } from './task-quick-action'
 import { resolveTaskCompletion } from './task-completion'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { findWorkflowDefinition } from './find-definition'
+import { findWorkflowDefinition, instanceRunsCodeDefinition } from './find-definition'
 import { validateAgainstPorts } from './port-contract'
 import type { WorkflowIoContract } from '../data/validators'
 import { safeGetNestedValue, safeSetNestedValue } from './safe-mapping-path'
@@ -1171,6 +1171,8 @@ async function handleSubWorkflowStep(
   const { startWorkflow, executeWorkflow } = await import('./workflow-executor')
 
   try {
+    const allowRetainedCodeVersion = await instanceRunsCodeDefinition(em, instance)
+
     // Resolve the child definition to read its declared port contract (if any).
     // Validation is opt-in by contract presence: only children that declare
     // `definition.io` ports are checked, so legacy untyped sub-workflows behave
@@ -1180,7 +1182,7 @@ async function handleSubWorkflowStep(
       version,
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
-      allowRetainedCodeVersion: true,
+      allowRetainedCodeVersion,
     })
     const ioContract = (childDefinition?.definition as { io?: WorkflowIoContract } | undefined)?.io
 
@@ -1220,7 +1222,7 @@ async function handleSubWorkflowStep(
       },
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
-      allowRetainedCodeVersion: true,
+      allowRetainedCodeVersion,
     }, container)
 
     // Log sub-workflow invocation event

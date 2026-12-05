@@ -51,9 +51,11 @@ export function codeWorkflowUuid(workflowId: string): string {
  * WorkflowDefinition-like object is constructed with a deterministic UUID.
  *
  * Code definitions resolve their LATEST registered version unless the caller
- * sets `allowRetainedCodeVersion`. Only trusted, definition-authored pins
- * (a SUB_WORKFLOW step's `config.version`, a workflow-level error handler's
- * `version`) may set it: a retained older version can predate approval or
+ * sets `allowRetainedCodeVersion`. Only trusted, CODE-authored pins (a
+ * SUB_WORKFLOW step's `config.version`, a workflow-level error handler's
+ * `version`, read from a parent that `instanceRunsCodeDefinition`) may set it;
+ * a tenant-authored DB definition pinning a code workflow resolves the latest,
+ * as before pinning existed. A retained older version can predate approval or
  * validation steps the latest version added, so caller-supplied start input
  * (`POST /api/workflows/instances`, validate-start, AI tools) MUST NOT reach
  * it. Explicit `version` selection of DB-defined rows is unaffected.
@@ -117,7 +119,7 @@ export async function findWorkflowDefinition(
  * is given and registered, otherwise the highest registered version. A pinned
  * version that is not registered (removed from code, or never retained) falls
  * back to the latest and logs one warning per `workflowId` per process.
- * Reached only by persisted instance pins and trusted definition pins.
+ * Reached only by persisted instance pins and trusted code-authored pins.
  */
 function resolveCodeWorkflowVersion(
   workflowId: string,
@@ -192,6 +194,31 @@ export function resolveCodeDefinitionForInstance(instance: {
   const codeDef = resolveCodeWorkflowVersion(instance.workflowId, instance.version)
   if (!codeDef) return null
   return buildVirtualCodeDefinition(codeDef, instance.tenantId, instance.organizationId)
+}
+
+/**
+ * Whether an instance runs a CODE-defined definition — the graph shipped in a
+ * registered `defineWorkflow` — rather than a database row. Only such an
+ * instance may carry a trusted pin to a retained code version
+ * (`allowRetainedCodeVersion`): its SUB_WORKFLOW `config.version` and error
+ * handler `version` were authored in code, while a tenant-authored row (a plain
+ * DB definition, or a DB override of a code workflow) is ordinary definition
+ * create/edit input that carries no authority to select a historical code
+ * graph.
+ *
+ * Mirrors `findDefinitionForInstance` exactly: the instance runs the code graph
+ * when its `definitionId` is the deterministic code UUID, no database row
+ * claims that id (in any scope), and the workflow is still registered in code.
+ * A DB override is persisted under its own random UUID, so it never qualifies.
+ */
+export async function instanceRunsCodeDefinition(
+  em: EntityManager,
+  instance: { definitionId: string; workflowId: string },
+): Promise<boolean> {
+  if (codeWorkflowUuid(instance.workflowId) !== instance.definitionId) return false
+  if (!getCodeWorkflow(instance.workflowId)) return false
+  const dbRow = await em.findOne(WorkflowDefinition, { id: instance.definitionId })
+  return !dbRow
 }
 
 /**

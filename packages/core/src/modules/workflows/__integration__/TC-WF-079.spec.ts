@@ -11,6 +11,8 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import {
   cancelWorkflowInstanceIfExists,
+  createWorkflowDefinitionFixture,
+  deleteWorkflowDefinitionIfExists,
   listWorkflowInstanceSteps,
   pollWorkflowInstance,
   startWorkflowInstanceFixture,
@@ -25,7 +27,9 @@ import {
  *   WAIT_FOR_SIGNAL step and then takes its own path (v1: `wait_v1` →
  *   `approved_v1`; v2: `wait_v2` → `approved_v2`).
  * - `example.version-pinning-parent-fixture`, whose SUB_WORKFLOW step pins the
- *   fixture to `version: 1` — a trusted, definition-authored pin.
+ *   fixture to `version: 1` — a trusted, CODE-authored pin.
+ * - A tenant-authored DB definition carrying the same pin has no authority to
+ *   select a retained code graph: its child starts on the latest (v2).
  *
  * Two guarantees:
  * - The public start boundary always runs the LATEST code version. A caller
@@ -35,6 +39,7 @@ import {
  *   is the latest) resumes on its original v1 graph.
  *
  * Surfaces under test:
+ * - POST /api/workflows/definitions (tenant-authored parent)
  * - POST /api/workflows/instances (with and without `version`)
  * - GET /api/workflows/instances?parentInstanceId=
  * - POST /api/workflows/instances/[id]/signal
@@ -185,6 +190,56 @@ test.describe('TC-WF-079: code-defined workflow version pinning', () => {
       for (const instanceId of created.reverse()) {
         await cancelWorkflowInstanceIfExists(request, token, instanceId)
       }
+    }
+  })
+
+  test('a tenant-authored DB parent pinning a retained code version starts the latest version', async ({ request }) => {
+    test.setTimeout(120_000)
+    const token = await getAuthToken(request, 'admin')
+    const stamp = `${Date.now()}-${randomInt(1_000_000)}`
+    const created: string[] = []
+    let definitionId: string | null = null
+
+    try {
+      const workflowId = `qa-tc-wf-079-db-parent-${stamp}`
+      definitionId = await createWorkflowDefinitionFixture(request, token, {
+        workflowId,
+        workflowName: `QA TC-WF-079 DB parent ${stamp}`,
+        description: 'Tenant-authored parent pinning a retained code workflow version',
+        version: 1,
+        enabled: true,
+        definition: {
+          steps: [
+            { stepId: 'start', stepName: 'Start', stepType: 'START' },
+            {
+              stepId: 'call_pinned_v1',
+              stepName: 'Call pinned v1',
+              stepType: 'SUB_WORKFLOW',
+              config: { subWorkflowId: FIXTURE_WORKFLOW_ID, version: 1, inputMapping: {}, outputMapping: {} },
+            },
+            { stepId: 'end', stepName: 'End', stepType: 'END' },
+          ],
+          transitions: [
+            { transitionId: 'start_to_call_pinned_v1', fromStepId: 'start', toStepId: 'call_pinned_v1', trigger: 'auto', priority: 0 },
+            { transitionId: 'call_pinned_v1_to_end', fromStepId: 'call_pinned_v1', toStepId: 'end', trigger: 'auto', priority: 0 },
+          ],
+        },
+      })
+
+      const parentId = await startWorkflowInstanceFixture(request, token, { workflowId })
+      created.push(parentId)
+      const childId = await findChildInstanceId(request, token, parentId)
+      expect(childId, 'the DB-authored SUB_WORKFLOW step starts a child instance').toBeTruthy()
+      created.push(childId!)
+
+      const childParked = await pollWorkflowInstance(request, token, childId!, (i) => i.status === 'PAUSED', { timeoutMs: 20_000 })
+      expect(childParked?.currentStepId, 'the DB-authored pin parks the child on the latest (v2) wait step').toBe('wait_v2')
+      expect((await getInstanceDetail(request, token, childId!))?.version, 'the DB-authored pin persists the latest version').toBe(2)
+    } finally {
+      for (const instanceId of created.reverse()) {
+        await cancelWorkflowInstanceIfExists(request, token, instanceId)
+      }
+      await deleteWorkflowDefinitionIfExists(request, token, definitionId)
     }
   })
 
