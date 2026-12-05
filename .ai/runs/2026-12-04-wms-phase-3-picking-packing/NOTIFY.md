@@ -146,3 +146,11 @@
 - The example carrier declines service code `decline`, so a failed label can be retried with a new request id. A complete request purchases once, and an incomplete request stays pending.
 - Ephemeral Playwright: `yarn test:integration:ephemeral TC-WMS-P3-INT-09-27-28-29-30-31-32-33-34-35` — 10 passed.
 - Next: step 5.6, cover the sales enricher and the pick-pack-ship UI (INT-10, INT-12).
+
+## 2026-12-05T10:35:00Z — step 5.6 landed
+- Commit `76a23dc` covers INT-10 and INT-12 in `TC-WMS-P3-INT-10-12`.
+- The sales order columns stay put. `_wms.fulfillmentSummary` moves from released through packed to shipped, and earlier `_wms` fields stay.
+- The picking queue shows the warning token on a short. Ship stays hidden until the packing row is linked, then the shipped filter shows the row.
+- A short pack was not creating a shipment: the linker called `commandRegistry.get` and missed the lazy sales command. It now `load`s the command. The packing list cache is invalidated when the link is written outside the command bus, so the queue leaves Missing.
+- Ephemeral Playwright: `yarn test:integration:ephemeral TC-WMS-P3-INT-10-12` — 2 passed.
+- Next: the validation gate and review. Do not close issue 388.

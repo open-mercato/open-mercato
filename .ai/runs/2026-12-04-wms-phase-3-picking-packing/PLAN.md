@@ -30,7 +30,7 @@
 | 5 | 5.3 | Cover the sales shipment link and claim races (INT-06, INT-16, INT-22, INT-23, INT-24, INT-25) | dispatch:capable | done | edf8fba |
 | 5 | 5.4 | Cover pick undo and concurrent packing creation (INT-13 through INT-21, INT-26) | dispatch:capable | done | 987be7a |
 | 5 | 5.5 | Cover order cancellation and label races (INT-09, INT-27 through INT-35) | dispatch:capable | done | 9b30f77 |
-| 5 | 5.6 | Cover the sales enricher and the pick-pack-ship UI (INT-10, INT-12) | dispatch | todo | — |
+| 5 | 5.6 | Cover the sales enricher and the pick-pack-ship UI (INT-10, INT-12) | dispatch | done | 76a23dc |
 
 ## Goal
 
