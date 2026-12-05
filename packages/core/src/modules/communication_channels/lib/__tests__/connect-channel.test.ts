@@ -311,4 +311,33 @@ describe('createConnectedChannelRow', () => {
     await expect(createConnectedChannelRow({ em, ...BASE })).rejects.toThrow('connection terminated')
     expect(em.fork).not.toHaveBeenCalled()
   })
+
+  describe('initialChannelState', () => {
+    const cursor = { uidValidity: 7, uidNext: 42 }
+    const connectOver = async (existing: Record<string, unknown> | null, overrides: Record<string, unknown> = {}) => {
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValue(existing)
+      const { em } = createEntityManagerMock()
+      return createConnectedChannelRow({ em, ...BASE, initialChannelState: cursor, ...overrides })
+    }
+
+    it('is stored on a new channel', async () => {
+      await expect(connectOver(null)).resolves.toMatchObject({ channelState: cursor })
+    })
+
+    it('is stored on a healed channel that has no cursor', async () => {
+      await expect(connectOver({ id: 'ch-1', channelState: null })).resolves.toMatchObject({ channelState: cursor })
+    })
+
+    it('never overwrites an existing cursor', async () => {
+      const previous = { uidValidity: 7, uidNext: 3 }
+      await expect(connectOver({ id: 'ch-1', channelState: previous })).resolves.toMatchObject({
+        channelState: previous,
+      })
+    })
+
+    it('is not stored when credentials could not be persisted', async () => {
+      const channel = await connectOver(null, { credentialsRefId: null })
+      expect(channel.channelState).toBeUndefined()
+    })
+  })
 })

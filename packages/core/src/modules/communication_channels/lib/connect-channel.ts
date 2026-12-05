@@ -53,6 +53,11 @@ export interface CreateConnectedChannelRowArgs {
    * one next to it.
    */
   adoptUnidentifiedChannel?: boolean
+  /**
+   * Cursor the adapter read at connect time. Stored only when credentials are
+   * available and the row has no `channelState`; an existing cursor wins.
+   */
+  initialChannelState?: Record<string, unknown>
 }
 
 /**
@@ -71,6 +76,7 @@ export async function createConnectedChannelRow(
 ): Promise<CommunicationChannel> {
   const { em, adapter, providerKey, displayName, externalIdentifier, credentialsRefId, userId, scope } = args
   const credentialsAvailable = credentialsRefId !== null
+  const initialChannelState = credentialsAvailable ? args.initialChannelState : undefined
 
   // A tenant-wide push channel (FCM/APNs/Expo, `user_id = NULL`) is a mailbox-less channel keyed on
   // (tenant, provider, channel_type='push', user_id NULL), enforced by
@@ -161,6 +167,11 @@ export async function createConnectedChannelRow(
     target.pollIntervalSeconds = pollIntervalSeconds
     target.status = credentialsAvailable ? 'connected' : 'requires_reauth'
     target.lastError = credentialsAvailable ? null : 'credentials_persist_failed'
+<<<<<<< HEAD
+=======
+    target.connectedAt = new Date()
+    if (initialChannelState && !target.channelState) target.channelState = initialChannelState
+>>>>>>> 770cc80f80 (fix(channel-imap): ingest mail received between connect and the first poll (#11707) (#11716))
   }
 
   if (dedupeFilter) {
@@ -227,6 +238,11 @@ export async function createConnectedChannelRow(
     lastError: credentialsAvailable ? null : 'credentials_persist_failed',
     tenantId: scope.tenantId,
     organizationId: scope.organizationId ?? null,
+<<<<<<< HEAD
+=======
+    connectedAt: new Date(),
+    ...(initialChannelState ? { channelState: initialChannelState } : {}),
+>>>>>>> 770cc80f80 (fix(channel-imap): ingest mail received between connect and the first poll (#11707) (#11716))
   })
   em.persist(channel)
   try {
