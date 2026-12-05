@@ -220,6 +220,25 @@ describe('Gmail OAuth connect then first fetch', () => {
     expect(ingested[0]).toContain('while-disconnected')
   })
 
+  it('seeds the cursor on reconnect when the channel state holds only push keys', async () => {
+    const { deliver } = createMailbox()
+    deliver('before-reconnect')
+    const { channel, fetchIds } = await connect({
+      id: CHANNEL_ID,
+      providerKey: 'gmail',
+      userId: USER_ID,
+      organizationId: ORG_ID,
+      channelState: { pushStatus: 'failed' },
+    })
+    expect(channel.channelState).toMatchObject({ historyId: '101', pushStatus: 'failed' })
+    deliver('after-reconnect')
+
+    const ingested = await fetchIds()
+
+    expect(ingested).toHaveLength(1)
+    expect(ingested[0]).toContain('after-reconnect')
+  })
+
   it('still connects when the history cursor cannot be read, and bootstraps on the first fetch', async () => {
     const { mailbox, deliver } = createMailbox()
     mailbox.profileFails = true
