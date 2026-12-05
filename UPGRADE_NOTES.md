@@ -1143,6 +1143,28 @@ while another encrypted command sharing it has its JSONB/undo data scrubbed.
 Such deployments need an adapted, key-aware cleanup before audit access resumes.
 See the [migration specification](.ai/specs/enterprise/implemented/SPEC-ENT-001-2026-02-17-security-module-enterprise-mfa.md#mfa-removal-audit-hardening-9144).
 
+<a id="9162"></a>
+
+## Portal API access (#9162)
+
+**Clients:** a tenant with `portal_enabled=false` now receives 403 from customer
+signup, login, magic links, email verification, password reset, invitation acceptance,
+session refresh and authenticated portal APIs. Existing cookie and bearer sessions
+cannot bypass this setting. Handle 403 as portal unavailable; avoid retrying sign-in.
+Logout remains available. Routes, payloads and cookie names are unchanged.
+
+**Operators:** enable `portal_enabled` for a tenant that needs customer API access.
+Missing toggles retain the enabled default; an invalid toggle value/type returns 503
+and needs correction in feature-toggle configuration. Existing toggle-cache behavior
+still applies. No database migration is required, and no accounts or sessions are
+deleted. Previously issued tokens remain unused when blocked by the new check and
+work after re-enabling until their original expiry. A compatibility bridge would
+preserve the disabled-portal bypass; see the
+[spec's Migration & Backward Compatibility](.ai/specs/implemented/SPEC-060-2026-03-04-customer-identity-portal-auth.md#migration--backward-compatibility).
+
+A named human maintainer must still acknowledge the emergency waiver of
+deprecation steps 1–3.
+
 ## Deal detail header inputs and `CollapsibleGroup.fieldCount` deprecated (#8552)
 
 The deal detail page moved stage changes from a header dropdown to the clickable stage strip in
