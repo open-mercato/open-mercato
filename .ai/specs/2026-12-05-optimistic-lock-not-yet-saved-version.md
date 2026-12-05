@@ -1,6 +1,6 @@
 # Optimistic Locking — Reserved "Version Zero" for Records Created on First Save
 
-**Scope:** OSS (one enterprise site listed in a later phase: `agent_orchestrator`)
+**Scope:** OSS. Enterprise sites (`agent_orchestrator`) follow the same contract; their details belong in an enterprise spec under `.ai/specs/enterprise/`.
 **Status:** Draft
 **Tracking issue:** [#11705](https://github.com/open-mercato/open-mercato/issues/11705)
 **Related specs:** `.ai/specs/implemented/2026-05-25-oss-optimistic-locking.md`, `.ai/specs/2026-05-28-optimistic-locking-coverage-completion.md`
@@ -40,9 +40,9 @@ The user decided the token choice and the rollout mode (see Design Decisions); t
 | Q1 | Add a shared helper that turns a unique-key violation into the optimistic-lock 409, or keep translating ad hoc per module? | Add `optimisticLockConflictFromUniqueViolation` to `optimistic-lock-command.ts`; sites call it in their create `catch`. | Today the translations differ: `warranty_claims` and `assisted_selling` each have their own, notifications and customer_groups return a generic `conflict()`, and the rest return 500. Condition f needs one body shape at ~12 sites. Adding the export is purely additive. | reversible |
 | Q2 | Should an opted-in site also answer 409 when the row is missing but the client sent a **real** (non-zero) version, meaning someone deleted the row after the page loaded? | No, not in this spec. Each site keeps its current missing-row behaviour for real versions. Only the reserved token gets new semantics. | This is a different race, "deleted, then recreated". It changes existing tests (for example `feature_toggles/api/overrides/__tests__/optimistic-lock.test.ts:71`) and API behaviour for every site. Track it as a follow-up. | reversible |
 | Q3 | `planner` date-specific availability has no natural key (many rules per subject/date), so condition f cannot apply literally. What happens to it? | `planner` is **not opted in** by this spec. The server already accepts the token (check inside the transaction, `current` null when there are no rules). Serialising concurrent first saves needs a transaction-scoped advisory lock on (subject, date); that design is a follow-up. | Condition f requires a unique key for every opted-in table. Opting `planner` in without one would ship a site that does not meet it. | reversible |
-| Q4 | What do `currentUpdatedAt` / `expectedUpdatedAt` contain in a 409 produced from a unique violation? | `currentUpdatedAt` = the winner's `updatedAt`, re-read after the failed insert (the `warranty_claims` pattern). If it cannot be read, it echoes the expected token. `expectedUpdatedAt` = the token the client sent. | The client keys on `code`. The timestamps are only used for diagnostics and the conflict-bar copy. This matches the existing reference implementation. | reversible |
+| Q4 | What do `currentUpdatedAt` / `expectedUpdatedAt` contain in a 409 produced from a unique violation? | `currentUpdatedAt` = the winner's `updatedAt`, re-read after the failed insert on a fresh `EntityManager` fork, outside the failed transaction (the `warranty_claims` pattern, `commands/settings.ts:180`). If it cannot be read, it echoes the expected token. `expectedUpdatedAt` = the token the client sent. | The client keys on `code`. The timestamps are only used for diagnostics and the conflict-bar copy. This matches the existing reference implementation. A unique violation aborts the Postgres transaction, so a re-read inside it fails with `25P02` and would turn the 409 into a 500. | reversible |
 | Q5 | Customer group terms and notifications type overrides already turn a unique violation into a 409, but with a non-standard body (`customer_groups.errors.terms_conflict`, generic `conflict()`). Should they be aligned? | Yes: switch them to the standard `optimistic_lock_conflict` body in Phase 2. The status stays 409. | Condition f requires the standard body for every opted-in table, and the shared conflict bar only recognises `code: optimistic_lock_conflict`. The change is listed under Migration & Compatibility. | reversible |
-| Q6 | The spec bundles a shared contract and about 15 module rollouts. Should it be split? | Keep one umbrella spec with phases; the user asked for this phasing. Each phase, and each module inside Phases 2–3, ships as its own PR. A Phase 3 server fix that grows beyond its row (workflows GET versions, perspectives fallback, data_sync dedupe, sales reorder) may get its own spec when it is picked up. | A fresh-context scope review returned **SPLIT**: sites opt in independently and couple only through the Phase 1 helpers, and Phase 3 holds pre-existing defects. One spec still fits, because the sites share one contract (the API Contracts table and conditions a–g), and per-site PRs already give independent delivery. | reversible |
+| Q6 | The spec bundles a shared contract and about 15 module rollouts. Should it be split? | Keep one umbrella spec with phases; the user asked for this phasing. Each phase, and each module inside Phases 2–3, ships as its own PR. A Phase 3 server fix that grows beyond its row (workflows GET versions, perspectives fallback, data_sync dedupe, sales reorder) may get its own spec when it is picked up. | A fresh-context scope review returned **SPLIT**: sites opt in independently and couple only through the Phase 1 helpers, and Phase 3 holds pre-existing defects. One spec still fits, because the sites share one contract (the API Contracts table and conditions a–h), and per-site PRs already give independent delivery. | reversible |
 | Q7 | `data_sync` schedules have no unique key and may already hold duplicate rows. When the unique index is added, which duplicate is kept? | Keep the most recently updated live row per natural key, and soft-delete the others (`deleted_at = now()`) in the same migration before the index is created. | Soft delete keeps the data and stays reversible, and the service already reads only live rows (`deletedAt: null`). | reversible |
 | Q8 | Sales quote validity upserts with `onConflictAction: 'ignore'`, which `TC-SALES-8140` relies on (two concurrent first writes without a header both return 200). How do the two paths coexist? | Without a header: keep the current upsert-and-ignore. With the reserved token: plain insert after the check; a unique violation becomes 409. | Condition g keeps the header-less contract, and condition f requires the token path to detect the race. | reversible |
 
@@ -99,7 +99,7 @@ This was found in QA of #11682 and fixed there for search only. Code research on
 
 ### Required conditions
 
-Each condition is mandatory. A site may opt in only after all the per-site conditions (c, e, f, and b when applicable) hold for it.
+Each condition is mandatory. A site may opt in only after all the per-site conditions (c, e, f, h, and b when applicable) hold for it.
 
 The two sites that already send the token, customer group terms and search, predate this spec. Condition f is not yet met for them: their unique violation returns a non-standard 409 or a 500. They are brought into compliance in Phase 2 (steps 4–5) and are the first Phase 2 PRs.
 
@@ -128,12 +128,17 @@ The two sites that already send the token, customer group terms and search, pred
 - **(f) A unique key on the natural key, and a unique violation becomes the standard 409.**
   - Each opted-in upsert table needs a unique constraint or index on its natural key: tenant/org scope plus the business key, partial on `deleted_at IS NULL` where the table soft-deletes. It must treat NULL scope columns as equal, through `NULLS NOT DISTINCT` or a `coalesce` expression index.
   - The create path catches the violation and throws the standard `CrudHttpError(409, OptimisticLockConflictBody)` through `optimisticLockConflictFromUniqueViolation` (Q1, Q4).
+  - The winner is re-read on a fresh `EntityManager` fork, after the failed transaction has ended (Q4). A unique violation aborts the enclosing Postgres transaction, so any query inside it fails with `25P02`. This matters at sites that insert inside a transaction: sales (`em.transactional`), integrations (advisory lock) and ai_assistant (repository transaction).
   - This is required per site and is a test requirement.
   - The table below records which sites already meet it.
 - **(g) Clients that send no header keep last-write-wins.**
   - This is a deliberate, documented contract: an API client that sends no `x-om-ext-optimistic-lock-expected-updated-at` header is never blocked, and on an upsert record it overwrites.
   - `TC-SALES-8140` (`sales/__integration__/TC-SALES-8140-default-quote-validity.spec.ts:92`) relies on it: two simultaneous header-less first writes both return 200 and exactly one row exists.
   - The contract is stated in this spec's API Contracts section and in the docs.
+- **(h) After a successful save, the page sends the real version next time.**
+  - Once the first save succeeds, the page replaces the token with the `updatedAt` from the save response before the next save is possible. If the response carries no version, the page keeps saving disabled until its refetch completes.
+  - Without this, a second save made before the refetch finishes still sends the token and gets a 409 against the user's own row. `FeatureToggleOverrideCard.tsx:60-63` today refetches only in `onSettled`.
+  - This is required per site and is a client test requirement.
 
 ## User Stories / Use Cases
 
@@ -175,7 +180,8 @@ export function optimisticLockConflictFromUniqueViolation(
   error: unknown,
   input: { expected: string | Date | null | undefined; current?: string | Date | null; constraintName?: string },
 ): CrudHttpError | null
-// returns the standard 409 when isUniqueViolation(error[, constraintName]); null otherwise (caller rethrows)
+// returns the standard 409 when isUniqueViolation(error) and, if constraintName is given,
+// getUniqueViolationConstraint(error) === constraintName; null otherwise (caller rethrows)
 
 // @open-mercato/ui/backend/utils/optimisticLock
 export function buildUpsertOptimisticLockHeader(updatedAt: string | null | undefined): Record<string, string>
@@ -188,6 +194,7 @@ export function buildUpsertOptimisticLockHeader(updatedAt: string | null | undef
 ### Changed shared behaviour
 
 - `enforceRecordGoneIsConflict` now returns early when `isNotYetSavedVersion(expected)`. Every other path is unchanged. Callers on by-id "record deleted" paths still throw their own 404 afterwards. A client never sends version zero to a by-id record, because its `updatedAt` is always real.
+- The change reaches every caller of the helper, about 25 on `cd4e63f1f0`: customers (pipelines, pipeline stages, interactions, person-company links), `ledger` fiscal periods, `promotions` rule tree, `staff` job histories, `checkout` templates, `documents` content, `planner` weekly availability, `perspectives`, `data_sync`, `ai_assistant`, enterprise `agent_orchestrator` (dispose, corrections, grants), the shared form-sections layer (`mutation-facade.ts:583`, `extension-sinks.ts:327`, `compiled-table-store.ts:93`) and the create-app template (`example/commands/todos.ts:725`). For the by-id callers the token falls through to their own 404. `compiled-table-store.ts:93` runs in undo with a version from the stored snapshot, which is never the token. `extension-sinks.ts:327` falls through to `persist`, i.e. a create; that is the intended not-yet-saved behaviour for extension sinks.
 
 ### Commands & events
 
@@ -237,7 +244,7 @@ Every row was checked against `origin/main` at `cd4e63f1f0`. "Check" describes t
 | auth role ACL — `auth/api/roles/acl/route.ts:184-201`, create `commands/acl.ts:440` | existing only, route-level check | proceeds | ✅ `role_acls_active_unique_idx` | ❌ | translate in the command create; client `auth/backend/roles/[id]/edit/page.tsx:248` | 2 |
 | auth user ACL — `auth/api/users/acl/route.ts:282-300`, create `commands/acl.ts:498` | existing only | proceeds | ✅ `user_acls_active_unique_idx` | ❌ | translate; client `auth/backend/users/[id]/edit/page.tsx:617`; add the missing unit test | 2 |
 | entities entity settings — `entities/api/entity-settings.ts:64-100` | always checks; `current` null when no row; also reads the body `expectedUpdatedAt` | proceeds | ✅ `module_configs_*_unique` (partial, covers null tenant) | ❌ 500 | translate; client `entities/components/EntitySettingsManager.tsx:58-69` (header **and** body) | 2 |
-| agent_orchestrator (enterprise) — `packages/enterprise/.../api/agents/[id]/settings/route.ts:53-91`, `commands/traceCapture.ts:136-143`, `commands/otelExport.ts:214-221` | existing only / `current` null | proceeds | ✅ `agent_settings_org_agent_uq`; `module_configs_scoped_unique` | ❌ 500 | translate; clients `backend/agents/[id]/page.tsx:150,191`, `backend/settings/trace-capture/page.tsx:196`, `backend/settings/otel-export/page.tsx:180` | 2 |
+| agent_orchestrator (enterprise) | see `.ai/specs/enterprise/2026-12-05-optimistic-lock-not-yet-saved-version-enterprise-sites.md` | | | | | 2 |
 | translations — `translations/api/[entityType]/[entityId]/route.ts:132-179, 284-291` | existing only; GET returns 404 for no row (the client maps it to null) | proceeds | ✅ expression index `entity_translations_scope_uq` | ❌ 500 | translate in `commands/translations.ts:140-151`; client `components/TranslationManager.tsx:257,336`; update `components/__tests__/translation-host-lock.test.ts:37` | 2 |
 | integrations state / version — `integrations/api/[id]/state/route.ts:93-107`, `version/route.ts:112-128` | `current` null when no row; the check runs **outside** the advisory-lock transaction (`lib/state-service.ts:72-125`) | proceeds | ✅ `integration_states_scope_unique_idx` | ❌ | move the check inside the transaction (c); translate; clients `backend/integrations/[id]/page.tsx:707,756`, `bundle/[id]/page.tsx:174` | 3 |
 | integrations credentials — `credentials/route.ts:331-388` | as above (`withCredentialWriteLock`) | proceeds | ❌ org-level rows have no unique key | ❌ | migration (Data Models); move the check inside the lock; translate; client `backend/integrations/[id]/page.tsx:792` | 3 |
@@ -247,6 +254,8 @@ Every row was checked against `origin/main` at `cd4e63f1f0`. "Check" describes t
 | **workflows** code-defined override — `workflows/api/definitions/[id]/route.ts:220-274` | existing only, **but** GET for `code:` ids always returns `updatedAt: null` (`api/definitions/serialize.ts:68`), so even an existing override is unprotected; `customize/route.ts:87-101` has no lock | proceeds | ✅ `(workflow_id, version, tenant_id)` (not partial) | ❌ 500 | expose the override's `updatedAt` in GET first; lock `customize`; translate; client `backend/definitions/visual-editor/page.tsx:2136` | 3 |
 | **perspectives** role views — `perspectives/services/perspectiveService.ts:454-534` | the missing-role create path (l.489-502) has **no check**; version comes from body maps; l.528 applies a roleId fallback to other records | n/a (unchecked) | ✅ partial `role_perspectives_live_role_*_uq` | ⚠ 409 `duplicate_name` (`api/[tableId]/route.ts:325-331`) | check before create; fix the l.528 fallback so it applies to the listed record only; standard body; `updated_at` is nullable → backfill nulls or treat null as a conflict for the token (e); client `packages/ui/src/backend/DataTable.tsx:2507-2535` | 3 |
 | planner date-specific — `planner/commands/availability-date-specific.ts:221-283` | check in the transaction, before delete/create; `current` null when no rules | proceeds | n/a, no natural key | n/a | **not opted in** (Q3) | — |
+
+Added after the survey: **search web search settings** had no version check at all (#11736). #11785 adds one and opts the page in with a local `NOT_YET_SAVED_VERSION` constant. It switches to the shared constant together with the other local constants in Phase 1 step 5, or in its own follow-up if #11785 merges after Phase 1. Its unique key and violation translation (condition f) are checked in its own opt-in PR, like every other site.
 
 Already fine, no change: `inbox_ops` settings (the row is created on GET, `lib/ensure-settings.ts:40-80`) and SSO config (create-only, 409 `sso.admin.error.alreadyExists`).
 
@@ -274,7 +283,7 @@ No visual change. On an opted-in page, the stale first save now shows the existi
 - **Deprecations (category 3/4, STABLE exports):**
   - `TERMS_NOT_YET_CREATED_LOCK_TOKEN` (`@open-mercato/core/modules/customer_groups/components/CustomerGroupTermsSection`) and `GLOBAL_SEARCH_NOT_YET_SAVED_VERSION` (`@open-mercato/search/modules/search/lib/global-search-config`) stay exported as `@deprecated` aliases with the same value, for at least one minor version.
   - `UPGRADE_NOTES.md` gets an entry, and this spec is the reference.
-- **Behaviour change, `enforceRecordGoneIsConflict` (STABLE function):** callers that receive exactly the reserved version no longer get a 409. Signature and return type are unchanged. This affects only requests that carry version zero against a missing record. Today no client sends it to a caller of this helper. The sites that will are `ai_assistant` and `data_sync` (Phase 3). The other not-yet-saved callers (`extension-sinks.ts:327`, `perspectiveService.ts:605`, `availability-weekly.ts:217`) become able to accept it too, but nothing sends it to them until they opt in.
+- **Behaviour change, `enforceRecordGoneIsConflict` (STABLE function):** callers that receive exactly the reserved version no longer get a 409. Signature and return type are unchanged. This affects only requests that carry version zero against a missing record. Today no client sends it to a caller of this helper. The sites that will are `ai_assistant` and `data_sync` (Phase 3). The other not-yet-saved callers (`extension-sinks.ts:327`, `perspectiveService.ts:605`, `availability-weekly.ts:217`) become able to accept it too, but nothing sends it to them until they opt in. The full caller list and why the change is safe for each group is under Changed shared behaviour.
 - **409 body alignment (Q5):** customer group terms and notifications type overrides switch to `code: 'optimistic_lock_conflict'`. The status code is unchanged, and the shared UI already treats it as the conflict bar. Called out in `UPGRADE_NOTES.md` for API consumers that matched the old code.
 - **Database (ADDITIVE-ONLY):** unique indexes for `sync_schedules`, org-level `integration_credentials`, and the sidebar preference indexes recreated with `NULLS NOT DISTINCT`. The dedupe steps soft-delete, so no row is physically removed. Rollback drops the index; soft-deleted duplicates stay recoverable.
 - **Unchanged:** `buildOptimisticLockHeader(null)`, the header name and the conflict body type.
@@ -284,15 +293,15 @@ No visual change. On an opted-in page, the stale first save now shows the existi
 ### Phase 1 — Shared contract, first site, documentation
 
 1. Add `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION` and `isNotYetSavedVersion` to `packages/shared/src/lib/crud/optimistic-lock-headers.ts`, with unit tests: the constant equals `new Date(0).toISOString()`; equivalent ISO spellings match; `null`/garbage/real dates do not.
-2. Add `optimisticLockConflictFromUniqueViolation` to `optimistic-lock-command.ts` (reusing `isUniqueViolation` from `shared/lib/db/pg-errors.ts`), with unit tests.
+2. Add `optimisticLockConflictFromUniqueViolation` to `optimistic-lock-command.ts` (reusing `isUniqueViolation` and `getUniqueViolationConstraint` from `shared/lib/db/pg-errors.ts`; the existing one-argument `isUniqueViolation` signature is unchanged), with unit tests, including a violation of a different constraint returning `null`.
 3. `enforceRecordGoneIsConflict` returns early for the token. Add a test; the existing tests at `__tests__/optimistic-lock-command.test.ts:241-300` stay valid.
 4. Add `buildUpsertOptimisticLockHeader` to `packages/ui/src/backend/utils/optimisticLock.ts`. Tests: null, undefined and blank give the token; a real value passes through. The existing `buildOptimisticLockHeader` tests (`__tests__/optimisticLock.test.ts:20,27`) are unchanged.
-5. Make `TERMS_NOT_YET_CREATED_LOCK_TOKEN` and `GLOBAL_SEARCH_NOT_YET_SAVED_VERSION` `@deprecated` aliases. Switch their in-repo consumers (`CustomerGroupTermsSection.tsx:407`, `SearchSettingsPageClient.tsx:380`) to the shared constant/helper. Add an `UPGRADE_NOTES.md` entry.
+5. Make `TERMS_NOT_YET_CREATED_LOCK_TOKEN` and `GLOBAL_SEARCH_NOT_YET_SAVED_VERSION` `@deprecated` aliases. Switch their in-repo consumers (`CustomerGroupTermsSection.tsx:407`, `SearchSettingsPageClient.tsx:380`) to the shared constant/helper. If #11785 (web search settings) has merged, switch its local `NOT_YET_SAVED_VERSION` too. Add an `UPGRADE_NOTES.md` entry.
 6. **Opt in feature_toggles overrides:**
    - The command create (`commands/overrides.ts:104-108`) catches the unique violation and maps it through the helper; the route's catch already forwards `CrudHttpError`.
    - `FeatureToggleOverrideCard.tsx:35` uses `buildUpsertOptimisticLockHeader(overrideData?.updatedAt)`.
    - Verify (e) for `feature_toggle_overrides.updated_at`: NOT NULL, no default.
-7. Docs: add "Records created on first save (reserved version zero)" to `concurrency-locking.mdx`. It covers the decision, the API Contracts table (including the header-less last-write-wins contract, condition g), the per-site gate (conditions c, e, f, b) and a pointer to `If-None-Match: *` as the ETag successor.
+7. Docs: add "Records created on first save (reserved version zero)" to `concurrency-locking.mdx`. It covers the decision, the API Contracts table (including the header-less last-write-wins contract, condition g), the per-site gate (conditions c, e, f, h, b) and a pointer to `If-None-Match: *` as the ETag successor.
 8. Checklist: in `.ai/review-checklist.md` (and the create-app mirror), add "Upsert/settings pages send `buildUpsertOptimisticLockHeader` (or `optimisticLockUpdatedAt={updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION}`); the server checks before create and maps the unique violation to the standard 409."
 
 ### Phase 2 — Sites whose server already checks only when a row exists
@@ -308,7 +317,7 @@ One PR per module. Each site completes the [per-site test set](#testing-strategy
 7. auth role/user ACL.
 8. auth sidebar preferences, including the `NULLS NOT DISTINCT` migration.
 9. translations, including the client test update.
-10. agent_orchestrator (enterprise PR).
+10. Enterprise sites (`agent_orchestrator`): one enterprise PR, per `.ai/specs/enterprise/2026-12-05-optimistic-lock-not-yet-saved-version-enterprise-sites.md`.
 
 ### Phase 3 — Sites needing server changes
 
@@ -344,7 +353,7 @@ One PR per module. Each site completes the [per-site test set](#testing-strategy
    - existing row + token → 409 `optimistic_lock_conflict` with `currentUpdatedAt` = the real version;
    - concurrent unique violation (mock the insert to throw a 23505-shaped error) → 409 with the standard body, not a 500;
    - no header → saves (last-write-wins kept).
-2. **Unit, client:** when `updatedAt` is null, the page sends `1970-01-01T00:00:00.000Z` in the header (or via `optimisticLockUpdatedAt`); when it is set, it sends the real value.
+2. **Unit, client:** when `updatedAt` is null, the page sends `1970-01-01T00:00:00.000Z` in the header (or via `optimisticLockUpdatedAt`); when it is set, it sends the real value; after a successful first save, the next save sends the real version from the save response, never the token again (condition h).
 3. **Integration (two actors):** a self-contained Playwright/API step. Fixture: ensure no row (delete via API in setup). Actor B saves first with the token → 200. Actor A saves with the token → 409, and the conflict bar is visible on UI sites. Teardown removes the row. Extend the existing specs where they exist (`TC-LOCK-OSS-031/032/034/041/044/048`, `TC-NOTIF-015`, `TC-CGRP-014`, `TC-SALES-8140`). Add new ones where none exist: data_sync schedules, integrations state/credentials, translations, agent settings, warranty_claims settings.
 
 **Existing tests that assume "no version, so no check", reviewed:**
@@ -367,7 +376,7 @@ One PR per module. Each site completes the [per-site test set](#testing-strategy
 - **Scenario:** A page sends the token to a server that creates before it checks (sales), or treats "missing + version" as gone (ai_assistant / data_sync before Phase 1 step 3). Every first save gets a 409.
 - **Severity:** High
 - **Affected area:** that page's first save.
-- **Mitigation:** Opt-in is gated per site by conditions b, c, e and f. The per-site unit test "no row + token → saves" fails before merge. Phase order puts the server-change sites last.
+- **Mitigation:** Opt-in is gated per site by conditions b, c, e, f and h. The per-site unit test "no row + token → saves" fails before merge. Phase order puts the server-change sites last.
 - **Residual risk:** Low. A site could skip its tests; review catches this through the checklist rule.
 
 #### Concurrent first saves
@@ -462,12 +471,21 @@ None.
 
 ### Verdict
 
-**Fully compliant.** Approved — ready for implementation.
+**Fully compliant.** Ready for review; not approved until a maintainer signs off.
 
 ## Changelog
 
 ### 2026-12-05
 - Initial specification, from issue #11705 plus the user's decisions (token = reserved version zero; opt-in rollout; conditions a–g). Every affected-site row was confirmed against `origin/main` `cd4e63f1f0`. Open questions were resolved with reversible autonomous defaults (Q1–Q8).
+
+### 2026-12-05 — review fixes
+- Condition f and Q4: the winner is re-read on a fresh `EntityManager` outside the failed transaction (a unique violation aborts it; `25P02`).
+- New condition h: after a successful save the page sends the real version, not the token; client test added.
+- `optimisticLockConflictFromUniqueViolation` filters by constraint through `getUniqueViolationConstraint`; `isUniqueViolation` keeps its signature.
+- Listed every `enforceRecordGoneIsConflict` caller and why the change is safe for each group.
+- Added web search settings (#11785).
+- Moved enterprise site details to `.ai/specs/enterprise/2026-12-05-optimistic-lock-not-yet-saved-version-enterprise-sites.md`.
+- Compliance verdict no longer self-approves.
 
 ### Review — 2026-12-05
 - **Reviewer:** Agent
@@ -476,4 +494,4 @@ None.
 - **Cache:** Passed (N/A).
 - **Commands:** Passed. Existing commands and undo unchanged.
 - **Risks:** Passed.
-- **Verdict:** Approved.
+- **Verdict:** No blocking findings; ready for human review.
