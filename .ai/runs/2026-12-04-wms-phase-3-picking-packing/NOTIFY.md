@@ -138,3 +138,11 @@
 - Pick undo now reads `__redoInput` from the audit envelope, and custom WMS writes return `x-om-operation` when the command can be undone.
 - Ephemeral Playwright: `yarn test:integration:ephemeral TC-WMS-P3-INT-13-14-15-17-18-19-20-21-26` — 9 passed. Pick undo unit tests — 8 passed.
 - Next: step 5.5, cover order cancellation and label races (INT-09, INT-27 through INT-35).
+
+## 2026-12-05T08:35:00Z — step 5.5 landed
+- Commit `9b30f77` covers INT-09 and INT-27 through INT-35 in `TC-WMS-P3-INT-09-27-28-29-30-31-32-33-34-35`.
+- Order cancellation releases open picks and leaves a picked quantity allocated until ship. Short undo after the stamp returns `409 pick_undo_blocked`. A zero short releases the reservation and replays a null movement. Cancellation racing release leaves no live pick.
+- Release of an allocated reservation with no pick restores availability. A live pick returns `409 release_blocked_by_wave`.
+- The example carrier declines service code `decline`, so a failed label can be retried with a new request id. A complete request purchases once, and an incomplete request stays pending.
+- Ephemeral Playwright: `yarn test:integration:ephemeral TC-WMS-P3-INT-09-27-28-29-30-31-32-33-34-35` — 10 passed.
+- Next: step 5.6, cover the sales enricher and the pick-pack-ship UI (INT-10, INT-12).

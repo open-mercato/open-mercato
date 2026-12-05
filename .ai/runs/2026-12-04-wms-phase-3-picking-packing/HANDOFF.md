@@ -1,19 +1,19 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-05T07:40:00Z
+**Last updated:** 2026-12-05T08:35:00Z
 **Branch:** feat/wms-phase-3-picking-packing
 **PR:** https://github.com/open-mercato/open-mercato/pull/11674
-**Current phase/step:** Phase 5 Step 5.5 (next)
-**Last commit:** 987be7a — fix(wms): replay pick undo from the stored command input
+**Current phase/step:** Phase 5 Step 5.6 (next)
+**Last commit:** 9b30f77 — test(wms): cover order cancellation and label races
 
 ## What just happened
-- Step 5.4 adds `TC-WMS-P3-INT-13-14-15-17-18-19-20-21-26`. Confirm and short undo keep the first movement, increment `movement_attempt`, and a later confirm or short writes a new movement. Packing complete has no undo token. Undo after packing is done returns `409 pick_undo_blocked` and leaves the linked shipment.
-- Two confirms of the last picks on one wave create one packing task. Complete racing confirm undo has one winner. A short remainder picked on a second wave blocks short undo and leaves both packing tasks.
-- Cancel undo while packing is open soft-deletes it and a later confirm creates a new task. Cancel undo after packing is done, or after another wave confirms that quantity, returns `409 pick_undo_blocked`.
-- Audit undo stores the command body under `__redoInput`. Pick undo now reads that envelope. Custom WMS POST routes return `x-om-operation` when the command is undoable.
+- Step 5.5 adds `TC-WMS-P3-INT-09-27-28-29-30-31-32-33-34-35`. Cancelling an order with only open picks releases the reservation and leaves on-hand in place. A done pick beside an open sibling becomes one packing task; ship of that quantity decrements pack on-hand once.
+- A short before or after `order_cancelled_at` leaves the picked quantity allocated and blocks undo. A zero short after that stamp releases the reservation and replays a null movement id. Cancellation racing wave release leaves no live pick.
+- An allocated reservation with no pick releases and restores that quantity. A reservation with a live pick returns `409 release_blocked_by_wave`.
+- The example carrier declines `serviceCode = decline`. A failed label stays `done`, and the retry stores a new request id. A complete request purchases once. An incomplete request stays `requested` and does not buy a second label. Confirm undo after cancellation returns `409 pick_undo_blocked`.
 
 ## Next concrete action
-- Step 5.5: cover order cancellation and label races (INT-09, INT-27 through INT-35).
+- Step 5.6: cover the sales enricher and the pick-pack-ship UI (INT-10, INT-12).
 
 ## Blockers / open questions
 - WMS inventory reservation and movement `idempotency_key` columns are on the entities and still have no migration. `yarn db:generate` keeps offering that migration plus a warehouse-assignment foreign-key rename. Do not fold it into a later step by accident; add it on its own when the branch is migrated.
