@@ -481,11 +481,17 @@ function decodeQueueEnvelope(encoded: string, name: string, maxBytes: number): Q
   return parsed.data
 }
 
-function toLoggableError(error: unknown): Error {
+function toLoggableError(error: unknown): Error & { code?: string | number } {
   if (!(error instanceof Error)) return new Error(String(error))
-  const loggable = new Error(error.message)
+  const chain: Array<Error & { code?: unknown }> = []
+  for (let current: unknown = error; current instanceof Error && !chain.includes(current); current = current.cause) {
+    chain.push(current)
+  }
+  const loggable: Error & { code?: string | number } = new Error(chain.map((entry) => entry.message).join(': '))
   loggable.name = error.name === 'Error' ? error.constructor.name : error.name
-  loggable.stack = error.stack
+  loggable.stack = chain.map((entry) => entry.stack ?? entry.message).join('\ncaused by: ')
+  const code = chain.map((entry) => entry.code).find((value) => typeof value === 'string' || typeof value === 'number')
+  if (code !== undefined) loggable.code = code
   return loggable
 }
 

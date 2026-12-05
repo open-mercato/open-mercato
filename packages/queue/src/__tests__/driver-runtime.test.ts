@@ -272,15 +272,21 @@ test('logs one line per delivery outcome and reports the handler error without l
     class HandlerFailure extends Error {
       readonly parameters = [attached]
     }
-    const failure = new HandlerFailure('handler failed', { cause: new Error(attached) })
+    const cause = Object.assign(new Error('connect refused'), { code: 'ECONNREFUSED', detail: attached })
+    const failure = new HandlerFailure('handler failed', { cause })
     handler.mockRejectedValueOnce(failure)
     await expect(deliver(raw, 2)).resolves.toBe('retry')
     expect(logger.error.mock.calls).toEqual([
       ['Job failed', { ...context, jobId: 'test-id', attemptNumber: 2, disposition: 'retry', err: expect.any(Error) }],
     ])
     const logged = logger.error.mock.calls[0][1]?.err as Error
-    expect(logged).toMatchObject({ name: 'HandlerFailure', message: 'handler failed', stack: failure.stack })
-    expect(Object.keys(logged)).toEqual(['name'])
+    expect(logged).toMatchObject({
+      name: 'HandlerFailure',
+      message: 'handler failed: connect refused',
+      stack: `${failure.stack}\ncaused by: ${cause.stack}`,
+      code: 'ECONNREFUSED',
+    })
+    expect(Object.keys(logged)).toEqual(['name', 'code'])
     expect(logged.cause).toBeUndefined()
     expect(reportError.mock.calls).toEqual([
       [failure, { module: 'queue', code: 'queue.external_job_failed', attributes: context }],
