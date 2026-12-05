@@ -606,6 +606,6 @@ STABLE credentials service throws for a blob no key opens, not `{}`; a bridge wo
 
 STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
 
-## Legacy activity writes (2026-12-04, #9158)
+## 2026-12-04 — #9158
 
-STABLE `/api/customers/activities`. Non-bridged writes need `customers.interactions.manage`. Fallback retains the bypass. Use the canonical API. [Upgrade][up]. Named maintainer waiver pending.
+STABLE `/api/customers/activities`. Bridging keeps the bypass. [Canonical API][up]. Waiver pending.

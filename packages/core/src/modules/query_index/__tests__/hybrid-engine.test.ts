@@ -1060,6 +1060,65 @@ describe('HybridQueryEngine', () => {
     expect(page3.items.map((item: any) => item.display_name)).toEqual(['Eve'])
   })
 
+  test('keeps order and page boundaries of an encrypted sort across ties, folding, numbers and nulls', async () => {
+    const namesById: Record<string, string | null> = {
+      '1': 'item 10', '2': 'Éclair', '3': null, '4': 'eclair', '5': 'item 2', '6': 'ECLAIR',
+    }
+    const db = createFakeKysely({
+      baseTable: 'customer_entities',
+      hasIndexAny: true,
+      baseCount: 6,
+      indexCount: 6,
+      columns: [
+        { table_name: 'customer_entities', column_name: 'id' },
+        { table_name: 'customer_entities', column_name: 'tenant_id' },
+        { table_name: 'customer_entities', column_name: 'organization_id' },
+        { table_name: 'customer_entities', column_name: 'deleted_at' },
+        { table_name: 'customer_entities', column_name: 'display_name' },
+      ],
+      rows: {
+        customer_entities: ['3', '6', '1', '4', '5', '2'].map((id) => ({
+          id, tenant_id: 't1', organization_id: 'org1', display_name: `cipher-${id}`,
+        })),
+      },
+    })
+    const em = buildEm(db)
+    const fallback = new BasicQueryEngine(em)
+    const fallbackQuery = jest.spyOn(fallback, 'query')
+    const engine = new HybridQueryEngine(
+      em,
+      fallback,
+      () => ({ emitEvent: jest.fn().mockResolvedValue(undefined) }),
+      undefined,
+      () => ({
+        isEnabled: () => true,
+        getEncryptedFieldNames: async () => ['display_name'],
+        decryptEntityPayload: async (_entityId, payload) => ({
+          display_name: namesById[String(payload.id)],
+        }),
+      }),
+    )
+
+    const pageIds = async (dir: SortDir) => {
+      const pages: string[][] = []
+      for (const page of [1, 2, 3]) {
+        const result = await engine.query<{ id: string }>('customers:customer_entity', {
+          fields: ['id', 'display_name'],
+          organizationId: 'org1',
+          tenantId: 't1',
+          sort: [{ field: 'display_name', dir }],
+          page: { page, pageSize: 2 },
+        })
+        pages.push(result.items.map(({ id }) => id))
+      }
+      return pages
+    }
+
+    expect(await pageIds(SortDir.Asc)).toEqual([['2', '4'], ['6', '5'], ['1', '3']])
+    expect(await pageIds(SortDir.Desc)).toEqual([['3', '1'], ['5', '2'], ['4', '6']])
+    expect(fallbackQuery).not.toHaveBeenCalled()
+  })
+
   test('sorts encrypted base fields in all-organization scope', async () => {
     const db = createFakeKysely({
       baseTable: 'customer_entities',
