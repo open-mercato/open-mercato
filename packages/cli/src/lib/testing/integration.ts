@@ -31,6 +31,7 @@ type EphemeralRuntimeOptions = {
   forceRebuild?: boolean
   reuseExisting?: boolean
   requiredExistingSource?: string
+  loopbackHost?: '127.0.0.1' | '[::1]'
   environmentOverrides?: NodeJS.ProcessEnv
 }
 
@@ -4146,7 +4147,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         `[${options.logPrefix}] Existing ephemeral environment could not be reused. Starting a fresh instance on isolated port ${applicationPort}.`,
       )
     }
-    const applicationBaseUrl = `http://127.0.0.1:${applicationPort}`
+    const applicationBaseUrl = `http://${options.loopbackHost ?? '127.0.0.1'}:${applicationPort}`
     const databaseName = 'mercato_test'
     const databaseUser = 'mercato'
     const databasePassword = 'secret'

@@ -19,6 +19,8 @@ import {
   type AiToolExecutionContext,
 } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { assertTenantScope, type CustomersAiToolDefinition, type CustomersToolContext } from './types'
+import { buildCompanyCitationLabel } from '../lib/recordLinks'
+import { registerCitations, registerCustomerListCitations, toCustomerCitation } from './_citations'
 import {
   buildRelatedRecords,
   toCustomerListSummary,
@@ -77,7 +79,7 @@ type ListCompaniesOutput = {
   offset: number
 }
 
-const listCompaniesTool = defineApiBackedAiTool<
+const listCompaniesTool = Object.assign(defineApiBackedAiTool<
   ListCompaniesInput,
   ListCompaniesApiResponse,
   ListCompaniesOutput
@@ -108,11 +110,16 @@ const listCompaniesTool = defineApiBackedAiTool<
     }
     return operation
   },
-  mapResponse: (response, input) => {
+  mapResponse: async (response, input, ctx) => {
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     const data = (response.data ?? {}) as ListCompaniesApiResponse
     const rawItems: ListCompaniesApiItem[] = Array.isArray(data.items) ? data.items : []
+    await registerCustomerListCitations(
+      ctx,
+      'company',
+      rawItems.map((row) => ({ id: row.id ?? null, label: buildCompanyCitationLabel(row) })),
+    )
     return {
       items: rawItems.map((row) => ({
         ...toCustomerListSummary(row),
@@ -129,7 +136,7 @@ const listCompaniesTool = defineApiBackedAiTool<
       offset,
     }
   },
-}) as unknown as CustomersAiToolDefinition
+}), { tags: ['read', 'customers', 'citations'] }) as unknown as CustomersAiToolDefinition
 
 const getCompanyInput = z.object({
   companyId: z.string().uuid().describe('Company entity id (UUID).'),
@@ -148,7 +155,7 @@ const getCompanyTool: CustomersAiToolDefinition = {
     'Fetch a company customer record by id with profile fields and (optionally) notes, activities, deals, people, addresses, tasks, tags, and custom fields. Returns { found: false } when outside tenant/org scope.',
   inputSchema: getCompanyInput,
   requiredFeatures: ['customers.companies.view'],
-  tags: ['read', 'customers'],
+  tags: ['read', 'customers', 'citations'],
   handler: async (rawInput, ctx) => {
     const { tenantId: _tenantId } = assertTenantScope(ctx)
     void _tenantId
@@ -184,6 +191,18 @@ const getCompanyTool: CustomersAiToolDefinition = {
     let related: CustomerRelatedRecords | null = null
     if (includeRelated) {
       related = buildRelatedRecords(data, { includePeople: true })
+    }
+
+    const customerId = typeof companyRow.id === 'string' ? companyRow.id : null
+    const profileId = typeof profileRow?.id === 'string' ? profileRow.id : null
+    if (customerId && profileId) {
+      registerCitations(ctx, [
+        toCustomerCitation('company', {
+          customerId,
+          profileId,
+          label: buildCompanyCitationLabel({ ...profileRow, displayName: companyRow.displayName }),
+        }),
+      ])
     }
     return {
       found: true as const,

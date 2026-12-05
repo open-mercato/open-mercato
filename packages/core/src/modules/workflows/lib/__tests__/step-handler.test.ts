@@ -1,13 +1,22 @@
 import { describe, test, expect, jest, beforeEach } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/core'
+import type { AwilixContainer } from 'awilix'
+import type { executeActivities } from '../activity-executor'
 import * as stepHandler from '../step-handler'
 import { WorkflowEvent } from '../../data/entities'
 import type {
   WorkflowDefinition,
   WorkflowInstance,
+  WorkflowBranchInstance,
   StepInstance,
   UserTask,
 } from '../../data/entities'
+
+const mockExecuteActivities = jest.fn<typeof executeActivities>()
+jest.mock('../activity-executor', () => ({
+  ...jest.requireActual<typeof import('../activity-executor')>('../activity-executor'),
+  executeActivities: (...args: Parameters<typeof executeActivities>) => mockExecuteActivities(...args),
+}))
 
 describe('Step Handler (Unit Tests)', () => {
   let mockEm: jest.Mocked<EntityManager>
@@ -398,6 +407,47 @@ describe('Step Handler (Unit Tests)', () => {
       expect(result.status).toBe('COMPLETED')
       expect(result.outputData).toBeDefined()
       expect(result.outputData.stepType).toBe('AUTOMATED')
+    })
+
+    test('passes the fork branch id to an automated agent activity', async () => {
+      const definition = {
+        ...mockDefinition,
+        definition: {
+          steps: [{
+            stepId: 'inspect',
+            stepName: 'Inspect',
+            stepType: 'AUTOMATED',
+            activities: [{ activityId: 'agent', activityType: 'INVOKE_AGENT' }],
+          }],
+          transitions: [],
+        },
+      } as WorkflowDefinition
+      const step = {
+        id: 'step-instance-1',
+        workflowInstanceId: testInstanceId,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        status: 'ACTIVE',
+      } as StepInstance
+      const branch = { id: 'branch-1' } as WorkflowBranchInstance
+      mockEm.findOne.mockResolvedValue(definition)
+      mockEm.create.mockReturnValue(step)
+      mockExecuteActivities.mockResolvedValueOnce([])
+      const container = { resolve: jest.fn() } as unknown as AwilixContainer
+
+      const result = await stepHandler.executeStep(
+        mockEm,
+        mockInstance as WorkflowInstance,
+        'inspect',
+        { workflowContext: {} },
+        container,
+        branch,
+      )
+
+      expect(result.status).toBe('COMPLETED')
+      expect(mockExecuteActivities).toHaveBeenCalledWith(
+        mockEm, container, expect.any(Array), expect.objectContaining({ branchInstanceId: branch.id }),
+      )
     })
   })
 

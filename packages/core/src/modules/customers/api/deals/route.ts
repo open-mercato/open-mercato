@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { NextResponse } from 'next/server'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { withIgnoredFieldsReport } from '@open-mercato/shared/lib/crud/write-payload'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { CustomerDeal, CustomerDealPersonLink, CustomerDealCompanyLink } from '../../data/entities'
 import { dealCreateSchema, dealUpdateSchema } from '../../data/validators'
@@ -26,8 +27,8 @@ import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern
 import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { fetchScopedStuckDealIds } from '../../lib/stuckDeals'
-import { resolveDealsOrganizationIds } from '../../lib/dealsOrganizationScope'
 import { expandDealStatusAliases } from '../../lib/dealStatus'
+import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
 
@@ -37,10 +38,7 @@ const rawBodySchema = z.object({}).passthrough()
 
 const stringOrStringArray = z.union([z.string(), z.array(z.string())])
 const OPEN_DEAL_STATUSES = ['open', 'in_progress'] as const
-// Tree operators whose `status` values are rewritten through the canonical vocabulary.
-// Text (`contains`/`starts_with`/…) and range (`between`) operators are left untouched
-// so a URL-supplied rule keeps its scalar semantics.
-const STATUS_TREE_OPERATORS = new Set([
+const ALIAS_TREE_OPERATORS = new Set([
   'is',
   'equals',
   'is_not',
@@ -50,6 +48,7 @@ const STATUS_TREE_OPERATORS = new Set([
   'is_none_of',
   'has_none_of',
 ])
+const ALIAS_TREE_LIST_OPERATORS = new Set(['is_any_of', 'has_any_of', 'is_none_of', 'has_none_of'])
 const booleanQueryParam = z.preprocess((value) => {
   const parsed = parseBooleanFromUnknown(value)
   return parsed === null ? value : parsed
@@ -128,6 +127,16 @@ function normalizeStringList(value: unknown): string[] {
   return Array.from(set)
 }
 
+function buildDealIdScope(organizationIds: string[] | null, tenantId: string) {
+  const where = ['tenant_id = ?', 'deleted_at IS NULL']
+  const values = [tenantId]
+  if (organizationIds) {
+    where.unshift(`organization_id IN (${organizationIds.map(() => '?').join(',')})`)
+    values.unshift(...organizationIds)
+  }
+  return { where, values }
+}
+
 function parseDateInput(value: unknown): Date | null {
   if (!(typeof value === 'string') || value.trim().length === 0) return null
   const date = new Date(value)
@@ -148,18 +157,13 @@ function parseDateInput(value: unknown): Date | null {
  */
 async function fetchDealIdsMatchingAssociations(
   em: EntityManager,
-  organizationIds: string[],
+  organizationIds: string[] | null,
   tenantId: string,
   personIds: string[],
   companyIds: string[],
 ): Promise<string[]> {
   if (!personIds.length && !companyIds.length) return []
-  const where: string[] = [
-    'organization_id = ANY(?::uuid[])',
-    'tenant_id = ?',
-    'deleted_at IS NULL',
-  ]
-  const values: Array<string | number> = [`{${organizationIds.join(',')}}`, tenantId]
+  const { where, values } = buildDealIdScope(organizationIds, tenantId)
   if (personIds.length) {
     const placeholders = personIds.map(() => '?').join(',')
     where.push(
@@ -183,22 +187,31 @@ async function fetchDealIdsMatchingAssociations(
 
 async function fetchNeedAttentionDealIds(
   em: EntityManager,
-  organizationIds: string[],
+  organizationIds: string[] | null,
   tenantId: string,
 ): Promise<string[]> {
   const stuckIds = await fetchScopedStuckDealIds(em, organizationIds, tenantId)
+  const { where, values } = buildDealIdScope(organizationIds, tenantId)
   const statusPlaceholders = OPEN_DEAL_STATUSES.map(() => '?').join(',')
   const rows = await em.getConnection().execute<Array<{ id: string }>>(
     `SELECT id FROM customer_deals
-      WHERE organization_id = ANY(?::uuid[])
-        AND tenant_id = ?
-        AND deleted_at IS NULL
+      WHERE ${where.join(' AND ')}
         AND ((status = 'open' AND expected_close_at < CURRENT_DATE)
           OR (status IN (${statusPlaceholders}) AND id = ANY(?::uuid[])))`,
-    [`{${organizationIds.join(',')}}`, tenantId, ...OPEN_DEAL_STATUSES, `{${stuckIds.join(',')}}`],
+    [...values, ...OPEN_DEAL_STATUSES, `{${stuckIds.join(',')}}`],
   )
 
   return rows.map(({ id }) => id)
+}
+
+function resolveDealFilterOrganizationIds(ctx: CrudCtx, tenantId: string): string[] | null {
+  if (ctx.organizationIds?.length === 0) return []
+  const selectedId = ctx.organizationScope
+    ? ctx.organizationScope.selectedId
+    : ctx.selectedOrganizationId ?? ctx.auth?.orgId
+  if (selectedId) return [selectedId]
+  if (ctx.organizationIds) return ctx.organizationIds
+  return ctx.organizationScope?.tenantId === tenantId && ctx.organizationScope.allowedIds === null ? null : []
 }
 
 function normalizeCurrencyList(value: unknown): string[] {
@@ -246,6 +259,13 @@ function normalizeUuidList(values: Array<unknown>): string[] {
   return Array.from(set)
 }
 
+function expandPipelineStageAliases(values: string[]): string[] {
+  return Array.from(new Set(values.flatMap((value) => {
+    const defaultStage = findDefaultPipelineStage(value)
+    return defaultStage ? [value, defaultStage.value, defaultStage.label] : [value]
+  })))
+}
+
 export async function buildDealListFilters(
   query: DealListQuery,
   ctx?: CrudCtx,
@@ -253,21 +273,16 @@ export async function buildDealListFilters(
 ) {
   const advancedFilterTree = consumeAdvancedFilterState(query)
   if (advancedFilterTree) {
-    // Expand status aliases in the advanced-filter tree so List (tree path) and
-    // Kanban (plain ?status=) share the same canonical vocabulary (#5107). Only
-    // set-membership operators are rewritten — text/range operators on `status`
-    // keep their pre-existing scalar semantics instead of being corrupted.
     const walk = (node: FilterGroup | FilterRule): void => {
-      if (node.type === 'rule' && node.field === 'status' && STATUS_TREE_OPERATORS.has(node.operator)) {
-        const listOperators = new Set(['is_any_of', 'has_any_of', 'is_none_of', 'has_none_of'])
+      if (node.type === 'rule' && (node.field === 'status' || node.field === 'pipeline_stage') && ALIAS_TREE_OPERATORS.has(node.operator)) {
         const rawValues: string[] = Array.isArray(node.value)
           ? (node.value as unknown[]).filter((v): v is string => typeof v === 'string')
           : typeof node.value === 'string'
             ? [node.value]
             : []
         if (rawValues.length === 0) return
-        const expanded = expandDealStatusAliases(rawValues)
-        if (listOperators.has(node.operator)) {
+        const expanded = node.field === 'status' ? expandDealStatusAliases(rawValues) : expandPipelineStageAliases(rawValues)
+        if (ALIAS_TREE_LIST_OPERATORS.has(node.operator)) {
           node.value = expanded
         } else if (expanded.length === 1) {
           node.value = expanded[0]
@@ -347,7 +362,16 @@ export async function buildDealListFilters(
   }
 
   if (query.pipelineStage) {
-    filters.pipeline_stage = { $eq: query.pipelineStage }
+    const defaultStage = findDefaultPipelineStage(query.pipelineStage)
+    if (defaultStage) {
+      filters.$and = [{
+        $or: [defaultStage.value, defaultStage.label].map((stage) => ({
+          pipeline_stage: { $ilike: escapeLikePattern(stage) },
+        })),
+      }]
+    } else {
+      filters.pipeline_stage = { $eq: query.pipelineStage }
+    }
   }
 
   const pipelineIds = query.pipelineId ? normalizeUuidList([query.pipelineId]) : []
@@ -424,24 +448,28 @@ export async function buildDealListFilters(
   }
   const selectedPersonIds = normalizeUuidList(personCandidates)
   const selectedCompanyIds = normalizeUuidList(companyCandidates)
-  const hasAssociations = selectedPersonIds.length > 0 || selectedCompanyIds.length > 0
-  const auth = ctx?.auth
-  if (ctx && auth?.tenantId && (query.needsAttention || query.isStuck || hasAssociations)) {
-    const em = ctx.container.resolve<EntityManager>('em')
-    const organizationIds = ctx.organizationIds ?? (ctx.organizationScope?.filterIds === null
-      ? await resolveDealsOrganizationIds({ em, scope: ctx.organizationScope, auth, tenantId: auth.tenantId })
-      : auth.orgId ? [auth.orgId] : [])
-
-    if (query.needsAttention) {
-      intersectIds(await fetchNeedAttentionDealIds(em, organizationIds, auth.tenantId))
-    } else if (query.isStuck) {
-      intersectIds(await fetchScopedStuckDealIds(em, organizationIds, auth.tenantId))
-    }
-
-    if (hasAssociations) {
-      intersectIds(await fetchDealIdsMatchingAssociations(
-        em, organizationIds, auth.tenantId, selectedPersonIds, selectedCompanyIds,
-      ))
+  const filterByTiming = query.isStuck || query.needsAttention
+  const filterByAssociation = selectedPersonIds.length > 0 || selectedCompanyIds.length > 0
+  const tenantId = ctx?.auth?.tenantId
+  if (ctx && tenantId && (filterByTiming || filterByAssociation)) {
+    const organizationIds = resolveDealFilterOrganizationIds(ctx, tenantId)
+    if (organizationIds?.length === 0) {
+      intersectIds([])
+    } else {
+      const em = ctx.container.resolve<EntityManager>('em')
+      if (filterByTiming) {
+        const findTimingMatches = query.needsAttention ? fetchNeedAttentionDealIds : fetchScopedStuckDealIds
+        intersectIds(await findTimingMatches(em, organizationIds, tenantId))
+      }
+      if (filterByAssociation) {
+        intersectIds(await fetchDealIdsMatchingAssociations(
+          em,
+          organizationIds,
+          tenantId,
+          selectedPersonIds,
+          selectedCompanyIds,
+        ))
+      }
     }
   }
 
@@ -549,7 +577,12 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
           DEAL_MONEY_FIELDS,
         )
       },
-      response: () => ({ ok: true }),
+      // The list above emits snake_case (`closure_outcome`, `loss_notes`,
+      // `owner_user_id`), so a caller updating a deal it had just read sent keys
+      // Zod stripped, and got `{ ok: true }` for a write that changed nothing.
+      // `parseScopedCommandInput` now aliases those onto the declared camelCase
+      // names and reports whatever it still cannot write.
+      response: ({ input }) => withIgnoredFieldsReport({ ok: true }, input),
     },
     delete: {
       commandId: 'customers.deals.delete',

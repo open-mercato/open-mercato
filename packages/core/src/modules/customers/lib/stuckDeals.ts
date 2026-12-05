@@ -1,5 +1,5 @@
-import { sql } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { sql } from 'kysely'
 import type { CustomerKysely } from './kysely'
 import { resolveKyselyClient } from './kysely'
 
@@ -38,7 +38,7 @@ export async function fetchStuckThresholdDays(
  * The list endpoint and the lane-aggregate endpoint MUST share this query so the kanban
  * lane headers, lane counts, and the rendered cards agree on which deals count as stuck.
  */
-export function fetchStuckDealIds(
+export async function fetchStuckDealIds(
   em: EntityManager,
   organizationId: string,
   tenantId: string,
@@ -48,41 +48,42 @@ export function fetchStuckDealIds(
 
 export async function fetchScopedStuckDealIds(
   em: EntityManager,
-  organizationIds: string[],
+  organizationIds: string[] | null,
   tenantId: string,
 ): Promise<string[]> {
+  if (organizationIds?.length === 0) return []
   const db = resolveKyselyClient(em)
-  if (!db || !organizationIds.length) return []
+  if (!db) return []
 
-  const latestTransitions = db
+  let transitions = db
     .selectFrom('customer_deal_stage_transitions')
-    .select(({ fn }) => ['deal_id', 'organization_id', fn.max('transitioned_at').as('transitioned_at')])
+    .select(['deal_id', 'organization_id'])
+    .select((eb) => eb.fn.max('transitioned_at').as('last_transition'))
     .where('tenant_id', '=', tenantId)
-    .where('organization_id', 'in', organizationIds)
     .where('deleted_at', 'is', null)
     .groupBy(['deal_id', 'organization_id'])
-    .as('latest_transition')
+  if (organizationIds) transitions = transitions.where('organization_id', 'in', organizationIds)
 
-  const rows = await db
+  let deals = db
     .selectFrom('customer_deals as deal')
-    .leftJoin(latestTransitions, (join) => join
-      .onRef('latest_transition.deal_id', '=', 'deal.id')
-      .onRef('latest_transition.organization_id', '=', 'deal.organization_id'))
+    .leftJoin(transitions.as('stage'), (join) => join
+      .onRef('stage.deal_id', '=', 'deal.id')
+      .onRef('stage.organization_id', '=', 'deal.organization_id'))
     .leftJoin('customer_settings as settings', (join) => join
-      .onRef('settings.tenant_id', '=', 'deal.tenant_id')
-      .onRef('settings.organization_id', '=', 'deal.organization_id'))
+      .onRef('settings.organization_id', '=', 'deal.organization_id')
+      .onRef('settings.tenant_id', '=', 'deal.tenant_id'))
     .select('deal.id')
     .where('deal.tenant_id', '=', tenantId)
-    .where('deal.organization_id', 'in', organizationIds)
     .where('deal.deleted_at', 'is', null)
-    .where(
-      sql<Date>`CASE WHEN latest_transition.deal_id IS NULL THEN deal.created_at ELSE latest_transition.transitioned_at END`,
-      '<',
-      sql<Date>`${new Date()}::timestamptz - INTERVAL '24 hours' * (
-        CASE WHEN settings.stuck_threshold_days > 0 THEN settings.stuck_threshold_days ELSE ${STUCK_DEFAULT_THRESHOLD_DAYS} END
-      )`,
-    )
-    .execute()
+    .where(({ ref }) => sql<boolean>`
+      COALESCE(${ref('stage.last_transition')}, ${ref('deal.created_at')}) <
+        ${new Date()}::timestamptz - INTERVAL '24 hours' * CASE
+          WHEN ${ref('settings.stuck_threshold_days')} > 0 THEN ${ref('settings.stuck_threshold_days')}
+          ELSE ${STUCK_DEFAULT_THRESHOLD_DAYS}
+        END
+    `)
+  if (organizationIds) deals = deals.where('deal.organization_id', 'in', organizationIds)
 
-  return rows.map(({ id }) => id)
+  const rows = await deals.execute()
+  return rows.map((row) => row.id)
 }
