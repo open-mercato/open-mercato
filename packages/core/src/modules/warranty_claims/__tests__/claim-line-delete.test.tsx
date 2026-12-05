@@ -8,7 +8,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import WarrantyClaimDetailPage from '../backend/warranty_claims/[id]/page'
 import enDict from '../i18n/en.json'
 
-const mockGetTelemetryRuntime = jest.fn()
+const mockReportTelemetryError = jest.fn()
 const mockReportError = jest.fn()
 const mockConfirm = jest.fn()
 const mockApiCall = jest.fn()
@@ -19,7 +19,7 @@ const mockRunMutation = jest.fn(async ({ operation }: { operation: () => Promise
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => mockGetTelemetryRuntime(),
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
@@ -93,7 +93,6 @@ async function openRemoveAction() {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  mockGetTelemetryRuntime.mockReturnValue(undefined)
   mockConfirm.mockResolvedValue(true)
   jest.mocked(surfaceRecordConflict).mockReturnValue(false)
 })
@@ -134,7 +133,7 @@ describe('claim line deletion from the desk (#8012)', () => {
 
   it('surfaces stale-version conflicts and keeps the line', async () => {
     setup()
-    mockGetTelemetryRuntime.mockReturnValue({ reportError: mockReportError })
+    mockReportTelemetryError.mockImplementation((...args) => mockReportError(...args))
     const conflict = new Error('stale line')
     mockDeleteCrud.mockRejectedValueOnce(conflict)
     jest.mocked(surfaceRecordConflict).mockReturnValue(true)
@@ -150,7 +149,7 @@ describe('claim line deletion from the desk (#8012)', () => {
 
   it.each([true, false])('reports failed deletion when telemetry is enabled: %s without removing the line', async (telemetryEnabled) => {
     setup()
-    mockGetTelemetryRuntime.mockReturnValue(telemetryEnabled ? { reportError: mockReportError } : undefined)
+    mockReportTelemetryError.mockImplementation((...args) => { if (telemetryEnabled) mockReportError(...args) })
     const deletionError = new Error('Delete failed')
     mockDeleteCrud.mockRejectedValueOnce(deletionError)
     await openRemoveAction()

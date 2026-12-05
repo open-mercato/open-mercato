@@ -10,13 +10,13 @@ import {
 } from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
 
 const apiCallMock = jest.fn()
-const getTelemetryRuntimeMock = jest.fn()
+const reportTelemetryErrorMock = jest.fn()
 const reportErrorMock = jest.fn()
 const routerReplaceMock = jest.fn()
 const mockConfirm = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => getTelemetryRuntimeMock(),
+  reportTelemetryError: (...args: unknown[]) => reportTelemetryErrorMock(...args),
 }))
 
 jest.mock('next/navigation', () => ({
@@ -177,7 +177,6 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     apiCallMock.mockReset()
-    getTelemetryRuntimeMock.mockReturnValue(undefined)
     mockConfirm.mockResolvedValue(true)
   })
 
@@ -370,7 +369,7 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
 
   it.each([true, false])('preserves the draft after a rejected timeline refresh with telemetry enabled: %s', async (telemetryEnabled) => {
     mockClaimResponses(buildClaim())
-    getTelemetryRuntimeMock.mockReturnValue(telemetryEnabled ? { reportError: reportErrorMock } : undefined)
+    reportTelemetryErrorMock.mockImplementation((...args) => { if (telemetryEnabled) reportErrorMock(...args) })
     const view = renderWithProviders(
       <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
       { dict: enDict },

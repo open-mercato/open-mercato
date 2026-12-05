@@ -17,7 +17,7 @@ let telemetryEnabled = true
 let latestActivitiesRefresh: (() => void | Promise<void>) | undefined
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => (telemetryEnabled ? { reportError: reportErrorMock } : undefined),
+  reportTelemetryError: (...args: unknown[]) => { if (telemetryEnabled) reportErrorMock(...args) },
 }))
 
 jest.mock('next/link', () => ({
