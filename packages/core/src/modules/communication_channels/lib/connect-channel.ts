@@ -167,11 +167,7 @@ export async function createConnectedChannelRow(
     target.pollIntervalSeconds = pollIntervalSeconds
     target.status = credentialsAvailable ? 'connected' : 'requires_reauth'
     target.lastError = credentialsAvailable ? null : 'credentials_persist_failed'
-<<<<<<< HEAD
-=======
-    target.connectedAt = new Date()
     if (initialChannelState && !target.channelState) target.channelState = initialChannelState
->>>>>>> 770cc80f80 (fix(channel-imap): ingest mail received between connect and the first poll (#11707) (#11716))
   }
 
   if (dedupeFilter) {
@@ -238,11 +234,7 @@ export async function createConnectedChannelRow(
     lastError: credentialsAvailable ? null : 'credentials_persist_failed',
     tenantId: scope.tenantId,
     organizationId: scope.organizationId ?? null,
-<<<<<<< HEAD
-=======
-    connectedAt: new Date(),
     ...(initialChannelState ? { channelState: initialChannelState } : {}),
->>>>>>> 770cc80f80 (fix(channel-imap): ingest mail received between connect and the first poll (#11707) (#11716))
   })
   em.persist(channel)
   try {

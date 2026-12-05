@@ -314,9 +314,16 @@ describe('createConnectedChannelRow', () => {
 
   describe('initialChannelState', () => {
     const cursor = { uidValidity: 7, uidNext: 42 }
-    const connectOver = async (existing: Record<string, unknown> | null, overrides: Record<string, unknown> = {}) => {
+    const connectOver = async (
+      existing: Record<string, unknown> | null,
+      overrides: Partial<Pick<Parameters<typeof createConnectedChannelRow>[0], 'credentialsRefId'>> = {},
+    ) => {
       ;(findOneWithDecryption as jest.Mock).mockResolvedValue(existing)
-      const { em } = createEntityManagerMock()
+      const em = {
+        create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
+        persist: jest.fn(),
+        flush: jest.fn(async () => undefined),
+      } as unknown as Parameters<typeof createConnectedChannelRow>[0]['em']
       return createConnectedChannelRow({ em, ...BASE, initialChannelState: cursor, ...overrides })
     }
 
