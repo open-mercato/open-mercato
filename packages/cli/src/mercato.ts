@@ -72,6 +72,7 @@ import {
 import { parseModuleInstallArgs } from './lib/module-install-args'
 import type { ModuleCommandResult } from './lib/module-install'
 import { resolveNextBuildIdCandidate } from './lib/next-build-id'
+import type { ServerStartDiscovery, ServerStartServices } from './lib/server-start-discovery'
 import { acquireServerStartLock } from './lib/server-start-lock'
 import {
   assertSingleInstanceStrategies,
@@ -795,6 +796,17 @@ function lookupModuleCommand(
   }
 }
 
+export function getServerStartDiscovery(): ServerStartDiscovery {
+  const modules = getCliModules()
+  if (isDatabaseRuntimeEnabled() || modules.some((module) => module.id === 'server')) return 'full'
+  return {
+    workers: getRegisteredCliWorkers(modules).map(({ id, moduleId, queue, concurrency }) => ({
+      id, moduleId, queue, concurrency,
+    })),
+    schedulerStartStatus: lookupModuleCommand(modules, 'scheduler', 'start').status,
+  }
+}
+
 function describeMissingModuleCommand(result: Exclude<ModuleCommandLookupResult, { status: 'ok' }>): string {
   switch (result.status) {
     case 'missing-module':
@@ -1154,7 +1166,7 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   }
 }
 
-export async function run(argv = process.argv) {
+export async function run(argv = process.argv, serverStartServices?: ServerStartServices) {
   const [, , ...parts] = argv
   const [first, second, ...remaining] = parts
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
@@ -2895,7 +2907,8 @@ export async function run(argv = process.argv) {
           assertSingleInstanceStrategies(runtimeEnv, {
             snapshot: readInfraStrategySnapshot(runtimeEnv, { cacheProvider }),
           })
-          const schedulerCommand = lookupModuleCommand(getCliModules(), 'scheduler', 'start')
+          const schedulerStartStatus = serverStartServices?.schedulerStartStatus
+            ?? lookupModuleCommand(getCliModules(), 'scheduler', 'start').status
           const serverStartLock = acquireServerStartLock(appDir, {
             port: runtimeEnv.PORT ?? process.env.PORT ?? null,
           })
@@ -2976,7 +2989,7 @@ export async function run(argv = process.argv) {
 
             // Start workers if enabled
             if (autoSpawnWorkersMode !== 'off') {
-              const discoveredWorkers = getRegisteredCliWorkers()
+              const discoveredWorkers = serverStartServices?.workers ?? getRegisteredCliWorkers()
               const discoveredWorkerQueues = [...new Set(discoveredWorkers.map((worker) => worker.queue))]
               if (discoveredWorkerQueues.length === 0) {
                 console.error('[server] AUTO_SPAWN_WORKERS is enabled, but no queues were discovered from CLI modules. Run `yarn generate` and verify `.mercato/generated/modules.cli.generated.ts` contains worker entries. Continuing without auto-spawned workers.')
@@ -3008,8 +3021,8 @@ export async function run(argv = process.argv) {
             }
 
             if (autoSpawnSchedulerMode !== 'off' && queueStrategy === 'local') {
-              if (schedulerCommand.status !== 'ok') {
-                console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand(schedulerCommand)}`)
+              if (schedulerStartStatus !== 'ok') {
+                console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand({ status: schedulerStartStatus })}`)
               } else if (autoSpawnSchedulerMode === 'lazy') {
                 console.log('[server] Lazy scheduler auto-spawn enabled - scheduler will start when an enabled schedule exists.')
                 activeLazySchedulerSupervisor = startLazySchedulerSupervisor({

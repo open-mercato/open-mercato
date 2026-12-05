@@ -81,7 +81,7 @@ services:
           exit 1
         fi
         sh /app/docker/scripts/init-or-migrate.sh
-        yarn start
+        exec sh ./scripts/start-production.sh
     working_dir: /app
     volumes:
       - init_marker:/tmp/init-marker
