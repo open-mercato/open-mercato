@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 
 /**
  * Default Entra ID authority segment. `organizations` accepts work/school
@@ -40,6 +41,8 @@ export const ms365ClientCredentialsSchema = z
       }),
     /** Space/comma-separated scopes; blank uses defaults. */
     scopes: z.string().optional(),
+    /** Opt-in Outlook contacts import; adds the delegated `Contacts.Read` scope to new consents. */
+    contactsImportEnabled: z.union([z.boolean(), z.string()]).optional(),
   })
   .strict()
 
@@ -145,9 +148,65 @@ export function buildGraphScopes(graphBaseUrl: string = resolveGraphBaseUrl()): 
 export const MS365_GRAPH_SCOPES = buildGraphScopes(MS365_DEFAULT_GRAPH_BASE_URL)
 export const MS365_DEFAULT_SCOPES = [...MS365_OIDC_SCOPES, ...MS365_GRAPH_SCOPES]
 
+export const MS365_CONTACTS_READ_SCOPE = 'Contacts.Read'
+
+export type Ms365ScopeOptions = {
+  /** Append the delegated `Contacts.Read` scope (consent path only, never on refresh). */
+  contactsImport?: boolean
+}
+
+/**
+ * Whether the tenant OAuth client config opts into the contacts import. A
+ * boolean is returned as is; a string (written through the credentials API)
+ * is parsed with `parseBooleanWithDefault`; anything else means `false`.
+ */
+export function isContactsImportEnabled(config: unknown): boolean {
+  if (!config || typeof config !== 'object') return false
+  const value = (config as { contactsImportEnabled?: unknown }).contactsImportEnabled
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'string') return parseBooleanWithDefault(value, false)
+  return false
+}
+
+/** `Contacts.Read` in the resource-qualified form `buildGraphScopes` uses for the Graph host. */
+export function buildContactsReadScope(graphBaseUrl: string = resolveGraphBaseUrl()): string {
+  return `${new URL(graphBaseUrl).origin}/${MS365_CONTACTS_READ_SCOPE}`
+}
+
+/**
+ * Reduce a scope to its comparable name: the Graph resource origin
+ * (the inverse of `buildGraphScopes`) is stripped and the name lowercased, so
+ * Entra's short-name echo and the requested resource-URI list compare equal.
+ */
+export function normalizeGraphScopeName(scope: string, graphBaseUrl: string = resolveGraphBaseUrl()): string {
+  const trimmed = scope.trim()
+  const prefix = `${new URL(graphBaseUrl).origin}/`
+  const withoutOrigin = trimmed.toLowerCase().startsWith(prefix.toLowerCase()) ? trimmed.slice(prefix.length) : trimmed
+  return withoutOrigin.toLowerCase()
+}
+
+const CONTACTS_READ_GRANTING_SCOPES = new Set(['contacts.read', 'contacts.readwrite'])
+
+/** True when the scope list carries a grant that allows reading the user's contacts. */
+export function hasContactsReadScope(scopes: readonly string[] | null | undefined, graphBaseUrl: string = resolveGraphBaseUrl()): boolean {
+  if (!Array.isArray(scopes)) return false
+  return scopes.some(
+    (scope) => typeof scope === 'string' && CONTACTS_READ_GRANTING_SCOPES.has(normalizeGraphScopeName(scope, graphBaseUrl)),
+  )
+}
+
+function withContactsScope(scopes: string[], options: Ms365ScopeOptions | undefined): string[] {
+  if (!options?.contactsImport) return scopes
+  const graphBaseUrl = resolveGraphBaseUrl()
+  const contactsScope = buildContactsReadScope(graphBaseUrl)
+  const normalizedContacts = normalizeGraphScopeName(contactsScope, graphBaseUrl)
+  if (scopes.some((scope) => normalizeGraphScopeName(scope, graphBaseUrl) === normalizedContacts)) return scopes
+  return [...scopes, contactsScope]
+}
+
 /** The scopes requested when the admin leaves the override blank. */
-export function defaultScopes(): string[] {
-  return [...MS365_OIDC_SCOPES, ...buildGraphScopes()]
+export function defaultScopes(options?: Ms365ScopeOptions): string[] {
+  return withContactsScope([...MS365_OIDC_SCOPES, ...buildGraphScopes()], options)
 }
 
 /**
@@ -155,12 +214,12 @@ export function defaultScopes(): string[] {
  * missing because without it Entra never issues a refresh token and every
  * channel would flip to `requires_reauth` after one hour.
  */
-export function parseScopes(value: string | undefined): string[] {
-  if (!value || !value.trim()) return defaultScopes()
+export function parseScopes(value: string | undefined, options?: Ms365ScopeOptions): string[] {
+  if (!value || !value.trim()) return defaultScopes(options)
   const scopes = value
     .split(/[\s,]+/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0)
   if (!scopes.includes('offline_access')) scopes.unshift('offline_access')
-  return Array.from(new Set(scopes))
+  return withContactsScope(Array.from(new Set(scopes)), options)
 }

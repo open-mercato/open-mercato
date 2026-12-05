@@ -63,6 +63,7 @@
   },
   "dependencies": {
     "@open-mercato/core": "workspace:*",
+    "@open-mercato/queue": "workspace:*",
     "@open-mercato/ui": "workspace:*",
     "@types/mailparser": "^3.4.5",
     "mailparser": "^3.9.17"
