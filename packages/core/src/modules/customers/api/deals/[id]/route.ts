@@ -26,7 +26,6 @@ import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
 import { resolveEffectivePipelineStage } from '../../../lib/effectiveDealPipelineStage'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { decryptEntitiesWithFallbackScope } from '@open-mercato/shared/lib/encryption/subscriber'
 import { runWithCacheTenant } from '@open-mercato/cache'
