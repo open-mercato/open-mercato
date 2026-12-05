@@ -439,10 +439,9 @@ export default function WebSearchSettingsPage() {
       await runMutation({
         context: { contextId: 'agent_orchestrator.web_search.settings' },
         operation: async () => {
-          const call = await apiCall(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(patch) })
+          const call = await apiCall<{ error?: unknown }>(SETTINGS_URL, { method: 'PUT', body: JSON.stringify(patch) })
           if (!call.ok) {
-            const errorPayload = call.result as { error?: unknown } | undefined
-            const serverMessage = typeof errorPayload?.error === 'string' ? errorPayload.error.trim() : ''
+            const serverMessage = typeof call.result?.error === 'string' ? call.result.error.trim() : ''
             flash(
               serverMessage || t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'),
               'error',

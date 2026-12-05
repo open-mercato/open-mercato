@@ -124,6 +124,23 @@ describe('web search settings save and undo', () => {
     }
   })
 
+  it.each([
+    [
+      'shows the server message when the save is refused with one',
+      { error: 'A saved search adapter key could not be decrypted.' },
+      'A saved search adapter key could not be decrypted.',
+    ],
+    ['falls back to the generic text when the refusal has no message', null, 'Could not save web search settings.'],
+    ['falls back to the generic text when the server message is empty', { error: '' }, 'Could not save web search settings.'],
+  ])('%s', async (_name, result, expected) => {
+    apiCallMock.mockResolvedValue({ ok: false, status: 503, result })
+    fireEvent.change(screen.getByDisplayValue('4000'), { target: { value: '5000' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(expected, 'error'))
+    expect(flash).toHaveBeenCalledTimes(1)
+    await waitFor(expectDirty)
+  })
+
   it('keeps the placeholder text when entered in an ordinary string option', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /configure/i })[0])
     const input = document.querySelector('input[name="om-adapter-userAgent"]') as HTMLInputElement
