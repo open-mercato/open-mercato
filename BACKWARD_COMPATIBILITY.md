@@ -363,7 +363,7 @@ These records remain part of this contract: their surfaces, classifications and 
 - [Module Registry Registration Listeners (2026-08-12)](UPGRADE_NOTES.md#module-registry-registration-listeners-2026-08-12)
 - [Data Sync Start Control Applicability (2026-09-02)](UPGRADE_NOTES.md#data-sync-start-control-applicability-2026-09-02)
 - [Error Reporting Policy (2026-09-08)](UPGRADE_NOTES.md#error-reporting-policy-2026-09-08)
-- [Data Sync adapter default batch size](.ai/specs/2026-09-16-data-sync-adapter-default-batch-size.md) — additive. Explicit size takes precedence over the adapter default, then 100.
+- [Data Sync batch size](.ai/specs/2026-09-16-data-sync-adapter-default-batch-size.md) (additive). Explicit > adapter > 100.
 - [Data Sync Retry, Resume and Run Again (2026-09-16)](UPGRADE_NOTES.md#data-sync-retry-resume-and-run-again-2026-09-16)
 - [Customers Quick-Create Injection Spot Bridge (2026-09-16)](UPGRADE_NOTES.md#customers-quick-create-injection-spot-bridge-2026-09-16)
 - [Atomic Auth Command Replay (2026-10-04)](UPGRADE_NOTES.md#atomic-auth-command-replay-2026-10-04)

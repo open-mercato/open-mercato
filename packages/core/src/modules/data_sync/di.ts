@@ -13,7 +13,7 @@ import { createExternalIdMappingService } from './lib/id-mapping'
 import { createSyncRunService } from './lib/sync-run-service'
 import { createSyncScheduleService } from './lib/sync-schedule-service'
 import { createSyncEngine } from './lib/sync-engine'
-import { registerBatchSizeFixture } from './__integration__/fixtures/batch-size-adapter'
+import { registerBatchSizeFixture } from './lib/testing/batch-size-adapter'
 
 type Cradle = {
   em: EntityManager

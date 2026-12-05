@@ -6,7 +6,7 @@ import {
   BATCH_SIZE_FIXTURE_ENTITY,
   BATCH_SIZE_FIXTURE_ID,
   BATCH_SIZE_FIXTURE_TITLE,
-} from './fixtures/batch-size-adapter'
+} from '../lib/testing/batch-size-adapter'
 import { decodeTokenScope, deleteSyncAdapterFixture, seedSyncRun, type SyncRunScope } from './helpers/db'
 import { readJson } from './helpers/support'
 

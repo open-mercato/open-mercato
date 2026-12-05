@@ -1,6 +1,6 @@
 import { registerIntegration } from '@open-mercato/shared/modules/integrations/types'
-import type { DataSyncAdapter } from '../../lib/adapter'
-import { registerDataSyncAdapter } from '../../lib/adapter-registry'
+import type { DataSyncAdapter } from '../adapter'
+import { registerDataSyncAdapter } from '../adapter-registry'
 
 export const BATCH_SIZE_FIXTURE_ID = 'test_data_sync_batch_size'
 export const BATCH_SIZE_FIXTURE_TITLE = 'Test data sync batch size'
