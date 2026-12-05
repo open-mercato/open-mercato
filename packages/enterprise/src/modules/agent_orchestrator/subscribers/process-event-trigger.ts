@@ -171,6 +171,7 @@ export default async function handle(
         cradle: new Proxy({}, { get: (_target, prop: string) => ctx.resolve(prop) }),
       } as unknown as CommandRuntimeContext['container'],
       auth: null,
+      tenantId,
       organizationScope: null,
       selectedOrganizationId: organizationId,
       organizationIds: [organizationId],
