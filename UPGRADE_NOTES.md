@@ -6,7 +6,23 @@ Run `yarn db:migrate`. A user-owned channel (`communication_channels.user_id` se
 
 **Users.** A one-time migration affects only users who ever connected two different mailboxes of the same provider (for example two IMAP accounts), including a mailbox they later disconnected or deleted. All their channels of that provider that still hold credentials are set to `requires_reauth`, inactive, with `credentials_ref` cleared and `last_error = credentials_shared_reconnect_required`. Reconnect each of them, including one that still worked: the database cannot tell whose secrets a shared row holds, so some of these reconnects are precautionary. Everyone else keeps working unchanged. Channels without a mailbox address (Discord) count as different channels.
 
-**Operators.** Stop every web, worker and scheduler process of the previous version before the new version accepts connections; do not run a rolling upgrade. Previous code treats the new rows as duplicates of the user's shared row: a connect or token refresh there blanks them permanently. For the same reason, never roll back the code without first running the `integrations` down migration, which blanks and retires the per-channel rows; those mailboxes must then be connected again.
+**Operators.** Stop every web, worker and scheduler process of the previous version **before** `yarn db:migrate`; do not run a rolling upgrade. Previous code treats the new rows as duplicates of the user's shared row: a connect or token refresh there can write one mailbox's secrets into another mailbox's row and blank the rest.
+
+**Rollback.** Do not revert the code alone: previous code reads by user scope, so a channel with its own row would silently use another mailbox's shared secrets. With all processes stopped, first run the following (there is no CLI command for down migrations), then deploy the previous version and reconnect these mailboxes:
+
+```sql
+update communication_channels set status = 'requires_reauth', is_active = false, credentials_ref = null
+  where credentials_ref in (select id from integration_credentials where credential_key is not null);
+drop index integration_credentials_key_uq;
+drop index integration_credentials_user_lookup_idx;
+update integration_credentials set deleted_at = coalesce(deleted_at, now()), credentials = '{}' where credential_key is not null;
+create unique index integration_credentials_user_lookup_idx on integration_credentials (integration_id, organization_id, tenant_id, user_id) where user_id is not null and deleted_at is null;
+alter table integration_credentials drop column credential_key;
+delete from mikro_orm_migrations_integrations where name = 'Migration20261205120000_integrations';
+delete from mikro_orm_migrations_communication_channels where name = 'Migration20261205120100_communication_channels';
+```
+
+**Known limits.** A channel first connected in one organization and later reconnected from another holds a reference its organization cannot read; it shows an `error` status until reconnected. If a second mailbox was rejected as already connected through another provider, its secrets may still have overwritten the shared row; the migration cannot detect this, so reconnect that channel if it reads the wrong mailbox.
 
 Do not undo a channel disconnect made before the upgrade: undo restores the old reference to the shared row. Reconnect the mailbox instead.
 

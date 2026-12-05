@@ -313,6 +313,26 @@ describeWithPostgres('Gmail OAuth reconnect against PostgreSQL', () => {
   })
 
   it.each([
+    { path: 'adopted channel', externalIdentifier: null },
+    { path: 'reconnected channel', externalIdentifier: mailbox },
+  ])('keeps the transaction usable when the credential statement fails for an $path', async ({ externalIdentifier }) => {
+    const serviceEm = orm.em.fork({ useContext: true })
+    const resolveService = mockResolve.getMockImplementation() as (key: string) => unknown
+    mockResolve.mockImplementation((key: string) => (key === 'em' ? serviceEm : resolveService(key)))
+    mockSaveCredentials.mockImplementationOnce(async () => {
+      await serviceEm.execute('select 1 / 0')
+      return savedRowId
+    })
+    legacyChannel({ isPrimary: true, externalIdentifier })
+    await em.flush()
+
+    const result = await reconnect()
+
+    expect(result.get('code')).toBe('credentials_persist_failed')
+    expect(await readChannels()).toHaveLength(1)
+  })
+
+  it.each([
     { error: 'access_denied', session: {}, resultCode: 'access_denied' },
     { session: { sub: randomUUID() }, resultCode: 'user_mismatch' },
     { session: { tenantId: randomUUID() }, resultCode: 'tenant_mismatch' },

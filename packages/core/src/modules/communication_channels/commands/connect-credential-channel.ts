@@ -165,10 +165,11 @@ const connectCredentialChannelCommand: CommandHandler<
     const integrationsAvailable = !hasEnabledModulesRegistry() || isModuleEnabled('integrations')
     let userCredentialsRef: string | null = null
     const persistUserCredentials = effectiveUserId
-      ? async (target: { channelId: string; organizationId: string | null }) =>
+      ? async (target: { channelId: string; organizationId: string | null; em: EntityManager }) =>
           (userCredentialsRef = await persistChannelCredentials(integrationsAvailable ? credentialsService : null, {
             providerKey: input.providerKey,
             channelId: target.channelId,
+            em: target.em,
             credentials: { ...input.credentials, userId: effectiveUserId },
             scope: { ...credentialsScope, organizationId: target.organizationId ?? input.scope.tenantId },
           }))

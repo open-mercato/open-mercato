@@ -221,10 +221,11 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   const em = (container.resolve('em') as EntityManager).fork()
   const integrationsAvailable = !hasEnabledModulesRegistry() || isModuleEnabled('integrations')
   let persistedRef: string | null = null
-  const persistCredentials = async (target: { channelId: string; organizationId: string | null }) =>
+  const persistCredentials = async (target: { channelId: string; organizationId: string | null; em: EntityManager }) =>
     (persistedRef = await persistChannelCredentials(integrationsAvailable ? credentialsService : null, {
       providerKey: provider,
       channelId: target.channelId,
+      em: target.em,
       credentials: {
         ...exchange.credentials,
         userId: auth.sub,

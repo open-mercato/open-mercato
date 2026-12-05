@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('communication_channels').child({ component: 'channel-credentials' })
@@ -49,16 +50,15 @@ export async function persistChannelCredentials(
     channelId: string
     credentials: Record<string, unknown>
     scope: ChannelCredentialsScope
+    /** The caller's open transaction: the write runs in a savepoint, so a failed statement does not abort it. */
+    em?: Pick<EntityManager, 'transactional'>
   },
 ): Promise<string | null> {
-  if (!service?.saveInstance) return null
+  const saveInstance = service?.saveInstance?.bind(service)
+  if (!saveInstance) return null
+  const save = () => saveInstance(`channel_${input.providerKey}`, input.channelId, input.credentials, input.scope)
   try {
-    return await service.saveInstance(
-      `channel_${input.providerKey}`,
-      input.channelId,
-      input.credentials,
-      input.scope,
-    )
+    return await (input.em ? input.em.transactional(save) : save())
   } catch (err) {
     logger.warn('credentials persist failed for provider', { providerKey: input.providerKey, err })
     return null

@@ -87,7 +87,7 @@ describe('createConnectedChannelRow', () => {
     const { em } = createEntityManagerMock()
     const persistCredentials = jest.fn(async () => 'row-b')
     const channel = await createConnectedChannelRow({ em, ...BASE, credentialsRefId: null, persistCredentials })
-    expect(persistCredentials).toHaveBeenCalledWith({ channelId: channel.id, organizationId: 'o' })
+    expect(persistCredentials).toHaveBeenCalledWith(expect.objectContaining({ channelId: channel.id, organizationId: 'o' }))
     expect(channel.credentialsRef).toBe('row-b')
     expect(channel.status).toBe('connected')
   })
@@ -98,7 +98,7 @@ describe('createConnectedChannelRow', () => {
     const { em } = createEntityManagerMock()
     const persistCredentials = jest.fn(async () => 'row-a')
     await createConnectedChannelRow({ em, ...BASE, credentialsRefId: null, persistCredentials })
-    expect(persistCredentials).toHaveBeenCalledWith({ channelId: 'ch-1', organizationId: 'org-of-channel' })
+    expect(persistCredentials).toHaveBeenCalledWith(expect.objectContaining({ channelId: 'ch-1', organizationId: 'org-of-channel' }))
     expect(existing.credentialsRef).toBe('row-a')
   })
 

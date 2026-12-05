@@ -95,6 +95,7 @@ async function connect(existing: Partial<CommunicationChannel> | null = null) {
     create: (_entity: unknown, data: Partial<CommunicationChannel>) => (channel = { id: CHANNEL_ID, ...data }),
     persist: () => undefined,
     flush: async () => undefined,
+    transactional: async (work: () => Promise<unknown>) => work(),
   }
   const usedStates = new Set<string>()
   const services: Record<string, unknown> = {

@@ -47,7 +47,7 @@ export interface CreateConnectedChannelRowArgs {
    * known, so one channel never writes another's credentials. Overrides
    * `credentialsRefId`.
    */
-  persistCredentials?: (target: { channelId: string; organizationId: string | null }) => Promise<string | null>
+  persistCredentials?: (target: { channelId: string; organizationId: string | null; em: EntityManager }) => Promise<string | null>
   /** Connecting user, or `null` for a tenant-wide channel (push: FCM/APNs/Expo). */
   userId: string | null
   scope: { tenantId: string; organizationId: string | null }
@@ -105,7 +105,7 @@ export async function createConnectedChannelRow(
 async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<CommunicationChannel> {
   const { em, adapter, providerKey, displayName, externalIdentifier, userId, scope } = args
   const resolveCredentialsRef = async (channelId: string, organizationId: string | null) =>
-    args.persistCredentials ? args.persistCredentials({ channelId, organizationId }) : args.credentialsRefId
+    args.persistCredentials ? args.persistCredentials({ channelId, organizationId, em }) : args.credentialsRefId
 
   // A tenant-wide push channel (FCM/APNs/Expo, `user_id = NULL`) is a mailbox-less channel keyed on
   // (tenant, provider, channel_type='push', user_id NULL), enforced by
