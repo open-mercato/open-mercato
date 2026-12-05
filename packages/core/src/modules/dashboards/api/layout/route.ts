@@ -1,3 +1,4 @@
+import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import { randomUUID } from 'node:crypto'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -12,10 +13,7 @@ import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   dashboardsTag,
@@ -218,6 +216,10 @@ export async function GET(req: Request) {
   return NextResponse.json(response)
 }
 
+function invalidPayloadResponse(error: ZodError) {
+  return NextResponse.json({ error: 'Invalid layout payload', issues: error.issues }, { status: 400 })
+}
+
 export async function PUT(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -229,9 +231,7 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
   }
   const parsed = dashboardLayoutSchema.safeParse(body)
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid layout payload', issues: parsed.error.issues }, { status: 400 })
-  }
+  if (!parsed.success) return invalidPayloadResponse(parsed.error)
 
   const container = await createRequestContainer()
   const { resolve } = container
@@ -259,19 +259,28 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: scope.tenantId ?? '',
-    organizationId: scope.organizationId,
-    userId: auth.sub,
-    resourceKind: RESOURCE_KIND,
-    resourceId: scope.userId,
-    operation: 'update',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: { items: parsed.data.items },
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: {
+      tenantId: scope.tenantId ?? '',
+      organizationId: scope.organizationId,
+      userId: auth.sub,
+    },
+    input: {
+      resourceKind: RESOURCE_KIND,
+      resourceId: scope.userId,
+      operation: 'update',
+      mutationPayload: { items: parsed.data.items },
+    },
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
+  }
+  if (guardResult.modifiedPayload) {
+    const updated = dashboardLayoutSchema.safeParse(guardResult.modifiedPayload)
+    if (!updated.success) return invalidPayloadResponse(updated.error)
+    parsed.data = updated.data
   }
 
   const widgets = await loadAllWidgets()
@@ -332,19 +341,7 @@ export async function PUT(req: Request) {
   }
   await em.flush()
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: scope.tenantId ?? '',
-      organizationId: scope.organizationId,
-      userId: auth.sub,
-      resourceKind: RESOURCE_KIND,
-      resourceId: scope.userId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({ ok: true })
 }

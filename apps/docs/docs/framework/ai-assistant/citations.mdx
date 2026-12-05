@@ -7,7 +7,40 @@ description: Let read tools cite the records, documents and pages an answer is b
 
 A **citation** tells the operator where an answer came from. Read tools emit citations for the records, documents or pages they returned; the chat renders them as a numbered **Sources** list under the assistant message, and the run trace keeps them so a reviewer can check the sources later.
 
-Citations ride on the [UI parts](./ui-parts) pipeline: `emitCitations` enqueues one `ai_assistant:citations` part on the tool's per-call `ctx.uiParts` collector, and the part travels in the tool output's `uiParts` envelope.
+## Grounded sources: read, declare, show
+
+In chat, sources are **what the answer presents**, not everything a tool read:
+
+1. Read tools tagged `citations` register the records they return as **candidates** in a per-turn ledger on the server (`emitCitations` does this when `ctx.citationCandidates` is set).
+2. The model declares which of them its answer presents by calling `meta.cite_sources({ refs })`, once, in the same step as its final answer. Each ref is matched exactly against a candidate's `ref`, then against its record id (the segment after the last `:` of a `record` ref) or an alias; ambiguous and unknown refs are rejected and never shown. Labels and links always come from the tool, never from the model.
+3. Before `finish`, the runtime writes one `data-ai-citations` SSE chunk: `{ citations, read, readTotal }`. The chat renders **Sources** (`citations`, numbered, five shown then **Show more (N)**) and a collapsed **Records read (N)** list (`read`). When the model declares nothing, only **Records read** appears.
+
+Caps: the ledger keeps up to 100 candidates per call and 200 per turn, so any row of a returned page can be declared; Sources are capped at 20 per turn and Records read at 20 per tool call and 50 per turn.
+
+The declaration tool is exposed only on the chat path, only when the agent lists `meta.cite_sources` in `allowedTools`, at least one allowed tool carries the `citations` tag, the caller passes the tool's feature check, and the agent does not set `citations: { enabled: false }`. The runtime then appends a short prompt section explaining the protocol (do not repeat it in agent prompts) and stops the loop when a step has final text and its only tool calls are `meta.cite_sources`, so declaring costs no extra model round trip. Opt out of the stop with `citations: { stopAfterDeclaration: false }`.
+
+Without a collector (MCP, `POST /api/ai_assistant/tools/execute`, object mode, agents without the declaration tool), `emitCitations` keeps the legacy behaviour: it enqueues one `ai_assistant:citations` part on the per-call `ctx.uiParts` collector, which travels in the tool output's `uiParts` envelope and renders as one Sources list. Pass `{ candidatesOnly: true }` to skip that fallback — use it for tools that only offer records for grounding.
+
+### Offering records from a module read tool
+
+```ts
+import { emitCitations, toRecordCitation } from '@open-mercato/shared/lib/ai/citations'
+
+emitCitations(
+  ctx,
+  rows.map((row) =>
+    toRecordCitation({
+      entityId: 'customers:customer_deal',
+      recordId: row.id,
+      label: buildDealCitationLabel(row),
+      href: buildDealHref(row.id),
+    }),
+  ),
+  { candidatesOnly: true },
+)
+```
+
+Use the search entity id, the search presenter title and the module's search URL builder (each module exports them from `lib/recordLinks.ts`), so a search hit and a direct read of the same record collapse into one source. `aliases` (≤ 5) are extra ids the model may declare the record by — for example the customer id of a person whose search identity is the profile id; they are matching hints only and are never shown or persisted. Add `'citations'` to the tool's `tags` and `meta.cite_sources` to the agents that use it.
 
 ## Emitting citations from a tool
 
@@ -44,14 +77,15 @@ export const searchHandbook = defineAiTool({
 - validates every entry against `aiCitationSchema` and **drops** invalid ones (logged as a warning, never thrown);
 - deduplicates by `kind` + `ref` + `locator`;
 - caps the list at **20 per call** (`AI_CITATIONS_MAX_PER_CALL`);
-- enqueues one `ai_assistant:citations` part with `{ citations, title? }` (`options.title` is trimmed to 200 characters);
-- returns the accepted citations. When `ctx.uiParts` is not set (MCP calls, `POST /api/ai_assistant/tools/execute`, approval-gated mutation tools) it is a no-op that still returns the accepted list.
+- with a candidate collector: registers up to 100 candidates and returns the first 20;
+- otherwise (unless `candidatesOnly`) enqueues one `ai_assistant:citations` part with `{ citations, title? }` (`options.title` is trimmed to 200 characters);
+- returns the accepted citations. When neither collector is set (MCP calls, `POST /api/ai_assistant/tools/execute`, approval-gated mutation tools) it is a no-op that still returns the accepted list.
 
-Emitting citations does not change the tool's own result; agents that ignore the part behave exactly as before. Tell the model in the prompt that sources are shown to the operator so it does not repeat them as plain-text links.
+Emitting citations does not change the tool's own result.
 
-The built-in `search.hybrid_search` and `search.get_record_context` tools emit `record` citations for the hits they return (`ref` is `<entityId>:<recordId>`, `label` is the search presenter title, `href` is the record URL when it is safe).
+The built-in `search.hybrid_search` and `search.get_record_context` tools (tagged `citations`) offer `record` citations for the hits they return (`ref` is `<entityId>:<recordId>`, `label` is the search presenter title, `href` is the record URL when it is safe).
 
-`attachments.get_document_sections` emits one `attachment` citation per section it returns with text (`ref` is `<attachmentId>#<anchorKey>`, `label` is the section citation, `locator` is the number label or `p. N`, `quote` is the first 1000 characters of the section text, `href` is the cited-section page `/backend/storage/attachments/<attachmentId>/sections/<anchorKey>`). Outline calls (`includeText: false`) emit no citations. The `customers.account_assistant` and `catalog.catalog_assistant` agents allow this tool. The page reads the section through the scoped structure API, so the tenant, organization and attachment access are checked again when the link is opened. No client resolver is registered for `attachment`; the label fallback renders it.
+`attachments.get_document_sections` (tagged `citations`) offers one `attachment` citation per section it returns with text (`ref` is `<attachmentId>#<anchorKey>`, `label` is the section citation, `locator` is the number label or `p. N`, `quote` is the first 1000 characters of the section text, `href` is the cited-section page `/backend/storage/attachments/<attachmentId>/sections/<anchorKey>`, and the section id is an alias). Outline calls (`includeText: false`) emit no citations. The `customers.account_assistant` and `catalog.catalog_assistant` agents allow this tool. The page reads the section through the scoped structure API, so the tenant, organization and attachment access are checked again when the link is opened. No client resolver is registered for `attachment`; the label fallback renders it.
 
 ## Payload schema
 
@@ -66,7 +100,7 @@ The built-in `search.hybrid_search` and `search.get_record_context` tools emit `
 | `href` | string | Optional, ≤ 2048. Must pass the href safety rules below or the entry is dropped. |
 | `steps` | string[] | Optional, ≤ 20 entries of ≤ 64 chars. Ids a resolver can expand into steps. |
 
-The part payload is `{ citations: AiCitation[], title?: string }`. Types: `AiCitation`, `AiCitationsPartPayload` from `@open-mercato/ai-assistant`; `AiCitationRef` from `@open-mercato/ui/ai`.
+The part payload is `{ citations: AiCitation[], read?: AiCitation[], readTotal?: number, title?: string }`; a payload with `read` is an end-of-turn part. Candidates are `AiCitationCandidate` (`AiCitation` plus optional `aliases`). Types: `AiCitation`, `AiCitationsPartPayload` from `@open-mercato/ai-assistant`; `AiCitationRef` from `@open-mercato/ui/ai`.
 
 ## Href safety
 
@@ -98,18 +132,20 @@ registerCitationResolver('handbook_page', async (citation) => ({
 - A resolver's `href` passes through `isSafeCitationHref` too; an unsafe value is dropped.
 - `unregisterCitationResolver`, `getCitationResolver` and `listCitationResolverKinds` are available for tests and tooling.
 
-Consecutive citations parts on one assistant message are merged into a single deduplicated list.
+All citations parts of one assistant message are merged into one block after the message's other parts (`collectMessageCitations`; the old `mergeConsecutiveCitationParts` is a deprecated alias). When the message has an end-of-turn part, legacy per-tool entries join **Records read**.
 
 ## Persistence and capture level
 
-- **Chat transcript.** The part is stored with the assistant message (`ai_chat_messages.ui_parts`), so reopening a conversation renders the same Sources list.
-- **Run trace.** When a turn is recorded (see [Model call settings and run tracing](./agents#model-call-settings-and-run-tracing)), the recorder collects the citations from every tool output of the run, revalidates them, deduplicates by `kind` + `ref` + `locator` across tool calls and caps the run at **50** citations. They are stored encrypted in `ai_agent_runs.citations`, returned by `GET /api/ai_assistant/ai/runs/:id` as `run.citations` (never in the runs list) and shown in the **Sources** section of the run detail page.
+- **Chat transcript.** The end-of-turn part (and any legacy part) is stored with the assistant message (`ai_chat_messages.ui_parts`), so reopening a conversation renders the same lists.
+- **Run trace.** When a turn is recorded (see [Model call settings and run tracing](./agents#model-call-settings-and-run-tracing)) and the ledger holds candidates, run citations are the declared sources (`cited: true`) followed by the remaining read records (`cited: false`), ≤ 50; the run detail page shows them as **Sources** and **Records read**. Otherwise the recorder collects the citations from every tool output of the run, revalidates them, deduplicates by `kind` + `ref` + `locator` across tool calls and caps the run at **50** citations. They are stored encrypted in `ai_agent_runs.citations`, returned by `GET /api/ai_assistant/ai/runs/:id` as `run.citations` (never in the runs list) and shown in the **Sources** section of the run detail page.
 - **Capture level.** Quotes are content, so run citations are kept only at `OM_AI_RUN_TRACE_CAPTURE=full`. At `metadata` the column stays `null` and the run detail page shows no Sources section.
 
 ## MUST rules
 
 - MUST emit citations through `emitCitations`, never a hand-built `ai_assistant:citations` part — it is the only path that validates hrefs and applies the caps.
 - MUST only cite sources the tool actually returned to the model; never fabricate refs.
+- MUST use `{ candidatesOnly: true }` in tools that newly offer records, so agents without `meta.cite_sources` do not list every record read.
+- MUST NOT write source lists, inline citation numbers or record links into agent prompts; the runtime prompt section owns that guidance.
 - MUST keep `kind` stable once shipped — resolvers and stored runs key on it.
 - MUST NOT put secrets or signed URLs in `href` or `quote`; both are persisted with the transcript and the run.
 

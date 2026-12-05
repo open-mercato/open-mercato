@@ -40,6 +40,7 @@ import {
 } from '@open-mercato/shared/lib/commands/helpers'
 import { loadCustomFieldSnapshot, buildCustomFieldResetMap } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
@@ -49,6 +50,7 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import type { JsonValue } from '@open-mercato/shared/lib/json'
 import { E } from '#generated/entities.ids.generated'
 import {
+  InventoryBalance,
   InventoryLot,
   type InventoryLotStatus,
   ProductInventoryProfile,
@@ -143,8 +145,19 @@ async function buildCrudLog(
   }
 }
 
-async function loadWarehouse(em: EntityManager, ctx: CommandRuntimeContext, id: string) {
-  const warehouse = await findOneWithDecryption(em, Warehouse, { id, deletedAt: null }, undefined, resolveScope(ctx))
+async function loadWarehouse(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  id: string,
+  options?: { lock?: boolean },
+) {
+  const warehouse = await findOneWithDecryption(
+    em,
+    Warehouse,
+    { id, deletedAt: null },
+    options?.lock ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
+    resolveScope(ctx),
+  )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
   ensureTenantScope(ctx, warehouse.tenantId)
   ensureOrganizationScope(ctx, warehouse.organizationId)
@@ -619,6 +632,36 @@ async function rejectInactivePrimaryWarehouse(ctx: CommandRuntimeContext): Promi
   throw new CrudHttpError(422, { error: message, fieldErrors: { isPrimary: message } })
 }
 
+/** Callers must hold a PESSIMISTIC_WRITE lock on `warehouse`'s row (`loadWarehouse(..., { lock: true })`) before calling this, inside the same transaction that then sets `deletedAt` — otherwise a concurrent inventory command taking the same lock via `requireWarehouse` in inventory-actions.ts can commit new stock between this check and the archive write. */
+async function assertWarehouseHasNoStock(em: EntityManager, ctx: CommandRuntimeContext, warehouse: Warehouse): Promise<void> {
+  const stockedBalance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      warehouse: warehouse.id,
+      tenantId: warehouse.tenantId,
+      organizationId: warehouse.organizationId,
+      deletedAt: null,
+      $or: [
+        { quantityOnHand: { $ne: '0' } },
+        { quantityReserved: { $ne: '0' } },
+        { quantityAllocated: { $ne: '0' } },
+      ],
+    },
+    undefined,
+    resolveScope(ctx, { tenantId: warehouse.tenantId, organizationId: warehouse.organizationId }),
+  )
+  if (!stockedBalance) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate(
+      'wms.validation.warehouse.deleteHasStock',
+      'This warehouse still holds inventory. Release its reservations and allocations, then adjust its stock to zero before archiving it.',
+    ),
+    code: 'warehouse_has_stock',
+  })
+}
+
 const WMS_WAREHOUSE_PRIMARY_UNIQUE_CONSTRAINT = 'wms_warehouses_org_primary_unique_idx'
 
 /**
@@ -648,6 +691,11 @@ async function restoreDemotedPrimaryWarehouses(
     if (!record) continue
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
+    if (snapshot.isPrimary) {
+      if (record.deletedAt || !record.isActive) continue
+      const currentPrimaries = await loadDemotedPrimarySnapshots(em, record.organizationId, record.tenantId, record.id)
+      if (currentPrimaries.length > 0) continue
+    }
     record.isPrimary = snapshot.isPrimary
   }
 }
@@ -868,24 +916,41 @@ const createWarehouseCommand: CommandHandler<
     const after = payload?.after
     if (!after) return
     const em = resolveEm(ctx)
-    const record = await findOneWithDecryption(
-      em,
-      Warehouse,
-      { id: after.id },
-      undefined,
-      resolveScope(ctx, { tenantId: after.tenantId, organizationId: after.organizationId }),
-    )
+    let record: Warehouse | null = null
+    try {
+      await withAtomicFlush(
+        em,
+        [
+          async () => {
+            record = await findOneWithDecryption(
+              em,
+              Warehouse,
+              { id: after.id },
+              { lockMode: LockMode.PESSIMISTIC_WRITE },
+              resolveScope(ctx, { tenantId: after.tenantId, organizationId: after.organizationId }),
+            )
+            if (!record) return
+            ensureTenantScope(ctx, record.tenantId)
+            ensureOrganizationScope(ctx, record.organizationId)
+            if (!record.deletedAt) await assertWarehouseHasNoStock(em, ctx, record)
+            record.deletedAt = new Date()
+          },
+          async () => {
+            if (!record) return
+            await restoreDemotedPrimaryWarehouses(em, ctx, payload.demotedPrimariesBefore)
+          },
+        ],
+        { transaction: true, label: 'wms.warehouses.create.undo' },
+      )
+    } catch (err) {
+      if (isUniqueViolation(err, WMS_WAREHOUSE_PRIMARY_UNIQUE_CONSTRAINT)) {
+        await rejectPrimaryWarehouseConflict()
+      }
+      throw err
+    }
     if (!record) return
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    record.deletedAt = new Date()
-    await em.flush()
     await persistWarehouseCustomFields(ctx, after, buildCustomFieldResetMap(undefined, after.custom ?? undefined))
     await emitWarehouseCrudSideEffects(ctx, 'deleted', record, 'undo')
-    if (payload.demotedPrimariesBefore?.length) {
-      await restoreDemotedPrimaryWarehouses(em, ctx, payload.demotedPrimariesBefore)
-      await em.flush()
-    }
   },
 }
 
@@ -1001,58 +1066,82 @@ const updateWarehouseCommand: CommandHandler<
     const before = payload?.before
     if (!before) return
     const em = resolveEm(ctx)
-    let record = await findOneWithDecryption(
+    const record = await findOneWithDecryption(
       em,
       Warehouse,
       { id: before.id },
       undefined,
       resolveScope(ctx, { tenantId: before.tenantId, organizationId: before.organizationId }),
     )
-    if (!record) {
-      record = em.create(Warehouse, {
-        id: before.id,
-        organizationId: before.organizationId,
-        tenantId: before.tenantId,
-        name: before.name,
-        code: before.code,
-        isActive: before.isActive,
-        isPrimary: before.isPrimary,
-        addressLine1: before.addressLine1,
-        city: before.city,
-        postalCode: before.postalCode,
-        country: before.country,
-        timezone: before.timezone,
-        metadata: before.metadata,
-        createdAt: new Date(before.createdAt),
-        updatedAt: new Date(before.updatedAt),
-      })
-      em.persist(record)
-    } else {
-      ensureTenantScope(ctx, before.tenantId)
-      ensureOrganizationScope(ctx, before.organizationId)
-      record.name = before.name
-      record.code = before.code
-      record.isActive = before.isActive
-      record.isPrimary = before.isPrimary
-      record.addressLine1 = before.addressLine1
-      record.city = before.city
-      record.postalCode = before.postalCode
-      record.country = before.country
-      record.timezone = before.timezone
-      record.metadata = before.metadata
-      record.deletedAt = null
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
+    const primaryFlagUnchanged = payload.after?.isPrimary === before.isPrimary
+    const restoredPrimary = primaryFlagUnchanged
+      ? !!record && record.isPrimary && !record.deletedAt && before.isActive
+      : before.isPrimary
+    const target = record ?? em.create(Warehouse, {
+      id: before.id,
+      organizationId: before.organizationId,
+      tenantId: before.tenantId,
+      name: before.name,
+      code: before.code,
+      isActive: before.isActive,
+      isPrimary: false,
+      addressLine1: before.addressLine1,
+      city: before.city,
+      postalCode: before.postalCode,
+      country: before.country,
+      timezone: before.timezone,
+      metadata: before.metadata,
+      createdAt: new Date(before.createdAt),
+      updatedAt: new Date(before.updatedAt),
+    })
+    try {
+      await withAtomicFlush(
+        em,
+        [
+          () => {
+            if (!record) {
+              em.persist(target)
+              return
+            }
+            record.name = before.name
+            record.code = before.code
+            record.isActive = before.isActive
+            record.isPrimary = false
+            record.addressLine1 = before.addressLine1
+            record.city = before.city
+            record.postalCode = before.postalCode
+            record.country = before.country
+            record.timezone = before.timezone
+            record.metadata = before.metadata
+            record.deletedAt = null
+          },
+          async () => {
+            if (!restoredPrimary) return
+            await enforcePrimaryWarehouse(em, before.organizationId, before.tenantId, before.id)
+          },
+          () => {
+            target.isPrimary = restoredPrimary
+          },
+          async () => {
+            await restoreDemotedPrimaryWarehouses(em, ctx, payload.demotedPrimariesBefore)
+          },
+        ],
+        { transaction: true, label: 'wms.warehouses.update.undo' },
+      )
+    } catch (err) {
+      if (isUniqueViolation(err, WMS_WAREHOUSE_PRIMARY_UNIQUE_CONSTRAINT)) {
+        await rejectPrimaryWarehouseConflict()
+      }
+      throw err
     }
-    await em.flush()
     await persistWarehouseCustomFields(
       ctx,
       before,
       buildCustomFieldResetMap(before.custom ?? undefined, payload.after?.custom ?? undefined),
     )
-    await emitWarehouseCrudSideEffects(ctx, 'updated', record, 'undo')
-    if (payload.demotedPrimariesBefore?.length) {
-      await restoreDemotedPrimaryWarehouses(em, ctx, payload.demotedPrimariesBefore)
-      await em.flush()
-    }
+    await emitWarehouseCrudSideEffects(ctx, 'updated', target, 'undo')
   },
 }
 
@@ -1067,9 +1156,20 @@ const deleteWarehouseCommand: CommandHandler<{ id?: string }, { warehouseId: str
   async execute(input, ctx) {
     const warehouseId = requireId(input?.id, 'Warehouse')
     const em = resolveEm(ctx)
-    const warehouse = await loadWarehouse(em, ctx, warehouseId)
-    warehouse.deletedAt = new Date()
-    await em.flush()
+    let warehouse!: Warehouse
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          warehouse = await loadWarehouse(em, ctx, warehouseId, { lock: true })
+          await assertWarehouseHasNoStock(em, ctx, warehouse)
+        },
+        () => {
+          warehouse.deletedAt = new Date()
+        },
+      ],
+      { transaction: true, label: 'wms.warehouses.delete' },
+    )
     await emitWarehouseCrudSideEffects(ctx, 'deleted', warehouse)
     return { warehouseId: warehouse.id }
   },
@@ -1313,6 +1413,7 @@ const deleteWarehouseZoneCommand: CommandHandler<{ id?: string }, { zoneId: stri
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureZoneCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     const record = await restoreZoneFromSnapshot(em, before)
     await em.flush()
     await writeZoneCustomFields(ctx, record, buildCustomFieldResetMap(before.custom, undefined))
@@ -1529,6 +1630,7 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureLocationCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     await restoreLocationFromSnapshot(em, before)
     await em.flush()
   },
