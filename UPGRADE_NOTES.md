@@ -1,5 +1,11 @@
 # Upgrade Notes
 
+## `mercato agentic:init` publishes the GitHub Copilot harness
+
+`yarn mercato agentic:init` generated the GitHub Copilot files (`.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.vscode/mcp.json.example`) into its staging copy but left them out of the ownership manifest, so they were never copied into the app, although the summary listed them. A bare `--update-harness` also treated Copilot as selected in every app whose `tiers.json` lists ignored agents, because Copilot is never written to `agents.ignore`.
+
+Copilot files are now published and recorded in `.ai/harness/manifest.json` (also by `create-mercato-app`). A bare `--update-harness` keeps Copilot only when the app already has `.github/instructions/entity-guard.instructions.md`; a team-owned `.github/copilot-instructions.md` on its own no longer counts. Apps that chose Copilot through `agentic:init` and never received the files can run `yarn mercato agentic:init --update-harness --tool <tools>,github-copilot` once. Existing Copilot files that differ from the generated ones are kept, with the new version written next to them as `.incoming`.
+
 ## `createModuleQueue` rejects `enqueue` for an externally routed queue (#11711)
 
 `enqueue` on a queue created with `createModuleQueue` now throws `QueueProducerRouteError` (a `QueueDriverError`, code `invalid_route`) when `QUEUE_ROUTES` routes that queue to an external driver. Before, the job was written to Local or BullMQ, where no worker consumed it. Publish with `createRoutedQueueProducer`, or remove the queue from `QUEUE_ROUTES`. Drain old Local or BullMQ jobs before routing a queue: a handler that re-enqueues to its own queue with `createModuleQueue` throws while the route is set. `createQueue` is unchanged and is not checked.

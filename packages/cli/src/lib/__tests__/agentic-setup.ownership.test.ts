@@ -387,6 +387,47 @@ describe('runAgenticSetup ownership modes', () => {
     expect(existsSync(join(appDir, '.codex', 'mcp.json.example'))).toBe(true)
   })
 
+  it('publishes and owns the GitHub Copilot files when Copilot is selected', async () => {
+    await runAgenticSetup(appDir, async () => '', { tool: 'github-copilot' })
+
+    const copilotFiles = [
+      '.github/copilot-instructions.md',
+      '.github/instructions/entity-guard.instructions.md',
+      '.github/instructions/generated-guard.instructions.md',
+      '.vscode/mcp.json.example',
+    ]
+    for (const relativePath of copilotFiles) {
+      expect(existsSync(join(appDir, relativePath))).toBe(true)
+    }
+    const manifest = JSON.parse(
+      readFileSync(join(appDir, '.ai', 'harness', 'manifest.json'), 'utf8'),
+    ) as { files: ManifestEntry[] }
+    expect(manifest.files.map((item) => item.path)).toEqual(expect.arrayContaining(copilotFiles))
+  })
+
+  it('keeps a Copilot selection on a bare harness update', async () => {
+    await runAgenticSetup(appDir, async () => '', { tool: 'claude-code,github-copilot' })
+    rmSync(join(appDir, '.vscode', 'mcp.json.example'))
+
+    await runAgenticSetup(appDir, async () => '', { updateHarness: true })
+
+    expect(existsSync(join(appDir, 'CLAUDE.md'))).toBe(true)
+    expect(existsSync(join(appDir, '.github', 'copilot-instructions.md'))).toBe(true)
+    expect(existsSync(join(appDir, '.vscode', 'mcp.json.example'))).toBe(true)
+  })
+
+  it('does not adopt Copilot on a bare harness update because of an unrelated copilot-instructions.md', async () => {
+    await runAgenticSetup(appDir, async () => '', { tool: 'claude-code' })
+    write(join(appDir, '.github', 'copilot-instructions.md'), '# Team instructions\n')
+
+    await runAgenticSetup(appDir, async () => '', { updateHarness: true })
+
+    expect(readFileSync(join(appDir, '.github', 'copilot-instructions.md'), 'utf8')).toBe('# Team instructions\n')
+    expect(existsSync(join(appDir, '.github', 'copilot-instructions.md.incoming'))).toBe(false)
+    expect(existsSync(join(appDir, '.github', 'instructions'))).toBe(false)
+    expect(existsSync(join(appDir, '.vscode', 'mcp.json.example'))).toBe(false)
+  })
+
   it('preserves the persisted tool selection on a bare harness update without prompting', async () => {
     const initialAsk = async () => ''
     await runAgenticSetup(appDir, initialAsk, { tool: 'claude-code,codex' })
