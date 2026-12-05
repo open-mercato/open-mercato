@@ -15,7 +15,6 @@ const profileOnlyPersonId = '55555555-5555-4555-8555-555555555555'
 const linkId = '66666666-6666-4666-8666-666666666666'
 const updatedAt = new Date('2026-03-03T00:00:00Z')
 const getGrantedFeatures = jest.fn()
-const queryHistory = jest.fn()
 
 const em = {
   fork: jest.fn(),
@@ -27,7 +26,6 @@ const em = {
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
-    if (name === 'queryEngine') return { query: queryHistory }
     if (name === 'rbacService') return { getGrantedFeatures }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
@@ -156,57 +154,39 @@ describe('GET /api/customers/companies/{id}/people', () => {
     expect(body.items[0].linkedAt).toBe('2026-02-01T00:00:00.000Z')
   })
 
-  it('pages verified former employees by departure date and omits current contact details', async () => {
-    const link = (person: ReturnType<typeof makePerson>, employmentEndedOn: string) => ({
-      person, employmentEndedOn, employmentStatus: 'ended', deletedAt: null, createdAt: updatedAt,
-    })
-    em.count.mockResolvedValue(2)
-    em.find.mockResolvedValue([
-      link({ ...makePerson(profileOnlyPersonId, 'Blair'), primaryEmail: 'private@example.org' }, '2024-11-04'),
-    ])
-
-    const response = await listCompanyPeople(
-      new Request(`http://localhost/api/customers/companies/${companyId}/people?employmentStatus=ended&sort=recent&pageSize=1`),
-      { params: { id: companyId } },
-    )
-
-    expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({
-      total: 2,
-      totalPages: 2,
-      items: [{ id: profileOnlyPersonId, displayName: 'Blair', employmentEndedOn: '2024-11-04', primaryEmail: null }],
-    })
-    expect(em.find).toHaveBeenCalledWith(CustomerPersonCompanyLink, expect.objectContaining({
-      tenantId, organizationId, deletedAt: null, employmentStatus: 'ended',
-      person: { tenantId, organizationId, deletedAt: null, kind: 'person' },
-    }), { populate: ['person'], orderBy: [{ employmentEndedOn: 'desc' }, { id: 'asc' }], limit: 1, offset: 0 })
-    em.find.mockResolvedValue([link(makePerson(linkedPersonId, 'Alex'), '2024-09-03')])
-    const second = await listCompanyPeople(new Request(
-      `http://localhost/api/customers/companies/${companyId}/people?employmentStatus=ended&sort=recent&pageSize=1&page=2`,
-    ), { params: { id: companyId } })
-    expect(await second.json()).toMatchObject({ page: 2, total: 2, items: [{ id: linkedPersonId }] })
-    expect(em.find.mock.lastCall?.[2]).toMatchObject({ limit: 1, offset: 1 })
+  it('orders a tied departure date by display name across pages and hydrates only the page', async () => {
+    const rows = [
+      { id: 'link-a', person: makePerson(profileOnlyPersonId, 'Zoe') },
+      { id: 'link-z', person: makePerson(linkedPersonId, 'Ada') },
+    ].map((row) => ({ ...row, employmentEndedOn: '2024-11-04', employmentStatus: 'ended', createdAt: updatedAt }))
+    em.count.mockResolvedValueOnce(2).mockResolvedValueOnce(2).mockResolvedValueOnce(0)
+    for (const [index, personId] of [linkedPersonId, profileOnlyPersonId].entries()) {
+      em.find.mockResolvedValueOnce([{ employmentEndedOn: '2024-11-04' }]).mockResolvedValueOnce(rows)
+        .mockResolvedValueOnce(rows.filter((row) => row.person.id === personId))
+      const response = await listCompanyPeople(new Request(
+        `http://localhost/api/customers/companies/${companyId}/people?employmentStatus=ended&sort=recent&pageSize=1&page=${index + 1}`,
+      ), { params: { id: companyId } })
+      expect(await response.json()).toMatchObject({ total: 2, page: index + 1, items: [{ id: personId, primaryEmail: null }] })
+      expect(em.find.mock.lastCall).toEqual([CustomerPersonCompanyLink, expect.objectContaining({
+        tenantId, organizationId, person: { tenantId, organizationId, kind: 'person', deletedAt: null, id: { $in: [personId] } },
+      }), { populate: ['person'], limit: 1 }])
+    }
   })
 
   it.each([
-    { sort: 'name-asc', entity: 'customers:customer_entity', id: profileOnlyPersonId, field: 'display_name', match: 'employment.company_entity_id' },
-    { sort: 'recent', entity: 'customers:customer_person_company_link', id: linkId, field: 'employee.display_name', match: 'company_entity_id' },
-  ])('searches and hydrates one scoped page with $sort ordering', async ({ sort, entity, id, field, match }) => {
-    queryHistory.mockResolvedValue({ items: [{ id }], total: 3 })
-    em.find.mockResolvedValue([{
-      id: linkId, person: makePerson(profileOnlyPersonId, 'Blair'), employmentEndedOn: '2024-11-04',
-      employmentStatus: 'ended', deletedAt: null, createdAt: updatedAt,
-    }])
+    { sort: 'name-asc', search: '', expected: linkedPersonId },
+    { sort: 'name-desc', search: '', expected: profileOnlyPersonId },
+    { sort: 'name-asc', search: '4444-8444', expected: linkedPersonId },
+  ])('searches and orders the displayed fallback name ($sort, $search)', async ({ sort, search, expected }) => {
+    const rows = [
+      { id: 'link-z', person: makePerson(linkedPersonId, '') },
+      { id: 'link-a', person: makePerson(profileOnlyPersonId, 'Blair') },
+    ].map((row) => ({ ...row, employmentEndedOn: '2024-11-04', employmentStatus: 'ended', createdAt: updatedAt }))
+    em.find.mockResolvedValueOnce(rows).mockResolvedValueOnce(rows.filter((row) => row.person.id === expected))
     const response = await listCompanyPeople(new Request(
-      `http://localhost/api/customers/companies/${companyId}/people?employmentStatus=ended&sort=${sort}&search=Blair&page=2&pageSize=1`,
+      `http://localhost/api/customers/companies/${companyId}/people?employmentStatus=ended&sort=${sort}&search=${search}&pageSize=1`,
     ), { params: { id: companyId } })
-    expect(await response.json()).toMatchObject({ total: 3, totalPages: 3, page: 2, items: [{ id: profileOnlyPersonId }] })
-    expect(queryHistory).toHaveBeenCalledWith(entity, expect.objectContaining({
-      tenantId, organizationId, page: { page: 2, pageSize: 1 }, fields: ['id'],
-      filters: expect.objectContaining({ [match]: companyId, [field]: { $ilike: '%Blair%' } }),
-    }))
-    expect(em.find.mock.lastCall?.[1]).toMatchObject(sort === 'recent' ? { id: { $in: [linkId] } } : { person: { id: { $in: [profileOnlyPersonId] } } })
-    expect(em.find.mock.lastCall?.[2]).toMatchObject({ limit: 1 })
+    expect(await response.json()).toMatchObject({ total: search ? 1 : 2, items: [{ id: expected, displayName: expected === linkedPersonId ? expected : 'Blair' }] })
   })
 
   it('requires People view permission before reading former employees', async () => {
