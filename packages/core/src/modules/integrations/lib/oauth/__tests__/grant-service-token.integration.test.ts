@@ -4,6 +4,7 @@ import type { EventSubscriber } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { AdvisoryLockUnavailableError, withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { isTransientLockDbError } from '@open-mercato/shared/lib/db/pg-errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { IntegrationCredentials, IntegrationLog } from '../../../data/entities'
@@ -1510,6 +1511,25 @@ describeWithPostgres('integrationOAuthGrantService.getAccessToken against real P
       expect(requireWriteDek).not.toHaveBeenCalled()
       expect(mockWithAdvisoryXactLock).not.toHaveBeenCalled()
       expect(refreshCalls()).toBe(0)
+    }, CASE_TIMEOUT_MS)
+
+    it('answers a still valid token degraded when a wanted refresh has no write key, and never for a rejectedAccessToken call (D56)', async () => {
+      const owner = createOwner()
+      const grant = await connectOwner(owner)
+      mockWithAdvisoryXactLock.mockClear()
+      const requireWriteDek = jest.fn(async () => {
+        throw new EncryptionUnavailableError({ retryAfterSeconds: 30 })
+      })
+      const deps = { kms: activeKms, encryptionService: { invalidateMap: async () => undefined, requireWriteDek } }
+
+      const token = await getToken(owner, { deps, options: { minValidityMs: 2 * HOUR_MS } })
+      await expectGrantError(getToken(owner, { deps, options: { rejectedAccessToken: grant.accessToken } }), 'platform_unavailable')
+
+      expect(token.degraded).toBe(true)
+      expect(token.accessToken).toBe(grant.accessToken)
+      expect(mockWithAdvisoryXactLock).not.toHaveBeenCalled()
+      expect(refreshCalls()).toBe(0)
+      expect(reportedCodes()).toEqual([PLATFORM_UNAVAILABLE, PLATFORM_UNAVAILABLE])
     }, CASE_TIMEOUT_MS)
 
     it('lists the read key once and resolves the write key once while it backs off several times behind a held Grant Lock (A23, D56)', async () => {

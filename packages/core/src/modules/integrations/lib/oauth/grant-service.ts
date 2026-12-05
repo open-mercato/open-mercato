@@ -1388,6 +1388,11 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
       try {
         await requireGrantWriteDek(call.pin, owner)
       } catch (error) {
+        const fallback = transientOutcome(call.lastRead, call)
+        if (fallback.kind === 'token' && isCredentialsEncryptionUnavailableError(error)) {
+          reportGrantError(new OAuthGrantError('platform_unavailable', { cause: error }), REPORT_CODES.platformUnavailable, owner)
+          return toAccessToken(fallback.grant, true)
+        }
         return settleTokenError(error, call)
       }
 
