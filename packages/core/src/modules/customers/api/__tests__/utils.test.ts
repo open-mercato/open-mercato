@@ -217,6 +217,46 @@ describe('customers api utils - findMatchingEntityIdsBySearchTokensAcrossSources
   })
 })
 
+describe('customers api utils - mapping a very large token match (#11537)', () => {
+  it('passes more than 65,535 ids to the mapping query as a single array predicate', async () => {
+    const personIds = Array.from({ length: 70_000 }, (_, index) => `profile-${index}`)
+    const fakeDb = createFakeDb({
+      searchTokenRowsByEntity: { 'customers:address': personIds.map((id) => ({ entity_id: id })) },
+      mapRowsByTable: { customer_addresses: [{ person_id: 'person-1' }] },
+    })
+    const mappingWhereCalls: unknown[][] = []
+    const db = {
+      selectFrom(table: string) {
+        const builder = fakeDb.selectFrom(table) as any
+        if (table === 'customer_addresses') {
+          const where = builder.where
+          builder.where = (...args: unknown[]) => {
+            mappingWhereCalls.push(args)
+            return where(...args)
+          }
+        }
+        return builder
+      },
+    }
+
+    const result = await findMatchingEntityIdsBySearchTokensAcrossSources({
+      ctx: createCtxWithDb(db),
+      query: 'lin',
+      sources: [
+        {
+          entityType: 'customers:address',
+          fields: ['city'],
+          mapToEntityIds: { table: 'customer_addresses', targetColumn: 'person_id' },
+        },
+      ],
+    })
+
+    expect(result).toEqual(['person-1'])
+    expect(mappingWhereCalls[0]).toHaveLength(1)
+    expect(mappingWhereCalls.some(([column, operator]) => column === 'id' && operator === 'in')).toBe(false)
+  })
+})
+
 describe('customers api utils - resolveListSearchEntityIds', () => {
   const PERSON = 'customers:customer_entity'
   const PROFILE = 'customers:customer_person_profile'
