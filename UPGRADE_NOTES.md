@@ -934,6 +934,22 @@ QA sign-off remains separate. See the
 
 Custom module/app registrars continue through the legacy builder unless explicitly audited and marked with `defineProcessDiRegistrar`. Use `asScopedService` for factories that need the resolving caller; never capture a process root as the request container. Module DI overrides and custom event buses also select the legacy builder to preserve registration and subscriber ordering. See the request lifecycle documentation for setup hooks, counters and explicit event-context boundaries.
 
+## Customer interactions decryption helper (#6082)
+
+`applyDecryptedFields(item, decryptedRecord, encryptedFields)` remains available at
+`@open-mercato/core/modules/customers/api/interactions/decryptedFields`. The helper
+is deprecated and eligible for removal in 0.12.0 at the earliest.
+
+For a page whose items share a response shape and use the same field names as
+its decrypted records, import `createDecryptedFieldsOverlay` from the same path.
+Create it once with a map of organization IDs to encrypted field lists, then call
+the returned function with each item, its decrypted record, and its organization
+ID. If your item and record use different spellings for a field, align their
+keys before switching. The existing helper continues to resolve those spellings
+independently during the deprecation period.
+
+See the [interaction decryption spec](.ai/specs/2026-12-04-customers-interaction-decryption-overlay.md).
+
 ## Backend API documentation permission (#3810)
 
 `/backend/docs` now requires `api_docs.view`. Staff without that feature lose the
