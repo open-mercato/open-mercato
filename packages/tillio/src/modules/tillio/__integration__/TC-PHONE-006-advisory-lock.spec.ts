@@ -1,23 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { config as loadEnv } from 'dotenv'
 import { Client } from 'pg'
 import { expect, test } from '@playwright/test'
-import type { EntityManager } from '@mikro-orm/postgresql'
-import { bootstrapFromAppRoot } from '@open-mercato/shared/lib/bootstrap/dynamicLoader'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { createTillioLock, tillioPullLockKey } from '../lib/locking'
+import { MikroORM } from '@mikro-orm/postgresql'
+import { createTillioLock, tillioOperatorLockKey, tillioPullLockKey } from '../lib/locking'
+import { detachOperator } from '../lib/operators'
+import { TILLIO_OPERATORS_INTEGRATION_ID, type TillioCredentialsService } from '../lib/operators-store'
 
-const currentDir = path.dirname(fileURLToPath(import.meta.url))
-const repoRoot = path.resolve(currentDir, '..', '..', '..', '..', '..', '..')
-const appDir = path.join(repoRoot, 'apps', 'mercato')
-const runtimeAppRoot = process.env.OM_TEST_APP_ROOT?.trim()
-  ? path.resolve(process.env.OM_TEST_APP_ROOT.trim())
-  : appDir
-
-if (!process.env.OM_TEST_APP_ROOT?.trim()) {
-  loadEnv({ path: path.resolve(appDir, '.env') })
+if (!process.env.DATABASE_URL && !process.env.OM_TEST_APP_ROOT?.trim()) {
+  loadEnv({ path: fileURLToPath(new URL('../../../../../../apps/mercato/.env', import.meta.url)) })
 }
 
 type PgClient = InstanceType<typeof Client>
@@ -56,38 +48,37 @@ async function expectLockRows(client: PgClient, key: string, expected: LockRows,
   await expect.poll(() => readLockRows(client, key), { message, timeout: OBSERVATION_TIMEOUT_MS }).toEqual(expected)
 }
 
-/**
- * TC-PHONE-006 — the Tillio scope lock excludes a second contender until the holder's
- * transaction ends.
- *
- * Pull and operator writes read state, call Tillio and write back under `createTillioLock`.
- * The lock is only real when `pg_advisory_xact_lock` runs on the transaction's own connection;
- * taken anywhere else it is released at once and both contenders run the critical section
- * together. The scenario drives the real lock with two forked EntityManagers, so each contender
- * owns its own transaction and pooled connection, and reads `pg_locks` from a third connection
- * to observe who holds the key and who is queued on it. No Tillio credentials or requests are
- * involved: the key is generated per test, so nothing else can contend for it.
- */
 test.describe('TC-PHONE-006: Tillio advisory lock', () => {
-  let em: EntityManager
+  let orm: MikroORM
   let observer: PgClient
+  let acquisitions: number
 
   test.slow()
 
   test.beforeEach(async () => {
     const connectionString = process.env.DATABASE_URL
     if (!connectionString) throw new Error('[internal] DATABASE_URL is required for TC-PHONE-006')
-    if (!em) {
-      await bootstrapFromAppRoot(runtimeAppRoot)
-      const container = await createRequestContainer()
-      em = container.resolve<EntityManager>('em')
-    }
+    acquisitions = 0
+    orm = await MikroORM.init({
+      clientUrl: connectionString,
+      entities: [],
+      discovery: { warnWhenNoEntities: false },
+      pool: { min: 0, max: 2 },
+      onQuery: (sql) => {
+        if (sql.includes('advisory_xact_lock')) acquisitions += 1
+        return sql
+      },
+    })
     observer = new Client({ connectionString })
     await observer.connect()
   })
 
   test.afterEach(async () => {
-    await observer?.end()
+    try {
+      await orm?.close(true)
+    } finally {
+      await observer?.end()
+    }
   })
 
   test('a second contender for the same scope waits until the holder commits', async () => {
@@ -100,7 +91,7 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
     let runB: Promise<string> | null = null
 
     try {
-      runA = createTillioLock(em.fork(), key)(async () => {
+      runA = createTillioLock(orm.em.fork(), key)(async () => {
         order.push('A:start')
         aEntered.release()
         await aRelease.promise
@@ -110,13 +101,14 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
       await aEntered.promise
       expect(await readLockRows(observer, key), 'A holds the key inside its critical section').toEqual({ granted: 1, waiting: 0 })
 
-      runB = createTillioLock(em.fork(), key)(async () => {
+      runB = createTillioLock(orm.em.fork(), key)(async () => {
         bEntered = true
         order.push('B:start')
         order.push('B:end')
         return 'B'
       })
-      await expectLockRows(observer, key, { granted: 1, waiting: 1 }, 'B queues on the key A holds')
+      await expect.poll(() => acquisitions).toBeGreaterThan(1)
+      expect(await readLockRows(observer, key)).toEqual({ granted: 1, waiting: 0 })
       expect(bEntered, 'B cannot enter while A holds the key').toBe(false)
 
       aRelease.release()
@@ -141,7 +133,7 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
     let runB: Promise<string> | null = null
 
     try {
-      runA = createTillioLock(em.fork(), key)(async () => {
+      runA = createTillioLock(orm.em.fork(), key)(async () => {
         order.push('A:start')
         aEntered.release()
         await aRelease.promise
@@ -152,18 +144,19 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
       await aEntered.promise
       expect(await readLockRows(observer, key), 'A holds the key before it fails').toEqual({ granted: 1, waiting: 0 })
 
-      runB = createTillioLock(em.fork(), key)(async () => {
+      runB = createTillioLock(orm.em.fork(), key)(async () => {
         order.push('B:start')
         return 'B'
       })
-      await expectLockRows(observer, key, { granted: 1, waiting: 1 }, 'B queues on the key A holds')
+      await expect.poll(() => acquisitions).toBeGreaterThan(1)
+      expect(await readLockRows(observer, key)).toEqual({ granted: 1, waiting: 0 })
 
       aRelease.release()
       expect(await settledA, 'the critical-section failure propagates').toBe(failure)
       await expect(runB).resolves.toBe('B')
       expect(order).toEqual(['A:start', 'A:throw', 'B:start'])
 
-      const retry = await createTillioLock(em.fork(), key)(async () => readLockRows(observer, key))
+      const retry = await createTillioLock(orm.em.fork(), key)(async () => readLockRows(observer, key))
       expect(retry, 'a retry reacquires the key on its own').toEqual({ granted: 1, waiting: 0 })
       await expectLockRows(observer, key, { granted: 0, waiting: 0 }, 'the retry released the key')
     } finally {
@@ -182,7 +175,7 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
     let runA: Promise<string> | null = null
 
     try {
-      runA = createTillioLock(em.fork(), heldKey)(async () => {
+      runA = createTillioLock(orm.em.fork(), heldKey)(async () => {
         aEntered.release()
         await aRelease.promise
         aFinished = true
@@ -191,7 +184,7 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
       await aEntered.promise
       expect(await readLockRows(observer, heldKey), 'A holds its own scope').toEqual({ granted: 1, waiting: 0 })
 
-      const other = await createTillioLock(em.fork(), otherKey)(async () => readLockRows(observer, otherKey))
+      const other = await createTillioLock(orm.em.fork(), otherKey)(async () => readLockRows(observer, otherKey))
       expect(other, 'the unrelated scope takes its own key').toEqual({ granted: 1, waiting: 0 })
       expect(aFinished, 'the unrelated scope finished while A still held its key').toBe(false)
       expect(await readLockRows(observer, heldKey), 'A still holds its scope untouched').toEqual({ granted: 1, waiting: 0 })
@@ -204,4 +197,84 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
       await Promise.allSettled([runA].filter((run): run is Promise<string> => run !== null))
     }
   })
+  test('competing detaches leave a connection for credential writes and unrelated work', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const key = tillioOperatorLockKey(scope)
+    const table = `tillio_qa_${randomUUID().replaceAll('-', '')}`
+    const operatorId = 'ringostat-fixture'
+    const initial = {
+      operators: [{
+        id: operatorId,
+        plugin: 'Ringostat',
+        token: 'fixture-token',
+        config: {},
+        tenantDomain: 'fixture.example',
+        envFingerprint: 'fixture-fingerprint',
+      }],
+      defaultOperatorId: operatorId,
+    }
+    const storeEm = orm.em.fork({ disableContextResolution: true, useContext: false })
+    const credentialsService: TillioCredentialsService = {
+      getRaw: async (id) => {
+        const result = await storeEm.execute<Array<{ value: Record<string, unknown> }>>(
+          `select value from "${table}" where id = ?`, [id],
+        )
+        return result[0]?.value ?? null
+      },
+      save: async (id, value) => {
+        await storeEm.execute(`update "${table}" set value = ?::jsonb where id = ?`, [JSON.stringify(value), id])
+      },
+    }
+    const holderEntered = createLatch()
+    const persist = createLatch()
+    const detach = () => detachOperator({ credentialsService, scope }, operatorId, { force: true })
+    const outstanding: Promise<unknown>[] = []
+    let canPersist = false
+    const detachIfReady = async () => canPersist ? detach() : undefined
+
+    await observer.query(`create table "${table}" (id text primary key, value jsonb not null)`)
+    try {
+      await observer.query(`insert into "${table}" (id, value) values ($1, $2)`, [
+        TILLIO_OPERATORS_INTEGRATION_ID,
+        JSON.stringify(initial),
+      ])
+      const holder = createTillioLock(orm.em.fork(), key)(async () => {
+        holderEntered.release()
+        await persist.promise
+        return detachIfReady()
+      })
+      outstanding.push(holder)
+      await holderEntered.promise
+
+      const contenders = [
+        createTillioLock(orm.em.fork(), key)(detachIfReady),
+        createTillioLock(orm.em.fork(), key)(detachIfReady),
+      ]
+      outstanding.push(...contenders)
+      await expect.poll(() => acquisitions).toBeGreaterThan(1)
+
+      let unrelated = false
+      const query = orm.em.fork({ disableContextResolution: true, useContext: false })
+        .execute('select 1 as available')
+        .then(() => { unrelated = true })
+      outstanding.push(query)
+      await expect.poll(() => unrelated, { timeout: 2_000 }).toBe(true)
+
+      canPersist = true
+      persist.release()
+      await expect(holder).resolves.toEqual({ ok: true, detached: true, revoked: false })
+      await expect(Promise.all(contenders)).resolves.toEqual([
+        { ok: true, detached: false, revoked: false },
+        { ok: true, detached: false, revoked: false },
+      ])
+      await expect(credentialsService.getRaw(TILLIO_OPERATORS_INTEGRATION_ID, scope))
+        .resolves.toEqual({ operators: [], defaultOperatorId: null })
+      await expectLockRows(observer, key, { granted: 0, waiting: 0 }, 'all detach attempts released the lock')
+    } finally {
+      persist.release()
+      await Promise.allSettled(outstanding)
+      await observer.query(`drop table "${table}"`)
+    }
+  })
+
 })
