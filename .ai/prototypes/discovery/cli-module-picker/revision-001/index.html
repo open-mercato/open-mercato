@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>create-mercato-app module picker</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --page: light-dark(#f5f6f7, #101215);
+      --ink: light-dark(#171b20, #e5e9f0);
+      --muted: light-dark(#525d6b, #adb6c3);
+      --border: light-dark(#c5ccd3, #404751);
+      --surface: light-dark(#fff, #191d23);
+      --terminal: light-dark(#fbfcfd, #161a20);
+      --cyan: light-dark(#006178, #90d9f0);
+      --green: light-dark(#245e34, #a4e2ab);
+      --yellow: light-dark(#79500c, #f8cc77);
+      --font-terminal: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--page); color: var(--ink); font: 1rem/1.5 system-ui, sans-serif; }
+    main { max-width: 77rem; margin: 0 auto; padding: 2rem clamp(0.75rem, 3vw, 2rem) 2rem; }
+    h1 { margin: 0; font-size: clamp(1.35rem, 4vw, 2rem); letter-spacing: -0.035em; }
+    .intro { color: var(--muted); margin: 0.25rem 0 1.25rem; }
+    .toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem 1rem; margin-bottom: 0.75rem; }
+    fieldset { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; border: 0; margin: 0; padding: 0; min-width: 0; }
+    legend, .scenario-label { color: var(--muted); font-size: 0.875rem; padding: 0; }
+    label { cursor: pointer; }
+    button, select, input[type="text"], input[type="search"] {
+      background: var(--surface); color: inherit; border: 1px solid var(--border);
+      border-radius: 0.25rem; font: inherit; padding: 0.35rem 0.5rem;
+    }
+    button, select { cursor: pointer; }
+    button:hover { border-color: var(--cyan); }
+    :focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+    :disabled { opacity: 0.5; cursor: default; }
+    .terminal {
+      border: 1px solid var(--border); border-radius: 0.5rem; background: var(--terminal);
+      font: 0.875rem/1.55 var(--font-terminal); overflow: hidden;
+    }
+    #success { margin-bottom: 1.55em; }
+    .terminal-heading {
+      margin: 0; padding: 0.65rem 1rem; background: var(--surface);
+      border-bottom: 1px solid var(--border); font: inherit; color: var(--muted);
+    }
+    .transcript { padding: clamp(0.55rem, 2vw, 1.3rem); }
+    .output { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .heading { font-weight: bold; }
+    .muted { color: var(--muted); }
+    .cyan { color: var(--cyan); }
+    .green { color: var(--green); }
+    .warn { color: var(--yellow); }
+    .indent { margin-inline-start: 3ch; }
+    .prompt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 0.7rem; }
+    .prompt input { max-width: 100%; min-width: 10ch; }
+    .search { margin-bottom: 0.5rem; }
+    .choices { list-style: none; padding: 0; margin-block: 0; }
+    .row { display: flex; align-items: baseline; gap: 0.45rem; }
+    .row input { margin: 0; flex: none; accent-color: var(--cyan); }
+    .row-text { min-width: 0; }
+    .row-warning { margin-inline-start: 2.2ch; }
+    .result-status { margin-block: 0.45rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.55rem 0; }
+    .proposal { background: var(--cyan); color: var(--surface); border-color: var(--cyan); font-weight: bold; }
+    .comparison { margin: 1.25rem 0 0; padding-left: 1.1rem; color: var(--muted); }
+    .comparison li { margin-bottom: 0.3rem; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>create-mercato-app module picker</h1>
+  <p class="intro">Try both terminal prompts with the same simulated module catalog and CRM preset.</p>
+  <div class="toolbar">
+    <fieldset>
+      <legend>Prompt</legend>
+      <label><input type="radio" name="mode" value="search" checked> Proposed search</label>
+      <label><input type="radio" name="mode" value="current"> Current numbered list</label>
+    </fieldset>
+    <div>
+      <label class="scenario-label" for="scenario">Catalog scenario</label><br>
+      <select id="scenario">
+        <option value="ready">Available</option>
+        <option value="offline">Unavailable</option>
+        <option value="unsupported">Unsupported version</option>
+      </select>
+    </div>
+    <button id="reset" type="button">Reset</button>
+    <span id="announcement" role="status"></span>
+  </div>
+  <section class="terminal" aria-labelledby="terminal-heading">
+    <h2 class="terminal-heading" id="terminal-heading">npx create-mercato-app my-app --preset crm --module-picker</h2>
+    <div class="transcript">
+      <div class="output"><span class="heading">Creating a new Open Mercato app in </span><span class="cyan">./my-app</span>
+
+<span class="heading">Inactive optional capabilities</span>
+  Synchronizing customer-role permissions (auth) — yarn mercato module enable @open-mercato/core --module customer_accounts
+  Resource selection in the CRM calendar (customers) — yarn mercato module enable @open-mercato/core --module resources
+
+</div>
+      <div id="picker">
+        <div class="output"><span class="warn">Left out of the list: report_export. The module catalog verifies them on 0.11 but gives no install command for 0.11.</span>
+
+<span class="heading">🧩  Modules from the Open Mercato Modules catalog (verified on 0.11)</span>
+
+</div>
+        <form id="search-form">
+          <div class="prompt indent search">
+            <label for="query">Search modules:</label>
+            <input id="query" type="search" autocomplete="off" spellcheck="false">
+            <button type="button" id="clear" disabled>Clear search</button>
+          </div>
+          <ul id="choices" class="choices indent" aria-label="Matching modules"></ul>
+          <p id="count" class="result-status indent muted" role="status"></p>
+          <p class="output indent muted">↑/↓ Move · Space Toggle · Enter Continue</p>
+        </form>
+        <pre id="numbered-rows" class="output"></pre>
+        <div class="output"><span id="in-app">   Not listed: 1 catalog module the app already registers in src/modules.ts.</span>
+
+   Third-party modules run with access to all tenants' data. Check the license before you pick.
+
+</div>
+        <div id="search-controls" class="controls indent">
+          <button type="submit" form="search-form" class="proposal">Continue</button>
+        </div>
+        <form id="number-form" class="prompt indent" novalidate>
+          <label for="numbers">Numbers to add, comma-separated [none]:</label>
+          <input id="numbers" type="text" autocomplete="off" size="12" aria-describedby="number-error">
+          <button type="submit">Continue</button>
+        </form>
+        <p id="number-error" class="output indent warn" role="alert"></p>
+      </div>
+      <div id="unavailable" hidden>
+        <p id="catalog-warning" class="output warn"></p>
+        <div class="controls"><button type="button" id="preset-only">Continue with preset</button></div>
+      </div>
+      <div id="result" hidden>
+        <pre id="plan" class="output"></pre>
+        <div class="output heading" id="success" tabindex="-1"><span class="green">Success!</span> Created my-app</div>
+        <pre class="output">
+Next steps:
+
+<span class="cyan">  cd my-app
+  yarn setup</span>
+<span class="muted">  # Reuses the services in .env when they answer and verify; otherwise starts Docker Compose services
+  # (on free ports when the configured ones belong to something else). Then installs, migrates, initializes
+  # and starts dev. Needs Node 24 and Yarn 4 (corepack enable); Docker unless you run PostgreSQL yourself.</span>
+
+</pre>
+        <pre id="commands" class="output"></pre>
+        <div class="controls"><button type="button" id="back">Back to picker</button></div>
+      </div>
+    </div>
+  </section>
+  <ul class="comparison">
+    <li><strong>Current</strong> prints every eligible row and accepts a list of numbers.</li>
+    <li><strong>Proposed</strong> filters those rows by module ID, title or package. Selections stay checked when hidden by a filter.</li>
+    <li>Try searching for <code>durable data</code> and selecting it. The plan includes its required worker first. Optional CRM capabilities remain in the preset output above the prompt.</li>
+  </ul>
+</main>
+<script>
+  const line = '0.11';
+  const collision = 'A module in this preset owns the same backend route.';
+  const rows = [
+    { id: 'tax_gateway', title: 'Tax Gateway', from: '@ledger-labs-demo/tax-gateway', source: 'third-party', license: 'MIT', verified: true, requires: ['sales'], command: 'yarn mercato module add @ledger-labs-demo/tax-gateway@1.2.0 --allow-third-party' },
+    { id: 'data_sync', title: 'Durable Data Sync', from: '@northstar-demo/data-sync', source: 'third-party', license: 'MIT', verified: false, requires: ['@northstar-demo/durable-work'], command: 'yarn mercato module add @northstar-demo/data-sync@1.2.0 --allow-third-party', warning: collision },
+    { id: 'durable_work', title: 'Durable Work', from: '@northstar-demo/durable-work', source: 'third-party', license: 'MIT', verified: true, command: 'yarn mercato module add @northstar-demo/durable-work@1.2.0 --allow-third-party' },
+    { id: 'gateway_stripe', title: 'Stripe Payment Gateway', from: '@open-mercato/gateway-stripe', source: 'official', license: 'MIT', verified: true, command: 'yarn mercato module add @open-mercato/gateway-stripe@0.11.0' },
+    { id: 'records_export', title: 'Records Export', from: '@ledger-labs-demo/records-export', source: 'community', license: 'MIT', verified: false, requires: ['customers'], command: 'yarn mercato module add @ledger-labs-demo/records-export@1.4.0 --allow-third-party' },
+    { id: 'records_export', title: 'Records Export', from: '@northstar-demo/records-export', source: 'community', license: 'MIT', verified: false, command: 'yarn mercato module add @northstar-demo/records-export@2.1.0 --allow-third-party' },
+    { id: 'storage_s3', title: 'S3-Compatible Storage', from: '@open-mercato/storage-s3', source: 'official', license: 'MIT', verified: true, command: 'yarn add @open-mercato/storage-s3@0.11.0 && echo OM_ENABLE_STORAGE_S3=true >> .env && yarn generate' },
+  ];
+  const byId = (id) => document.getElementById(id);
+  const scenario = byId('scenario');
+  const query = byId('query');
+  const numbers = byId('numbers');
+  const choices = byId('choices');
+  const selected = new Set();
+  const idWidth = Math.max(...rows.map((row) => row.id.length));
+  const display = (row) => [row.source, row.license, row.verified ? 'verified on ' + line : 'listed, installs on ' + line].join(' · ');
+  const keyOf = (row) => row.from + '#' + row.id;
+  const isSearch = () => document.querySelector('input[name="mode"]:checked').value === 'search';
+  const isShared = (row) => rows.filter((other) => other.id === row.id).length > 1;
+  const lineFor = (row, index) => {
+    const pkg = isShared(row) ? row.from + ' · ' : '';
+    return (index + 1) + '. ' + row.id.padEnd(idWidth) + '  ' + row.title + '  (' + pkg + display(row) + ')';
+  };
+  const make = (tag, text, className) => {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text) element.textContent = text;
+    return element;
+  };
+  const appendLine = (element, text, className) => element.append(make('span', text + '\n', className));
+  const focusPicker = () => {
+    if (scenario.value !== 'ready') byId('preset-only').focus();
+    else if (isSearch()) query.focus();
+    else numbers.focus();
+  };
+
+  function updateCount(visible) {
+    const text = visible === 0 ? 'No matching modules. Clear search to see all modules.' : visible + ' of ' + rows.length + ' modules';
+    byId('count').textContent = text + ' · ' + selected.size + ' selected';
+  }
+
+  function renderChoices() {
+    const term = query.value.trim().toLowerCase();
+    byId('clear').disabled = query.value === '';
+    choices.replaceChildren();
+    rows.forEach((row, index) => {
+      if (![row.id, row.title, row.from].some((text) => text.toLowerCase().includes(term))) return;
+      const item = make('li');
+      const label = make('label', '', 'row');
+      const input = make('input');
+      input.type = 'checkbox';
+      input.checked = selected.has(keyOf(row));
+      input.setAttribute('aria-label', row.title + (isShared(row) ? ' from ' + row.from : ''));
+      input.addEventListener('change', () => {
+        if (input.checked) selected.add(keyOf(row));
+        else selected.delete(keyOf(row));
+        updateCount(choices.children.length);
+      });
+      label.append(input, make('span', lineFor(row, index), 'output row-text'));
+      item.append(label);
+      if (row.warning) item.append(make('div', 'Warning: ' + row.warning, 'output row-warning warn'));
+      choices.append(item);
+    });
+    updateCount(choices.children.length);
+  }
+
+  function renderPicker() {
+    const search = isSearch();
+    const available = scenario.value === 'ready';
+    byId('result').hidden = true;
+    byId('picker').hidden = !available;
+    byId('unavailable').hidden = available;
+    byId('search-form').hidden = !search;
+    byId('search-controls').hidden = !search;
+    byId('numbered-rows').hidden = search;
+    byId('number-form').hidden = search;
+    byId('number-error').textContent = '';
+    if (!available) {
+      byId('catalog-warning').textContent = scenario.value === 'offline'
+        ? 'Module catalog unavailable (no response). The app keeps its preset modules; add more later from https://modules.openmercato.com.'
+        : 'The module catalog does not verify modules for Open Mercato 0.11.0 yet. The app keeps its preset modules.';
+    }
+    renderChoices();
+  }
+
+  function resolveFixture(picks) {
+    const planned = new Map();
+    const warnings = [];
+    function add(row, reason) {
+      for (const requirement of row.requires ?? []) {
+        const dependency = rows.find((candidate) => candidate.from === requirement);
+        if (dependency) add(dependency, 'required');
+        else if (requirement === 'sales') warnings.push(row.id + ' requires sales, which the preset does not enable: yarn mercato module enable @open-mercato/core --module sales');
+      }
+      const key = keyOf(row);
+      if (!planned.has(key) || reason === 'requested') planned.set(key, { row, reason });
+    }
+    for (const row of picks) add(row, 'requested');
+    return { warnings, items: [...planned.values()] };
+  }
+
+  function showResult(picks) {
+    const { warnings, items } = resolveFixture(picks);
+    const plan = byId('plan');
+    const commands = byId('commands');
+    plan.replaceChildren();
+    commands.replaceChildren();
+    warnings.forEach((warning) => appendLine(plan, warning, 'warn'));
+    if (items.length) {
+      appendLine(plan, '\nModules planned from the catalog:');
+      for (const { row, reason } of items) {
+        const annotation = reason === 'required' ? ', required by another pick' : '';
+        appendLine(plan, '  ' + row.id + ' from ' + row.from + ' (' + display(row) + annotation + ')');
+        if (row.warning) appendLine(plan, '    Warning: ' + row.warning, 'warn');
+      }
+      if (items.some(({ row }) => ['community', 'third-party'].includes(row.source))) {
+        appendLine(plan, "  Community and third-party code runs with access to all tenants' data; their commands carry --allow-third-party.");
+      }
+      appendLine(plan, '  Saved to .mercato/catalog-selection.json. Nothing is installed until you run the commands below.\n');
+      appendLine(commands, 'Modules you planned from the catalog:', 'green');
+      appendLine(commands, '  # After yarn install, in this order (each command runs yarn generate for you):', 'muted');
+      for (const { row } of items) {
+        if (row.warning) appendLine(commands, '  # Warning: ' + row.warning, 'warn');
+        appendLine(commands, '  ' + row.command, 'cyan');
+      }
+      appendLine(commands, '  # Then yarn db:migrate. The plan is saved in .mercato/catalog-selection.json\n', 'muted');
+    }
+    byId('picker').hidden = true;
+    byId('unavailable').hidden = true;
+    byId('result').hidden = false;
+    byId('success').focus();
+  }
+
+  byId('numbered-rows').replaceChildren(...rows.flatMap((row, index) => [
+    make('span', '   ' + lineFor(row, index) + '\n'),
+    ...(row.warning ? [make('span', '      Warning: ' + row.warning + '\n', 'warn')] : []),
+  ]));
+  document.querySelectorAll('input[name="mode"]').forEach((input) => input.addEventListener('change', () => {
+    renderPicker();
+    focusPicker();
+  }));
+  scenario.addEventListener('change', renderPicker);
+  query.addEventListener('input', renderChoices);
+  byId('clear').addEventListener('click', () => {
+    query.value = '';
+    renderChoices();
+    query.focus();
+  });
+  const confirmSearch = () => showResult([...selected].map((key) => rows.find((row) => keyOf(row) === key)));
+  byId('search-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    confirmSearch();
+  });
+  byId('search-form').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
+      event.preventDefault();
+      confirmSearch();
+    }
+    if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    const visible = [...choices.querySelectorAll('input')];
+    if (!visible.length) return;
+    const current = visible.indexOf(event.target);
+    const next = event.key === 'ArrowDown' ? Math.min(current + 1, visible.length - 1) : current - 1;
+    event.preventDefault();
+    (visible[next] ?? query).focus();
+  });
+  byId('number-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const items = numbers.value.trim().split(/[\s,]+/).filter(Boolean);
+    byId('number-error').textContent = '';
+    for (const item of items) {
+      const badNumber = !/^\d+$/.test(item);
+      const outside = Number(item) < 1 || Number(item) > rows.length;
+      if (badNumber || outside) {
+        byId('number-error').textContent = badNumber
+          ? '"' + item + '" is not a number from the list.'
+          : Number(item) + ' is not on the list (1-' + rows.length + ').';
+        numbers.focus();
+        return;
+      }
+    }
+    showResult([...new Set(items.map(Number))].map((index) => rows[index - 1]));
+  });
+  byId('preset-only').addEventListener('click', () => showResult([]));
+  byId('back').addEventListener('click', () => {
+    renderPicker();
+    focusPicker();
+  });
+  byId('reset').addEventListener('click', () => {
+    selected.clear();
+    numbers.value = '';
+    query.value = '';
+    scenario.value = 'ready';
+    document.querySelector('input[name="mode"][value="search"]').checked = true;
+    renderPicker();
+    byId('announcement').textContent = 'Picker reset.';
+    focusPicker();
+  });
+  renderPicker();
+</script>
+</body>
+</html>

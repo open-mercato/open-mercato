@@ -71,7 +71,7 @@ describe('renderImageRendition', () => {
 
     const result = await renderImageRendition({ attachment, readSource: async () => source, size })
 
-    expect(result).toEqual({ ok: false, status: 422, error: 'Image could not be rendered' })
+    expect(result).toEqual({ ok: false, status: 422, reason: 'decode-failed' })
     expect(mockReportError).not.toHaveBeenCalled()
   })
 

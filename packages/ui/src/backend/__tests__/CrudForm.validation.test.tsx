@@ -19,6 +19,7 @@ jest.mock('../injection/useInjectionDataWidgets', () => ({
 }))
 
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import { act, fireEvent, waitFor } from '@testing-library/react'
 import { z } from 'zod'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
@@ -26,6 +27,103 @@ import { CrudForm, type CrudField } from '../CrudForm'
 import { createCrudFormError } from '../utils/serverErrors'
 
 describe('CrudForm validation state', () => {
+  it('submits only the originating form when a nested dialog is portaled', async () => {
+    const submitDocument = jest.fn()
+    const submitLine = jest.fn()
+    const fields: CrudField[] = [{
+      id: 'lines',
+      label: 'Lines',
+      type: 'custom',
+      component: () => createPortal(
+        <CrudForm embedded formId="line-form" fields={[]} onSubmit={submitLine} disableInitialFocus />,
+        document.body,
+      ),
+    }]
+    renderWithProviders(
+      <CrudForm formId="document-form" fields={fields} onSubmit={submitDocument} disableInitialFocus />,
+    )
+
+    await act(async () => {
+      fireEvent.submit(document.getElementById('line-form')!)
+    })
+
+    await waitFor(() => expect(submitLine).toHaveBeenCalledTimes(1))
+    expect(submitDocument).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.submit(document.getElementById('document-form')!)
+    })
+
+    await waitFor(() => expect(submitDocument).toHaveBeenCalledTimes(1))
+  })
+
+  it.each(['corrected', 'hidden'])('clears the summary when its only field error is %s', async (resolution) => {
+    const message = 'Add at least one line item.'
+    const fields: CrudField[] = [{ id: 'lines', label: 'Lines', type: 'text' }]
+    const props = {
+      fields,
+      groups: [{ id: 'lines', title: 'Order lines', fields: ['lines'] }],
+      onSubmit: () => { throw createCrudFormError(message, { lines: message }) },
+    }
+    const { container, getByLabelText, getByText, rerender } = renderWithProviders(<CrudForm {...props} />, {
+      dict: { 'ui.forms.errors.highlighted': 'Please fix the highlighted errors.' },
+    })
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form')!)
+    })
+    await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent('Please fix the highlighted errors.'))
+    expect(getByText(message)).toBeInTheDocument()
+
+    if (resolution === 'corrected') {
+      fireEvent.change(getByLabelText('Lines'), { target: { value: 'A new line' } })
+    } else {
+      rerender(<CrudForm {...props} hiddenGroupIds={['lines']} />)
+    }
+
+    expect(container.querySelector('[data-crud-form-error]')).toBeNull()
+  })
+
+  it('names the field error in the summary when no control displays it', async () => {
+    const message = 'The selected line has expired.'
+    const { container } = renderWithProviders(
+      <CrudForm fields={[]} onSubmit={() => { throw createCrudFormError(message, { 'lines.0': message }) }} />,
+      { dict: { 'ui.forms.errors.highlighted': 'Please fix the highlighted errors.' } },
+    )
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form')!)
+    })
+
+    await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent(message))
+  })
+
+  it.each(['hidden', 'unplaced'])('names a fresh rejection on an already %s field', async (placement) => {
+    const message = 'Line items need attention.'
+    const fields: CrudField[] = [
+      { id: 'name', label: 'Name', type: 'text' },
+      { id: 'lines', label: 'Lines', type: 'text' },
+    ]
+    const groups = [{ id: 'details', fields: ['name'] }]
+    if (placement === 'hidden') groups.push({ id: 'lines', fields: ['lines'] })
+    const { container, queryByLabelText } = renderWithProviders(
+      <CrudForm
+        fields={fields}
+        groups={groups}
+        hiddenGroupIds={placement === 'hidden' ? ['lines'] : undefined}
+        onSubmit={() => { throw createCrudFormError(message, { lines: message }) }}
+      />,
+      { dict: { 'ui.forms.errors.highlighted': 'Please fix the highlighted errors.' } },
+    )
+
+    await act(async () => {
+      fireEvent.submit(container.querySelector('form')!)
+    })
+
+    expect(queryByLabelText('Lines')).toBeNull()
+    await waitFor(() => expect(container.querySelector('[data-crud-form-error]')).toHaveTextContent(message))
+  })
+
   it('renders field and option translation keys and uses declarative field visibility', () => {
     const fields: CrudField[] = [
       { id: 'visible', type: 'checkbox', label: 'Show', labelKey: 'form.show' },

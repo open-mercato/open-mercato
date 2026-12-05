@@ -4,9 +4,14 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { isMfaPendingJwtPayload, verifyJwt } from './jwt'
 import { isMfaPendingAccessAllowed } from './mfaPendingAccess'
 import { getSharedApiKeyAuthCache } from './apiKeyAuthCache'
+import { ApiKeyVerificationRateLimitError } from './apiKeyVerificationRateLimit'
+import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { isSuperAdminAuth } from './superAdmin'
+
+export { isSuperAdminAuth }
 
 function readRequestPathname(req: Request): string | null {
   try {
@@ -46,6 +51,7 @@ type AuthResolutionStatus = 'authenticated' | 'missing' | 'invalid' | 'error'
 type AuthResolution = {
   auth: AuthContext
   status: AuthResolutionStatus
+  retryAfterMs?: number
 }
 
 // Thrown by `resolveCanonicalInteractiveAuthContext` when the canonical auth
@@ -173,11 +179,6 @@ function resolveOrganizationOverride(raw: string | undefined): CookieOverride {
   return { applied: true, value: trimmed }
 }
 
-function isSuperAdminAuth(auth: AuthContext | null | undefined): boolean {
-  if (!auth) return false
-  return (auth as Record<string, unknown>).isSuperAdmin === true
-}
-
 function applySuperAdminScope(
   auth: AuthContext,
   tenantCookie: string | undefined,
@@ -212,6 +213,13 @@ function applySuperAdminScope(
 }
 
 async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
+  return runWithDatabaseExecutionContext(
+    { kind: 'identity', tenantId: null, source: 'identity', operation: 'api-key-authentication' },
+    () => resolveApiKeyIdentity(secret),
+  )
+}
+
+async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
   if (!secret) return null
   const cache = getSharedApiKeyAuthCache()
   const cached = cache.get(secret)
@@ -388,6 +396,7 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
     }
     return auth
   } catch (err) {
+    if (err instanceof ApiKeyVerificationRateLimitError) throw err
     // A transient DB failure (pool exhausted, `max_connections` reached, DB
     // restarting) means we could not confirm the key — NOT that it is invalid.
     // Surface it so callers return a retryable 503 instead of masking it as an
@@ -413,21 +422,27 @@ async function resolveCanonicalInteractiveAuthContext(auth: AuthContext): Promis
   if (!auth || auth.isApiKey) return auth
   if (typeof auth.sub !== 'string' || auth.sub.trim().length === 0) return null
 
-  try {
-    const [{ createRequestContainer }, { resolveCanonicalStaffAuthContext }] = await Promise.all([
-      import('@open-mercato/shared/lib/di/container'),
-      import('@open-mercato/core/modules/auth/lib/sessionIntegrity'),
-    ])
-    const container = await createRequestContainer()
-    const em = container.resolve('em') as EntityManager
-    return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'))
-  } catch (err) {
-    // A thrown error here means we could not check the token against the
-    // database (DB down, pool exhausted, timeout). This is NOT the same as the
-    // token being invalid — surface it so callers keep the session intact and
-    // fail the request transiently instead of force-logging the user out.
-    throw new AuthResolutionUnavailableError(err)
-  }
+  const actorTenant = typeof auth.actorTenantId === 'string' ? auth.actorTenantId : auth.tenantId
+  return runWithDatabaseExecutionContext(
+    { kind: 'identity', tenantId: actorTenant, source: 'identity', operation: 'staff-session-authentication' },
+    async () => {
+      try {
+        const [{ createRequestContainer }, { resolveCanonicalStaffAuthContext }] = await Promise.all([
+          import('@open-mercato/shared/lib/di/container'),
+          import('@open-mercato/core/modules/auth/lib/sessionIntegrity'),
+        ])
+        const container = await createRequestContainer()
+        const em = container.resolve('em') as EntityManager
+        return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'))
+      } catch (err) {
+        // A thrown error here means we could not check the token against the
+        // database (DB down, pool exhausted, timeout). This is NOT the same as the
+        // token being invalid — surface it so callers keep the session intact and
+        // fail the request transiently instead of force-logging the user out.
+        throw new AuthResolutionUnavailableError(err)
+      }
+    },
+  )
 }
 
 export async function resolveAuthFromCookiesDetailed(): Promise<AuthResolution> {
@@ -523,6 +538,9 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
   try {
     apiAuth = await resolveApiKeyAuth(apiKey)
   } catch (err) {
+    if (err instanceof ApiKeyVerificationRateLimitError) {
+      return { auth: null, status: 'error', retryAfterMs: err.retryAfterMs }
+    }
     // Only a transient canonical-resolution failure maps to 'error' (retryable
     // 503), mirroring the interactive-token path above. Anything else is an
     // unexpected bug — rethrow so it surfaces as a 500 rather than being masked

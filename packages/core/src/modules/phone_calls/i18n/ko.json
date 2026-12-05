@@ -38,5 +38,6 @@
   "phone_calls.config.upgradeActions.encryptionMaps.message": "{{version}} 버전은 통화 기록을 저장하고 발신자 데이터를 저장 시 암호화합니다. 암호화를 끈 상태로 업그레이드한 테넌트에는 두 통화 엔티티에 대한 암호화 맵이 없어, 암호화를 켠 뒤 수집되는 통화가 암호화되지 않은 상태로 저장됩니다. 이 작업을 실행해 두 맵을 생성하세요.",
   "phone_calls.config.upgradeActions.encryptionMaps.success": "통화 암호화 맵이 생성되었습니다.",
   "phone_calls.nav.calls": "통화",
-  "phone_calls.nav.group": "커뮤니케이션"
+  "phone_calls.nav.group": "커뮤니케이션",
+  "phone_calls.optionalRequires.entities": "암호화 매핑 업그레이드"
 }

@@ -135,7 +135,7 @@ describe('renderImageRendition with a failing Sharp pipeline', () => {
   it('answers a decode failure as an undecodable image', async () => {
     mockToBuffer.mockRejectedValueOnce(new Error('vipspng: libpng read error'))
 
-    await expect(renderImageRendition(input)).resolves.toEqual({ ok: false, status: 422, error: 'Image could not be rendered' })
+    await expect(renderImageRendition(input)).resolves.toEqual({ ok: false, status: 422, reason: 'decode-failed' })
     expect(mockReportError).not.toHaveBeenCalled()
   })
 })

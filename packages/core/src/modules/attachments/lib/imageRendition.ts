@@ -17,6 +17,7 @@ export type ImageRenditionSize = {
 export type ImageRenditionResult =
   | { ok: true; buffer: Buffer }
   | { ok: false; status: number; error: string }
+  | { ok: false; status: 422; reason: 'decode-failed' }
 
 type ImageRenditionInput = {
   attachment: { id: string; partitionCode: string; mimeType: string | null | undefined }
@@ -83,7 +84,7 @@ async function renderCheckedImage(input: ImageRenditionInput): Promise<ImageRend
   try {
     buffer = await transformer.toBuffer()
   } catch (error) {
-    if (isUndecodableImageError(error)) return { ok: false, status: 422, error: 'Image could not be rendered' }
+    if (isUndecodableImageError(error)) return { ok: false, status: 422, reason: 'decode-failed' }
     throw error
   }
   if (cacheKey) {
