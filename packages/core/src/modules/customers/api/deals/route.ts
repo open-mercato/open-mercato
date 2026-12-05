@@ -190,34 +190,18 @@ async function fetchNeedAttentionDealIds(
   organizationIds: string[] | null,
   tenantId: string,
 ): Promise<string[]> {
-  const connection = em.getConnection()
+  const stuckIds = await fetchScopedStuckDealIds(em, organizationIds, tenantId)
   const { where, values } = buildDealIdScope(organizationIds, tenantId)
-  const scopedWhere = where.join(' AND ')
-  const overdueRows = await connection.execute<Array<{ id: string }>>(
+  const statusPlaceholders = OPEN_DEAL_STATUSES.map(() => '?').join(',')
+  const rows = await em.getConnection().execute<Array<{ id: string }>>(
     `SELECT id FROM customer_deals
-      WHERE ${scopedWhere}
-        AND status = 'open'
-        AND expected_close_at IS NOT NULL
-        AND expected_close_at < CURRENT_DATE`,
-    values,
+      WHERE ${where.join(' AND ')}
+        AND ((status = 'open' AND expected_close_at < CURRENT_DATE)
+          OR (status IN (${statusPlaceholders}) AND id = ANY(?::uuid[])))`,
+    [...values, ...OPEN_DEAL_STATUSES, `{${stuckIds.join(',')}}`],
   )
 
-  const attentionIds = new Set(overdueRows.map((row) => row.id))
-  const stuckIds = await fetchScopedStuckDealIds(em, organizationIds, tenantId)
-  if (stuckIds.length > 0) {
-    const idPlaceholders = stuckIds.map(() => '?').join(',')
-    const statusPlaceholders = OPEN_DEAL_STATUSES.map(() => '?').join(',')
-    const openStuckRows = await connection.execute<Array<{ id: string }>>(
-      `SELECT id FROM customer_deals
-        WHERE ${scopedWhere}
-          AND status IN (${statusPlaceholders})
-          AND id IN (${idPlaceholders})`,
-      [...values, ...OPEN_DEAL_STATUSES, ...stuckIds],
-    )
-    for (const row of openStuckRows) attentionIds.add(row.id)
-  }
-
-  return Array.from(attentionIds)
+  return rows.map(({ id }) => id)
 }
 
 function resolveDealFilterOrganizationIds(ctx: CrudCtx, tenantId: string): string[] | null {
@@ -282,7 +266,11 @@ function expandPipelineStageAliases(values: string[]): string[] {
   })))
 }
 
-export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) {
+export async function buildDealListFilters(
+  query: DealListQuery,
+  ctx?: CrudCtx,
+  { inlineAdvancedFilter = false } = {},
+) {
   const advancedFilterTree = consumeAdvancedFilterState(query)
   if (advancedFilterTree) {
     const walk = (node: FilterGroup | FilterRule): void => {
@@ -485,7 +473,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
     }
   }
 
-  if (ctx && advancedFilterTree) {
+  if (ctx && advancedFilterTree && !inlineAdvancedFilter) {
     const advancedFilters = mergeAdvancedFilterTree({ ...filters }, advancedFilterTree)
     const matchedIds = await findMatchingEntityIdsWithQueryEngine({
       ctx,
@@ -501,7 +489,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
     applyEntityIdRestriction(filters, restrictedIds)
   }
 
-  return filters
+  return inlineAdvancedFilter ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
 }
 
 const DEAL_MONEY_FIELDS = ['valueAmount'] as const
