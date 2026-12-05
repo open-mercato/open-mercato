@@ -121,3 +121,12 @@
 - A product line shrunk below the packed quantity stays unlinked. Ship returns `409 shipment_link_missing` and leaves balances unchanged.
 - Ephemeral Playwright: `yarn test:integration:ephemeral TC-WMS-P3-INT-04-05-07-08` — 4 passed.
 - Next: step 5.3, cover the sales shipment link and claim races (INT-06, INT-16, INT-22, INT-23, INT-24, INT-25).
+
+## 2026-12-05T00:30:00Z — step 5.3 landed
+- Commit `edf8fba` covers INT-06, INT-16, INT-22, INT-23, INT-24, and INT-25 in `TC-WMS-P3-INT-06-16-22-23-24-25`.
+- The subscriber creates one shipment and a second link plus create-for-packing returns it. A matching hand-created shipment is claimed without raising fulfilled quantity again, and the next packing task cannot store that shipment id.
+- A metadata update during the first link does not change fulfilled quantity. The second task gets its own shipment, then the first link completes.
+- Delete and item changes return `409 shipment_claimed` for created and claimed shipments. Notes still save. Ship, including a delete racing it, decrements pack on-hand once and leaves fulfillment in place.
+- An item edit that lands before claim leaves `wms_packing_task_id` unset. Ship returns `409 shipment_link_missing` and pack balances stay.
+- Ephemeral Playwright: `yarn test:integration:ephemeral TC-WMS-P3-INT-06-16-22-23-24-25` — 6 passed.
+- Next: step 5.4, cover pick undo and concurrent packing creation (INT-13 through INT-21, INT-26).

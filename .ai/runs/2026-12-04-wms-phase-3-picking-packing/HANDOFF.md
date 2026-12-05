@@ -1,19 +1,20 @@
 # Handoff — 2026-12-04-wms-phase-3-picking-packing
 
-**Last updated:** 2026-12-04T23:20:00Z
+**Last updated:** 2026-12-05T00:30:00Z
 **Branch:** feat/wms-phase-3-picking-packing
 **PR:** https://github.com/open-mercato/open-mercato/pull/11674
-**Current phase/step:** Phase 5 Step 5.3 (next)
-**Last commit:** dbdfe85 — test(wms): cover short, packing complete, and ship
+**Current phase/step:** Phase 5 Step 5.4 (next)
+**Last commit:** edf8fba — test(wms): cover shipment link and claim races
 
 ## What just happened
-- Step 5.2 adds `TC-WMS-P3-INT-04-05-07-08`. A short of 2 from 5 relocates the picked quantity onto the pack location, returns the remainder to reserved on the source, and does not insert another pick.
-- Completing packing sets status `done` and the packed lines, and leaves balances unchanged.
-- Ship drops pack on-hand and allocated, fulfills the reservation, and writes one `ship` movement from the pack location.
-- Shrinking the product line below the packed quantity leaves the packing task unlinked. Ship then returns `409 shipment_link_missing` and writes nothing.
+- Step 5.3 adds `TC-WMS-P3-INT-06-16-22-23-24-25`. Completing packing creates one sales shipment, sets `wms_packing_task_id`, and a second link plus create-for-packing returns that same shipment.
+- A hand-created shipment for the packed quantity is claimed. Fulfilled quantity does not increase again. A second packing task for the remainder gets its own shipment.
+- Pausing the first link lets a metadata update land without changing fulfilled quantity. The second task does not take that shipment, and the first link then stores it.
+- Delete and item replacement return `409 shipment_claimed` for both a created and a claimed shipment. A notes update still saves. Ship then decrements pack on-hand once and leaves fulfilled quantity in place. Delete racing ship does the same.
+- Editing a matching shipment's items before packing completes leaves it unclaimed. Ship returns `409 shipment_link_missing` and pack balances stay.
 
 ## Next concrete action
-- Step 5.3: cover the sales shipment link and claim races (INT-06, INT-16, INT-22, INT-23, INT-24, INT-25).
+- Step 5.4: cover pick undo and concurrent packing creation (INT-13 through INT-21, INT-26).
 
 ## Blockers / open questions
 - WMS inventory reservation and movement `idempotency_key` columns are on the entities and still have no migration. `yarn db:generate` keeps offering that migration plus a warehouse-assignment foreign-key rename. Do not fold it into a later step by accident; add it on its own when the branch is migrated.
