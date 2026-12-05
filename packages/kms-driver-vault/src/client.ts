@@ -43,7 +43,15 @@ export type VaultKmsClientOptions = {
   strict?: boolean
 }
 
-export type VaultKmsErrorCode = 'misconfigured' | 'unavailable' | 'denied' | 'invalid_response' | 'not_provisioned' | 'closed'
+export type VaultKmsErrorCode =
+  | 'misconfigured'
+  | 'unavailable'
+  | 'denied'
+  | 'invalid_response'
+  | 'not_provisioned'
+  | 'closed'
+  | 'bad_route'
+  | 'key_deleted'
 
 /** Sanitized failure: the message never contains the Vault address, token, path or response body. */
 export class VaultKmsError extends Error {
@@ -88,6 +96,42 @@ type VaultReadOutcome =
   | { status: 'failed'; error: VaultKmsError }
 
 type VaultWriteOutcome = 'ok' | 'conflict' | 'error'
+
+type VaultNotFoundKind = 'absent' | 'bad_route' | 'soft_deleted' | 'destroyed'
+
+const NO_HANDLER_FOR_ROUTE = 'no handler for route'
+const KV_V2_INVALID_PATH_WARNING = 'Invalid path for a versioned K/V secrets engine'
+
+function containsText(list: unknown, needle: string): boolean {
+  return Array.isArray(list) && list.some((entry) => typeof entry === 'string' && entry.includes(needle))
+}
+
+/**
+ * Vault KV v2 answers 404 for a missing secret, a missing route, a request outside the versioned
+ * API and a deleted or destroyed latest version; only the body tells them apart.
+ */
+function classifyNotFoundBody(body: unknown): VaultNotFoundKind {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return 'bad_route'
+  const record = body as { errors?: unknown; warnings?: unknown; data?: unknown }
+  const data = record.data as { metadata?: unknown } | null | undefined
+  const metadata = typeof data === 'object' && data !== null ? data.metadata : undefined
+  if (typeof metadata === 'object' && metadata !== null) {
+    return (metadata as { destroyed?: unknown }).destroyed === true ? 'destroyed' : 'soft_deleted'
+  }
+  if (containsText(record.errors, NO_HANDLER_FOR_ROUTE)) return 'bad_route'
+  if (containsText(record.warnings, KV_V2_INVALID_PATH_WARNING)) return 'bad_route'
+  if (record.errors === undefined || (Array.isArray(record.errors) && record.errors.length === 0)) return 'absent'
+  return 'bad_route'
+}
+
+async function readJsonBody(res: Response, signal: AbortSignal): Promise<unknown> {
+  try {
+    return await res.json()
+  } catch (err) {
+    if (signal.aborted) throw err
+    return null
+  }
+}
 
 const NOOP_LOGGER: VaultKmsLogger = { info: () => undefined, warn: () => undefined }
 
@@ -261,12 +305,8 @@ export class VaultKmsClient {
           signal: requestSignal,
         })
         if (!res.ok) {
-          if (res.status >= 500) this.markTransientFailure()
-          else this.markHealthy()
-          this.logger.warn('Vault read failed', this.logContext({ path, status: res.status }, 'VAULT_REQUEST_FAILED'))
-          if (res.status === 404) return { status: 'not_found' }
-          const code: VaultKmsErrorCode = res.status === 401 || res.status === 403 ? 'denied' : 'unavailable'
-          return { status: 'failed', error: new VaultKmsError(code, `Vault rejected the key read (HTTP ${res.status}).`) }
+          const body = res.status === 404 ? await readJsonBody(res, requestSignal) : null
+          return this.classifyFailedRead(path, res.status, body)
         }
         const body = await res.json() as VaultReadResponse
         this.markHealthy()
@@ -280,6 +320,50 @@ export class VaultKmsClient {
       this.logger.warn('Vault read error', this.logContext({ path, err, timeoutMs: this.requestTimeoutMs }, 'VAULT_REQUEST_ERROR'))
       return { status: 'failed', error: new VaultKmsError('unavailable', 'Vault could not be reached for the key read.', err) }
     }
+  }
+
+  private classifyFailedRead(path: string, status: number, body: unknown): VaultReadOutcome {
+    if (status === 404) {
+      const kind = classifyNotFoundBody(body)
+      if (kind === 'absent') {
+        this.markHealthy()
+        return { status: 'not_found' }
+      }
+      if (kind === 'soft_deleted' || kind === 'destroyed') return this.keyDeleted(path, kind)
+      this.markTransientFailure()
+      this.logger.warn(
+        'Vault has no KV v2 route for the tenant key path; check VAULT_KV_PATH and the secrets engine mount (no key is created)',
+        this.logContext({ path, status }, 'VAULT_READ_BAD_ROUTE'),
+      )
+      return { status: 'failed', error: new VaultKmsError('bad_route', 'Vault has no KV v2 route for the tenant key path.') }
+    }
+    this.markTransientFailure()
+    if (status === 401 || status === 403) {
+      this.logger.warn(
+        'Vault denied the tenant key read; check that VAULT_TOKEN is valid and its policy allows the tenant key path',
+        this.logContext({ path, status }, 'VAULT_READ_DENIED'),
+      )
+      return { status: 'failed', error: new VaultKmsError('denied', `Vault rejected the key read (HTTP ${status}).`) }
+    }
+    const reason = status === 429 ? 'rate limited' : status >= 500 ? 'server error' : 'unexpected status'
+    this.logger.warn(`Vault read failed (${reason})`, this.logContext({ path, status }, 'VAULT_REQUEST_FAILED'))
+    return { status: 'failed', error: new VaultKmsError('unavailable', `Vault rejected the key read (HTTP ${status}).`) }
+  }
+
+  private keyDeleted(path: string, kind: 'soft_deleted' | 'destroyed'): VaultReadOutcome {
+    this.markHealthy()
+    if (kind === 'destroyed') {
+      this.logger.warn(
+        'The tenant key version was permanently destroyed in Vault; no new key is created. Data sealed with it is readable only with the original key restored from an approved backup, if one exists',
+        this.logContext({ path, destroyed: true }, 'VAULT_KEY_DESTROYED'),
+      )
+    } else {
+      this.logger.warn(
+        'The tenant key version is deleted in Vault; no new key is created. Restore it with `vault kv undelete` to make data sealed with it readable again',
+        this.logContext({ path, destroyed: false }, 'VAULT_KEY_DELETED'),
+      )
+    }
+    return { status: 'failed', error: new VaultKmsError('key_deleted', 'The tenant key is deleted or destroyed in Vault.') }
   }
 
   private async writeVault(path: string, key: string, opts?: { cas?: number }): Promise<VaultWriteOutcome> {
@@ -357,7 +441,7 @@ export class VaultKmsClient {
     if (existingKey) {
       return this.remember({ tenantId, key: existingKey, fetchedAt: this.now() })
     }
-    if (!this.healthy) return null
+    if (existing.status !== 'not_found') return null
     const key = generateVaultDek()
     const outcome = await this.writeVault(path, key, { cas: 0 })
     if (outcome === 'ok') {
