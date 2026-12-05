@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import {
   createProductFixture,
@@ -10,6 +10,7 @@ import {
 import {
   deleteGeneralEntityIfExists,
   getTokenScope,
+  readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createCrudFixture,
@@ -334,6 +335,172 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
       expect(movements.length).toBeGreaterThanOrEqual(1)
       expect(toNumber(movements[0]?.quantity)).toBe(countedQty - baselineQty)
       expect(movements[0]?.reason).toBe('cycle_count')
+    } finally {
+      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
+      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
+      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/zones', zoneId)
+      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
+      await deleteCatalogProductIfExists(request, adminToken, productId)
+      await restoreAdminAcl()
+    }
+  })
+
+  test('counts one serial of a serial-tracked variant from the cycle count wizard', async ({ page, request }) => {
+    test.slow()
+
+    const adminToken = await getAuthToken(request, 'admin')
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const scope = getTokenScope(adminToken)
+    const suffix = randomUUID().slice(0, 8)
+
+    const restoreAdminAcl = await ensureRoleFeatures(
+      request,
+      superadminToken,
+      scope.tenantId,
+      'admin',
+      [...WMS_INVENTORY_MUTATION_FEATURES, 'wms.receive_inventory'],
+    )
+
+    let productId: string | null = null
+    let warehouseId: string | null = null
+    let zoneId: string | null = null
+    let locationId: string | null = null
+    let profileId: string | null = null
+    const warehouseName = `TC-WMS-INV-UI SN Warehouse ${suffix}`
+    const zoneName = `Serial Zone ${suffix}`
+    const locationCode = `SN-${suffix}`
+    const variantSku = `TCIUI-SN-${suffix}`
+    const countedSerial = `SN-A-${suffix}`
+    const otherSerial = `SN-B-${suffix}`
+
+    const listVariantBalances = async (variantId: string) => {
+      const response = await apiRequest(
+        request,
+        'GET',
+        `/api/wms/inventory/balances?warehouseId=${encodeURIComponent(warehouseId ?? '')}&catalogVariantId=${encodeURIComponent(variantId)}&page=1&pageSize=20`,
+        { token: adminToken },
+      )
+      expect(response.ok()).toBeTruthy()
+      const body = await readJsonSafe<{ items?: Array<{ serial_number?: string | null; quantity_on_hand?: string | number | null }> }>(response)
+      return body?.items ?? []
+    }
+
+    try {
+      productId = await createProductFixture(request, adminToken, {
+        title: `TC-WMS-INV-UI Serial ${suffix}`,
+        sku: `TCIUI-SNP-${suffix}`,
+      })
+      const variantId = await createVariantFixture(request, adminToken, {
+        productId,
+        name: `TC-WMS-INV-UI Serial Variant ${suffix}`,
+        sku: variantSku,
+      })
+      warehouseId = await createCrudFixture(request, adminToken, '/api/wms/warehouses', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        name: warehouseName,
+        code: `TCIUISN${suffix}`,
+        isActive: true,
+      })
+      zoneId = await createCrudFixture(request, adminToken, '/api/wms/zones', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        warehouseId,
+        code: `ZSN-${suffix}`,
+        name: zoneName,
+        priority: 10,
+      })
+      locationId = await createCrudFixture(request, adminToken, '/api/wms/locations', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        warehouseId,
+        code: locationCode,
+        type: 'bin',
+        isActive: true,
+      })
+      profileId = await createCrudFixture(request, adminToken, '/api/wms/inventory-profiles', {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        catalogProductId: productId,
+        catalogVariantId: variantId,
+        defaultUom: 'pcs',
+        defaultStrategy: 'fifo',
+        trackSerial: true,
+      })
+      for (const serialNumber of [countedSerial, otherSerial]) {
+        await postAction(request, adminToken, '/api/wms/inventory/receive', {
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          warehouseId,
+          locationId,
+          catalogVariantId: variantId,
+          serialNumber,
+          quantity: 1,
+          referenceType: 'manual',
+          referenceId: randomUUID(),
+          performedBy: scope.userId,
+        })
+      }
+
+      await login(page, 'admin')
+      await page.goto('/backend/wms/inventory')
+      await waitForInventoryMutationScope(page)
+
+      await page.getByRole('button', { name: 'Cycle count' }).click()
+      const cycleDialog = page.getByRole('dialog').filter({ hasText: /Cycle count/i }).first()
+      await expect(cycleDialog).toBeVisible()
+
+      await fillCombobox(page, 'Select warehouse', warehouseName, {
+        scope: cycleDialog,
+        suggestionsApiPath: '/api/wms/warehouses',
+        waitForEnabledPlaceholder: 'Select zone',
+      })
+      await fillCombobox(page, 'Select zone', zoneName, {
+        scope: cycleDialog,
+        suggestionsApiPath: '/api/wms/zones',
+      })
+      await expect
+        .poll(async () => Number(await cycleDialog.locator('input[type="number"]').first().inputValue()))
+        .toBeGreaterThanOrEqual(1)
+
+      const step2Heading = cycleDialog.getByText('Step 2 of 3 · Scan and tally items')
+      await expect(async () => {
+        await cycleDialog.getByRole('button', { name: 'Start counting' }).click()
+        await expect(step2Heading).toBeVisible({ timeout: 2_000 })
+      }).toPass({ timeout: 20_000 })
+
+      await fillCombobox(page, 'Search variant or SKU', variantSku, {
+        scope: cycleDialog,
+        suggestionsApiPath: '/api/catalog/variants',
+      })
+      await fillCombobox(page, 'Select location', locationCode, {
+        scope: cycleDialog,
+        suggestionsApiPath: '/api/wms/locations',
+      })
+
+      const serialInput = cycleDialog.getByPlaceholder('Enter serial number')
+      await expect(serialInput).toBeEnabled({ timeout: 10_000 })
+      await serialInput.pressSequentially(countedSerial)
+      await expect(serialInput).toHaveValue(countedSerial)
+      await cycleDialog.locator('input[inputmode="numeric"]').fill('0')
+
+      const step3Heading = cycleDialog.getByText('Step 3 of 3 · Review variances and commit')
+      await expect(async () => {
+        await cycleDialog.getByRole('button', { name: 'Review variances' }).click()
+        await expect(step3Heading).toBeVisible({ timeout: 2_000 })
+      }).toPass({ timeout: 20_000 })
+      await expect(cycleDialog.getByText('-1', { exact: true })).toBeVisible()
+
+      await cycleDialog.getByRole('button', { name: 'Commit & count next' }).click()
+      await expect(page.getByText(/Cycle count posted/i).first()).toBeVisible({ timeout: 10_000 })
+      await cycleDialog.getByRole('button', { name: /Finish session/i }).click()
+      await expect(cycleDialog).toHaveCount(0)
+
+      const balances = await listVariantBalances(variantId)
+      const onHandBySerial = Object.fromEntries(
+        balances.map((row) => [row.serial_number ?? '', toNumber(row.quantity_on_hand)]),
+      )
+      expect(onHandBySerial).toEqual({ [countedSerial]: 0, [otherSerial]: 1 })
     } finally {
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
