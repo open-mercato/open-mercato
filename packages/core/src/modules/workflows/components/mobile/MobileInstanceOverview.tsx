@@ -14,8 +14,9 @@ import {
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { WorkflowInstance, WorkflowEvent } from '../../data/entities'
 import { localizeRuntimeErrorMessage } from '../../lib/runtime-error-message'
+import { resolveWorkflowFailureMessage } from '../../lib/workflow-failure-message'
 import { WorkflowGraphReadOnly } from '../WorkflowGraph'
-import { MobileWorkflowTimeline, type TimelineStep } from './MobileWorkflowTimeline'
+import { MobileWorkflowTimeline, resolveMobileTimelineStatus, type TimelineStep } from './MobileWorkflowTimeline'
 import { ChevronDown, ChevronUp, Maximize2 } from 'lucide-react'
 import type { Node, Edge } from '@xyflow/react'
 
@@ -43,6 +44,11 @@ export function MobileInstanceOverview({
   calculateDuration,
 }: MobileInstanceOverviewProps) {
   const t = useT()
+  const failureMessage = resolveWorkflowFailureMessage(
+    instance.errorMessage ? localizeRuntimeErrorMessage(instance.errorMessage, instance.errorDetails, t) : instance.errorMessage,
+    instance.errorDetails,
+    t,
+  )
   const [showFullGraph, setShowFullGraph] = useState(false)
   const [expandedEvents, setExpandedEvents] = useState<Set<string>>(new Set())
 
@@ -64,7 +70,7 @@ export function MobileInstanceOverview({
       id: node.id,
       label: (node.data?.label as string) || node.id,
       type: node.type || 'unknown',
-      status: (node.data?.status as TimelineStep['status']) || 'pending',
+      status: resolveMobileTimelineStatus(node.data?.status),
       duration: (node.data?.duration as string) || null,
     }))
   }, [graphNodes])
@@ -155,11 +161,11 @@ export function MobileInstanceOverview({
         </div>
       )}
 
-      {instance.errorMessage && (
+      {failureMessage && (
         <div className="rounded-lg border border-destructive bg-destructive/5 p-4">
           <h2 className="mb-2 text-sm font-semibold text-destructive">{t('workflows.instances.fields.lastError')}</h2>
           <pre className="text-xs text-destructive whitespace-pre-wrap font-mono break-all">
-            {localizeRuntimeErrorMessage(instance.errorMessage, instance.errorDetails, t)}
+            {failureMessage}
           </pre>
         </div>
       )}

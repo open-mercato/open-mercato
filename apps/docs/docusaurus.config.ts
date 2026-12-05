@@ -1,15 +1,88 @@
-import { themes as prismThemes } from 'prism-react-renderer';
+import type { PrismTheme } from 'prism-react-renderer';
 import type { Config } from '@docusaurus/types';
+import docsCatalogPlugin from './src/plugins/docsCatalogPlugin';
+
+const editorialCodeTheme: PrismTheme = {
+  plain: {
+    color: '#edf3df',
+    backgroundColor: '#232620',
+  },
+  styles: [
+    {
+      types: ['comment', 'prolog', 'doctype', 'cdata'],
+      style: { color: '#8f9987', fontStyle: 'italic' },
+    },
+    {
+      types: ['punctuation', 'operator'],
+      style: { color: '#b7c0ae' },
+    },
+    {
+      types: ['property', 'tag', 'boolean', 'number', 'constant', 'symbol'],
+      style: { color: '#e4fb96' },
+    },
+    {
+      types: ['selector', 'attr-name', 'string', 'char', 'builtin', 'inserted'],
+      style: { color: '#c4e89a' },
+    },
+    {
+      types: ['keyword', 'atrule', 'attr-value'],
+      style: { color: '#d7c8ff' },
+    },
+    {
+      types: ['function', 'class-name'],
+      style: { color: '#f3f7ed' },
+    },
+    {
+      types: ['regex', 'important', 'variable'],
+      style: { color: '#f2d08b' },
+    },
+    {
+      types: ['deleted'],
+      style: { color: '#f29e9e' },
+    },
+  ],
+};
 
 const config: Config = {
   title: 'Open Mercato Docs',
-  tagline: 'Extensible commerce platform with modular architecture',
-  favicon: 'img/open-mercato.svg',
+  tagline: 'Run your first Open Mercato app, build a module, automate a workflow and use Agent Orchestrator.',
+  favicon: 'img/favicon.png',
   url: 'https://docs.openmercato.com',
   baseUrl: '/',
   organizationName: 'open-mercato',
   projectName: 'documentation',
   onBrokenLinks: 'throw',
+  headTags: [
+    {
+      tagName: 'link',
+      attributes: {
+        rel: 'apple-touch-icon',
+        href: '/img/webclip.png',
+      },
+    },
+    {
+      tagName: 'link',
+      attributes: {
+        rel: 'preconnect',
+        href: 'https://fonts.googleapis.com',
+      },
+    },
+    {
+      tagName: 'link',
+      attributes: {
+        rel: 'preconnect',
+        href: 'https://fonts.gstatic.com',
+        crossorigin: 'anonymous',
+      },
+    },
+    {
+      tagName: 'link',
+      attributes: {
+        rel: 'stylesheet',
+        href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap',
+      },
+    },
+  ],
   i18n: {
     defaultLocale: 'en',
     locales: ['en'],
@@ -22,6 +95,7 @@ const config: Config = {
   },
   themes: ['@docusaurus/theme-mermaid'],
   plugins: [
+    docsCatalogPlugin,
     [
       '@easyops-cn/docusaurus-search-local',
       {
@@ -30,6 +104,9 @@ const config: Config = {
         indexDocs: true,
         indexBlog: false,
         docsRouteBasePath: '/',
+        searchBarShortcutHint: true,
+        searchBarPosition: 'right',
+        explicitSearchResultPath: true,
       },
     ],
     function disableModuleConcatenationPlugin() {
@@ -40,9 +117,9 @@ const config: Config = {
             optimization: {
               concatenateModules: false,
             },
-          }
+          };
         },
-      }
+      };
     },
   ],
   presets: [
@@ -65,64 +142,35 @@ const config: Config = {
   ],
   themeConfig: {
     image: 'img/open-mercato-homepage.jpg',
+    colorMode: {
+      defaultMode: 'light',
+      disableSwitch: true,
+      respectPrefersColorScheme: false,
+    },
     navbar: {
-      title: 'Open Mercato',
+      title: 'Docs',
       logo: {
-        alt: 'Open Mercato Logo',
-        src: 'img/open-mercato.svg',
+        alt: 'Open Mercato',
+        src: 'img/docs/open-mercato-logo-dark.svg',
+        srcDark: 'img/docs/open-mercato-logo-light.svg',
         href: '/',
       },
       items: [
         {
-          type: 'doc',
-          docId: 'introduction/use-cases',
-          label: 'Introduction',
-          position: 'left',
-        },
-        {
-          type: 'doc',
-          docId: 'user-guide/overview',
-          label: 'User Guide',
-          position: 'left',
-        },
-        {
-          type: 'doc',
-          docId: 'installation/prerequisites',
-          label: 'Installation',
-          position: 'left',
-        },
-        {
-          type: 'doc',
-          docId: 'architecture/system-overview',
-          label: 'Architecture',
-          position: 'left',
+          type: 'search',
+          position: 'right',
         },
         {
           type: 'doc',
           docId: 'api/overview',
-          label: 'REST API',
-          position: 'left',
-        },
-        {
-          type: 'doc',
-          docId: 'customization/build-first-app',
-          label: 'Customization',
-          position: 'left',
-        },
-        {
-          href: 'https://github.com/open-mercato/open-mercato',
-          label: 'GitHub',
+          label: 'API reference',
           position: 'right',
         },
       ],
     },
-    footer: {
-      style: 'dark',
-      copyright: `Copyright © ${new Date().getFullYear()} Open Mercato. Built with Docusaurus.`,
-    },
     prism: {
-      theme: prismThemes.github,
-      darkTheme: prismThemes.dracula,
+      theme: editorialCodeTheme,
+      darkTheme: editorialCodeTheme,
     },
   },
 };

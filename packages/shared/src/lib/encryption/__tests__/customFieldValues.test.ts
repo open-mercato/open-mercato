@@ -16,7 +16,8 @@ describe('customFieldValues encryption helpers', () => {
   it('encrypts and decrypts primitives when enabled', async () => {
     const service = {
       isEnabled: () => true,
-      getDek: async () => ({ key: fixedKey }),
+      getWriteDek: async () => ({ key: fixedKey }),
+      getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
     } as any
     const cache = new Map<string | null, string | null>()
 
@@ -34,7 +35,9 @@ describe('customFieldValues encryption helpers', () => {
     let created = false
     const service = {
       isEnabled: () => true,
-      getDek: jest.fn(async () => (created ? { key: fixedKey } : null)),
+      getWriteDek: jest.fn(async () => (created ? { key: fixedKey } : null)),
+      getCurrentReadDek: jest.fn(async () => (created ? { key: fixedKey } : null)),
+      getReadDeks: jest.fn(async () => (created ? [{ key: fixedKey }] : [])),
       createDek: jest.fn(async () => {
         created = true
         return { key: fixedKey }
@@ -51,12 +54,12 @@ describe('customFieldValues encryption helpers', () => {
     expect(decrypted).toBe('secret')
   })
 
-  it('returns original value when encryption is disabled or tenant is missing', async () => {
+  it('preserves reads without an available key and writes without a tenant', async () => {
     const disabledService = {
       isEnabled: () => false,
-      getDek: async () => ({ key: fixedKey }),
+      getWriteDek: async () => ({ key: fixedKey }),
+      getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
     } as any
-    expect(await encryptCustomFieldValue('plain', 'tenant-1', disabledService)).toBe('plain')
     expect(await decryptCustomFieldValue('plain', 'tenant-1', disabledService)).toBe('plain')
     expect(await encryptCustomFieldValue('plain', null, disabledService)).toBe('plain')
   })
@@ -64,7 +67,8 @@ describe('customFieldValues encryption helpers', () => {
   it('preserves text-typed values verbatim when kind is provided (regression: issue #1734)', async () => {
     const service = {
       isEnabled: () => true,
-      getDek: async () => ({ key: fixedKey }),
+      getWriteDek: async () => ({ key: fixedKey }),
+      getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
     } as any
     const cache = new Map<string | null, string | null>()
 
@@ -85,7 +89,8 @@ describe('customFieldValues encryption helpers', () => {
   it('keeps an all-digit phone value a string instead of coercing it to a number (#62)', async () => {
     const service = {
       isEnabled: () => true,
-      getDek: async () => ({ key: fixedKey }),
+      getWriteDek: async () => ({ key: fixedKey }),
+      getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
     } as any
     const cache = new Map<string | null, string | null>()
 
@@ -101,7 +106,8 @@ describe('customFieldValues encryption helpers', () => {
   it('still parses typed kinds (integer/float/boolean) so legacy round-trip stays correct', async () => {
     const service = {
       isEnabled: () => true,
-      getDek: async () => ({ key: fixedKey }),
+      getWriteDek: async () => ({ key: fixedKey }),
+      getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
     } as any
     const cache = new Map<string | null, string | null>()
 
@@ -113,5 +119,43 @@ describe('customFieldValues encryption helpers', () => {
 
     const encryptedBool = await encryptCustomFieldValue(true, 'tenant-1', service, cache)
     expect(await decryptCustomFieldValue(encryptedBool, 'tenant-1', service, cache, { kind: 'boolean' })).toBe(true)
+  })
+
+  describe('with a replacement service that has getReadDeks but no getCurrentReadDek', () => {
+    const otherKey = Buffer.alloc(32, 2).toString('base64')
+
+    it('reads with the first read key instead of throwing', async () => {
+      const service = {
+        isEnabled: () => true,
+        getWriteDek: async () => ({ key: fixedKey }),
+        getReadDeks: jest.fn(async () => [{ key: fixedKey }, { key: otherKey }]),
+      } as any
+      const encrypted = await encryptCustomFieldValue('secret', 'tenant-1', service)
+      expect(await decryptCustomFieldValue(encrypted, 'tenant-1', service)).toBe('secret')
+    })
+
+    it('still opens a value sealed with a later read key', async () => {
+      const writer = {
+        isEnabled: () => true,
+        getWriteDek: async () => ({ key: otherKey }),
+      } as any
+      const encrypted = await encryptCustomFieldValue('outage value', 'tenant-1', writer)
+      const reader = {
+        isEnabled: () => true,
+        getReadDeks: async () => [{ key: fixedKey }, { key: otherKey }],
+      } as any
+      const status: { readKeyAvailable?: boolean } = {}
+      expect(await decryptCustomFieldValue(encrypted, 'tenant-1', reader, undefined, { status })).toBe('outage value')
+      expect(status.readKeyAvailable).toBeUndefined()
+    })
+
+    it('returns the stored value and reports no read key when the list is empty', async () => {
+      const writer = { isEnabled: () => true, getWriteDek: async () => ({ key: fixedKey }) } as any
+      const encrypted = await encryptCustomFieldValue('secret', 'tenant-1', writer)
+      const reader = { isEnabled: () => true, getReadDeks: async () => [] } as any
+      const status: { readKeyAvailable?: boolean } = {}
+      expect(await decryptCustomFieldValue(encrypted, 'tenant-1', reader, undefined, { status })).toBe(encrypted)
+      expect(status.readKeyAvailable).toBe(false)
+    })
   })
 })

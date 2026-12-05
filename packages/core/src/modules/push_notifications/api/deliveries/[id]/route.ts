@@ -23,6 +23,8 @@ export const metadata = {
 const paramsSchema = z.object({ id: z.string().uuid() })
 
 function serializeDelivery(delivery: PushNotificationDelivery) {
+  const providerResponse = delivery.providerResponse ? { ...delivery.providerResponse } : null
+  if (providerResponse) delete providerResponse.sentTokenGeneration
   return {
     id: delivery.id,
     tenant_id: delivery.tenantId,
@@ -37,7 +39,7 @@ function serializeDelivery(delivery: PushNotificationDelivery) {
     attempts: delivery.attempts,
     last_error: delivery.lastError ?? null,
     payload: delivery.payload ?? null,
-    provider_response: delivery.providerResponse ?? null,
+    provider_response: providerResponse,
     created_at: delivery.createdAt ? delivery.createdAt.toISOString() : null,
     sent_at: delivery.sentAt ? delivery.sentAt.toISOString() : null,
     next_retry_at: delivery.nextRetryAt ? delivery.nextRetryAt.toISOString() : null,

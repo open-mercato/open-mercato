@@ -12,8 +12,12 @@ import { pathIncludes } from '../lib/__tests__/path-helpers'
 
 type MockChildAutoExit = { code: number | null; signal?: NodeJS.Signals | null } | undefined
 type MockChildSpawnRouter = (args: string[]) => MockChildAutoExit
+type MockChildKillExitCodeRouter = (args: string[]) => number | undefined
 
-function buildMockChildProcessModule(routeAutoExit: MockChildSpawnRouter) {
+function buildMockChildProcessModule(
+  routeAutoExit: MockChildSpawnRouter,
+  routeKillExitCode: MockChildKillExitCodeRouter = () => undefined,
+) {
   const { EventEmitter } = jest.requireActual('node:events')
 
   const createChild = (spawnargs: string[], autoExit?: MockChildAutoExit) => {
@@ -27,6 +31,14 @@ function buildMockChildProcessModule(routeAutoExit: MockChildSpawnRouter) {
     child.kill = jest.fn((signal: NodeJS.Signals = 'SIGTERM') => {
       child.killed = true
       if (child.exitCode !== null || child.signalCode !== null) {
+        return true
+      }
+      const handledExitCode = routeKillExitCode(spawnargs.slice(1))
+      if (typeof handledExitCode === 'number') {
+        child.exitCode = handledExitCode
+        queueMicrotask(() => {
+          child.emit('exit', handledExitCode, null)
+        })
         return true
       }
       child.signalCode = signal
@@ -65,6 +77,37 @@ function buildMockChildProcessModule(routeAutoExit: MockChildSpawnRouter) {
   }
 }
 
+const nextExitsWithCodeWhenKilled = (exitCode: number): MockChildKillExitCodeRouter => (args) =>
+  pathIncludes(args[0] ?? '', 'next/dist/bin/next') ? exitCode : undefined
+
+async function runServerAndSendSignal(
+  mercato: typeof import('../mercato'),
+  command: 'start' | 'dev',
+  signal: 'SIGINT' | 'SIGTERM',
+): Promise<number> {
+  const listenersBefore = new Set(process.listeners(signal))
+  try {
+    const pending = mercato.run(['node', 'mercato', 'server', command])
+    const { spawn } = await import('child_process')
+    const nextSpawned = () => (spawn as jest.Mock).mock.calls.some((call) =>
+      pathIncludes(call[1]?.[0] ?? '', 'next/dist/bin/next') && call[1]?.includes(command),
+    )
+    for (let attempt = 0; attempt < 1000 && !nextSpawned(); attempt += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    expect(nextSpawned()).toBe(true)
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    process.emit(signal, signal)
+    return await pending
+  } finally {
+    for (const listener of process.listeners(signal)) {
+      if (!listenersBefore.has(listener)) process.removeListener(signal, listener)
+    }
+  }
+}
+
 const eventsWorkerFixture: Pick<Module, 'id' | 'workers'> = {
   id: 'events',
   workers: [
@@ -85,6 +128,95 @@ const schedulerCliFixture: Pick<Module, 'id' | 'cli'> = {
       run: jest.fn(),
     },
   ],
+}
+
+function mockServerFileSystem(extra: Record<string, unknown> = {}) {
+  jest.doMock('node:fs', () => {
+    const actual = jest.requireActual('node:fs')
+    return {
+      ...actual,
+      existsSync: jest.fn((candidate: string) =>
+        pathIncludes(candidate, 'next/dist/bin/next') || pathIncludes(candidate, '@open-mercato/cli/bin/mercato'),
+      ),
+      ...extra,
+    }
+  })
+}
+
+function mockDevServerEnvironment() {
+  mockServerFileSystem({ unlinkSync: jest.fn() })
+  jest.doMock('../lib/generators', () => ({
+    generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
+    generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+    generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+    generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+    generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+  }))
+  jest.doMock('../lib/resolver', () => ({
+    resolveEnvironment: () => ({ appDir: '/tmp/test-app', rootDir: '/tmp/test-root' }),
+    createResolver: () => ({}),
+  }))
+}
+
+function mockStartServerEnvironment() {
+  mockServerFileSystem()
+  jest.doMock('../lib/resolver', () => ({
+    resolveEnvironment: () => ({ appDir: '/tmp/test-app', rootDir: '/tmp/test-root' }),
+  }))
+  jest.doMock('../lib/server-start-lock', () => ({
+    acquireServerStartLock: jest.fn(() => ({ release: jest.fn() })),
+  }))
+}
+
+function registerShutdownExitCodeTests(command: 'start' | 'dev', mockEnvironment: () => void) {
+  it.each([
+    ['SIGTERM', 143],
+    ['SIGINT', 130],
+  ] as const)('exits cleanly when Next.js handles %s itself and exits with code %i during shutdown', async (signal, nextExitCode) => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    mockEnvironment()
+    jest.doMock('child_process', () =>
+      buildMockChildProcessModule(() => undefined, nextExitsWithCodeWhenKilled(nextExitCode)),
+    )
+
+    const mercato = await import('../mercato')
+    mercato.registerCliModules([eventsWorkerFixture as Module])
+    const exitCode = await runServerAndSendSignal(mercato, command, signal)
+
+    expect(exitCode).toBe(0)
+    expect(consoleErrorSpy).not.toHaveBeenCalled()
+    const { spawn } = await import('child_process')
+    const spawnMock = spawn as jest.Mock
+    const nextChild = spawnMock.mock.results.find((_result, index) =>
+      pathIncludes(spawnMock.mock.calls[index][1]?.[0] ?? '', 'next/dist/bin/next'),
+    )?.value
+    expect(nextChild?.exitCode).toBe(nextExitCode)
+
+    consoleErrorSpy.mockRestore()
+    consoleLogSpy.mockRestore()
+  })
+
+  it('still fails when Next.js exits with code 143 without a shutdown request', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    process.env.AUTO_SPAWN_WORKERS = 'false'
+    mockEnvironment()
+    jest.doMock('child_process', () =>
+      buildMockChildProcessModule((args) =>
+        pathIncludes(args[0] ?? '', 'next/dist/bin/next') ? { code: 143 } : undefined,
+      ),
+    )
+
+    const mercato = await import('../mercato')
+    const exitCode = await mercato.run(['node', 'mercato', 'server', command])
+
+    expect(exitCode).toBe(1)
+    expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('exited unexpectedly with exit code 143.'))
+
+    consoleErrorSpy.mockRestore()
+    consoleLogSpy.mockRestore()
+  })
 }
 
 describe('mercato CLI module registration', () => {
@@ -532,6 +664,29 @@ describe('--help never triggers side effects (issue #5581)', () => {
       consoleErrorSpy.mockRestore()
     })
 
+    it('prints usage instead of executing configs restore-defaults when --help is passed', async () => {
+      const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+      const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+      const restoreDefaults = jest.fn()
+
+      registerCliModules([
+        {
+          id: 'configs',
+          cli: [{ command: 'restore-defaults', run: restoreDefaults }],
+        } as any,
+      ])
+
+      const exitCode = await run(['node', 'mercato', 'configs', 'restore-defaults', '--help'])
+
+      expect(exitCode).toBe(0)
+      expect(restoreDefaults).not.toHaveBeenCalled()
+      const printed = consoleLogSpy.mock.calls.map((call) => String(call[0])).join('\n')
+      expect(printed).toContain('mercato configs restore-defaults [args]')
+
+      consoleLogSpy.mockRestore()
+      consoleErrorSpy.mockRestore()
+    })
+
     it('still runs the command when no help flag is present', async () => {
       const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
       const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
@@ -581,6 +736,20 @@ describe('--help never triggers side effects (issue #5581)', () => {
       consoleErrorSpy.mockRestore()
     })
 
+    it('reports that maintenance requires Enterprise and leaves global help available', async () => {
+      const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+      const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+      try {
+        registerCliModules([])
+        expect(await run(['node', 'mercato', '--help'])).toBe(0)
+        expect(await run(['node', 'mercato', 'maintenance', 'status'])).toBe(1)
+        expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('OM_ENABLE_ENTERPRISE_MODULES=true'))
+      } finally {
+        consoleLogSpy.mockRestore()
+        consoleErrorSpy.mockRestore()
+      }
+    })
+
     it.each(['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__'])(
       'reports %s as an unknown module instead of matching an inherited prototype key',
       async (inheritedKey) => {
@@ -606,6 +775,26 @@ describe('--help never triggers side effects (issue #5581)', () => {
 
 describe('db command failure output', () => {
   const originalDatabaseUrl = process.env.DATABASE_URL
+
+  it('refuses opt-in migration if bootstrap did not register the database runtime', async () => {
+    const originalTenantRls = process.env.OM_TENANT_RLS
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    try {
+      registerCliModules([])
+      process.env.OM_TENANT_RLS = 'on'
+
+      const exitCode = await run(['node', 'mercato', 'db', 'migrate'])
+
+      expect(exitCode).toBe(1)
+      expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Tenant boundaries were requested but are not registered.'))
+    } finally {
+      if (originalTenantRls === undefined) delete process.env.OM_TENANT_RLS
+      else process.env.OM_TENANT_RLS = originalTenantRls
+      consoleErrorSpy.mockRestore()
+      consoleLogSpy.mockRestore()
+    }
+  })
 
   beforeEach(() => {
     jest.restoreAllMocks()
@@ -834,6 +1023,11 @@ describe('module command exit signal propagation', () => {
   })
 })
 
+function initDatabaseQuery(rows: Array<Record<string, string>>) {
+  return jest.fn(async (sql: string) =>
+    sql.includes('pg_try_advisory_lock') ? { rowCount: 1, rows: [{ locked: true }] } : { rowCount: 1, rows })
+}
+
 describe('init command failure output', () => {
   const originalDatabaseUrl = process.env.DATABASE_URL
 
@@ -881,6 +1075,9 @@ describe('init command failure output', () => {
       generateModuleDi: jest.fn().mockResolvedValue(undefined),
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+      generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -928,6 +1125,9 @@ describe('init command failure output', () => {
       generateModuleDi: jest.fn().mockResolvedValue(undefined),
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+      generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -949,7 +1149,13 @@ describe('init command failure output', () => {
     consoleLogSpy.mockRestore()
   })
 
-  it('keeps init successful when lean presets disable optional modules', async () => {
+  it.each([
+    { configsEnabled: true, expectedRestoreCount: 1 },
+    { configsEnabled: false, expectedRestoreCount: 0 },
+  ])('keeps init successful in a lean preset with Configs enabled: $configsEnabled', async ({
+    configsEnabled,
+    expectedRestoreCount,
+  }) => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
 
@@ -965,9 +1171,8 @@ describe('init command failure output', () => {
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
-        query: jest.fn().mockResolvedValue({
-          rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }],
-        }),
+        on: jest.fn(),
+        query: initDatabaseQuery([{ org_id: 'org-1', tenant_id: 'tenant-1' }]),
         end: jest.fn().mockResolvedValue(undefined),
       })),
     }))
@@ -978,6 +1183,9 @@ describe('init command failure output', () => {
       generateModuleDi: jest.fn().mockResolvedValue(undefined),
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+      generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -991,10 +1199,10 @@ describe('init command failure output', () => {
     jest.doMock('@open-mercato/shared/lib/bootstrap/dynamicLoader', () => ({
       bootstrapFromAppRoot: jest.fn().mockResolvedValue({
         modules: [
-          {
+          ...(configsEnabled ? [{
             id: 'configs',
             cli: [{ command: 'restore-defaults', run: configsRestoreDefaults }],
-          },
+          }] : []),
           {
             id: 'auth',
             cli: [
@@ -1043,28 +1251,37 @@ describe('init command failure output', () => {
     expect(consoleLogSpy).toHaveBeenCalledWith(
       '⏭️  Skipping "search:reindex" — module not enabled',
     )
-    expect(configsRestoreDefaults).toHaveBeenCalled()
+    expect(configsRestoreDefaults).toHaveBeenCalledTimes(expectedRestoreCount)
     expect(authSetup).toHaveBeenCalled()
+    if (configsEnabled) {
+      expect(configsRestoreDefaults.mock.invocationCallOrder[0]).toBeLessThan(
+        authSetup.mock.invocationCallOrder[0],
+      )
+    }
     expect(queryIndexReindex).toHaveBeenCalledWith(['--force', '--tenant', 'tenant-1'])
 
     consoleErrorSpy.mockRestore()
     consoleLogSpy.mockRestore()
   })
 
-  function mockInitDependencies({
-    authSetup,
-  }: {
-    authSetup: jest.Mock
-  }) {
+  it('aborts init with nonzero exit and never runs auth setup when configs restore-defaults fails', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+
+    const configsRestoreDefaults = jest.fn().mockRejectedValue(new Error('strict restore rollback'))
+    const authSetup = jest.fn().mockResolvedValue(undefined)
+    const authSeedRoles = jest.fn().mockResolvedValue(undefined)
+    const entitiesSeedEncryption = jest.fn().mockResolvedValue(undefined)
+    const queryIndexReindex = jest.fn().mockResolvedValue(undefined)
+
     jest.doMock('child_process', () => ({
       execSync: jest.fn(),
     }))
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
-        query: jest.fn().mockResolvedValue({
-          rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }],
-        }),
+        on: jest.fn(),
+        query: initDatabaseQuery([]),
         end: jest.fn().mockResolvedValue(undefined),
       })),
     }))
@@ -1075,6 +1292,9 @@ describe('init command failure output', () => {
       generateModuleDi: jest.fn().mockResolvedValue(undefined),
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+      generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1090,7 +1310,90 @@ describe('init command failure output', () => {
         modules: [
           {
             id: 'configs',
-            cli: [{ command: 'restore-defaults', run: jest.fn().mockResolvedValue(undefined) }],
+            cli: [{ command: 'restore-defaults', run: configsRestoreDefaults }],
+          },
+          {
+            id: 'auth',
+            cli: [
+              { command: 'setup', run: authSetup },
+              { command: 'seed-roles', run: authSeedRoles },
+            ],
+          },
+          {
+            id: 'entities',
+            cli: [{ command: 'seed-encryption', run: entitiesSeedEncryption }],
+          },
+          {
+            id: 'query_index',
+            cli: [{ command: 'reindex', run: queryIndexReindex }],
+          },
+        ],
+      }),
+    }))
+
+    const mercato = await import('../mercato')
+    const exitCode = await mercato.run(['node', 'mercato', 'init'])
+
+    expect(exitCode).toBe(1)
+    expect(consoleErrorSpy).toHaveBeenCalledWith('❌ Initialization failed:', 'strict restore rollback')
+    expect(configsRestoreDefaults).toHaveBeenCalledTimes(1)
+    expect(authSetup).not.toHaveBeenCalled()
+    expect(authSeedRoles).not.toHaveBeenCalled()
+    expect(entitiesSeedEncryption).not.toHaveBeenCalled()
+    expect(queryIndexReindex).not.toHaveBeenCalled()
+
+    consoleErrorSpy.mockRestore()
+    consoleLogSpy.mockRestore()
+  })
+
+  function mockInitDependencies({
+    authSetup,
+    databaseQuery = initDatabaseQuery([{ org_id: 'org-1', tenant_id: 'tenant-1' }]),
+    restoreDefaults = jest.fn().mockResolvedValue(undefined),
+    seedEncryption = jest.fn().mockResolvedValue(undefined),
+  }: {
+    authSetup: jest.Mock
+    databaseQuery?: jest.Mock
+    restoreDefaults?: jest.Mock
+    seedEncryption?: jest.Mock
+  }) {
+    jest.doMock('child_process', () => ({
+      execSync: jest.fn(),
+    }))
+    jest.doMock('pg', () => ({
+      Client: jest.fn().mockImplementation(() => ({
+        connect: jest.fn().mockResolvedValue(undefined),
+        on: jest.fn(),
+        query: databaseQuery,
+        end: jest.fn().mockResolvedValue(undefined),
+      })),
+    }))
+    jest.doMock('../lib/generators', () => ({
+      generateEntityIds: jest.fn().mockResolvedValue(undefined),
+      generateModuleRegistries: jest.fn().mockResolvedValue(undefined),
+      generateModuleEntities: jest.fn().mockResolvedValue(undefined),
+      generateModuleDi: jest.fn().mockResolvedValue(undefined),
+      generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
+      generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+      generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+      generateOpenApi: jest.fn().mockResolvedValue(undefined),
+    }))
+    jest.doMock('../lib/db', () => ({
+      dbMigrate: jest.fn().mockResolvedValue(undefined),
+    }))
+    jest.doMock('../lib/resolver', () => ({
+      createResolver: () => ({
+        getAppDir: () => '/tmp/test-app',
+      }),
+    }))
+    jest.doMock('@open-mercato/shared/lib/bootstrap/dynamicLoader', () => ({
+      bootstrapFromAppRoot: jest.fn().mockResolvedValue({
+        modules: [
+          {
+            id: 'configs',
+            cli: [{ command: 'restore-defaults', run: restoreDefaults }],
           },
           {
             id: 'auth',
@@ -1101,7 +1404,7 @@ describe('init command failure output', () => {
           },
           {
             id: 'entities',
-            cli: [{ command: 'seed-encryption', run: jest.fn().mockResolvedValue(undefined) }],
+            cli: [{ command: 'seed-encryption', run: seedEncryption }],
           },
           {
             id: 'query_index',
@@ -1124,7 +1427,133 @@ describe('init command failure output', () => {
     )
   }
 
-  it.each(['--reinstall', '--no-demo-users'])('rejects unsafe production init before side effects with %s', async (flag) => {
+  type InitializationScenario = {
+    outcome: string
+    staleMarker?: boolean
+    lockAvailable?: boolean
+    failDefaults?: boolean
+    failAuth?: boolean
+    failEncryption?: boolean
+    exitCodes: [number, number]
+    markerCompleted: [boolean | undefined, boolean | undefined]
+    calls: { restoreDefaults: number; authSetup: number; seedEncryption: number }
+    logs?: string[]
+    errors?: string[]
+  }
+
+  it.each<InitializationScenario>([
+    {
+      outcome: 'completed',
+      exitCodes: [0, 0],
+      markerCompleted: [true, true],
+      calls: { restoreDefaults: 1, authSetup: 1, seedEncryption: 1 },
+      logs: ['Database already initialized'],
+    },
+    {
+      outcome: 'encryption failure',
+      failEncryption: true,
+      exitCodes: [1, 1],
+      markerCompleted: [false, false],
+      calls: { restoreDefaults: 1, authSetup: 1, seedEncryption: 1 },
+      errors: ['Initialization has started but has not completed', '--reinstall'],
+    },
+    {
+      outcome: 'defaults failure',
+      failDefaults: true,
+      exitCodes: [1, 0],
+      markerCompleted: [undefined, true],
+      calls: { restoreDefaults: 2, authSetup: 1, seedEncryption: 1 },
+    },
+    {
+      outcome: 'auth failure before users',
+      failAuth: true,
+      exitCodes: [1, 0],
+      markerCompleted: [undefined, true],
+      calls: { restoreDefaults: 2, authSetup: 2, seedEncryption: 1 },
+    },
+    {
+      outcome: 'a killed attempt that created no users',
+      staleMarker: true,
+      exitCodes: [0, 0],
+      markerCompleted: [true, true],
+      calls: { restoreDefaults: 1, authSetup: 1, seedEncryption: 1 },
+      logs: ['Cleared an interrupted initialization attempt', 'Database already initialized'],
+    },
+    {
+      outcome: 'a live concurrent attempt',
+      staleMarker: true,
+      lockAvailable: false,
+      exitCodes: [1, 1],
+      markerCompleted: [false, false],
+      calls: { restoreDefaults: 0, authSetup: 0, seedEncryption: 0 },
+      errors: ['Another initialization already started'],
+    },
+  ])('handles initialization after $outcome', async (scenario) => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLog = jest.spyOn(console, 'log').mockImplementation()
+    const previousLocale = process.env.LC_ALL
+    process.env.LC_ALL = 'en'
+    let usersCount = 0
+    let marker: { id: string; completed: boolean } | undefined = scenario.staleMarker
+      ? { id: 'interrupted-attempt', completed: false }
+      : undefined
+    const authSetup = jest.fn(async () => { usersCount = 1 })
+    if (scenario.failAuth) authSetup.mockRejectedValueOnce(new Error('auth setup failed'))
+    const restoreDefaults = jest.fn().mockResolvedValue(undefined)
+    if (scenario.failDefaults) restoreDefaults.mockRejectedValueOnce(new Error('defaults restore failed'))
+    const seedEncryption = scenario.failEncryption
+      ? jest.fn().mockRejectedValue(new Error('encryption seeding failed'))
+      : jest.fn().mockResolvedValue(undefined)
+    const databaseQuery = jest.fn(async (sql: string, params?: string[]) => {
+      if (sql.includes('pg_database')) return { rows: [{ exists: 1 }] }
+      if (sql.includes('to_regclass')) {
+        expect(sql).toMatch(/to_regclass\('(users|app_initializations)'\)/)
+        return { rows: [{ regclass: 'present' }] }
+      }
+      if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: scenario.lockAvailable !== false }] }
+      if (sql.includes('COUNT(*)')) return { rows: [{ count: String(usersCount) }] }
+      if (sql.startsWith('SELECT completed_at')) return { rows: marker ? [{ pending: !marker.completed }] : [] }
+      if (sql.startsWith('INSERT INTO app_initializations')) {
+        if (marker) return { rowCount: 0, rows: [] }
+        marker = { id: params![0], completed: false }
+        return { rowCount: 1, rows: [] }
+      }
+      if (sql.startsWith('DELETE FROM app_initializations')) {
+        expect(sql).toContain('NOT EXISTS (SELECT 1 FROM users)')
+        const matches = sql.includes('WHERE name') ? true : marker?.id === params?.[0]
+        if (!marker || !matches || marker.completed || usersCount > 0) return { rowCount: 0, rows: [] }
+        marker = undefined
+        return { rowCount: 1, rows: [] }
+      }
+      if (sql.startsWith('UPDATE app_initializations')) {
+        if (!marker || marker.id !== params?.[0]) return { rowCount: 0, rows: [] }
+        marker.completed = true
+        return { rowCount: 1, rows: [] }
+      }
+      return { rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }] }
+    })
+    mockInitDependencies({ authSetup, databaseQuery, restoreDefaults, seedEncryption })
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init', '--no-examples'])).toBe(scenario.exitCodes[0])
+      expect(marker?.completed).toBe(scenario.markerCompleted[0])
+      expect(await mercato.run(['node', 'mercato', 'init', '--skip-if-initialized'])).toBe(scenario.exitCodes[1])
+      expect(marker?.completed).toBe(scenario.markerCompleted[1])
+      expect(restoreDefaults).toHaveBeenCalledTimes(scenario.calls.restoreDefaults)
+      expect(authSetup).toHaveBeenCalledTimes(scenario.calls.authSetup)
+      expect(seedEncryption).toHaveBeenCalledTimes(scenario.calls.seedEncryption)
+      const logs = consoleLog.mock.calls.flat().join('\n')
+      const errors = consoleError.mock.calls.flat().join('\n')
+      for (const expected of scenario.logs ?? []) expect(logs).toContain(expected)
+      for (const expected of scenario.errors ?? []) expect(errors).toContain(expected)
+      if (scenario.exitCodes[1] !== 0) expect(logs).not.toContain('Database already initialized')
+    } finally {
+      if (previousLocale === undefined) delete process.env.LC_ALL
+      else process.env.LC_ALL = previousLocale
+    }
+  })
+
+  it('rejects unsafe production init before side effects with --reinstall', async () => {
     const previousEnv = { ...process.env }
     jest.spyOn(console, 'error').mockImplementation()
     jest.spyOn(console, 'log').mockImplementation()
@@ -1134,11 +1563,35 @@ describe('init command failure output', () => {
     process.env.OM_INIT_SUPERADMIN_PASSWORD = 'password'
     try {
       const mercato = await import('../mercato')
-      expect(await mercato.run(['node', 'mercato', 'init', flag, '--skip-password-policy'])).toBe(1)
+      expect(await mercato.run(['node', 'mercato', 'init', '--reinstall', '--skip-password-policy'])).toBe(1)
       const { Client } = await import('pg')
       const { generateEntityIds } = await import('../lib/generators')
       const { dbMigrate } = await import('../lib/db')
       expect(Client).not.toHaveBeenCalled()
+      expect(generateEntityIds).not.toHaveBeenCalled()
+      expect(dbMigrate).not.toHaveBeenCalled()
+      expect(authSetup).not.toHaveBeenCalled()
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
+  it('rejects unsafe production init on a fresh database before generators or seeding with --no-demo-users', async () => {
+    // #8932: ordinary (non-reinstall) init now checks for existing users — a read-only
+    // query — before validating credentials, so Client IS touched here unlike --reinstall
+    // above. What still must not happen is any destructive/generation/seeding side effect.
+    const previousEnv = { ...process.env }
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    const authSetup = jest.fn().mockResolvedValue(undefined)
+    mockInitDependencies({ authSetup })
+    process.env.NODE_ENV = 'production'
+    process.env.OM_INIT_SUPERADMIN_PASSWORD = 'password'
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init', '--no-demo-users', '--skip-password-policy'])).toBe(1)
+      const { generateEntityIds } = await import('../lib/generators')
+      const { dbMigrate } = await import('../lib/db')
       expect(generateEntityIds).not.toHaveBeenCalled()
       expect(dbMigrate).not.toHaveBeenCalled()
       expect(authSetup).not.toHaveBeenCalled()
@@ -1159,6 +1612,74 @@ describe('init command failure output', () => {
       const mercato = await import('../mercato')
       expect(await mercato.run(['node', 'mercato', 'init', '--no-demo-users', '--skip-password-policy'])).toBe(0)
       expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--password', 'Unique-Owner-937!']))
+      expect(authSetup.mock.calls[0][0]).not.toContain('--skip-password-policy')
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
+  it('keeps development demo defaults out of explicit password overrides', async () => {
+    const previousEnv = { ...process.env }
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    process.env.NODE_ENV = 'development'
+    delete process.env.OM_INIT_ADMIN_PASSWORD
+    delete process.env.OM_INIT_EMPLOYEE_PASSWORD
+    const authSetup = jest.fn().mockImplementation(async () => {
+      expect(process.env.OM_INIT_ADMIN_PASSWORD).toBeUndefined()
+      expect(process.env.OM_INIT_EMPLOYEE_PASSWORD).toBeUndefined()
+    })
+    mockInitDependencies({ authSetup })
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init'])).toBe(0)
+      expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--include-demo-users', '--skip-password-policy']))
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
+  it('preserves explicitly configured development derived passwords', async () => {
+    const previousEnv = { ...process.env }
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    process.env.NODE_ENV = 'development'
+    process.env.OM_INIT_ADMIN_PASSWORD = 'Custom-Admin-937!'
+    process.env.OM_INIT_EMPLOYEE_PASSWORD = 'Custom-Employee-937!'
+    const authSetup = jest.fn().mockImplementation(async () => {
+      expect(process.env.OM_INIT_ADMIN_PASSWORD).toBe('Custom-Admin-937!')
+      expect(process.env.OM_INIT_EMPLOYEE_PASSWORD).toBe('Custom-Employee-937!')
+    })
+    mockInitDependencies({ authSetup })
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init'])).toBe(0)
+      expect(authSetup).toHaveBeenCalled()
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
+  it.each(['production', 'PRODUCTION', ' production '])('forwards policy-compliant derived passwords with NODE_ENV=%s', async (nodeEnvironment) => {
+    const previousEnv = { ...process.env }
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    process.env.NODE_ENV = nodeEnvironment
+    process.env.OM_PASSWORD_MIN_LENGTH = '32'
+    process.env.OM_INIT_SUPERADMIN_PASSWORD = 'Unique-Owner-937!'.repeat(3)
+    delete process.env.OM_INIT_ADMIN_PASSWORD
+    delete process.env.OM_INIT_EMPLOYEE_PASSWORD
+    const authSetup = jest.fn().mockImplementation(async () => {
+      const { buildPasswordSchema } = await import('@open-mercato/shared/lib/auth/passwordPolicy')
+      for (const password of [process.env.OM_INIT_ADMIN_PASSWORD, process.env.OM_INIT_EMPLOYEE_PASSWORD]) {
+        expect(buildPasswordSchema().safeParse(password).success).toBe(true)
+      }
+    })
+    mockInitDependencies({ authSetup })
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init'])).toBe(0)
+      expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--include-demo-users']))
       expect(authSetup.mock.calls[0][0]).not.toContain('--skip-password-policy')
     } finally {
       process.env = previousEnv
@@ -1348,6 +1869,7 @@ describe('init on an already initialized database', () => {
     jest.doMock('pg', () => ({
       Client: jest.fn().mockImplementation(() => ({
         connect: jest.fn().mockResolvedValue(undefined),
+        on: jest.fn(),
         end: jest.fn().mockResolvedValue(undefined),
         query: jest.fn().mockImplementation(async (sql: string) => {
           if (sql.includes('pg_database')) return { rows: [{ exists: 1 }] }
@@ -1364,6 +1886,9 @@ describe('init on an already initialized database', () => {
       generateModuleDi: jest.fn().mockResolvedValue(undefined),
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+      generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1387,6 +1912,34 @@ describe('init on an already initialized database', () => {
 
     consoleErrorSpy.mockRestore()
     consoleLogSpy.mockRestore()
+  })
+
+  it('recovers restart on an initialized production database without --skip-if-initialized and without bootstrap credentials', async () => {
+    // Regression for #8932: the Docker/Railway wrapper runs plain `init` (no
+    // --skip-if-initialized) and relies on the "existing user(s)" abort message to
+    // recognize an already-initialized database and fall through to migrations. If
+    // credential validation runs before that check, a missing/placeholder password in
+    // production throws first and the wrapper can never recognize the preserved data.
+    const previousEnv = { ...process.env }
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    const { generateEntityIds } = mockSeededDatabase('3')
+    process.env.NODE_ENV = 'production'
+    delete process.env.OM_INIT_SUPERADMIN_PASSWORD
+    try {
+      const mercato = await import('../mercato')
+      const exitCode = await mercato.run(['node', 'mercato', 'init'])
+
+      expect(exitCode).toBe(1)
+      const errors = consoleErrorSpy.mock.calls.map((call) => String(call[0])).join('\n')
+      expect(errors).toContain('Initialization aborted: found 3 existing user(s)')
+      expect(errors).not.toContain('superadmin password')
+      expect(generateEntityIds).not.toHaveBeenCalled()
+    } finally {
+      process.env = previousEnv
+      consoleErrorSpy.mockRestore()
+      consoleLogSpy.mockRestore()
+    }
   })
 
   it('skips an initialized production database without bootstrap credentials', async () => {
@@ -1423,6 +1976,166 @@ describe('init on an already initialized database', () => {
 
     consoleErrorSpy.mockRestore()
     consoleLogSpy.mockRestore()
+  })
+})
+
+describe('init on a database that does not exist yet (#8974)', () => {
+  const originalDatabaseUrl = process.env.DATABASE_URL
+
+  beforeEach(() => {
+    jest.restoreAllMocks()
+    jest.resetModules()
+    process.env.DATABASE_URL = 'postgres://postgres:secret@db.example.com:6543/fresh_db'
+  })
+
+  afterEach(() => {
+    jest.dontMock('child_process')
+    jest.dontMock('pg')
+    jest.dontMock('../lib/generators')
+    jest.dontMock('../lib/resolver')
+    jest.resetModules()
+  })
+
+  afterAll(() => {
+    process.env.DATABASE_URL = originalDatabaseUrl
+  })
+
+  // Full `mockInitDependencies`-equivalent (child_process/generators/db/resolver/bootstrap/DI
+  // all mocked so a fresh init can run to completion), but `pg_database` reports no matching
+  // row — the database genuinely does not exist yet — and every `CREATE DATABASE` statement
+  // is recorded so a test can assert it was (or was not) issued.
+  function mockMissingDatabase({ authSetup }: { authSetup: jest.Mock }) {
+    const generateEntityIds = jest.fn().mockResolvedValue(undefined)
+    const createDatabaseStatements: string[] = []
+    jest.doMock('child_process', () => ({ execSync: jest.fn() }))
+    jest.doMock('pg', () => ({
+      Client: jest.fn().mockImplementation(() => ({
+        connect: jest.fn().mockResolvedValue(undefined),
+        on: jest.fn(),
+        end: jest.fn().mockResolvedValue(undefined),
+        query: jest.fn().mockImplementation(async (sql: string) => {
+          if (sql.includes('CREATE DATABASE')) {
+            createDatabaseStatements.push(sql)
+            return { rows: [] }
+          }
+          if (sql.includes('pg_database')) return { rows: [] }
+          if (sql.includes('to_regclass')) return { rows: [{ regclass: null }] }
+          return initDatabaseQuery([{ org_id: 'org-1', tenant_id: 'tenant-1' }])(sql)
+        }),
+      })),
+    }))
+    jest.doMock('../lib/generators', () => ({
+      generateEntityIds,
+      generateModuleRegistries: jest.fn().mockResolvedValue(undefined),
+      generateModuleEntities: jest.fn().mockResolvedValue(undefined),
+      generateModuleDi: jest.fn().mockResolvedValue(undefined),
+      generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
+      generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+      generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+      generateOpenApi: jest.fn().mockResolvedValue(undefined),
+    }))
+    jest.doMock('../lib/db', () => ({
+      dbMigrate: jest.fn().mockResolvedValue(undefined),
+    }))
+    jest.doMock('../lib/resolver', () => ({
+      createResolver: () => ({ getAppDir: () => '/tmp/test-app' }),
+    }))
+    jest.doMock('@open-mercato/shared/lib/bootstrap/dynamicLoader', () => ({
+      bootstrapFromAppRoot: jest.fn().mockResolvedValue({
+        modules: [
+          {
+            id: 'configs',
+            cli: [{ command: 'restore-defaults', run: jest.fn().mockResolvedValue(undefined) }],
+          },
+          {
+            id: 'auth',
+            cli: [
+              { command: 'setup', run: authSetup },
+              { command: 'seed-roles', run: jest.fn().mockResolvedValue(undefined) },
+            ],
+          },
+          {
+            id: 'entities',
+            cli: [{ command: 'seed-encryption', run: jest.fn().mockResolvedValue(undefined) }],
+          },
+          {
+            id: 'query_index',
+            cli: [{ command: 'reindex', run: jest.fn().mockResolvedValue(undefined) }],
+          },
+        ],
+      }),
+    }))
+    jest.doMock('@open-mercato/shared/lib/di/container', () => ({
+      createRequestContainer: jest.fn().mockResolvedValue({
+        resolve: jest.fn().mockReturnValue({}),
+      }),
+    }))
+    jest.doMock(
+      '@open-mercato/core/modules/auth/lib/setup-app',
+      () => ({
+        ensureCustomRoleAcls: jest.fn().mockResolvedValue(undefined),
+      }),
+      { virtual: true },
+    )
+    return { generateEntityIds, createDatabaseStatements }
+  }
+
+  it('does not create the target database for a rejected fresh production init', async () => {
+    // Regression for the #8974 review finding: deferring credential validation to
+    // recover an EXISTING database (above) must never also defer it for a database
+    // that does not exist yet — doing so lets a rejected ordinary init (missing or
+    // placeholder production password) persist a brand-new empty database before the
+    // credential error is returned. The prior fresh-init test
+    // ('rejects unsafe production init on a fresh database...') could not catch this:
+    // its generic pg mock always reports the database as already existing, so
+    // `CREATE DATABASE` was never reached either way.
+    const previousEnv = { ...process.env }
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    const authSetup = jest.fn().mockResolvedValue(undefined)
+    const { generateEntityIds, createDatabaseStatements } = mockMissingDatabase({ authSetup })
+    process.env.NODE_ENV = 'production'
+    delete process.env.OM_INIT_SUPERADMIN_PASSWORD
+    try {
+      const mercato = await import('../mercato')
+      const exitCode = await mercato.run(['node', 'mercato', 'init'])
+
+      expect(exitCode).toBe(1)
+      expect(createDatabaseStatements).toHaveLength(0)
+      expect(generateEntityIds).not.toHaveBeenCalled()
+      expect(authSetup).not.toHaveBeenCalled()
+    } finally {
+      process.env = previousEnv
+      consoleErrorSpy.mockRestore()
+      consoleLogSpy.mockRestore()
+    }
+  })
+
+  it('still creates the target database once production credentials are valid', async () => {
+    // Preserves the legitimate fresh-init behavior the ordering fix must not break:
+    // a real fresh init with a valid production password still creates the database.
+    const previousEnv = { ...process.env }
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    const authSetup = jest.fn().mockResolvedValue(undefined)
+    const { createDatabaseStatements } = mockMissingDatabase({ authSetup })
+    process.env.NODE_ENV = 'production'
+    process.env.OM_INIT_SUPERADMIN_PASSWORD = 'Unique-Owner-937!'
+    try {
+      const mercato = await import('../mercato')
+      const exitCode = await mercato.run(['node', 'mercato', 'init', '--no-demo-users'])
+
+      expect(exitCode).toBe(0)
+      expect(createDatabaseStatements).toHaveLength(1)
+      expect(createDatabaseStatements[0]).toContain('fresh_db')
+      expect(authSetup).toHaveBeenCalled()
+    } finally {
+      process.env = previousEnv
+      consoleErrorSpy.mockRestore()
+      consoleLogSpy.mockRestore()
+    }
   })
 })
 
@@ -1532,6 +2245,8 @@ describe('generate post-step structural invalidation', () => {
     const generateModuleDi = jest.fn().mockResolvedValue(undefined)
     const generateModulePackageSources = jest.fn().mockResolvedValue(undefined)
     const generateWebResearchAdapters = jest.fn().mockResolvedValue(undefined)
+    const generateCacheProviders = jest.fn().mockResolvedValue(undefined)
+    const generateKmsDrivers = jest.fn().mockResolvedValue(undefined)
     const generateOpenApi = jest.fn().mockResolvedValue(undefined)
     const invalidate = jest.fn().mockResolvedValue({
       cacheEntriesDeleted: 2,
@@ -1547,6 +2262,9 @@ describe('generate post-step structural invalidation', () => {
       generateModuleDi,
       generateModulePackageSources,
       generateWebResearchAdapters,
+      generateCacheProviders,
+      generateKmsDrivers,
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1590,6 +2308,9 @@ describe('generate post-step structural invalidation', () => {
       generateModulePackageSources: jest.fn().mockResolvedValue(unchangedResult),
       generateOpenApi: jest.fn().mockResolvedValue(unchangedResult),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(unchangedResult),
+      generateCacheProviders: jest.fn().mockResolvedValue(unchangedResult),
+      generateKmsDrivers: jest.fn().mockResolvedValue(unchangedResult),
+      generateQueueProviders: jest.fn().mockResolvedValue(unchangedResult),
     }
     const invalidate = jest.fn()
 
@@ -1630,6 +2351,8 @@ describe('generate post-step structural invalidation', () => {
     const generateModuleDi = jest.fn().mockResolvedValue(undefined)
     const generateModulePackageSources = jest.fn().mockResolvedValue(undefined)
     const generateWebResearchAdapters = jest.fn().mockResolvedValue(undefined)
+    const generateCacheProviders = jest.fn().mockResolvedValue(undefined)
+    const generateKmsDrivers = jest.fn().mockResolvedValue(undefined)
     const generateOpenApi = jest.fn().mockResolvedValue(undefined)
     const invalidate = jest.fn().mockRejectedValue(new Error('cache maintenance unavailable'))
 
@@ -1640,6 +2363,9 @@ describe('generate post-step structural invalidation', () => {
       generateModuleDi,
       generateModulePackageSources,
       generateWebResearchAdapters,
+      generateCacheProviders,
+      generateKmsDrivers,
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1678,6 +2404,9 @@ describe('generate post-step structural invalidation', () => {
       generateModulePackageSources: generate,
       generateOpenApi: generate,
       generateWebResearchAdapters: generate,
+      generateCacheProviders: generate,
+      generateKmsDrivers: generate,
+      generateQueueProviders: generate,
     }))
     jest.doMock('../lib/resolver', () => ({
       createResolver: () => ({
@@ -1784,6 +2513,9 @@ describe('server dev managed process exits', () => {
     jest.doMock('../lib/generators', () => ({
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+      generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -1831,6 +2563,9 @@ describe('server dev managed process exits', () => {
     jest.doMock('../lib/generators', () => ({
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+      generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -1861,6 +2596,8 @@ describe('server dev managed process exits', () => {
     consoleErrorSpy.mockRestore()
     consoleLogSpy.mockRestore()
   })
+
+  registerShutdownExitCodeTests('dev', mockDevServerEnvironment)
 
   it('retries the Next.js dev server once when it exits before reporting ready', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
@@ -2200,6 +2937,9 @@ describe('server dev managed process exits', () => {
     jest.doMock('../lib/generators', () => ({
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+      generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2355,6 +3095,9 @@ describe('server dev managed process exits', () => {
     jest.doMock('../lib/generators', () => ({
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+      generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2608,6 +3351,8 @@ describe('server start managed process exits', () => {
     consoleLogSpy.mockRestore()
   })
 
+  registerShutdownExitCodeTests('start', mockStartServerEnvironment)
+
   it('restarts the managed dev runtime when an app env file changes', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
@@ -2641,6 +3386,9 @@ describe('server start managed process exits', () => {
     jest.doMock('../lib/generators', () => ({
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
+      generateCacheProviders: jest.fn().mockResolvedValue(undefined),
+      generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
+      generateQueueProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
