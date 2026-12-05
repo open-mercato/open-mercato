@@ -1070,7 +1070,7 @@ function DisconnectChannelDialog({
           <DialogDescription>
             {t(
               'communication_channels.profile.disconnect.description',
-              'This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime.',
+              'This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime, but mail received while disconnected is not imported automatically.',
             )}
           </DialogDescription>
         </DialogHeader>
