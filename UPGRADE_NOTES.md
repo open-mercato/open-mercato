@@ -1,5 +1,57 @@
 # Upgrade Notes
 
+## MCP reports unavailable encryption separately from an expired session (#11701)
+
+An MCP `tools/call` whose `_sessionToken` cannot be verified because tenant encryption is unavailable now returns `code: ENCRYPTION_UNAVAILABLE` (audit outcome `error`) instead of `SESSION_EXPIRED` (`denied`). The call is still refused. Expired and revoked sessions, and the `x-om-session-token` header (HTTP 401), behave as before. Clients that treat every non-`SESSION_EXPIRED` code as fatal should treat this one as retryable.
+
+`lookupSessionApiKeyWithSecret` is a new export of `api_keys/services/apiKeyService` that reports `ok`, `rejected` or `unavailable`. `findSessionApiKeyWithSecret` is unchanged. Code that mocks or wraps the old function to affect the MCP HTTP server must target the new one.
+
+## `createModuleQueue` rejects `enqueue` for an externally routed queue (#11711)
+
+`enqueue` on a queue created with `createModuleQueue` now throws `QueueProducerRouteError` (a `QueueDriverError`, code `invalid_route`) when `QUEUE_ROUTES` routes that queue to an external driver. Before, the job was written to Local or BullMQ, where no worker consumed it. Publish with `createRoutedQueueProducer`, or remove the queue from `QUEUE_ROUTES`. Drain old Local or BullMQ jobs before routing a queue: a handler that re-enqueues to its own queue with `createModuleQueue` throws while the route is set. `createQueue` is unchanged and is not checked.
+
+## Request-container memo flag compatibility (#2977)
+
+`OM_REQUEST_CONTAINER_MEMO=on` now selects the audited process DI root from #8989 when `OM_PROCESS_CONTAINER_ROOT` is unset. An explicitly configured `OM_PROCESS_CONTAINER_ROOT` takes precedence, including `off`. Both options default to off. To use the alias with a copied `.env.example`, remove the explicit `OM_PROCESS_CONTAINER_ROOT=off` entry; otherwise that entry intentionally keeps the optimization disabled.
+
+Registration definitions and audited infrastructure are reused across the process, including HTTP, CLI, workers and server-rendered pages. Every `createRequestContainer()` caller still receives its own EntityManager, query/data engines and command bus; caller-local registrations and units of work are never shared. Unmarked custom registrars, module DI overrides and custom event buses retain the complete legacy builder.
+
+This replaces the unsafe prototype that shared one initialized container per HTTP request. `createRequestContainer({ fresh: true })` remains accepted; every call now provides that isolation without the option. Prefer `OM_PROCESS_CONTAINER_ROOT` for new deployments. No database migration, route, event or DI-key change is required.
+
+<a id="kms-unavailable-phase2-policy"></a>
+
+## Tenant data encryption: no silent plaintext when no key is available
+
+Phase 2 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No database migration.
+
+**Behaviour change.** With tenant data encryption on and no usable tenant key (Vault unreachable, sealed or refusing the token, or no key configured), a write of an encrypted field used to store the value in plaintext. It is now refused: CRUD routes answer `503` with `code: ENCRYPTION_UNAVAILABLE` and, while Vault is configured but down, `Retry-After`. Commands are refused before their handler runs, so nothing is written. A tenant whose key is already cached keeps working during an outage. Reads with no cached key answer `503` instead of returning ciphertext, for any read that finds a value still sealed (detail routes and ORM loads included), under either policy; a signed-in staff session keeps working and each page shows its own error. Rows with no tenant and ops CLIs that already abort when the KMS is unhealthy are unchanged. Public sign-in routes keep a generic error: staff login, staff password reset, customer portal login and customer signup answer 500 `{ ok: false, error }` with the generic sign-in message and no `code` (never 503 `ENCRYPTION_UNAVAILABLE`); signup now uses that shared message instead of its own. Onboarding start keeps its own generic 500. Under a selected driver with a cold tenant key, staff login, portal login, staff reset and onboarding start still answer an existing account differently from an unknown one (documented residual). Search (`/api/search`, `/api/search/global`) answers 503 with no partial results when any strategy or visibility filter lacks a key. The action log, user e-mail resolution, the interactions list, the people and companies exclusion filters, the timesheets support filter and customer AI citations answer 503 instead of ciphertext or a silently changed result. A user-backed API key whose tenant key is unavailable gets the retryable 503 instead of 401. The index rebuild CLI keeps a record whose key is unavailable, indexes no search tokens for it and counts it in its summary.
+
+**Who is affected:** installs that run with encryption on but no key (they now fail at `mercato init` and refuse writes), Vault installs during an outage (writes for tenants with no cached key are refused instead of landing in plaintext), and installs that select a KMS driver (a driver outage now refuses reads with no cached key as well).
+
+**Operators.**
+- To keep the old behaviour temporarily, set `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` on every process (web, workers, scheduler, CLI). It does not apply to a selected `OM_KMS_DRIVER`. Compose files forward the variable.
+- `mercato init` now checks the key source before migrating (and before dropping with `--reinstall`): Vault health, token and the `read`/`create` capabilities on `<VAULT_KV_PATH>/tenant_key_*`, or a configured key. A failure exits 78 under `reject` and warns under `plaintext`. `init --skip-if-initialized` on an initialized database still exits 0.
+- Every process prints one startup line with the KMS mode (`vault`, `env-key`, `none`, `driver:<id>`) and the policy.
+- Fresh installs: when `.env` was copied from `.env.example`, `mercato init`, `yarn setup` and `yarn dev` write a generated key into the empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` line, but only outside production, with no Vault, no `OM_KMS_DRIVER`, no `ALLOW_DERIVED_KMS_FALLBACK=true`, and a database with no tenant. This is the one exception to "an existing `.env` is never modified". On a database that already holds data, set the key the data was written with.
+- A quoted empty key (`KEY=""` or `KEY=''`) is not filled; `init` exits 78 and asks for an unquoted empty line. A defined but blank `OM_KMS_DRIVER` blocks the fill and `init` exits 78 with the driver configuration error.
+- `yarn dev:greenfield` and standalone `yarn setup --reinstall` on a keyless database that holds tenant data stop at the encryption preflight with nothing written or dropped: set the key in the app `.env` and run again. `yarn reinstall` and `mercato init --reinstall` fill the key before the drop. The launchers re-read the app `.env` after every `initialize` stage, so a filled key reaches the server; a key already in the environment is never replaced.
+- Monorepo: `turbo.json` now passes `TENANT_DATA_ENCRYPTION*`, `VAULT_*`, `OM_KMS_*`, `OM_ENCRYPTION_*`, `ALLOW_DERIVED_KMS_FALLBACK` and `LOOKUP_HASH_PEPPER` to `initialize`, `reinstall` and `db:migrate`. If your shell or CI sets a key that differs from `apps/mercato/.env`, `init` now uses the shell value, the same one the server uses.
+- `yarn dev:ephemeral` uses a generated in-memory key when the developer `.env` has none and never writes that file. The devcontainer keeps `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `TENANT_DATA_ENCRYPTION_KEY` and `LOOKUP_HASH_PEPPER` across rebuilds; set the key in `.env`, not `.env.local`.
+- Customer signup's `customer_accounts.user.created` subscribers run in a worker outside the write-key pin; during an outage under `reject` they fail after the 202 and follow the queue's retry.
+- Custom API routes that let the error escape answer `503` with the untranslated message key and no `Retry-After` (the API dispatcher does not forward error headers).
+- Clearing an encrypted value (an empty string, `{}` or `[]`) needs no key, so erasing integration credentials or disconnecting OAuth still works during an outage.
+- First-tenant setup (`mercato init`, onboarding verification) provisions the tenant key before it writes anything. With no usable key under `reject` it throws `ENCRYPTION_UNAVAILABLE` and leaves no tenant, organization or user row; onboarding redirects to its error page as before and can be retried after the key store recovers.
+
+**Module authors.**
+- New encrypt paths MUST call `tenantEncryptionService.requireWriteDek(keyId)` instead of skipping on `isEnabled()`. It returns the key, `null` when the value may be stored as is (encryption off, or `plaintext` policy), or throws `EncryptionUnavailableError` (from `@open-mercato/shared/lib/encryption/encryptionUnavailableError`). A repository test fails on new `isEnabled()` gates in front of encrypt paths.
+- A replacement `tenantEncryptionService` registered in DI does not need the Phase 2 methods. Without `requireWriteDek`, `runWithPinnedWriteDek`, `resolveWriteDecision` and `sealWithWriteDecision`, writes go through the `serviceKeys.ts` bridge: it takes the key from `getWriteDek`/`getDek`, provisions with `createDek` when that returns nothing, counts a throw as no key, and then follows the policy (`reject` → 503, `plaintext` → stored with a warning; secrets and a selected KMS driver always refuse). Limitations of the bridge: no write-key pin, so an outage that starts inside an operation can leave it partly written; under `reject` with no key an edit of an unrelated column on a row with encrypted fields is refused; a replacement without `getEncryptedFieldNames` gets no subscriber pre-check. Reads of a `getDek`-only replacement follow the key cache like the built-in service. The bridge stays until `getDek` is removed (not before 0.14.0); implement the four methods to get the full behaviour.
+- `TenantDataEncryptionService` accepts an optional `strictProvider: true` constructor option. Only key rotation sets it (both `rotate-encryption-key` commands): a KMS error keeps its message and the service never writes plaintext under any policy. A service built with `opts.kms` alone follows the policy like any other.
+- Read paths that catch decrypt errors MUST rethrow `EncryptionUnavailableError` (`isEncryptionUnavailableError`) and keep their own handling only for other errors, so the request answers 503 instead of returning ciphertext or a silently changed result. This applies to catches around `findWithDecryption`, `decryptEntityPayload` and search `filterResults` hooks.
+- `KmsService` gains an optional `readKeyListingIsComplete` (set by the selected-driver host, forwarded by wrappers). Integration credentials that no key opens under a driver that lists read keys but has no key cache are now reported as `undecryptable` (re-enter them) instead of `no-dek`.
+- Commands run with `auth: null` (workers, subscribers, CLIs) should set `ctx.tenantId` (new, optional on `CommandRuntimeContext`) or `organizationScope.tenantId`, so the command takes and pins the tenant key; without either the bus warns once per command id. The audit entry of such a command is now written under that tenant instead of tenant-less.
+- Code that runs a command inside its own transaction lifetime must hold the write-key pin around it (`runWithPinnedWriteDek`).
+- `CrudHttpError` accepts an optional `headers` option; `makeCrudRoute` forwards them.
+
 <a id="kms-unavailable-phase1-dual-key-read"></a>
 
 ## Tenant data encryption: every read key opens stored data; unreadable credentials raise instead of `{}`
@@ -474,6 +526,8 @@ Operators using a custom API catch-all should adopt the request-scoped intercept
 With tenant data encryption enabled, saving a non-null value to an encrypted tenant custom field requires a usable tenant key. Affected CRUD requests return HTTP 503 with code `ENCRYPTION_UNAVAILABLE` when the key cannot be read or created. Restore key access before retrying the field write. Custom routes that commit the base record and custom fields separately should check whether the base record already exists before retrying a create.
 
 Use earlier `Custom field configured as encrypted was stored as plaintext` warnings to find affected values, then re-save those values after restoring key access. Existing plaintext values remain readable. The explicit global encryption disable setting and clearing a custom field retain their existing behavior.
+
+Since Phase 2 of the KMS-unavailable policy ([details](#kms-unavailable-phase2-policy)) these writes follow `OM_ENCRYPTION_UNAVAILABLE_POLICY`: under the default `reject` the response is unchanged except for an added `Retry-After` during a Vault outage, a tenant with a cached key keeps saving, and `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` stores the value in plaintext again.
 
 ## run-object reports an off-schema model answer as 502 `structured_output_invalid` (#10637)
 
@@ -8290,3 +8344,22 @@ API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` r
 |API routes, event IDs, DB schema, ACL features, DI names|No change|✓ n/a|
 
 **Action for enricher authors:** read the organization from `context.organizationId` per call, never cache it across `enrichMany` calls of one request, and treat `''` as "no organization" (`context.organizationId || null`). Do not assume one `enrichMany` call per request; keep per-call work batched so several organizations stay cheap. Enrichers that need the selected organization rather than the record's should take it from the record or from their own scope lookup. [Spec](.ai/specs/implemented/SPEC-041d-response-enrichers.md) · UPGRADE_NOTES.md.
+
+<a id="kms-unavailable-policy-phase-2-2026-12-04"></a>
+
+### KMS-Unavailable Policy Phase 2 (2026-12-04)
+
+[#11616](https://github.com/open-mercato/open-mercato/pull/11616) implements Phase 2 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. It supersedes the classification of the 2026-11-25 "Encrypted custom field writes" entry in `BACKWARD_COMPATIBILITY.md`. Operator and module-author steps: [Tenant data encryption: no silent plaintext when no key is available](#kms-unavailable-phase2-policy).
+
+|Surface|Change|Classification|
+|---|---|---|
+|API routes (§7)|With encryption on and no usable tenant key, writes of encrypted fields and reads that would return ciphertext answer 503 `code: ENCRYPTION_UNAVAILABLE` (with `Retry-After` while Vault is configured but down) instead of storing or returning plaintext/ciphertext. Search answers 503 with no partial results. Public sign-in routes answer their generic 500 without a `code`|STABLE behaviour change; bridge `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` (not for a selected KMS driver, secrets or reads)|
+|Function behaviour (§3)|`encryptEntityPayload`, custom-field and custom-entity encrypt helpers, `findWithDecryption` and the query engines throw `EncryptionUnavailableError` (a `CrudHttpError`, 503) where they used to write plaintext or return ciphertext|STABLE behaviour change; same bridge|
+|DI service (§9) `tenantEncryptionService`|Gains `requireWriteDek`, `resolveWriteDecision`, `sealWithWriteDecision`, `runWithPinnedWriteDek` and the optional constructor option `strictProvider`. A replacement without them keeps working through the `serviceKeys.ts` bridge, with the limitations in the guide; no replacement has to change before `getDek` is removed (not before 0.14.0)|✓ ADDITIVE, bridged|
+|Type interfaces (§2)|`KmsService.readKeyListingIsComplete?`, `CommandRuntimeContext.tenantId?`, `CrudHttpError` `headers` option, optional `ignoreRuntimeHealth` on `QueryEncryptionService` and `EncryptedFieldNameSource`|✓ ADDITIVE (optional members)|
+|New exports|`EncryptionUnavailableError`, `isEncryptionUnavailableError`, `resolveEncryptionUnavailablePolicy`|✓ ADDITIVE|
+|Env vars|New `OM_ENCRYPTION_UNAVAILABLE_POLICY` (`reject` default, `plaintext`); `turbo.json` passes the encryption variables to `initialize`, `reinstall` and `db:migrate`|✓ ADDITIVE; the default is the behaviour change above|
+|CLI (§13)|`mercato init` checks the key source and exits 78 when it fails under `reject`; on a fresh non-production install it writes a generated key into an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` line of `.env` (the one exception to "an existing `.env` is never modified")|STABLE behaviour change, disclosed here|
+|Event IDs, database schema, ACL features, notification types, widget spots|No change|✓ n/a|
+
+**Migration**: follow the [guide](#kms-unavailable-phase2-policy). Installs that need the old write behaviour during the upgrade set `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` on every process.

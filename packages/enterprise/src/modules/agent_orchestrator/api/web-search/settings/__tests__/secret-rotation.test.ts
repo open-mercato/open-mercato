@@ -15,6 +15,7 @@ import {
 } from '@open-mercato/web-research'
 import { GET, PUT } from '../route'
 import { resolveWebSearchSettings } from '../../../../lib/webSearch/policy'
+import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
@@ -55,13 +56,13 @@ function makeFixture() {
       },
       flush,
     }),
-    tenantEncryptionService: asValue({
+    tenantEncryptionService: asValue(withRequireWriteDek({
       isEnabled: () => true,
       getWriteDek: async (tenantId: string) => ({ key: deks.get(tenantId) }),
       createDek: async () => null,
       getReadDeks: async (tenantId: string) =>
         [deks.get(tenantId)!, ...(retiredReadKeys.get(tenantId) ?? [])].map((key) => ({ key })),
-    }),
+    })),
     webResearchAdapterEntries: asValue([{ packageName: 'fixture', module: ADAPTER }]),
   })
   container.register({ moduleConfigService: asValue(createModuleConfigService(container)) })
@@ -139,5 +140,48 @@ describe('web-search settings keep adapter credentials across a tenant key rotat
     const replacement = 'replacement-fixture-key'
     expect((await saveSettings({ adapterOptions: { fixture: { apiKey: replacement } } })).status).toBe(200)
     expect(decryptWithAesGcm(storedKey(), deks.get(TENANT)!)).toBe(replacement)
+  })
+})
+
+describe('web-search settings without a tenant key (D8, D16)', () => {
+  const originalVaultAddr = process.env.VAULT_ADDR
+
+  beforeEach(() => {
+    process.env.VAULT_ADDR = 'http://127.0.0.1:8200'
+  })
+
+  afterEach(() => {
+    if (originalVaultAddr === undefined) delete process.env.VAULT_ADDR
+    else process.env.VAULT_ADDR = originalVaultAddr
+  })
+
+  it('answers 503 with a translated message, the code and Retry-After, and stores nothing', async () => {
+    const { deks, flush } = makeFixture()
+    deks.delete(TENANT)
+    const response = await saveSettings({ adapterOptions: { fixture: { apiKey: SECRET } } })
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toMatch(/^\d+$/)
+    await expect(response.json()).resolves.toEqual({
+      error: 'api.errors.serviceUnavailable',
+      code: 'ENCRYPTION_UNAVAILABLE',
+    })
+    expect(flush).not.toHaveBeenCalled()
+  })
+
+  it('saves settings that carry no secret value without a key', async () => {
+    const { deks } = makeFixture()
+    deks.delete(TENANT)
+    const response = await saveSettings({ adapterOptions: {} })
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual(
+      expect.objectContaining({ secretsEncrypted: false, secretsWithoutKey: 'refused' }),
+    )
+  })
+
+  it('reports secretsEncrypted on a save that carries no secret value when a key exists', async () => {
+    makeFixture()
+    const response = await saveSettings({ adapterOptions: {} })
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual(expect.objectContaining({ secretsEncrypted: true }))
   })
 })
