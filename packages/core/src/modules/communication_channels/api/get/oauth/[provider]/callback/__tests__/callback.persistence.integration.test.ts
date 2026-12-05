@@ -44,6 +44,7 @@ const provider = 'gmail'
 const integrationId = 'channel_gmail'
 const mailbox = 'owner@example.com'
 const history = { historyId: '16201' }
+const savedRowId = randomUUID()
 const scope = { tenantId: randomUUID(), organizationId: randomUUID(), userId: randomUUID() }
 
 function callbackRequest(error?: string) {
@@ -108,14 +109,14 @@ describeWithPostgres('Gmail OAuth reconnect against PostgreSQL', () => {
     em = orm.em.fork()
     mockGetAuth.mockResolvedValue({ sub: scope.userId, tenantId: scope.tenantId })
     mockExchange.mockResolvedValue({ credentials: { access_token: 'test-token' }, externalIdentifier: mailbox })
-    mockSaveCredentials.mockResolvedValue(undefined)
+    mockSaveCredentials.mockResolvedValue(savedRowId)
     const usedState = new Set<string>()
     const services = new Map<string, unknown>([
       ['em', orm.em.fork()],
       ['cache', { has: async (key: string) => usedState.has(key), set: async (key: string) => { usedState.add(key) } }],
       ['integrationCredentialsService', {
         resolve: async () => ({ clientId: 'test-client', clientSecret: 'test-secret' }),
-        save: mockSaveCredentials,
+        saveInstance: mockSaveCredentials,
       }],
     ])
     mockResolve.mockImplementation((key: string) => services.get(key))
@@ -244,7 +245,7 @@ describeWithPostgres('Gmail OAuth reconnect against PostgreSQL', () => {
       { ...scope, tenantId: randomUUID() },
     ]
     const foreignChannels = foreignScopes.map((foreignScope) => legacyChannel({ ...foreignScope, createdAt: later }))
-    const credentials = em.create(IntegrationCredentials, { ...scope, integrationId, credentials: {} })
+    em.create(IntegrationCredentials, { ...scope, integrationId, credentials: {} })
     for (const foreignScope of foreignScopes) {
       em.create(IntegrationCredentials, { ...foreignScope, integrationId, credentials: {} })
     }
@@ -268,7 +269,7 @@ describeWithPostgres('Gmail OAuth reconnect against PostgreSQL', () => {
     const firstRows = await readChannels()
     expect(firstRows).toHaveLength(5)
     const connected = {
-      ...scope, externalIdentifier: mailbox, credentialsRef: credentials.id, channelState: history,
+      ...scope, externalIdentifier: mailbox, credentialsRef: savedRowId, channelState: history,
       isActive: true, isPrimary: true, status: 'connected',
     }
     expect(firstRows.find(({ id }) => id === original.id)).toMatchObject(connected)
@@ -281,7 +282,9 @@ describeWithPostgres('Gmail OAuth reconnect against PostgreSQL', () => {
     expect(second.get('oauth')).toBe('connected')
     expect(second.get('channelId')).toBe(original.id)
     expect(mockSaveCredentials).toHaveBeenCalledTimes(2)
-    expect(mockSaveCredentials).toHaveBeenLastCalledWith(integrationId, expect.objectContaining({ userId: scope.userId }), scope)
+    expect(mockSaveCredentials).toHaveBeenLastCalledWith(
+      integrationId, original.id, expect.objectContaining({ userId: scope.userId }), scope,
+    )
     const finalRows = await readChannels()
     expect(finalRows.find(({ id }) => id === original.id)).toMatchObject(connected)
     expect(finalRows.filter(({ id }) => id !== original.id)).toEqual(firstRows.filter(({ id }) => id !== original.id))
@@ -293,13 +296,10 @@ describeWithPostgres('Gmail OAuth reconnect against PostgreSQL', () => {
     })
   })
 
-  it.each(['save rejected', 'credential row missing'])('leaves persisted channels unchanged when %s', async (failure) => {
+  it('leaves persisted channels unchanged when save rejected', async () => {
     legacyChannel({ isPrimary: true })
     legacyChannel({ createdAt: new Date('2026-01-01T00:00:00Z') })
-    if (failure === 'save rejected') {
-      mockSaveCredentials.mockRejectedValueOnce(new Error('[internal] Test credential save failed'))
-      em.create(IntegrationCredentials, { ...scope, integrationId, credentials: {} })
-    }
+    mockSaveCredentials.mockRejectedValueOnce(new Error('[internal] Test credential save failed'))
     await em.flush()
     const before = await readChannels()
 

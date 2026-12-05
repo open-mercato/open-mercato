@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
@@ -129,6 +130,7 @@ export function buildCredentialsFilter(integrationId: string, scope: Integration
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
     deletedAt: null,
+    credentialKey: null,
   } as Record<string, unknown>
   if (scope.userId) {
     base.userId = scope.userId
@@ -334,6 +336,17 @@ async function withCredentialWriteLock<T>(
     return write(tx)
   }
   return em.isInTransaction() ? lockedWrite(em) : em.transactional(lockedWrite)
+}
+
+function buildCredentialRowFilter(rowId: string, integrationId: string, scope: IntegrationScope) {
+  return {
+    id: rowId,
+    integrationId,
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    userId: scope.userId || null,
+    deletedAt: null,
+  }
 }
 
 function retireCredentialRows(rows: IntegrationCredentials[]): void {
@@ -596,6 +609,92 @@ export function createCredentialsService(
           ...(scope.userId ? { userId: scope.userId } : {}),
         })
         await tx.persist(created).flush()
+      })
+    },
+
+    /**
+     * Reads exactly the row `rowId` of this integration in this scope, with no
+     * user-to-tenant or bundle fallthrough.
+     */
+    async resolveById(
+      rowId: string,
+      integrationId: string,
+      scope: IntegrationScope,
+    ): Promise<Record<string, unknown> | null> {
+      const row = await findOneWithDecryption(
+        em,
+        IntegrationCredentials,
+        buildCredentialRowFilter(rowId, integrationId, scope),
+        { refresh: true },
+        scope,
+      )
+      if (!row) return null
+      return decryptCredentialsBlob(row.credentials, scope)
+    },
+
+    /** Overwrites the row `rowId`. Returns `false` when this scope has no such live row. */
+    async saveById(
+      rowId: string,
+      integrationId: string,
+      credentials: Record<string, unknown>,
+      scope: IntegrationScope,
+    ): Promise<boolean> {
+      const encryptedCredentials = await encryptCredentialsBlob(credentials, scope)
+      await ensureCredentialsEncryptionMap(em, scope, encryptionService)
+
+      return withCredentialWriteLock(em, integrationId, scope, async (tx) => {
+        const row = await findOneWithDecryption(
+          tx,
+          IntegrationCredentials,
+          buildCredentialRowFilter(rowId, integrationId, scope),
+          { refresh: true },
+          scope,
+        )
+        if (!row) return false
+        row.credentials = encryptedCredentials
+        await tx.flush()
+        return true
+      })
+    },
+
+    /**
+     * Creates or overwrites the instance row identified by `instanceKey` and returns its row id.
+     * Instance rows are invisible to the scope-based methods.
+     */
+    async saveInstance(
+      integrationId: string,
+      instanceKey: string,
+      credentials: Record<string, unknown>,
+      scope: IntegrationScope,
+    ): Promise<string> {
+      const encryptedCredentials = await encryptCredentialsBlob(credentials, scope)
+      await ensureCredentialsEncryptionMap(em, scope, encryptionService)
+
+      return withCredentialWriteLock(em, integrationId, scope, async (tx) => {
+        const current = await findOneWithDecryption(
+          tx,
+          IntegrationCredentials,
+          { ...buildCredentialsFilter(integrationId, scope), credentialKey: instanceKey },
+          { refresh: true },
+          scope,
+        )
+        if (current) {
+          current.credentials = encryptedCredentials
+          await tx.flush()
+          return current.id
+        }
+
+        const created = tx.create(IntegrationCredentials, {
+          id: randomUUID(),
+          integrationId,
+          credentialKey: instanceKey,
+          credentials: encryptedCredentials,
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+          ...(scope.userId ? { userId: scope.userId } : {}),
+        })
+        await tx.persist(created).flush()
+        return created.id
       })
     },
 

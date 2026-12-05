@@ -103,8 +103,10 @@ async function connect(existing: Partial<CommunicationChannel> | null = null) {
     integrationCredentialsService: {
       resolve: async (_integrationId: string, scope: { userId?: string | null }) =>
         scope.userId ? savedCredentials : { clientId: 'client-id', clientSecret: 'client-secret' },
-      save: async (_integrationId: string, credentials: Record<string, unknown>) => {
+      resolveById: async () => savedCredentials,
+      saveInstance: async (_integrationId: string, _channelId: string, credentials: Record<string, unknown>) => {
         savedCredentials = credentials
+        return 'credential-row'
       },
     },
   }

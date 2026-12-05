@@ -1,5 +1,20 @@
 # Upgrade Notes
 
+## One credentials row per mailbox channel (#11702)
+
+Run `yarn db:migrate`. A user-owned channel (`communication_channels.user_id` set) now stores its credentials in its own `integration_credentials` row (new nullable column `credential_key`, the channel id) and reads and refreshes them only through `communication_channels.credentials_ref`. Before, all mailboxes of one user and provider shared one row, so connecting a second mailbox overwrote the first. Spec: `.ai/specs/2026-12-05-per-channel-mailbox-credentials.md`.
+
+**Users.** Channels of different mailboxes that already share a row are set to `requires_reauth`, inactive, with `credentials_ref` cleared and `last_error = credentials_shared_reconnect_required`. Reconnect each of them, including the one that still worked: the stored row holds only one mailbox's secrets and the database cannot tell whose. Channels that do not share a row keep working unchanged. Nothing else needs reconnecting.
+
+**Operators.** Upgrade web, worker and scheduler processes together. Code from before this change cannot read the rows of mailboxes connected after it.
+
+**Module authors.**
+- `integrationCredentialsService.resolve/getRaw/save` no longer see instance rows, so they no longer return the credentials of a mailbox connected or reconnected after the upgrade. Read them with `resolveById(channel.credentialsRef, 'channel_<provider>', { tenantId, organizationId, userId })`.
+- New service methods: `resolveById`, `saveById`, `saveInstance`. A DI replacement of `integrationCredentialsService` must implement them, or user-owned channels get no credentials.
+- Pass the new optional `credentialsRef` to `refreshCredentialsIfNeeded` for user-owned channels; without it refreshed tokens are not stored.
+- `buildCredentialsFilter` now also filters on `credentialKey: null`.
+- Tenant-wide channels (`user_id` null) are unchanged.
+
 ## `createModuleQueue` rejects `enqueue` for an externally routed queue (#11711)
 
 `enqueue` on a queue created with `createModuleQueue` now throws `QueueProducerRouteError` (a `QueueDriverError`, code `invalid_route`) when `QUEUE_ROUTES` routes that queue to an external driver. Before, the job was written to Local or BullMQ, where no worker consumed it. Publish with `createRoutedQueueProducer`, or remove the queue from `QUEUE_ROUTES`. Drain old Local or BullMQ jobs before routing a queue: a handler that re-enqueues to its own queue with `createModuleQueue` throws while the route is set. `createQueue` is unchanged and is not checked.
