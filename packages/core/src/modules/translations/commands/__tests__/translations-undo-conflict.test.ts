@@ -16,6 +16,11 @@ jest.mock('../../events', () => ({
   emitTranslationsEvent: jest.fn().mockResolvedValue(undefined),
 }))
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 type Translations = Record<string, Record<string, string | null>>
 type Row = {
   id: string
@@ -507,6 +512,32 @@ describe('translations undo emits reindex events', () => {
     await expect(undo(save, ctx, updateLog)).rejects.toEqual(conflict)
 
     expect(emit).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['save', 'translations.translation.updated'],
+    ['delete', 'translations.translation.updated'],
+  ] as const)('reports a failed reindex enqueue after a committed %s undo without failing the undo', async (kind, eventId) => {
+    const { save, remove, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const log = kind === 'save'
+      ? await runSave(save, ctx, { en: { name: 'Sneaker' } })
+      : await runDelete(remove, ctx)
+    const enqueueError = new Error('queue unavailable')
+    emit.mockClear()
+    emit.mockRejectedValueOnce(enqueueError)
+
+    await expect(undo(kind === 'save' ? save : remove, ctx, log)).resolves.toBeUndefined()
+
+    expect(db.rows[0].translations).toEqual({ en: { name: 'Shoe' } })
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(enqueueError, expect.objectContaining({
+      module: 'translations',
+      code: 'translations.reindex_event_enqueue_failed',
+      attributes: expect.objectContaining({ eventId, ...eventPayload }),
+    }))
   })
 
   it('does not emit when a delete undo is refused as a conflict', async () => {
