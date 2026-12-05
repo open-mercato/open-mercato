@@ -907,6 +907,7 @@ export async function executeWorkflow(
               eventType: 'WORKFLOW_FAILED',
               occurredAt: new Date(),
             })
+            const errorDetails = mergeFailureDetails(transitionResult.details, transitionResult.errorCode)
 
             return {
               status: 'FAILED',
@@ -914,7 +915,7 @@ export async function executeWorkflow(
               context: currentInstance.context,
               events,
               errors,
-              ...(transitionResult.details !== undefined ? { errorDetails: transitionResult.details } : {}),
+              ...(errorDetails !== undefined ? { errorDetails } : {}),
               executionTime: Date.now() - startTime,
             }
           }

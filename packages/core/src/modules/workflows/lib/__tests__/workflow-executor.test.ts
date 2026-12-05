@@ -883,6 +883,52 @@ describe('Workflow Executor (Unit Tests)', () => {
       expect(instance.errorDetails).toEqual(details)
       expect(result.errorDetails).toEqual(details)
     })
+
+    test('a failure carrying both a message key and a typed code keeps both', async () => {
+      const transitionHandler = jest.requireMock('../transition-handler') as {
+        findValidTransitions: jest.Mock
+        executeTransition: jest.Mock
+      }
+      const instance = {
+        id: testInstanceId,
+        definitionId: testDefinitionId,
+        workflowId: 'simple-workflow',
+        version: 1,
+        status: 'RUNNING',
+        currentStepId: 'start',
+        context: {},
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        startedAt: new Date(),
+        retryCount: 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as WorkflowInstance
+      mockEm.findOne.mockImplementation(async (_entity: unknown, where: unknown) => {
+        if ((where as Record<string, unknown>)?.id === testInstanceId) return instance
+        if ((where as Record<string, unknown>)?.id === testDefinitionId) return mockDefinition as WorkflowDefinition
+        return null
+      })
+      transitionHandler.findValidTransitions.mockResolvedValue([
+        {
+          isValid: true,
+          transition: { transitionId: 'start-to-end', fromStepId: 'start', toStepId: 'end', trigger: 'auto' },
+        },
+      ])
+      const details = { i18n: { key: 'workflows.some.key', params: { value: 'x' } } }
+      transitionHandler.executeTransition.mockResolvedValue({
+        success: false,
+        error: 'English',
+        details,
+        errorCode: 'invoke_agent_trigger_grant_required',
+      })
+
+      const result = await workflowExecutor.executeWorkflow(mockEm, mockContainer, testInstanceId)
+
+      const expected = { ...details, code: 'invoke_agent_trigger_grant_required' }
+      expect(instance.errorDetails).toEqual(expected)
+      expect(result.errorDetails).toEqual(expected)
+    })
   })
 
   // ============================================================================
