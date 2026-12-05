@@ -185,6 +185,10 @@ Inbound ingestion runs a five-strategy matcher in priority order before falling 
 
 `MessageChannelLink.channelMetadata.threadMatchStrategy` + `threadMatchConfidence` are persisted on every inbound for observability.
 
+### Gmail cursor at connect
+
+A freshly-connected Gmail channel fetches **zero** historical messages. The OAuth exchange reads the mailbox `historyId` and stores it as the channel cursor, so without push, mail received after the connect is ingested by the first fetch. A reconnect does not replace an existing cursor at this step. A successful push registration afterwards replaces the cursor with the `historyId` returned by `users.watch`, so mail that arrives between the OAuth exchange and that call is not fetched. If the cursor cannot be read at connect, the connect still succeeds, a warning is logged and the error is reported; the first fetch then records the cursor and returns without fetching, which skips mail received in between.
+
 ### Zero-history IMAP bootstrap
 
 A freshly-connected IMAP channel fetches **zero** historical messages. Connect reads `UIDVALIDITY` + `UIDNEXT` from `INBOX` and stores them as the channel cursor, so mail received after the connect is ingested by the first poll. A reconnect keeps an existing cursor. If the cursor cannot be read at connect, the connect still succeeds and a warning is logged; the first poll then records the cursor and returns without fetching, which skips mail received in between. On each poll with a cursor, the worker does `UID FETCH previousUidNext:*` capped at `OM_CHANNEL_IMAP_HARD_CAP_PER_POLL` (default 200). When more remain, `hasMore: true` triggers immediate re-enqueue without waiting for the next scheduler tick. `UIDVALIDITY` mismatch (mailbox rename / recreate) re-bootstraps rather than re-syncing the whole inbox.

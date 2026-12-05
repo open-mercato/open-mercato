@@ -426,6 +426,13 @@ describe('createConnectedChannelRow', () => {
       await expect(connectOver({ id: 'ch-1', channelState: null })).resolves.toMatchObject({ channelState: cursor })
     })
 
+    it('is stored on a healed channel whose state holds only push keys, which are kept', async () => {
+      const pushState = { pushStatus: 'failed', lastPushError: { code: 'missing_topic' } }
+      await expect(connectOver({ id: 'ch-1', channelState: pushState })).resolves.toMatchObject({
+        channelState: { ...pushState, ...cursor },
+      })
+    })
+
     it('never overwrites an existing cursor', async () => {
       const previous = { uidValidity: 7, uidNext: 3 }
       await expect(connectOver({ id: 'ch-1', channelState: previous })).resolves.toMatchObject({
