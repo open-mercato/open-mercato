@@ -75,6 +75,7 @@ export { changeOverrideStateBaseSchema, overrideListQuerySchema, getToggleOverri
 export const changeOverrideStateResponseSchema = z.object({
     ok: z.literal(true),
     overrideToggleId: z.string().uuid().nullable(),
+    updatedAt: z.string().nullable().optional(),
 })
 
 export const checkResponseSchema = z.object({
