@@ -109,6 +109,7 @@ function buildCommandContext(ctx: EventContext, scope: Scope): CommandRuntimeCon
       resolve: ctx.resolve,
     } as CommandRuntimeContext['container'],
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId,
     organizationIds: [scope.organizationId],
