@@ -41,7 +41,7 @@ The user decided the token choice and the rollout mode (see Design Decisions); t
 | Q2 | Should an opted-in site also answer 409 when the row is missing but the client sent a **real** (non-zero) version, meaning someone deleted the row after the page loaded? | No, not in this spec. Each site keeps its current missing-row behaviour for real versions. Only the reserved token gets new semantics. | This is a different race, "deleted, then recreated". It changes existing tests (for example `feature_toggles/api/overrides/__tests__/optimistic-lock.test.ts:71`) and API behaviour for every site. Track it as a follow-up. | reversible |
 | Q3 | `planner` date-specific availability has no natural key (many rules per subject/date), so condition f cannot apply literally. What happens to it? | `planner` is **not opted in** by this spec. The server already accepts the token (check inside the transaction, `current` null when there are no rules). Serialising concurrent first saves needs a transaction-scoped advisory lock on (subject, date); that design is a follow-up. | Condition f requires a unique key for every opted-in table. Opting `planner` in without one would ship a site that does not meet it. | reversible |
 | Q4 | What do `currentUpdatedAt` / `expectedUpdatedAt` contain in a 409 produced from a unique violation? | `currentUpdatedAt` = the winner's `updatedAt`, re-read after the failed insert on a fresh `EntityManager` fork, outside the failed transaction (the `warranty_claims` pattern, `commands/settings.ts:180`). If it cannot be read, it echoes the expected token. `expectedUpdatedAt` = the token the client sent. | The client keys on `code`. The timestamps are only used for diagnostics and the conflict-bar copy. This matches the existing reference implementation. A unique violation aborts the Postgres transaction, so a re-read inside it fails with `25P02` and would turn the 409 into a 500. | reversible |
-| Q5 | Customer group terms and notifications type overrides already turn a unique violation into a 409, but with a non-standard body (`customer_groups.errors.terms_conflict`, generic `conflict()`). Should they be aligned? | Yes: switch them to the standard `optimistic_lock_conflict` body in Phase 2. The status stays 409. | Condition f requires the standard body for every opted-in table, and the shared conflict bar only recognises `code: optimistic_lock_conflict`. The change is listed under Migration & Compatibility. | reversible |
+| Q5 | Customer group terms and notifications type overrides already turn a unique violation into a 409, but with a non-standard body (`customer_groups.errors.terms_conflict`, generic `conflict()`). Should they be aligned? | Yes, for opted-in first saves in Phase 2. Preserve each existing 409 envelope for legacy requests. Terms already sends the epoch, so changing to the shared constant alone does not opt it in to the new envelope. | Condition f requires the standard body for every opted-in table, and the shared conflict bar only recognises `code: optimistic_lock_conflict`. The compatibility bridge is defined under Migration & Compatibility. | reversible |
 | Q6 | The spec bundles a shared contract and about 15 module rollouts. Should it be split? | Keep one umbrella spec with phases; the user asked for this phasing. Each phase, and each module inside Phases 2–3, ships as its own PR. A Phase 3 server fix that grows beyond its row (workflows GET versions, perspectives fallback, data_sync dedupe, sales reorder) may get its own spec when it is picked up. | A fresh-context scope review returned **SPLIT**: sites opt in independently and couple only through the Phase 1 helpers, and Phase 3 holds pre-existing defects. One spec still fits, because the sites share one contract (the API Contracts table and conditions a–h), and per-site PRs already give independent delivery. | reversible |
 | Q7 | `data_sync` schedules have no unique key and may already hold duplicate rows. When the unique index is added, which duplicate is kept? | Keep the most recently updated live row per natural key, and soft-delete the others (`deleted_at = now()`) in the same migration before the index is created. | Soft delete keeps the data and stays reversible, and the service already reads only live rows (`deletedAt: null`). | reversible |
 | Q8 | Sales quote validity upserts with `onConflictAction: 'ignore'`, which `TC-SALES-8140` relies on (two concurrent first writes without a header both return 200). How do the two paths coexist? | Without a header: keep the current upsert-and-ignore. With the reserved token: plain insert after the check; a unique violation becomes 409. | Condition g keeps the header-less contract, and condition f requires the token path to detect the race. | reversible |
@@ -110,8 +110,8 @@ The two sites that already send the token, customer group terms and search, pred
 - **(b) "Missing row + version → 409" servers recognise the token as "expected absent".**
   - `enforceRecordGoneIsConflict` returns without throwing when `isNotYetSavedVersion(expected)`, so the caller continues with its create, or with its own 404 on by-id paths.
   - `ai_assistant` `AiAgentRuntimeOverrideRepository` (`upsertDefault` l.287-292, `clearDefault` l.375) and `data_sync` `sync-schedule-service.ts` (l.160-170) therefore stop answering 409 when the row is indeed absent and the token was sent. A real version against a missing row still answers 409.
-- **(c) Check before create.**
-  - On an opted-in site, the server runs the version check **before** it creates the row, against the real row when one exists.
+- **(c) Check at the mutation boundary.**
+  - On an opted-in site, use the same authoritative observation for the version check and the write decision. If the command re-reads the row after a route check, it must enforce the original precondition against its own read before it can update or delete. A reserved-token request may insert on absence, but must never update or delete an existing row. For a reserved-token remove, an absent row is a no-op; a concurrent insert must survive it.
   - Sales `commands/settings.ts:204-217` creates the default row (l.206-209) and only then checks (l.214-217); it MUST be reordered before quote validity opts in.
   - Integrations run the check outside the advisory-lock transaction; the check MUST move inside it.
 - **(d) Document as "reserved version zero"**:
@@ -127,12 +127,12 @@ The two sites that already send the token, customer group terms and search, pred
   - The per-site check is repeated in each opt-in PR.
 - **(f) A unique key on the natural key, and a unique violation becomes the standard 409.**
   - Each opted-in upsert table needs a unique constraint or index on its natural key: tenant/org scope plus the business key, partial on `deleted_at IS NULL` where the table soft-deletes. It must treat NULL scope columns as equal, through `NULLS NOT DISTINCT` or a `coalesce` expression index.
-  - The create path catches the violation and throws the standard `CrudHttpError(409, OptimisticLockConflictBody)` through `optimisticLockConflictFromUniqueViolation` (Q1, Q4).
+  - For a reserved-token insert, the create path catches a violation of the expected natural key and throws the standard `CrudHttpError(409, OptimisticLockConflictBody)` through `optimisticLockConflictFromUniqueViolation` (Q1, Q4).
   - The winner is re-read on a fresh `EntityManager` fork, after the failed transaction has ended (Q4). A unique violation aborts the enclosing Postgres transaction, so any query inside it fails with `25P02`. This matters at sites that insert inside a transaction: sales (`em.transactional`), integrations (advisory lock) and ai_assistant (repository transaction).
   - This is required per site and is a test requirement.
   - The table below records which sites already meet it.
 - **(g) Clients that send no header keep last-write-wins.**
-  - This is a deliberate, documented contract: an API client that sends no `x-om-ext-optimistic-lock-expected-updated-at` header is never blocked, and on an upsert record it overwrites.
+  - This is a deliberate, documented contract: a request without `x-om-ext-optimistic-lock-expected-updated-at` keeps the endpoint's legacy behavior. Where an endpoint already guarantees last-write-wins for overlapping first saves, preserve its existing atomic upsert or retry the write against the winner after rollback. Never route a header-less request through the new reserved-token conflict mapping.
   - `TC-SALES-8140` (`sales/__integration__/TC-SALES-8140-default-quote-validity.spec.ts:92`) relies on it: two simultaneous header-less first writes both return 200 and exactly one row exists.
   - The contract is stated in this spec's API Contracts section and in the docs.
 - **(h) After a successful save, the page sends the real version next time.**
@@ -218,7 +218,7 @@ The wire format is unchanged: same header, same 409 body (`OptimisticLockConflic
 
 | Request header | Row state | Response |
 |----------------|-----------|----------|
-| absent | any | **last-write-wins**, 200. Deliberate and documented (condition g; `TC-SALES-8140`). |
+| absent | any | Existing endpoint behavior, including **last-write-wins** where already guaranteed (condition g; `TC-SALES-8140`). |
 | `1970-01-01T00:00:00.000Z` | absent | 200, row created |
 | `1970-01-01T00:00:00.000Z` | absent, but a concurrent insert wins | 409 `optimistic_lock_conflict` (from the unique violation) |
 | `1970-01-01T00:00:00.000Z` | exists | 409 `optimistic_lock_conflict`, `currentUpdatedAt` = the real version |
@@ -234,7 +234,7 @@ Every row was checked against `origin/main` at `cd4e63f1f0`. "Check" describes t
 
 | Site | Server today | Missing + token | Unique key on natural key | Violation → 409 body | Work before opt-in | Phase |
 |------|--------------|-----------------|---------------------------|----------------------|--------------------|-------|
-| **feature_toggles** overrides — `api/overrides/route.ts:101-112`, create `commands/overrides.ts:104-108` | checks only `if (existingOverride)`, before the command | proceeds (200) | ✅ `feature_toggle_overrides_toggle_tenant_unique (toggle_id, tenant_id)`, NOT NULL | ❌ 500 "Failed to update override" | translate violation; client `components/FeatureToggleOverrideCard.tsx:35` → `buildUpsertOptimisticLockHeader` | **1** |
+| **feature_toggles** overrides — `api/overrides/route.ts:101-112`, create `commands/overrides.ts:104-108` | checks only `if (existingOverride)`, before the command | proceeds (200) | ✅ `feature_toggle_overrides_toggle_tenant_unique (toggle_id, tenant_id)`, NOT NULL | ❌ 500 "Failed to update override" | check in the command before its update/delete branches and translate token insert collisions; client `components/FeatureToggleOverrideCard.tsx:35` → `buildUpsertOptimisticLockHeader` | **1** |
 | search global settings — `search/.../api/settings/global-search/route.ts:90` | always checks; `current` null when no row | proceeds | ✅ `module_configs_scoped_unique` | ❌ 500 | already sends the token (#11682); switch to the constant in Phase 1, translate violation in Phase 2 | 1 / 2 |
 | customer_groups terms — `api/customer-groups/[id]/terms/route.ts:229-316` | existing only, before update | proceeds | ✅ `customer_group_terms_group_unique (group_id) WHERE deleted_at IS NULL` | ⚠ 409 with `customer_groups.errors.terms_conflict` (non-standard) | already sends the token; switch to the constant (Phase 1), standard body (Phase 2, Q5) | 1 / 2 |
 | warranty_claims settings — `commands/settings.ts:145-192` | existing only | proceeds | ✅ `warranty_claim_settings_scope_unique (organization_id, tenant_id)` | ✅ standard body (reference pattern) | client only: `backend/warranty_claims/settings/page.tsx:1357` | 2 |
@@ -271,7 +271,7 @@ Out of scope: sales document numbers and order editing, which have no lock at al
 
 ## Internationalization (i18n)
 
-No new strings. Conflicts reuse the shared conflict bar (`surfaceRecordConflict`) and its existing keys. Removing `customer_groups.errors.terms_conflict` from the API body (Q5) leaves the key in the locale files until a cleanup PR confirms it has no other user.
+No new strings. Conflicts reuse the shared conflict bar (`surfaceRecordConflict`) and its existing keys. Keep `customer_groups.errors.terms_conflict` for the legacy response during the compatibility window (Q5).
 
 ## UI/UX
 
@@ -284,7 +284,7 @@ No visual change. On an opted-in page, the stale first save now shows the existi
   - `TERMS_NOT_YET_CREATED_LOCK_TOKEN` (`@open-mercato/core/modules/customer_groups/components/CustomerGroupTermsSection`) and `GLOBAL_SEARCH_NOT_YET_SAVED_VERSION` (`@open-mercato/search/modules/search/lib/global-search-config`) stay exported as `@deprecated` aliases with the same value, for at least one minor version.
   - `UPGRADE_NOTES.md` gets an entry, and this spec is the reference.
 - **Behaviour change, `enforceRecordGoneIsConflict` (STABLE function):** callers that receive exactly the reserved version no longer get a 409. Signature and return type are unchanged. This affects only requests that carry version zero against a missing record. Today no client sends it to a caller of this helper. The sites that will are `ai_assistant` and `data_sync` (Phase 3). The other not-yet-saved callers (`extension-sinks.ts:327`, `perspectiveService.ts:605`, `availability-weekly.ts:217`) become able to accept it too, but nothing sends it to them until they opt in. The full caller list and why the change is safe for each group is under Changed shared behaviour.
-- **409 body alignment (Q5):** customer group terms and notifications type overrides switch to `code: 'optimistic_lock_conflict'`. The status code is unchanged, and the shared UI already treats it as the conflict bar. Called out in `UPGRADE_NOTES.md` for API consumers that matched the old code.
+- **409 body alignment (Q5):** customer group terms and notifications type overrides keep their existing status and response envelope for legacy requests. Phase 2 must document an additive request opt-in for the standard reserved-token first-save conflict envelope and switch each first-party caller to it together with the server change. The terms endpoint already receives the epoch from legacy clients, so the epoch alone cannot select the new envelope there. Pin legacy envelopes in route tests and document the new opt-in in OpenAPI and `UPGRADE_NOTES.md`. Removing a legacy envelope requires the normal deprecation protocol.
 - **Database (ADDITIVE-ONLY):** unique indexes for `sync_schedules`, org-level `integration_credentials`, and the sidebar preference indexes recreated with `NULLS NOT DISTINCT`. The dedupe steps soft-delete, so no row is physically removed. Rollback drops the index; soft-deleted duplicates stay recoverable.
 - **Unchanged:** `buildOptimisticLockHeader(null)`, the header name and the conflict body type.
 
@@ -298,7 +298,7 @@ No visual change. On an opted-in page, the stale first save now shows the existi
 4. Add `buildUpsertOptimisticLockHeader` to `packages/ui/src/backend/utils/optimisticLock.ts`. Tests: null, undefined and blank give the token; a real value passes through. The existing `buildOptimisticLockHeader` tests (`__tests__/optimisticLock.test.ts:20,27`) are unchanged.
 5. Make `TERMS_NOT_YET_CREATED_LOCK_TOKEN` and `GLOBAL_SEARCH_NOT_YET_SAVED_VERSION` `@deprecated` aliases. Switch their in-repo consumers (`CustomerGroupTermsSection.tsx:407`, `SearchSettingsPageClient.tsx:380`) to the shared constant/helper. If #11785 (web search settings) has merged, switch its local `NOT_YET_SAVED_VERSION` too. Add an `UPGRADE_NOTES.md` entry.
 6. **Opt in feature_toggles overrides:**
-   - The command create (`commands/overrides.ts:104-108`) catches the unique violation and maps it through the helper; the route's catch already forwards `CrudHttpError`.
+   - Carry the expected version through the route into `feature_toggles.overrides.changeState`. Check the token against the command's scoped lookup before choosing an update or insert. A token-bearing removal must check the same precondition and perform no delete on absence. Map only a reserved-token collision on `feature_toggle_overrides_toggle_tenant_unique` through the helper; the route's catch already forwards `CrudHttpError`. Keep the existing guard and header-less command behavior.
    - `FeatureToggleOverrideCard.tsx:35` uses `buildUpsertOptimisticLockHeader(overrideData?.updatedAt)`.
    - Verify (e) for `feature_toggle_overrides.updated_at`: NOT NULL, no default.
 7. Docs: add "Records created on first save (reserved version zero)" to `concurrency-locking.mdx`. It covers the decision, the API Contracts table (including the header-less last-write-wins contract, condition g), the per-site gate (conditions c, e, f, h, b) and a pointer to `If-None-Match: *` as the ETag successor.
@@ -352,9 +352,10 @@ One PR per module. Each site completes the [per-site test set](#testing-strategy
    - no row + token → saves;
    - existing row + token → 409 `optimistic_lock_conflict` with `currentUpdatedAt` = the real version;
    - concurrent unique violation (mock the insert to throw a 23505-shaped error) → 409 with the standard body, not a 500;
-   - no header → saves (last-write-wins kept).
+   - no header → preserves the existing endpoint response and concurrency semantics.
+   - for a separate route and command lookup, pause the token request after the route observes absence, commit a competing insert, then resume and assert 409 and the winner’s value unchanged. Exercise token-bearing removal where the same endpoint can delete.
 2. **Unit, client:** when `updatedAt` is null, the page sends `1970-01-01T00:00:00.000Z` in the header (or via `optimisticLockUpdatedAt`); when it is set, it sends the real value; after a successful first save, the next save sends the real version from the save response, never the token again (condition h).
-3. **Integration (two actors):** a self-contained Playwright/API step. Fixture: ensure no row (delete via API in setup). Actor B saves first with the token → 200. Actor A saves with the token → 409, and the conflict bar is visible on UI sites. Teardown removes the row. Extend the existing specs where they exist (`TC-LOCK-OSS-031/032/034/041/044/048`, `TC-NOTIF-015`, `TC-CGRP-014`, `TC-SALES-8140`). Add new ones where none exist: data_sync schedules, integrations state/credentials, translations, agent settings, warranty_claims settings.
+3. **Integration (two actors):** a self-contained Playwright/API step. Fixture: ensure no row (delete via API in setup). Actor B saves first with the token → 200. Actor A saves with the token → 409, and the conflict bar is visible on UI sites. Teardown removes the row. Add an overlapping-write case for the actual natural-key violation, with both requests reaching the absent-row branch before either writes. Assert the loser receives the documented response and the winner remains unchanged. Extend the existing specs where they exist (`TC-LOCK-OSS-031/032/034/041/044/048`, `TC-NOTIF-015`, `TC-CGRP-014`, `TC-SALES-8140`). Add new ones where none exist: data_sync schedules, integrations state/credentials, translations, agent settings, warranty_claims settings.
 
 **Existing tests that assume "no version, so no check", reviewed:**
 
@@ -422,7 +423,7 @@ One PR per module. Each site completes the [per-site test set](#testing-strategy
 - **Scenario:** An external API client matched `customer_groups.errors.terms_conflict`.
 - **Severity:** Low
 - **Affected area:** API consumers.
-- **Mitigation:** Same status; `UPGRADE_NOTES.md` entry; the shared UI already handles the standard code.
+- **Mitigation:** Preserve the legacy envelope and test it separately from the opted-in standard envelope. Document the request opt-in in OpenAPI and `UPGRADE_NOTES.md`.
 - **Residual risk:** Accepted.
 
 ### Operational risks
@@ -495,3 +496,7 @@ None.
 - **Commands:** Passed. Existing commands and undo unchanged.
 - **Risks:** Passed.
 - **Verdict:** No blocking findings; ready for human review.
+
+### 2026-12-05 — follow-up review fixes
+- Require reserved-token enforcement at the actual write decision, including update and removal interleavings.
+- Preserve legacy header-less concurrency behavior and bridge existing 409 envelopes through explicit opt-in.
