@@ -97,6 +97,13 @@ export const mockShippingAdapter: ShippingAdapter = {
   },
 
   async createShipment(input: CreateShipmentInput): Promise<CreateShipmentResult> {
+    if (input.serviceCode === 'decline') {
+      const declined = new Error('[internal] Carrier confirmed no label purchase') as Error & {
+        purchaseConfirmed: false
+      }
+      declined.purchaseConfirmed = false
+      throw declined
+    }
     const shipmentId = `mock_shp_${crypto.randomUUID().slice(0, 8)}`
     const trackingNumber = `MOCK${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`
 
