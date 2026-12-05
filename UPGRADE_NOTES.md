@@ -4098,6 +4098,11 @@ when the target step itself failed after the cursor moved), and `lib/workflow-ex
 `handleExecutedStepFailure` (previously the private async-resume helper). That helper now also carries
 the step's `details`, so the async resume keeps the localizable diagnostic as well.
 
+Every recovery (`handleTransitionFailure`, so the executor loop, manual advance, rerun-step and every
+out-of-band resume) now evaluates the error route against the run's latest stored context instead of
+the caller's pre-transition snapshot, keeping the caller's user and trigger data. Before, an error route
+could write back a value the rejected transition had already overwritten (for example a `SET_VARIABLE`).
+
 ### Payment gateway webhooks: opt-in transport, locator and response options; ambiguous matches are rejected
 
 `registerWebhookHandler(...)` accepts new optional options for providers that sign form-encoded bodies or expect a specific acknowledgement:
