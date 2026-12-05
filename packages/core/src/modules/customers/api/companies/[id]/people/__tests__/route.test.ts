@@ -180,7 +180,7 @@ describe('GET /api/customers/companies/{id}/people', () => {
       expect(await response.json()).toMatchObject({ total: 2, page: index + 1, items: [{ id: personId, primaryEmail: null }] })
       expect(em.find.mock.lastCall).toEqual([CustomerPersonCompanyLink, expect.objectContaining({
         tenantId, organizationId, person: { tenantId, organizationId, kind: 'person', deletedAt: null, id: { $in: [personId] } },
-      }), { populate: ['person'], limit: 1 }])
+      }), { populate: ['person'], limit: 1, disableIdentityMap: true }])
     }
   })
 

@@ -59,6 +59,7 @@ describeWithPostgres('scoped employment history on disposable PostgreSQL', () =>
     const em = orm.em.fork()
     const scope = { tenantId, organizationId }
     const company = em.create(entities.CustomerEntity, { ...scope, kind: 'company', displayName: randomUUID() })
+    em.create(entities.CustomerCompanyProfile, { ...scope, entity: company })
     const person = em.create(entities.CustomerEntity, { ...scope, kind: 'person', displayName })
     em.create(entities.CustomerPersonProfile, { ...scope, entity: person, company })
     em.create(entities.CustomerPersonCompanyLink, { ...scope, person, company, employmentStatus: 'active', isPrimary: true })
@@ -93,6 +94,9 @@ describeWithPostgres('scoped employment history on disposable PostgreSQL', () =>
       ]
     }
     const before = await state()
+    const activeOnly = await read(own.company.id)
+    expect(activeOnly.status).toBe(200)
+    expect(await activeOnly.json()).toMatchObject({ total: 0, items: [] })
     const missingCompany = await missing(await read(randomUUID()))
     const missingPerson = await missing(await depart(randomUUID(), own.company.id))
     const missingAssociationCompany = await missing(await depart(own.person.id, randomUUID()))

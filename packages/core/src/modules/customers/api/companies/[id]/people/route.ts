@@ -56,9 +56,9 @@ type CompanyPersonItem = {
 async function loadFormerEmployees(em: EntityManager, company: CustomerEntity, personIds: string[]): Promise<CompanyPersonItem[]> {
   const scope = { tenantId: company.tenantId, organizationId: company.organizationId }
   const links = await findWithDecryption(em, CustomerPersonCompanyLink, {
-    ...scope, company, deletedAt: null, employmentStatus: 'ended', employmentEndedOn: { $ne: null },
+    ...scope, company: company.id, deletedAt: null, employmentStatus: 'ended', employmentEndedOn: { $ne: null },
     person: { ...scope, id: { $in: personIds }, kind: 'person', deletedAt: null },
-  }, { populate: ['person'], limit: personIds.length }, scope)
+  }, { populate: ['person'], limit: personIds.length, disableIdentityMap: true }, scope)
   return links.flatMap((link) => {
     const person = typeof link.person === 'string' ? null : link.person
     if (!person || person.deletedAt || person.kind !== 'person' || person.tenantId !== scope.tenantId
@@ -196,7 +196,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
         const rows = personIds.length ? await loadFormerEmployees(reader, company, personIds) : []
         const byId = new Map(rows.map((item) => [item.id, item]))
         return { ...pagination, items: personIds.flatMap((id) => byId.get(id) ?? []) }
-      }, { isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true })
+      }, { clear: true, isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true })
       return NextResponse.json(result)
     }
     const items = await loadActivePeople(em, company)

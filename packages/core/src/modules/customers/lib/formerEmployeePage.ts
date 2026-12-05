@@ -93,7 +93,7 @@ function pagination(total: number, query: HistoryQuery) {
 export async function selectFormerEmployeePage(em: EntityManager, company: CustomerEntity, query: HistoryQuery) {
   const scope = { tenantId: company.tenantId, organizationId: company.organizationId }
   const filter = {
-    ...scope, company, deletedAt: null, employmentStatus: 'ended' as const, employmentEndedOn: { $ne: null },
+    ...scope, company: company.id, deletedAt: null, employmentStatus: 'ended' as const, employmentEndedOn: { $ne: null },
     person: { ...scope, deletedAt: null, kind: 'person' as const },
   }
   let candidates: FilterQuery<CustomerPersonCompanyLink> = filter
