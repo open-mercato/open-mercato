@@ -1,7 +1,7 @@
 import { expect, test, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
-import { deserializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
+import { expectOperation, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness'
 
 /**
  * TC-SALES-032: Invoice create / read / update / delete and totals verification via API.
@@ -114,14 +114,10 @@ test.describe('TC-SALES-032 invoice create/read/update/delete + totals', () => {
         await readJson(await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })),
       )
       expect(afterDelete.some((row) => row.id === invoiceId)).toBeFalsy()
-      const operation = deserializeOperationMetadata(deleteResponse.headers()['x-om-operation'])
-      expect(operation?.commandId).toBe('sales.invoices.delete')
-      expect(operation?.undoToken, 'DELETE must return an undo token').toBeTruthy()
+      const operation = expectOperation(deleteResponse, 'invoice deletion')
+      expect(operation.commandId).toBe('sales.invoices.delete')
 
-      const undo = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
-        token,
-        data: { undoToken: operation?.undoToken },
-      })
+      const undo = await undoByToken(request, token, operation.undoToken)
       expect(undo.status(), await undo.text()).toBe(200)
       const restored = await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
       expect(restored.status()).toBe(200)
@@ -131,10 +127,7 @@ test.describe('TC-SALES-032 invoice create/read/update/delete + totals', () => {
 
       const secondDelete = await apiRequest(request, 'DELETE', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
       expect(secondDelete.status()).toBe(200)
-      const staleUndo = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
-        token,
-        data: { undoToken: operation?.undoToken },
-      })
+      const staleUndo = await undoByToken(request, token, operation.undoToken)
       expect(staleUndo.status()).toBe(400)
       const stillDeleted = await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
       expect(stillDeleted.status()).toBe(200)
