@@ -16,6 +16,8 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['messages'] }
+
 /**
  * TC-CHANNEL-INBOX-001 — an inbound message on an unassigned channel conversation
  * shows up in the Inbox of every operator who may work the channel, and nowhere else.
