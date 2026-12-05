@@ -29,12 +29,12 @@ The three raw-KMS writers (integration credentials, OAuth grant saves, MCP sessi
 
 ### Phase 1: Implementation
 
-- [ ] 1.1 Credentials write resolver through the encryption service (3b.1)
-- [ ] 1.2 OAuth pin split into write memo and read members (3b.3)
-- [ ] 1.3 Session secret through the encryption service and its three callers (3b.1)
-- [ ] 1.4 Remove the three getter-gate allowlist entries (3b.4)
+- [x] 1.1 Credentials write resolver through the encryption service (3b.1) — 719f66213a
+- [x] 1.2 OAuth pin split into write memo and read members (3b.3) — 719f66213a
+- [x] 1.3 Session secret through the encryption service and its three callers (3b.1) — 13873e66b0
+- [x] 1.4 Remove the three getter-gate allowlist entries (3b.4) — 4f34be89fe
 
 ### Phase 2: Tests and docs
 
-- [ ] 2.1 Unit tests per 3b.5 (new KmsService per simulated request)
-- [ ] 2.2 Spec changelog line
+- [x] 2.1 Unit tests per 3b.5 (new KmsService per simulated request) — 719f66213a, 13873e66b0
+- [x] 2.2 Spec changelog line
