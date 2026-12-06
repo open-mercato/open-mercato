@@ -373,6 +373,7 @@ These records remain part of this contract: their surfaces, classifications and 
 - [Staff Logout Uses Post/Redirect/Get (2026-11-05)](UPGRADE_NOTES.md#staff-logout-uses-postredirectget-2026-11-05)
 - [CRUD Enrichers Receive the Record Organization (2026-12-04)](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04)
 - [KMS-Unavailable Policy Phase 2 (2026-12-04)](UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04)
+- [Sales Invoice Import Write Path (2026-11-15)](UPGRADE_NOTES.md#sales-invoice-import-write-path-2026-11-15)
 
 ---
 

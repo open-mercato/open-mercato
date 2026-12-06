@@ -1026,6 +1026,84 @@ export const returnDeleteSchema = scoped.extend({
   orderId: uuid(),
 })
 
+export const INVOICE_NEGATIVE_LINE_TOTALS_REQUIRED_MESSAGE_KEY = 'sales.invoices.errors.negativeLineTotalsRequired'
+export const INVOICE_NEGATIVE_NET_POSITIVE_GROSS_MESSAGE_KEY = 'sales.invoices.errors.negativeNetPositiveGross'
+export const INVOICE_REPLACE_LINES_REQUIRES_LINES_MESSAGE_KEY = 'sales.invoices.errors.replaceLinesRequiresLines'
+export const INVOICE_REPLACE_LINES_REQUIRES_TOTALS_MESSAGE_KEY = 'sales.invoices.errors.replaceLinesRequiresTotals'
+
+/**
+ * Invoice line amounts that may be negative. Invoice commands store amounts as sent:
+ * an accounting integration stores a discount, deposit or correction line as the
+ * source system reports it, on any line `kind`. `quantity` and `discountAmount`
+ * stay non-negative.
+ */
+const INVOICE_LINE_SIGNED_AMOUNT_KEYS = [
+  'unitPriceNet',
+  'unitPriceGross',
+  'taxAmount',
+  'totalNetAmount',
+  'totalGrossAmount',
+] as const
+
+const invoiceLineInputSchema = z
+  .object({
+    orderLineId: uuid().optional(),
+    lineNumber: z.coerce.number().int().min(0).optional(),
+    kind: lineKindSchema.optional(),
+    serviceId: uuid().nullable().optional(),
+    name: z.string().trim().max(500).optional(),
+    sku: z.string().trim().max(191).optional(),
+    description: z.string().trim().max(4000).optional(),
+    quantity: decimal({ min: 0, max: MAX_QUANTITY, message: 'Quantity is too large.' }),
+    quantityUnit: z.string().trim().max(25).optional(),
+    normalizedQuantity: decimal({ min: 0, max: MAX_QUANTITY, message: 'Quantity is too large.' }).optional(),
+    normalizedUnit: z.string().trim().max(25).nullable().optional(),
+    uomSnapshot: uomSnapshotSchema,
+    currencyCode,
+    unitPriceNet: decimal().optional(),
+    unitPriceGross: decimal().optional(),
+    discountAmount: decimal({ min: 0 }).optional(),
+    discountPercent: percentage().optional(),
+    taxRate: percentage().optional(),
+    taxAmount: decimal().optional(),
+    totalNetAmount: decimal().optional(),
+    totalGrossAmount: decimal().optional(),
+    metadata,
+  })
+
+/**
+ * The negative-line rule sits on the array, not on the line object, so the line
+ * object stays unrefined and `.partial()` / `.pick()` on it keep working. A line
+ * with a negative amount sends both totals, and its net may not be <= 0 under a
+ * positive gross: `deriveLineNetFromGross` would rewrite that net, so the stored
+ * line would not match what the caller sent. Such lines were rejected before,
+ * so the rule narrows nothing.
+ */
+const invoiceLinesInputSchema = z.array(invoiceLineInputSchema).superRefine((lines, ctx) => {
+  lines.forEach((line, index) => {
+    const hasNegativeAmount = INVOICE_LINE_SIGNED_AMOUNT_KEYS.some((key) => {
+      const value = line[key]
+      return typeof value === 'number' && value < 0
+    })
+    if (!hasNegativeAmount) return
+    if (line.totalNetAmount === undefined || line.totalGrossAmount === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: INVOICE_NEGATIVE_LINE_TOTALS_REQUIRED_MESSAGE_KEY,
+        path: [index, line.totalNetAmount === undefined ? 'totalNetAmount' : 'totalGrossAmount'],
+      })
+      return
+    }
+    if (line.totalNetAmount <= 0 && line.totalGrossAmount > 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: INVOICE_NEGATIVE_NET_POSITIVE_GROSS_MESSAGE_KEY,
+        path: [index, 'totalNetAmount'],
+      })
+    }
+  })
+})
+
 export const invoiceCreateSchema = scoped.extend({
   orderId: uuid().optional(),
   invoiceNumber: z.string().trim().min(1).max(191).optional(),
@@ -1035,49 +1113,133 @@ export const invoiceCreateSchema = scoped.extend({
   currencyCode,
   metadata,
   customFieldSetId: uuid().optional(),
-  lines: z
-    .array(
-      z.object({
-        orderLineId: uuid().optional(),
-        lineNumber: z.coerce.number().int().min(0).optional(),
-        kind: lineKindSchema.optional(),
-        serviceId: uuid().nullable().optional(),
-        name: z.string().trim().max(500).optional(),
-        sku: z.string().trim().max(191).optional(),
-        description: z.string().trim().max(4000).optional(),
-        quantity: decimal({ min: 0, max: MAX_QUANTITY, message: 'Quantity is too large.' }),
-        quantityUnit: z.string().trim().max(25).optional(),
-        normalizedQuantity: decimal({ min: 0, max: MAX_QUANTITY, message: 'Quantity is too large.' }).optional(),
-        normalizedUnit: z.string().trim().max(25).nullable().optional(),
-        uomSnapshot: uomSnapshotSchema,
-        currencyCode,
-        unitPriceNet: decimal({ min: 0 }).optional(),
-        unitPriceGross: decimal({ min: 0 }).optional(),
-        discountAmount: decimal({ min: 0 }).optional(),
-        discountPercent: percentage().optional(),
-        taxRate: percentage().optional(),
-        taxAmount: decimal({ min: 0 }).optional(),
-        totalNetAmount: decimal({ min: 0 }).optional(),
-        totalGrossAmount: decimal({ min: 0 }).optional(),
-        metadata,
-      })
-    )
-    .optional(),
-  subtotalNetAmount: decimal({ min: 0 }).optional(),
+  customFields: z.unknown().optional(),
+  lines: invoiceLinesInputSchema.optional(),
+  subtotalNetAmount: decimal().optional(),
   subtotalGrossAmount: decimal({ min: 0 }).optional(),
   discountTotalAmount: decimal({ min: 0 }).optional(),
-  taxTotalAmount: decimal({ min: 0 }).optional(),
-  grandTotalNetAmount: decimal({ min: 0 }).optional(),
+  taxTotalAmount: decimal().optional(),
+  grandTotalNetAmount: decimal().optional(),
   grandTotalGrossAmount: decimal({ min: 0 }).optional(),
   paidTotalAmount: decimal({ min: 0 }).optional(),
   outstandingAmount: decimal().optional(),
 })
 
+/**
+ * Only `replaceLines: true` replaces the lines. Any other value used to be
+ * stripped and accepted, so it keeps passing and leaves the lines alone.
+ */
 export const invoiceUpdateSchema = z
   .object({
     id: uuid(),
   })
   .merge(invoiceCreateSchema.partial())
+  .extend({
+    replaceLines: z.unknown().optional(),
+  })
+
+/** Header totals a line replacement must send, because nothing recomputes them. */
+export const INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS = [
+  'subtotalNetAmount',
+  'subtotalGrossAmount',
+  'taxTotalAmount',
+  'grandTotalNetAmount',
+  'grandTotalGrossAmount',
+] as const
+
+const INVOICE_NEGATIVE_LINE_REQUIRED_TOTAL_KEYS = ['totalNetAmount', 'totalGrossAmount'] as const
+
+function arrayAmountText(value: unknown[]): string {
+  try {
+    return String(value)
+  } catch {
+    return 'unreadable'
+  }
+}
+
+const isSentAmount = (value: unknown): boolean => {
+  if (value === null || value === undefined || typeof value === 'boolean') return false
+  if (typeof value === 'string') return value.trim().length > 0
+  if (Array.isArray(value)) return arrayAmountText(value).trim().length > 0
+  return true
+}
+
+function coercesBelowZero(value: unknown): boolean {
+  try {
+    return Number(value) < 0
+  } catch {
+    return false
+  }
+}
+
+const isInputRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * `z.coerce.number()` reads `null`, a blank string, `false` and an array that
+ * reads as blank (`[]`, `[null]`, `['']`) as 0, and `true` as 1, so a total the
+ * caller must send would pass as an amount nobody sent. Dropping such a key
+ * before parsing lets the required-total rules see it as missing. Every other
+ * value stays for zod to coerce or reject, and negative amounts are found with
+ * the same `Number()` coercion, which may throw on an object zod would reject.
+ */
+function withoutUnsentAmounts(input: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  const next = { ...input }
+  for (const key of keys) {
+    if (key in next && !isSentAmount(next[key])) delete next[key]
+  }
+  return next
+}
+
+function withoutUnsentNegativeLineTotals(input: unknown): unknown {
+  if (!isInputRecord(input) || !Array.isArray(input.lines)) return input
+  const lines = input.lines.map((line: unknown) => {
+    if (!isInputRecord(line)) return line
+    const hasNegativeAmount = INVOICE_LINE_SIGNED_AMOUNT_KEYS.some((key) => coercesBelowZero(line[key]))
+    return hasNegativeAmount ? withoutUnsentAmounts(line, INVOICE_NEGATIVE_LINE_REQUIRED_TOTAL_KEYS) : line
+  })
+  return { ...input, lines }
+}
+
+function withoutUnsentReplaceLinesTotals(input: unknown): unknown {
+  if (!isInputRecord(input) || input.replaceLines !== true) return input
+  return withoutUnsentAmounts(input, INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS)
+}
+
+/**
+ * Invoice create input used by the route and the command. It is kept separate
+ * from `invoiceCreateSchema` so the exported schema keeps its object shape for
+ * consumers that derive from it.
+ */
+export const invoiceCreateInputSchema = z.preprocess(withoutUnsentNegativeLineTotals, invoiceCreateSchema)
+
+/**
+ * Refined invoice update input used by the route and the command. It is kept
+ * separate from `invoiceUpdateSchema` so the exported schema stays unrefined and
+ * its `.partial()` / `.extend()` keep working for consumers.
+ */
+export const invoiceUpdateInputSchema = z.preprocess(
+  (input: unknown) => withoutUnsentReplaceLinesTotals(withoutUnsentNegativeLineTotals(input)),
+  invoiceUpdateSchema.superRefine((input, ctx) => {
+    if (input.replaceLines !== true) return
+    if (!input.lines || input.lines.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: INVOICE_REPLACE_LINES_REQUIRES_LINES_MESSAGE_KEY,
+        path: ['lines'],
+      })
+    }
+    for (const key of INVOICE_REPLACE_LINES_REQUIRED_TOTAL_KEYS) {
+      if (input[key] === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: INVOICE_REPLACE_LINES_REQUIRES_TOTALS_MESSAGE_KEY,
+          path: [key],
+        })
+      }
+    }
+  }),
+)
 
 export const creditMemoCreateSchema = scoped.extend({
   orderId: uuid().optional(),
@@ -1251,6 +1413,7 @@ export type ReturnUpdateInput = z.infer<typeof returnUpdateSchema>
 export type ReturnDeleteInput = z.infer<typeof returnDeleteSchema>
 export type InvoiceCreateInput = z.infer<typeof invoiceCreateSchema>
 export type InvoiceUpdateInput = z.infer<typeof invoiceUpdateSchema>
+export type InvoiceLineInput = z.infer<typeof invoiceLineInputSchema>
 export type CreditMemoCreateInput = z.infer<typeof creditMemoCreateSchema>
 export type CreditMemoUpdateInput = z.infer<typeof creditMemoUpdateSchema>
 export const QUOTE_SEND_CC_LIMIT = 10
