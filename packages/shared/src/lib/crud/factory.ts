@@ -3044,7 +3044,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         if (createConfig.customFields && (createConfig.customFields as any).enabled) {
           const cfc = createConfig.customFields as Exclude<CustomFieldsConfig, false>
           const values = cfc.map
-            ? cfc.map(body)
+            ? cfc.map(body ?? {})
             : (cfc.pickPrefixed ? extractCustomFieldValuesFromPayload(body as Record<string, unknown>) : {})
           if (values && Object.keys(values).length > 0) {
             const de = (ctx.container.resolve('dataEngine') as DataEngine)
