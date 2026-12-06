@@ -1,0 +1,14 @@
+  ✓  1 packages/search/src/modules/search/__integration__/TC-SEARCH-008.spec.ts:40:3 › TC-SEARCH-008: vector index list pagination & entityId filter › paginates entries and filters by entityId (6.8s)
+  ✓  2 packages/search/src/modules/search/__integration__/TC-SEARCH-5183-row-authorization.spec.ts:140:3 › TC-SEARCH-5183: row-aware search authorization for messages and polymorphic sales entities › messages:message returns only 
+  ✓  3 packages/search/src/modules/search/__integration__/TC-SEARCH-5183-row-authorization.spec.ts:230:3 › TC-SEARCH-5183: row-aware search authorization for messages and polymorphic sales entities › sales:sales_note and sales:sal
+  ✘  4 packages/search/src/modules/search/__integration__/TC-SEARCH-5183-row-authorization.spec.ts:140:3 › TC-SEARCH-5183: row-aware index authorization for messages and polymorphic sales entities › messages:message returns only r
+  ✘  5 packages/search/src/modules/search/__integration__/TC-SEARCH-5183-row-authorization.spec.ts:140:3 › TC-SEARCH-5183: row-aware index authorization for messages and polymorphic sales entities › messages:message returns only r
+  ✘  6 packages/search/src/modules/search/__integration__/TC-SEARCH-5183-row-authorization.spec.ts:230:3 › TC-SEARCH-5183: row-aware index authorization for messages and polymorphic sales entities › sales:sales_note and sales:sale
+  ✘  7 packages/search/src/modules/search/__integration__/TC-SEARCH-5183-row-authorization.spec.ts:230:3 › TC-SEARCH-5183: row-aware index authorization for messages and polymorphic sales entities › sales:sales_note and sales:sale
+    Received: "missing:33e8cf35-258e-4c5c-b926-21ece545888d,23d1e96f-c3cd-44d7-a41e-0b9d6e50ca9e"
+    Received: "missing:66d1f351-46b3-4017-9022-b1cd60e06772,9077b360-ef70-4940-9a1c-131d757aba6f"
+    Received: "missing:02919690-3ffa-42aa-b34d-0de46d40b94c,1cdadd55-9b3e-495f-9db1-69adcc160091"
+    Received: "missing:15213152-d5b8-4aff-95aa-8e6bf48707c5,a267ebaf-dba1-40b0-883c-5d1a17c45fd7"
+  2 failed
+  3 passed (2.4m)
+💥 Failed: Command failed: yarn run test:integration (exit 1).
