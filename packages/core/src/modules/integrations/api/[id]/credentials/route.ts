@@ -100,14 +100,15 @@ function reportUndecryptableCredentials(
 }
 
 function hasEnteredValue(value: unknown): boolean {
-  if (typeof value === 'string') return value.trim() !== ''
-  return value !== undefined && value !== null
+  return value !== undefined && value !== null && value !== ''
 }
 
 function hasEnteredFieldValue(field: IntegrationCredentialField, value: unknown): boolean {
   switch (field.type) {
     case 'boolean':
       return typeof value === 'boolean'
+    case 'select':
+      return typeof value === 'string' && field.options.some((option) => option.value === value)
     default:
       return typeof value === 'string' && value.trim() !== ''
   }
@@ -141,6 +142,10 @@ function isFullCredentialsReplacement(
   const isEntered = (field: IntegrationCredentialField) => hasEnteredFieldValue(field, credentials[field.key])
   if (!fields.some(isEntered)) return false
   const shownFields = fields.filter((field) => isCredentialFieldShown(field, credentials))
+  const requiredFieldSelectors = new Set(
+    fields.flatMap((field) => field.required && field.visibleWhen ? [field.visibleWhen.field] : []),
+  )
+  if (shownFields.some((field) => requiredFieldSelectors.has(field.key) && !isEntered(field))) return false
   if (!fields.some((field) => field.required)) {
     const shownSecrets = shownFields.filter((field) => SECRET_CREDENTIAL_FIELD_TYPES.has(field.type))
     return shownSecrets.length === 0 || shownSecrets.some(isEntered)

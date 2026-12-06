@@ -548,6 +548,26 @@ describe('integrations credentials route — full replacement, unreadable flag a
     expect(saveMock).not.toHaveBeenCalled()
   })
 
+  it('PUT requires a valid explicit mode when it controls required credentials', async () => {
+    schema = {
+      fields: [
+        { key: 'authMode', label: 'Auth mode', type: 'select', options: [{ value: 'keys', label: 'Keys' }, { value: 'role', label: 'Role' }] },
+        { key: 'secretKey', label: 'Secret key', type: 'secret', required: true, visibleWhen: { field: 'authMode', equals: 'keys' } },
+        { key: 'bucket', label: 'Bucket', type: 'text', required: true },
+      ],
+    }
+    resolveMock.mockRejectedValue(undecryptable())
+
+    for (const credentials of [{ bucket: 'uploads' }, { authMode: 'invalid', bucket: 'uploads' }]) {
+      const response = await PUT(buildRequest(credentials), { params: { id: integrationId } })
+      expect(response.status).toBe(409)
+    }
+    expect(saveMock).not.toHaveBeenCalled()
+
+    const response = await PUT(buildRequest({ authMode: 'role', bucket: 'uploads' }), { params: { id: integrationId } })
+    expect(response.status).toBe(200)
+  })
+
   it('PUT needs a secret when no field is required but a secret field is shown', async () => {
     schema = {
       fields: [
