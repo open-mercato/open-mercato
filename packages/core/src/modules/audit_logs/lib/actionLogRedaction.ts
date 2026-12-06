@@ -58,6 +58,29 @@ const protectedResourceProviders = [
   [VIEWER_RESTRICTED_PREFIX, 'actionLogRedactionProvider.messages'],
 ] as const
 
+const ADDRESS_VALUE_RESOURCE_KINDS = new Set([
+  'customers.address', 'customers.person', 'customers.company',
+  'sales.document_address', 'sales.order', 'sales.quote',
+])
+
+function omitAddressValueBags(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(omitAddressValueBags)
+  if (value == null || typeof value !== 'object' || value instanceof Date) return value
+  return Object.fromEntries(Object.entries(value)
+    .filter(([path]) => !path.split('.').some((segment) => segment === 'addressCustomValues'))
+    .map(([key, child]) => [key, omitAddressValueBags(child)]))
+}
+
+function omitAddressValues(entry: ActionLog): ActionLog {
+  if (!entry.resourceKind || !ADDRESS_VALUE_RESOURCE_KINDS.has(entry.resourceKind)) return entry
+  return {
+    ...entry,
+    snapshotBefore: omitAddressValueBags(entry.snapshotBefore) as ActionLog['snapshotBefore'],
+    snapshotAfter: omitAddressValueBags(entry.snapshotAfter) as ActionLog['snapshotAfter'],
+    changesJson: omitAddressValueBags(entry.changesJson) as ActionLog['changesJson'],
+  }
+}
+
 export function requiresAuditPayloadViewer(resourceKind: string): boolean {
   return resourceKind.startsWith(VIEWER_RESTRICTED_PREFIX)
 }
@@ -78,17 +101,17 @@ export async function redactActionLogEntries(
   viewerUserId: string | null,
   entries: ActionLog[],
 ): Promise<ActionLog[]> {
-  const result = entries.slice()
+  const result = entries.map(omitAddressValues)
   for (const [prefix, providerKey] of protectedResourceProviders) {
-    const matching = entries.flatMap((entry, index) => entry.resourceKind?.startsWith(prefix) ? [index] : [])
+    const matching = result.flatMap((entry, index) => entry.resourceKind?.startsWith(prefix) ? [index] : [])
     if (matching.length === 0) continue
     const provider = tryResolve<ActionLogRedactionProvider>(container, providerKey)
     if (!provider) {
-      for (const index of matching) result[index] = suppressActionLogPayload(entries[index])
+      for (const index of matching) result[index] = suppressActionLogPayload(result[index])
       continue
     }
-    const context = await provider.loadContext(em, scope, viewerUserId, matching.map((index) => entries[index]))
-    for (const index of matching) result[index] = provider.redactEntry(entries[index], context)
+    const context = await provider.loadContext(em, scope, viewerUserId, matching.map((index) => result[index]))
+    for (const index of matching) result[index] = provider.redactEntry(result[index], context)
   }
   return result
 }

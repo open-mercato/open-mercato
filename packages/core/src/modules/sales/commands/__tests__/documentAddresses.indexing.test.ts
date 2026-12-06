@@ -10,6 +10,11 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   ),
 }))
 
+jest.mock('../shared', () => ({
+  ...jest.requireActual('../shared'),
+  lockSalesDocumentRow: jest.fn().mockResolvedValue(true),
+}))
+
 const identifiers = {
   id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   organizationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -26,6 +31,7 @@ function fixture() {
   const address = Object.assign(new SalesDocumentAddress(), input)
   const quote = Object.assign(new SalesQuote(), { id: input.documentId })
   const em = {
+    transactional: jest.fn(async (run: (manager: unknown) => Promise<unknown>) => run(em)),
     findOne: jest.fn((entityClass: unknown) => entityClass === SalesDocumentAddress ? address : quote),
     fork: jest.fn().mockReturnThis(),
     create: jest.fn().mockReturnValue(address),
