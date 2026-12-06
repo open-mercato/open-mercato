@@ -109,10 +109,13 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
           [randomUUID(), entity, tenant, organization, JSON.stringify([{ field }])],
         )
       }
-      const options = { ignoreRuntimeHealth: true, em: queryKind === 'scope' ? em : undefined }
+      const readFields = (organization: string | null) => {
+        const read = () => diagnosticService.getEncryptedFieldNamesBatch([primaryEntity, secondEntity], tenantId, organization, { ignoreRuntimeHealth: true, em })
+        return queryKind === 'scope' ? runInOwnedRequestScope(read) : read()
+      }
       const execute = jest.spyOn(em, 'execute')
       try {
-        const fields = await diagnosticService.getEncryptedFieldNamesBatch([primaryEntity, secondEntity], tenantId, null, options)
+        const fields = await readFields(null)
         expect(fields.get(primaryEntity)).toEqual(expect.arrayContaining(['tenant', 'organization', 'other_organization']))
         expect(fields.get(primaryEntity)).toHaveLength(3)
         expect(fields.get(secondEntity)).toEqual(['second_global'])
@@ -121,7 +124,7 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
         if (queryKind === 'scope') expect(sql).toMatch(/limit 1001/i)
         else expect(sql).toMatch(/where entity_id in/i)
         execute.mockClear()
-        const scoped = await diagnosticService.getEncryptedFieldNamesBatch([primaryEntity, secondEntity], tenantId, organizationId, options)
+        const scoped = await readFields(organizationId)
         expect(scoped.get(primaryEntity)).toEqual(['organization'])
         expect(scoped.get(secondEntity)).toEqual(['second_global'])
         expect(execute).toHaveBeenCalledTimes(1)

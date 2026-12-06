@@ -330,7 +330,7 @@ If your resolver checks records that have per-user access rules, evaluate them f
 
 `TenantDataEncryptionService` now loads all encryption-map rows of a scope (tenant plus organization, tenant-wide, or global) in one statement and resolves every entity's policy from them in memory, instead of one statement per entity and scope. The company list goes from 20–21 `encryption_maps` reads per request to 3, and a company update from 38–39 to 8. Policies, precedence, duplicate handling and invalidation are unchanged. A scope with more than 1,000 live map rows (a tenant-wide read on a tenant with very many organizations) falls back to one statement per entity.
 
-Tests that fake `encryption_maps` reads by position must handle the new statement: it has no `entity_id` filter, and its parameters are `[tenantId]` for a tenant-wide scope or `[tenantId, organizationId]`. Calls without a reusable memo keep their per-entity or batched lookup. Derived policies expire with the scope rows used to resolve them. No database migration or configuration change is required.
+Tests that fake `encryption_maps` reads by position must handle the new statement: it has no `entity_id` filter, and its parameters are `[tenantId]` for a tenant-wide scope or `[tenantId, organizationId]`. Scope rows are shared only within an owned request while its policy memo is enabled. Transactions and calls outside that request memo keep their per-entity or batched lookup. Derived request policies expire with their scope rows. No database migration or configuration change is required.
 
 ## Opt-in enterprise tenant RLS (#9424)
 

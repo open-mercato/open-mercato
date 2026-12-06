@@ -908,8 +908,8 @@ describe('TenantDataEncryptionService per-unit-of-work policy memo', () => {
     expect(decrypted.every((row) => row.secret === 'value')).toBe(true)
     expect(execute).toHaveBeenCalledTimes(2)
     expect(execute.mock.calls.map(([, params]) => params)).toEqual([
-      [tenantId, organizationId],
-      [tenantId],
+      [entityId, tenantId, organizationId],
+      [entityId, tenantId],
     ])
   })
 
@@ -921,6 +921,33 @@ describe('TenantDataEncryptionService per-unit-of-work policy memo', () => {
     const policies = await Promise.all(getEncryptionPolicyMemo(em).values())
     expect(policies).toHaveLength(1)
     expect(policies[0].fields).toEqual([expect.objectContaining({ field: 'secret' })])
+  })
+
+  it.each(['clear', 'delete'] as const)('reloads policy after a caller uses %s on its unit-of-work memo', async (operation) => {
+    const entityId = 'test:public_memo_mutation'
+    const table = { rows: [] as PolicyRow[] }
+    const { service, execute } = makeService(entityId, table)
+    const em = makeUnitOfWork(execute)
+    await expect(service.getEncryptedFieldNames(entityId, tenantId, organizationId, { em })).resolves.toEqual(['secret'])
+
+    table.rows[0] = { ...table.rows[0], fields_json: [{ field: 'rotated' }] }
+    const memo = getEncryptionPolicyMemo(em)
+    if (operation === 'clear') memo.clear()
+    else for (const key of memo.keys()) memo.delete(key)
+
+    await expect(service.getEncryptedFieldNames(entityId, tenantId, organizationId, { em })).resolves.toEqual(['rotated'])
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads a previously unseen entity policy at first use on a long-lived EntityManager', async () => {
+    const table = { rows: [] as PolicyRow[] }
+    const { service, execute } = makeService('test:first', table)
+    const em = makeUnitOfWork(execute)
+    await service.getEncryptedFieldNames('test:first', tenantId, organizationId, { em })
+    table.rows.push({ entity_id: 'test:second', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] })
+
+    const payload = await service.encryptEntityPayload('test:second', { secret: 'value' }, tenantId, organizationId, { em })
+    expect(decryptWithAesGcm(String(payload.secret), fixedKey)).toBe('value')
   })
 
   it('keeps memos of different EntityManagers and transactions independent', async () => {

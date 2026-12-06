@@ -1025,7 +1025,7 @@ export class TenantDataEncryptionService {
     return resolveMemoizedEncryptionPolicy(
       cacheKey(key),
       lookupEm,
-      (memoized) => memoized ? this.loadPolicy(key, lookupEm, memoOptions) : this.loadEntityPolicy(key, lookupEm),
+      (requestScoped) => requestScoped ? this.loadPolicy(key, lookupEm, memoOptions) : this.loadEntityPolicy(key, lookupEm),
       memoOptions,
     ).then((policy) => this.applyPolicyDefaults(key.entityId, policy))
   }
@@ -1148,7 +1148,7 @@ export class TenantDataEncryptionService {
     }
     return new Map(await Promise.all(distinctIds.map(async (entityId) => {
       const key = { entityId, tenantId: tenantId ?? null, organizationId: organizationId ?? null }
-      const rawPolicy = await resolveMemoizedEncryptionPolicy(cacheKey(key), lookupEm, (memoized) => memoized ? load(key) : loadBatched(key), memoOptions)
+      const rawPolicy = await resolveMemoizedEncryptionPolicy(cacheKey(key), lookupEm, (requestScoped) => requestScoped ? load(key) : loadBatched(key), memoOptions)
       const policy = this.applyPolicyDefaults(entityId, rawPolicy)
       return [entityId, policy.fields.map((rule) => rule.field)] as const
     })))
