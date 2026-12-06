@@ -238,6 +238,13 @@ describeWithPostgres('people sealed with the env fallback key during a Vault out
     }
     expect((vault?.requestCount() ?? 0) - requestsBeforeReads).toBeLessThanOrEqual(1)
 
+    const rejected = await PUT(request('PUT', { id: controlId, primaryEmail: null, cf_protected: null }))
+    expect(rejected.status).toBe(503)
+    await expect(rejected.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(await storedSealing(duringOutage, controlId)).toEqual({
+      displayName: 'vault', primaryEmail: 'vault', firstName: 'vault', protected: 'vault',
+    })
+
     vault?.setMode('up')
     const afterRecovery = await startAppProcess()
     expect(await readPersonDetail(outageId)).toEqual({
