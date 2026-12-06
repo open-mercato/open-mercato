@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { CycleCountWizardDialog } from '../CycleCountWizardDialog'
 
 const UUID_WAREHOUSE = '11111111-1111-4111-8111-111111111111'
@@ -14,7 +15,7 @@ const UUID_USER = '99999999-9999-4999-8999-999999999999'
 
 const REASON_PLACEHOLDER = 'Optional — leave empty to record “Cycle count”'
 
-const mockT = (_key: string, fallback: string) => fallback ?? _key
+const mockT = jest.fn((_key: string, fallback?: string) => fallback ?? _key)
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockT,
 }))
@@ -214,5 +215,110 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
 
     const nextReasonField = (await screen.findByPlaceholderText(REASON_PLACEHOLDER)) as HTMLTextAreaElement
     expect(nextReasonField.value).toBe('')
+  })
+})
+
+describe('CycleCountWizardDialog reference id per posted line (issue #11344)', () => {
+  const commit = () => fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+  const postedReferenceIds = () =>
+    (apiCall as jest.Mock).mock.calls
+      .filter(([url]) => url === '/api/wms/inventory/cycle-count')
+      .map(([, init]) => (JSON.parse((init as { body: string }).body) as { referenceId?: string }).referenceId)
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '0', movementId: null },
+      response: { ok: true, status: 200 },
+    })
+  })
+
+  it('keeps the reference id across a failed post and sends a new one for the next line', async () => {
+    ;(apiCall as jest.Mock).mockRejectedValueOnce(new Error('network'))
+    await advanceToReviewStep()
+    commit()
+    await waitFor(() => expect(postedReferenceIds()).toHaveLength(1))
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Commit & count next' }) as HTMLButtonElement).disabled).toBe(false),
+    )
+    commit()
+    await waitFor(() => expect(postedReferenceIds()).toHaveLength(2))
+
+    await screen.findByPlaceholderText('Select lot (optional)')
+    fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: UUID_VARIANT } })
+    fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: UUID_LOCATION } })
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled).toBe(false),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
+    await screen.findByPlaceholderText(REASON_PLACEHOLDER)
+    commit()
+    await waitFor(() => expect(postedReferenceIds()).toHaveLength(3))
+
+    const [failed, retried, nextLine] = postedReferenceIds()
+    expect(retried).toBe(failed)
+    expect(nextLine).not.toBe(retried)
+  })
+})
+
+async function advanceToReviewStepWithCount(countedQuantity: number): Promise<HTMLTextAreaElement> {
+  render(<CycleCountWizardDialog open onOpenChange={jest.fn()} access={access} />)
+
+  fireEvent.change(screen.getByPlaceholderText('Select warehouse'), {
+    target: { value: UUID_WAREHOUSE },
+  })
+  fireEvent.change(await screen.findByPlaceholderText('Select zone'), {
+    target: { value: UUID_ZONE },
+  })
+  await waitFor(() => expect(screen.getByDisplayValue('1')).toBeTruthy())
+  fireEvent.click(screen.getByRole('button', { name: 'Start counting' }))
+
+  await screen.findByPlaceholderText('Select lot (optional)')
+  fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), {
+    target: { value: UUID_VARIANT },
+  })
+  fireEvent.change(screen.getByPlaceholderText('Select location'), {
+    target: { value: UUID_LOCATION },
+  })
+  for (let i = 0; i < countedQuantity; i += 1) {
+    fireEvent.click(screen.getByRole('button', { name: 'Increase quantity' }))
+  }
+  await waitFor(() =>
+    expect(
+      (screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled,
+    ).toBe(false),
+  )
+  await act(async () => {
+    await Promise.resolve()
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
+
+  return (await screen.findByPlaceholderText(REASON_PLACEHOLDER)) as HTMLTextAreaElement
+}
+
+describe('CycleCountWizardDialog success flash (haxiorz review on PR #11441)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('reports the server adjustmentDelta from a replay, not the preview variance', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '2', movementId: 'movement-replayed' },
+      response: { ok: true, status: 200 },
+    })
+
+    await advanceToReviewStepWithCount(5)
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+
+    await waitFor(() =>
+      expect(mockT).toHaveBeenCalledWith(
+        'wms.backend.inventory.cycleCount.flash.success',
+        'Cycle count posted ({delta})',
+        { delta: '+2' },
+      ),
+    )
+    expect(flash).toHaveBeenCalledWith('Cycle count posted ({delta})', 'success')
   })
 })
