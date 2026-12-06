@@ -571,6 +571,15 @@ export function createDerivedKeyKmsService(secret: string): KmsService {
  * explicitly selected npm driver (see `./kms-driver`); otherwise the legacy Vault / derived-key /
  * disabled selection below applies unchanged.
  */
+const MISSING_VAULT_TOKEN_WARNING_KEY = Symbol.for('@open-mercato/shared/kms-missing-vault-token-warning')
+
+function warnMissingVaultTokenOnce(): void {
+  const state = globalThis as typeof globalThis & { [MISSING_VAULT_TOKEN_WARNING_KEY]?: boolean }
+  if (state[MISSING_VAULT_TOKEN_WARNING_KEY]) return
+  state[MISSING_VAULT_TOKEN_WARNING_KEY] = true
+  logger.warn('VAULT_ADDR is set but VAULT_TOKEN is empty: no tenant key can be written; the env fallback key is read-only')
+}
+
 export function createKmsService(): KmsService {
   const selected = getSelectedKmsDriverService()
   if (selected) return selected
@@ -582,9 +591,7 @@ export function createKmsService(): KmsService {
 
   if (isVaultAddressConfigured()) {
     if (fallback && derived) {
-      if (!primary.isConfigured()) {
-        logger.warn('VAULT_ADDR is set but VAULT_TOKEN is empty: no tenant key can be written; the env fallback key is read-only')
-      }
+      if (!primary.isConfigured()) warnMissingVaultTokenOnce()
       return new FallbackKmsService(primary, fallback, () => logDerivedKeyFallbackBanner(derived, 'vault+env-fallback'))
     }
     if (primary.isConfigured()) return primary
