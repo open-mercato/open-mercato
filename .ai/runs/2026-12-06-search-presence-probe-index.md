@@ -47,6 +47,8 @@ The probe runs through `em.getKysely()`, which is the pool outside a transaction
 
 ## Progress
 
+PR: #11830
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Force the index in the probe
