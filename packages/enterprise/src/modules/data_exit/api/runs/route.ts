@@ -10,7 +10,8 @@ import { buildRunListFilter } from '../../lib/access'
 import {
   apiError,
   authorizeScope,
-  listTenantOrganizationIds,
+  hasScopeFeatures,
+  resolveDataExitScopeAccess,
   resolveDataExitRequest,
   runDataExitGuards,
 } from '../../lib/apiContext'
@@ -45,8 +46,13 @@ export async function GET(req: Request) {
       getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.dispatch_failed' })
     }
   }
-  const organizationIds = ctx.access.tenantId ? await listTenantOrganizationIds(ctx.em, ctx.access.tenantId) : []
-  const accessFilter = buildRunListFilter(ctx.access, organizationIds)
+  let accessFilter = buildRunListFilter(ctx.access, [])
+  const tenantId = ctx.access.tenantId
+  if (!ctx.access.isSuperAdmin && tenantId) {
+    const { organizationIds, visibleOrganizationIds, tenantWide } = await resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.view'])
+    const allowedOrganizationIds = tenantWide ? null : [...visibleOrganizationIds]
+    accessFilter = buildRunListFilter({ ...ctx.access, allowedOrganizationIds }, organizationIds)
+  }
   const { page, pageSize, status, createdAfter } = parsed.data
   if (!accessFilter) return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 0, schedulerAvailable })
   const [runs, total] = await ctx.em.findAndCount(
@@ -82,6 +88,10 @@ export async function POST(req: Request) {
   })
   if (!guarded.ok) return guarded.response
   const input = dataExitCreateRunSchema.parse({ ...parsed.data, ...guarded.payload, ...authorized.scope })
+  if (input.mode === 'plain' && parsed.data.mode !== 'plain'
+    && !(await hasScopeFeatures(ctx, authorized.scope, ['data_exit.export_plain']))) {
+    return apiError('plain_forbidden', 403)
+  }
   let run: DataExitRun
   try {
     run = await createRunRecord(ctx.em, {

@@ -18,3 +18,8 @@ export function resolveDataExitConfig(env: NodeJS.ProcessEnv = process.env): Dat
     batchDelayMs: parseNumberWithDefault(env.OM_DATA_EXIT_BATCH_DELAY_MS, 0, { min: 0, integer: true }),
   }
 }
+
+export function retentionExpiry(run: { mode: 'plain' | 'encrypted' }, config: DataExitRuntimeConfig, finishedAt: Date): Date {
+  const ms = run.mode === 'plain' ? config.plainRetentionHours * 3_600_000 : config.retentionDays * 86_400_000
+  return new Date(finishedAt.getTime() + ms)
+}

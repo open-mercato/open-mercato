@@ -5,7 +5,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { z } from 'zod'
 import { DataExitPart } from '../../../../../data/entities'
 import { dataExitRunIdSchema } from '../../../../../data/validators'
-import { apiError, hasDataExitFeature, loadAccessibleRun, resolveDataExitRequest } from '../../../../../lib/apiContext'
+import { apiError, hasScopeFeatures, loadAccessibleRun, resolveDataExitRequest } from '../../../../../lib/apiContext'
 import { dataExitErrorSchema } from '../../../../../lib/apiSchemas'
 import { recordPartDownload } from '../../../../../lib/downloadAudit'
 import { createContainerPartStorage } from '../../../../../lib/runService'
@@ -30,13 +30,15 @@ export async function GET(req: Request, route: RouteContext) {
   const { ctx } = resolved
   const run = await loadAccessibleRun(ctx, params.id)
   if (!run) return apiError('not_found', 404)
-  if (run.mode === 'plain' && !(await hasDataExitFeature(ctx, 'data_exit.export_plain'))) return apiError('plain_forbidden', 403)
+  const scope = runScope(run)
+  if (!(await hasScopeFeatures(ctx, scope, ['data_exit.download']))) return apiError('forbidden', 403)
+  if (run.mode === 'plain' && !(await hasScopeFeatures(ctx, scope, ['data_exit.export_plain']))) return apiError('plain_forbidden', 403)
   const part = await ctx.em.findOne(DataExitPart, { runId: run.id, seq: seq.data })
   if (!part) return apiError('not_found', 404)
   if (part.deletedAt || run.status === 'expired') return apiError('part_expired', 410)
   let stream: Readable
   try {
-    stream = await createContainerPartStorage(ctx.container).open(runScope(run), part.storageKey)
+    stream = await createContainerPartStorage(ctx.container).open(scope, part.storageKey)
   } catch (error) {
     logger.error('Failed to open a data exit part', { err: error, runId: run.id, seq: part.seq })
     getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.download_failed' })
@@ -76,7 +78,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
         { status: 403, description: 'Missing data_exit.download', schema: dataExitErrorSchema },
         { status: 404, description: 'Run or part not found, or outside the caller access', schema: dataExitErrorSchema },
-        { status: 410, description: 'part_expired: retention ended and the part was deleted', schema: dataExitErrorSchema },
+        { status: 410, description: 'part_expired: retention ended and the part is unavailable', schema: dataExitErrorSchema },
         { status: 503, description: 'storage_unavailable', schema: dataExitErrorSchema },
       ],
     },

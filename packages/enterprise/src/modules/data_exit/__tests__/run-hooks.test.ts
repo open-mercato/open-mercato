@@ -4,6 +4,15 @@ jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', ()
   resolveNotificationService: () => ({ create: mockCreate }),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (key: string) => {
+      const dict: Record<string, string> = jest.requireActual('../i18n/pl.json')
+      return dict[key]
+    },
+  }),
+}))
+
 import type { DataExitRun } from '../data/entities'
 import { notifyRequester } from '../lib/notify'
 import { createRunHooks, type DataExitProgressService } from '../lib/runHooks'
@@ -48,7 +57,13 @@ describe('createRunHooks', () => {
     const run = makeRun({ estimate: { modules: [], totals: { records: 200, files: 0, bytes: 0 }, estimatedParts: 1, createdAt: '' } as never })
     await hooks.onStarted?.(run, false)
     expect(progress.createJob).toHaveBeenCalledWith(
-      expect.objectContaining({ jobType: 'data_exit.run.export', cancellable: true, totalCount: 200 }),
+      expect.objectContaining({
+        jobType: 'data_exit.run.export',
+        name: 'Eksport danych',
+        description: 'Eksport danych organizacji',
+        cancellable: true,
+        totalCount: 200,
+      }),
       { tenantId: TENANT, organizationId: ORG, userId: USER },
     )
     expect(progress.startJob).toHaveBeenCalledWith('job-1', { tenantId: TENANT, organizationId: ORG })
@@ -64,6 +79,16 @@ describe('createRunHooks', () => {
     await hooks.onStarted?.(makeRun({ progressJobId: 'job-9' }), true)
     expect(progress.createJob).not.toHaveBeenCalled()
     expect(progress.startJob).not.toHaveBeenCalled()
+  })
+
+  it('uses the translated tenant description for whole-tenant runs', async () => {
+    const progress = makeProgress()
+    const hooks = createRunHooks({ progress, emit: jest.fn(), saveProgressJobId: jest.fn() })
+    await hooks.onStarted?.(makeRun({ organizationId: null }), false)
+    expect(progress.createJob).toHaveBeenCalledWith(
+      expect.objectContaining({ description: 'Eksport danych tenanta' }),
+      { tenantId: TENANT, organizationId: null, userId: USER },
+    )
   })
 
   it('reports top-bar cancellation through onProgress', async () => {
@@ -99,16 +124,29 @@ describe('createRunHooks', () => {
 describe('notifyRequester', () => {
   beforeEach(() => mockCreate.mockReset())
 
-  it('notifies only the requester with ids and counts', async () => {
+  it.each(['completed', 'failed'] as const)('notifies only the requester of a %s run in their own scope', async (status) => {
+    const requesterScope = { tenantId: 'home-tenant', organizationId: 'home-organization' }
+    const execute = jest.fn(async () => [requesterScope])
     await notifyRequester(
-      'data_exit.run.completed',
-      { runId: 'run-1', tenantId: TENANT, organizationId: null, status: 'completed', requestedByUserId: USER, totals: { records: 5, files: 0, bytes: 0, parts: 2 } },
-      { resolve: jest.fn() as never },
+      `data_exit.run.${status}`,
+      { runId: 'run-1', tenantId: TENANT, organizationId: null, status, requestedByUserId: USER, totals: { records: 5, files: 0, bytes: 0, parts: 2 } },
+      { resolve: jest.fn(() => ({ getConnection: () => ({ execute }) })) as never },
     )
+    expect(execute).toHaveBeenCalledWith(expect.any(String), ['run-1', TENANT, null, USER])
     expect(mockCreate).toHaveBeenCalledWith(
       expect.objectContaining({ recipientUserId: USER, sourceEntityId: 'run-1', linkHref: '/backend/config/data-exit/run-1', bodyVariables: expect.objectContaining({ records: '5', parts: '2' }) }),
-      { tenantId: TENANT, organizationId: null },
+      requesterScope,
     )
+  })
+
+  it('skips runs with no active requester in the persisted run', async () => {
+    const execute = jest.fn(async () => [])
+    await notifyRequester(
+      'data_exit.run.failed',
+      { runId: 'run-1', tenantId: TENANT, organizationId: ORG, status: 'failed', requestedByUserId: USER },
+      { resolve: jest.fn(() => ({ getConnection: () => ({ execute }) })) as never },
+    )
+    expect(mockCreate).not.toHaveBeenCalled()
   })
 
   it('skips CLI runs without a requester', async () => {

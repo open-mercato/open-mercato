@@ -103,20 +103,28 @@ function expirePorts(overrides: Partial<ExpirePorts> = {}) {
     ]),
     removeStored: jest.fn(async () => undefined),
     markPartDeleted: jest.fn(async () => undefined),
-    markExpired: jest.fn(async () => undefined),
+    claimExpiration: jest.fn(async () => true),
     onError: jest.fn(),
     ...overrides,
   }
 }
 
 describe('expireRuns', () => {
-  it('deletes every stored part and marks the run expired', async () => {
+  it('claims expiration before deleting stored parts', async () => {
     const ports = expirePorts()
     const result = await expireRuns(ports, NOW)
     expect(ports.removeStored).toHaveBeenCalledWith({ tenantId: TENANT, organizationId: null }, 'k1')
     expect(ports.markPartDeleted.mock.calls.map((call) => call[0])).toEqual(['p1', 'p2'])
-    expect(ports.markExpired).toHaveBeenCalledWith('r1', NOW)
+    expect(ports.claimExpiration).toHaveBeenCalledWith(run('r1', { status: 'completed' }), NOW)
+    expect(ports.claimExpiration.mock.invocationCallOrder[0]).toBeLessThan(ports.removeStored.mock.invocationCallOrder[0])
     expect(result).toEqual({ expired: 1, partsDeleted: 2, failed: 0 })
+  })
+
+  it('skips destructive work when the expiry candidate has changed', async () => {
+    const ports = expirePorts({ claimExpiration: jest.fn(async () => false) })
+    await expect(expireRuns(ports, NOW)).resolves.toEqual({ expired: 0, partsDeleted: 0, failed: 0 })
+    expect(ports.listLiveParts).not.toHaveBeenCalled()
+    expect(ports.removeStored).not.toHaveBeenCalled()
   })
 
   it('keeps the run for the next sweep when a part cannot be deleted', async () => {
@@ -127,7 +135,6 @@ describe('expireRuns', () => {
     })
     const result = await expireRuns(ports, NOW)
     expect(ports.markPartDeleted.mock.calls.map((call) => call[0])).toEqual(['p1'])
-    expect(ports.markExpired).not.toHaveBeenCalled()
     expect(ports.onError).toHaveBeenCalledWith(expect.any(Error), 'r1')
     expect(result).toEqual({ expired: 0, partsDeleted: 1, failed: 1 })
   })

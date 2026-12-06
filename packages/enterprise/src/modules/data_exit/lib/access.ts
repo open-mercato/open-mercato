@@ -14,6 +14,7 @@ export function hasAccessToAllOrganizations(
   tenantOrganizationIds: readonly string[],
 ): boolean {
   if (ctx.isSuperAdmin || ctx.allowedOrganizationIds === null) return true
+  if (ctx.allowedOrganizationIds.length === 0) return false
   const allowed = new Set(ctx.allowedOrganizationIds)
   return tenantOrganizationIds.every((organizationId) => allowed.has(organizationId))
 }
@@ -38,8 +39,14 @@ export function buildRunListFilter(
   if (ctx.isSuperAdmin) return {}
   if (!ctx.tenantId) return null
   const allOrganizations = hasAccessToAllOrganizations(ctx, tenantOrganizationIds)
-  if (allOrganizations) return { tenantId: ctx.tenantId }
-  const organizationIds = ctx.allowedOrganizationIds ?? []
+  const allowedIds = ctx.allowedOrganizationIds === null ? null : new Set(ctx.allowedOrganizationIds)
+  const organizationIds = tenantOrganizationIds.filter((id) => !allowedIds || allowedIds.has(id))
+  if (allOrganizations) {
+    return {
+      tenantId: ctx.tenantId,
+      $or: [{ organizationId: null }, { organizationId: { $in: organizationIds } }],
+    }
+  }
   if (organizationIds.length === 0) return null
   return { tenantId: ctx.tenantId, organizationId: { $in: organizationIds } }
 }

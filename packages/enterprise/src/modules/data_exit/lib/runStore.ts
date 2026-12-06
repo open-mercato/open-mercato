@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { DataExitPart, DataExitPartFile, DataExitRun, DataExitRunItem } from '../data/entities'
+import { resolveDataExitConfig, retentionExpiry } from './config'
 import { DATA_EXIT_ACTIVE_STATUSES, type DataExitRunStatus } from './constants'
 import type { ManifestFileChunk, ManifestPartRef } from './manifest'
 import type { DataExitPlan } from './planner'
@@ -375,6 +376,7 @@ export async function requestCancel(em: EntityManager, run: DataExitRun, now: Da
     if (current.status === 'scheduled' || current.status === 'queued') {
       current.status = 'cancelled'
       current.finishedAt = now
+      current.retentionExpiresAt = retentionExpiry(current, resolveDataExitConfig(), now)
       current.resumable = true
       current.cancelRequested = true
     } else if (current.status === 'running') {

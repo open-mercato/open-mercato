@@ -31,7 +31,12 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (name === 'rbacService') {
         return {
           loadAcl: async () => ({ isSuperAdmin: false, features: [], organizations: [ORG_A] }),
-          userHasAllFeatures: async (_user: string, required: string[]) => required.every((feature) => grantedFeatures.includes(feature)),
+          resolveFeatureOrganizationAccess: async (_user: string, required: readonly string[]) => ({
+            unrestricted: false,
+            filterOrganizationIds: (candidates: readonly { id: string }[]) => required.every((feature) => grantedFeatures.includes(feature))
+              ? candidates.map(({ id }) => id)
+              : [],
+          }),
         }
       }
       if (name === 'actionLogService') return { log: mockLog }

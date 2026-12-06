@@ -5,6 +5,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import * as telemetry from '@open-mercato/shared/lib/telemetry/runtime'
 import type { DataExitContext, DataExitStrategy } from '@open-mercato/shared/modules/data-exit'
+import { DATA_EXIT_BATCH_SIZE } from '../lib/constants'
 import { buildDataExitPlan } from '../lib/planner'
 import { executeDataExit, type ExecutorCheckpoint, type ExecutorDeps } from '../lib/runExecutor'
 import type { SealedPart } from '../lib/zipPartWriter'
@@ -214,6 +215,46 @@ describe('executeDataExit', () => {
     )
     expect(result.status).toBe('cancelled')
     expect(result.manifest).toBeNull()
+  })
+
+  it('preserves counters and cursor when cancelling with a buffered table batch', async () => {
+    const db = makeDatabase()
+    for (let index = 2601; index <= 3800; index++) {
+      db.notes.push({ id: uuid(index), tenant_id: TENANT, body: 'small note' })
+    }
+    const expected = db.notes.filter((row) => row.tenant_id === TENANT)
+    for (const row of expected.slice(0, 2 * DATA_EXIT_BATCH_SIZE)) row.body = 'x'.repeat(9000)
+    const plan = buildDataExitPlan({ tables, declarations: [], scope, moduleIds: ['notes'] })
+    const sealed: SealedPart[] = []
+    const input = {
+      runId: 'run-buffered', scope, mode: 'encrypted' as const, includeFiles: false,
+      partSizeBytes: 64 * 1024, plan, workspaceDir: workspace,
+    }
+    let checkpoint: ExecutorCheckpoint | null = null
+    let checks = 0
+    const storePart = baseDeps(db, sealed).onSeal
+    const cancelled = await executeDataExit(input, baseDeps(db, sealed, {
+      isCancelled: async () => {
+        if (++checks !== 4) return false
+        expect(sealed).toHaveLength(1)
+        return true
+      },
+      onSeal: async (part, state) => {
+        await storePart(part, state)
+        checkpoint = state
+      },
+    }))
+    expect(cancelled.status).toBe('cancelled')
+    expect(cancelled.totals.records).toBe(3 * DATA_EXIT_BATCH_SIZE)
+    expect(sealed.length).toBeGreaterThan(1)
+    expect(checkpoint).toMatchObject({ items: cancelled.items })
+    if (!checkpoint) throw new Error('[internal] Expected a cancellation checkpoint')
+
+    const resumed = await executeDataExit({ ...input, resume: checkpoint }, baseDeps(db, sealed))
+    const { notes } = collectRows(sealed)
+    expect(notes.sort()).toEqual(expected.map((row) => String(row.id)).sort())
+    expect(resumed.totals.records).toBe(expected.length)
+    expect(resumed.manifest?.modules).toMatchObject([{ rows: expected.length }])
   })
 
   it.each([2, 3])('recovers all files when seal %i fails in a multi-file strategy', async (failAt) => {

@@ -304,7 +304,10 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
             await deps.onProgress?.(progress(), states)
             if (batch.done) break
             if (deps.batchDelayMs) await sleep(deps.batchDelayMs)
-            if (await checkCancelled()) break
+            if (await checkCancelled()) {
+              await flushChunk(index, item, file, chunk, cursor)
+              break
+            }
           }
         } else {
           const ctx = deps.strategyContext(item, state.cursor, controller.signal)

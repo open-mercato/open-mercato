@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { DataExitRun } from '../data/entities'
@@ -78,11 +79,14 @@ export function createRunHooks(deps: RunHookDeps): RunWorkerHooks {
           let jobId = existing && ACTIVE_JOB_STATUSES.has(existing.status) ? existing.id : null
           if (!jobId) {
             const estimated = run.estimate?.totals?.records
+            const { translate } = await resolveTranslations()
             const job = await deps.progress.createJob(
               {
                 jobType: DATA_EXIT_PROGRESS_JOB_TYPE,
-                name: 'Data exit',
-                description: run.organizationId ? 'Organization data export' : 'Tenant data export',
+                name: translate('data_exit.progress.name', 'Data exit'),
+                description: run.organizationId
+                  ? translate('data_exit.progress.organization', 'Organization data export')
+                  : translate('data_exit.progress.tenant', 'Tenant data export'),
                 totalCount: estimated && estimated > 0 ? estimated : undefined,
                 cancellable: true,
                 meta: { runId: run.id, mode: run.mode },

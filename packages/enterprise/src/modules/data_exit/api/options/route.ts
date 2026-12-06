@@ -3,13 +3,12 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   apiError,
-  hasDataExitFeature,
   listTenantOrganizations,
   listTenants,
+  resolveDataExitScopeAccess,
   resolveDataExitRequest,
-  type NamedRef,
 } from '../../lib/apiContext'
-import { hasAccessToAllOrganizations, resolveTargetTenantId } from '../../lib/access'
+import { resolveTargetTenantId } from '../../lib/access'
 import { dataExitErrorSchema } from '../../lib/apiSchemas'
 import { resolveDataExitConfig } from '../../lib/config'
 import {
@@ -31,27 +30,28 @@ export async function GET(req: Request) {
   const requestedTenantId = new URL(req.url).searchParams.get('tenantId')
   const tenantId = resolveTargetTenantId(requestedTenantId, ctx.access)
   if (!tenantId) return apiError(requestedTenantId ? 'forbidden' : 'tenant_required', requestedTenantId ? 403 : 400)
-  const [exportOrganization, exportTenant, exportPlain, download] = await Promise.all(
-    ['data_exit.export_organization', 'data_exit.export_tenant', 'data_exit.export_plain', 'data_exit.download'].map((feature) =>
-      hasDataExitFeature(ctx, feature),
-    ),
-  )
-  const organizations = await listTenantOrganizations(ctx.em, tenantId)
-  const allowed = ctx.access.allowedOrganizationIds
-  const visible: NamedRef[] =
-    ctx.access.isSuperAdmin || allowed === null ? organizations : organizations.filter((organization) => allowed.includes(organization.id))
-  const tenants = ctx.access.isSuperAdmin ? await listTenants(ctx.em) : []
+  const [organizations, view, organizationExport, tenantExport, plain, download, tenants] = await Promise.all([
+    listTenantOrganizations(ctx, tenantId),
+    resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.view']),
+    resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.view', 'data_exit.export_organization']),
+    resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.view', 'data_exit.export_tenant']),
+    resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.export_plain']),
+    resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.view', 'data_exit.download']),
+    ctx.access.isSuperAdmin ? listTenants(ctx.em) : [],
+  ])
+  const visible = organizations.filter(({ id, archived }) => !archived && view.visibleOrganizationIds.has(id))
+  const exportable = visible.filter(({ id }) => organizationExport.visibleOrganizationIds.has(id))
   const config = resolveDataExitConfig()
   return NextResponse.json({
     tenantId,
     isSuperAdmin: ctx.access.isSuperAdmin,
     tenants,
-    organizations: visible,
+    organizations: visible.map(({ id, name }) => ({ id, name })),
     capabilities: {
-      exportOrganization,
-      exportTenant: exportTenant && hasAccessToAllOrganizations(ctx.access, organizations.map((organization) => organization.id)),
-      exportPlain,
-      download,
+      exportOrganization: exportable.length > 0,
+      exportTenant: tenantExport.tenantWide,
+      exportPlain: (tenantExport.tenantWide && plain.tenantWide) || exportable.some(({ id }) => plain.visibleOrganizationIds.has(id)),
+      download: download.tenantWide || download.visibleOrganizationIds.size > 0,
     },
     modules: getModules()
       .map((module) => module.id)

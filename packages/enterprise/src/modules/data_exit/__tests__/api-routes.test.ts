@@ -33,11 +33,15 @@ const RUN_ID = '55555555-5555-4555-8555-555555555555'
 type Acl = { isSuperAdmin: boolean; features: string[]; organizations: string[] | null }
 let acl: Acl
 let storedRun: Record<string, unknown> | null
+let archivedOrganizationIds: string[]
+let organizationFeatures: Record<string, string[]>
 
 const em = {
   fork: () => em,
   getConnection: () => ({
-    execute: async (_sql: string, params: unknown[]) => (params[0] === TENANT ? [{ id: ORG_A }, { id: ORG_B }] : []),
+    execute: async (_sql: string, params: unknown[]) => params[0] === TENANT
+      ? [ORG_A, ORG_B].map((id) => ({ id, archived: archivedOrganizationIds.includes(id) }))
+      : [],
   }),
   findOne: jest.fn(async () => storedRun),
   findAndCount: jest.fn(async () => [[], 0]),
@@ -49,6 +53,13 @@ const rbacService = {
   getGrantedFeatures: async () => acl.features,
   userHasAllFeatures: async (_user: string, required: string[]) =>
     acl.isSuperAdmin || required.every((feature) => acl.features.includes(feature) || acl.features.includes('data_exit.*')),
+  resolveFeatureOrganizationAccess: async (_user: string, required: readonly string[]) => ({
+    unrestricted: acl.isSuperAdmin,
+    filterOrganizationIds: (candidates: readonly { id: string }[]) => candidates.filter(({ id }) => {
+      const features = organizationFeatures[id] ?? acl.features
+      return acl.isSuperAdmin || required.every((feature) => features.includes(feature) || features.includes('data_exit.*'))
+    }).map(({ id }) => id),
+  }),
 }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -91,6 +102,8 @@ beforeEach(() => {
   mockAuth.mockResolvedValue({ sub: USER, tenantId: TENANT, orgId: ORG_A })
   acl = { isSuperAdmin: false, features: ['data_exit.view', 'data_exit.export_organization'], organizations: [ORG_A] }
   storedRun = null
+  archivedOrganizationIds = []
+  organizationFeatures = {}
   mockGuards.length = 0
   mockCreateRunRecord.mockReset()
   mockEnqueue.mockClear()
@@ -125,6 +138,27 @@ describe('POST /api/data_exit/runs', () => {
     const response = await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_A, mode: 'plain' }))
     expect(response.status).toBe(403)
     await expect(response.json()).resolves.toEqual(expect.objectContaining({ code: 'plain_forbidden' }))
+    expect(mockCreateRunRecord).not.toHaveBeenCalled()
+  })
+
+  it('checks export_plain when a mutation guard changes the mode', async () => {
+    mockGuards.push({
+      id: 'test.mode',
+      targetEntity: 'data_exit.*',
+      operations: ['create'],
+      validate: async () => ({ ok: true, modifiedPayload: { mode: 'plain' } }),
+    })
+    const response = await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_A }))
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual(expect.objectContaining({ code: 'plain_forbidden' }))
+    expect(mockCreateRunRecord).not.toHaveBeenCalled()
+  })
+
+  it('checks tenant export permission across every organization', async () => {
+    acl = { isSuperAdmin: false, features: ['data_exit.*'], organizations: [ORG_A, ORG_B] }
+    organizationFeatures[ORG_B] = ['data_exit.view']
+    const response = await createRun(postRequest('http://x/api/data_exit/runs', {}))
+    expect(response.status).toBe(403)
     expect(mockCreateRunRecord).not.toHaveBeenCalled()
   })
 
@@ -217,6 +251,13 @@ describe('run record access', () => {
       expect.objectContaining({ tenantId: TENANT, organizationId: { $in: [ORG_A] } }),
       expect.anything(),
     )
+  })
+
+  it('counts archived organizations when checking access to a tenant-scope run', async () => {
+    archivedOrganizationIds = [ORG_B]
+    storedRun = makeRun({ organizationId: null })
+    const response = await getRun(new Request(`http://x/api/data_exit/runs/${RUN_ID}`), { params: Promise.resolve({ id: RUN_ID }) })
+    expect(response.status).toBe(404)
   })
 })
 

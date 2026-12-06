@@ -34,6 +34,7 @@ export async function createScopedUser(
   organization: { id: string; tenantId: string },
   features: string[],
   cleanup: Array<() => Promise<unknown>>,
+  additionalRoles: string[] = [],
 ): Promise<string> {
   const roleName = `qa-data-exit-${randomUUID()}`
   const email = `${roleName}@example.com`
@@ -41,7 +42,9 @@ export async function createScopedUser(
   const roleId = await createRoleFixture(request, superToken, { name: roleName, tenantId: organization.tenantId })
   cleanup.unshift(() => deleteRoleIfExists(request, superToken, roleId))
   await setRoleAclFeatures(request, superToken, { roleId, features, organizations: [organization.id] })
-  const userId = await createUserFixture(request, superToken, { email, password, organizationId: organization.id, roles: [roleName] })
+  const userId = await createUserFixture(request, superToken, {
+    email, password, organizationId: organization.id, roles: [roleId, ...additionalRoles],
+  })
   cleanup.unshift(() => deleteUserIfExists(request, superToken, userId))
   return getAuthToken(request, email, password)
 }

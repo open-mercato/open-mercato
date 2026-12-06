@@ -49,7 +49,7 @@ describe('parseExportArgs', () => {
 describe('local output directory', () => {
   let root: string
   beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'dx-local-'))
+    root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'dx-local-'))
   })
   afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true })
@@ -73,7 +73,36 @@ describe('local output directory', () => {
     fs.writeFileSync(path.join(full, 'x'), 'x')
     await expect(prepareFreshOutputDir(full)).rejects.toThrow('must be empty')
     const link = path.join(root, 'link')
-    fs.symlinkSync(full, link)
+    fs.symlinkSync(full, link, process.platform === 'win32' ? 'junction' : 'dir')
     await expect(prepareFreshOutputDir(link)).rejects.toThrow('symbolic link')
+  })
+
+  it('refuses linked ancestors before creating or using an output directory', async () => {
+    const parent = path.join(root, 'parent')
+    const link = path.join(root, 'linked-parent')
+    fs.mkdirSync(parent)
+    fs.symlinkSync(parent, link, process.platform === 'win32' ? 'junction' : 'dir')
+    const output = path.join(link, 'out')
+
+    await expect(prepareFreshOutputDir(output)).rejects.toThrow('symbolic link')
+    expect(fs.readdirSync(parent)).toEqual([])
+
+    const actualOutput = path.join(parent, 'out')
+    fs.mkdirSync(actualOutput)
+    await expect(prepareFreshOutputDir(output)).rejects.toThrow('symbolic link')
+    const source = path.join(root, 'tmp.zip')
+    fs.writeFileSync(source, 'zip')
+    await expect(moveIntoOutputDir(source, output, 'part-0001.zip')).rejects.toThrow('symbolic link')
+    expect(fs.readdirSync(actualOutput)).toEqual([])
+    expect(fs.readFileSync(source, 'utf8')).toBe('zip')
+  })
+
+  it('requires the archive name to be a single path component', async () => {
+    const dir = await prepareFreshOutputDir(path.join(root, 'out'))
+    const source = path.join(root, 'tmp.zip')
+    fs.writeFileSync(source, 'zip')
+    await expect(moveIntoOutputDir(source, dir, path.join('nested', 'part-0001.zip'))).rejects.toThrow('must be a basename')
+    expect(fs.readdirSync(dir)).toEqual([])
+    expect(fs.readFileSync(source, 'utf8')).toBe('zip')
   })
 })

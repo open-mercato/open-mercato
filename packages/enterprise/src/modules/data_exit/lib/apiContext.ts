@@ -9,7 +9,6 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { DataExitRun } from '../data/entities'
 import {
   canAccessRunScope,
-  hasAccessToAllOrganizations,
   resolveTargetTenantId,
   type DataExitAccessContext,
 } from './access'
@@ -22,7 +21,14 @@ type RbacLike = {
     features: string[]
     organizations: string[] | null
   }>
-  userHasAllFeatures(userId: string, required: string[], scope: { tenantId: string | null; organizationId: string | null }): Promise<boolean>
+  resolveFeatureOrganizationAccess(
+    userId: string,
+    required: readonly string[],
+    scope: { tenantId: string },
+  ): Promise<{
+    unrestricted: boolean
+    filterOrganizationIds(organizations: readonly TenantOrganization[]): string[]
+  }>
 }
 
 export type DataExitRequestContext = {
@@ -31,6 +37,7 @@ export type DataExitRequestContext = {
   em: EntityManager
   rbac: RbacLike
   access: DataExitAccessContext
+  organizations: Map<string, Promise<TenantOrganization[]>>
 }
 
 export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
@@ -46,7 +53,7 @@ export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
   not_resumable: 'This data exit cannot be resumed.',
   validation_failed: 'Check the highlighted fields.',
   estimate_failed: 'The dry run failed. Try again later.',
-  part_expired: 'This archive part expired and was deleted.',
+  part_expired: 'This archive part expired and is no longer available.',
   storage_unavailable: 'The archive storage is unavailable. Try again later.',
 }
 
@@ -64,7 +71,8 @@ export async function resolveDataExitRequest(
   const container = (getRequestScopeContainer() ?? await createRequestContainer()) as AwilixContainer
   const rbac = container.resolve('rbacService') as RbacLike
   const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
-  if (!auth.tenantId && !acl.isSuperAdmin) return { ok: false, response: await apiError('tenant_required', 400) }
+  const isSuperAdmin = acl.isSuperAdmin && !auth.isApiKey
+  if (!auth.tenantId && !isSuperAdmin) return { ok: false, response: await apiError('tenant_required', 400) }
   const em = container.resolve<EntityManager>('em')
   return {
     ok: true,
@@ -73,32 +81,25 @@ export async function resolveDataExitRequest(
       container,
       em,
       rbac,
-      access: { tenantId: auth.tenantId ?? null, isSuperAdmin: acl.isSuperAdmin, allowedOrganizationIds: acl.organizations },
+      access: { tenantId: auth.tenantId ?? null, isSuperAdmin, allowedOrganizationIds: acl.organizations },
+      organizations: new Map(),
     },
   }
 }
 
-export async function hasDataExitFeature(ctx: DataExitRequestContext, feature: string): Promise<boolean> {
-  return ctx.rbac.userHasAllFeatures(ctx.auth.sub, [feature], {
-    tenantId: ctx.auth.tenantId ?? null,
-    organizationId: ctx.auth.orgId ?? null,
-  })
-}
+type NamedRef = { id: string; name: string }
 
-export type NamedRef = { id: string; name: string }
+type TenantOrganization = NamedRef & { ancestorIds: string[]; archived: boolean }
 
-export async function listTenantOrganizations(em: EntityManager, tenantId: string): Promise<NamedRef[]> {
-  const rows = (await em
-    .getConnection()
-    .execute('select id, name from organizations where tenant_id = ? and deleted_at is null order by name asc', [tenantId])) as Array<{
-    id: string
-    name: string | null
-  }>
-  return rows.map((row) => ({ id: String(row.id), name: String(row.name ?? row.id) }))
-}
-
-export async function listTenantOrganizationIds(em: EntityManager, tenantId: string): Promise<string[]> {
-  return (await listTenantOrganizations(em, tenantId)).map((organization) => organization.id)
+export function listTenantOrganizations(ctx: DataExitRequestContext, tenantId: string): Promise<TenantOrganization[]> {
+  const cached = ctx.organizations.get(tenantId)
+  if (cached) return cached
+  const load = ctx.em.getConnection().execute<TenantOrganization[]>(
+    'select id, name, ancestor_ids as "ancestorIds", deleted_at is not null as archived from organizations where tenant_id = ? order by name asc',
+    [tenantId],
+  )
+  ctx.organizations.set(tenantId, load)
+  return load
 }
 
 export async function listTenants(em: EntityManager): Promise<NamedRef[]> {
@@ -118,6 +119,41 @@ async function tenantExists(em: EntityManager, tenantId: string): Promise<boolea
 export type ScopeRequest = { tenantId?: string | null; organizationId?: string | null; mode?: 'encrypted' | 'plain' }
 export type AuthorizedScope = { tenantId: string; organizationId: string | null }
 
+export async function resolveDataExitScopeAccess(
+  ctx: DataExitRequestContext,
+  tenantId: string,
+  features: readonly string[],
+) {
+  if (resolveTargetTenantId(tenantId, ctx.access) !== tenantId) {
+    return { organizationIds: [], visibleOrganizationIds: new Set<string>(), tenantWide: false }
+  }
+  const [organizations, featureAccess] = await Promise.all([
+    listTenantOrganizations(ctx, tenantId),
+    ctx.rbac.resolveFeatureOrganizationAccess(ctx.auth.sub, features, { tenantId }),
+  ])
+  const organizationIds = organizations.map(({ id }) => id)
+  const allowedIds = ctx.access.isSuperAdmin || ctx.access.allowedOrganizationIds === null
+    ? null
+    : new Set(ctx.access.allowedOrganizationIds)
+  const visibleOrganizationIds = new Set(featureAccess.filterOrganizationIds(organizations).filter(
+    (organizationId) => allowedIds === null || allowedIds.has(organizationId),
+  ))
+  const coversInventory = organizationIds.length > 0
+    ? organizationIds.every((id) => visibleOrganizationIds.has(id))
+    : featureAccess.unrestricted && ctx.access.allowedOrganizationIds === null
+  const tenantWide = coversInventory && canAccessRunScope({ tenantId }, ctx.access, organizationIds)
+  return { organizationIds, visibleOrganizationIds, tenantWide }
+}
+
+export async function hasScopeFeatures(
+  ctx: DataExitRequestContext,
+  scope: AuthorizedScope,
+  features: readonly string[],
+): Promise<boolean> {
+  const access = await resolveDataExitScopeAccess(ctx, scope.tenantId, features)
+  return scope.organizationId ? access.visibleOrganizationIds.has(scope.organizationId) : access.tenantWide
+}
+
 export async function authorizeScope(
   ctx: DataExitRequestContext,
   request: ScopeRequest,
@@ -127,28 +163,34 @@ export async function authorizeScope(
   if (tenantId !== ctx.auth.tenantId && !(await tenantExists(ctx.em, tenantId))) {
     return { ok: false, response: await apiError('tenant_not_found', 404) }
   }
-  const organizationIds = await listTenantOrganizationIds(ctx.em, tenantId)
   const organizationId = request.organizationId ?? null
+  const scope = { tenantId, organizationId }
   if (organizationId) {
-    if (!organizationIds.includes(organizationId)) return { ok: false, response: await apiError('organization_not_found', 404) }
-    const allowed = ctx.access.isSuperAdmin || ctx.access.allowedOrganizationIds === null || ctx.access.allowedOrganizationIds.includes(organizationId)
-    if (!allowed || !(await hasDataExitFeature(ctx, 'data_exit.export_organization'))) {
-      return { ok: false, response: await apiError('forbidden', 403) }
+    const organizations = await listTenantOrganizations(ctx, tenantId)
+    if (!organizations.some((organization) => organization.id === organizationId && !organization.archived)) {
+      return { ok: false, response: await apiError('organization_not_found', 404) }
     }
-  } else if (!hasAccessToAllOrganizations(ctx.access, organizationIds) || !(await hasDataExitFeature(ctx, 'data_exit.export_tenant'))) {
+  }
+  const exportFeature = organizationId ? 'data_exit.export_organization' : 'data_exit.export_tenant'
+  if (!(await hasScopeFeatures(ctx, scope, ['data_exit.view', exportFeature]))) {
     return { ok: false, response: await apiError('forbidden', 403) }
   }
-  if (request.mode === 'plain' && !(await hasDataExitFeature(ctx, 'data_exit.export_plain'))) {
+  if (request.mode === 'plain' && !(await hasScopeFeatures(ctx, scope, ['data_exit.export_plain']))) {
     return { ok: false, response: await apiError('plain_forbidden', 403) }
   }
-  return { ok: true, scope: { tenantId, organizationId } }
+  return { ok: true, scope }
 }
 
 export async function loadAccessibleRun(ctx: DataExitRequestContext, runId: string): Promise<DataExitRun | null> {
-  const run = await ctx.em.findOne(DataExitRun, { id: runId, deletedAt: null })
+  if (!ctx.access.isSuperAdmin && !ctx.access.tenantId) return null
+  const run = await ctx.em.findOne(DataExitRun, {
+    id: runId,
+    deletedAt: null,
+    ...(!ctx.access.isSuperAdmin && ctx.access.tenantId && { tenantId: ctx.access.tenantId }),
+  })
   if (!run) return null
-  const organizationIds = run.organizationId ? [] : await listTenantOrganizationIds(ctx.em, run.tenantId)
-  return canAccessRunScope(run, ctx.access, organizationIds) ? run : null
+  const scope = { tenantId: run.tenantId, organizationId: run.organizationId ?? null }
+  return await hasScopeFeatures(ctx, scope, ['data_exit.view']) ? run : null
 }
 
 export async function authorizeRunAction(
@@ -156,9 +198,9 @@ export async function authorizeRunAction(
   run: DataExitRun,
   action: 'cancel' | 'resume' = 'cancel',
 ): Promise<boolean> {
-  if (!(await hasDataExitFeature(ctx, run.organizationId ? 'data_exit.export_organization' : 'data_exit.export_tenant'))) return false
-  if (action === 'resume' && run.mode === 'plain') return hasDataExitFeature(ctx, 'data_exit.export_plain')
-  return true
+  const features = [run.organizationId ? 'data_exit.export_organization' : 'data_exit.export_tenant']
+  if (action === 'resume' && run.mode === 'plain') features.push('data_exit.export_plain')
+  return hasScopeFeatures(ctx, { tenantId: run.tenantId, organizationId: run.organizationId ?? null }, features)
 }
 
 export async function runDataExitGuards<T extends Record<string, unknown>>(

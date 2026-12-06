@@ -1,14 +1,13 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { DataExitPart, DataExitRun } from '../data/entities'
-import { resolveDataExitConfig } from './config'
+import { resolveDataExitConfig, retentionExpiry } from './config'
 import { DATA_EXIT_MAX_ATTEMPTS } from './constants'
 import { createRunLifecycleHooks, emitRunEvent } from './runHooks'
 import { createContainerPartStorage, enqueueDataExitRun } from './runService'
 import { DATA_EXIT_STALE_HEARTBEAT_MS, finalizeAbandonedRun } from './runStore'
-import { retentionExpiry } from './runWorker'
 import { dispatchDueRuns, expireRuns, type DispatchPorts, type ExpirePorts, type SweepRun } from './sweeps'
 
 const logger = createLogger('data_exit').child({ component: 'sweeps' })
@@ -76,12 +75,20 @@ export function createExpirePorts(container: AwilixContainer): ExpirePorts {
   const storage = createContainerPartStorage(container)
   return {
     async listExpired(now) {
-      const runs = await em.fork().find(
-        DataExitRun,
-        { status: { $in: [...TERMINAL_WITH_DATA] }, retentionExpiresAt: { $lte: now }, deletedAt: null },
-        { limit: SWEEP_BATCH, orderBy: { retentionExpiresAt: 'asc' } },
-      )
-      return runs.map(toSweepRun)
+      return em.execute<SweepRun[]>(`
+        select run.id, run.tenant_id as "tenantId", run.organization_id as "organizationId",
+               run.status, run.requested_by_user_id as "requestedByUserId", run.attempt
+        from data_exit_runs as run
+        where run.deleted_at is null and run.retention_expires_at <= ?
+          and (
+            run.status in (?, ?, ?, ?)
+            or (run.status = 'expired' and exists (
+              select 1 from data_exit_parts as part where part.run_id = run.id and part.deleted_at is null
+            ))
+          )
+        order by run.retention_expires_at asc
+        limit ?
+      `, [now, ...TERMINAL_WITH_DATA, SWEEP_BATCH])
     },
     async listLiveParts(runId) {
       const parts = await em.fork().find(DataExitPart, { runId, deletedAt: null }, { orderBy: { seq: 'asc' } })
@@ -95,14 +102,26 @@ export function createExpirePorts(container: AwilixContainer): ExpirePorts {
       part.deletedAt = now
       await fork.flush()
     },
-    async markExpired(runId, now) {
-      const fork = em.fork()
-      const run = await fork.findOne(DataExitRun, { id: runId })
-      if (!run) return
-      run.status = 'expired'
-      run.resumable = false
-      run.lastHeartbeatAt = now
-      await fork.flush()
+    async claimExpiration(candidate, now) {
+      return em.fork().transactional(async (tx) => {
+        const run = await tx.findOne(DataExitRun, {
+          id: candidate.id,
+          tenantId: candidate.tenantId,
+          organizationId: candidate.organizationId,
+          deletedAt: null,
+          retentionExpiresAt: { $lte: now },
+          status: { $in: [...TERMINAL_WITH_DATA, 'expired'] },
+        }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        if (!run) return false
+        if (run.status === 'expired') {
+          return Boolean(await tx.count(DataExitPart, { runId: run.id, deletedAt: null }))
+        }
+        run.status = 'expired'
+        run.resumable = false
+        run.lastHeartbeatAt = now
+        await tx.flush()
+        return true
+      })
     },
     onError(error, runId) {
       logger.warn('Failed to delete an expired data exit part', { err: error, runId })

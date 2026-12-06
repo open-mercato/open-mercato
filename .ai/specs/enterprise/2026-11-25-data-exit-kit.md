@@ -167,7 +167,7 @@ last part additionally:
 
 ### Expiry
 
-Completed/failed/cancelled runs get `retentionExpiresAt = finishedAt + OM_DATA_EXIT_RETENTION_DAYS` (default 7; **plain-mode runs use `OM_DATA_EXIT_PLAIN_RETENTION_HOURS`, default 48**). Worker `data_exit:expire` (daily) deletes parts from storage and marks the run `expired`; the row (no data) stays for audit.
+Completed/failed/cancelled runs get `retentionExpiresAt = finishedAt + OM_DATA_EXIT_RETENTION_DAYS` (default 7; **plain-mode runs use `OM_DATA_EXIT_PLAIN_RETENTION_HOURS`, default 48**). Worker `data_exit:expire` (daily) locks and marks the eligible run `expired` before deleting parts from storage. Resume and expiry serialize on the same row. The next sweep retries any remaining parts, and the run stays for audit.
 
 ### Access control (`acl.ts`)
 
@@ -198,7 +198,7 @@ Sensitive data: parts in `plain` mode contain decrypted PII. They are stored in 
 
 ## 📝 API Contracts
 
-All under `/api/data-exit`, `requireAuth`, per-method `requireFeatures`, zod-validated, `openApi` exported, writes through `runMutationGuards`. Tenant comes from the auth context except for superadmin-provided `tenantId`. **Record access:** every route that reads or acts on an existing run (list, detail, cancel, resume, download) filters by `run.tenant_id = auth.tenantId` and, for organization-scope runs, `run.organization_id ∈ caller's organization access`; tenant-scope runs additionally require access to all organizations. Only superadmin bypasses this filter. A run outside the caller's access returns 404.
+All under `/api/data-exit`, `requireAuth`, per-method `requireFeatures`, zod-validated, `openApi` exported, writes through `runMutationGuards`. Tenant comes from the auth context except for superadmin-provided `tenantId`. **Record access:** every route that reads or acts on an existing run (list, detail, cancel, resume, download) filters by `run.tenant_id = auth.tenantId` and, for organization-scope runs, `run.organization_id ∈ caller's organization access`; tenant-scope runs additionally require access to all organizations, including archived organizations that can have retained data. Features are evaluated in the target organization, and tenant-wide operations require the feature for every organization in that scope. A tenant with no organizations requires a tenant-wide grant. Only superadmin bypasses this filter. A run outside the caller's access returns 404.
 
 | Method & path | Feature | Request → Response |
 |---|---|---|
@@ -307,10 +307,12 @@ Clickable prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index
    - TC-DATAEXIT-001 verifies scoped dictionary rows and attachments in the downloaded ZIP.
    - TC-DATAEXIT-002 verifies API and menu access for a user without the export features.
    - TC-DATAEXIT-003 verifies dry-run totals and organization selection after switching tenants.
-   - TC-DATAEXIT-004 verifies encrypted-only access for a scoped exporter and refusal of foreign run detail, download, resume, and cancel.
+   - TC-DATAEXIT-004 verifies encrypted-only access for a scoped exporter, checks that grants stay with their organization, and denies tenant archives to a caller without access to archived organizations.
    - TC-DATAEXIT-005 exercises cancellation and resume.
    - TC-DATAEXIT-006 compares stored encrypted custom-field values with the values in plain exports.
    - TC-DATAEXIT-007 verifies a manual resume preserves a worker lease refreshed by a concurrent PostgreSQL transaction.
+   - TC-DATAEXIT-010 verifies completion notices use the requester’s notification scope for both cross-organization and cross-tenant targets.
+   - TC-DATAEXIT-011 verifies a resumed run survives stale expiry selection and retains the plain-mode deadline when cancelled while queued.
 
 ### Phase 5 — Module strategies & docs
 1. `entities`, `sales`, `attachments`, `audit_logs`, `query_index` declarations with tests.
@@ -336,3 +338,4 @@ Clickable prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index
 
 - 2026-12-06 — Clarified strategy cursor persistence across output files and expanded the integration coverage for export scope, tenant selection, and custom-field encryption.
 - 2026-12-06 — Accounted for ZIP control metadata in the part cap and serialized manual run transitions with worker lease updates.
+- 2026-12-06 — Bound export permissions to target scope, serialized expiry with resume, preserved buffered rows on cancellation, restored queued-cancellation retention, and corrected notification scope, progress translations, and CLI output validation.

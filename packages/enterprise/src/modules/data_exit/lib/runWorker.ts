@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import type { DataExitRun } from '../data/entities'
-import type { DataExitRuntimeConfig } from './config'
+import { retentionExpiry, type DataExitRuntimeConfig } from './config'
 import { DATA_EXIT_HEARTBEAT_INTERVAL_MS, DATA_EXIT_MAX_ATTEMPTS } from './constants'
 import type { PartStorage } from './partStorage'
 import type { DataExitPlan } from './planner'
@@ -19,6 +19,8 @@ import { DataExitError } from './tableJsonExporter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { SealedPart } from './zipPartWriter'
+
+export { retentionExpiry } from './config'
 
 const logger = createLogger('data_exit').child({ component: 'run-worker' })
 
@@ -80,11 +82,6 @@ export type RunWorkerDeps = {
 
 export function runScope(run: DataExitRun): DataExitScope {
   return { tenantId: run.tenantId, organizationId: run.organizationId ?? null }
-}
-
-export function retentionExpiry(run: DataExitRun, config: DataExitRuntimeConfig, finishedAt: Date): Date {
-  const ms = run.mode === 'plain' ? config.plainRetentionHours * 3_600_000 : config.retentionDays * 86_400_000
-  return new Date(finishedAt.getTime() + ms)
 }
 
 export function errorCodeOf(error: unknown): string {

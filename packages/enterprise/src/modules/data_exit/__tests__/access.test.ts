@@ -1,4 +1,4 @@
-import { buildRunListFilter, canAccessRunScope, resolveTargetTenantId, type DataExitAccessContext } from '../lib/access'
+import { buildRunListFilter, canAccessRunScope, hasAccessToAllOrganizations, resolveTargetTenantId, type DataExitAccessContext } from '../lib/access'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT = '22222222-2222-4222-8222-222222222222'
@@ -33,6 +33,10 @@ describe('canAccessRunScope', () => {
     expect(canAccessRunScope({ tenantId: TENANT }, ctx(), TENANT_ORGS)).toBe(true)
   })
 
+  it('fails closed for an explicit empty allowlist even when there are no organizations', () => {
+    expect(hasAccessToAllOrganizations(ctx({ allowedOrganizationIds: [] }), [])).toBe(false)
+  })
+
   it('lets superadmin see every run', () => {
     expect(canAccessRunScope({ tenantId: OTHER_TENANT }, ctx({ isSuperAdmin: true, tenantId: null }), [])).toBe(true)
   })
@@ -47,7 +51,10 @@ describe('buildRunListFilter', () => {
   })
 
   it('returns a tenant filter for callers with access to all organizations', () => {
-    expect(buildRunListFilter(ctx(), TENANT_ORGS)).toEqual({ tenantId: TENANT })
+    expect(buildRunListFilter(ctx(), TENANT_ORGS)).toEqual({
+      tenantId: TENANT,
+      $or: [{ organizationId: null }, { organizationId: { $in: TENANT_ORGS } }],
+    })
   })
 
   it('returns null when the caller has no tenant or no organizations', () => {
