@@ -111,6 +111,10 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, string> = {
     'OSS-only — cart.merge locks the TARGET cart aggregate, addressed by the buyer\'s own session token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
   'packages/core/src/modules/cart/api/current/undo-merge/route.ts':
     'OSS-only — cart.mergeUndo locks the cart aggregate, addressed by the buyer\'s own session token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
+  'packages/channel-teams/src/modules/channel_teams/api/link/confirm/route.ts':
+    'OSS-only / exempt — confirming a one-time token binds the caller\'s own Teams account link; a single-owner record, not a shared collaborative-edit surface. OSS floor retained.',
+  'packages/channel-teams/src/modules/channel_teams/api/me/route.ts':
+    'OSS-only / exempt — disconnect soft-deletes only the caller\'s own Teams account link; a single-owner record, not a shared collaborative-edit surface. OSS floor retained.',
 }
 
 // `enforceCommandOptimisticLock(` but NOT `enforceCommandOptimisticLockWithGuards(`.

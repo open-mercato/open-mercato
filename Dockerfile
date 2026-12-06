@@ -115,6 +115,7 @@ COPY packages/channel-ms365/package.json ./packages/channel-ms365/
 COPY packages/channel-resend/package.json ./packages/channel-resend/
 COPY packages/channel-ses/package.json ./packages/channel-ses/
 COPY packages/channel-smtp/package.json ./packages/channel-smtp/
+COPY packages/channel-teams/package.json ./packages/channel-teams/
 COPY packages/checkout/package.json ./packages/checkout/
 COPY packages/cli/package.json ./packages/cli/
 COPY packages/content/package.json ./packages/content/
@@ -270,6 +271,7 @@ COPY packages/channel-ms365/package.json ./packages/channel-ms365/
 COPY packages/channel-resend/package.json ./packages/channel-resend/
 COPY packages/channel-ses/package.json ./packages/channel-ses/
 COPY packages/channel-smtp/package.json ./packages/channel-smtp/
+COPY packages/channel-teams/package.json ./packages/channel-teams/
 COPY packages/checkout/package.json ./packages/checkout/
 COPY packages/cli/package.json ./packages/cli/
 COPY packages/content/package.json ./packages/content/
@@ -475,6 +477,7 @@ COPY --from=builder /app/packages/channel-ms365/package.json ./packages/channel-
 COPY --from=builder /app/packages/channel-resend/package.json ./packages/channel-resend/
 COPY --from=builder /app/packages/channel-ses/package.json ./packages/channel-ses/
 COPY --from=builder /app/packages/channel-smtp/package.json ./packages/channel-smtp/
+COPY --from=builder /app/packages/channel-teams/package.json ./packages/channel-teams/
 COPY --from=builder /app/packages/checkout/package.json ./packages/checkout/
 COPY --from=builder /app/packages/cli/package.json ./packages/cli/
 COPY --from=builder /app/packages/content/package.json ./packages/content/

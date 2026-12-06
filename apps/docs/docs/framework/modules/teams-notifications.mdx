@@ -1,0 +1,155 @@
+---
+title: Microsoft Teams Notifications
+description: Deliver notifications to Microsoft Teams personal chats through your own single-tenant Azure Bot. Admin setup, user linking, troubleshooting and environment variables.
+sidebar_label: Teams Notifications
+---
+
+# Microsoft Teams Notifications
+
+The `channel_teams` module (`@open-mercato/channel-teams`) adds the `teams` notification channel. Notifications arrive as cards in each user's personal chat with a bot that your organization owns.
+
+:::warning Not verified against a real Microsoft tenant
+The module is tested with unit tests and a fake Bot Connector. It has not been run against a real Microsoft tenant. Try it with a test user before rolling it out.
+:::
+
+## Requirements
+
+- An Azure subscription and rights to create an Azure Bot, in the Microsoft Entra tenant where your Teams users live.
+- A Teams administrator who can upload custom apps.
+- Open Mercato reachable from the internet over HTTPS.
+- Outbound HTTPS from the server to `login.microsoftonline.com`, `login.botframework.com` and the Bot Connector (`smba.trafficmanager.net`).
+- A running queue worker for the `teams-deliveries` queue.
+
+Government and sovereign clouds, group chats, team channels and Teams Store distribution are not supported.
+
+## Install the module
+
+In the monorepo the module is already registered. In a standalone app:
+
+```bash
+yarn add @open-mercato/channel-teams
+```
+
+Uncomment `{ id: 'channel_teams', from: '@open-mercato/channel-teams' }` in `src/modules.ts`, then:
+
+```bash
+yarn generate
+yarn db:migrate
+yarn mercato auth sync-role-acls
+```
+
+The last command grants the new features to existing roles: administrators get `channel_teams.view`, `channel_teams.configure` and `channel_teams.connect`; employees get `channel_teams.connect`.
+
+## Admin setup
+
+### 1. Create a single-tenant Azure Bot
+
+1. In the Azure portal, select **Create a resource**, find **Azure Bot** and select **Create**.
+2. Under **Microsoft App ID**, choose the single-tenant app type.
+3. Select **Review + create**, then **Create**.
+4. Open the resource, go to **Settings** > **Configuration** and select **Manage Password** next to **Microsoft App ID**.
+5. On the app registration, record the **Application (client) ID** and **Directory (tenant) ID** from **Overview**.
+6. Under **Certificates & secrets** > **Client secrets**, select **New client secret** and copy its value.
+
+Microsoft's walkthrough: [Provision agent resources in Azure Bot Service using client secret](https://learn.microsoft.com/en-us/microsoft-365/agents-sdk/azure-bot-create-single-secret).
+
+### 2. Save the credentials in Open Mercato
+
+Select the organization your users belong to, open **Integrations** > **Microsoft Teams**, and enter:
+
+| Field | Value |
+|---|---|
+| App (client) ID | Application (client) ID |
+| Client secret | The secret value |
+| Tenant ID | Directory (tenant) ID |
+| Public base URL override | Optional. `https://` address without a path, if the public address differs from the app's |
+| Bot display name | Optional, up to 30 characters. Defaults to "Open Mercato" |
+
+Turn on **Enabled** for the integration and run the health check. `healthy` means Entra issued a token for these credentials. The integration ships disabled, and while it is disabled the bot endpoint answers 401, users cannot confirm a link or send a test message, and nothing is delivered. The **Teams bot setup** section and the user's connect dialog both say when it is off. You can download the app package before enabling it.
+
+Configuration is per organization. Users connect within their own organization.
+
+### 3. Set the messaging endpoint
+
+Copy the **Messaging endpoint** from the **Teams bot setup** section of the integration page. It has this form:
+
+```
+https://<your-host>/api/channel_teams/bot/<tenantId>/<organizationId>
+```
+
+In the Azure Bot, go to **Settings** > **Configuration**, paste it into **Messaging endpoint** and save.
+
+### 4. Enable the Teams channel on the bot
+
+In the Azure Bot, go to **Settings** > **Channels**, select **Microsoft Teams** and complete the options.
+
+### 5. Download and upload the Teams app
+
+1. On the integration page, select **Download app package** (`open-mercato-teams-app.zip`).
+2. In the Teams admin center, go to **Teams apps** > **Manage apps** and upload it with **Upload new app** (under **Actions** in some versions). Microsoft notes that the app can take a few hours to appear. See [Manage custom apps](https://learn.microsoft.com/en-us/microsoftteams/teams-custom-app-policies-and-settings).
+3. Optional: install the app for users with an [app setup policy](https://learn.microsoft.com/en-us/microsoftteams/teams-app-setup-policies). Otherwise each user adds it from your organization's apps in Teams.
+
+Download and upload a new package if you change the App ID, bot name or public address.
+
+### 6. Enable the channel per notification type
+
+Teams is off for every notification type that declares its channels. Open **Settings → Notification Delivery** (`/backend/config/notifications`, feature `notifications.manage`) and turn on **Microsoft Teams** for each type you want.
+
+Once a type is enabled, each user's preference for it is on by default and they can turn it off. Nothing is sent to a user who has not connected Teams.
+
+:::note Types without a channel list
+A type that declares no `channels` is eligible for every registered channel. Teams accepts that fallback only for registered types listed in the settings catalogue. Internal types marked `hiddenFromSettings`, such as the push module's `admin.custom_message` and `admin.custom_silent`, and type ids that are no longer registered never reach Teams unless an operator override for the tenant lists `teams`. See [Notification Delivery](./notification-delivery.mdx).
+:::
+
+## Connect a user account
+
+1. Open the bot's chat in Teams. **Profile → Communication channels → Connect Microsoft Teams** shows the steps and a link to the chat.
+2. The bot sends a connect card when the app is added, or in reply to any message.
+3. Select **Connect account** while signed in to Open Mercato.
+4. Check the Teams account name and confirm. Confirm only a link you requested yourself.
+
+The link works once and expires after 30 minutes. If you are not signed in, sign in first and then **open the link from Teams again**: the token is lost during the login redirect.
+
+From the same profile dialog you can send a test message or disconnect. Each Open Mercato user has one Teams connection per tenant; confirming a new one replaces it.
+
+## Delivery behavior
+
+Notifications are queued and sent by a worker. Throttling (429, 412), server errors, timeouts and network errors are retried, up to 3 attempts in total, honoring `Retry-After`. If Teams reports that the bot is blocked or the conversation is gone, the delivery fails and the connection is marked **Blocked**. Delivery results are stored in `channel_teams_notification_deliveries`.
+
+If a worker crashes during a send, that row stays in `sending` and the Teams message is not retried. Automatic recovery is not yet implemented. In-app and email delivery are unaffected.
+
+Disabling the integration turns the channel off: the bot endpoint answers 401, link confirmation and the test message answer 409 `integration_disabled`, and no delivery rows are written. Existing connections are kept and work again once the integration is re-enabled.
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| The messaging endpoint answers **401** | The integration is enabled. The URL's tenant and organization match where the credentials are saved. App ID and Tenant ID match the bot. Messages come from that Entra tenant. The server can reach `login.botframework.com`. The server log entry `Teams inbound request rejected` carries a `code`, such as `not_configured`, `wrong_audience`, `activity_tenant_mismatch` or `jwks_unavailable`. A 401 is expected for any request not signed by the Bot Framework, including your own `curl` test. |
+| The endpoint answers **400** `invalid_service_url` | The log names the rejected host. If it is a genuine Microsoft host, add it to `OM_CHANNEL_TEAMS_SERVICE_URL_HOSTS`. |
+| Health check is `unhealthy` | The client secret is wrong or expired, or an ID is wrong. |
+| The bot does not answer | Check the messaging endpoint, the bot's Teams channel and that you are in a one-to-one chat. A Teams account already connected, or awaiting confirmation, in another organization of the same tenant is ignored. |
+| "This connect link is invalid, expired or already used" | Send the bot another message for a new link. Check that you are signed in to the organization whose bot sent it. |
+| "This address has no connect token" | Usually a signed-out user after the login redirect. Open the link from Teams again. |
+| Connection shows **Blocked** | Unblock or re-add the app in Teams, send the bot a message, and confirm the new link. |
+| Connection shows **App removed** | Add the app again and confirm the new link. |
+| Package download fails | Save valid credentials first. The public base URL (override, otherwise `NEXT_PUBLIC_APP_URL`, `APP_URL` or the request origin) must be `https` with no path. |
+| Notifications do not arrive | The integration is enabled (the connect dialog says when it is off), the type has Teams turned on, the user's preference is on, and a queue worker is running. |
+| Test message answers 409 `integration_disabled` | Enable the integration on its Integrations page. |
+
+## Environment variables
+
+None are required beyond the app's usual URL and queue settings.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OM_CHANNEL_TEAMS_SERVICE_URL_HOSTS` | empty | Comma-separated extra Bot Connector hosts. `smba.trafficmanager.net`, `botframework.com` and their subdomains are always allowed. |
+| `OM_CHANNEL_TEAMS_FAKE_CONNECTOR` | unset | **Tests only. Never set in production.** Records outbound messages instead of sending them, in any `NODE_ENV`, like `OM_PUSH_FAKE_PROVIDERS`. The server logs a warning and the health check reports `degraded`. |
+| `OM_CHANNEL_TEAMS_TEST_JWKS_PATH` | unset | **Tests only.** Path to a public JWKS file that replaces the Bot Framework signing keys. Ignored unless `OM_CHANNEL_TEAMS_FAKE_CONNECTOR` is also set. The integration test runner generates a new key pair for each environment. |
+
+The send worker runs with concurrency 4. Start it with `--concurrency` to change that.
+| `NEXT_PUBLIC_APP_URL`, `APP_URL` | | Used to build the messaging endpoint, connect link, app package and notification links when no public base URL override is saved. |
+
+## Related
+
+- [Notification Delivery](./notification-delivery.mdx)
+- [Notifications](./notifications.mdx)
