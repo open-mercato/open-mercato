@@ -35,7 +35,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
 
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 
 const VARIANT_ID = '33333333-3333-4333-8333-333333333333'

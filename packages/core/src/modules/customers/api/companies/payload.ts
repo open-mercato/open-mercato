@@ -1,5 +1,23 @@
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
+import { z } from 'zod'
+import type { CustomerEntity } from '../../data/entities'
+
+export const companyRefSchema = z.object({
+  id: z.string().uuid(),
+  displayName: z.string(),
+  isActive: z.boolean(),
+  updatedAt: z.string().datetime(),
+})
+
+export function serializeCompanyRef(company: CustomerEntity): z.infer<typeof companyRefSchema> {
+  return {
+    id: company.id,
+    displayName: company.displayName,
+    isActive: company.isActive,
+    updatedAt: company.updatedAt.toISOString(),
+  }
+}
 
 const SUPPORTED_COMPANY_PROFILE_KEYS = new Set([
   'legalName',
@@ -10,6 +28,7 @@ const SUPPORTED_COMPANY_PROFILE_KEYS = new Set([
   'sizeBucket',
   'annualRevenue',
   'taxId',
+  'parentCompanyId',
 ])
 
 const IGNORED_ROUND_TRIP_KEYS = new Set(['id', 'updatedAt'])

@@ -30,11 +30,7 @@ import { usePlannerModuleEnabled } from '@open-mercato/core/modules/resources/li
 import { renderDictionaryColor, renderDictionaryIcon, ICON_SUGGESTIONS } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 import { createResourceNotesAdapter } from '@open-mercato/core/modules/resources/components/detail/notesAdapter'
 import { createResourceActivitiesAdapter } from '@open-mercato/core/modules/resources/components/detail/activitiesAdapter'
-import {
-  createResourceDictionaryEntry,
-  loadResourceDictionary,
-  type DictionaryEntryOption,
-} from '@open-mercato/core/modules/resources/components/detail/dictionaries'
+import { useResourceActivityTypes } from '@open-mercato/core/modules/resources/components/detail/useResourceActivityTypes'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 
 type ResourceRecord = {
@@ -120,8 +116,6 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
     color?: string | null
     icon?: string | null
   } | null>(null)
-  const [activityDictionaryId, setActivityDictionaryId] = React.useState<string | null>(null)
-  const [activityTypeEntries, setActivityTypeEntries] = React.useState<DictionaryEntryOption[]>([])
   const flashShownRef = React.useRef(false)
   const plannerEnabled = usePlannerModuleEnabled()
   const visibleTab = plannerEnabled ? activeTab : 'details'
@@ -183,27 +177,13 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
     manageTitle: t('resources.resources.detail.activities.dictionary.manage', 'Manage dictionary'),
   }), [t])
 
-  const loadActivityOptions = React.useCallback(async () => {
-    const { dictionary, entries } = await loadResourceDictionary('activityTypes')
-    setActivityDictionaryId(dictionary?.id ?? null)
-    setActivityTypeEntries(entries)
-    return entries
-  }, [])
-
-  const createActivityOption = React.useCallback(
-    async (input: { value: string; label?: string; color?: string | null; icon?: string | null }) => {
-      const entry = await createResourceDictionaryEntry('activityTypes', input)
-      if (!entry) {
-        throw new Error(t('resources.resources.detail.activities.dictionary.errorSave', 'Failed to save option'))
-      }
-      return entry
-    },
-    [t],
-  )
-
-  React.useEffect(() => {
-    loadActivityOptions().catch(() => {})
-  }, [loadActivityOptions])
+  const {
+    dictionariesEnabled,
+    activityDictionaryId,
+    activityTypeEntries,
+    loadActivityOptions,
+    createActivityOption,
+  } = useResourceActivityTypes(t)
 
   const activityTypeMap = React.useMemo(
     () => new Map(activityTypeEntries.map((entry) => [entry.value, entry])),
@@ -769,6 +749,7 @@ export default function ResourcesResourceDetailPage({ params }: { params?: { id?
                     renderColor={renderDictionaryColor}
                     appearanceLabels={appearanceLabels}
                     manageHref={manageActivityHref}
+                    showManageLink={dictionariesEnabled !== false}
                     customFieldEntityIds={['resources:resources_resource_activity']}
                   />
                 ) : null}

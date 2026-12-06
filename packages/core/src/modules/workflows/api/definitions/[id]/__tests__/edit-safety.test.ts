@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { CommandBus } from '@open-mercato/shared/lib/commands'
 import { PUT } from '../route'
 import { PUT as putDraft } from '../draft/route'
 import { WorkflowDefinition, WorkflowDefinitionDraft, WorkflowInstance } from '../../../../data/entities'
@@ -47,6 +48,8 @@ let draftRecords: Array<Record<string, unknown>> = []
 const mockGetAuthFromRequest = jest.fn()
 
 const mockEm = {
+  fork: () => mockEm,
+  transactional: (write: (em: unknown) => Promise<unknown>) => write(mockEm),
   findOne: jest.fn(async (entity: unknown) => {
     if (entity === WorkflowDefinition) return definitionRecord
     if (entity === WorkflowDefinitionDraft) return draftRecords[0] ?? null
@@ -67,9 +70,13 @@ const mockEm = {
 
 const mockRbacService = { userHasAllFeatures: jest.fn(async () => true) }
 
+const commandBus = new CommandBus()
+const dataEngine = { markOrmEntityChange: jest.fn(), flushOrmEntityChanges: jest.fn() }
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
+    if (token === 'commandBus') return commandBus
+    if (token === 'dataEngine') return dataEngine
     if (token === 'rbacService') return mockRbacService
     return null
   }),

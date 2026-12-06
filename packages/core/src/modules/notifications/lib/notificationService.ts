@@ -266,6 +266,12 @@ export interface NotificationServiceContext {
 
 export type CreateFeatureNotificationServiceInput = CreateFeatureNotificationInput & {
   restrictRecipientsToOrganization?: boolean
+  /**
+   * Features a recipient must hold besides `requiredFeature` (wildcard-aware RBAC).
+   * Checked by the organization-restricted fan-out, so it requires
+   * `restrictRecipientsToOrganization: true`; without it the fan-out is skipped.
+   */
+  additionalRequiredFeatures?: string[]
 }
 
 export type CreateBatchNotificationOptions = {
@@ -521,6 +527,15 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         return []
       }
 
+      const additionalRequiredFeatures = input.additionalRequiredFeatures ?? []
+      if (additionalRequiredFeatures.length > 0 && !input.restrictRecipientsToOrganization) {
+        logger.warn('Feature fan-out with additional required features skipped because it is not organization-restricted', {
+          tenantId: ctx.tenantId,
+          requiredFeature: input.requiredFeature,
+        })
+        return []
+      }
+
       let authorizedRecipientUserIds = recipientUserIds
       if (input.restrictRecipientsToOrganization) {
         const uniqueCandidateUserIds = Array.from(new Set(recipientUserIds))
@@ -567,7 +582,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
               recipientUserId,
               allowed: await rbacService.userHasAllFeatures(
                 recipientUserId,
-                [input.requiredFeature],
+                [input.requiredFeature, ...additionalRequiredFeatures],
                 { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null },
               ),
             })))
@@ -597,6 +612,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const {
         requiredFeature: _requiredFeature,
         restrictRecipientsToOrganization: _restrictRecipientsToOrganization,
+        additionalRequiredFeatures: _additionalRequiredFeatures,
         ...content
       } = input
       const notifications: Notification[] = []
@@ -785,6 +801,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('tenant_id' as any, '=', ctx.tenantId)
         .where('status' as any, '!=', 'actioned')
         .where('actioned_at' as any, 'is', null)
+        .where(sql<boolean>`action_data is not distinct from ${JSON.stringify(actionData ?? null)}::jsonb`)
         .executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
 
       if (Number(claimResult?.numUpdatedRows ?? 0) === 0) {
@@ -907,7 +924,10 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       }
 
       if (since) {
-        filters.createdAt = { $gt: new Date(since) }
+        // Inclusive bound: a strict `$gt` can miss a notification that shares the last-seen
+        // `createdAt` (millisecond precision, not unique). Callers that re-poll with the
+        // newest `createdAt` they have seen as `since` must de-duplicate by `id` on their side.
+        filters.createdAt = { $gte: new Date(since) }
       }
 
       const [notifications, unreadCount] = await Promise.all([
@@ -927,7 +947,13 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       ])
 
       const recent = notifications.map(toNotificationDto)
-      const hasNew = since ? recent.length > 0 : false
+      // The inclusive bound above re-returns the exact last-seen notification on every poll
+      // that has nothing newer, so `hasNew` must require a `createdAt` strictly after `since`
+      // rather than just a non-empty result.
+      const sinceMs = since ? new Date(since).getTime() : null
+      const hasNew = sinceMs != null
+        ? notifications.some((notification) => notification.createdAt.getTime() > sinceMs)
+        : false
 
       return {
         unreadCount,

@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
+import { matchFeature } from '@open-mercato/shared/lib/auth/featureMatch'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -141,6 +142,95 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
         'sync-role-acls must restore admin features from defaultRoleFeatures',
       ).toBeGreaterThan(0)
       expect(restoredFeatures, 'restored admin features must include auth.*').toContain('auth.*')
+    } finally {
+      await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
+        token: superadminToken,
+        data: {
+          roleId: adminRoleId,
+          tenantId,
+          features: originalFeatures,
+          isSuperAdmin: originalIsSuperAdmin,
+          organizations: originalOrganizations,
+        },
+      }).catch(() => null)
+    }
+  })
+
+  /**
+   * The CLI runs in its own process and writes role_acls directly. The app
+   * keeps per-user ACL entries in the shared cache, so without invalidation a
+   * denied request stays denied after the sync until the entry expires.
+   */
+  test('makes the restored grant effective for the running app without a cache purge', async ({ request }) => {
+    test.setTimeout(150_000)
+    const repairedFeature = 'auth.users.list'
+    const gatedPath = '/api/auth/users?pageSize=1'
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminToken = await getAuthToken(request, 'admin')
+    const { tenantId } = getTokenScope(adminToken)
+    expect(tenantId).toBeTruthy()
+
+    const rolesResponse = await apiRequest(request, 'GET', '/api/auth/roles?pageSize=100&search=admin', {
+      token: superadminToken,
+    })
+    expect(rolesResponse.status()).toBe(200)
+    const rolesBody = await readJsonSafe<{
+      items?: Array<{ id?: string; name?: string; tenantId?: string | null }>
+    }>(rolesResponse)
+    const adminRole = (rolesBody?.items ?? []).find((r) => r.name === 'admin' && r.tenantId === tenantId)
+    expect(adminRole?.id, 'admin role not found for this tenant').toBeTruthy()
+    const adminRoleId = adminRole!.id!
+
+    const aclPath = `/api/auth/roles/acl?roleId=${encodeURIComponent(adminRoleId)}&tenantId=${encodeURIComponent(tenantId)}`
+    const beforeResponse = await apiRequest(request, 'GET', aclPath, { token: superadminToken })
+    expect(beforeResponse.status()).toBe(200)
+    const beforeBody = await readJsonSafe<RoleAclResponse>(beforeResponse)
+    const originalFeatures = Array.isArray(beforeBody?.features) ? beforeBody!.features! : []
+    const originalIsSuperAdmin = !!beforeBody?.isSuperAdmin
+    const originalOrganizations = beforeBody?.organizations ?? null
+    expect(originalIsSuperAdmin, 'the admin ACL must respect feature grants').toBe(false)
+    expect(
+      originalFeatures.some((grant) => matchFeature(repairedFeature, grant)),
+      `admin defaults must grant ${repairedFeature}`,
+    ).toBe(true)
+    const grantedBeforeRevoke = await apiRequest(request, 'GET', gatedPath, { token: adminToken })
+    expect(grantedBeforeRevoke.status(), 'admin must have the default grant before revoke').toBe(200)
+
+    try {
+      const revokeResponse = await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
+        token: superadminToken,
+        data: {
+          roleId: adminRoleId,
+          tenantId,
+          features: originalFeatures.filter((grant) => !matchFeature(repairedFeature, grant)),
+          isSuperAdmin: originalIsSuperAdmin,
+          organizations: originalOrganizations,
+        },
+      })
+      expect(revokeResponse.status(), 'revoking the admin grant must succeed').toBe(200)
+
+      // Warm the shared cache with the denied ACL: two calls, so the second one
+      // is answered from the cached entry.
+      const deniedResponse = await apiRequest(request, 'GET', gatedPath, { token: adminToken })
+      expect(deniedResponse.status(), 'admin must be denied after the revoke').toBe(403)
+      const cachedDeniedResponse = await apiRequest(request, 'GET', gatedPath, { token: adminToken })
+      expect(cachedDeniedResponse.status()).toBe(403)
+
+      const output = runMercato(['auth', 'sync-role-acls', '--tenant', tenantId])
+      expect(output).toContain(`Synced role ACLs for tenant ${tenantId}`)
+
+      const restoredAclResponse = await apiRequest(request, 'GET', aclPath, { token: superadminToken })
+      const restoredAcl = await readJsonSafe<RoleAclResponse>(restoredAclResponse)
+      expect(
+        restoredAcl?.features?.some((grant) => matchFeature(repairedFeature, grant)),
+        'sync-role-acls must restore the admin default',
+      ).toBe(true)
+
+      const grantedResponse = await apiRequest(request, 'GET', gatedPath, { token: adminToken })
+      expect(
+        grantedResponse.status(),
+        'the running app must see the restored grant right after the CLI sync, without a cache purge',
+      ).toBe(200)
     } finally {
       await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
         token: superadminToken,

@@ -1,3 +1,4 @@
+import { createCitationLedger } from '../citation-ledger'
 import type { AwilixContainer } from 'awilix'
 import { createAgentRunCapture, readPendingActionId } from '../agent-run-capture'
 import type { AgentRunCaptureInput, AgentRunSettleInput } from '../agent-run-capture'
@@ -123,6 +124,39 @@ describe('createAgentRunCapture citations', () => {
     } as unknown as AgentRunSettleInput)
 
     expect(recordAgentRunMock.mock.calls[0][1].citations).toBeNull()
+  })
+
+  it('uses the citation ledger with cited flags when it holds candidates', async () => {
+    const ledger = createCitationLedger()
+    const stage = ledger.forCall()
+    stage.collector.register([
+      { kind: 'record', ref: 'customers:customer_deal:a' },
+      { kind: 'record', ref: 'customers:customer_deal:b' },
+    ])
+    stage.commit()
+    ledger.declare(['customers:customer_deal:b'])
+    const capture = createAgentRunCapture({ ...makeCaptureInput(), citationLedger: ledger })
+    await capture?.settle({
+      status: 'completed',
+      loopParams: {},
+      inputText: 'question',
+      steps: [makeStep(0, [citationsOutput([{ kind: 'kb', ref: 'legacy' }])])],
+    } as unknown as AgentRunSettleInput)
+    expect(recordAgentRunMock.mock.calls[0][1].citations).toEqual([
+      { kind: 'record', ref: 'customers:customer_deal:b', cited: true },
+      { kind: 'record', ref: 'customers:customer_deal:a', cited: false },
+    ])
+  })
+
+  it('falls back to tool outputs when the ledger is empty', async () => {
+    const capture = createAgentRunCapture({ ...makeCaptureInput(), citationLedger: createCitationLedger() })
+    await capture?.settle({
+      status: 'completed',
+      loopParams: {},
+      inputText: 'question',
+      steps: [makeStep(0, [citationsOutput([{ kind: 'kb', ref: 'legacy' }])])],
+    } as unknown as AgentRunSettleInput)
+    expect(recordAgentRunMock.mock.calls[0][1].citations).toEqual([{ kind: 'kb', ref: 'legacy' }])
   })
 })
 
