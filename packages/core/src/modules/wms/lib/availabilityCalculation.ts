@@ -94,8 +94,11 @@ async function loadBalanceAggregates(
     select b.catalog_variant_id,
            sum(coalesce(b.quantity_on_hand, 0) - coalesce(b.quantity_reserved, 0) - coalesce(b.quantity_allocated, 0)) as aggregate_available
     from wms_inventory_balances b
+    left join wms_inventory_lots l on l.id = b.lot_id and l.deleted_at is null
+      and l.organization_id = b.organization_id and l.tenant_id = b.tenant_id
     where b.organization_id = ? and b.tenant_id = ? and ${variantClause.sql} and b.deleted_at is null
       ${locationClause}
+      and (b.lot_id is null or (l.status = 'available' and (l.expires_at is null or l.expires_at > now())))
     group by b.catalog_variant_id
   `
   const rows = await em.getConnection().execute<BalanceAggregateRow[]>(sql, params)
