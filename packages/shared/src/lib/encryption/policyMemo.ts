@@ -97,8 +97,8 @@ function rememberUntilRejected<T>(entries: Map<string, T>, key: string, entry: T
  *    request shares one read per scope for at most `OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS`;
  * 3. otherwise the per-EntityManager memo, or no memo when no EntityManager was handed in.
  *
- * Map writers and every flush drop both memos (`forgetEncryptionPolicyMemo`), and an in-process
- * map invalidation retires all of them (`invalidateEncryptionPolicyMemos`).
+ * Map writers and flushes that write encryption maps drop both memos (`forgetEncryptionPolicyMemo`),
+ * and an in-process map invalidation retires all of them (`invalidateEncryptionPolicyMemos`).
  */
 function resolveMemoizedRead<T>(
   key: string,
@@ -169,15 +169,14 @@ export function invalidateEncryptionPolicyMemos(): void {
   policyMemoGeneration += 1
 }
 
-/**
- * Forget the encryption-policy reads memoized for an EntityManager (and its open transaction) and
- * for the current request. Encryption-map writers call it right after writing through that
- * EntityManager, and the encryption subscriber after every flush, so later encrypt/decrypt
- * decisions in the same unit of work see the new policy.
- */
-export function forgetEncryptionPolicyMemo(em: EntityManager | null | undefined): void {
-  const requestMemo = currentRequestPolicyMemo()
-  if (requestMemo) requestMemo.groups.clear()
+/** Retire the unit-of-work memo on every flush, including when a request memo survives. */
+export function forgetUnitOfWorkEncryptionPolicyMemo(em: EntityManager | null | undefined): void {
   if (!em) return
   for (const owner of resolvePolicyMemoOwners(em)) policyMemos.delete(owner)
+}
+
+/** A map write also retires the bounded request memo shared across EntityManagers. */
+export function forgetEncryptionPolicyMemo(em: EntityManager | null | undefined): void {
+  forgetUnitOfWorkEncryptionPolicyMemo(em)
+  currentRequestPolicyMemo()?.groups.clear()
 }

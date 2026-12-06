@@ -1014,9 +1014,8 @@ export class TenantDataEncryptionService {
    * rows or running the before/after hooks of one flush costs one query instead of one per row and
    * hook. The unit of work is the caller's open transaction when there is one, otherwise the owned
    * request scope (bounded by `OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS`), otherwise the caller's
-   * EntityManager. Each memo is dropped for the EntityManager that writes a map
-   * (`forgetEncryptionPolicyMemo`) and after its flush, and everywhere when this process
-   * invalidates a map. Outside a request, calls that do not hand in an EntityManager fall back to the
+   * EntityManager. Each flush retires the unit-of-work memo. Map writes also retire the request
+   * memo, and process-wide invalidation retires all policy memos. Outside a request, calls that do not hand in an EntityManager fall back to the
    * long-lived service EntityManager and are never memoized. See `resolveMemoizedEncryptionPolicy`.
    */
   private resolvePolicy(key: MapCacheKey, em?: EntityManager): Promise<ResolvedEncryptionPolicy> {

@@ -332,6 +332,12 @@ If your resolver checks records that have per-user access rules, evaluate them f
 
 Tests that fake `encryption_maps` reads by position must handle the new statement: it has no `entity_id` filter, and its parameters are `[tenantId]` for a tenant-wide scope or `[tenantId, organizationId]`. Scope rows are shared only within an owned request while its policy memo is enabled. Transactions and calls outside that request memo keep their per-entity or batched lookup. Derived request policies expire with their scope rows. No database migration or configuration change is required.
 
+## Encryption policies stay cached across unrelated writes in a request (#8990)
+
+An owned request can reuse its bounded encryption-policy cache across unrelated flushes. A flush that changes an `encryption_maps` row, or lacks identifiable change sets, clears that cache. EntityManager and transaction caches still expire at each flush. Committing an explicit transaction also clears the request cache so a concurrent reader that saw the pre-commit policy cannot keep using it.
+
+Map writes through `upsertCanonicalEncryptionMap`, the encryption-map API, or `tenantEncryptionService.invalidateMap` behave as before. Custom code that changes `encryption_maps` with raw SQL and then encrypts or decrypts in the same request must call `forgetEncryptionPolicyMemo(em)` from `@open-mercato/shared/lib/encryption/policyMemo` (or `invalidateMap`) after the write, as the built-in writers do. No database migration or configuration change is required.
+
 ## Opt-in enterprise tenant RLS (#9424)
 
 Enterprise `tenant_boundaries` adds an optional database boundary. Existing installations
