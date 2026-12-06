@@ -146,13 +146,20 @@ export function tokenizeText(text: string, config?: SearchConfig): TokenizationR
  * The returned words still match indexed words they prefix (`smi` matches `Smith`), because the
  * index holds `smi` as a prefix of `smith`. Normalization, the minimum token length and the
  * field/token limits are the same as `tokenizeText`, so a query word is reachable exactly when
- * its full spelling is.
+ * its full spelling is. `options.maxTerms` keeps only the first N distinct words (`0` or unset: no
+ * extra limit); the `tokens` search strategy passes `resolveSearchMaxQueryTerms(config)`.
  */
-export function tokenizeQuery(text: string, config?: SearchConfig): TokenizationResult {
+export function tokenizeQuery(
+  text: string,
+  config?: SearchConfig,
+  options?: { maxTerms?: number },
+): TokenizationResult {
   const cfg = config ?? resolveSearchConfig()
   const limits = resolveSearchTokenLimits(cfg)
   const boundedText = limits.maxFieldChars > 0 ? text.slice(0, limits.maxFieldChars) : text
-  const tokenLimit = limits.maxTokensPerField > 0 ? limits.maxTokensPerField : Number.POSITIVE_INFINITY
+  const fieldLimit = limits.maxTokensPerField > 0 ? limits.maxTokensPerField : Number.POSITIVE_INFINITY
+  const termLimit = options?.maxTerms && options.maxTerms > 0 ? options.maxTerms : Number.POSITIVE_INFINITY
+  const tokenLimit = Math.min(fieldLimit, termLimit)
   const tokens = Array.from(new Set(splitTokens(boundedText, cfg.minTokenLength))).slice(0, tokenLimit)
   const hashes = tokens.map((token) => hashToken(token, cfg))
   return { tokens, hashes }

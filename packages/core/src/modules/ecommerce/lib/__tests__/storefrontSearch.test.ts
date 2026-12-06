@@ -155,6 +155,7 @@ type FakeStrategyOptions = {
   ignoreFilter?: boolean
   ignoreTenant?: boolean
   fail?: boolean
+  partialMatch?: boolean
 }
 
 function fakeStrategy(options: FakeStrategyOptions): SearchStrategy {
@@ -183,7 +184,13 @@ function fakeStrategy(options: FakeStrategyOptions): SearchStrategy {
         })
         .sort((left, right) => right.score - left.score || left.id.localeCompare(right.id))
         .slice(0, searchOptions.limit ?? 50)
-        .map((product) => ({ entityId: PRODUCT_ENTITY, recordId: product.id, score: product.score, source: options.id }))
+        .map((product) => ({
+          entityId: PRODUCT_ENTITY,
+          recordId: product.id,
+          score: product.score,
+          source: options.id,
+          ...(options.partialMatch ? { partialMatch: true } : {}),
+        }))
     },
   }
 }
@@ -474,6 +481,25 @@ describe('suggestStorefrontSearch — one response shape for every backend (§8.
     }
   })
 
+  it('reports partialMatch when the tokens strategy fell back to partial matches (#11484)', async () => {
+    const ctx = makeContext()
+    const partial = await suggest(
+      makeContainer(searchRegistry({ strategies: [fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true, partialMatch: true })] })),
+      ctx,
+      'boot',
+    )
+    const full = await suggest(
+      makeContainer(searchRegistry({ strategies: [fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true })] })),
+      ctx,
+      'boot',
+    )
+
+    expect(partial.products.length).toBeGreaterThan(0)
+    expect(partial.partialMatch).toBe(true)
+    expect(full.partialMatch).toBe(false)
+    expect({ ...partial, partialMatch: false }).toEqual(full)
+  })
+
   it('returns identical payloads from ILIKE and tokens for the same fixture', async () => {
     const ctx = makeContext()
     const viaIlike = await suggest(makeContainer(), ctx, 'boot')
@@ -496,6 +522,7 @@ describe('suggestStorefrontSearch — one response shape for every backend (§8.
       ],
       suggestions: [],
       effectiveLocale: 'en',
+      partialMatch: false,
     })
   })
 
@@ -554,7 +581,7 @@ describe('suggestStorefrontSearch — buyer visibility', () => {
   it('returns empty arrays for a term shorter than two characters without touching any backend', async () => {
     products = [{ id: 'p-1', title: 'A', sku: 'A', categoryIds: [], score: 1 }]
     const response = await suggest(makeContainer(), makeContext(), ' a ')
-    expect(response).toEqual({ products: [], categories: [], suggestions: [], effectiveLocale: 'en' })
+    expect(response).toEqual({ products: [], categories: [], suggestions: [], effectiveLocale: 'en', partialMatch: false })
     expect(counters.engine).toBe(0)
     expect(mockedCategories).not.toHaveBeenCalled()
   })
@@ -564,7 +591,7 @@ describe('suggestStorefrontSearch — buyer visibility', () => {
     categories = [category('c-1', 'Boots')]
     const container = makeContainer(searchRegistry({ strategies: [fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true })] }))
     const response = await suggest(container, makeContext([]), 'boot')
-    expect(response).toEqual({ products: [], categories: [], suggestions: [], effectiveLocale: 'en' })
+    expect(response).toEqual({ products: [], categories: [], suggestions: [], effectiveLocale: 'en', partialMatch: false })
     expect(counters.strategy).toBe(0)
     expect(counters.engine).toBe(0)
     expect(mockedCategories).not.toHaveBeenCalled()

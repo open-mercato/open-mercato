@@ -22,4 +22,7 @@ export const storefrontSearchSuggestResponseSchema = z.object({
   ),
   suggestions: z.array(z.string()).describe('Query completions; always empty in this phase'),
   effectiveLocale: z.string(),
+  partialMatch: z
+    .boolean()
+    .describe('True when no product held every query word and the products returned match only some of them; a storefront can tell the buyer so'),
 })

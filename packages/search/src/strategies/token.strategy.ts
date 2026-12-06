@@ -1,4 +1,4 @@
-import { type Kysely, sql, type SqlBool } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import type {
   SearchStrategy,
   SearchStrategyId,
@@ -15,7 +15,9 @@ import { buildIndexDocFilterExists } from '../lib/index-doc-filter'
 export type TokenStrategyConfig = {
   /**
    * Share of query words a record must match (0-1 ratio, default 1 = every word). Each word is
-   * looked up as one full-word hash, which also matches longer indexed words it prefixes.
+   * looked up as one full-word hash, which also matches longer indexed words it prefixes. When no
+   * record reaches that share, the records matching fewer words are returned instead, flagged
+   * `partialMatch`.
    */
   minMatchRatio?: number
   /** Default limit for search results */
@@ -117,7 +119,7 @@ export class TokenSearchStrategy implements SearchStrategy {
 
     // Dynamically import tokenization to avoid circular dependencies
     const { tokenizeQuery } = await import('@open-mercato/shared/lib/search/tokenize')
-    const { resolveSearchConfig } = await import('@open-mercato/shared/lib/search/config')
+    const { resolveSearchConfig, resolveSearchMaxQueryTerms } = await import('@open-mercato/shared/lib/search/config')
     const { listSearchTokenExcludedEntityTypes } = await import(
       '@open-mercato/core/modules/query_index/lib/search-entity-policy'
     )
@@ -136,7 +138,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       : undefined
     if (options.entityTypes?.length && !requestedEntityTypes?.length) return []
 
-    const { hashes } = tokenizeQuery(query, config)
+    const { hashes } = tokenizeQuery(query, config, { maxTerms: resolveSearchMaxQueryTerms(config) })
     if (hashes.length === 0) return []
 
     const minMatches = Math.min(hashes.length, Math.max(1, Math.ceil(hashes.length * this.minMatchRatio)))
@@ -163,7 +165,7 @@ export class TokenSearchStrategy implements SearchStrategy {
         'entity_type' as any,
         'entity_id' as any,
         'organization_id' as any,
-        sql<string>`count(*)`.as('match_count'),
+        sql<string>`count(distinct token_hash)`.as('match_count'),
       ])
       .where('token_hash' as any, 'in', hashes)
       .where(buildQueryIndexSearchScopePredicate(scope, { entityTypeRef: 'search_tokens.entity_type', recordIdRef: 'search_tokens.entity_id', organizationIdRef: 'search_tokens.organization_id' }, options.tenantId))
@@ -177,7 +179,6 @@ export class TokenSearchStrategy implements SearchStrategy {
           ]),
         ])))
       .groupBy(['entity_type' as any, 'entity_id' as any, 'organization_id' as any])
-      .having(sql<SqlBool>`count(distinct token_hash) >= ${minMatches}`)
       .orderBy(sql`count(distinct token_hash) desc`)
       .limit(limit)
 
@@ -226,21 +227,24 @@ export class TokenSearchStrategy implements SearchStrategy {
       match_count: string | number
     }>
 
-    return rows.map((row) => {
-      const matchCount = typeof row.match_count === 'string'
-        ? parseInt(row.match_count, 10)
-        : row.match_count
-      // Calculate score based on match ratio
-      const score = matchCount / hashes.length
+    const counted = rows.map((row) => ({
+      row,
+      matchCount: typeof row.match_count === 'string' ? parseInt(row.match_count, 10) : row.match_count,
+    }))
+    // Rows arrive best-first, so the full matches, when any exist, are a prefix of the page and the
+    // partial ones only fill it when there are none. Both sets come from the same posting reads.
+    const fullMatches = counted.filter((entry) => entry.matchCount >= minMatches)
+    const partialMatch = fullMatches.length === 0
+    const selected = partialMatch ? counted : fullMatches
 
-      return {
-        entityId: row.entity_type as EntityId,
-        recordId: row.entity_id,
-        score,
-        source: this.id,
-        organizationId: row.organization_id ?? null,
-      }
-    })
+    return selected.map(({ row, matchCount }) => ({
+      entityId: row.entity_type as EntityId,
+      recordId: row.entity_id,
+      score: matchCount / hashes.length,
+      source: this.id,
+      organizationId: row.organization_id ?? null,
+      ...(partialMatch ? { partialMatch: true } : {}),
+    }))
   }
 
   async index(record: IndexableRecord): Promise<void> {

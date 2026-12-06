@@ -5,7 +5,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { sanitizeSearchTerm } from '@open-mercato/shared/lib/query/sanitizeSearchTerm'
 import { SortDir, type QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
-import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { tokenizeQuery } from '@open-mercato/shared/lib/search/tokenize'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { SearchStrategy } from '@open-mercato/shared/modules/search'
 import { E } from '#generated/entities.ids.generated'
@@ -81,6 +81,8 @@ export type StorefrontSearchSuggestResponse = {
   categories: StorefrontSearchSuggestCategory[]
   suggestions: string[]
   effectiveLocale: string
+  /** `true` when no product held every query word and the products shown match only some of them. */
+  partialMatch: boolean
 }
 
 export type SuggestStorefrontSearchOptions = {
@@ -143,7 +145,7 @@ function isStrategyRegistry(value: unknown): value is StrategyRegistry {
 
 function tokensCanRank(term: string): boolean {
   const config = resolveSearchConfig()
-  return config.enabled && tokenizeText(term, config).hashes.length > 0
+  return config.enabled && tokenizeQuery(term, config).hashes.length > 0
 }
 
 async function isAvailable(registry: StrategyRegistry, strategyId: string): Promise<boolean> {
@@ -193,12 +195,14 @@ function compareOrdered(left: OrderedProduct, right: OrderedProduct): number {
   )
 }
 
+type RankedProducts = { ranked: RankedProduct[]; partialMatch: boolean }
+
 async function rankWithStrategy(
   runtime: Runtime,
   strategy: SearchStrategy,
   term: string,
   limit: number,
-): Promise<RankedProduct[]> {
+): Promise<RankedProducts> {
   const { ctx } = runtime
   const results = await strategy.search(term, {
     tenantId: ctx.tenantId,
@@ -209,12 +213,14 @@ async function rankWithStrategy(
   })
   const seen = new Set<string>()
   const ranked: RankedProduct[] = []
+  let partialMatch = false
   for (const result of results) {
     if (result.entityId !== E.catalog.catalog_product || seen.has(result.recordId)) continue
     seen.add(result.recordId)
+    if (result.partialMatch === true) partialMatch = true
     ranked.push({ id: result.recordId, score: Number.isFinite(result.score) ? result.score : 0 })
   }
-  return ranked.slice(0, limit)
+  return { ranked: ranked.slice(0, limit), partialMatch: partialMatch && ranked.length > 0 }
 }
 
 async function rankWithIlike(runtime: Runtime, term: string, limit: number): Promise<RankedProduct[]> {
@@ -248,8 +254,8 @@ async function rankProducts(
   selection: StorefrontSearchBackendSelection,
   term: string,
   limit: number,
-): Promise<RankedProduct[]> {
-  if (selection.backend === 'ilike') return rankWithIlike(runtime, term, limit)
+): Promise<RankedProducts> {
+  if (selection.backend === 'ilike') return { ranked: await rankWithIlike(runtime, term, limit), partialMatch: false }
   try {
     return await rankWithStrategy(runtime, selection.strategy, term, limit)
   } catch (err) {
@@ -264,7 +270,7 @@ async function rankProducts(
       code: 'ecommerce.storefront_search_backend_failed',
       attributes: { backend: selection.backend },
     })
-    return rankWithIlike(runtime, term, limit)
+    return { ranked: await rankWithIlike(runtime, term, limit), partialMatch: false }
   }
 }
 
@@ -365,7 +371,7 @@ function matchCategories(
 }
 
 function emptyResponse(ctx: StoreContext): StorefrontSearchSuggestResponse {
-  return { products: [], categories: [], suggestions: [], effectiveLocale: ctx.effectiveLocale }
+  return { products: [], categories: [], suggestions: [], effectiveLocale: ctx.effectiveLocale, partialMatch: false }
 }
 
 /** The normalized term the suggest response is computed and cached for; `''` when shorter than the minimum. */
@@ -396,7 +402,7 @@ export async function suggestStorefrontSearch(
     date: options.date ?? new Date(),
   }
   const selection = await selectStorefrontSearchBackend(container, term, options.backendPreference)
-  const [ranked, categories] = await Promise.all([
+  const [{ ranked, partialMatch }, categories] = await Promise.all([
     rankProducts(runtime, selection, term, query.limit),
     loadStorefrontVisibleCategories(runtime),
   ])
@@ -450,5 +456,6 @@ export async function suggestStorefrontSearch(
     ),
     suggestions: [],
     effectiveLocale: ctx.effectiveLocale,
+    partialMatch: partialMatch && products.length > 0,
   }
 }

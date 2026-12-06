@@ -1,4 +1,4 @@
-import type { SearchConfig } from '../config'
+import { DEFAULT_SEARCH_MAX_QUERY_TERMS, resolveSearchConfig, resolveSearchMaxQueryTerms, type SearchConfig } from '../config'
 import { hashToken, tokenizeQuery, tokenizeText } from '../tokenize'
 
 const baseConfig: SearchConfig = {
@@ -225,4 +225,27 @@ describe('tokenizeQuery require-all parity with prefix-expanded queries (#11484)
       }
     })
   }
+})
+
+describe('tokenizeQuery maxTerms (#11484)', () => {
+  const config = resolveSearchConfig()
+  const words = ['alpha', 'bravo', 'charlie', 'delta', 'echo']
+
+  it('keeps only the first N distinct words', () => {
+    expect(tokenizeQuery(`${words.join(' ')} alpha`, config, { maxTerms: 3 }).tokens).toEqual(words.slice(0, 3))
+  })
+
+  it('applies no extra limit when maxTerms is 0 or unset', () => {
+    expect(tokenizeQuery(words.join(' '), config, { maxTerms: 0 }).tokens).toEqual(words)
+    expect(tokenizeQuery(words.join(' '), config).tokens).toEqual(words)
+  })
+})
+
+describe('resolveSearchMaxQueryTerms', () => {
+  it('defaults to 10 and keeps 0 as "no limit"', () => {
+    expect(resolveSearchMaxQueryTerms({ ...resolveSearchConfig(), maxQueryTerms: undefined })).toBe(DEFAULT_SEARCH_MAX_QUERY_TERMS)
+    expect(DEFAULT_SEARCH_MAX_QUERY_TERMS).toBe(10)
+    expect(resolveSearchMaxQueryTerms({ ...resolveSearchConfig(), maxQueryTerms: 0 })).toBe(0)
+    expect(resolveSearchMaxQueryTerms({ ...resolveSearchConfig(), maxQueryTerms: -4 })).toBe(DEFAULT_SEARCH_MAX_QUERY_TERMS)
+  })
 })
