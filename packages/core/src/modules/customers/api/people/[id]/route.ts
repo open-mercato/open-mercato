@@ -1,3 +1,6 @@
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveCustomerDetailView } from '../../../lib/detailViewAccess'
+import { enrichCustomerDetailResponse } from '../../../lib/detailResponseEnrichment'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -20,6 +23,7 @@ import {
   CustomerTodoLink,
   CustomerInteraction,
 } from '../../../data/entities'
+import { interactionBodyFormatSchema } from '../../../data/validators'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { E } from '#generated/entities.ids.generated'
@@ -33,6 +37,7 @@ import {
   mapInteractionRecordToTodoSummary,
 } from '../../../lib/interactionCompatibility'
 import { resolveCustomerInteractionFeatureFlags } from '../../../lib/interactionFeatureFlags'
+import { countCustomerTodos } from '../../../lib/todoCompatibility'
 import { hydrateCanonicalInteractions } from '../../../lib/interactionReadModel'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
@@ -83,11 +88,13 @@ function buildPersonDetailCacheKey(params: {
   scopedOrganizationIds: string[]
   interactionMode: 'canonical' | 'legacy'
   includeTokens: string[]
+  cacheAccess: string
+  canViewCompanies: boolean
 }): string {
   const include = [...params.includeTokens].sort((a, b) => a.localeCompare(b)).join('|') || 'none'
   const scoped = [...params.scopedOrganizationIds].sort((a, b) => a.localeCompare(b)).join('|') || 'null'
   return [
-    'customers:person-detail',
+    'customers:person-detail:v2',
     params.personId,
     `tenant=${params.tenantId ?? 'null'}`,
     `org=${params.organizationId ?? 'null'}`,
@@ -96,24 +103,11 @@ function buildPersonDetailCacheKey(params: {
     `scope=${scoped}`,
     `mode=${params.interactionMode}`,
     `include=${include}`,
+    `view=${params.cacheAccess}`,
+    `companies=${params.canViewCompanies}`,
   ].join(':')
 }
 
-
-function parseIncludeParams(request: Request): Set<string> {
-  const url = new URL(request.url)
-  const raw = url.searchParams.getAll('include')
-  const tokens = new Set<string>()
-  raw.forEach((entry) => {
-    if (!entry) return
-    entry
-      .split(',')
-      .map((part) => part.trim().toLowerCase())
-      .filter((part) => part.length > 0)
-      .forEach((part) => tokens.add(part))
-  })
-  return tokens
-}
 
 function notFound(message: string) {
   return NextResponse.json({ error: message }, { status: 404 })
@@ -439,17 +433,6 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   const profiler = createRouteProfiler('customers.people.detail')
   profiler.mark('request_received')
 
-  const includeTokens = parseIncludeParams(_req)
-  profiler.mark('includes_parsed', { include: Array.from(includeTokens) })
-
-  const includeActivities = includeTokens.has('activities')
-  const includeAddresses = includeTokens.has('addresses')
-  const includeComments = includeTokens.has('comments') || includeTokens.has('notes')
-  const includeDeals = includeTokens.has('deals')
-  const includeInteractions = includeTokens.has('interactions')
-  const includeTodos = includeTokens.has('todos') || includeTokens.has('tasks')
-  const plannedPreviewLimit = 5
-
   let statusCode = 500
   let profileMeta: Record<string, unknown> | undefined
   let addresses: CustomerAddress[] = []
@@ -556,6 +539,24 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     // expensive sweeps below so a hit returns without touching the DB.
     const personDetailTenantId = person.tenantId ?? auth.tenantId ?? null
     const personDetailOrganizationId = person.organizationId ?? null
+    const rbac = container.resolve<RbacService>('rbacService')
+    const personDetailScope = { tenantId: personDetailTenantId, organizationId: personDetailOrganizationId }
+    const canViewCompanies = await rbac.userHasAllFeatures(
+      auth.sub,
+      ['customers.companies.view'],
+      personDetailScope,
+    )
+    const { view, include, cacheAccess } = await resolveCustomerDetailView(
+      rbac, auth.sub, personDetailScope, _req,
+    )
+    profiler.mark('includes_parsed', { include: Array.from(include) })
+    const includeActivities = include.has('activities')
+    const includeAddresses = include.has('addresses')
+    const includeComments = include.has('comments')
+    const includeDeals = include.has('deals')
+    const includeInteractions = include.has('interactions')
+    const includeTodos = include.has('todos')
+    const plannedPreviewLimit = 5
     const personDetailCache = isCrudCacheEnabled() ? resolveCrudCache(container) : null
     const personDetailCacheKey = personDetailCache
       ? buildPersonDetailCacheKey({
@@ -566,7 +567,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           selectedOrganizationId: (scope?.selectedId ?? auth.orgId) ?? null,
           scopedOrganizationIds: Array.isArray(scope?.filterIds) ? scope.filterIds : [],
           interactionMode,
-          includeTokens: Array.from(includeTokens),
+          includeTokens: Array.from(include),
+          cacheAccess,
+          canViewCompanies,
         })
       : null
     const personDetailCacheTags = personDetailCache
@@ -577,19 +580,25 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       const cached = await runWithCacheTenant(personDetailTenantId, () => personDetailCache.get(personDetailCacheKey))
       if (cached) {
         statusCode = 200
-        profileMeta = { cacheHit: true, include: Array.from(includeTokens), interactionMode }
+        profileMeta = { cacheHit: true, include: Array.from(include), interactionMode }
         profiler.mark('cache_hit')
-        return NextResponse.json(cached)
+        return NextResponse.json(await enrichCustomerDetailResponse(cached as Record<string, unknown>, 'person', { auth, container, em, tenantId: personDetailTenantId, organizationId: personDetailOrganizationId }))
       }
     }
 
     const [profileResult, personCompanyLinks] = await Promise.all([
-      findOneWithDecryption(em, CustomerPersonProfile, { entity: person }, { populate: ['company'] }, { tenantId: person.tenantId ?? auth.tenantId ?? null, organizationId: person.organizationId ?? auth.orgId ?? null }),
-      loadPersonCompanyLinks(em, person),
+      findOneWithDecryption(
+        em,
+        CustomerPersonProfile,
+        { entity: person },
+        canViewCompanies ? { populate: ['company'] } : {},
+        { tenantId: personDetailTenantId, organizationId: person.organizationId ?? auth.orgId ?? null },
+      ),
+      canViewCompanies ? loadPersonCompanyLinks(em, person) : [],
     ])
     profile = profileResult
     profiler.mark('profile_loaded', { found: !!profile })
-    companies = summarizePersonCompanies(profile, personCompanyLinks)
+    companies = canViewCompanies ? summarizePersonCompanies(profile, personCompanyLinks) : []
 
     // Per-user email privacy (CRM email integration spec, "Layer 1 — DB filter"):
     // exclude private email interactions owned by other users from every read
@@ -675,40 +684,42 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       : []
     profiler.mark('canonical_interactions_hydrated', { count: canonicalInteractions.length })
 
-    const plannedPreviewInteractions = shouldLoadCanonicalInteractions
-      ? (() => {
-          const sorted = [...canonicalInteractions]
-            .filter((interaction) => isOpenInteractionStatus(interaction.status) && interaction.interactionType !== 'task')
-            .sort((left, right) => {
-              const leftTime = new Date(left.scheduledAt ?? left.createdAt).getTime()
-              const rightTime = new Date(right.scheduledAt ?? right.createdAt).getTime()
-              if (leftTime === rightTime) return left.id.localeCompare(right.id)
-              return leftTime - rightTime
-            })
-          return sorted.slice(0, plannedPreviewLimit)
-        })()
-      : await hydrateCanonicalInteractions({
-          em,
-          container,
-          auth,
-          selectedOrganizationId: (scope?.selectedId ?? auth.orgId) ?? null,
-          interactions: await findWithDecryption(
+    const plannedPreviewInteractions = !view.interactions
+      ? []
+      : shouldLoadCanonicalInteractions
+        ? (() => {
+            const sorted = [...canonicalInteractions]
+              .filter((interaction) => isOpenInteractionStatus(interaction.status) && interaction.interactionType !== 'task')
+              .sort((left, right) => {
+                const leftTime = new Date(left.scheduledAt ?? left.createdAt).getTime()
+                const rightTime = new Date(right.scheduledAt ?? right.createdAt).getTime()
+                if (leftTime === rightTime) return left.id.localeCompare(right.id)
+                return leftTime - rightTime
+              })
+            return sorted.slice(0, plannedPreviewLimit)
+          })()
+        : await hydrateCanonicalInteractions({
             em,
-            CustomerInteraction,
-            {
-              entity: person.id,
-              organizationId: person.organizationId,
-              tenantId: person.tenantId,
-              deletedAt: null,
-              status: { $nin: [...TERMINAL_INTERACTION_STATUS_LIST] },
-              interactionType: { $ne: 'task' },
-              ...emailVisibilityFilter,
-            },
-            { orderBy: { scheduledAt: 'ASC', createdAt: 'ASC' }, limit: plannedPreviewLimit },
-            { tenantId: person.tenantId ?? auth.tenantId ?? null, organizationId: person.organizationId ?? auth.orgId ?? null },
-          ),
-          enrich: true,
-        })
+            container,
+            auth,
+            selectedOrganizationId: (scope?.selectedId ?? auth.orgId) ?? null,
+            interactions: await findWithDecryption(
+              em,
+              CustomerInteraction,
+              {
+                entity: person.id,
+                organizationId: person.organizationId,
+                tenantId: person.tenantId,
+                deletedAt: null,
+                status: { $nin: [...TERMINAL_INTERACTION_STATUS_LIST] },
+                interactionType: { $ne: 'task' },
+                ...emailVisibilityFilter,
+              },
+              { orderBy: { scheduledAt: 'ASC', createdAt: 'ASC' }, limit: plannedPreviewLimit },
+              { tenantId: person.tenantId ?? auth.tenantId ?? null, organizationId: person.organizationId ?? auth.orgId ?? null },
+            ),
+            enrich: true,
+          })
 
     if (includeActivities && !interactionFlags.unified) {
       activities = await findWithDecryption(em, CustomerActivity, { entity: person.id }, { orderBy: { occurredAt: 'desc', createdAt: 'desc' }, limit: 50 }, { tenantId: person.tenantId ?? auth.tenantId ?? null, organizationId: person.organizationId ?? auth.orgId ?? null })
@@ -770,7 +781,10 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     if (viewerUserId) authorIds.add(viewerUserId)
 
     if (authorIds.size) {
-      const users = await findWithDecryption(em, User, { id: { $in: Array.from(authorIds) } }, {}, { tenantId: person.tenantId ?? auth.tenantId ?? null, organizationId: person.organizationId ?? auth.orgId ?? null })
+      const users = await findWithDecryption(em, User, {
+        id: { $in: Array.from(authorIds) },
+        tenantId: person.tenantId,
+      }, {}, { tenantId: person.tenantId, organizationId: person.organizationId })
       userMap = new Map(
         users.map((user) => [
           user.id,
@@ -852,53 +866,43 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       addressesCount,
       dealsCount,
     ] = await Promise.all([
-      includeComments
-        ? Promise.resolve(comments.length)
-        : em.count(CustomerComment, {
+      view.activities && !includeComments
+        ? em.count(CustomerComment, {
             entity: person.id,
             organizationId: person.organizationId,
             tenantId: person.tenantId,
-          }),
-      em.count(CustomerInteraction, {
+          })
+        : comments.length,
+      view.activities ? em.count(CustomerInteraction, {
         entity: person.id,
         organizationId: person.organizationId,
         tenantId: person.tenantId,
         deletedAt: null,
         interactionType: { $ne: 'task' },
         ...emailVisibilityFilter,
-      }),
-      em.count(CustomerInteraction, {
+      }) : 0,
+      view.interactions ? em.count(CustomerInteraction, {
         entity: person.id,
         organizationId: person.organizationId,
         tenantId: person.tenantId,
         deletedAt: null,
         ...emailVisibilityFilter,
-      }),
-      interactionFlags.unified
-        ? em.count(CustomerInteraction, {
+      }) : 0,
+      view.interactions ? countCustomerTodos(em, {
+        entityId: person.id,
+        organizationId: person.organizationId,
+        tenantId: person.tenantId,
+      }, interactionFlags.unified) : 0,
+      view.activities && !includeAddresses
+        ? em.count(CustomerAddress, {
             entity: person.id,
             organizationId: person.organizationId,
             tenantId: person.tenantId,
-            deletedAt: null,
-            interactionType: 'task',
           })
-        : em.count(CustomerTodoLink, {
-            entity: person.id,
-            organizationId: person.organizationId,
-            tenantId: person.tenantId,
-          }),
-      includeAddresses
-        ? Promise.resolve(addresses.length)
-        : em.count(CustomerAddress, {
-            entity: person.id,
-            organizationId: person.organizationId,
-            tenantId: person.tenantId,
-          }),
-      includeDeals
-        ? Promise.resolve(deals.length)
-        : em.count(CustomerDealPersonLink, {
-            person: person.id,
-          }),
+        : addresses.length,
+      view.deals && !includeDeals
+        ? em.count(CustomerDealPersonLink, { person: person.id })
+        : deals.length,
     ])
     const counts = {
       tags: tagAssignments.length + labelAssignments.length,
@@ -913,11 +917,13 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
 
     const payload = {
       interactionMode,
+      canViewCompanies,
       person: {
         id: person.id,
         displayName: person.displayName,
         description: person.description,
         ownerUserId: person.ownerUserId,
+        createdByUserId: person.createdByUserId ?? null,
         primaryEmail: person.primaryEmail,
         primaryPhone: person.primaryPhone,
         status: person.status,
@@ -925,11 +931,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         source: person.source,
         temperature: person.temperature,
         renewalQuarter: person.renewalQuarter,
-        nextInteractionAt: person.nextInteractionAt ? person.nextInteractionAt.toISOString() : null,
-        nextInteractionName: person.nextInteractionName,
-        nextInteractionRefId: person.nextInteractionRefId,
-        nextInteractionIcon: person.nextInteractionIcon,
-        nextInteractionColor: person.nextInteractionColor,
+        nextInteractionAt: view.interactions && person.nextInteractionAt ? person.nextInteractionAt.toISOString() : null,
+        nextInteractionName: view.interactions ? person.nextInteractionName : null,
+        nextInteractionRefId: view.interactions ? person.nextInteractionRefId : null,
+        nextInteractionIcon: view.interactions ? person.nextInteractionIcon : null,
+        nextInteractionColor: view.interactions ? person.nextInteractionColor : null,
         organizationId: person.organizationId,
         tenantId: person.tenantId,
         isActive: person.isActive,
@@ -948,7 +954,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             timezone: profile.timezone,
             linkedInUrl: profile.linkedInUrl,
             twitterUrl: profile.twitterUrl,
-            companyEntityId: profile.company ? (typeof profile.company === 'string' ? profile.company : profile.company.id) : null,
+            companyEntityId: canViewCompanies && profile.company
+              ? (typeof profile.company === 'string' ? profile.company : profile.company.id)
+              : null,
             updatedAt: profile.updatedAt.toISOString(),
           }
         : null,
@@ -967,6 +975,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         ? addresses.map((address) => ({
             id: address.id,
             name: address.name,
+            recipientName: address.recipientName ?? null,
+            phone: address.phone ?? null,
             purpose: address.purpose,
             addressLine1: address.addressLine1,
             addressLine2: address.addressLine2,
@@ -1114,7 +1124,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           ? { id: primaryCompany.companyId, displayName: primaryCompany.displayName }
           : null
       })(),
-      plannedActivitiesPreview: plannedPreviewInteractions,
+      ...(view.interactions ? { plannedActivitiesPreview: plannedPreviewInteractions } : {}),
       counts,
       viewer: {
         userId: viewerUserIdFinal,
@@ -1134,10 +1144,10 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       } catch {}
     }
 
-    const response = NextResponse.json(payload)
+    const response = NextResponse.json(await enrichCustomerDetailResponse(payload, 'person', { auth, container, em, tenantId: personDetailTenantId, organizationId: personDetailOrganizationId }))
     statusCode = 200
     profileMeta = {
-      include: Array.from(includeTokens),
+      include: Array.from(include),
       interactionMode,
       counts,
     }
@@ -1166,6 +1176,11 @@ const personDetailResponseSchema = z.object({
     displayName: z.string().nullable().optional(),
     description: z.string().nullable().optional(),
     ownerUserId: z.string().uuid().nullable().optional(),
+    createdByUserId: z
+      .string()
+      .uuid()
+      .nullable()
+      .describe('Read-only server-assigned creator attribution.'),
     primaryEmail: z.string().nullable().optional(),
     primaryPhone: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
@@ -1210,6 +1225,8 @@ const personDetailResponseSchema = z.object({
     z.object({
       id: z.string().uuid(),
       name: z.string().nullable().optional(),
+      recipientName: z.string().nullable().optional(),
+      phone: z.string().nullable().optional(),
       purpose: z.string().nullable().optional(),
       addressLine1: z.string().nullable().optional(),
       addressLine2: z.string().nullable().optional(),
@@ -1244,6 +1261,7 @@ const personDetailResponseSchema = z.object({
       activityType: z.string(),
       subject: z.string().nullable().optional(),
       body: z.string().nullable().optional(),
+      bodyFormat: interactionBodyFormatSchema.nullish(),
       occurredAt: z.string().nullable().optional(),
       dealId: z.string().uuid().nullable().optional(),
       authorUserId: z.string().uuid().nullable().optional(),
@@ -1261,6 +1279,7 @@ const personDetailResponseSchema = z.object({
       interactionType: z.string(),
       title: z.string().nullable().optional(),
       body: z.string().nullable().optional(),
+      bodyFormat: interactionBodyFormatSchema.nullish(),
       status: z.string(),
       scheduledAt: z.string().nullable().optional(),
       occurredAt: z.string().nullable().optional(),
@@ -1319,6 +1338,7 @@ const personDetailResponseSchema = z.object({
     }),
   ),
   isPrimary: z.boolean(),
+  canViewCompanies: z.boolean().optional(),
   companies: z.array(
     z.object({
       id: z.string().uuid(),
@@ -1343,7 +1363,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Fetch person with related data',
-      description: 'Returns a person customer record with optional related resources such as addresses, comments, activities, interactions, deals, and todos.',
+      description: 'Returns a person customer record with optional related resources such as addresses, comments, activities, interactions, deals, and todos. Related data, including linked company fields, is subject to the caller’s view permissions in the person’s organization.',
       query: personDetailQuerySchema,
       responses: [
         { status: 200, description: 'Person detail payload', schema: personDetailResponseSchema },

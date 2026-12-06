@@ -1,9 +1,10 @@
-import { randomUUID } from 'crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects, setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
+import { loadCustomFieldSnapshot } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -33,10 +34,12 @@ import {
   type ScopedAttachmentUploadErrorCode,
   type ScopedAttachmentUploadService,
 } from '@open-mercato/core/modules/attachments/lib/scoped-upload-service'
+import { resolveAttachmentMaxBytes } from '@open-mercato/core/modules/attachments/lib/upload-limits'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import { attachmentCrudEvents, attachmentCrudIndexer } from '@open-mercato/core/modules/attachments/lib/crud'
 import { emitCatalogQueryIndexEvent } from '@open-mercato/core/modules/catalog/commands/shared'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
+import { areSalesChannelsAvailable } from './salesChannelsAvailability'
 import type { CustomFieldDefinition } from '@open-mercato/shared/modules/entities'
 import {
   buildAkeneoFieldsetCode,
@@ -58,9 +61,16 @@ import {
   type AkeneoValues,
   buildDefaultAkeneoMapping,
 } from './shared'
-import { isAkeneoResponseTooLargeError, type AkeneoClient } from './client'
+import {
+  isAkeneoResponseTooLargeError,
+  type AkeneoClient,
+  type AkeneoMediaDownloadWithRevision,
+  type AkeneoMediaRejection,
+  type AkeneoMediaRevision,
+} from './client'
 import { inferAkeneoProductMapping } from './inference'
 import { normalizeMarkdownText } from './markdown'
+import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
 type ImportScope = {
   organizationId: string
@@ -72,6 +82,21 @@ const REJECTED_MEDIA_UPLOAD_CODES: ReadonlySet<ScopedAttachmentUploadErrorCode> 
   'max_upload_size',
   'active_content',
 ])
+const MEDIA_REJECTION_TTL_MS = 24 * 60 * 60 * 1000
+
+type ImportCache = {
+  deleteByTags?: (tags: string[]) => Promise<void>
+  get?: (key: string) => Promise<unknown>
+  set?: (key: string, value: AkeneoMediaRejection, options: { ttl: number; tags: string[] }) => Promise<void>
+}
+
+function isCachedMediaRejection(value: unknown): value is AkeneoMediaRejection {
+  const rejection = safeRecord(value)
+  return rejection !== null && typeof rejection.resource === 'string'
+    && (rejection.etag === null || typeof rejection.etag === 'string')
+    && (rejection.contentType === null || typeof rejection.contentType === 'string')
+    && typeof rejection.recheckContentType === 'boolean'
+}
 
 type UpsertResult = {
   localId: string
@@ -113,7 +138,7 @@ type DesiredPrice = {
   priceKindId: string
   channelId: string
   currencyCode: string
-  amount: number
+  amount: string
   variantId: string
 }
 
@@ -487,17 +512,17 @@ function resolvePriceVariantId(price: Pick<CatalogProductPrice, 'variant'>): str
   return price.variant?.id ?? null
 }
 
-function parsePriceCollection(value: unknown): Array<{ currencyCode: string; amount: number }> {
+function parsePriceCollection(value: unknown): Array<{ currencyCode: string; amount: string }> {
   if (!Array.isArray(value)) return []
   return value
     .map((entry) => {
       const record = safeRecord(entry)
       const currencyCode = typeof record?.currency === 'string' ? record.currency.trim().toUpperCase() : ''
-      const amount = coerceNumber(record?.amount)
+      const amount = parseDecimal(record?.amount)
       if (!currencyCode || amount === null) return null
-      return { currencyCode, amount }
+      return { currencyCode, amount: decimalToString(amount) }
     })
-    .filter((entry): entry is { currencyCode: string; amount: number } => Boolean(entry))
+    .filter((entry): entry is { currencyCode: string; amount: string } => Boolean(entry))
 }
 
 function collectMediaReferences(value: unknown): MediaReference[] {
@@ -549,6 +574,10 @@ export function resolveAkeneoMediaTarget(params: {
     return 'variant'
   }
   return params.mappingTarget
+}
+
+function isEmptyCustomFieldValue(value: unknown): boolean {
+  return value === null || value === undefined || (Array.isArray(value) && value.length === 0)
 }
 
 function resolveCustomFieldValue(value: unknown, attribute: AkeneoAttribute, kind: AkeneoCustomFieldKind): unknown {
@@ -791,9 +820,9 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
   const commandBus = container.resolve('commandBus') as CommandBus
   const dataEngine = container.resolve('dataEngine') as DataEngine
   const externalIdMappingService = container.resolve('externalIdMappingService') as ExternalIdMappingService
-  let cacheService: { deleteByTags?: (tags: string[]) => Promise<void> } | null = null
+  let cacheService: ImportCache | null = null
   try {
-    cacheService = container.resolve('cache') as { deleteByTags?: (tags: string[]) => Promise<void> }
+    cacheService = container.resolve('cache') as ImportCache
   } catch {
     cacheService = null
   }
@@ -807,6 +836,8 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
   const preferredPriceKindCodeCache = new Map<string, Promise<string | null>>()
   const attributeOptionLabelCache = new Map<string, Promise<Map<string, string>>>()
   const defaultProductSettings = buildDefaultAkeneoMapping('products').settings?.products
+  const salesChannelsAvailable = areSalesChannelsAvailable(em)
+  let salesChannelsUnavailableReported = false
 
   function buildCommandContext(): CommandRuntimeContext {
     return {
@@ -970,7 +1001,20 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     return categoryCache.get(code) ?? null
   }
 
+  async function reportSalesChannelsUnavailable(): Promise<void> {
+    if (salesChannelsUnavailableReported) return
+    salesChannelsUnavailableReported = true
+    const integrationLogService = container.resolve('integrationLogService') as IntegrationLogService
+    await integrationLogService.write({
+      integrationId: 'sync_akeneo',
+      level: 'warn',
+      code: 'sync_akeneo.sales_channels_unavailable',
+      message: 'The sales module is disabled, so Akeneo channel-bound offers and prices were skipped.',
+    }, scope)
+  }
+
   async function resolveChannel(code: string, options?: { createIfMissing?: boolean; label?: string | null }): Promise<{ id: string; code: string } | null> {
+    if (!salesChannelsAvailable) return null
     const normalizedCode = code.trim().toLowerCase()
     if (!normalizedCode) return null
     const cacheKey = `${normalizedCode}:${options?.createIfMissing ? 'create' : 'read'}:${options?.label ?? ''}`
@@ -1032,6 +1076,7 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
   }
 
   async function resolvePreferredLocalChannelCode(): Promise<string | null> {
+    if (!salesChannelsAvailable) return null
     const cacheKey = 'preferred'
     if (!preferredChannelCodeCache.has(cacheKey)) {
       preferredChannelCodeCache.set(cacheKey, (async () => {
@@ -1828,6 +1873,10 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     settings: AkeneoProductMappingSettings
     priceAttributeCodes: string[]
   }): Promise<AkeneoProductMappingSettings['priceMappings']> {
+    if (!salesChannelsAvailable) {
+      if (params.priceAttributeCodes.length > 0) await reportSalesChannelsUnavailable()
+      return []
+    }
     const fallbackChannelCode = await resolvePreferredLocalChannelCode()
 
     const mappings: AkeneoProductMappingSettings['priceMappings'] = []
@@ -2022,6 +2071,23 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     }
   }
 
+  async function omitClearsOfEmptyFields(
+    entityId: string,
+    recordId: string,
+    values: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    if (!Object.values(values).some((value) => value === null)) return values
+    const current = await loadCustomFieldSnapshot(em, {
+      entityId,
+      recordId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    return Object.fromEntries(
+      Object.entries(values).filter(([key, value]) => value !== null || !isEmptyCustomFieldValue(current[key])),
+    )
+  }
+
   async function applyCustomFieldMappings(params: {
     mapping: AkeneoDataMapping
     hierarchy: ResolvedHierarchy
@@ -2048,8 +2114,8 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
         ? [params.hierarchy.rootValues, params.hierarchy.mergedValues]
         : [params.product.values ?? {}, params.hierarchy.mergedValues]
       const rawValue = readLayeredAkeneoValue(sourceLayers, fieldMapping.attributeCode, settings.locale, settings.channel ?? null)
-      const value = resolveCustomFieldValue(rawValue, attribute, kind)
-      if (value === null || value === undefined || (Array.isArray(value) && value.length === 0)) continue
+      const resolved = resolveCustomFieldValue(rawValue, attribute, kind)
+      const value = isEmptyCustomFieldValue(resolved) ? null : resolved
       if (fieldMapping.target === 'product') {
         productCustomFields[normalizeFieldKey(fieldMapping.fieldKey)] = value
       } else {
@@ -2057,24 +2123,24 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       }
     }
 
-    await Promise.all([
-      setCustomFieldsIfAny({
-        dataEngine,
-        entityId: PRODUCT_ENTITY_ID,
-        recordId: params.localProductId,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-        values: productCustomFields,
-      }),
-      setCustomFieldsIfAny({
-        dataEngine,
-        entityId: VARIANT_ENTITY_ID,
-        recordId: params.localVariantId,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-        values: variantCustomFields,
-      }),
-    ])
+    const productValues = await omitClearsOfEmptyFields(PRODUCT_ENTITY_ID, params.localProductId, productCustomFields)
+    await setCustomFieldsIfAny({
+      dataEngine,
+      entityId: PRODUCT_ENTITY_ID,
+      recordId: params.localProductId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      values: productValues,
+    })
+    const variantValues = await omitClearsOfEmptyFields(VARIANT_ENTITY_ID, params.localVariantId, variantCustomFields)
+    await setCustomFieldsIfAny({
+      dataEngine,
+      entityId: VARIANT_ENTITY_ID,
+      recordId: params.localVariantId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      values: variantValues,
+    })
 
     await Promise.all([
       params.fieldsetPlan?.product?.code
@@ -2091,7 +2157,7 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
         : Promise.resolve(),
     ])
 
-    if (Object.keys(productCustomFields).length > 0) {
+    if (Object.keys(productValues).length > 0) {
       await emitCatalogQueryIndexEvent(buildCommandContext(), {
         entityType: PRODUCT_ENTITY_ID,
         recordId: params.localProductId,
@@ -2101,7 +2167,7 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       })
     }
 
-    if (Object.keys(variantCustomFields).length > 0) {
+    if (Object.keys(variantValues).length > 0) {
       await emitCatalogQueryIndexEvent(buildCommandContext(), {
         entityType: VARIANT_ENTITY_ID,
         recordId: params.localVariantId,
@@ -2122,6 +2188,10 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     resolvedProductDescription: string | null
     variantExternalId: string
   }): Promise<void> {
+    if (!salesChannelsAvailable) {
+      if (params.settings.priceMappings.length > 0) await reportSalesChannelsUnavailable()
+      return
+    }
     const desiredOffers = new Map<string, DesiredOffer>()
     for (const priceMapping of params.settings.priceMappings) {
       const channel = await resolveChannel(priceMapping.localChannelCode, {
@@ -2317,7 +2387,12 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     }
   }
 
-  async function recordRejectedMedia(asset: DesiredAsset, reason: string): Promise<void> {
+  async function recordRejectedMedia(
+    asset: DesiredAsset,
+    reason: string,
+    rejectionKey: string | null,
+    revision: AkeneoMediaRevision | null,
+  ): Promise<void> {
     const integrationLogService = container.resolve('integrationLogService') as IntegrationLogService
     await integrationLogService.write({
       integrationId: 'sync_akeneo',
@@ -2333,20 +2408,38 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
         reason,
       },
     }, scope)
+    if (rejectionKey && revision) {
+      await cacheService?.set?.(rejectionKey, {
+        ...revision,
+        recheckContentType: reason === 'active_content' && asset.remote.mimeTypeHint === null,
+      }, {
+        ttl: MEDIA_REJECTION_TTL_MS,
+        tags: [`tenant:${scope.tenantId}`, `sync_akeneo:media-rejections:${scope.tenantId}:${scope.organizationId}`],
+      }).catch(() => undefined)
+    }
   }
 
   async function upsertAsset(asset: DesiredAsset): Promise<string | null> {
     const existingAttachmentId = await externalIdMappingService.lookupLocalId('sync_akeneo', 'attachment', asset.externalId, scope)
     if (existingAttachmentId) return existingAttachmentId
 
-    let binary: Awaited<ReturnType<AkeneoClient['downloadMediaFile']>>
+    const rejectionKey = cacheService?.get && cacheService.set
+      ? `${scope.tenantId}:${scope.organizationId}:sync_akeneo:media-rejection:${createHash('sha256').update(JSON.stringify([
+        client.credentials.apiUrl, asset.remote.codeOrUrl, asset.remote.fileNameHint, asset.remote.mimeTypeHint,
+        resolveAttachmentMaxBytes(),
+      ])).digest('hex')}`
+      : null
+    const cachedRejection = rejectionKey ? await cacheService?.get?.(rejectionKey).catch(() => null) : null
+    const rejection = isCachedMediaRejection(cachedRejection) ? cachedRejection : null
+    let binary: AkeneoMediaDownloadWithRevision | null
     try {
-      binary = await client.downloadMediaFile(asset.remote.codeOrUrl)
+      binary = await client.downloadMediaFile(asset.remote.codeOrUrl, rejection)
     } catch (error) {
       if (!isAkeneoResponseTooLargeError(error)) throw error
-      await recordRejectedMedia(asset, 'max_upload_size')
+      await recordRejectedMedia(asset, 'max_upload_size', rejectionKey, error.revision)
       return null
     }
+    if (!binary) return null
     const fileName = asset.remote.fileNameHint ?? binary.fileName ?? `akeneo-${randomUUID().slice(0, 8)}`
     const uploadService = container.resolve('attachmentScopedUploadService') as ScopedAttachmentUploadService
     let attachment: Attachment
@@ -2363,7 +2456,7 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     } catch (error) {
       if (!isScopedAttachmentUploadError(error)) throw error
       if (REJECTED_MEDIA_UPLOAD_CODES.has(error.code)) {
-        await recordRejectedMedia(asset, error.code)
+        await recordRejectedMedia(asset, error.code, rejectionKey, binary.revision ?? null)
         return null
       }
       const { translate } = await resolveTranslations()
@@ -2405,7 +2498,7 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       })
       return true
     } catch (error) {
-      if (isCrudHttpError(error) && error.status === 409) return false
+      if (isCrudHttpError(error) && (error.status === 409 || error.status === 404)) return false
       throw error
     }
   }

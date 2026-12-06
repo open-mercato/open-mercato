@@ -24,8 +24,10 @@ const DOCUMENT_LINE_UPSERT_COMMANDS = new Set([
 ])
 
 const USER_EDITABLE_LINE_FIELDS = [
+  'kind',
   'productId',
   'productVariantId',
+  'serviceId',
   'name',
   'description',
   'comment',
@@ -163,15 +165,15 @@ export function normalizeActionLogToHistoryEntry(
     }
     // When both are null (e.g. Create return/shipment/payment with non-document snapshot), keep as action and use actionLabel
   }
-  const actorLabel = log.actorUserId
-    ? (displayUsers?.[log.actorUserId] ?? log.actorUserId)
-    : 'system'
+  const resolvedActorLabel = log.actorUserId ? displayUsers?.[log.actorUserId] : undefined
+  const actorId = resolvedActorLabel ? log.actorUserId : null
+  const actorLabel = resolvedActorLabel ?? 'system'
   return {
     id: log.id,
     occurredAt: log.createdAt.toISOString(),
     kind: entryKind,
     action,
-    actor: { id: log.actorUserId, label: actorLabel },
+    actor: { id: actorId, label: actorLabel },
     source: 'action_log',
     metadata,
   }

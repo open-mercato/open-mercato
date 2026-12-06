@@ -15,13 +15,26 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { LockMode } from '@mikro-orm/core'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import reassignConversationCommand, {
   COMMUNICATION_CHANNELS_REASSIGN_CONVERSATION_COMMAND_ID,
 } from '../reassign-conversation'
 
 const mockFindOne = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
+const mockFind = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
+
+beforeEach(() => {
+  mockFind.mockReset()
+})
+
+function mockLockedAssignment(mapping: object, conversation: object) {
+  mockFind
+    .mockResolvedValueOnce([mapping] as never)
+    .mockResolvedValueOnce([conversation] as never)
+    .mockResolvedValueOnce([mapping] as never)
+}
 
 describe('reassignConversationCommand metadata', () => {
   it('exports the canonical command id', () => {
@@ -94,7 +107,10 @@ function ctxFor(
   tenantId: string,
   actor: { userId?: string | null; features?: string[]; aclFails?: boolean },
 ) {
-  const em = { flush: jest.fn(async () => undefined) }
+  const em: { flush: jest.Mock; transactional: jest.Mock } = {
+    flush: jest.fn(async () => undefined),
+    transactional: jest.fn(async (callback: (tem: unknown) => Promise<unknown>) => callback(em)),
+  }
   const rbacService = {
     loadAcl: jest.fn(async () => {
       if (actor.aclFails) throw new Error('rbac unavailable')
@@ -128,10 +144,12 @@ describe('reassignConversationCommand execute (assignee tenant validation)', () 
   })
 
   it('returns invalid_assignee when the target user is not a member of the tenant', async () => {
+    const mapping = { id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1' }
     mockFindOne
-      .mockResolvedValueOnce({ assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1' } as never)
+      .mockResolvedValueOnce(mapping as never)
       .mockResolvedValueOnce(sharedChannel as never)
       .mockResolvedValueOnce(null)
+    mockLockedAssignment(mapping, { id: 'conv-1', assignedUserId: null })
     const { ctx, em } = ctxWithEm()
     const result = await reassignConversationCommand.execute(
       { threadId: THREAD, assignedUserId: ASSIGNEE, scope: { tenantId: TENANT, organizationId: null } } as never,
@@ -153,11 +171,12 @@ describe('reassignConversationCommand execute (assignee tenant validation)', () 
   })
 
   it('reassigns when the target user belongs to the tenant and captures an undo snapshot', async () => {
+    const mapping = { id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT }
     mockFindOne
-      .mockResolvedValueOnce({ id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT } as never)
+      .mockResolvedValueOnce(mapping as never)
       .mockResolvedValueOnce(sharedChannel as never)
       .mockResolvedValueOnce({ id: ASSIGNEE } as never)
-      .mockResolvedValueOnce({ id: 'conv-1', assignedUserId: null } as never)
+    mockLockedAssignment(mapping, { id: 'conv-1', assignedUserId: null })
     const { ctx, em } = ctxWithEm()
     const result = await reassignConversationCommand.execute(
       { threadId: THREAD, assignedUserId: ASSIGNEE, scope: { tenantId: TENANT, organizationId: null } } as never,
@@ -173,6 +192,87 @@ describe('reassignConversationCommand execute (assignee tenant validation)', () 
         newAssignedUserId: ASSIGNEE,
       },
     })
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes the previous owner from the row locked inside the transaction', async () => {
+    const LOCKED_OWNER = '77777777-7777-4777-8777-777777777777'
+    const mapping = { id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT }
+    mockFindOne
+      .mockResolvedValueOnce(mapping as never)
+      .mockResolvedValueOnce(sharedChannel as never)
+      .mockResolvedValueOnce({ id: ASSIGNEE } as never)
+    mockLockedAssignment({ ...mapping, assignedUserId: LOCKED_OWNER }, { id: 'conv-1', assignedUserId: LOCKED_OWNER })
+    const { ctx, em } = ctxWithEm()
+    const result = await reassignConversationCommand.execute(
+      { threadId: THREAD, assignedUserId: ASSIGNEE, scope: { tenantId: TENANT, organizationId: null } } as never,
+      ctx,
+    )
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(mockFind).toHaveBeenNthCalledWith(
+      3,
+      em,
+      expect.anything(),
+      { messageThreadId: THREAD, channelId: 'channel-1', tenantId: TENANT, organizationId: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
+      expect.anything(),
+    )
+    expect(result).toMatchObject({
+      status: 'reassigned',
+      previousAssignedUserId: LOCKED_OWNER,
+      undo: { previousAssignedUserId: LOCKED_OWNER, newAssignedUserId: ASSIGNEE },
+    })
+  })
+
+  it('returns noop when the locked row already holds the requested owner', async () => {
+    const mapping = { id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT }
+    mockFindOne
+      .mockResolvedValueOnce(mapping as never)
+      .mockResolvedValueOnce(sharedChannel as never)
+    mockLockedAssignment({ ...mapping, assignedUserId: ASSIGNEE }, { id: 'conv-1', assignedUserId: ASSIGNEE })
+    const { ctx, em } = ctxWithEm()
+    const result = await reassignConversationCommand.execute(
+      { threadId: THREAD, assignedUserId: ASSIGNEE, scope: { tenantId: TENANT, organizationId: null } } as never,
+      ctx,
+    )
+    expect(result).toEqual({ status: 'noop', reason: 'assigned user unchanged' })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('returns no_channel_link when the mapping is gone by the time it is locked', async () => {
+    mockFindOne
+      .mockResolvedValueOnce({ id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT } as never)
+      .mockResolvedValueOnce(sharedChannel as never)
+    mockFind.mockResolvedValueOnce([])
+    const { ctx, em } = ctxWithEm()
+    const result = await reassignConversationCommand.execute(
+      { threadId: THREAD, assignedUserId: ASSIGNEE, scope: { tenantId: TENANT, organizationId: null } } as never,
+      ctx,
+    )
+    expect(result).toMatchObject({ status: 'no_channel_link' })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('repairs a second mapping even when the first mapping already has the requested owner', async () => {
+    const primaryMapping = { id: 'mapping-1', assignedUserId: ASSIGNEE, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT }
+    const secondMapping = { ...primaryMapping, id: 'mapping-2', externalConversationId: 'conv-2', assignedUserId: null }
+    const primaryConversation = { id: 'conv-1', assignedUserId: ASSIGNEE }
+    const secondConversation = { id: 'conv-2', assignedUserId: null }
+    mockFindOne.mockResolvedValueOnce(primaryMapping as never).mockResolvedValueOnce(sharedChannel as never)
+    mockFindOne.mockResolvedValueOnce({ id: ASSIGNEE } as never)
+    mockFind.mockResolvedValueOnce([primaryMapping, secondMapping] as never)
+    mockFind.mockResolvedValueOnce([primaryConversation, secondConversation] as never)
+    mockFind.mockResolvedValueOnce([primaryMapping, secondMapping] as never)
+
+    const { ctx, em } = ctxWithEm()
+    const result = await reassignConversationCommand.execute(
+      { threadId: THREAD, assignedUserId: ASSIGNEE, scope: { tenantId: TENANT, organizationId: null } },
+      ctx,
+    )
+
+    expect(result).toMatchObject({ status: 'reassigned', conversationId: primaryConversation.id })
+    expect(secondMapping.assignedUserId).toBe(ASSIGNEE)
+    expect(secondConversation.assignedUserId).toBe(ASSIGNEE)
     expect(em.flush).toHaveBeenCalledTimes(1)
   })
 })
@@ -245,7 +345,7 @@ describe('reassignConversationCommand execute (personal-mailbox privacy, #3832)'
       .mockResolvedValueOnce(mapping() as never)
       .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER } as never)
       .mockResolvedValueOnce({ id: ASSIGNEE } as never)
-      .mockResolvedValueOnce({ id: 'conv-1', assignedUserId: null } as never)
+    mockLockedAssignment(mapping(), { id: 'conv-1', assignedUserId: null })
     const { promise, em } = run({ userId: OWNER, features: ASSIGN })
     expect(await promise).toMatchObject({ status: 'reassigned', nextAssignedUserId: ASSIGNEE })
     expect(em.flush).toHaveBeenCalledTimes(1)
@@ -256,7 +356,7 @@ describe('reassignConversationCommand execute (personal-mailbox privacy, #3832)'
       .mockResolvedValueOnce(mapping() as never)
       .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER, deletedAt: new Date() } as never)
       .mockResolvedValueOnce({ id: ASSIGNEE } as never)
-      .mockResolvedValueOnce({ id: 'conv-1', assignedUserId: null } as never)
+    mockLockedAssignment(mapping(), { id: 'conv-1', assignedUserId: null })
     const { promise } = run({ userId: OWNER })
     expect(await promise).toMatchObject({ status: 'reassigned' })
   })
@@ -266,7 +366,7 @@ describe('reassignConversationCommand execute (personal-mailbox privacy, #3832)'
       .mockResolvedValueOnce(mapping() as never)
       .mockResolvedValueOnce({ id: 'channel-1', userId: null } as never)
       .mockResolvedValueOnce({ id: ASSIGNEE } as never)
-      .mockResolvedValueOnce({ id: 'conv-1', assignedUserId: null } as never)
+    mockLockedAssignment(mapping(), { id: 'conv-1', assignedUserId: null })
     const { promise, em, rbacService } = run({ userId: OTHER, features: ['communication_channels.*'] })
     expect(await promise).toMatchObject({ status: 'reassigned' })
     expect(em.flush).toHaveBeenCalledTimes(1)
@@ -365,11 +465,12 @@ describe('reassignConversationCommand redo (personal-mailbox privacy, #3832)', (
   })
 
   it('replays the reassignment when the mailbox owner redoes it', async () => {
+    const mapping = { id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT }
     mockFindOne
-      .mockResolvedValueOnce({ id: 'mapping-1', assignedUserId: null, externalConversationId: 'conv-1', channelId: 'channel-1', tenantId: TENANT } as never)
+      .mockResolvedValueOnce(mapping as never)
       .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER } as never)
       .mockResolvedValueOnce({ id: ASSIGNEE } as never)
-      .mockResolvedValueOnce({ id: 'conv-1', assignedUserId: null } as never)
+    mockLockedAssignment(mapping, { id: 'conv-1', assignedUserId: null })
     const { promise, em } = redo({ userId: OWNER })
     expect(await promise).toMatchObject({ status: 'reassigned', nextAssignedUserId: ASSIGNEE })
     expect(em.flush).toHaveBeenCalledTimes(1)
@@ -419,6 +520,7 @@ describe('reassignConversationCommand undo', () => {
       .mockResolvedValueOnce(mapping as never)
       .mockResolvedValueOnce(channel as never)
       .mockResolvedValueOnce(conversation as never)
+      .mockResolvedValueOnce(mapping as never)
     return { mapping, conversation }
   }
 
@@ -429,6 +531,134 @@ describe('reassignConversationCommand undo', () => {
     expect(em.flush).toHaveBeenCalledTimes(1)
     expect(mapping.assignedUserId).toBe('old-owner')
     expect(conversation.assignedUserId).toBe('old-owner')
+    expect(mockFindOne).toHaveBeenNthCalledWith(
+      3,
+      em,
+      expect.anything(),
+      { id: 'conv-1', channelId: 'channel-1', tenantId: TENANT, organizationId: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      expect.anything(),
+    )
+    expect(mockFindOne).toHaveBeenNthCalledWith(
+      4,
+      em,
+      expect.anything(),
+      { id: 'mapping-1', channelId: 'channel-1', externalConversationId: 'conv-1', tenantId: TENANT, organizationId: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      expect.anything(),
+    )
+  })
+
+  it('restores an unassigned thread when the action being undone assigned it', async () => {
+    const { mapping, conversation } = seedRows({ id: 'channel-1', userId: OWNER })
+    const { ctx, em } = ctxFor(TENANT, { userId: OWNER })
+    await reassignConversationCommand.undo!({
+      input: { threadId: 'thread-1' } as never,
+      ctx,
+      logEntry: {
+        commandPayload: {
+          undo: {
+            threadMappingId: 'mapping-1',
+            conversationId: 'conv-1',
+            tenantId: TENANT,
+            previousAssignedUserId: null,
+            newAssignedUserId: 'new-owner',
+          },
+        },
+      } as never,
+    })
+    expect(em.flush).toHaveBeenCalledTimes(1)
+    expect(mapping.assignedUserId).toBeNull()
+    expect(conversation.assignedUserId).toBeNull()
+  })
+
+  it('refuses with a 409 and keeps the newer owner when the thread was reassigned again after the action', async () => {
+    const { mapping, conversation } = seedRows({ id: 'channel-1', userId: OWNER })
+    mapping.assignedUserId = 'newer-owner'
+    conversation.assignedUserId = 'newer-owner'
+    const { promise, em } = undo({ userId: OWNER })
+    const error = await promise.then(() => null, (err: unknown) => err)
+    expect(isCrudHttpError(error)).toBe(true)
+    expect(error).toMatchObject({
+      status: 409,
+      body: { code: 'communication_channels.errors.reassignUndoConflict' },
+    })
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(mapping.assignedUserId).toBe('newer-owner')
+    expect(conversation.assignedUserId).toBe('newer-owner')
+  })
+
+  it('restores when the action being undone was sent with an uppercase assignee id', async () => {
+    const UPPER_ASSIGNEE = 'ABCDEFAB-1234-4ABC-8DEF-ABCDEFABCDEF'
+    const { mapping, conversation } = seedRows({ id: 'channel-1', userId: OWNER })
+    mapping.assignedUserId = UPPER_ASSIGNEE.toLowerCase()
+    conversation.assignedUserId = UPPER_ASSIGNEE.toLowerCase()
+    const { ctx, em } = ctxFor(TENANT, { userId: OWNER })
+    await reassignConversationCommand.undo!({
+      input: { threadId: 'thread-1' } as never,
+      ctx,
+      logEntry: {
+        commandPayload: {
+          undo: {
+            threadMappingId: 'mapping-1',
+            conversationId: 'conv-1',
+            tenantId: TENANT,
+            previousAssignedUserId: 'old-owner',
+            newAssignedUserId: UPPER_ASSIGNEE,
+          },
+        },
+      } as never,
+    })
+    expect(em.flush).toHaveBeenCalledTimes(1)
+    expect(mapping.assignedUserId).toBe('old-owner')
+    expect(conversation.assignedUserId).toBe('old-owner')
+  })
+
+  it('throws the masked 404 and writes nothing when the mapping is gone by the time it is locked', async () => {
+    const mapping = { id: 'mapping-1', assignedUserId: 'new-owner', channelId: 'channel-1', organizationId: null }
+    mockFindOne
+      .mockResolvedValueOnce(mapping as never)
+      .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER } as never)
+      .mockResolvedValueOnce(null as never)
+    const { promise, em } = undo({ userId: OWNER })
+    await expect(promise).rejects.toMatchObject({ status: 404 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('restores the mapping alone when the conversation row no longer exists', async () => {
+    const mapping = { id: 'mapping-1', assignedUserId: 'new-owner', channelId: 'channel-1', organizationId: null }
+    mockFindOne
+      .mockResolvedValueOnce(mapping as never)
+      .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER } as never)
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce(mapping as never)
+    const { promise, em } = undo({ userId: OWNER })
+    await promise
+    expect(em.flush).toHaveBeenCalledTimes(1)
+    expect(mapping.assignedUserId).toBe('old-owner')
+  })
+
+  it('refuses with a 409 when the conversation row no longer exists and the mapping owner changed', async () => {
+    const mapping = { id: 'mapping-1', assignedUserId: 'newer-owner', channelId: 'channel-1', organizationId: null }
+    mockFindOne
+      .mockResolvedValueOnce(mapping as never)
+      .mockResolvedValueOnce({ id: 'channel-1', userId: OWNER } as never)
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce(mapping as never)
+    const { promise, em } = undo({ userId: OWNER })
+    await expect(promise).rejects.toMatchObject({ status: 409 })
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(mapping.assignedUserId).toBe('newer-owner')
+  })
+
+  it('refuses with a 409 when only the conversation owner changed after the action', async () => {
+    const { mapping, conversation } = seedRows({ id: 'channel-1', userId: OWNER })
+    conversation.assignedUserId = 'newer-owner'
+    const { promise, em } = undo({ userId: OWNER })
+    await expect(promise).rejects.toMatchObject({ status: 409 })
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(mapping.assignedUserId).toBe('new-owner')
+    expect(conversation.assignedUserId).toBe('newer-owner')
   })
 
   it('throws a masked, translated 404 and writes nothing when a non-owner undoes a personal-mailbox reassignment', async () => {

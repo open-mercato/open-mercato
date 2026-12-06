@@ -1,6 +1,6 @@
-import { describe, test, expect, jest, beforeEach } from '@jest/globals'
-import { openFork, resumeBranchAfterActivities } from '../parallel-handler'
-import { WorkflowBranchInstance, WorkflowEvent, WorkflowInstance } from '../../data/entities'
+import { describe, test, expect, jest, beforeEach, afterEach } from '@jest/globals'
+import { advanceBranches, applyParallelJoinOutputMapping, openFork, resumeBranchAfterActivities } from '../parallel-handler'
+import { UserTask, WorkflowBranchInstance, WorkflowEvent, WorkflowInstance } from '../../data/entities'
 
 jest.mock('../step-handler', () => ({
   executeStep: jest.fn(),
@@ -37,6 +37,32 @@ function makeEmStub() {
 const tenantId = '00000000-0000-4000-8000-000000000001'
 const organizationId = '00000000-0000-4000-8000-000000000002'
 
+describe('applyParallelJoinOutputMapping', () => {
+  afterEach(() => {
+    delete (Object.prototype as Record<string, unknown>).workflowPolluted
+  })
+
+  test('keeps top-level mapping semantics, reads own special fields, and ignores unsafe targets', () => {
+    const context = JSON.parse(
+      '{"branches":{"branchA":{"result":"approved","constructor":{"value":"ctor"}}}}',
+    ) as Record<string, unknown>
+    const outputMapping = JSON.parse(
+      '{"decision":"branches.branchA.result","literal.path":"branches.branchA.result","constructorValue":"branches.branchA.constructor.value","__proto__":"branches.branchA"}',
+    ) as Record<string, string>
+
+    applyParallelJoinOutputMapping(context, outputMapping)
+
+    expect(context).toEqual({
+      branches: { branchA: { result: 'approved', constructor: { value: 'ctor' } } },
+      decision: 'approved',
+      'literal.path': 'approved',
+      constructorValue: 'ctor',
+    })
+    expect(Object.getPrototypeOf(context)).toBe(Object.prototype)
+    expect(Object.prototype).not.toHaveProperty('workflowPolluted')
+  })
+})
+
 function makeInstance() {
   return {
     id: '00000000-0000-4000-8000-000000000010',
@@ -70,6 +96,47 @@ function makeDefinition() {
     },
   } as any
 }
+
+test('sibling cancellation closes pending and claimed tasks in its scope and preserves terminal tasks', async () => {
+  const { em, created } = makeEmStub()
+  const instance = makeInstance()
+  instance.activeForkStepId = 'fork'
+  const failed = { id: 'failed', forkStepId: 'fork', branchKey: 'failed', status: 'FAILED' }
+  const sibling = { id: 'sibling', forkStepId: 'fork', branchKey: 'sibling', status: 'PAUSED' }
+  const scope = { workflowInstanceId: instance.id, branchInstanceId: sibling.id, tenantId, organizationId }
+  const completed = { ...scope, status: 'COMPLETED', formData: { approved: true } }
+  const pending = { ...scope, status: 'PENDING' }
+  const claimed = { ...scope, status: 'IN_PROGRESS' }
+  const foreign = { ...pending, organizationId: 'another-organization' }
+  em.find = jest.fn(async (entity: unknown) => entity === WorkflowBranchInstance ? [failed, sibling] : [])
+  em.nativeUpdate = jest.fn(async (
+    _entity: unknown, where: Record<string, unknown>, changes: Record<string, unknown>,
+  ) => {
+    const matching = [completed, pending, claimed, foreign].filter((task) =>
+      Object.entries(where).every(([key, value]) =>
+        typeof value === 'object' && value !== null && '$in' in value
+          ? (value.$in as string[]).includes(task[key as keyof typeof pending])
+          : task[key as keyof typeof pending] === value,
+      ),
+    )
+    matching.forEach((task) => Object.assign(task, changes))
+    return matching.length
+  })
+
+  await expect(advanceBranches(em, {} as never, instance, makeDefinition(), {})).resolves.toMatchObject({
+    outcome: 'failed',
+  })
+
+  expect(em.nativeUpdate).toHaveBeenCalledWith(
+    UserTask, { ...scope, status: { $in: ['PENDING', 'IN_PROGRESS'] } }, { status: 'CANCELLED', updatedAt: expect.any(Date) },
+  )
+  expect(completed).toMatchObject({ status: 'COMPLETED', formData: { approved: true } })
+  expect(pending.status).toBe('CANCELLED')
+  expect(claimed.status).toBe('CANCELLED')
+  expect(foreign.status).toBe('PENDING')
+  expect(sibling.status).toBe('CANCELLED')
+  expect(created.map(({ data }) => data.eventType)).toEqual(['PARALLEL_BRANCH_CANCELLED', 'PARALLEL_FORK_FAILED'])
+})
 
 describe('openFork', () => {
   beforeEach(() => {

@@ -41,18 +41,44 @@ function resolveResendErrorMessage(result: unknown): string | null {
   return null
 }
 
+function headerOrUndefined(value: unknown): string | undefined {
+  const text = stringOrUndefined(value)
+  return text === undefined ? undefined : sanitizeHeaderValue(text)
+}
+
 function attachmentsFromMeta(value: unknown): ResendAttachment[] | undefined {
   if (!Array.isArray(value)) return undefined
   const attachments = value.flatMap((item): ResendAttachment[] => {
     if (!item || typeof item !== 'object') return []
     const record = item as Record<string, unknown>
-    const filename = stringOrUndefined(record.filename)
+    const filename = headerOrUndefined(record.filename)
     const content = stringOrUndefined(record.content)
     if (!filename || !content) return []
-    const contentType = stringOrUndefined(record.contentType)
+    const contentType = headerOrUndefined(record.contentType)
     return [{ filename, content, ...(contentType ? { contentType } : {}) }]
   })
   return attachments.length ? attachments : undefined
+}
+
+/**
+ * MIME headers the caller asked for, sanitised.
+ *
+ * Resend takes a `headers` object, so this is the one email adapter that can carry
+ * `List-Unsubscribe` / `List-Unsubscribe-Post` — the pair Gmail's and Yahoo's bulk-sender rules require.
+ * Values go through `sanitizeHeaderValue` for the same reason `to` and `from` do: a newline in a header
+ * value is a header-injection, and these values are composed from configuration and campaign data.
+ */
+function headersFromMeta(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const headers: Record<string, string> = {}
+  for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof raw !== 'string') continue
+    // A header NAME with anything but token characters in it is not a header; drop it rather than send it.
+    if (!/^[A-Za-z0-9-]+$/.test(name)) continue
+    const sanitized = sanitizeHeaderValue(raw).trim()
+    if (sanitized) headers[name] = sanitized
+  }
+  return Object.keys(headers).length > 0 ? headers : undefined
 }
 
 class ResendChannelAdapter implements ChannelAdapter {
@@ -67,19 +93,22 @@ class ResendChannelAdapter implements ChannelAdapter {
     if (to.length === 0) {
       return { externalMessageId: '', status: 'failed', error: '[internal] Email send requires at least one recipient' }
     }
-    const subject = stringOrUndefined(meta.subject)
+    const subject = headerOrUndefined(meta.subject)
     if (!subject) {
       return { externalMessageId: '', status: 'failed', error: '[internal] Email send requires a subject' }
     }
 
     const client = new Resend(credentials.apiKey)
     const resendAttachments = attachmentsFromMeta(meta.attachments)
+    const resendHeaders = headersFromMeta(meta.headers)
+    const replyTo = headerOrUndefined(meta.replyTo)
     const basePayload = {
-      from: stringOrUndefined(meta.from) ?? credentials.fromAddress,
+      from: headerOrUndefined(meta.from) ?? credentials.fromAddress,
       to,
       subject,
-      ...(stringOrUndefined(meta.replyTo) ? { replyTo: stringOrUndefined(meta.replyTo) } : {}),
+      ...(replyTo ? { replyTo } : {}),
       ...(resendAttachments?.length ? { attachments: resendAttachments } : {}),
+      ...(resendHeaders ? { headers: resendHeaders } : {}),
     }
     const payload: Parameters<typeof client.emails.send>[0] = input.content.html
       ? { ...basePayload, html: input.content.html, ...(input.content.text ? { text: input.content.text } : {}) }
@@ -112,7 +141,7 @@ class ResendChannelAdapter implements ChannelAdapter {
   async convertOutbound(input: ConvertOutboundInput): Promise<ChannelNativeContent> {
     const meta = (input.channelMetadata ?? {}) as Record<string, unknown>
     const to = toAddressList(meta.to).map(sanitizeHeaderValue)
-    const subject = stringOrUndefined(meta.subject)
+    const subject = headerOrUndefined(meta.subject)
     const html = input.bodyFormat === 'html' ? input.body : undefined
     const text = input.bodyFormat === 'html' ? htmlToText(input.body) : input.body
     return {
@@ -124,9 +153,10 @@ class ResendChannelAdapter implements ChannelAdapter {
       metadata: {
         to,
         subject,
-        from: stringOrUndefined(meta.from),
-        replyTo: stringOrUndefined(meta.replyTo),
+        from: headerOrUndefined(meta.from),
+        replyTo: headerOrUndefined(meta.replyTo),
         attachments: attachmentsFromMeta(meta.attachments),
+        headers: headersFromMeta(meta.headers),
       },
     }
   }

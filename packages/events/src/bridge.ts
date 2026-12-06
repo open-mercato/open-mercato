@@ -1,12 +1,18 @@
+import { z } from 'zod'
+import { configureDatabaseTransport, isDatabaseRuntimeEnabled, resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext, type DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
 import { randomUUID } from 'node:crypto'
 import { Client, Pool } from 'pg'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import type { EmitOptions, EventPayload } from './types'
 
 const BRIDGE_CHANNEL = 'om_event_bridge'
 const MAX_MESSAGE_BYTES = 7_000
 const RECONNECT_DELAY_MS = 1_000
+const TRUNCATED_ENTITY_REF_KEYS = ['id', 'entityId', 'entityType'] as const
+const TRUNCATED_AUDIENCE_SCALAR_KEYS = ['tenantId', 'organizationId', 'recipientUserId', 'recipientRoleId'] as const
+const TRUNCATED_AUDIENCE_LIST_KEYS = ['organizationIds', 'recipientUserIds', 'recipientRoleIds'] as const
 const CROSS_PROCESS_EVENT_INSTANCE_ID_KEY = '__openMercatoCrossProcessEventInstanceId__'
 
 const logger = createLogger('events')
@@ -43,6 +49,8 @@ type PgNotificationMessage = {
 }
 
 let publisherPool: InstanceType<typeof Pool> | null | undefined
+let publisherLifecycle: DatabasePoolLifecycle | undefined
+let listenerLifecycle: DatabasePoolLifecycle | undefined
 let listenerClient: InstanceType<typeof Client> | null = null
 let listenerConnectPromise: Promise<void> | null = null
 let listenerReconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -76,15 +84,30 @@ function getPublisherPool(): InstanceType<typeof Pool> | null {
     return null
   }
   const ssl = getSslConfig()
-  publisherPool = new Pool({
+  const pool = new Pool({
     connectionString,
     max: 2,
     ...(ssl ? { ssl } : {}),
   })
-  return publisherPool
+  try {
+    publisherLifecycle = configureDatabaseTransport(pool, { id: 'events.publisher', kind: 'pool', mode: 'publish', channel: BRIDGE_CHANNEL })
+    publisherPool = pool
+    return pool
+  } catch (error) {
+    void pool.end().catch(() => undefined)
+    throw error
+  }
 }
 
 async function dispatchEnvelope(envelope: BridgeEnvelope): Promise<void> {
+  if (isDatabaseRuntimeEnabled()) {
+    const tenantId = z.string().uuid().parse(envelope.options?.tenantId).toLowerCase()
+    return runWithFreshDatabaseExecutionContext({ kind: 'tenant', tenantId, source: 'event', operation: envelope.event }, () => dispatchScopedEnvelope(envelope))
+  }
+  return dispatchScopedEnvelope(envelope)
+}
+
+async function dispatchScopedEnvelope(envelope: BridgeEnvelope): Promise<void> {
   for (const listener of listeners) {
     try {
       await Promise.resolve(listener(envelope))
@@ -103,7 +126,9 @@ function clearReconnectTimer(): void {
 async function closeListenerClient(): Promise<void> {
   if (!listenerClient) return
   const client = listenerClient
+  const lifecycle = listenerLifecycle
   listenerClient = null
+  listenerLifecycle = undefined
   try {
     client.removeAllListeners('notification')
     client.removeAllListeners('error')
@@ -111,6 +136,8 @@ async function closeListenerClient(): Promise<void> {
     await client.end()
   } catch {
     // Ignore shutdown errors.
+  } finally {
+    lifecycle?.dispose()
   }
 }
 
@@ -139,25 +166,32 @@ async function ensureCrossProcessListener(): Promise<void> {
       try {
         const parsed = JSON.parse(message.payload) as BridgeEnvelope
         if (!parsed || typeof parsed.event !== 'string') return
-        void dispatchEnvelope(parsed)
+        void dispatchEnvelope(parsed).catch((error: unknown) => logger.warn('Cross-process event boundary rejected', { err: error }))
       } catch (error) {
         logger.warn('Failed to parse cross-process bridge payload', { err: error })
       }
     })
 
     const handleDisconnect = () => {
-      if (listenerClient === client) {
-        listenerClient = null
-      }
-      scheduleReconnect()
+      if (listenerClient === client) void closeListenerClient().finally(scheduleReconnect)
+      else scheduleReconnect()
     }
 
     client.on('error', handleDisconnect)
     client.on('end', handleDisconnect)
 
-    await client.connect()
-    await client.query(`LISTEN ${BRIDGE_CHANNEL}`)
-    listenerClient = client
+    const lifecycle = configureDatabaseTransport(client, { id: 'events.listener', kind: 'client', mode: 'listen', channel: BRIDGE_CHANNEL })
+    try {
+      await client.connect()
+      await lifecycle.ready()
+      await client.query(`LISTEN ${BRIDGE_CHANNEL}`)
+      listenerClient = client
+      listenerLifecycle = lifecycle
+    } catch (error) {
+      await client.end().catch(() => undefined)
+      lifecycle.dispose()
+      throw error
+    }
   })()
     .catch((error) => {
       logger.warn('Cross-process event bridge listener failed', { err: error })
@@ -175,6 +209,11 @@ export async function publishCrossProcessEvent(
   payload: EventPayload,
   options?: EmitOptions,
 ): Promise<void> {
+  if (isDatabaseRuntimeEnabled()) {
+    const tenantId = z.string().uuid().parse(options?.tenantId).toLowerCase()
+    const current = await resolveCurrentDatabaseExecutionContext()
+    if (!current || current.kind !== 'tenant' || current.tenantId !== tenantId) throw new Error('[internal] Cross-process event requires its active canonical tenant')
+  }
   const pool = getPublisherPool()
   if (!pool) return
 
@@ -192,13 +231,48 @@ export async function publishCrossProcessEvent(
     originInstanceId: CROSS_PROCESS_EVENT_INSTANCE_ID,
   }
 
-  const serialized = JSON.stringify(envelope)
-  if (Buffer.byteLength(serialized, 'utf8') > MAX_MESSAGE_BYTES) {
+  const serialized = serializeWithinLimit(envelope)
+  if (!serialized) {
     logger.warn('Cross-process event dropped: payload exceeds size limit', { event, maxBytes: MAX_MESSAGE_BYTES })
     return
   }
 
+  await publisherLifecycle?.ready()
   await pool.query('SELECT pg_notify($1, $2)', [BRIDGE_CHANNEL, serialized])
+}
+
+function fitsMessageLimit(serialized: string): boolean {
+  return Buffer.byteLength(serialized, 'utf8') <= MAX_MESSAGE_BYTES
+}
+
+/** Oversize browser-facing envelopes degrade to a scoped entity ref; private coordination is never reshaped, only dropped. */
+function serializeWithinLimit(envelope: BridgeEnvelope): string | null {
+  const serialized = JSON.stringify(envelope)
+  if (fitsMessageLimit(serialized)) return serialized
+  if (isPrivateCrossProcessBroadcastEvent(envelope.event)) return null
+  const truncated = JSON.stringify({ ...envelope, payload: buildTruncatedPayload(envelope.payload) })
+  if (!fitsMessageLimit(truncated)) return null
+  logger.warn('Cross-process event truncated: payload exceeds size limit', {
+    event: envelope.event,
+    maxBytes: MAX_MESSAGE_BYTES,
+  })
+  return truncated
+}
+
+function buildTruncatedPayload(payload: EventPayload): EventPayload {
+  const source = (payload ?? {}) as Record<string, unknown>
+  const truncated: Record<string, unknown> = { truncated: true }
+  for (const key of [...TRUNCATED_ENTITY_REF_KEYS, ...TRUNCATED_AUDIENCE_SCALAR_KEYS]) {
+    const value = source[key]
+    if (typeof value === 'string' && value.trim().length > 0) truncated[key] = value.trim()
+  }
+  for (const key of TRUNCATED_AUDIENCE_LIST_KEYS) {
+    const value = source[key]
+    if (!Array.isArray(value)) continue
+    const scopes = value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+    if (scopes.length > 0) truncated[key] = scopes
+  }
+  return truncated
 }
 
 export function registerCrossProcessEventListener(listener: CrossProcessEventListener): () => void {

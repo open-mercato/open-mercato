@@ -3,6 +3,8 @@ import { parseBooleanFlag } from '@open-mercato/shared/lib/boolean'
 import { sanitizeRichTextHref } from '@open-mercato/shared/lib/html/sanitizeRichText'
 import { channelTypeRequiresExternalEmail } from '../lib/channel-sender-identity'
 
+export const messageRouteIdSchema = z.guid()
+
 function collectDuplicateRecipientIds(
   recipients: Array<{ userId: string }>,
 ): string[] {
@@ -151,15 +153,16 @@ const composeMessageBaseSchema = z.object({
    * (#6095). Channel ingest sets it to the provider's timestamp so an imported
    * mailbox keeps its real chronology instead of collapsing onto the import
    * minute. Server-only: the HTTP route strips any client-sent value, so a
-   * browser caller cannot backdate a message. Ignored for drafts.
+   * browser caller cannot backdate a message. Explicit null preserves unknown
+   * external occurrence time; omission uses the send time. Ignored for drafts.
    */
-  sentAt: z.coerce.date().optional(),
+  sentAt: z.coerce.date().nullable().optional(),
 })
 
 type ComposeMessageRefinementValue = Omit<
   z.infer<typeof composeMessageBaseSchema>,
   'sourceChannelType' | 'sentAt'
-> & { sourceChannelType?: string; sentAt?: Date }
+> & { sourceChannelType?: string; sentAt?: Date | null }
 
 function refineComposeMessage(value: ComposeMessageRefinementValue, ctx: z.RefinementCtx): void {
   const isDraft = value.isDraft ?? false
@@ -266,7 +269,6 @@ export const updateDraftSchema = z.object({
   actionData: messageActionDataSchema.optional(),
   sendViaEmail: z.boolean().optional(),
   isDraft: z.literal(false).optional(),
-  /** Accepted only so the route can refuse it explicitly; zod would otherwise strip it and the send would fall back to the platform sender unnoticed. */
   senderChannelId: z.string().uuid().optional(),
 }).superRefine((value, ctx) => {
   if (value.recipients) {

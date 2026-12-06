@@ -348,7 +348,6 @@ By default PostgreSQL on Windows only accepts connections from `localhost` (127.
 ```bash
 git clone https://github.com/open-mercato/open-mercato.git
 cd open-mercato
-git checkout develop
 ```
 
 Copy the environment template:
@@ -356,6 +355,8 @@ Copy the environment template:
 ```bash
 cp apps/mercato/.env.example apps/mercato/.env
 ```
+
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `mercato init` (run by `yarn dev:greenfield`, `yarn setup` or `yarn initialize`) generates a key into `apps/mercato/.env`. Keep that key — data encrypted with it is unreadable without it.
 
 Edit `apps/mercato/.env`:
 
@@ -392,7 +393,7 @@ yarn initialize
 
 `yarn initialize` runs migrations, seeds roles, provisions an admin user, and loads demo CRM data. Add `--no-examples` to skip demo content. The admin credentials are printed at the end.
 
-`yarn install` does not install agent skills — `yarn install-skills` is a separate, intentionally manual step that fetches the shared [open-mercato/skills](https://github.com/open-mercato/skills) collection into the gitignored `.agents/skills/` directory. Skip it if you do not use an AI coding agent; see [Develop setup steps](./setup#develop-setup-steps-recommended) for the full explanation.
+`yarn install` does not install agent skills — `yarn install-skills` is a separate, intentionally manual step that fetches the shared [open-mercato/skills](https://github.com/open-mercato/skills) collection into the gitignored `.agents/skills/` directory. Skip it if you do not use an AI coding agent; see [Setup steps](./setup#setup-steps-recommended) for the full explanation.
 
 ---
 

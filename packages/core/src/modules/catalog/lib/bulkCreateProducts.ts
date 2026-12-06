@@ -3,7 +3,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CatalogProduct } from '../data/entities'
 import type { ProductBulkCreateRow } from '../data/validators'
-import type { ProgressService, ProgressServiceContext } from '../../progress/lib/progressService'
+import type { ProgressServiceContext } from '../../progress/lib/progressService'
+import { requireCatalogProgressService } from './bulkProgress'
 import {
   MAX_CHECKPOINTED_FAILURES,
   buildFirstRowIndexByKey,
@@ -110,7 +111,7 @@ export async function createCatalogProductsWithProgress(params: {
 }): Promise<CatalogProductBulkCreateSummary> {
   const { container, progressJobId, items, scope } = params
   const commandBus = container.resolve('commandBus') as CommandBus
-  const progressService = container.resolve('progressService') as ProgressService
+  const progressService = requireCatalogProgressService(container, 'product bulk create')
   const em = container.resolve('em') as EntityManager
   const progressContext: ProgressServiceContext = {
     tenantId: scope.tenantId,

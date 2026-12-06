@@ -13,14 +13,24 @@ import {
   ChannelThreadMapping,
   CommunicationChannel,
   ExternalConversation,
+  ExternalMessage,
   MessageChannelLink,
+  SystemEmailDelivery,
 } from '../../../data/entities'
+import { resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/config'
+import { prepareSystemEmailBody } from '../../../lib/system-email'
+import { enqueueSystemEmailDelivery } from '../../../lib/system-email-queue'
 import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../lib/access-control'
 import {
   COMMUNICATION_CHANNELS_CONNECT_CREDENTIAL_CHANNEL_COMMAND_ID,
   type ConnectCredentialChannelInput,
   type ConnectCredentialChannelResult,
 } from '../../../commands/connect-credential-channel'
+import {
+  COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID,
+  type DisconnectChannelInput,
+  type DisconnectChannelResult,
+} from '../../../commands/disconnect-channel'
 import { emitCommunicationChannelsEvent } from '../../../events'
 import {
   TEST_SEED_CHAT_PROVIDER_KEY,
@@ -64,8 +74,11 @@ import {
  *     the inbound auto-link tests (TC-CRM-EMAIL-002..005). NOTE: this action
  *     deliberately bypasses `messages.messages.compose` — it can never prove that
  *     the hub accepts a message, only that downstream subscribers fire.
- *   - `purge-inbound`: hard-delete the rows one `emit-inbound` call seeded, for
- *     integration teardown.
+ *   - `purge-inbound`: hard-delete the rows one test-seeded or test-ingested
+ *     inbound message created, for integration teardown.
+ *   - `disconnect-channel`: run the REAL disconnect command on a channel the
+ *     caller owns. No HTTP route disconnects without deleting the row, so this is
+ *     the only way a test can reach a listed `disconnected` channel.
  */
 type RbacServiceLike = {
   loadAcl: (
@@ -137,10 +150,17 @@ const connectChannelSchema = z.object({
 const ingestInboundSchema = z.object({
   action: z.literal('ingest-inbound'),
   channelId: z.string().uuid(),
-  /** Opaque sender handle — a Discord snowflake, a Slack member id, etc. */
+  /**
+   * Opaque sender handle — a Discord snowflake, a Slack member id, etc. For a
+   * channel connected with the default `email` flavor this is the sender's
+   * address, and the email stub normalizes it into an email-shaped frame.
+   */
   senderIdentifier: z.string().min(1).max(255),
   senderDisplayName: z.string().max(255).optional(),
+  /** Honored by the email stub only; chat frames carry no subject. */
+  subject: z.string().max(500).optional(),
   body: z.string().max(50_000).optional(),
+  html: z.string().max(50_000).optional(),
   externalMessageId: z.string().min(1).max(255),
   externalConversationId: z.string().min(1).max(255),
 })
@@ -149,6 +169,11 @@ const seedSystemChannelSchema = z.object({
   action: z.literal('seed-system-channel'),
   displayName: z.string().min(1).max(255).optional(),
   externalIdentifier: z.string().min(1).max(255).optional(),
+})
+
+const disconnectChannelSchema = z.object({
+  action: z.literal('disconnect-channel'),
+  channelId: z.string().uuid(),
 })
 
 const clearCaptureSchema = z.object({
@@ -197,11 +222,11 @@ const emitInboundSchema = z.object({
 })
 
 /**
- * Teardown for `emit-inbound`: hard-delete the rows one seed created (thread
- * mapping, channel link, synthetic conversation and the `messages` row), scoped
- * to the caller's channel. Disconnecting a channel deliberately retains its
- * conversations and messages, so without this every seed leaks into the shared
- * integration database.
+ * Teardown for test-seeded or test-ingested inbound records: hard-delete the
+ * thread mapping, channel link, external message, synthetic conversation and
+ * platform message, scoped to the caller's channel. Disconnecting a channel
+ * deliberately retains these records, so without this every test leaks into the
+ * shared integration database.
  */
 const purgeInboundSchema = z.object({
   action: z.literal('purge-inbound'),
@@ -223,6 +248,24 @@ const inspectMessageLinksSchema = z.object({
   messageId: z.string().uuid(),
 })
 
+/**
+ * Queue a system email exactly as `sendEmail({ delivery: 'queued' })` would, and return the delivery
+ * row id so a test can follow the worker. Combine with the test-seed subject markers
+ * (`[test-seed:fail-transient-once]`, `[test-seed:fail-permanent]`) to exercise retries.
+ */
+const queueSystemEmailSchema = z.object({
+  action: z.literal('queue-system-email'),
+  to: z.string().email().max(320),
+  subject: z.string().min(1).max(500),
+  text: z.string().min(1).max(10_000),
+})
+
+/** Delivery-state view of a queued system email; never returns recipient or body content. */
+const inspectSystemEmailDeliverySchema = z.object({
+  action: z.literal('inspect-system-email-delivery'),
+  deliveryId: z.string().uuid(),
+})
+
 const bodySchema = z.discriminatedUnion('action', [
   connectChannelSchema,
   inspectMessageLinksSchema,
@@ -230,8 +273,11 @@ const bodySchema = z.discriminatedUnion('action', [
   emitInboundSchema,
   purgeInboundSchema,
   seedSystemChannelSchema,
+  disconnectChannelSchema,
   clearCaptureSchema,
   listCaptureSchema,
+  queueSystemEmailSchema,
+  inspectSystemEmailDeliverySchema,
 ])
 
 const logger = createLogger('communication_channels').child({ component: 'test-seed' })
@@ -349,12 +395,15 @@ export async function POST(req: Request): Promise<Response> {
 
   if (body.action === 'seed-system-channel') {
     const em = (container.resolve('em') as EntityManager).fork()
-    const credentialsService = container.resolve('integrationCredentialsService') as {
+    const credentialsService = container.resolve<{
       save: (
         integrationId: string,
         credentials: Record<string, unknown>,
         scope: { organizationId: string; tenantId: string; userId?: string | null },
       ) => Promise<void>
+    } | undefined>('integrationCredentialsService', { allowUnregistered: true })
+    if (!credentialsService) {
+      return NextResponse.json({ error: 'integration_credentials_unavailable' }, { status: 503 })
     }
     await credentialsService.save(
       `channel_${TEST_SEED_PROVIDER_KEY}`,
@@ -399,6 +448,73 @@ export async function POST(req: Request): Promise<Response> {
     }
 
     return NextResponse.json({ channelId: channel.id }, { status: 201 })
+  }
+
+  if (body.action === 'queue-system-email') {
+    const from = resolveDefaultEmailFromAddress()
+    if (!from) {
+      return NextResponse.json({ error: 'EMAIL_FROM_NOT_CONFIGURED' }, { status: 422 })
+    }
+    const payload = {
+      to: body.to,
+      subject: body.subject,
+      text: body.text,
+      from,
+      fromIsInstanceDefault: true,
+      tenantId,
+      organizationId,
+    }
+    const deliveryId = await enqueueSystemEmailDelivery(container, payload, await prepareSystemEmailBody(payload))
+    return NextResponse.json({ deliveryId }, { status: 201 })
+  }
+
+  if (body.action === 'inspect-system-email-delivery') {
+    const em = (container.resolve('em') as EntityManager).fork()
+    const delivery = await findOneWithDecryption(
+      em,
+      SystemEmailDelivery,
+      { id: body.deliveryId, tenantId },
+      undefined,
+      { tenantId, organizationId },
+    )
+    if (!delivery) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    }
+    return NextResponse.json({
+      id: delivery.id,
+      status: delivery.status,
+      attempts: delivery.attempts,
+      providerKey: delivery.providerKey ?? null,
+      lastError: delivery.lastError ?? null,
+      sentAt: delivery.sentAt?.toISOString() ?? null,
+      hasContent: Boolean(
+        delivery.recipient || delivery.subject || delivery.htmlBody || delivery.textBody || delivery.attachments,
+      ),
+    })
+  }
+
+  if (body.action === 'disconnect-channel') {
+    const commandBus = container.resolve('commandBus') as CommandBus
+    const { result } = await commandBus.execute<DisconnectChannelInput, DisconnectChannelResult>(
+      COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID,
+      {
+        input: { channelId: body.channelId, userId, scope: { tenantId, organizationId } },
+        ctx: {
+          container,
+          auth: auth as never,
+          organizationScope: null,
+          selectedOrganizationId: organizationId,
+          organizationIds: organizationId ? [organizationId] : null,
+        },
+      },
+    )
+    if (result.status !== 'disconnected') {
+      return NextResponse.json(
+        { error: '[internal] test-seed disconnect failed', detail: { status: result.status } },
+        { status: 500 },
+      )
+    }
+    return NextResponse.json({ channelId: result.channelId, status: result.status }, { status: 200 })
   }
 
   if (body.action === 'connect-channel') {
@@ -529,8 +645,8 @@ export async function POST(req: Request): Promise<Response> {
 
   if (body.action === 'purge-inbound') {
     const rowScope = { tenantId, organizationId }
-    // Only rows hanging off a conversation `emit-inbound` minted are purgeable,
-    // so a caller cannot use this action to hard-delete real channel traffic.
+    // Only rows hanging off a test-prefixed conversation are purgeable, so a
+    // caller cannot use this action to hard-delete real channel traffic.
     const seededConversation = await findOneWithDecryption(
       em,
       ExternalConversation,
@@ -556,6 +672,11 @@ export async function POST(req: Request): Promise<Response> {
       externalConversationId: body.conversationId,
       ...rowScope,
     })
+    await em.nativeDelete(ExternalMessage, {
+      conversationId: body.conversationId,
+      channelId: body.channelId,
+      ...rowScope,
+    })
     await em.nativeDelete(ExternalConversation, {
       id: body.conversationId,
       channelId: body.channelId,
@@ -564,6 +685,7 @@ export async function POST(req: Request): Promise<Response> {
     await deleteTestSeedPlatformMessage(em, {
       messageId: body.messageId,
       channelId: body.channelId,
+      conversationId: body.conversationId,
       ...rowScope,
     })
     return NextResponse.json({ ok: true })
@@ -579,11 +701,14 @@ export async function POST(req: Request): Promise<Response> {
     // check that `providerKey` matches the channel it names, so passing a
     // different one would silently stamp the wrong provider onto the link.
     const channelProviderKey = ownedChannel.providerKey
-    if (channelProviderKey !== TEST_SEED_CHAT_PROVIDER_KEY) {
+    if (
+      channelProviderKey !== TEST_SEED_CHAT_PROVIDER_KEY
+      && channelProviderKey !== TEST_SEED_PROVIDER_KEY
+    ) {
       return NextResponse.json(
         {
           error:
-            'ingest-inbound requires a channel connected with providerFlavor: "chat"; ' +
+            'ingest-inbound requires a channel connected through the test-seed stub; ' +
             `channel ${body.channelId} is '${channelProviderKey}'`,
         },
         { status: 422 },
@@ -610,7 +735,9 @@ export async function POST(req: Request): Promise<Response> {
           externalConversationId: body.externalConversationId,
           senderIdentifier: body.senderIdentifier,
           senderDisplayName: body.senderDisplayName,
+          ...(body.subject !== undefined ? { subject: body.subject } : {}),
           body: body.body ?? '',
+          ...(body.html !== undefined ? { html: body.html } : {}),
         },
         eventType: 'message',
         metadata: {},
@@ -662,7 +789,7 @@ export async function POST(req: Request): Promise<Response> {
         channelLinkId: result.channelLinkId ?? null,
         channelType: ownedChannel.channelType,
       },
-      { status: 201 },
+      { status: result.status === 'skipped' ? 200 : 201 },
     )
   }
 
@@ -765,7 +892,7 @@ export const openApi = {
   methods: {
     POST: {
       summary:
-        'Test-only: seed a connected channel, ingest a real inbound message, emit a seeded inbound link, or purge one (env-gated)',
+        'Test-only: seed a connected channel, ingest a real inbound message, emit a seeded inbound link, purge one, or queue and inspect a system email delivery (env-gated)',
       tags: ['CommunicationChannels'],
       responses: [
         { status: 201, description: 'Channel seeded / inbound message emitted' },

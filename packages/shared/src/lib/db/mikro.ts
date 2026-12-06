@@ -3,8 +3,17 @@ import 'reflect-metadata'
 import { MikroORM } from '@mikro-orm/core'
 import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { PostgreSqlDriver, type EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
+import { performance } from 'node:perf_hooks'
 import { getSslConfig } from './ssl'
+import { beginDatabaseInitialization, configureDatabasePool, currentDatabaseExecutionContext, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle, type DatabaseTableMetadata } from './runtime'
+import { transactionCommitSubscriber } from './afterCommit'
+import { countPoolStatementsPerRequest } from './requestCost'
 import { createLogger } from '../logger'
+import {
+  getTelemetryRuntime,
+  recordTelemetryMetric,
+  registerTelemetryMetricCollector,
+} from '../telemetry/runtime'
 import { findDuplicateRegisteredEntityClassNames } from './duplicateEntities'
 import {
   toDuplicateEntityClassNameFields,
@@ -15,7 +24,14 @@ const logger = createLogger('shared').child({ component: 'orm' })
 
 export type AppMikroORM = MikroORM<PostgreSqlDriver, PostgreSqlEntityManager<PostgreSqlDriver>>
 
-let ormInstance: AppMikroORM | null = null
+type OrmPurpose = 'runtime' | 'maintenance'
+type OrmState = {
+  instance?: AppMikroORM
+  initialization?: Promise<AppMikroORM>
+  disposeInstrumentation?: () => void
+  lifecycle?: DatabasePoolLifecycle
+}
+const ormStates: Record<OrmPurpose, OrmState> = { runtime: {}, maintenance: {} }
 
 // Use globalThis so standalone apps survive duplicated shared package module instances.
 const GLOBAL_ENTITIES_KEY = '__openMercatoOrmEntities__'
@@ -134,10 +150,69 @@ export function resolvePoolConfig(env: NodeJS.ProcessEnv = process.env): Resolve
   }
 }
 
-type PoolLike = {
+type PoolEventSource = {
   on(event: 'error', listener: (err: unknown) => void): unknown
   on(event: 'connect', listener: (client: { on(event: 'error', listener: (err: unknown) => void): unknown }) => void): unknown
   options?: Record<string, unknown>
+}
+
+type PoolRelease = (release?: unknown) => void
+type PoolConnectCallback = (
+  err: Error | undefined,
+  client: unknown,
+  done: PoolRelease,
+) => void
+
+type PoolConnect = {
+  (): Promise<unknown>
+  (callback: PoolConnectCallback): void
+}
+type PromisePoolConnect = () => Promise<unknown>
+type CallbackPoolConnect = (callback: PoolConnectCallback) => void
+
+export type ObservablePool = PoolEventSource & {
+  totalCount: number
+  idleCount: number
+  waitingCount: number
+  connect: PoolConnect
+}
+
+type RecoverablePoolClient = {
+  on(event: 'error', listener: (err: unknown) => void): unknown
+  release?: PoolRelease
+}
+
+type PrimaryPool = Omit<ObservablePool, 'on'> & {
+  ended?: boolean
+  end(): Promise<void>
+  on(event: 'error', listener: (err: unknown) => void): unknown
+  on(event: 'acquire' | 'connect', listener: (client: RecoverablePoolClient) => void): unknown
+  on(event: 'release', listener: (err: unknown, client: RecoverablePoolClient) => void): unknown
+}
+
+const GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY = Symbol.for(
+  '@open-mercato/shared.primaryPoolInstrumentation',
+)
+
+type PrimaryPoolInstrumentation = {
+  dispose(): void
+}
+
+type PrimaryPoolInstrumentationStore = {
+  active?: PrimaryPoolInstrumentation
+}
+
+function primaryPoolInstrumentationStore(): PrimaryPoolInstrumentationStore {
+  const globalStore = globalThis as unknown as Record<
+    symbol,
+    PrimaryPoolInstrumentationStore | undefined
+  >
+  let current = globalStore[GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY]
+  if (!current) {
+    current = {}
+    globalStore[GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY] = current
+  }
+  return current
 }
 
 // Postgres can terminate a connection at any moment (admin termination, network
@@ -149,9 +224,8 @@ type PoolLike = {
 //   awaits non-DB work): pg-pool removes its idle listener, so the FATAL emits
 //   on the Client itself.
 // Either way an unlistened 'error' event crashes the whole process ("Scheduler
-// polling engine exited unexpectedly with exit code 1"). Swallow both: the pool
-// discards the dead client, and any in-flight transaction still fails normally
-// on its next query/commit against the dead connection.
+// polling engine exited unexpectedly with exit code 1"). The pool discards dead
+// idle clients. The primary pool also releases checked-out dead clients below.
 // The per-client listener is deliberately attached once on 'connect' and never
 // removed: it is a last-resort sink whose only job is to guarantee the 'error'
 // event always has a listener, in every client state. It is not error handling
@@ -159,7 +233,7 @@ type PoolLike = {
 // A reaped IDLE client therefore logs twice (once here, once via the pool-level
 // handler that pg-pool's own idle listener re-emits); the pool-level line is the
 // one that identifies the client as idle.
-export function attachPoolErrorHandlers(pool: PoolLike): void {
+export function attachPoolErrorHandlers(pool: PoolEventSource): void {
   pool.on('error', (err: unknown) => {
     logger.warn('Idle pg pool client error (connection reaped/terminated)', { err })
   })
@@ -170,16 +244,175 @@ export function attachPoolErrorHandlers(pool: PoolLike): void {
   })
 }
 
-export async function getOrm() {
-  if (ormInstance) {
-    return ormInstance
+function attachPrimaryPoolClientRecovery(pool: PrimaryPool): void {
+  const checkedOut = new WeakSet<RecoverablePoolClient>()
+  pool.on('acquire', (client) => { checkedOut.add(client) })
+  pool.on('release', (_error, client) => { checkedOut.delete(client) })
+  pool.on('connect', (client) => {
+    client.on('error', (error) => {
+      if (!checkedOut.delete(client) || !client.release) return
+      const release = client.release
+      client.release = () => undefined
+
+      try {
+        release(error)
+      } catch (releaseError) {
+        logger.warn('Failed to release disconnected pg pool client', { err: releaseError })
+        getTelemetryRuntime()?.reportError(releaseError, { module: 'shared', code: 'db.pool.release_failed' })
+      }
+    })
+  })
+}
+
+function readPoolMaximum(pool: ObservablePool): number | undefined {
+  const maximum = pool.options?.max
+  return typeof maximum === 'number' && Number.isFinite(maximum)
+    ? maximum
+    : undefined
+}
+
+/**
+ * Sampled primary-pool view under the app-owned `om.db.pool.*` namespace. The
+ * semantic-convention `db.client.connection.*` names are left to
+ * `@opentelemetry/instrumentation-pg`, which emits them as UpDownCounters in
+ * OTLP mode; reusing them here would export two conflicting streams per name.
+ */
+function recordPoolState(pool: ObservablePool): void {
+  const idle = Math.max(0, pool.idleCount)
+  const used = Math.max(0, pool.totalCount - idle)
+  recordTelemetryMetric({
+    kind: 'gauge',
+    name: 'om.db.pool.connections',
+    value: idle,
+    labels: { pool: 'primary', state: 'idle' },
+    unit: '{connection}',
+  })
+  recordTelemetryMetric({
+    kind: 'gauge',
+    name: 'om.db.pool.connections',
+    value: used,
+    labels: { pool: 'primary', state: 'used' },
+    unit: '{connection}',
+  })
+  recordTelemetryMetric({
+    kind: 'gauge',
+    name: 'om.db.pool.pending_requests',
+    value: Math.max(0, pool.waitingCount),
+    labels: { pool: 'primary' },
+    unit: '{request}',
+  })
+
+  const maximum = readPoolMaximum(pool)
+  if (maximum !== undefined) {
+    recordTelemetryMetric({
+      kind: 'gauge',
+      name: 'om.db.pool.max',
+      value: maximum,
+      labels: { pool: 'primary' },
+      unit: '{connection}',
+    })
+  }
+}
+
+export function instrumentPrimaryPool(
+  pool: ObservablePool,
+  now: () => number = () => performance.now(),
+): () => void {
+  const instrumentationStore = primaryPoolInstrumentationStore()
+  instrumentationStore.active?.dispose()
+  const originalConnect = pool.connect
+  const disposeCollector = registerTelemetryMetricCollector(() => recordPoolState(pool))
+  let metricFailureLogged = false
+
+  const recordWait = (startedAt: number) => {
+    try {
+      recordTelemetryMetric({
+        kind: 'histogram',
+        name: 'om.db.pool.wait_time',
+        value: Math.max(0, now() - startedAt) / 1_000,
+        labels: { pool: 'primary' },
+        unit: 's',
+      })
+    } catch (err) {
+      try {
+        getTelemetryRuntime()?.reportError(err, {
+          module: 'telemetry',
+          code: 'telemetry.pool_wait_metric_failed',
+        })
+      } catch {}
+      if (metricFailureLogged) return
+      metricFailureLogged = true
+      logger.warn('Failed to record pg pool acquisition wait metric', { err })
+    }
   }
 
+  const instrumentedConnect = function (
+    this: ObservablePool,
+    callback?: PoolConnectCallback,
+  ): Promise<unknown> | void {
+    const startedAt = now()
+    if (typeof callback === 'function') {
+      return (originalConnect as CallbackPoolConnect).call(this, (err, client, done) => {
+        recordWait(startedAt)
+        callback(err, client, done)
+      })
+    }
+
+    try {
+      return (originalConnect as PromisePoolConnect).call(this).then(
+        (client: unknown) => {
+          recordWait(startedAt)
+          return client
+        },
+        (err: unknown) => {
+          recordWait(startedAt)
+          throw err
+        },
+      )
+    } catch (err) {
+      recordWait(startedAt)
+      throw err
+    }
+  } as PoolConnect
+
+  pool.connect = instrumentedConnect
+  let disposed = false
+  const instrumentation: PrimaryPoolInstrumentation = { dispose: () => {} }
+  const dispose = () => {
+    if (disposed) return
+    disposed = true
+    disposeCollector()
+    if (pool.connect === instrumentedConnect) pool.connect = originalConnect
+    if (instrumentationStore.active === instrumentation) {
+      instrumentationStore.active = undefined
+    }
+  }
+  instrumentation.dispose = dispose
+  instrumentationStore.active = instrumentation
+  return dispose
+}
+
+export async function getOrm() {
+  const purpose = currentDatabaseExecutionContext()?.kind === 'maintenance' ? 'maintenance' : 'runtime'
+  const state = ormStates[purpose]
+  if (state.instance) return state.instance
+  if (state.initialization) return state.initialization
+  state.initialization = initializeOrm(purpose, state).finally(() => { state.initialization = undefined })
+  return state.initialization
+}
+
+async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppMikroORM> {
+  let disposePoolInstrumentation: (() => void) | undefined
+  let databasePoolLifecycle: DatabasePoolLifecycle | undefined
   const entities = getOrmEntities()
-  const clientUrl = process.env.DATABASE_URL
-  if (!clientUrl) {
+  const defaultClientUrl = process.env.DATABASE_URL
+  if (!defaultClientUrl) {
     throw new Error('DATABASE_URL is not set')
   }
+  const clientUrl = resolveDatabaseConnectionUrl(purpose, defaultClientUrl)
+  const requiresRuntimeValidation = beginDatabaseInitialization()
+  let createdPool: PrimaryPool | undefined
+  let runtimeTables: readonly DatabaseTableMetadata[] | undefined
 
   // Parse connection pool settings from environment
   const {
@@ -213,10 +446,11 @@ export async function getOrm() {
     })
   }
 
-  ormInstance = await MikroORM.init<PostgreSqlDriver, PostgreSqlEntityManager<PostgreSqlDriver>>({
+  const initialized = await MikroORM.init<PostgreSqlDriver, PostgreSqlEntityManager<PostgreSqlDriver>>({
     driver: PostgreSqlDriver,
     clientUrl,
     entities,
+    subscribers: [transactionCommitSubscriber],
     debug: false,
     // v7 no longer defaults to ReflectMetadataProvider. Entities in this repo use
     // `@mikro-orm/decorators/legacy`, which relies on TypeScript `emitDecoratorMetadata`
@@ -242,8 +476,17 @@ export async function getOrm() {
       lock_timeout: lockTimeoutMs,
       options: connectionOptions,
       ssl: sslConfig,
-      onPoolCreated: (pool: PoolLike) => {
+      onPoolCreated: (pool: PrimaryPool) => {
+        createdPool = pool
+        disposePoolInstrumentation?.()
         attachPoolErrorHandlers(pool)
+        attachPrimaryPoolClientRecovery(pool)
+        disposePoolInstrumentation = purpose === 'runtime' ? instrumentPrimaryPool(pool) : undefined
+        if (purpose === 'runtime') countPoolStatementsPerRequest(pool)
+        databasePoolLifecycle = configureDatabasePool(pool, {
+          id: purpose === 'runtime' ? 'primary' : 'primary-maintenance', purpose, tables: 'primary',
+          metadata: () => runtimeTables,
+        })
         if (process.env.OM_DB_POOL_DEBUG === '1' || process.env.OM_INTEGRATION_TEST === 'true') {
           logger.info('pg pool created with options', {
             max: pool.options?.max,
@@ -256,14 +499,52 @@ export async function getOrm() {
     },
   })
 
-  return ormInstance
+  try {
+    if (requiresRuntimeValidation) {
+      runtimeTables = Object.freeze([...initialized.getMetadata().getAll().values()].flatMap((metadata) => {
+        if (!metadata.tableName || metadata.embeddable || metadata.abstract) return []
+        const tenant = Object.values(metadata.properties).find((property) => property.fieldNames?.includes('tenant_id'))
+        return [Object.freeze({
+          schema: metadata.schema ?? initialized.config.get('schema') ?? 'public',
+          table: metadata.tableName,
+          tenantColumn: tenant ? 'tenant_id' : null,
+          tenantType: tenant?.columnTypes?.[0] ?? null,
+          tenantNullable: tenant ? Boolean(tenant.nullable) : null,
+        })]
+      }))
+      initialized.em.getKysely()
+      if (!databasePoolLifecycle) throw new Error('[internal] Database driver did not register its runtime pool')
+    }
+    await databasePoolLifecycle?.ready()
+  } catch (error) {
+    try {
+      await initialized.close(true)
+      if (createdPool && !createdPool.ended) await createdPool.end()
+      databasePoolLifecycle?.dispose()
+      databasePoolLifecycle = undefined
+      disposePoolInstrumentation?.()
+      disposePoolInstrumentation = undefined
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], '[internal] Database runtime initialization and cleanup failed')
+    }
+    throw error
+  }
+  state.instance = initialized
+  state.lifecycle = databasePoolLifecycle
+  state.disposeInstrumentation = disposePoolInstrumentation
+  return initialized
 }
 
 
 async function closeOrmIfLoaded(): Promise<void> {
-  if (ormInstance) {
-    await ormInstance.close(true)
-    ormInstance = null
+  for (const state of Object.values(ormStates)) {
+    if (!state.instance) continue
+    await state.instance.close(true)
+    state.lifecycle?.dispose()
+    state.disposeInstrumentation?.()
+    state.instance = undefined
+    state.lifecycle = undefined
+    state.disposeInstrumentation = undefined
   }
 }
 

@@ -18,6 +18,7 @@ import { ViewChip } from './views/ViewChip'
 import { NewViewForm } from './views/NewViewForm'
 import { ShareForm } from './views/ShareForm'
 import { type SidebarMode } from './views/types'
+import { buildCloneName, collectTakenCloneNames, findFreeCloneNumber } from './views/cloneName'
 import { ColumnChooserSection, type ColumnChooserField } from './columns/ColumnChooserPanel'
 
 export type { ColumnChooserField } from './columns/ColumnChooserPanel'
@@ -33,7 +34,7 @@ export type PerspectiveSidebarProps = {
   onActivatePerspective: (perspective: PerspectiveDto | RolePerspectiveDto, source: 'personal' | 'role') => void
   onDeletePerspective: (perspectiveId: string) => Promise<void>
   onClearRole: (perspective: RolePerspectiveDto) => Promise<void>
-  onSave: (input: { name: string; isDefault: boolean; applyToRoles: string[]; setRoleDefault: boolean; perspectiveId?: string | null; settings?: PerspectiveSettings }) => Promise<void>
+  onSave: (input: { name: string; isDefault: boolean; applyToRoles: string[]; setRoleDefault: boolean; perspectiveId?: string | null; settings?: PerspectiveSettings; createOnly?: boolean }) => Promise<void>
   canApplyToRoles: boolean
   availableColumns: ColumnChooserField[]
   visibleColumnKeys: string[]
@@ -44,6 +45,10 @@ export type PerspectiveSidebarProps = {
   deletingIds: string[]
   roleClearingIds: string[]
   apiWarning?: string | null
+}
+
+function isDuplicateNameError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'duplicate_name'
 }
 
 const emptyArray: any[] = []
@@ -98,6 +103,9 @@ export function PerspectiveSidebar({
   const [sharedIds, setSharedIds] = React.useState<Set<string>>(new Set())
   const [pendingCloneBaselineIds, setPendingCloneBaselineIds] = React.useState<Set<string> | null>(null)
 
+  const newViewSaveRef = React.useRef(false)
+  const renameSaveRef = React.useRef(false)
+  const cloneInFlightRef = React.useRef(false)
   const autosaveRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingAutosaveActionRef = React.useRef<(() => void) | null>(null)
   const isDefaultUserChangeRef = React.useRef(false)
@@ -249,13 +257,21 @@ export function PerspectiveSidebar({
   }, [open, activePerspectiveId])
 
   const handleSaveNew = async () => {
+    if (newViewSaveRef.current) return
+    newViewSaveRef.current = true
     setError(null)
     try {
-      await onSave({ name: name.trim(), isDefault, applyToRoles: [], setRoleDefault: false, perspectiveId: null })
+      await onSave({ name: name.trim(), isDefault, applyToRoles: [], setRoleDefault: false, perspectiveId: null, createOnly: true })
       resetMode()
     } catch (err: unknown) {
       if (surfaceRecordConflict(err, t)) return
+      if (isDuplicateNameError(err)) {
+        setError(t('ui.perspectives.error.nameExists', 'View with this name already exists'))
+        return
+      }
       setError(err instanceof Error ? err.message : 'Failed to save view')
+    } finally {
+      newViewSaveRef.current = false
     }
   }
 
@@ -270,6 +286,7 @@ export function PerspectiveSidebar({
   }, [onReorderColumns, scheduleAutosave])
 
   const handleRename = async (p: PerspectiveDto | RolePerspectiveDto) => {
+    if (renameSaveRef.current) return
     const trimmed = renameValue.trim()
     if (!trimmed) {
       setRenamingId(null)
@@ -282,10 +299,12 @@ export function PerspectiveSidebar({
       flash(t('ui.perspectives.error.nameExists', 'View with this name already exists'), 'error')
       return
     }
+    renameSaveRef.current = true
     setError(null)
     try {
       await onSave({
         name: trimmed,
+        settings: p.settings,
         isDefault: p.isDefault,
         applyToRoles: [],
         setRoleDefault: false,
@@ -295,59 +314,71 @@ export function PerspectiveSidebar({
     } catch (err: unknown) {
       if (surfaceRecordConflict(err, t)) return
       setError(err instanceof Error ? err.message : 'Failed to rename view')
+    } finally {
+      renameSaveRef.current = false
     }
   }
 
   const handleClone = async (p: PerspectiveDto | RolePerspectiveDto) => {
+    if (cloneInFlightRef.current) return
+    cloneInFlightRef.current = true
+    try {
+      await cloneOnce(p)
+    } finally {
+      cloneInFlightRef.current = false
+    }
+  }
+
+  const cloneOnce = async (p: PerspectiveDto | RolePerspectiveDto) => {
     const originalName = perspectiveLabel(p)
     setError(null)
     const baseline = new Set(perspectivesRef.current.map((item) => item.id))
     const originalSettingsKey = JSON.stringify(p.settings ?? {})
-    const sharedRoleIds = Array.from(
-      new Set(
-        rolePerspectives
-          .filter((rp) => JSON.stringify(rp.settings ?? {}) === originalSettingsKey)
-          .map((rp) => rp.roleId),
-      ),
-    )
-    const buildCloneName = (n: number) =>
-      n <= 1 ? `${originalName} (copy)` : `${originalName} (copy ${n})`
-    const existingNames = new Set(
-      perspectivesRef.current.map((item) => item.name.trim()),
-    )
-    let counter = 1
-    while (existingNames.has(buildCloneName(counter))) {
-      counter += 1
-    }
+    const sharedRoleIds = canApplyToRoles
+      ? Array.from(
+          new Set(
+            rolePerspectives
+              .filter((rp) => JSON.stringify(rp.settings ?? {}) === originalSettingsKey)
+              .map((rp) => rp.roleId),
+          ),
+        )
+      : []
+    const takenNames = collectTakenCloneNames(perspectivesRef.current, rolePerspectives, sharedRoleIds)
+    let counter = findFreeCloneNumber(originalName, takenNames)
     const clonedSettings = structuredClone(p.settings)
     const MAX_ATTEMPTS = 50
     let lastErr: unknown = null
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       try {
         await onSave({
-          name: buildCloneName(counter),
+          name: buildCloneName(originalName, counter),
           isDefault: false,
           applyToRoles: sharedRoleIds,
           setRoleDefault: false,
           perspectiveId: null,
           settings: clonedSettings,
+          createOnly: true,
         })
         setPendingCloneBaselineIds(baseline)
         return
       } catch (err: unknown) {
         const errMessage = err instanceof Error ? err.message : ''
         const msg = errMessage.toLowerCase()
-        const isDuplicate = msg.includes('duplicate key') || msg.includes('unique constraint')
+        const isDuplicate = isDuplicateNameError(err) || msg.includes('duplicate key') || msg.includes('unique constraint')
         if (!isDuplicate) {
           if (surfaceRecordConflict(err, t)) return
           setError(errMessage || 'Failed to clone view')
           return
         }
         lastErr = err
-        counter += 1
+        counter = findFreeCloneNumber(originalName, takenNames, counter + 1)
       }
     }
     if (surfaceRecordConflict(lastErr, t)) return
+    if (isDuplicateNameError(lastErr)) {
+      setError(t('ui.perspectives.error.nameExists', 'View with this name already exists'))
+      return
+    }
     setError(lastErr instanceof Error ? lastErr.message : 'Failed to clone view')
   }
 

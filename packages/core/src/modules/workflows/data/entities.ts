@@ -4,9 +4,10 @@
  * MikroORM entities for workflow engine.
  */
 
-import { OptionalProps } from '@mikro-orm/core'
+import { OptionalProps, raw, type EntityManager } from '@mikro-orm/core'
 import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import type { WorkflowRunOutcome } from '../lib/run-outcome'
+import type { TaskCompletion } from '../lib/task-completion'
 
 export type { WorkflowRunOutcome }
 
@@ -254,6 +255,8 @@ export interface WorkflowInstanceMetadata {
   labels?: Record<string, string>
   attention?: WorkflowInstanceAttention | null
   errorHandler?: WorkflowInstanceErrorHandlerMetadata | null
+  /** @internal Engine-owned acknowledgement of a replayable initial kickoff. */
+  initialExecutionStarted?: boolean
   /**
    * Step-through release token (spec section 8.2). Engine-owned and never
    * user-writable: the start route sets it from a feature-gated flag and the
@@ -423,6 +426,28 @@ export class WorkflowDefinitionDraft {
 // Entity: WorkflowInstance
 // ============================================================================
 
+// Column references in an UPDATE's SET read the row as it was BEFORE the
+// statement. The unit of work writes only the properties that differ from the
+// snapshot it loaded, so a status or step this write leaves out keeps the row's
+// CURRENT value — the managed entity's copy may be stale (loaded before a park,
+// or on an earlier step) and must never stand in for it. A write that touches
+// neither leaves the occurrence alone.
+function waitVersionOnUpdate(instance: WorkflowInstance, em: EntityManager) {
+  const original = em.getUnitOfWork().getOriginalEntityData(instance) as Partial<Record<keyof WorkflowInstance, unknown>> | undefined
+  const writesStatus = !original || original.status !== instance.status
+  const writesStep = !original || (original.currentStepId ?? null) !== (instance.currentStepId ?? null)
+  if (!writesStatus && !writesStep) return raw('wait_version')
+  const nextStatus = writesStatus ? '?' : 'status'
+  const nextStep = writesStep ? '?' : 'current_step_id'
+  const params: unknown[] = []
+  if (writesStatus) params.push(instance.status)
+  if (writesStep) params.push(instance.currentStepId ?? null)
+  return raw(
+    `wait_version + case when status = 'PAUSED' and ${nextStatus} = 'PAUSED' and current_step_id is not distinct from ${nextStep} then 0 else 1 end`,
+    params,
+  )
+}
+
 /**
  * WorkflowInstance entity
  *
@@ -435,8 +460,29 @@ export class WorkflowDefinitionDraft {
 @Index({ name: 'workflow_instances_status_tenant_idx', properties: ['status', 'tenantId'] })
 @Index({ name: 'workflow_instances_current_step_idx', properties: ['currentStepId', 'status'] })
 @Index({ name: 'workflow_instances_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
+// The business-key arbiter: at most ONE open instance per key. Partial, not a
+// plain unique index, so a key can be reused after its run ended when the
+// start's reuse policy allows it. The status list MUST stay the instance state
+// machine's terminal set (`WORKFLOW_TERMINAL_INSTANCE_STATUSES`).
+@Index({
+  name: 'workflow_instances_business_key_open_uq',
+  expression:
+    `create unique index "workflow_instances_business_key_open_uq" on "workflow_instances" ("tenant_id", "organization_id", "workflow_id", "business_key") where "business_key" is not null and "deleted_at" is null and "status" not in ('COMPLETED', 'FAILED', 'CANCELLED', 'COMPENSATED')`,
+})
+@Index({
+  name: 'workflow_instances_business_key_idx',
+  expression:
+    `create index "workflow_instances_business_key_idx" on "workflow_instances" ("tenant_id", "organization_id", "workflow_id", "business_key", "created_at") where "business_key" is not null`,
+})
+// Every metadata filter (subject `entityType`/`entityId`, `labels.parentInstanceId`)
+// is `@>` containment, which is exactly what `jsonb_path_ops` indexes.
+@Index({
+  name: 'workflow_instances_metadata_gin_idx',
+  expression:
+    `create index "workflow_instances_metadata_gin_idx" on "workflow_instances" using gin ("metadata" jsonb_path_ops)`,
+})
 export class WorkflowInstance {
-  [OptionalProps]?: 'retryCount' | 'isDryRun' | 'createdAt' | 'updatedAt' | 'deletedAt'
+  [OptionalProps]?: 'retryCount' | 'isDryRun' | 'waitVersion' | 'createdAt' | 'updatedAt' | 'deletedAt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -474,6 +520,15 @@ export class WorkflowInstance {
 
   @Property({ name: 'correlation_key', type: 'varchar', length: 255, nullable: true })
   correlationKey?: string | null
+
+  /**
+   * Caller-chosen idempotency key: starts carrying the same key within one
+   * tenant/organization/workflowId converge on one instance (see
+   * `startOrReuseWorkflow`). Written once at start, never for a dry run, and
+   * stored in plaintext because it is a lookup key — never put personal data in it.
+   */
+  @Property({ name: 'business_key', type: 'varchar', length: 255, nullable: true })
+  businessKey?: string | null
 
   @Property({ name: 'metadata', type: 'jsonb', nullable: true })
   metadata?: WorkflowInstanceMetadata | null
@@ -522,6 +577,20 @@ export class WorkflowInstance {
    */
   @Property({ name: 'is_dry_run', type: 'boolean', default: false })
   isDryRun: boolean = false
+
+  /**
+   * Identifies one OCCURRENCE of a wait (#7185). A unit-of-work write increments
+   * it in SQL unless the row was PAUSED and stays PAUSED on the same step — a
+   * metadata, context or timestamp edit of a parked run is not a new occurrence
+   * and must not invalidate a delivery addressed to it. The signal claim
+   * compare-and-sets it, so a park, a claim and a re-park on the same step always
+   * carry distinct values — independent of the wall clock, which can stand
+   * still, roll back or skew between workers. The comparison runs in SQL against
+   * the row's current state, and only the status/step values this write actually
+   * sends count as its new state — never a possibly stale in-memory copy.
+   */
+  @Property({ name: 'wait_version', type: 'integer', default: 0, onUpdate: waitVersionOnUpdate })
+  waitVersion: number = 0
 
   @Property({ name: 'tenant_id', type: 'uuid' })
   tenantId!: string
@@ -675,6 +744,12 @@ export class StepInstance {
   @Property({ name: 'exited_at', type: Date, nullable: true })
   exitedAt?: Date | null
 
+  /**
+   * @deprecated Written on the COMPLETED path only and `null` for any step that
+   * lasted 2^31 ms (~24.86 days) or longer, which a Postgres `integer` cannot
+   * hold. Derive the duration from `exitedAt - enteredAt` instead; the column
+   * is scheduled for removal no earlier than 0.11.0 (see UPGRADE_NOTES.md).
+   */
   @Property({ name: 'execution_time_ms', type: 'integer', nullable: true })
   executionTimeMs?: number | null
 
@@ -714,6 +789,12 @@ export class StepInstance {
 // not a JS post-filter. Post-filtering a page makes `pagination.total` a lie and
 // returns short pages. GIN is what makes `<@` indexable.
 @Index({ name: 'user_tasks_entity_types_gin_idx', properties: ['entityTypes'], type: 'gin' })
+// "Tasks about record X" is `entity_bindings @> [{ entityType, entityId }]`.
+@Index({
+  name: 'user_tasks_entity_bindings_gin_idx',
+  expression:
+    `create index "user_tasks_entity_bindings_gin_idx" on "user_tasks" using gin ("entity_bindings" jsonb_path_ops)`,
+})
 export class UserTask {
   [OptionalProps]?: 'createdAt' | 'updatedAt' | 'assigneeKind'
 
@@ -827,6 +908,15 @@ export class UserTask {
   /** Authored `low|medium|high|extreme`, mirroring the platform's labels. */
   @Property({ name: 'priority', type: 'varchar', length: 20, nullable: true })
   priority?: string | null
+
+  /**
+   * Resolved `userTaskConfig.completion` (issue #7179): `{ surface: 'host',
+   * href }` when a host module's own UI owns completion, null when core does.
+   * Resolved once at creation, like the bindings, so the Work Inbox reads it per
+   * row without loading the definition. See `lib/task-completion.ts`.
+   */
+  @Property({ name: 'completion', type: 'jsonb', nullable: true })
+  completion?: TaskCompletion | null
 
   /**
    * Reassignment audit — who moved this task, when, and why.

@@ -1,9 +1,19 @@
 import { cookies } from 'next/headers.js'
+import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isMfaPendingJwtPayload, verifyJwt } from './jwt'
 import { isMfaPendingAccessAllowed } from './mfaPendingAccess'
 import { getSharedApiKeyAuthCache } from './apiKeyAuthCache'
+import { ApiKeyVerificationRateLimitError } from './apiKeyVerificationRateLimit'
+import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { isKmsDriverError } from '@open-mercato/shared/lib/encryption/kms-driver'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { isSuperAdminAuth } from './superAdmin'
+
+export { isSuperAdminAuth }
 
 function readRequestPathname(req: Request): string | null {
   try {
@@ -17,6 +27,7 @@ const TENANT_COOKIE_NAME = 'om_selected_tenant'
 const ORGANIZATION_COOKIE_NAME = 'om_selected_org'
 const ALL_ORGANIZATIONS_COOKIE_VALUE = '__all__'
 const SUPERADMIN_ROLE = 'superadmin'
+const regularApiKeyAuthContexts = new WeakSet<object>()
 
 export type AuthContext = {
   sub: string
@@ -42,6 +53,7 @@ type AuthResolutionStatus = 'authenticated' | 'missing' | 'invalid' | 'error'
 type AuthResolution = {
   auth: AuthContext
   status: AuthResolutionStatus
+  retryAfterMs?: number
 }
 
 // Thrown by `resolveCanonicalInteractiveAuthContext` when the canonical auth
@@ -84,6 +96,26 @@ export function attachTrustedAuthContext(
 ): Request {
   ;(request as unknown as Record<symbol, TrustedAuthContextEnvelope>)[TRUSTED_AUTH_CONTEXT_SYMBOL] = envelope
   return request
+}
+
+export function isDispatcherTrustedAuthEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBooleanWithDefault(env.OM_DISPATCHER_TRUSTED_AUTH, true)
+}
+
+/**
+ * Hand the API dispatcher's auth resolution to the route handler it is about to call, so
+ * `getAuthFromRequest(req)` inside the handler (CRUD factory `ensureAuth`, hand-written routes)
+ * reuses it instead of building another request container and re-running the session-integrity
+ * queries (#2958). Only an `authenticated` resolution is shared: `missing`/`invalid` cost no
+ * session queries to recompute, and a transient `error` must stay retryable inside the handler.
+ * `OM_DISPATCHER_TRUSTED_AUTH=off` restores per-call re-resolution.
+ */
+export function shareDispatcherAuthResolution(request: Request, resolution: AuthResolution): boolean {
+  if (resolution.status !== 'authenticated' || !resolution.auth) return false
+  if (!isDispatcherTrustedAuthEnabled()) return false
+  if (readTrustedAuthContext(request)) return false
+  attachTrustedAuthContext(request, { auth: resolution.auth, status: resolution.status })
+  return true
 }
 
 function readTrustedAuthContext(request: Request): TrustedAuthContextEnvelope | null {
@@ -149,11 +181,6 @@ function resolveOrganizationOverride(raw: string | undefined): CookieOverride {
   return { applied: true, value: trimmed }
 }
 
-function isSuperAdminAuth(auth: AuthContext | null | undefined): boolean {
-  if (!auth) return false
-  return (auth as Record<string, unknown>).isSuperAdmin === true
-}
-
 function applySuperAdminScope(
   auth: AuthContext,
   tenantCookie: string | undefined,
@@ -188,30 +215,83 @@ function applySuperAdminScope(
 }
 
 async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
+  return runWithDatabaseExecutionContext(
+    { kind: 'identity', tenantId: null, source: 'identity', operation: 'api-key-authentication' },
+    () => resolveApiKeyIdentity(secret),
+  )
+}
+
+function isKeyStoreUnavailableError(err: unknown): boolean {
+  return isEncryptionUnavailableError(err) || (isKmsDriverError(err) && err.code === 'unavailable')
+}
+
+async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
   if (!secret) return null
   const cache = getSharedApiKeyAuthCache()
   const cached = cache.get(secret)
-  if (cached !== undefined) return cached as AuthContext
+  if (cached === null) return null
+  const verifiedSessionKeyId = cached?.sessionBound === true && typeof cached.keyId === 'string'
+    ? cached.keyId
+    : null
+  const cachedAuth = cached && !verifiedSessionKeyId && regularApiKeyAuthContexts.has(cached)
+    ? cached as Exclude<AuthContext, null>
+    : null
   try {
     const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager)
-    const { findApiKeyBySecret } = await import('@open-mercato/core/modules/api_keys/services/apiKeyService')
-    const { Role, RoleAcl, User } = await import('@open-mercato/core/modules/auth/data/entities')
     const { Organization, Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
+    const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
+    if (cachedAuth) {
+      if (cachedAuth.tenantId) {
+        const tenant = await findOneWithDecryption(em, Tenant, { id: cachedAuth.tenantId, deletedAt: null, isActive: true })
+        if (!tenant) {
+          cache.setMiss(secret)
+          return null
+        }
+      }
+      const liveKey = cachedAuth.keyId
+        ? await findOneWithDecryption(em, ApiKey, {
+          id: cachedAuth.keyId,
+          tenantId: cachedAuth.tenantId,
+          organizationId: cachedAuth.orgId,
+          deletedAt: null,
+        }, { fields: ['expiresAt'], disableIdentityMap: true }, {
+          tenantId: cachedAuth.tenantId,
+          organizationId: cachedAuth.orgId,
+        })
+        : null
+      if (!liveKey || (liveKey.expiresAt && liveKey.expiresAt.getTime() <= Date.now())) {
+        cache.setMiss(secret)
+        return null
+      }
+      return cachedAuth
+    }
+    const { findApiKeyBySecret } = await import('@open-mercato/core/modules/api_keys/services/apiKeyService')
+    const { isSessionBoundApiKey, resolveApiKeyRoleIds } = await import('@open-mercato/core/modules/api_keys/services/sessionKeyRoles')
+    const { Role, RoleAcl, User } = await import('@open-mercato/core/modules/auth/data/entities')
 
-    const record = await findApiKeyBySecret(em, secret)
-    if (!record) {
+    const record = verifiedSessionKeyId
+      ? await findOneWithDecryption(em, ApiKey, { id: verifiedSessionKeyId, deletedAt: null })
+      : await findApiKeyBySecret(em, secret)
+    if (!record || (record.expiresAt && record.expiresAt.getTime() <= Date.now())) {
       cache.setMiss(secret)
       return null
     }
+    if (record.tenantId) {
+      const tenant = await findOneWithDecryption(em, Tenant, { id: record.tenantId, deletedAt: null, isActive: true })
+      if (!tenant) {
+        cache.setMiss(secret)
+        return null
+      }
+    }
 
-    const roleIds = Array.isArray(record.rolesJson)
-      ? record.rolesJson.filter((value): value is string => typeof value === 'string' && value.length > 0)
-      : []
+    const isSessionBoundKey = isSessionBoundApiKey(record) || Boolean(record.sessionToken)
+    const roleIds = await resolveApiKeyRoleIds(em, record)
     const roles = roleIds.length
       ? await em.find(Role, { id: { $in: roleIds }, deletedAt: null })
       : []
+    const liveRoleIds = roles.map((role) => role.id)
     const roleNames = roles.map((role) => role.name).filter((name): name is string => typeof name === 'string' && name.length > 0)
 
     // A role-level super-admin grant is authorization-grade only when it is genuinely
@@ -224,15 +304,15 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
     const keyOrganizationId = typeof record.organizationId === 'string' && record.organizationId.trim().length > 0
       ? record.organizationId.trim()
       : null
-    if (roleIds.length && !keyOrganizationId) {
+    if (liveRoleIds.length && !keyOrganizationId && !record.sessionUserId) {
       const superAcls = await em.find(
         RoleAcl,
         {
-          role: { $in: roleIds } as any,
+          role: { id: { $in: liveRoleIds }, deletedAt: null },
           tenantId: record.tenantId ?? null,
           isSuperAdmin: true,
           deletedAt: null,
-        } as any,
+        },
       )
       keyIsSuperAdmin = superAcls.some((acl) => {
         const organizations = Array.isArray((acl as { organizationsJson?: string[] | null }).organizationsJson)
@@ -257,14 +337,8 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
     // creator's concrete organization when validating the wider key scope.
     // Keep every session marker fail-closed so a malformed session key cannot
     // fall back to the regular key path and escape its user/scope binding.
-    const isSessionBoundKey = Boolean(
-      record.sessionToken
-      || record.sessionUserId
-      || record.sessionSecretEncrypted
-      || record.opencodeSessionId
-    )
     const actualUserId = isSessionBoundKey
-      ? record.sessionUserId ?? null
+      ? record.sessionUserId?.trim() || null
       : record.createdBy ?? null
 
     if (isSessionBoundKey && !actualUserId) {
@@ -273,7 +347,15 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
     }
 
     if (actualUserId) {
-      const user = await em.findOne(User, { id: actualUserId, deletedAt: null })
+      const user = await findOneWithDecryption(em, User, {
+        id: actualUserId,
+        deletedAt: null,
+        ...(isSessionBoundKey ? {
+          isConfirmed: true,
+          tenantId: record.tenantId ?? null,
+          organizationId: record.organizationId ?? null,
+        } : {}),
+      }, { refresh: true })
       if (!user) {
         cache.setMiss(secret)
         return null
@@ -288,13 +370,6 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
         return null
       }
     } else {
-      if (record.tenantId) {
-        const tenant = await em.findOne(Tenant, { id: record.tenantId, deletedAt: null, isActive: true })
-        if (!tenant) {
-          cache.setMiss(secret)
-          return null
-        }
-      }
       if (record.organizationId) {
         const organization = await em.findOne(Organization, { id: record.organizationId, deletedAt: null, isActive: true })
         if (!organization) {
@@ -319,14 +394,20 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
       keyName: record.name,
       ...(actualUserId ? { userId: actualUserId } : {}),
     }
-    cache.setSuccess(secret, auth, record.expiresAt ? record.expiresAt.getTime() : null)
+    if (!isSessionBoundKey) {
+      regularApiKeyAuthContexts.add(auth)
+      cache.setSuccess(secret, auth, record.expiresAt ? record.expiresAt.getTime() : null)
+    } else if (!verifiedSessionKeyId) {
+      cache.setSuccess(secret, { keyId: record.id, sessionBound: true }, record.expiresAt ? record.expiresAt.getTime() : null)
+    }
     return auth
   } catch (err) {
+    if (err instanceof ApiKeyVerificationRateLimitError) throw err
     // A transient DB failure (pool exhausted, `max_connections` reached, DB
-    // restarting) means we could not confirm the key — NOT that it is invalid.
+    // restarting) or an unavailable encryption key means we could not confirm the key — NOT that it is invalid.
     // Surface it so callers return a retryable 503 instead of masking it as an
     // auth miss (401). Genuine misses already returned `null` above.
-    if (isTransientDbError(err)) {
+    if (isTransientDbError(err) || isKeyStoreUnavailableError(err)) {
       throw new AuthResolutionUnavailableError(err)
     }
     return null
@@ -347,21 +428,27 @@ async function resolveCanonicalInteractiveAuthContext(auth: AuthContext): Promis
   if (!auth || auth.isApiKey) return auth
   if (typeof auth.sub !== 'string' || auth.sub.trim().length === 0) return null
 
-  try {
-    const [{ createRequestContainer }, { resolveCanonicalStaffAuthContext }] = await Promise.all([
-      import('@open-mercato/shared/lib/di/container'),
-      import('@open-mercato/core/modules/auth/lib/sessionIntegrity'),
-    ])
-    const container = await createRequestContainer()
-    const em = container.resolve('em') as EntityManager
-    return await resolveCanonicalStaffAuthContext(em, auth)
-  } catch (err) {
-    // A thrown error here means we could not check the token against the
-    // database (DB down, pool exhausted, timeout). This is NOT the same as the
-    // token being invalid — surface it so callers keep the session intact and
-    // fail the request transiently instead of force-logging the user out.
-    throw new AuthResolutionUnavailableError(err)
-  }
+  const actorTenant = typeof auth.actorTenantId === 'string' ? auth.actorTenantId : auth.tenantId
+  return runWithDatabaseExecutionContext(
+    { kind: 'identity', tenantId: actorTenant, source: 'identity', operation: 'staff-session-authentication' },
+    async () => {
+      try {
+        const [{ createRequestContainer }, { resolveCanonicalStaffAuthContext }] = await Promise.all([
+          import('@open-mercato/shared/lib/di/container'),
+          import('@open-mercato/core/modules/auth/lib/sessionIntegrity'),
+        ])
+        const container = await createRequestContainer()
+        const em = container.resolve('em') as EntityManager
+        return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'))
+      } catch (err) {
+        // A thrown error here means we could not check the token against the
+        // database (DB down, pool exhausted, timeout). This is NOT the same as the
+        // token being invalid — surface it so callers keep the session intact and
+        // fail the request transiently instead of force-logging the user out.
+        throw new AuthResolutionUnavailableError(err)
+      }
+    },
+  )
 }
 
 export async function resolveAuthFromCookiesDetailed(): Promise<AuthResolution> {
@@ -457,6 +544,9 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
   try {
     apiAuth = await resolveApiKeyAuth(apiKey)
   } catch (err) {
+    if (err instanceof ApiKeyVerificationRateLimitError) {
+      return { auth: null, status: 'error', retryAfterMs: err.retryAfterMs }
+    }
     // Only a transient canonical-resolution failure maps to 'error' (retryable
     // 503), mirroring the interactive-token path above. Anything else is an
     // unexpected bug — rethrow so it surfaces as a 500 rather than being masked

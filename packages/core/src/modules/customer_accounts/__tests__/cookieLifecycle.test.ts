@@ -15,6 +15,10 @@
 
 import { randomUUID } from 'crypto'
 
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/tenantEligibility', () => ({
+  isCustomerTenantActive: jest.fn(async () => true),
+}))
+
 const tenantId = randomUUID()
 const orgId = randomUUID()
 
@@ -57,6 +61,7 @@ const customerRbacService = {
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
+    dispose: jest.fn(async () => undefined),
     resolve: (name: string) => {
       if (name === 'customerUserService') return customerUserService
       if (name === 'customerSessionService') return customerSessionService

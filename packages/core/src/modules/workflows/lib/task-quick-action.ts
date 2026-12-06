@@ -26,12 +26,16 @@
  *    task detail's comment box is always optional), so the input defaults to
  *    false; it is modelled explicitly so the rule does not have to be rewritten
  *    when one appears.
+ *  - **Core owns completion.** A step declaring `completion.surface: 'host'`
+ *    (issue #7179) is finished in a host module's own flow, so no one-click
+ *    button is offered and the deep link points at the declared host `href`.
  *
  * PURE: no ORM, DI, React or registry imports.
  */
 
 import type { NotificationTypeAction } from '@open-mercato/shared/modules/notifications/types'
 import { countTaskFormFields } from './task-form-schema'
+import { isHostCompletedTask, resolveTaskCompletionHref, type TaskCompletion } from './task-completion'
 
 export const TASK_COMPLETE_COMMAND_ID = 'workflows.tasks.complete'
 
@@ -43,6 +47,24 @@ export const TASK_QUICK_ACTION_VIEW_ID = 'view'
 
 export const TASK_DEEP_LINK_HREF = '/backend/tasks/{sourceEntityId}'
 
+/** Feature the clicking user must hold to complete a task from its notification. */
+export const TASK_COMPLETE_REQUIRED_FEATURE = 'workflows.tasks.complete'
+
+/**
+ * The one-click completion button. Shared by {@link buildTaskQuickActions} and the
+ * `workflows.task.assigned` type declaration, so the stored action id and command id always
+ * match what the notifications module allows to dispatch.
+ */
+export function buildTaskQuickCompleteAction(): NotificationTypeAction {
+  return {
+    id: TASK_QUICK_ACTION_COMPLETE_ID,
+    labelKey: 'workflows.notifications.task.actions.complete',
+    variant: 'default',
+    icon: 'check',
+    commandId: TASK_COMPLETE_COMMAND_ID,
+  }
+}
+
 export interface TaskQuickActionInput {
   /** Decision buttons resolved for this task. */
   decisions?: { id: string }[] | null
@@ -52,6 +74,8 @@ export interface TaskQuickActionInput {
   editablePrefilled?: string[] | null
   /** Reserved: no authoring surface exists yet, so callers leave it unset. */
   requiresComment?: boolean
+  /** Resolved completion surface; a host declaration suppresses the quick action. */
+  completion?: TaskCompletion | null
 }
 
 /**
@@ -63,6 +87,7 @@ export interface TaskQuickActionInput {
  * that drops data.
  */
 export function isOneClickTask(input: TaskQuickActionInput): boolean {
+  if (isHostCompletedTask(input.completion)) return false
   if (input.requiresComment) return false
   if (input.editablePrefilled?.length) return false
   if (countTaskFormFields(input.formSchema) > 0) return false
@@ -84,22 +109,13 @@ export function buildTaskQuickActions(input: TaskQuickActionInput): Notification
     id: TASK_QUICK_ACTION_VIEW_ID,
     labelKey: 'common.view',
     variant: 'outline',
-    href: TASK_DEEP_LINK_HREF,
+    href: resolveTaskCompletionHref(input.completion) ?? TASK_DEEP_LINK_HREF,
     icon: 'external-link',
   }
 
   if (!isOneClickTask(input)) return [viewAction]
 
-  return [
-    viewAction,
-    {
-      id: TASK_QUICK_ACTION_COMPLETE_ID,
-      labelKey: 'workflows.notifications.task.actions.complete',
-      variant: 'default',
-      icon: 'check',
-      commandId: TASK_COMPLETE_COMMAND_ID,
-    },
-  ]
+  return [viewAction, buildTaskQuickCompleteAction()]
 }
 
 /**

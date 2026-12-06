@@ -17,6 +17,12 @@ const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 // cell renderers can be exercised directly in tests.
 let mockLatestColumns: any[] = []
 
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+  usePathname: () => '/backend',
+  useSearchParams: () => new URLSearchParams(),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   I18nProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }))
@@ -104,6 +110,7 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockTranslate,
+  useLocale: () => 'en',
 }))
 
 jest.mock('lucide-react', () => ({
@@ -150,7 +157,7 @@ describe('ProductsDataTable', () => {
     ;(buildCrudExportUrl as jest.Mock).mockImplementation((_path: string, params: Record<string, string>) =>
       `export?${new URLSearchParams(params).toString()}`,
     )
-    ;(useCustomFieldDefs as jest.Mock).mockReturnValue({ data: [], isLoading: false })
+    ;(useCustomFieldDefs as jest.Mock).mockReturnValue({ data: [], isLoading: false, refetch: jest.fn(async () => ({})) })
     ;(applyCustomFieldVisibility as jest.Mock).mockImplementation((cols) => cols)
     ;(useOrganizationScopeVersion as jest.Mock).mockReturnValue(1)
   })
@@ -162,7 +169,7 @@ describe('ProductsDataTable', () => {
       expect(apiCall).toHaveBeenCalled()
       expect(screen.getByTestId('data-table-cache-status')).toHaveTextContent('hit')
     })
-    expect(screen.getByTestId('data-table-title')).toHaveTextContent('Products & services')
+    expect(screen.getByTestId('data-table-title')).toHaveTextContent('Products')
     expect(screen.getByTestId('data-table-sticky-actions')).toHaveTextContent('true')
     expect((apiCall as jest.Mock).mock.calls[0][0]).toContain('/api/catalog/products?page=1&pageSize=25')
     expect(applyCustomFieldVisibility).toHaveBeenCalled()

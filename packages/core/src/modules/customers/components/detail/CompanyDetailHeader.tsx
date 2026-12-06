@@ -18,6 +18,7 @@ import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
 import type { CompanyOverview } from '../formConfig'
 import type { CustomerDictionaryMap } from '@open-mercato/core/modules/customers/lib/dictionaries'
 import { formatFallbackLabel } from './utils'
+import { CreatedByFact } from './CreatedByFact'
 
 const HEADER_ICON_BUTTON_CLASS = 'size-8 rounded-md'
 
@@ -29,6 +30,8 @@ type CompanyDetailHeaderProps = {
   onDelete: () => Promise<void>
   isDirty: boolean
   isSaving: boolean
+  actions?: React.ReactNode
+  createdByUserId?: string | null
   onFocusField?: (fieldName: string) => void
   onDataReload?: () => void
 }
@@ -57,6 +60,8 @@ export function CompanyDetailHeader({
   onDelete,
   isDirty,
   isSaving,
+  actions,
+  createdByUserId,
   onFocusField,
   onDataReload,
 }: CompanyDetailHeaderProps) {
@@ -77,7 +82,7 @@ export function CompanyDetailHeader({
 
   const industryLabel = profile?.industry ?? null
   const sizeLabel = profile?.sizeBucket ?? null
-  const subtitle = [industryLabel, sizeLabel ? t('customers.companies.detail.header.employees', '{count} employees', { count: sizeLabel }) : null].filter(Boolean).join(' \u00b7 ')
+  const subtitle = [industryLabel, sizeLabel ? t('customers.companies.detail.header.employees', '{count} employees', { count: sizeLabel }) : null].filter(Boolean).join(', ')
 
   // Primary address for header
   const primaryAddress = React.useMemo(() => {
@@ -146,6 +151,10 @@ export function CompanyDetailHeader({
             )}
           </div>
 
+          <dl className="mt-2 flex flex-wrap gap-x-10 gap-y-3">
+            <CreatedByFact createdByUserId={createdByUserId} />
+          </dl>
+
           {/* Status badges + temperature + renewal quarter + inline tags */}
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
             {company.status && (
@@ -199,6 +208,7 @@ export function CompanyDetailHeader({
         {/* Right side: actions */}
         <div className="flex w-full shrink-0 flex-col items-start gap-3 sm:w-auto sm:items-end">
           <div className="flex w-full flex-wrap items-center justify-start gap-2 sm:w-auto sm:justify-end">
+            {actions}
             <SendObjectMessageDialog
               object={{
                 entityModule: 'customers',

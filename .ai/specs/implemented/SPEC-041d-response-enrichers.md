@@ -54,6 +54,8 @@ Enrichers run **after** the existing `afterList` hook, preserving all current ho
 
 **Ordering guarantee**: Enrichers run after `CrudHooks.afterList`. Existing hooks see raw data — no behavioral change. Enriched fields are only in the final HTTP response.
 
+For CRUD reads with automatic tenant and organization scoping, the factory captures each base record's organization from the tenant-scoped query before response shaping. Any columns selected solely for that purpose are removed before the transform and hooks run. The runner receives one list batch per authorized record organization, with at most four organization batches in flight at once, so `enrichMany` may run several times per request. Detail reads use the same organization for `enrichOne`. The tenant remains the effective request tenant, and feature requirements are evaluated for the record's organization. A row without a confirmed scope keeps its base response. A caller without a tenant (`auth.tenantId` null) gets no enrichment on these reads (fail closed); the empty-string tenant is never passed to enrichers there. The same rule applies when an extension replaces a response record without retaining a link to its source. Routes without automatic tenant and organization scoping keep the request context.
+
 **Export handling**: `_meta` field from enrichers is stripped by `normalizeFullRecordForExport` before CSV/JSON export.
 
 ### 3. Registration & Auto-Discovery
@@ -157,6 +159,8 @@ When an enricher times out or fails, `_meta.enricherErrors` lists which enricher
 ```
 
 ### 6. Caching (Optional)
+
+CRUD caches the base payload with its internal organization associations for multi-organization lists, including projections that omit the record ID. Cache hits re-run enrichers with current organization-specific feature grants. Single-organization lists continue to support the existing `cacheableOnListHit` optimization.
 
 ```typescript
 {
@@ -390,3 +394,32 @@ export const enrichers: ResponseEnricher[] = [
 ### Example
 - `apps/mercato/src/modules/example/data/enrichers.ts` — customer todo count enricher
 - Target entity: `customers.person` (opted in via `enrichers: { entityId: 'customers.person' }` in people route)
+
+
+## Sales quote-header activation (2026-10-22, #7783)
+
+The Sales document CRUD factory opts both orders and quotes into the existing response-enricher runner, using each binding's entity ID: `sales:sales_order` or `sales:sales_quote`. Previously quote headers were deliberately excluded by a WMS-focused regression test, preventing independent app-owned quote enrichers as well.
+
+The HTTP order/quote route definitions also state their exact `enrichers: { entityId }` opt-in in the live `makeCrudRoute` options, so the static facts generator can prove activation and retain route provenance. Shared factory defaults are preserved for existing callers; no interprocedural extractor or new public API is introduced.
+
+The runner and registry remain the owners of exact/wildcard target matching, batched execution, tenant/organization context, feature checks, timeout/fallback, and cache-hit enrichment. Sales must not introduce a second runner. Order-targeted WMS enrichment must not execute for quote reads. Quote lines are a separate surface.
+
+### API and integration coverage
+
+- `GET /api/sales/quotes`: an enabled quote-targeted test contributor adds a namespaced field without changing existing fields, pagination, filters, or totals.
+- `GET /api/sales/quotes?id=<id>`: the detail read path receives the same contribution.
+- Quote/order isolation: quote-only and order-only contributors run only for their respective headers; wildcard contributors follow the existing registry semantics.
+- Verify caller features, tenant/organization scope, non-critical fallback, and cache-hit/miss behavior through the actual route and shared runner.
+- Retain the WMS live regression proving quote responses do not acquire order-only `_wms` data.
+
+### Migration & Backward Compatibility
+
+No route, HTTP method, request schema, existing field meaning, entity target ID, or envelope changes. Output is additive and contributor-owned. Matching quote and wildcard enrichers can now run where they were previously skipped; downstream authors must review scope/ACL checks, fallback, read-only behavior, and cache correctness for those contributions. No database migration is required. Existing order enrichment is preserved.
+
+## Changelog
+
+| Date | Change |
+| --- | --- |
+| 2026-10-22 | Activate the existing response-enricher pipeline for Sales quote headers (#7783), with exact-target order/WMS isolation and route-level integration regression coverage. |
+| 2026-11-28 | Scope CRUD list and detail enrichment to the confirmed record organization within the effective tenant (#11046). Mocked factory tests cover query projections, mixed batches, cache hits, detail feature grants, and the ORM fallback. |
+| 2026-12-04 | Keep record-scoped enrichment fail-closed for tenant-less callers, bound per-organization batches to four concurrent runs, document the `EnricherContext.organizationId` semantics, and add the compatibility record in `UPGRADE_NOTES.md` (#11046). |

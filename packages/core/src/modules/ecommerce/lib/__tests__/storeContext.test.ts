@@ -1,3 +1,4 @@
+import { asValue, createContainer } from 'awilix'
 import {
   DummyDriver,
   Kysely,
@@ -7,6 +8,7 @@ import {
   type CompiledQuery,
 } from 'kysely'
 import type { CacheStrategy } from '@open-mercato/cache'
+import { createStoreContextService } from '../storeContextService'
 import { emitEcommerceEvent } from '../../events'
 import {
   DEV_STORE_SLUG_ENV,
@@ -24,7 +26,14 @@ jest.mock('../../events', () => ({
   emitEcommerceEvent: jest.fn(async () => undefined),
 }))
 
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const mocked = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(), child: jest.fn() }
+  mocked.child.mockImplementation(() => mocked)
+  return { createLogger: jest.fn(() => mocked) }
+})
+
 const mockedEmit = emitEcommerceEvent as jest.Mock
+const mockedLogger = jest.requireMock('@open-mercato/shared/lib/logger').createLogger() as { warn: jest.Mock }
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -53,6 +62,7 @@ function storeRow(overrides: Row = {}): Row {
     channel_assortment_scope: null,
     channel_price_sort_fallback: 'approximate',
     channel_require_authentication: false,
+    channel_live_sales_channel_id: `sales-channel-${storeId}`,
     binding_id: `domain-binding-${storeId}`,
     binding_path_prefix: null,
     binding_is_primary: true,
@@ -110,15 +120,11 @@ function createHarness(options: {
       ? { domainMappingId: MAPPING_ID, hostname: HOST, tenantId: TENANT_ID, organizationId: ORG_ID, status: 'active' }
       : options.mapping
   const resolveByHostname = jest.fn(async () => mapping)
-  const services: Record<string, unknown> = { em, cache }
-  if (options.withDomainService !== false) services.domainMappingService = { resolveByHostname }
-
-  const container: StoreContextContainer = {
-    resolve: (name: string) => {
-      if (!(name in services)) throw new Error(`[internal] unregistered ${name}`)
-      return services[name]
-    },
+  const container = createContainer().register({ em: asValue(em), cache: asValue(cache) })
+  if (options.withDomainService !== false) {
+    container.register('domainMappingService', asValue({ resolveByHostname }))
   }
+
   return { container, queries, cacheSets, resolveByHostname }
 }
 
@@ -340,6 +346,35 @@ describe('resolveStoreFromRequest — host resolution', () => {
     )
     const throttle = harness.cacheSets.find((entry) => entry.key.includes('misconfigured'))
     expect(throttle?.ttl).toBe(3_600_000)
+    expect(mockedLogger.warn).toHaveBeenCalledTimes(1)
+    expect(mockedLogger.warn).toHaveBeenCalledWith(
+      'Store has no default channel binding; answering 503',
+      expect.not.objectContaining({ salesChannelId: expect.anything() }),
+    )
+  })
+
+  it('answers 503 when the default channel binding references a sales channel that no longer exists', async () => {
+    const harness = createHarness({ domainRows: [storeRow({ channel_live_sales_channel_id: null })] })
+
+    await expectResolutionError(resolveStoreFromRequest(harness.container, request('/')), 503, 'store_misconfigured')
+
+    expect(mockedEmit).toHaveBeenCalledWith(
+      'ecommerce.store.misconfigured',
+      expect.objectContaining({ storeId: 'store-root', reason: 'channel_binding_missing' }),
+      expect.objectContaining({ persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID }),
+    )
+    expect(mockedLogger.warn).toHaveBeenCalledWith(
+      'Store default channel binding references a sales channel that no longer exists; answering 503',
+      expect.objectContaining({ storeId: 'store-root', salesChannelId: 'sales-channel-store-root' }),
+    )
+    const [query] = harness.queries
+    expect(query.sql).toContain('left join "sales_channels" as "sc"')
+    expect(query.sql).toContain('"sc"."id" = "c"."sales_channel_id"')
+    expect(query.sql).toContain('"sc"."tenant_id" = "c"."tenant_id"')
+    expect(query.sql).toContain('"sc"."organization_id" = "c"."organization_id"')
+    expect(query.sql).toContain('"sc"."deleted_at" is null')
+    const resolutionSet = harness.cacheSets.find((entry) => entry.key.includes('domain-mapping'))
+    expect(resolutionSet?.tags).toEqual(expect.arrayContaining(['ecommerce-sales-channel:sales-channel-store-root']))
   })
 
   it('serves the second resolution from the resolution cache with store, domain and mapping tags', async () => {
@@ -357,6 +392,7 @@ describe('resolveStoreFromRequest — host resolution', () => {
         'ecommerce-store:store-root',
         `ecommerce-domain:${HOST}`,
         `ecommerce-domain-mapping:${MAPPING_ID}`,
+        'ecommerce-sales-channel:sales-channel-store-root',
       ]),
     )
   })
@@ -388,6 +424,26 @@ describe('resolveStoreFromRequest — dev store slug', () => {
     expect(harness.resolveByHostname).not.toHaveBeenCalled()
   })
 
+  it.each([false, true])('resolves anonymous buyers without customer modules (authentication required: %s)', async (requireAuthentication) => {
+    process.env[DEV_STORE_SLUG_ENV] = 'true'
+    const { container } = createHarness({
+      withDomainService: false,
+      slugRows: [storeRow({ channel_require_authentication: requireAuthentication })],
+    })
+    const service = createStoreContextService(container)
+
+    await expectResolutionError(service.resolve(request('/')), 404, 'store_not_found')
+    const context = await service.resolve(request('/?storeSlug=store-root'))
+
+    expect(context.store.slug).toBe('store-root')
+    expect(context.buyer).toMatchObject({
+      isAuthenticated: false,
+      customerGroupIds: [],
+      allowPurchaseOnAccount: false,
+      assortmentScope: requireAuthentication ? [] : null,
+    })
+  })
+
   it('accepts ?storeSlug= with the flag, bypassing DomainMapping', async () => {
     process.env[DEV_STORE_SLUG_ENV] = 'true'
     const slugRow = storeRow({ binding_id: undefined, binding_path_prefix: undefined, binding_is_primary: undefined })
@@ -402,6 +458,21 @@ describe('resolveStoreFromRequest — dev store slug', () => {
     expect(harness.resolveByHostname).not.toHaveBeenCalled()
     expect(harness.queries).toHaveLength(1)
     expect(harness.queries[0].parameters).toContain('store-root')
+  })
+
+  it('answers 503 for a slug whose default channel binding references a deleted sales channel', async () => {
+    process.env[DEV_STORE_SLUG_ENV] = 'true'
+    const harness = createHarness({
+      slugRows: [storeRow({ binding_id: undefined, channel_live_sales_channel_id: null })],
+    })
+
+    await expectResolutionError(resolveStoreBySlug(harness.container, 'store-root'), 503, 'store_misconfigured')
+
+    expect(harness.queries[0].sql).toContain('left join "sales_channels" as "sc"')
+    const slugSet = harness.cacheSets.find((entry) => entry.key.includes('slug'))
+    expect(slugSet?.tags).toEqual(
+      expect.arrayContaining(['ecommerce-store:store-root', 'ecommerce-sales-channel:sales-channel-store-root']),
+    )
   })
 
   it('scopes slug resolution by tenant when one is supplied and 404s an ambiguous cross-tenant slug', async () => {

@@ -13,7 +13,6 @@ import { EntityManager } from '@mikro-orm/core'
 import {
   WorkflowInstance,
   WorkflowBranchInstance,
-  WorkflowDefinition,
   StepInstance,
   UserTask,
   WorkflowEvent,
@@ -37,6 +36,7 @@ import {
 import { logWorkflowEvent } from './event-logger'
 import { DRY_RUN_EVENT_TYPES, isDryRunInstance } from './dry-run'
 import { findDefinitionForInstance } from './find-definition'
+import type { WorkflowFailureCode } from './workflow-failure-message'
 import { resolveDefinitionInterpolationMode, type WorkflowInterpolationMode } from './interpolation-pipeline'
 import {
   collectResolvedEntityTypes,
@@ -50,10 +50,12 @@ import {
 } from './task-resolution'
 import { scheduleUserTaskSla } from './task-sla'
 import type { TaskQuickActionInput } from './task-quick-action'
+import { resolveTaskCompletion } from './task-completion'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findWorkflowDefinition } from './find-definition'
 import { validateAgainstPorts } from './port-contract'
 import type { WorkflowIoContract } from '../data/validators'
+import { safeGetNestedValue, safeSetNestedValue } from './safe-mapping-path'
 
 const logger = createLogger('workflows')
 
@@ -78,6 +80,7 @@ export interface StepExecutionResult {
   nextSteps?: string[] // For parallel forks (Phase 7)
   waitReason?: 'USER_TASK' | 'SIGNAL' | 'TIMER' | 'FORK' | 'CONDITION'
   error?: string
+  errorCode?: WorkflowFailureCode
 }
 
 export class StepExecutionError extends Error {
@@ -197,7 +200,7 @@ async function emitStepMilestone(em: EntityManager, stepInstance: StepInstance):
   try {
     const instance = await em.findOne(WorkflowInstance, { id: stepInstance.workflowInstanceId })
     if (!instance) return
-    const definition = await em.findOne(WorkflowDefinition, { id: instance.definitionId })
+    const definition = await findDefinitionForInstance(em, instance)
     const stepDef = definition?.definition?.steps?.find((step: any) => step.stepId === stepInstance.stepId)
     const milestoneKey = typeof stepDef?.milestone === 'string' ? stepDef.milestone : null
     if (!milestoneKey) return
@@ -222,6 +225,21 @@ async function emitStepMilestone(em: EntityManager, stepInstance: StepInstance):
   }
 }
 
+/**
+ * `step_instances.execution_time_ms` is a Postgres `integer`, so a step that
+ * lasted 2^31 ms (~24.86 days) or longer cannot be stored there — the flush
+ * that completes the step would throw after its task already committed,
+ * stranding the run. Such a duration persists as `null` (every reader already
+ * falls back to `exitedAt - enteredAt`); the exact value still travels on the
+ * `STEP_EXITED` event, whose payload is jsonb.
+ */
+export const MAX_PERSISTED_EXECUTION_TIME_MS = 2_147_483_647
+
+export function toPersistableExecutionTimeMs(executionTimeMs: number | null): number | null {
+  if (executionTimeMs === null || !Number.isFinite(executionTimeMs)) return null
+  return Math.abs(executionTimeMs) > MAX_PERSISTED_EXECUTION_TIME_MS ? null : executionTimeMs
+}
+
 export async function exitStep(
   em: EntityManager,
   stepInstance: StepInstance,
@@ -239,7 +257,7 @@ export async function exitStep(
   stepInstance.status = 'COMPLETED'
   stepInstance.outputData = outputData || null
   stepInstance.exitedAt = now
-  stepInstance.executionTimeMs = executionTimeMs
+  stepInstance.executionTimeMs = toPersistableExecutionTimeMs(executionTimeMs)
   stepInstance.updatedAt = now
 
   await em.flush()
@@ -280,6 +298,7 @@ export async function markStepInstanceFailed(
   stepInstance: StepInstance,
   failure: {
     error: string
+    code?: WorkflowFailureCode
     details?: unknown
     branchInstanceId?: string | null
     userId?: string
@@ -291,6 +310,7 @@ export async function markStepInstanceFailed(
   stepInstance.status = 'FAILED'
   stepInstance.errorData = {
     error: failure.error,
+    ...(failure.code ? { code: failure.code } : {}),
     details: failure.details ?? undefined,
   }
   stepInstance.exitedAt = now
@@ -384,6 +404,7 @@ export async function executeStep(
       // caller was free to tolerate. The row is now terminal on both paths.
       await markStepInstanceFailed(em, stepInstance, {
         error: result.error ?? 'Step execution failed',
+        code: result.errorCode,
         details: result.outputData,
         branchInstanceId: branch?.id ?? null,
         userId: context.userId,
@@ -642,6 +663,7 @@ async function handleAutomatedStep(
       workflowContext: context.workflowContext,
       stepContext: { stepId: stepDef.stepId, stepName: stepDef.stepName },
       stepInstanceId: stepInstance.id,
+      branchInstanceId: branch?.id,
       userId: context.userId,
       interpolationMode: context.interpolationMode,
     })
@@ -678,9 +700,11 @@ async function handleAutomatedStep(
     const failures = results.filter(r => !r.success && !r.async)
     if (failures.length > 0) {
       const errorMessages = failures.map(f => `${f.activityName || f.activityId}: ${f.error}`).join('; ')
+      const errorCode = failures.length === 1 ? failures[0].errorCode : undefined
       return {
         status: 'FAILED',
         error: `${failures.length} activity(ies) failed: ${errorMessages}`,
+        ...(errorCode ? { errorCode } : {}),
         outputData: {
           failures: failures.map(f => ({
             activityId: f.activityId,
@@ -868,6 +892,9 @@ async function emitTaskAssignedEvent(
         // customers module writes a `CustomerTodoLink` from this. Workflows
         // never reaches into another module's tables to do it itself.
         entityBindings: userTask.entityBindings ?? null,
+        // Additive: a host-owned task (issue #7179) deep-links to its host and
+        // never offers a quick action. Absent for every core-completed task.
+        ...(userTask.completion ? { completion: userTask.completion } : {}),
         tenantId: instance.tenantId,
         organizationId: instance.organizationId ?? null,
       },
@@ -970,6 +997,7 @@ async function handleUserTaskStep(
   const instructions = resolveTaskText(userTaskConfig.instructions, interpolate)
   const decisions = resolveTaskDecisions(userTaskConfig.decisions, interpolate)
   const deadlineDuration = resolveTaskDeadlineDuration(userTaskConfig)
+  const completion = resolveTaskCompletion(userTaskConfig.completion, interpolate)
 
   // Create user task
   const now = new Date()
@@ -1038,6 +1066,7 @@ async function handleUserTaskStep(
     // Null for a task about nothing, which is what the vacuous-pass rule reads.
     entityTypes: bindings.length ? collectResolvedEntityTypes(bindings) : null,
     priority: userTaskConfig.priority ?? null,
+    completion,
     dueDate: deadlineDuration
       ? resolveUserTaskDeadline(stepDef.stepId, deadlineDuration)
       : null,
@@ -1073,6 +1102,7 @@ async function handleUserTaskStep(
     decisions: decisions.map((decision) => ({ id: decision.id })),
     formSchema: userTask.formSchema ?? null,
     editablePrefilled: userTaskConfig.editablePrefilled ?? null,
+    ...(completion ? { completion } : {}),
   })
 
   // Reminders and the deadline breach are scheduled HERE, once, with the
@@ -1189,7 +1219,7 @@ async function handleSubWorkflowStep(
       },
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
-    })
+    }, container)
 
     // Log sub-workflow invocation event
     await logStepEvent(em, {
@@ -1664,34 +1694,6 @@ async function logStepEvent(
 }
 
 /**
- * Get nested value from object using dot notation
- *
- * @param obj - Source object
- * @param path - Dot-notation path (e.g., "user.email")
- * @returns Value at path or undefined
- */
-function getNestedValue(obj: any, path: string): any {
-  return path.split('.').reduce((current, key) => current?.[key], obj)
-}
-
-/**
- * Set nested value in object using dot notation
- *
- * @param obj - Target object
- * @param path - Dot-notation path (e.g., "user.email")
- * @param value - Value to set
- */
-function setNestedValue(obj: any, path: string, value: any): void {
-  const keys = path.split('.')
-  const lastKey = keys.pop()!
-  const target = keys.reduce((current, key) => {
-    if (!(key in current)) current[key] = {}
-    return current[key]
-  }, obj)
-  target[lastKey] = value
-}
-
-/**
  * Map data from source context using mapping configuration
  *
  * @param sourceContext - Source data object
@@ -1705,9 +1707,9 @@ function mapInputData(
   const result: Record<string, any> = {}
 
   for (const [targetKey, sourcePath] of Object.entries(mapping)) {
-    const value = getNestedValue(sourceContext, sourcePath)
+    const value = safeGetNestedValue(sourceContext, sourcePath)
     if (value !== undefined) {
-      setNestedValue(result, targetKey, value)
+      safeSetNestedValue(result, targetKey, value)
     }
   }
 
@@ -1729,9 +1731,9 @@ function mapOutputData(
   const result: Record<string, any> = {}
 
   for (const [targetKey, sourcePath] of Object.entries(mapping)) {
-    const value = getNestedValue(childContext, sourcePath)
+    const value = safeGetNestedValue(childContext, sourcePath)
     if (value !== undefined) {
-      setNestedValue(result, targetKey, value)
+      safeSetNestedValue(result, targetKey, value)
     }
   }
 

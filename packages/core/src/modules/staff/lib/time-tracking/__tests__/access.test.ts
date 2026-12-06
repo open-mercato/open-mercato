@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { StaffTeamMember, StaffTimeProjectMember } from '../../../data/entities'
 import {
   assertProjectAccess,
+  isProjectAccessibleOnDate,
   isWithinAssignmentWindow,
   normalizeAssignmentGraceDays,
   resolveProjectAccess,
@@ -17,6 +18,11 @@ const OTHER_ORG = 'org-2'
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, expected]) => {
     const actual = row[key] ?? null
+    if (expected && typeof expected === 'object') {
+      const operator = expected as { $in?: unknown[]; $ne?: unknown }
+      if (operator.$in) return operator.$in.includes(actual)
+      if ('$ne' in operator) return actual !== (operator.$ne ?? null)
+    }
     return actual === (expected ?? null)
   })
 }
@@ -94,13 +100,17 @@ describe('resolveProjectAccess', () => {
       canManageAll: false,
       projectIds: ['project-1', 'project-2'],
       staffMemberId: 'member-1',
+      assignmentWindows: {
+        'project-1': [{ startIndex: null, endIndex: null }],
+        'project-2': [{ startIndex: null, endIndex: null }],
+      },
     })
   })
 
   it('returns no projects for a staff member with no membership', async () => {
     const em = createEm({ members: [staffMemberRow()], memberships: [] })
     const access = await resolveProjectAccess({ em, ...baseCtx, userFeatures: ['staff.timesheets.view'] })
-    expect(access).toEqual({ canManageAll: false, projectIds: [], staffMemberId: 'member-1' })
+    expect(access).toEqual({ canManageAll: false, projectIds: [], staffMemberId: 'member-1', assignmentWindows: {} })
   })
 
   it('ignores an inactive membership', async () => {
@@ -183,6 +193,43 @@ describe('resolveProjectAccess', () => {
     const em = createEm({ members: [staffMemberRow()], memberships: [membershipRow()] })
     const access = await resolveProjectAccess({ em, ...baseCtx, userId: null, userFeatures: [] })
     expect(access).toEqual({ canManageAll: false, projectIds: [], staffMemberId: null })
+  })
+
+  it('never binds an API key subject to the staff member lookup (#10188)', async () => {
+    const em = createEm({ members: [staffMemberRow()], memberships: [membershipRow()] })
+    const findOne = jest.spyOn(em, 'findOne').mockRejectedValue(new Error('invalid input syntax for type uuid'))
+    const userId = 'api_key:00000000-0000-4000-8000-0000000000cc'
+
+    const manager = await resolveProjectAccess({ em, ...baseCtx, userId, canManageAll: true })
+    const viewer = await resolveProjectAccess({ em, ...baseCtx, userId, canManageAll: false })
+
+    expect(manager).toEqual({ canManageAll: true, projectIds: [], staffMemberId: null })
+    expect(viewer).toEqual({ canManageAll: false, projectIds: [], staffMemberId: null })
+    expect(findOne).not.toHaveBeenCalled()
+  })
+})
+
+describe('resolveProjectAccess with several staff records in one organization', () => {
+  it('treats every record linked to the caller as their own and grants the projects of all of them', async () => {
+    const em = createEm({
+      members: [
+        staffMemberRow(),
+        staffMemberRow({ id: 'member-2' }),
+        staffMemberRow({ id: 'member-other-org', organizationId: OTHER_ORG }),
+        staffMemberRow({ id: 'member-colleague', userId: 'user-2' }),
+      ],
+      memberships: [
+        membershipRow(),
+        membershipRow({ id: 'assignment-2', staffMemberId: 'member-2', timeProjectId: 'project-2' }),
+        membershipRow({ id: 'assignment-3', staffMemberId: 'member-colleague', timeProjectId: 'project-3' }),
+      ],
+    })
+
+    const access = await resolveProjectAccess({ em, ...baseCtx, userFeatures: ['staff.timesheets.view'] })
+
+    expect(access.staffMemberId).toBe('member-1')
+    expect(access.staffMemberIds).toEqual(['member-1', 'member-2'])
+    expect(access.projectIds).toEqual(['project-1', 'project-2'])
   })
 })
 
@@ -334,6 +381,70 @@ describe('resolveProjectAccess assignment window', () => {
       { graceDays: 14 },
     )
     expect(access.projectIds).toEqual(['project-1'])
+  })
+
+  describe('isProjectAccessibleOnDate (#6988)', () => {
+    it('accepts an entry dated inside the assignment and refuses one dated before it starts', async () => {
+      const access = await resolveWith([
+        assignedMembershipRow({ assignedStartDate: dayOffset(-30), assignedEndDate: null }),
+      ])
+      expect(isProjectAccessibleOnDate(access, 'project-1', isoDayOffset(-30))).toBe(true)
+      expect(isProjectAccessibleOnDate(access, 'project-1', isoDayOffset(-31))).toBe(false)
+    })
+
+    it('extends the entry-date bound by the grace days after the assignment ends', async () => {
+      const access = await resolveWith([assignedMembershipRow({ assignedEndDate: dayOffset(-1) })], {
+        graceDays: 14,
+      })
+      expect(isProjectAccessibleOnDate(access, 'project-1', isoDayOffset(-1))).toBe(true)
+      expect(isProjectAccessibleOnDate(access, 'project-1', isoDayOffset(13))).toBe(true)
+      expect(isProjectAccessibleOnDate(access, 'project-1', isoDayOffset(14))).toBe(false)
+    })
+
+    it('reads a coerced entry date by its UTC calendar day', async () => {
+      const access = await resolveWith([
+        assignedMembershipRow({ assignedStartDate: dayOffset(0), assignedEndDate: null }),
+      ])
+      expect(isProjectAccessibleOnDate(access, 'project-1', new Date(`${isoDayOffset(0)}T00:00:00.000Z`))).toBe(true)
+      expect(isProjectAccessibleOnDate(access, 'project-1', new Date(`${isoDayOffset(-1)}T00:00:00.000Z`))).toBe(false)
+    })
+
+    it('accepts a date covered by any of several assignments to the same project', async () => {
+      const access = await resolveWith([
+        assignedMembershipRow({ assignedStartDate: dayOffset(-60), assignedEndDate: dayOffset(-40) }),
+        assignedMembershipRow({ id: 'assignment-2', assignedStartDate: dayOffset(-10), assignedEndDate: null }),
+      ], { graceDays: 0 })
+      expect(access.projectIds).toEqual(['project-1'])
+      expect(isProjectAccessibleOnDate(access, 'project-1', isoDayOffset(-5))).toBe(true)
+      expect(isProjectAccessibleOnDate(access, 'project-1', isoDayOffset(-50))).toBe(false)
+      expect(isProjectAccessibleOnDate(access, 'project-1', isoDayOffset(-20))).toBe(false)
+    })
+
+    it('refuses a project that is not accessible today whatever the entry date', async () => {
+      const access = await resolveWith([assignedMembershipRow({ assignedEndDate: dayOffset(-15) })], {
+        graceDays: 14,
+      })
+      expect(isProjectAccessibleOnDate(access, 'project-1', isoDayOffset(-20))).toBe(false)
+    })
+
+    it('fails closed on an unparseable entry date', async () => {
+      const access = await resolveWith([assignedMembershipRow({ assignedEndDate: null })])
+      expect(isProjectAccessibleOnDate(access, 'project-1', 'not-a-date')).toBe(false)
+      expect(isProjectAccessibleOnDate(access, 'project-1', null)).toBe(false)
+    })
+
+    it('places no date bound on a manager or on a hand-built access without windows', () => {
+      expect(
+        isProjectAccessibleOnDate({ canManageAll: true, projectIds: [], staffMemberId: null }, 'project-9', '1999-01-01'),
+      ).toBe(true)
+      expect(
+        isProjectAccessibleOnDate(
+          { canManageAll: false, projectIds: ['project-1'], staffMemberId: 'member-1' },
+          'project-1',
+          '1999-01-01',
+        ),
+      ).toBe(true)
+    })
   })
 
   it('denies every membership when the injected clock is unusable', async () => {

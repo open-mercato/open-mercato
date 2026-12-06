@@ -1,6 +1,14 @@
 import type { InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
-import RecordLockingWidget, { validateBeforeSave } from './widget.client'
-import { getRecordLockFormState, setRecordLockFormState } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
+import RecordLockingWidget, {
+  RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE,
+  resolveLockAfterValidate,
+  resolveValidationUnavailableMessage,
+  translateRecordLockMessage,
+  validateBeforeSave,
+} from './widget.client'
+import { forgetLockedOperation, getRecordLockFormState, rememberLockedOperation, setRecordLockFormState, type RecordLockFormState } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 function isUuid(value: string | null | undefined): value is string {
   if (typeof value !== 'string') return false
@@ -18,10 +26,36 @@ type CrudInjectionContext = {
   path?: string
   query?: string
   kind?: string
+  operation?: 'create' | 'update' | 'delete'
+  mutationSurface?: 'customer_portal'
   personId?: string
   companyId?: string
   dealId?: string
   retryLastMutation?: () => Promise<boolean | void> | boolean | void
+}
+
+type RecordLockAcquireResponse = Pick<
+  RecordLockFormState,
+  'acquired' | 'allowForceUnlock' | 'currentUserId' | 'heartbeatSeconds' | 'latestActionLogId' | 'lock'
+>
+
+function isSameLockSession(leftLock: RecordLockFormState['lock'], rightLock: RecordLockFormState['lock']): boolean {
+  return leftLock?.id === rightLock?.id
+    && leftLock?.status === rightLock?.status
+    && (leftLock?.token ?? null) === (rightLock?.token ?? null)
+}
+
+function clearSavedRecordLockState(formId: string) {
+  setRecordLockFormState(formId, {
+    recordDeleted: false,
+    acquired: false,
+    lock: null,
+    latestActionLogId: null,
+    conflict: null,
+    pendingConflictId: null,
+    pendingResolution: 'normal',
+    pendingResolutionArmed: false,
+  })
 }
 
 const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown>> = {
@@ -36,12 +70,14 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
   Widget: RecordLockingWidget,
   eventHandlers: {
     async onBeforeSave(data, context) {
+      if (context.mutationSurface === 'customer_portal') return { ok: true }
       if (context.formId) {
+        rememberLockedOperation(context.formId, context.retryLastMutation)
         const currentState = getRecordLockFormState(context.formId)
         if (currentState?.recordDeleted) {
           return {
             ok: false,
-            message: 'Record was deleted by another user',
+            message: translateRecordLockMessage('record_locks.conflict.record_deleted_title', 'Record was deleted by another user'),
             details: {
               code: 'record_deleted',
               resourceKind: currentState.resourceKind ?? null,
@@ -57,7 +93,7 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         if (currentState?.conflict && !hasSelectedConflictResolution) {
           return {
             ok: false,
-            message: 'Record conflict detected',
+            message: translateRecordLockMessage('record_locks.conflict.title', 'Record conflict detected'),
             details: {
               code: 'record_lock_conflict',
               lock: currentState.lock ?? null,
@@ -68,11 +104,18 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         }
       }
       const validation = await validateBeforeSave(data ?? {}, context)
+      if (!validation.ok && validation.code === RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE) {
+        return {
+          ok: false,
+          message: resolveValidationUnavailableMessage(),
+          details: { code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE },
+        }
+      }
       if (!context.formId) {
         if (!validation.ok) {
           return {
             ok: false,
-            message: 'Record conflict detected',
+            message: translateRecordLockMessage('record_locks.conflict.title', 'Record conflict detected'),
             details: {
               code: 'record_lock_conflict',
               lock: validation.lock ?? null,
@@ -101,12 +144,12 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
           pendingConflictId: validation.conflict?.id ?? state?.pendingConflictId ?? null,
           pendingResolution: 'normal',
           pendingResolutionArmed: false,
-          lock: validation.lock ?? state?.lock ?? null,
+          lock: resolveLockAfterValidate(state?.lock, validation.lock),
           latestActionLogId: validation.latestActionLogId ?? state?.latestActionLogId ?? null,
         })
         return {
           ok: false,
-          message: 'Record conflict detected',
+          message: translateRecordLockMessage('record_locks.conflict.title', 'Record conflict detected'),
           details: {
             code: 'record_lock_conflict',
             lock: validation.lock ?? null,
@@ -126,6 +169,14 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         ? (state.pendingConflictId ?? state.conflict?.id ?? undefined)
         : undefined
       const conflictIdHeader = isUuid(rawConflictId) ? rawConflictId : undefined
+      const reviewedUpdatedAt = shouldSendResolution
+        && state.pendingResolution === 'accept_mine'
+        && state.conflict
+        && state.conflict.id === conflictIdHeader
+        && state.conflict.resourceKind === state.resourceKind
+        && state.conflict.resourceId === state.resourceId
+        ? state.conflict.reviewedUpdatedAt
+        : undefined
       if (shouldSendResolution) {
         setRecordLockFormState(context.formId, {
           pendingResolution: 'normal',
@@ -142,21 +193,84 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
           ...(shouldSendResolution
             ? { 'x-om-record-lock-resolution': state.pendingResolution }
             : {}),
+          ...(reviewedUpdatedAt ? { [OPTIMISTIC_LOCK_HEADER_NAME]: reviewedUpdatedAt } : {}),
           ...(conflictIdHeader ? { 'x-om-record-lock-conflict-id': conflictIdHeader } : {}),
         },
       }
     },
     async onAfterSave(_data, context) {
-      if (!context.formId) return
+      if (context.mutationSurface === 'customer_portal' || !context.formId) return
+      forgetLockedOperation(context.formId)
+      const state = getRecordLockFormState(context.formId)
+      if (!state?.resourceKind || !state.resourceId) {
+        clearSavedRecordLockState(context.formId)
+        return
+      }
+      if (context.operation === 'delete') {
+        if (state.lock?.token) {
+          const release = await apiCall('/api/record_locks/release', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              resourceKind: state.resourceKind,
+              resourceId: state.resourceId,
+              token: state.lock.token,
+              reason: 'saved',
+            }),
+          })
+          if (!release.ok) throw new Error('[internal] Failed to release the saved record lock')
+        }
+        const current = getRecordLockFormState(context.formId)
+        if (current?.resourceKind === state.resourceKind && current.resourceId === state.resourceId) {
+          clearSavedRecordLockState(context.formId)
+        }
+        return
+      }
+      const acquire = await apiCall<RecordLockAcquireResponse>('/api/record_locks/acquire', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ resourceKind: state.resourceKind, resourceId: state.resourceId }),
+      })
+      if (!acquire.ok || !acquire.result) throw new Error('[internal] Failed to refresh the saved record lock')
+      const payload = acquire.result
+      const current = getRecordLockFormState(context.formId)
+      if (
+        !current
+        || current.recordDeleted === true
+        || current.resourceKind !== state.resourceKind
+        || current.resourceId !== state.resourceId
+      ) {
+        if (payload.lock?.token) {
+          const cleanup = await apiCall('/api/record_locks/release', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              resourceKind: state.resourceKind,
+              resourceId: state.resourceId,
+              token: payload.lock.token,
+              reason: 'unmount',
+            }),
+          })
+          if (!cleanup.ok) throw new Error('[internal] Failed to release a record lock after navigation')
+        }
+        return
+      }
+      if (!isSameLockSession(current.lock, state.lock) && !isSameLockSession(current.lock, payload.lock)) return
+      const hasIncomingConflict = Boolean(current.conflict && current.conflict !== state.conflict)
       setRecordLockFormState(context.formId, {
-        recordDeleted: false,
-        acquired: false,
-        lock: null,
-        latestActionLogId: null,
-        conflict: null,
-        pendingConflictId: null,
-        pendingResolution: 'normal',
-        pendingResolutionArmed: false,
+        acquired: payload.acquired ?? false,
+        lock: payload.lock ?? null,
+        currentUserId: payload.currentUserId ?? current.currentUserId ?? null,
+        heartbeatSeconds: payload.heartbeatSeconds ?? current.heartbeatSeconds ?? 15,
+        allowForceUnlock: payload.allowForceUnlock ?? current.allowForceUnlock ?? false,
+        ...(hasIncomingConflict ? {} : {
+          recordDeleted: false,
+          latestActionLogId: payload.latestActionLogId ?? payload.lock?.baseActionLogId ?? null,
+          conflict: null,
+          pendingConflictId: null,
+          pendingResolution: 'normal',
+          pendingResolutionArmed: false,
+        }),
       })
     },
     async onBeforeDelete(data, context) {
@@ -165,8 +279,8 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
     async onDelete(_data, _context) {
       return
     },
-    async onAfterDelete(data, context) {
-      await widget.eventHandlers?.onAfterSave?.(data, context)
+    async onAfterDelete(_data, context) {
+      if (context.formId) clearSavedRecordLockState(context.formId)
     },
     async onDeleteError(_data, _context, _error) {
       return

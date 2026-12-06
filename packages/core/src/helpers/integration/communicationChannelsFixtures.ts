@@ -16,6 +16,19 @@ export type SeedAddressField =
   | { address: string; name?: string }
   | Array<string | { address: string; name?: string }>;
 
+/**
+ * Version 1 of the attachment digest the test-seed adapter records for every
+ * attachment whose bytes it holds (read by the hub, or a `data:` URL). A later
+ * shape gets a new `version`.
+ */
+export type CapturedTestSeedAttachmentDigest = {
+  version: 1;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  sha256: string;
+};
+
 export type CapturedTestSeedEmail = {
   capturedAt: string;
   externalMessageId: string;
@@ -24,7 +37,9 @@ export type CapturedTestSeedEmail = {
     text?: string;
     html?: string;
     bodyFormat?: 'text' | 'markdown' | 'html';
+    /** The attachments handed to the adapter, recorded as before. Files the hub read from the attachments module carry bytes and no URL, so they appear only in `attachmentDigests`. */
     attachments?: Array<{ url: string; mimeType: string; fileName: string; fileSize?: number; inline?: boolean }>;
+    attachmentDigests?: CapturedTestSeedAttachmentDigest[];
     raw?: Record<string, unknown>;
   };
   credentials: Record<string, unknown>;
@@ -109,6 +124,25 @@ export async function seedConnectedChannel(
   ).toBe(201);
   const body = await readJsonSafe<{ channelId?: string }>(response);
   return expectId(body?.channelId, 'connect-channel response should include channelId');
+}
+
+/**
+ * Disconnect a channel the caller owns through the real disconnect command. The
+ * row stays listed with `status: 'disconnected'` (a UI disconnect deletes it).
+ */
+export async function disconnectSeededChannel(
+  request: APIRequestContext,
+  token: string,
+  channelId: string,
+): Promise<void> {
+  const response = await apiRequest(request, 'POST', TEST_SEED_PATH, {
+    token,
+    data: { action: 'disconnect-channel', channelId },
+  });
+  expect(
+    response.status(),
+    'POST /api/communication_channels/test-seed (disconnect-channel) should return 200',
+  ).toBe(200);
 }
 
 export async function seedSystemEmailChannel(
@@ -265,8 +299,9 @@ export async function seedInboundMessage(
 }
 
 /**
- * Best-effort hard delete of the rows one {@link seedInboundMessage} call created
- * (thread mapping, channel link, conversation and message). Run it before
+ * Best-effort hard delete of the rows one seeded or test-ingested inbound message
+ * created (thread mapping, channel link, external message, conversation and
+ * platform message). Run it before
  * {@link deleteChannelIfExists}: the purge is authorized against the live channel,
  * and disconnecting a channel deliberately retains its conversations and messages.
  * Safe to call with null ids in `finally`.
@@ -341,6 +376,64 @@ export async function ingestInboundChatMessage(
   };
 }
 
+/**
+ * Ingest an inbound email through the real `ingest_inbound_message` command on a
+ * channel connected with the default `email` flavor. The stub adapter turns the
+ * frame into an email-shaped inbound message whose sender is `senderAddress`, so
+ * the hub derives `externalEmail` from it and composes the platform message via
+ * `messages.messages.compose` exactly as a real IMAP/Gmail/Graph adapter would.
+ *
+ * Use this — not {@link seedInboundMessage}, which bypasses compose — for any
+ * assertion about what the hub does with an inbound email after ingest (for
+ * example that it is not echoed back to its sender, #6089). Prefix the supplied
+ * external conversation id with `inbound-seed:` when the test will use
+ * {@link purgeSeededInboundMessage} for teardown.
+ */
+export async function ingestInboundEmailMessage(
+  request: APIRequestContext,
+  token: string,
+  input: {
+    channelId: string;
+    senderAddress: string;
+    senderDisplayName?: string;
+    subject?: string;
+    body?: string;
+    html?: string;
+    externalMessageId: string;
+    externalConversationId: string;
+  },
+): Promise<{
+  status: string;
+  messageId: string | null;
+  conversationId: string | null;
+  channelLinkId: string | null;
+  channelType: string | null;
+}> {
+  const { senderAddress, ...rest } = input;
+  const response = await apiRequest(request, 'POST', TEST_SEED_PATH, {
+    token,
+    data: { action: 'ingest-inbound', senderIdentifier: senderAddress, ...rest },
+  });
+  const body = await readJsonSafe<{
+    status?: string;
+    messageId?: string | null;
+    conversationId?: string | null;
+    channelLinkId?: string | null;
+    channelType?: string | null;
+  }>(response);
+  expect(
+    response.status(),
+    'POST /api/communication_channels/test-seed (ingest-inbound, email) should report successful ingest',
+  ).toBe(body?.status === 'skipped' ? 200 : 201);
+  return {
+    status: body?.status ?? 'unknown',
+    messageId: body?.messageId ?? null,
+    conversationId: body?.conversationId ?? null,
+    channelLinkId: body?.channelLinkId ?? null,
+    channelType: body?.channelType ?? null,
+  };
+}
+
 export type InspectedMessageLinks = {
   links: Array<{
     id: string;
@@ -400,4 +493,77 @@ export async function deleteChannelIfExists(
     `/api/communication_channels/channels/${encodeURIComponent(channelId)}`,
     { token },
   ).catch(() => undefined);
+}
+
+export type SystemEmailDeliveryState = {
+  id: string;
+  status: 'pending' | 'sent' | 'failed';
+  attempts: number;
+  providerKey: string | null;
+  lastError: string | null;
+  sentAt: string | null;
+  hasContent: boolean;
+};
+
+/**
+ * Queue a system email through the queued delivery path (`OM_SYSTEM_EMAIL_DELIVERY=queued`) for the
+ * caller's tenant and return the delivery row id. Put a test-seed failure marker
+ * (`[test-seed:fail-transient-once]`, `[test-seed:fail-permanent]`) in `subject` to drive retries.
+ */
+export async function queueSystemEmail(
+  request: APIRequestContext,
+  token: string,
+  input: { to: string; subject: string; text: string },
+): Promise<string> {
+  const response = await apiRequest(request, 'POST', TEST_SEED_PATH, {
+    token,
+    data: { action: 'queue-system-email', ...input },
+  });
+  expect(
+    response.status(),
+    'POST /api/communication_channels/test-seed (queue-system-email) should return 201',
+  ).toBe(201);
+  const body = await readJsonSafe<{ deliveryId?: string }>(response);
+  return expectId(body?.deliveryId, 'queue-system-email response should include deliveryId');
+}
+
+export async function inspectSystemEmailDelivery(
+  request: APIRequestContext,
+  token: string,
+  deliveryId: string,
+): Promise<SystemEmailDeliveryState> {
+  const response = await apiRequest(request, 'POST', TEST_SEED_PATH, {
+    token,
+    data: { action: 'inspect-system-email-delivery', deliveryId },
+  });
+  expect(
+    response.status(),
+    'POST /api/communication_channels/test-seed (inspect-system-email-delivery) should return 200',
+  ).toBe(200);
+  const body = await readJsonSafe<SystemEmailDeliveryState>(response);
+  if (!body) throw new Error('[internal] inspect-system-email-delivery returned no body');
+  return body;
+}
+
+export async function waitForSystemEmailDeliveryStatus(
+  request: APIRequestContext,
+  token: string,
+  deliveryId: string,
+  status: SystemEmailDeliveryState['status'],
+  options: { timeoutMs?: number; intervalMs?: number } = {},
+): Promise<SystemEmailDeliveryState> {
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const intervalMs = options.intervalMs ?? 500;
+  const deadline = Date.now() + timeoutMs;
+  let last = await inspectSystemEmailDelivery(request, token, deliveryId);
+  while (last.status !== status && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    last = await inspectSystemEmailDelivery(request, token, deliveryId);
+  }
+  if (last.status !== status) {
+    throw new Error(
+      `Timed out waiting for system email delivery ${deliveryId} to reach '${status}'. Last state: ${JSON.stringify(last)}`,
+    );
+  }
+  return last;
 }

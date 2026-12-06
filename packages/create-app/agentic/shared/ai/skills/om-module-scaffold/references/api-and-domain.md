@@ -7,13 +7,15 @@ the authority for this layer's import paths and carries MUST rules that are easy
 by writing something that merely compiles — in particular: use the `badRequest` / `forbidden`
 / `notFound` / `conflict` / `assertFound` helpers from
 `@open-mercato/shared/lib/crud/errors` rather than hand-rolling `new CrudHttpError(404, …)`;
-read encrypted columns through `@open-mercato/shared/lib/encryption/find`; and never `$ilike`
-a column an encryption map covers — use `@open-mercato/shared/lib/search/tokenLookup`.
+read direct ORM results through `@open-mercato/shared/lib/encryption/find`; and follow
+[encrypted list search](../../om-data-model-design/references/sensitive-data.md#encrypted-list-search)
+for the QueryEngine `$ilike` versus raw ORM token-lookup distinction and its populated-index precondition.
 
 There is no `@open-mercato/shared/lib/http/types`. A hand-written route handler takes the
 platform `Request` (`export async function GET(request: Request)`) and returns a platform
-`Response`; a dynamic segment arrives as a second argument,
-`(request: Request, ctx: { params?: { id?: string } })`.
+`Response`. The dispatcher passes a second argument with the route params and the auth it has
+already verified, `(request: Request, ctx: { params?: { id?: string }; auth?: AuthContext | null })`.
+Use `ctx.auth` instead of resolving auth again, and create the request container once per handler.
 
 1. Implement create/update/delete as command objects with stable IDs and call `registerCommand` from `@open-mercato/shared/lib/commands` for each object. A route action naming a command ID does not register it. Include audit/undo/event/cache/index side effects.
 2. Create `src/modules/<moduleId>/api/<resource>/route.ts`; generated discovery mounts it at `/api/<moduleId>/<resource>`. Import `makeCrudRoute` from `@open-mercato/shared/lib/crud/factory`, then export per-method `metadata`, the selected factory handlers, and matching `openApi`. Smoke-test the generated URL rather than assuming a hyphenated or module-less path.
@@ -31,6 +33,12 @@ platform `Request` (`export async function GET(request: Request)`) and returns a
 
 Command IDs in `actions` are stable strings; a route does not import command implementations merely to declare them. Use exact installed `customers` route/command patterns when a remaining signature is uncertain; do not use the obsolete flat CRUD action options or HTTP-method directory routes.
 
+## Audit payload redaction
+
+When command snapshots need masking or viewer-specific access, read the [audit redaction provider guide](https://docs.openmercato.com/framework/commands/overview#audit-payload-redaction-providers). Check the installed `@open-mercato/core/modules/audit_logs/lib/actionLogRedaction` contract and prefix map for your version. Register the module's `ActionLogRedactionProvider` factory in `di.ts` with `asScopedService` and `defineProcessDiRegistrar`. The provider loads scoped authorization data for the batch and redacts each entry before it is returned.
+
+The platform dispatches only mapped resource prefixes. A new standalone module's provider needs a corresponding mapping in the installed platform build. Keep sensitive data out of snapshots until that mapping is available. If you expose a custom audit history route, use `redactActionLogEntries` with the authenticated viewer and trusted tenant and organization scope before returning payloads. Test denied reads and missing-provider suppression alongside authorized reads and exports.
+
 ## Canonical example source
 
 | Capability | Exact file |
@@ -38,7 +46,7 @@ Command IDs in `actions` are stable strings; a route does not import command imp
 | Smallest complete `makeCrudRoute` (per-method ACL, ORM/scope/soft-delete, list schema + sort map, `mapToEntity`/`applyToEntity`) | [`api/customer-priorities/route.ts`](../../../../src/modules/example/api/customer-priorities/route.ts) |
 | Query-engine list fields, `cf:*` projection, command-backed `actions`, CSV export | [`api/todos/route.ts`](../../../../src/modules/example/api/todos/route.ts) |
 | Module OpenAPI factory | [`api/openapi.ts`](../../../../src/modules/example/api/openapi.ts) |
-| Hand-written route with its own request container and cookie auth | [`api/organizations/route.ts`](../../../../src/modules/example/api/organizations/route.ts) |
+| Hand-written route: auth from the dispatcher context, one request container | [`api/organizations/route.ts`](../../../../src/modules/example/api/organizations/route.ts) |
 | `optionsUrl` option-source routes | [`api/tags/route.ts`](../../../../src/modules/example/api/tags/route.ts), [`api/assignees/route.ts`](../../../../src/modules/example/api/assignees/route.ts) |
 | Registered command handlers, `ensureScope`, `prepare` snapshots, undo/redo | [`commands/todos.ts`](../../../../src/modules/example/commands/todos.ts) |
 

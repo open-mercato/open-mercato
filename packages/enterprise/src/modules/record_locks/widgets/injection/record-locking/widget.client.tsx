@@ -2,16 +2,18 @@
 
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, type ApiCallResult } from '@open-mercato/ui/backend/utils/apiCall'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
-import { BACKEND_MUTATION_ERROR_EVENT } from '@open-mercato/ui/backend/injection/mutationEvents'
+import { BACKEND_MUTATION_ERROR_EVENT, type BackendMutationErrorEventDetail } from '@open-mercato/ui/backend/injection/mutationEvents'
 import { registerRecordLockConflictHandler } from '@open-mercato/ui/backend/conflicts'
 import { useSearchParams } from 'next/navigation'
+import { buildConflictChangeRows } from '../../../lib/conflictPresentation'
 import { Mail } from 'lucide-react'
 import {
   RECORD_LOCKS_FORCE_RELEASED_EVENT,
@@ -21,10 +23,11 @@ import {
 } from '@open-mercato/enterprise/modules/record_locks/notifications.handlers'
 import {
   ChangedFieldsTable,
-  type ChangeRow,
+  type ChangedFieldsTableProps,
 } from '@open-mercato/core/modules/audit_logs/lib/display-helpers'
 import {
   clearRecordLockFormState,
+  getLockedOperationRetry,
   getRecordLockFormState,
   setRecordLockFormState,
   subscribeRecordLockFormState,
@@ -32,9 +35,15 @@ import {
   type RecordLockUiConflict,
   type RecordLockUiView,
 } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
-import { isUuid, resolveConflictId, runAcceptIncoming } from './conflictResolution'
+import {
+  isUuid,
+  resolveConflictId,
+  retryAfterKeepMine,
+  runAcceptIncoming,
+} from './conflictResolution'
 import { isOptimisticLockFloorConflict } from '@open-mercato/enterprise/modules/record_locks/lib/optimisticLockFloor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('record_locks').child({ component: 'record-locking-widget' })
 
@@ -56,6 +65,7 @@ type CrudInjectionContext = {
 type RecordLockWidgetOwner = {
   instanceId: string
   priority: number
+  formId: string
 }
 
 const GLOBAL_RECORD_LOCK_OWNERS_KEY = '__openMercatoRecordLockWidgetOwners__'
@@ -81,6 +91,27 @@ type AcquireResponse = {
   code?: string
 }
 
+export const RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE = 'record_lock_validation_unavailable' as const
+
+const RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY = 'record_locks.errors.validation_unavailable'
+
+const recordLockTranslators = new Map<symbol, TranslateFn>()
+
+function getRecordLockTranslator(): TranslateFn | undefined {
+  return Array.from(recordLockTranslators.values()).at(-1)
+}
+
+export function translateRecordLockMessage(key: string, fallback: string): string {
+  return getRecordLockTranslator()?.(key, fallback) ?? fallback
+}
+
+export function resolveValidationUnavailableMessage(): string {
+  return getRecordLockTranslator()?.(
+    RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY,
+    'Lock validation is temporarily unavailable. Try saving again in a moment.',
+  ) ?? RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY
+}
+
 type ValidateResponse = {
   ok: boolean
   status?: number
@@ -88,12 +119,6 @@ type ValidateResponse = {
   latestActionLogId?: string | null
   lock?: RecordLockUiView | null
   conflict?: RecordLockUiConflict | null
-}
-
-type CrudSaveErrorEventDetail = {
-  contextId?: string
-  formId?: string
-  error?: unknown
 }
 
 type RecordLockContendedEventDetail = {
@@ -256,6 +281,30 @@ function extractRecordLockConflictPayload(error: unknown): {
   return null
 }
 
+const CONSTRAINT_VIOLATION_CODES = new Set(['UNIQUE_VIOLATION', 'FOREIGN_KEY_VIOLATION'])
+
+function isConstraintViolationError(error: unknown): boolean {
+  const queue: unknown[] = [error]
+  const visited = new Set<unknown>()
+
+  while (queue.length > 0) {
+    const current = queue.shift()
+    if (!current || visited.has(current)) continue
+    visited.add(current)
+    if (!isObjectRecord(current)) continue
+
+    if (typeof current.code === 'string' && CONSTRAINT_VIOLATION_CODES.has(current.code)) return true
+
+    const nested = ['body', 'response', 'data', 'details', 'error', 'cause']
+    for (const key of nested) {
+      const next = current[key]
+      if (next && !visited.has(next)) queue.push(next)
+    }
+  }
+
+  return false
+}
+
 function isRecordDeletedError(error: unknown): boolean {
   const queue: unknown[] = [error]
   const visited = new Set<unknown>()
@@ -313,9 +362,8 @@ function isRecordDeletedError(error: unknown): boolean {
  *  - `record-deleted`  — the record was deleted by another user.
  *  - `apply-conflict`  — a genuine enterprise `record_lock_conflict` payload;
  *                        open the field-level merge dialog with it.
- *  - `fallback-dialog` — an unrecognized 409 (neither record-lock nor OSS
- *                        optimistic-lock) for the mounted record; open the
- *                        degraded fallback dialog (legacy behavior).
+ *  - `fallback-dialog` — retained for compatibility; unrecognized HTTP errors
+ *                        do not establish a concurrent edit.
  */
 export type RecordLockSaveErrorDecision =
   | { action: 'ignore' }
@@ -361,7 +409,7 @@ export function resolveRecordLockSaveErrorDecision(args: {
     // the shared `optimisticLockFloor` detector so this arbitration stays identical to
     // the conflict bar's ownership decision (single source of truth).
     if (isOptimisticLockFloorConflict(error)) return { action: 'ignore' }
-    if (extractErrorStatus(error) === 409) return { action: 'fallback-dialog' }
+    if (isConstraintViolationError(error)) return { action: 'ignore' }
     return { action: 'ignore' }
   }
   return { action: 'apply-conflict', payload }
@@ -595,6 +643,13 @@ export default function RecordLockingWidget({
   data,
 }: InjectionWidgetComponentProps<CrudInjectionContext, Record<string, unknown>>) {
   const t = useT()
+  React.useEffect(() => {
+    const registration = Symbol()
+    recordLockTranslators.set(registration, t)
+    return () => {
+      recordLockTranslators.delete(registration)
+    }
+  }, [t])
   const searchParams = useSearchParams()
   const resourceKind = React.useMemo(() => resolveResourceKind(context), [context])
   const resourceId = React.useMemo(() => resolveResourceId(context, data), [context, data])
@@ -622,6 +677,18 @@ export default function RecordLockingWidget({
     token: string
   } | null>(null)
   const keepMineRetryVersionRef = React.useRef(0)
+  const conflictRetryRef = React.useRef<{
+    formId: string
+    conflictId: string
+    error: unknown
+    retry: NonNullable<BackendMutationErrorEventDetail['retryMutation']>
+    sourceFormId?: string
+  } | null>(null)
+  const hasAnotherOwnerForForm = React.useCallback(() => {
+    if (!ownerKey) return false
+    const owner = getRecordLockOwnerMap().get(ownerKey)
+    return Boolean(owner && owner.instanceId !== instanceId && owner.formId === formId)
+  }, [formId, instanceId, ownerKey])
 
   React.useEffect(() => {
     if (!ownerKey) {
@@ -642,17 +709,18 @@ export default function RecordLockingWidget({
     const claimOwnership = () => {
       const current = owners.get(ownerKey)
       if (!current) {
-        owners.set(ownerKey, { instanceId, priority: ownerPriority })
+        owners.set(ownerKey, { instanceId, priority: ownerPriority, formId })
         setIsPrimaryInstance(true)
         notifyOwnersChanged()
         return
       }
       if (current.instanceId === instanceId) {
+        owners.set(ownerKey, { instanceId, priority: ownerPriority, formId })
         setIsPrimaryInstance(true)
         return
       }
       if (ownerPriority > current.priority) {
-        owners.set(ownerKey, { instanceId, priority: ownerPriority })
+        owners.set(ownerKey, { instanceId, priority: ownerPriority, formId })
         setIsPrimaryInstance(true)
         notifyOwnersChanged()
         return
@@ -676,11 +744,13 @@ export default function RecordLockingWidget({
         notifyOwnersChanged()
       }
     }
-  }, [instanceId, ownerKey, ownerPriority])
+  }, [formId, instanceId, ownerKey, ownerPriority])
 
   React.useEffect(() => {
     if (isPrimaryInstance) return
+    if (hasAnotherOwnerForForm()) return
     const current = getRecordLockFormState(formId)
+    if (current?.conflict) return
     if (!current?.lock?.token || !current.resourceKind || !current.resourceId) {
       clearRecordLockFormState(formId)
       return
@@ -694,7 +764,7 @@ export default function RecordLockingWidget({
       logger.warn('Failed to release lock while demoting owner', { err: error })
     })
     clearRecordLockFormState(formId)
-  }, [formId, isPrimaryInstance])
+  }, [formId, hasAnotherOwnerForForm, isPrimaryInstance])
 
   React.useEffect(() => {
     setMounted(true)
@@ -740,13 +810,25 @@ export default function RecordLockingWidget({
     if (!resourceKind || !resourceId) return
     let active = true
     const acquire = async () => {
+      const requestedState = getRecordLockFormState(formId)
       const call = await apiCall<AcquireResponse>('/api/record_locks/acquire', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ resourceKind, resourceId }),
       })
       const payload = call.result ?? {}
-      if (!active) return
+      const currentState = getRecordLockFormState(formId)
+      if (
+        !active
+        || !currentState
+        || currentState.recordDeleted === true
+        || currentState.resourceKind !== resourceKind
+        || currentState.resourceId !== resourceId
+        || (currentState.lock?.token ?? null) !== (requestedState?.lock?.token ?? null)
+      ) return
+      const latestActionLogId = currentState.latestActionLogId !== undefined
+        ? currentState.latestActionLogId
+        : (payload.latestActionLogId ?? null)
       if (!call.ok) {
         const defaultMessage = call.status === 403
           ? t('api.errors.forbidden', 'Forbidden')
@@ -763,7 +845,7 @@ export default function RecordLockingWidget({
           lock: payload.lock ?? null,
           currentUserId: payload.currentUserId ?? null,
           heartbeatSeconds: payload.heartbeatSeconds ?? 15,
-          latestActionLogId: payload.latestActionLogId ?? null,
+          latestActionLogId,
           allowForceUnlock: payload.allowForceUnlock ?? false,
         })
         return
@@ -776,7 +858,7 @@ export default function RecordLockingWidget({
         lock: payload.lock ?? null,
         currentUserId: payload.currentUserId ?? null,
         heartbeatSeconds: payload.heartbeatSeconds ?? 15,
-        latestActionLogId: payload.latestActionLogId ?? null,
+        latestActionLogId,
         allowForceUnlock: payload.allowForceUnlock ?? false,
       })
     }
@@ -893,7 +975,17 @@ export default function RecordLockingWidget({
       )
     if (hasUnresolvedConflict) return
     if (!state?.resourceKind || !state?.resourceId) return
+    if (state.recordDeleted === true) return
+    let active = true
     const refreshPresence = async () => {
+      const requestedState = getRecordLockFormState(formId)
+      if (
+        !active
+        || !requestedState
+        || requestedState.recordDeleted === true
+        || requestedState.resourceKind !== state.resourceKind
+        || requestedState.resourceId !== state.resourceId
+      ) return
       const call = await apiCall<AcquireResponse>('/api/record_locks/acquire', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -903,8 +995,19 @@ export default function RecordLockingWidget({
         }),
       })
       const payload = call.result ?? {}
+      const currentState = getRecordLockFormState(formId)
+      if (
+        !active
+        || !currentState
+        || currentState.recordDeleted === true
+        || currentState.resourceKind !== requestedState.resourceKind
+        || currentState.resourceId !== requestedState.resourceId
+        || (currentState.lock?.token ?? null) !== (requestedState.lock?.token ?? null)
+      ) return
+      const nextLatestActionLogId = currentState.latestActionLogId !== undefined
+        ? currentState.latestActionLogId
+        : (payload.latestActionLogId ?? null)
       if (!call.ok) {
-        const currentState = getRecordLockFormState(formId)
         setRecordLockFormState(formId, {
           resourceKind: state.resourceKind,
           resourceId: state.resourceId,
@@ -912,19 +1015,11 @@ export default function RecordLockingWidget({
           lock: payload.lock ?? null,
           currentUserId: payload.currentUserId ?? currentState?.currentUserId ?? null,
           heartbeatSeconds: payload.heartbeatSeconds ?? currentState?.heartbeatSeconds ?? 15,
-          latestActionLogId: payload.latestActionLogId ?? currentState?.latestActionLogId ?? null,
+          latestActionLogId: nextLatestActionLogId,
           allowForceUnlock: payload.allowForceUnlock ?? false,
         })
         return
       }
-      const currentState = getRecordLockFormState(formId)
-      const previousToken = currentState?.lock?.token ?? null
-      const nextToken = payload.lock?.token ?? null
-      const isSameSession = Boolean(previousToken && nextToken && previousToken === nextToken)
-      const nextLatestActionLogId = isSameSession
-        ? (currentState?.latestActionLogId ?? null)
-        : (payload.latestActionLogId ?? currentState?.latestActionLogId ?? null)
-
       setRecordLockFormState(formId, {
         resourceKind: state.resourceKind,
         resourceId: state.resourceId,
@@ -984,6 +1079,7 @@ export default function RecordLockingWidget({
     void refreshPresence()
 
     return () => {
+      active = false
       window.removeEventListener(RECORD_LOCKS_INCOMING_CHANGES_EVENT, onIncomingChanges)
       window.removeEventListener(RECORD_LOCKS_FORCE_RELEASED_EVENT, onForceReleased)
       window.removeEventListener('om:event', onBridgeReconnected)
@@ -997,6 +1093,7 @@ export default function RecordLockingWidget({
     state?.conflict,
     state?.pendingResolution,
     state?.pendingResolutionArmed,
+    state?.recordDeleted,
     state?.resourceId,
     state?.resourceKind,
   ])
@@ -1053,18 +1150,22 @@ export default function RecordLockingWidget({
   }, [isPrimaryInstance])
 
   React.useEffect(() => {
-    if (!isPrimaryInstance) return
+    const mountedPathname = window.location.pathname
     return () => {
-      const payload = releasePayloadRef.current
-      if (payload) {
+      if (hasAnotherOwnerForForm()) return
+      const current = getRecordLockFormState(formId)
+      if (current?.conflict && window.location.pathname === mountedPathname) return
+      if (current?.lock?.token && current.resourceKind && current.resourceId) {
         void releaseLock({
-          ...payload,
+          resourceKind: current.resourceKind,
+          resourceId: current.resourceId,
+          token: current.lock.token,
           reason: 'unmount',
         })
       }
       clearRecordLockFormState(formId)
     }
-  }, [formId, isPrimaryInstance])
+  }, [formId, hasAnotherOwnerForForm])
 
   React.useEffect(() => {
     if (!isPrimaryInstance) return
@@ -1082,7 +1183,7 @@ export default function RecordLockingWidget({
           pendingResolutionArmed: false,
         }
         if (payload.lock !== undefined) {
-          nextPatch.lock = payload.lock
+          nextPatch.lock = resolveLockAfterValidate(getRecordLockFormState(formId)?.lock, payload.lock)
         }
         if (payload.latestActionLogId !== undefined) {
           nextPatch.latestActionLogId = payload.latestActionLogId
@@ -1115,7 +1216,7 @@ export default function RecordLockingWidget({
       })
       }
 
-      const detail = (event as CustomEvent<CrudSaveErrorEventDetail>).detail
+      const detail = (event as CustomEvent<BackendMutationErrorEventDetail>).detail
       if (!detail) return
       const eventContextId = detail.contextId ?? detail.formId
       const currentState = getRecordLockFormState(formId)
@@ -1126,6 +1227,15 @@ export default function RecordLockingWidget({
         currentState,
       })
       if (decision.action === 'ignore') return
+      conflictRetryRef.current = decision.action === 'apply-conflict' && typeof detail.retryMutation === 'function'
+        ? {
+            formId,
+            conflictId: decision.payload.conflict.id,
+            error: detail.error,
+            retry: detail.retryMutation,
+            sourceFormId: detail.formId ?? detail.contextId,
+          }
+        : null
       if (decision.action === 'record-deleted') {
         setIsConflictDialogOpen(true)
         setRecordLockFormState(formId, {
@@ -1170,6 +1280,7 @@ export default function RecordLockingWidget({
       const payloadKind = payload.conflict.resourceKind?.trim() ?? ''
       const payloadId = payload.conflict.resourceId?.trim() ?? ''
       if (payloadKind && payloadId && (payloadKind !== resourceKind || payloadId !== resourceId)) return false
+      if (conflictRetryRef.current?.error !== error) conflictRetryRef.current = null
       setIsConflictDialogOpen(true)
       setRecordLockFormState(formId, {
         conflict: payload.conflict,
@@ -1287,11 +1398,32 @@ export default function RecordLockingWidget({
       window.setTimeout(async () => {
         if (keepMineRetryVersionRef.current !== keepMineRetryVersion) return
         const currentState = getRecordLockFormState(formId)
-        if (currentState?.pendingResolution !== 'accept_mine') return
-        const submitted = submitCrudForm(formId)
-        if (submitted) return
-        const retried = await Promise.resolve(context.retryLastMutation?.()).catch(() => false)
+        if (currentState?.pendingResolution !== 'accept_mine' || currentState.pendingConflictId !== conflictId) return
+        const recordedRetry = conflictRetryRef.current
+        const guardedRetry = recordedRetry?.formId === formId && recordedRetry.conflictId === state.conflict?.id
+          ? recordedRetry
+          : null
+        const sourceFormId = guardedRetry?.sourceFormId
+        const sourceConflict = sourceFormId && sourceFormId !== formId
+          ? getRecordLockFormState(sourceFormId)?.conflict
+          : null
+        const retried = guardedRetry
+          ? await guardedRetry.retry(formId)
+          : await retryAfterKeepMine({
+            operationRetry: getLockedOperationRetry(formId),
+            submitForm: () => submitCrudForm(formId),
+            fallbackRetry: context.retryLastMutation,
+          })
+        if (retried && sourceFormId && sourceConflict?.id === conflictId
+          && getRecordLockFormState(sourceFormId)?.conflict === sourceConflict
+          && (!ownerKey || getRecordLockOwnerMap().get(ownerKey)?.formId !== sourceFormId)) {
+          clearRecordLockFormState(sourceFormId)
+        }
         if (!retried) {
+          const retryState = getRecordLockFormState(formId)
+          if (guardedRetry && retryState?.pendingConflictId === conflictId && retryState.pendingResolutionArmed) {
+            setRecordLockFormState(formId, { pendingResolution: 'normal', pendingResolutionArmed: false })
+          }
           flash(
             t(
               'record_locks.conflict.retry_save_after_accept_mine',
@@ -1303,7 +1435,7 @@ export default function RecordLockingWidget({
       }, 0)
     }
     void applyAcceptMine()
-  }, [context, context.retryLastMutation, formId, state?.conflict, t])
+  }, [context, formId, ownerKey, state?.conflict, t])
 
   const handleKeepEditing = React.useCallback(() => {
     keepMineRetryVersionRef.current += 1
@@ -1311,13 +1443,9 @@ export default function RecordLockingWidget({
   }, [])
 
   const noneLabel = t('audit_logs.common.none')
-  const conflictChangeRows = React.useMemo<ChangeRow[]>(
-    () => (state?.conflict?.changes ?? []).map((change) => ({
-      field: change.field,
-      from: change.incomingValue,
-      to: change.mineValue,
-    })),
-    [state?.conflict?.changes],
+  const conflictChangeRows = React.useMemo<ChangedFieldsTableProps['changeRows']>(
+    () => buildConflictChangeRows(state?.conflict, t),
+    [state?.conflict, t],
   )
   const canKeepMyChanges = Boolean(
     state?.conflict?.allowIncomingOverride
@@ -1363,8 +1491,9 @@ export default function RecordLockingWidget({
             changeRows={conflictChangeRows}
             noneLabel={noneLabel}
             t={t}
+            baseLabel={t('audit_logs.actions.details.before')}
             beforeLabel={t('record_locks.conflict.incoming_label', 'Incoming')}
-            afterLabel={t('record_locks.conflict.current_label', 'Current')}
+            afterLabel={t('record_locks.conflict.mine_value', 'Your value')}
           />
           ) : null}
           {(state?.conflict?.changes?.length ?? 0) === 0 ? (
@@ -1563,20 +1692,30 @@ export async function validateBeforeSave(
     ? undefined
     : (state?.pendingConflictId ?? state?.conflict?.id ?? undefined)
   const conflictId = isUuid(rawConflictId) ? rawConflictId : undefined
-  const call = await apiCall<ValidateResponse>('/api/record_locks/validate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      resourceKind,
-      resourceId,
-      method: 'PUT',
-      token: state?.lock?.token ?? undefined,
-      baseLogId: state?.latestActionLogId ?? state?.lock?.baseActionLogId ?? undefined,
-      conflictId,
-      resolution,
-      mutationPayload: data,
-    }),
-  })
+  let call: ApiCallResult<ValidateResponse>
+  try {
+    call = await apiCall<ValidateResponse>('/api/record_locks/validate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        resourceKind,
+        resourceId,
+        method: 'PUT',
+        token: state?.lock?.token ?? undefined,
+        baseLogId: state?.latestActionLogId ?? state?.lock?.baseActionLogId ?? undefined,
+        conflictId,
+        resolution,
+        mutationPayload: data,
+      }),
+    })
+  } catch (error) {
+    logger.warn('Record lock validation request failed', { err: error })
+    reportTelemetryError(error, { module: 'record_locks', code: 'record_locks.validate_request_failed' })
+    return { ok: false, code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE }
+  }
+  if (call.status >= 500 && !call.result?.conflict) {
+    return { ok: false, status: call.status, code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE }
+  }
   const payload = call.result ?? { ok: false }
   if (payload.ok) {
     const nextResolution = resolution === 'normal' ? 'normal' : resolution
@@ -1593,14 +1732,18 @@ export async function validateBeforeSave(
     })
     return payload
   }
+  const reviewedUpdatedAt = call.response?.headers?.get(OPTIMISTIC_LOCK_HEADER_NAME)
+  const conflict = payload.conflict && reviewedUpdatedAt
+    ? { ...payload.conflict, reviewedUpdatedAt }
+    : payload.conflict
   setRecordLockFormState(formId, {
     resourceKind,
     resourceId,
     lock: resolveLockAfterValidate(state?.lock, payload.lock),
-    conflict: payload.conflict ?? state?.conflict ?? null,
-    pendingConflictId: payload.conflict?.id ?? conflictId ?? state?.pendingConflictId ?? null,
+    conflict: conflict ?? state?.conflict ?? null,
+    pendingConflictId: conflict?.id ?? conflictId ?? state?.pendingConflictId ?? null,
     pendingResolution: resolution === 'normal' ? 'normal' : resolution,
     pendingResolutionArmed: resolution === 'normal' ? false : Boolean(state?.pendingResolutionArmed),
   })
-  return payload
+  return { ...payload, ...(conflict ? { conflict } : {}) }
 }

@@ -1,6 +1,16 @@
 import handler, { POLL_CHANNEL_MAX_ATTEMPTS, metadata, type PollChannelJobPayload } from '../poll-channel'
 import type { QueuedJob } from '@open-mercato/queue'
 import { ChannelIngestDeadLetter } from '../../data/entities'
+import { encodeCursor } from '../../lib/email-mime'
+import {
+  CredentialsEncryptionUnavailableError,
+  type CredentialsEncryptionUnavailableReason,
+} from '../../../integrations/lib/credentials-service'
+
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
 
 const enqueueMock = jest.fn(async () => 'next-job')
 jest.mock('../../lib/queue', () => {
@@ -33,6 +43,7 @@ describe('poll-channel worker metadata', () => {
 
 describe('poll-channel worker behaviour', () => {
   beforeEach(() => {
+    mockReportError.mockReset()
     enqueueMock.mockClear()
     emitMock.mockClear()
   })
@@ -72,7 +83,11 @@ describe('poll-channel worker behaviour', () => {
       flush: jest.fn(async () => undefined),
       create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
       persist: jest.fn(),
+      fork: jest.fn((): unknown => em),
+      transactional: jest.fn(async (work: (tx: unknown) => Promise<unknown>) => work(em)),
     }
+    em.fork.mockReturnValue(em)
+    em.transactional.mockImplementation((callback: (transaction: typeof em) => Promise<unknown>) => callback(em))
     const ctx = {
       jobId: 'job-1',
       attemptNumber: 1,
@@ -91,6 +106,41 @@ describe('poll-channel worker behaviour', () => {
     }
     return { ctx, em, deadLetterLookup }
   }
+
+
+  it.each(['exhausted', 'retry', 'reauth', 'ingest'] as const)('ignores a stale %s failure after another job recovered the channel', async (failure) => {
+    const initial = { id: 'c', isActive: true, status: 'error', lastError: 'old error', providerKey: 'gmail', capabilities: { realtimePush: false }, channelState: { historyId: '100' }, lastPolledAt: new Date(1000) }
+    const current = { ...initial, status: 'connected', lastError: null, channelState: { historyId: '300' }, lastPolledAt: new Date(2000) }
+    const providerError = failure === 'reauth' ? Object.assign(new Error('Unauthorized'), { status: 401 }) : new Error('connect ETIMEDOUT')
+    const { ctx, em } = makeCtx(initial, { providerKey: 'gmail' }, async () => {
+      if (failure !== 'ingest') throw providerError
+      return { messages: [{ externalMessageId: 'message-1' }] }
+    }, async () => { throw new Error('connect ETIMEDOUT') })
+    em.findOne.mockResolvedValueOnce(initial).mockResolvedValue(current)
+    await handler(makeJob({ attempt: failure === 'retry' ? 1 : POLL_CHANNEL_MAX_ATTEMPTS }), ctx)
+    expect(current.status).toBe('connected')
+    expect(current.lastError).toBeNull()
+    expect(initial.lastError).toBe('old error')
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(emitMock).not.toHaveBeenCalled()
+  })
+
+
+  it.each(['timestamp', 'cursor', 'disconnected', 'inactive'] as const)('preserves concurrent %s progress when a duplicate poll fails', async (progress) => {
+    const initial = { id: 'c', isActive: true, status: 'connected', lastError: null, providerKey: 'gmail', capabilities: { realtimePush: false }, channelState: { historyId: '100' }, lastPolledAt: new Date(1000) }
+    const current = { ...initial,
+      ...(progress === 'timestamp' ? { lastPolledAt: new Date(2000) } : {}),
+      ...(progress === 'cursor' ? { channelState: { historyId: '300' } } : {}),
+      ...(progress === 'disconnected' ? { status: 'disconnected' } : {}),
+      ...(progress === 'inactive' ? { isActive: false } : {}),
+    }
+    const { ctx, em } = makeCtx(initial, { providerKey: 'gmail' }, async () => { throw new Error('connect ETIMEDOUT') })
+    em.findOne.mockResolvedValueOnce(initial).mockResolvedValue(current)
+    await handler(makeJob({ attempt: POLL_CHANNEL_MAX_ATTEMPTS }), ctx)
+    expect(current.lastError).toBeNull()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
 
   it('skips when channel is inactive', async () => {
     const channel = { id: 'c', isActive: false, status: 'connected', providerKey: 'imap' }
@@ -157,6 +207,120 @@ describe('poll-channel worker behaviour', () => {
     )
   })
 
+  it.each([false, true])('recovers a 401 and reports it when telemetry throws=%s', async (telemetryThrows) => {
+    if (telemetryThrows) {
+      mockReportError.mockImplementation(() => { throw new Error('telemetry unavailable') })
+    }
+    const channel = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'msgraph',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: 'previous error',
+    }
+    const err = new Error('Lifetime validation failed, the token is expired.') as Error & { status?: number }
+    err.status = 401
+    const refreshCredentials = jest.fn(async () => ({ credentials: { accessToken: 'fresh' } }))
+    const fetchHistory = jest
+      .fn()
+      .mockRejectedValueOnce(err)
+      .mockResolvedValueOnce({ messages: [] })
+    const { ctx } = makeCtx(channel, { providerKey: 'msgraph', refreshCredentials }, fetchHistory)
+    await handler(makeJob(), ctx)
+    expect(mockReportError).toHaveBeenCalledWith(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.poll_authentication_failed',
+      attributes: { channelId: 'c', providerKey: 'msgraph' },
+    })
+    expect(refreshCredentials).toHaveBeenCalledTimes(1)
+    expect(fetchHistory).toHaveBeenCalledTimes(2)
+    expect(fetchHistory.mock.calls[1][0].credentials).toEqual({ accessToken: 'fresh' })
+    expect(channel.status).toBe('connected')
+    expect(channel.lastError).toBeNull()
+    expect(emitMock).not.toHaveBeenCalledWith(
+      'communication_channels.channel.requires_reauth',
+      expect.anything(),
+      expect.anything(),
+    )
+  })
+
+  it('marks channel requires_reauth when the forced refresh after a 401 is refused', async () => {
+    const channel = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'msgraph',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: null,
+    }
+    const err = new Error('Unauthorized') as Error & { status?: number }
+    err.status = 401
+    const refreshCredentials = jest.fn(async () => {
+      throw new Error('AADSTS70000: The provided grant has expired.')
+    })
+    const fetchHistory = jest.fn(async () => {
+      throw err
+    })
+    const { ctx } = makeCtx(channel, { providerKey: 'msgraph', refreshCredentials }, fetchHistory)
+    await handler(makeJob(), ctx)
+    expect(refreshCredentials).toHaveBeenCalledTimes(1)
+    expect(fetchHistory).toHaveBeenCalledTimes(1)
+    expect(channel.status).toBe('requires_reauth')
+    expect(channel.lastError).toBe('Unauthorized')
+  })
+
+  it('stops after one forced refresh when the retried page also returns 401', async () => {
+    const channel = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'msgraph',
+      capabilities: { realtimePush: false },
+      lastError: null,
+    }
+    const error = Object.assign(new Error('Unauthorized'), { status: 401 })
+    const refreshCredentials = jest.fn(async () => ({ credentials: { accessToken: 'fresh' } }))
+    const fetchHistory = jest.fn().mockRejectedValue(error)
+    const { ctx } = makeCtx(channel, { providerKey: 'msgraph', refreshCredentials }, fetchHistory)
+
+    await handler(makeJob(), ctx)
+
+    expect(refreshCredentials).toHaveBeenCalledTimes(1)
+    expect(fetchHistory).toHaveBeenCalledTimes(2)
+    expect(fetchHistory.mock.calls[1][0]).toEqual({
+      ...fetchHistory.mock.calls[0][0],
+      credentials: { accessToken: 'fresh' },
+    })
+    expect(channel.status).toBe('requires_reauth')
+    expect(emitMock.mock.calls.filter(([event]) => event === 'communication_channels.channel.requires_reauth')).toHaveLength(1)
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('does not force a credential refresh for a transient provider error', async () => {
+    const channel = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'msgraph',
+      capabilities: { realtimePush: false },
+      lastError: null,
+    }
+    const error = Object.assign(new Error('Unavailable'), { status: 503 })
+    const refreshCredentials = jest.fn(async () => ({ credentials: { accessToken: 'fresh' } }))
+    const fetchHistory = jest.fn().mockRejectedValue(error)
+    const { ctx } = makeCtx(channel, { providerKey: 'msgraph', refreshCredentials }, fetchHistory)
+
+    await handler(makeJob(), ctx)
+
+    expect(refreshCredentials).not.toHaveBeenCalled()
+    expect(fetchHistory).toHaveBeenCalledTimes(1)
+    expect(enqueueMock).toHaveBeenCalledTimes(1)
+    expect(channel.status).not.toBe('requires_reauth')
+  })
+
   it('re-enqueues on transient failure when attempts remain', async () => {
     const channel = {
       id: 'c',
@@ -216,6 +380,146 @@ describe('poll-channel worker behaviour', () => {
     await handler(makeJob(), ctx)
     expect(channel.lastError).toBeNull()
     expect(channel.lastPolledAt?.getTime() ?? 0).toBeGreaterThan(beforePoll.getTime())
+  })
+
+  it.each([
+    {
+      providerKey: 'imap',
+      startingState: { uidValidity: 7, uidNext: 100 },
+      skippedState: { uidValidity: 7, uidNext: 101 },
+      endingState: { uidValidity: 7, uidNext: 102 },
+    },
+    {
+      providerKey: 'gmail',
+      startingState: { historyId: '100' },
+      skippedState: { historyId: '200' },
+      endingState: { historyId: '300' },
+    },
+  ])('consumes an unrelated email and resumes $providerKey at the next cursor', async ({
+    providerKey, startingState, skippedState, endingState,
+  }) => {
+    const channel = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey,
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      channelState: startingState,
+      lastPolledAt: null,
+      lastError: null,
+    }
+    const unrelated = { externalMessageId: 'unrelated' }
+    const eligibleReply = { externalMessageId: 'eligible-reply' }
+    const laterPage = { messages: [eligibleReply], nextCursor: encodeCursor(endingState) }
+    const fetchHistory = jest.fn()
+      .mockResolvedValueOnce({ messages: [unrelated], nextCursor: encodeCursor(skippedState) })
+      .mockResolvedValue(laterPage)
+    const failure = Object.assign(new Error('Email admission lookup failed'), { transient: true })
+    const execute = jest.fn()
+      .mockResolvedValueOnce({ result: { status: 'skipped' } })
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce({ result: { status: 'created' } })
+    const { ctx, em } = makeCtx(channel, { providerKey, fetchHistory }, undefined, execute)
+
+    await handler(makeJob(), ctx)
+
+    expect(channel.channelState).toEqual(skippedState)
+    const lastSuccessfulPoll = channel.lastPolledAt
+    expect(lastSuccessfulPoll).toBeInstanceOf(Date)
+
+    await handler(makeJob(), ctx)
+
+    expect(channel.channelState).toEqual(skippedState)
+    expect(channel.lastPolledAt).toBe(lastSuccessfulPoll)
+
+    await handler(makeJob({ attempt: 2 }), ctx)
+
+    expect(channel.channelState).toEqual(endingState)
+    expect(fetchHistory.mock.calls.map(([input]) => input.channelState)).toEqual([
+      startingState, skippedState, skippedState,
+    ])
+    expect(execute.mock.calls.map(([, { input }]) => input.message)).toEqual([
+      unrelated, eligibleReply, eligibleReply,
+    ])
+    expect(em.create).not.toHaveBeenCalled()
+  })
+
+  describe('unreadable credentials (#11679)', () => {
+    function setup(resolveError: Error, status: 'connected' | 'error' = 'connected') {
+      const channel = {
+        id: 'c',
+        isActive: true,
+        status,
+        providerKey: 'imap',
+        channelType: 'email',
+        credentialsRef: 'ref',
+        capabilities: { realtimePush: false },
+        lastError: null as string | null,
+        lastPolledAt: new Date(1000),
+        channelState: { uidNext: 10 },
+      }
+      const fetchHistory = jest.fn(async () => {
+        throw new Error('Invalid IMAP credentials')
+      })
+      const { ctx } = makeCtx(channel, { providerKey: 'imap', fetchHistory })
+      const baseResolve = ctx.resolve
+      ctx.resolve = ((name: string) =>
+        name === 'integrationCredentialsService'
+          ? { resolve: async () => { throw resolveError } }
+          : baseResolve(name)) as typeof ctx.resolve
+      return { channel, ctx, fetchHistory }
+    }
+
+    function unavailable(reason: CredentialsEncryptionUnavailableReason) {
+      return new CredentialsEncryptionUnavailableError('tenant', reason)
+    }
+
+    it.each(['connected', 'error'] as const)('keeps a %s channel status and cursor during a key outage', async (status) => {
+      const error = unavailable('no-dek')
+      const { channel, ctx, fetchHistory } = setup(error, status)
+      await handler(makeJob(), ctx)
+      expect(channel.status).toBe(status)
+      expect(channel.lastError).toBe('credentials_unavailable')
+      expect(channel.lastPolledAt).toEqual(new Date(1000))
+      expect(channel.channelState).toEqual({ uidNext: 10 })
+      expect(fetchHistory).not.toHaveBeenCalled()
+      expect(enqueueMock).not.toHaveBeenCalled()
+      expect(emitMock).not.toHaveBeenCalled()
+      expect(mockReportError).toHaveBeenCalledWith(error, expect.objectContaining({
+        code: 'communication_channels.poll_credentials_unavailable',
+      }))
+    })
+
+    it.each(['undecryptable', 'sealed-while-disabled'] as const)('requires reauth when credentials are %s', async (reason) => {
+      const { channel, ctx, fetchHistory } = setup(unavailable(reason))
+      await handler(makeJob(), ctx)
+      expect(channel.status).toBe('requires_reauth')
+      expect(channel.lastError).toBe('credentials_unreadable')
+      expect(channel.lastPolledAt).toEqual(new Date(1000))
+      expect(channel.channelState).toEqual({ uidNext: 10 })
+      expect(fetchHistory).not.toHaveBeenCalled()
+      expect(enqueueMock).not.toHaveBeenCalled()
+      expect(mockReportError).toHaveBeenCalledWith(expect.any(CredentialsEncryptionUnavailableError), expect.objectContaining({
+        code: 'communication_channels.poll_credentials_unavailable',
+      }))
+      expect(emitMock).toHaveBeenCalledWith(
+        'communication_channels.channel.requires_reauth',
+        expect.objectContaining({ channelId: 'c', reason: 'credentials_unreadable' }),
+        { persistent: true },
+      )
+    })
+
+    it.each([
+      new Error('database unavailable'),
+      Object.assign(new Error('unknown reason'), { code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE', reason: 'other' }),
+    ])('still calls the adapter with empty credentials on another resolve failure: $message', async (error) => {
+      const { channel, ctx, fetchHistory } = setup(error)
+      await handler(makeJob(), ctx)
+      expect(fetchHistory).toHaveBeenCalledWith(expect.objectContaining({ credentials: {} }))
+      expect(channel.status).toBe('error')
+      expect(channel.lastError).toBe('Invalid IMAP credentials')
+    })
   })
 
   describe('adapter scope (#6331)', () => {
@@ -441,5 +745,207 @@ describe('poll-channel worker behaviour', () => {
     expect(channel.lastError).toBe('transient_ingest_failure')
     expect(channel.lastPolledAt).toBe(beforePoll)
     expect(channel.channelState).toBeNull()
+  })
+})
+
+describe('poll-channel concurrent jobs for the same channel', () => {
+  type Row = Record<string, unknown>
+
+  const tenantId = '22222222-2222-2222-2222-222222222222'
+  const organizationId = '33333333-3333-3333-3333-333333333333'
+  const channelId = '11111111-1111-1111-1111-111111111111'
+
+  beforeEach(() => {
+    enqueueMock.mockClear()
+  })
+
+  function encode(state: Record<string, unknown>): string {
+    return Buffer.from(JSON.stringify(state)).toString('base64')
+  }
+
+  function makeRow(channelState: Record<string, unknown> | null): Row {
+    return {
+      id: channelId,
+      tenantId,
+      organizationId,
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: null,
+      lastPolledAt: new Date('2026-01-01T00:00:00.000Z'),
+      channelState,
+    }
+  }
+
+  function makeDatabaseEm(dbRow: Row, commitError?: Error) {
+    const loaded: Array<{ entity: Row; original: Row }> = []
+    const em = {
+      fork: jest.fn(() => makeDatabaseEm(dbRow, commitError)),
+      findOne: jest.fn(async () => {
+        const entity = structuredClone(dbRow)
+        loaded.push({ entity, original: structuredClone(dbRow) })
+        return entity
+      }),
+      flush: jest.fn(async () => {
+        for (const tracked of loaded) {
+          for (const [key, value] of Object.entries(tracked.entity)) {
+            if (JSON.stringify(value) !== JSON.stringify(tracked.original[key])) {
+              dbRow[key] = structuredClone(value)
+              tracked.original[key] = structuredClone(value)
+            }
+          }
+        }
+      }),
+      transactional: jest.fn(async (work: (tx: unknown) => Promise<unknown>) => {
+        const result = await work(em)
+        if (commitError) throw commitError
+        await em.flush()
+        return result
+      }),
+      create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
+      persist: jest.fn(),
+    }
+    return em
+  }
+
+  function makeJobCtx(dbRow: Row, fetchHistory: () => Promise<unknown>, commitError?: Error) {
+    const adapter = { providerKey: 'imap', fetchHistory }
+    return {
+      jobId: 'job',
+      attemptNumber: 1,
+      queueName: 'communication-channels-poll',
+      resolve: ((name: string) => {
+        if (name === 'em') return makeDatabaseEm(dbRow, commitError)
+        if (name === 'channelAdapterRegistry') return { get: () => adapter }
+        if (name === 'commandBus') return { execute: jest.fn(async () => ({ result: {}, logEntry: null })) }
+        if (name === 'integrationCredentialsService') return { resolve: async () => ({}) }
+        return null
+      }) as <T>(name: string) => T,
+    }
+  }
+
+  function makeJob(): QueuedJob<PollChannelJobPayload> {
+    return {
+      id: 'job',
+      createdAt: new Date().toISOString(),
+      payload: { channelId, scope: { tenantId, organizationId }, attempt: 1 },
+    }
+  }
+
+  it('does not let a job that started from an older cursor overwrite a cursor another job already advanced', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 5 })
+    let releaseSlowFetch: () => void = () => undefined
+    const slowFetchGate = new Promise<void>((resolve) => {
+      releaseSlowFetch = resolve
+    })
+    let slowFetchStarted: () => void = () => undefined
+    const slowFetchStartedSignal = new Promise<void>((resolve) => {
+      slowFetchStarted = resolve
+    })
+
+    const slowJob = handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => {
+        slowFetchStarted()
+        await slowFetchGate
+        return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 10 }), hasMore: true }
+      }),
+    )
+    await slowFetchStartedSignal
+
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => ({
+        messages: [],
+        nextCursor: encode({ uidValidity: 7, uidNext: 999 }),
+        hasMore: false,
+      })),
+    )
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 999 })
+
+    releaseSlowFetch()
+    await slowJob
+
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 999 })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps push-delivery keys written while the poll was fetching', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 5, pushStatus: 'active', watchExpirationMs: 1000 })
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => {
+        dbRow.channelState = { uidValidity: 7, uidNext: 5, pushStatus: 'active', watchExpirationMs: 2000 }
+        return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 8 }), hasMore: true }
+      }),
+    )
+
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 8, pushStatus: 'active', watchExpirationMs: 2000 })
+    expect(enqueueMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a requires_reauth status and its error set while the page was fetched', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), status: 'error', lastError: 'ETIMEDOUT' }
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => {
+        dbRow.status = 'requires_reauth'
+        dbRow.lastError = 'invalid_grant'
+        return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 8 }), hasMore: false }
+      }),
+    )
+
+    expect(dbRow.status).toBe('requires_reauth')
+    expect(dbRow.lastError).toBe('invalid_grant')
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 8 })
+  })
+
+  it('discards the page when the channel was deactivated while the page was fetched', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 5 })
+    const lastPolledAt = dbRow.lastPolledAt
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => {
+        dbRow.isActive = false
+        return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 8 }), hasMore: true }
+      }),
+    )
+
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastPolledAt).toEqual(lastPolledAt)
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('recovers an error channel to connected and clears its error on a successful poll', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), status: 'error', lastError: 'ETIMEDOUT' }
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => ({ messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 8 }), hasMore: false })),
+    )
+
+    expect(dbRow.status).toBe('connected')
+    expect(dbRow.lastError).toBeNull()
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 8 })
+  })
+
+  it('leaves the channel untouched and enqueues nothing when the commit transaction fails', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 5 })
+    const lastPolledAt = dbRow.lastPolledAt
+    await expect(
+      handler(
+        makeJob(),
+        makeJobCtx(
+          dbRow,
+          async () => ({ messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 8 }), hasMore: true }),
+          new Error('could not serialize access'),
+        ),
+      ),
+    ).rejects.toThrow('could not serialize access')
+
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastPolledAt).toEqual(lastPolledAt)
+    expect(enqueueMock).not.toHaveBeenCalled()
   })
 })

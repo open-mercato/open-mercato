@@ -4,6 +4,7 @@
  * only what those entities map: the `deal` / `person` / `company` relations and
  * no tenant or organization column.
  */
+import './scope-fixture'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
@@ -18,10 +19,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock(
-  '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+  '@open-mercato/shared/lib/ai/api-operation-runner',
   () => {
     const actual = jest.requireActual(
-      '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+      '@open-mercato/shared/lib/ai/api-operation-runner',
     )
     return {
       ...actual,
@@ -31,7 +32,7 @@ jest.mock(
 )
 
 import activitiesTasksAiTools from '../../ai-tools/activities-tasks-pack'
-import { CustomerDealCompanyLink, CustomerDealPersonLink } from '../../data/entities'
+import { CustomerDeal, CustomerDealCompanyLink, CustomerDealPersonLink } from '../../data/entities'
 import { makeCtx } from './shared'
 
 const DEAL_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
@@ -114,7 +115,7 @@ beforeEach(() => {
   findWithDecryptionMock.mockReset()
   runMock.mockReset()
   createRunnerMock.mockClear()
-  findOneWithDecryptionMock.mockResolvedValue(DEAL)
+  findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => entity === CustomerDeal ? DEAL : null)
   runMock.mockResolvedValue({ success: true, statusCode: 201, data: { id: 'created-1' } })
 })
 

@@ -12,7 +12,8 @@ import {
 import { DefaultDataEngine, type DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CustomerInteraction, CustomerEntity } from '../data/entities'
+import { CustomerActivity, CustomerInteraction, CustomerEntity } from '../data/entities'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import {
   interactionCreateSchema,
   interactionUpdateSchema,
@@ -24,6 +25,7 @@ import {
   type InteractionCancelInput,
 } from '../data/validators'
 import {
+  commandScopeWhere,
   ensureOrganizationScope,
   ensureTenantScope,
   requireTimelineParentEntity,
@@ -38,7 +40,7 @@ import {
   loadCustomFieldSnapshot,
   buildCustomFieldResetMap,
 } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceRecordGoneIsConflict, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
@@ -48,7 +50,9 @@ import {
   INTERACTION_STATUS_COMPLETED,
   INTERACTION_STATUS_PLANNED,
 } from '../lib/interactionStatus'
-import { canChangeEmailVisibility } from '../lib/visibilityFilter'
+import { canChangeEmailVisibility, isEmailHiddenFrom } from '../lib/visibilityFilter'
+import { listGrantsForViewerOnPerson, listSharedChannelIds } from '../lib/conversationShares'
+import { mergeInteractionPhoneNumber } from '../lib/interactionPhoneNumber'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { loadCustomFieldDefinitionIndex } from '@open-mercato/shared/lib/crud/custom-fields'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
@@ -56,6 +60,8 @@ import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from '../lib
 import { clearInapplicableCoreFields, findInapplicableCoreFields, omitHiddenCoreClears, preserveHiddenCoreValuesOnSameTypeEdit } from '../lib/calendar/interactionApplicability'
 import { calendarEventTypes, type CalendarEventTypeBehavior } from '../calendar-event-types'
 import { canonicalCalendarTimezone } from '../lib/calendar/timezone'
+import { findInteractionUserInScope, requireInteractionUsersInScope } from '../lib/interactionUsers'
+import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
 
 const logger = createLogger('customers')
 
@@ -106,6 +112,7 @@ type InteractionSnapshot = {
     interactionType: string
     title: string | null
     body: string | null
+    bodyFormat?: CustomerInteraction['bodyFormat']
     status: string
     scheduledAt: Date | null
     occurredAt: Date | null
@@ -139,9 +146,92 @@ const INTERACTION_UNDO_DATE_OPTIONS = {
   datePaths: ['before.interaction.scheduledAt', 'before.interaction.occurredAt', 'before.interaction.recurrenceEnd'],
 }
 
-async function loadInteractionSnapshot(em: EntityManager, id: string): Promise<InteractionSnapshot | null> {
-  const interaction = await findOneWithDecryption(em, CustomerInteraction, { id }, { populate: ['entity'] })
+async function ensureInteractionMutationAccess(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  interaction: CustomerInteraction | (InteractionSnapshot['interaction'] & { channelId?: string | null }),
+): Promise<void> {
+  ensureTenantScope(ctx, interaction.tenantId)
+  ensureOrganizationScope(ctx, interaction.organizationId)
+  const currentUserId = ctx.auth?.isApiKey ? null : ctx.auth?.sub ?? null
+  const personEntityId = 'entityId' in interaction
+    ? interaction.entityId
+    : typeof interaction.entity === 'string' ? interaction.entity : interaction.entity.id
+  const visibility = {
+    interactionType: interaction.interactionType,
+    visibility: interaction.visibility,
+    authorUserId: interaction.authorUserId,
+    currentUserId,
+    personEntityId,
+    channelId: interaction.channelId,
+  }
+  if (!isEmailHiddenFrom(visibility)) return
+  const scope = { tenantId: interaction.tenantId, organizationId: interaction.organizationId }
+  const sharedConversations = await listGrantsForViewerOnPerson(em, scope, currentUserId, personEntityId)
+  const sharedChannelIds = await listSharedChannelIds(em, scope, currentUserId)
+  if (isEmailHiddenFrom({ ...visibility, sharedConversations, sharedChannelIds })) {
+    const { translate } = await resolveTranslations()
+    throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
+  }
+}
+
+async function ensureInteractionPrivacyChangeAccess(
+  ctx: CommandRuntimeContext,
+  interaction: CustomerInteraction,
+  next: { interactionType?: string; authorUserId?: string | null; visibility?: string | null },
+): Promise<void> {
+  if (interaction.interactionType !== 'email') return
+  const actorUserId = ctx.auth?.isApiKey ? null : ctx.auth?.sub ?? null
+  const changesOwnership = next.authorUserId !== undefined && (next.authorUserId ?? null) !== (interaction.authorUserId ?? null)
+  const changesType = next.interactionType !== undefined && next.interactionType !== interaction.interactionType
+  if (
+    ((changesOwnership || changesType) && (!actorUserId || actorUserId !== interaction.authorUserId)) ||
+    (next.visibility !== undefined && !canChangeEmailVisibility({
+      interactionType: interaction.interactionType,
+      currentVisibility: interaction.visibility,
+      nextVisibility: next.visibility,
+      authorUserId: interaction.authorUserId,
+      actorUserId,
+      userFeatures: undefined,
+    }))
+  ) {
+    const { translate } = await resolveTranslations()
+    throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
+  }
+}
+
+async function ensureInteractionRestoreAccess(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  current: CustomerInteraction | null,
+  restored: InteractionSnapshot['interaction'],
+): Promise<void> {
+  if (current) {
+    await ensureInteractionMutationAccess(ctx, em, current)
+    await ensureInteractionPrivacyChangeAccess(ctx, current, { ...restored, visibility: restored.visibility ?? null })
+  }
+  await ensureInteractionMutationAccess(ctx, em, { ...restored, channelId: current?.channelId })
+  const userIds = new Set([restored.authorUserId, restored.ownerUserId].filter((value): value is string => !!value))
+  for (const userId of userIds) {
+    const user = await findOneWithDecryption(em, User, {
+      id: userId,
+      tenantId: restored.tenantId,
+    }, undefined, { tenantId: restored.tenantId, organizationId: restored.organizationId })
+    if (user) continue
+    const { translate } = await resolveTranslations()
+    throw badRequest(translate('auth.users.form.errors.notFound', 'User not found'))
+  }
+}
+
+async function loadInteractionSnapshot(em: EntityManager, id: string, ctx?: CommandRuntimeContext): Promise<InteractionSnapshot | null> {
+  const interaction = await findOneWithDecryption(
+    em,
+    CustomerInteraction,
+    { id, ...(ctx ? commandScopeWhere(ctx) : {}) },
+    { populate: ['entity'] },
+  )
   if (!interaction) return null
+  if (ctx) await ensureInteractionMutationAccess(ctx, em, interaction)
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: INTERACTION_ENTITY_ID,
     recordId: interaction.id,
@@ -163,6 +253,7 @@ async function loadInteractionSnapshot(em: EntityManager, id: string): Promise<I
       interactionType: interaction.interactionType,
       title: interaction.title ?? null,
       body: interaction.body ?? null,
+      bodyFormat: interaction.bodyFormat ?? null,
       status: interaction.status,
       scheduledAt: interaction.scheduledAt ?? null,
       occurredAt: interaction.occurredAt ?? null,
@@ -421,6 +512,7 @@ type InteractionGraphValues = {
   interactionType: string
   title: string | null
   body: string | null
+  bodyFormat: CustomerInteraction['bodyFormat']
   status: string
   scheduledAt: Date | null
   occurredAt: Date | null
@@ -458,6 +550,7 @@ function buildInteractionGraph(em: EntityManager, values: InteractionGraphValues
     interactionType: values.interactionType,
     title: values.title,
     body: values.body,
+    bodyFormat: values.bodyFormat,
     status: values.status,
     scheduledAt: values.scheduledAt,
     occurredAt: values.occurredAt,
@@ -488,13 +581,30 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
   id: 'customers.interactions.create',
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(interactionCreateSchema, rawInput)
+    const customValues = await mergeInteractionPhoneNumber(parsed.phoneNumber, custom)
 
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-    const normalizedAuthor = normalizeAuthorUserId(parsed.authorUserId ?? null, ctx.auth)
+    const defaultAuthor = normalizeAuthorUserId(parsed.authorUserId ?? null, ctx.auth)
     const { interaction, entityId, nextInteractionId } = await runInTransaction(em, async (trx) => {
       const entity = await requireTimelineParentEntity(trx, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
       ensureTenantScope(ctx, entity.tenantId)
       ensureOrganizationScope(ctx, entity.organizationId)
+
+      const legacyActivity = parsed.id && parsed.source === CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE
+        ? await findOneWithDecryption(trx, CustomerActivity, {
+          id: parsed.id,
+          entity: entity.id,
+          tenantId: entity.tenantId,
+          organizationId: entity.organizationId,
+        }, undefined, entity)
+        : null
+      const preservesHistoricalAuthor = !!legacyActivity && parsed.authorUserId === legacyActivity.authorUserId
+      await requireInteractionUsersInScope(trx, entity, parsed, legacyActivity ?? {})
+      const normalizedAuthor = preservesHistoricalAuthor
+        ? legacyActivity.authorUserId ?? null
+        : defaultAuthor && await findInteractionUserInScope(trx, defaultAuthor, entity)
+          ? defaultAuthor
+          : null
 
       if (parsed.dealId) {
         await requireDealInScope(trx, parsed.dealId, entity.tenantId, entity.organizationId)
@@ -505,10 +615,10 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         ctx, trx, entity.tenantId, entity.organizationId, parsed.interactionType, false, enforceSelectableType,
       )
       const inapplicableCore = findInapplicableCoreFields(behavior, parsed)
-      const customKeys = Object.keys(custom).length
+      const customKeys = Object.keys(customValues).length
         ? await loadApplicableCustomFieldKeys(trx, entity.tenantId, organizationIds, behavior)
         : null
-      const inapplicableCustom = customKeys ? inapplicableCustomFieldKeys(custom, customKeys) : []
+      const inapplicableCustom = customKeys ? inapplicableCustomFieldKeys(customValues, customKeys) : []
       if (enforceSelectableType && (inapplicableCore.length || inapplicableCustom.length)) {
         const { translate } = await resolveTranslations()
         throw inapplicableFieldError(
@@ -525,6 +635,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         interactionType: parsed.interactionType,
         title: parsed.title ?? null,
         body: parsed.body ?? null,
+        bodyFormat: parsed.body ? parsed.bodyFormat ?? null : null,
         status: parsed.status ?? INTERACTION_STATUS_PLANNED,
         scheduledAt: parsed.scheduledAt ?? null,
         occurredAt: parsed.occurredAt ?? null,
@@ -555,7 +666,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         interaction.id,
         entity.organizationId,
         entity.tenantId,
-        custom,
+        customValues,
       )
 
       const projection = await recomputeNextInteraction(trx, entity.id)
@@ -619,6 +730,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     const result = await runInTransaction(em, async (trx) => {
       const record = await findOneWithDecryption(trx, CustomerInteraction, { id: interactionId })
       if (!record) return null
+      await ensureInteractionMutationAccess(ctx, trx, record)
       const entityId = typeof record.entity === 'string' ? record.entity : record.entity.id
       trx.remove(record)
       await trx.flush()
@@ -648,6 +760,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     const { interaction, nextInteractionId } = await runInTransaction(em, async (trx) => {
       const entity = await requireTimelineParentEntity(trx, after.interaction.entityId, { tenantId: after.interaction.tenantId, organizationId: after.interaction.organizationId })
       let interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: after.interaction.id })
+      await ensureInteractionRestoreAccess(ctx, trx, interaction, after.interaction)
       if (!interaction) {
         interaction = buildInteractionGraph(trx, {
           id: after.interaction.id,
@@ -657,6 +770,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
           interactionType: after.interaction.interactionType,
           title: after.interaction.title,
           body: after.interaction.body,
+          bodyFormat: after.interaction.bodyFormat ?? null,
           status: after.interaction.status,
           scheduledAt: after.interaction.scheduledAt,
           occurredAt: after.interaction.occurredAt,
@@ -686,6 +800,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         interaction.interactionType = after.interaction.interactionType
         interaction.title = after.interaction.title
         interaction.body = after.interaction.body
+        interaction.bodyFormat = after.interaction.bodyFormat ?? null
         interaction.status = after.interaction.status
         interaction.scheduledAt = after.interaction.scheduledAt
         interaction.occurredAt = after.interaction.occurredAt
@@ -760,7 +875,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
 async function prepareUpdateInteractionSnapshot(rawInput: InteractionUpdateInput, ctx: CommandRuntimeContext) {
   const { parsed } = parseWithCustomFields(interactionUpdateSchema, rawInput)
   const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-  const snapshot = await loadInteractionSnapshot(em, parsed.id)
+  const snapshot = await loadInteractionSnapshot(em, parsed.id, ctx)
   return snapshot ? { before: snapshot } : {}
 }
 
@@ -769,16 +884,18 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
   prepare: prepareUpdateInteractionSnapshot,
   prepareSnapshotInsideTransaction: true,
   async execute(rawInput, ctx) {
-    const { parsed, custom } = parseWithCustomFields(interactionUpdateSchema, rawInput)
+    const { parsed, custom: rawCustom } = parseWithCustomFields(interactionUpdateSchema, rawInput)
+    const custom = await mergeInteractionPhoneNumber(parsed.phoneNumber, rawCustom)
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projections } = await runInTransaction(em, async (trx) => {
-      const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: parsed.id, deletedAt: null })
+      const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: parsed.id, deletedAt: null, ...commandScopeWhere(ctx) })
       if (!interaction) {
         enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: parsed.id, request: ctx.request ?? null })
         throw notFound('Interaction not found')
       }
       ensureTenantScope(ctx, interaction.tenantId)
       ensureOrganizationScope(ctx, interaction.organizationId)
+      await ensureInteractionMutationAccess(ctx, trx, interaction)
 
       // Concurrent-edit guard for command-driven callers (e.g. the legacy
       // /api/customers/todos route, which bypasses the makeCrudRoute lock guard):
@@ -791,6 +908,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         current: interaction.updatedAt,
         request: ctx.request ?? null,
       })
+
+      await ensureInteractionPrivacyChangeAccess(ctx, interaction, parsed)
+      await requireInteractionUsersInScope(trx, interaction, parsed, interaction)
 
       const nextType = parsed.interactionType ?? interaction.interactionType
       const changingType = nextType !== interaction.interactionType
@@ -870,35 +990,6 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         : Object.fromEntries(Object.entries(custom).filter(([key]) =>
           !customKeys.defined.has(key.toLowerCase()) || customKeys.allowed.has(key.toLowerCase())))
 
-      // Email visibility is an access-controlled field: only the interaction's
-      // author may change a
-      // private email's visibility (mirrors the dedicated PATCH .../visibility
-      // route). Enforce it here — the single persistence path — so the generic
-      // update route (PUT /api/interactions) cannot bypass the gate. Evaluated
-      // against the row's pre-mutation author/type. 404 (not 403) keeps the
-      // existence-masking consistent with the dedicated route.
-      if (
-        parsed.visibility !== undefined &&
-        interaction.interactionType === 'email' &&
-        (parsed.visibility ?? null) !== (interaction.visibility ?? null)
-      ) {
-        const actorUserId = (ctx.auth as { sub?: string | null } | null)?.sub ?? null
-        if (
-          !canChangeEmailVisibility({
-            interactionType: interaction.interactionType,
-            currentVisibility: interaction.visibility,
-            nextVisibility: parsed.visibility,
-            authorUserId: interaction.authorUserId,
-            actorUserId,
-            // v1 strict owner-only: only the author may flip visibility; no admin
-            // bypass (canChangeEmailVisibility ignores caller features in v1).
-            userFeatures: undefined,
-          })
-        ) {
-          throw notFound('Email not found')
-        }
-      }
-
       // Re-link to a different person/company (#5938). Resolved before any scalar
       // mutation below so the lookup never lands between a mutation and `trx.flush()`
       // (packages/core/AGENTS.md → Entity Update Safety). `requireTimelineParentEntity`
@@ -922,7 +1013,12 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       if (nextEntity) interaction.entity = nextEntity
       if (parsed.interactionType !== undefined) interaction.interactionType = parsed.interactionType
       if (parsed.title !== undefined) interaction.title = parsed.title ?? null
-      if (parsed.body !== undefined) interaction.body = parsed.body ?? null
+      if (parsed.body !== undefined) {
+        if (!parsed.body || parsed.bodyFormat !== undefined || parsed.body !== interaction.body) {
+          interaction.bodyFormat = parsed.body ? parsed.bodyFormat ?? null : null
+        }
+        interaction.body = parsed.body
+      }
       if (parsed.status !== undefined) interaction.status = parsed.status
       if (parsed.scheduledAt !== undefined) interaction.scheduledAt = parsed.scheduledAt ?? null
       if (parsed.timezone !== undefined) interaction.timezone = canonicalCalendarTimezone(parsed.timezone) ?? null
@@ -1039,6 +1135,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projections } = await runInTransaction(em, async (trx) => {
       let interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: before.interaction.id })
+      await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
       const entity = await requireTimelineParentEntity(trx, before.interaction.entityId, { tenantId: before.interaction.tenantId, organizationId: before.interaction.organizationId })
 
       if (!interaction) {
@@ -1050,6 +1147,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
           interactionType: before.interaction.interactionType,
           title: before.interaction.title,
           body: before.interaction.body,
+          bodyFormat: before.interaction.bodyFormat ?? null,
           status: before.interaction.status,
           scheduledAt: before.interaction.scheduledAt,
           occurredAt: before.interaction.occurredAt,
@@ -1080,6 +1178,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         interaction.interactionType = before.interaction.interactionType
         interaction.title = before.interaction.title
         interaction.body = before.interaction.body
+        interaction.bodyFormat = before.interaction.bodyFormat ?? null
         interaction.status = before.interaction.status
         interaction.scheduledAt = before.interaction.scheduledAt
         interaction.occurredAt = before.interaction.occurredAt
@@ -1166,20 +1265,21 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
   async prepare(rawInput, ctx) {
     const parsed = interactionCompleteSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadInteractionSnapshot(em, parsed.id)
+    const snapshot = await loadInteractionSnapshot(em, parsed.id, ctx)
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
     const parsed = interactionCompleteSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, entityId, nextInteractionId } = await runInTransaction(em, async (trx) => {
-      const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: parsed.id, deletedAt: null })
+      const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: parsed.id, deletedAt: null, ...commandScopeWhere(ctx) })
       if (!interaction) {
         enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: parsed.id, request: ctx.request ?? null })
         throw notFound('Interaction not found')
       }
       ensureTenantScope(ctx, interaction.tenantId)
       ensureOrganizationScope(ctx, interaction.organizationId)
+      await ensureInteractionMutationAccess(ctx, trx, interaction)
 
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: 'customers.interaction',
@@ -1260,6 +1360,7 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
     const result = await runInTransaction(em, async (trx) => {
       const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: before.interaction.id })
       if (!interaction) return null
+      await ensureInteractionMutationAccess(ctx, trx, interaction)
 
       interaction.status = before.interaction.status
       interaction.occurredAt = before.interaction.occurredAt
@@ -1306,20 +1407,21 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
   async prepare(rawInput, ctx) {
     const parsed = interactionCancelSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadInteractionSnapshot(em, parsed.id)
+    const snapshot = await loadInteractionSnapshot(em, parsed.id, ctx)
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
     const parsed = interactionCancelSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, entityId, nextInteractionId } = await runInTransaction(em, async (trx) => {
-      const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: parsed.id, deletedAt: null })
+      const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: parsed.id, deletedAt: null, ...commandScopeWhere(ctx) })
       if (!interaction) {
         enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: parsed.id, request: ctx.request ?? null })
         throw notFound('Interaction not found')
       }
       ensureTenantScope(ctx, interaction.tenantId)
       ensureOrganizationScope(ctx, interaction.organizationId)
+      await ensureInteractionMutationAccess(ctx, trx, interaction)
 
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: 'customers.interaction',
@@ -1398,6 +1500,7 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
     const result = await runInTransaction(em, async (trx) => {
       const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: before.interaction.id })
       if (!interaction) return null
+      await ensureInteractionMutationAccess(ctx, trx, interaction)
 
       interaction.status = before.interaction.status
       await trx.flush()
@@ -1444,20 +1547,21 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
     async prepare(input, ctx) {
       const id = requireId(input, 'Interaction id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const snapshot = await loadInteractionSnapshot(em, id)
+      const snapshot = await loadInteractionSnapshot(em, id, ctx)
       return snapshot ? { before: snapshot } : {}
     },
     async execute(input, ctx) {
       const id = requireId(input, 'Interaction id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const { interaction, entityId, nextInteractionId } = await runInTransaction(em, async (trx) => {
-        const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id, deletedAt: null })
+        const interaction = await findOneWithDecryption(trx, CustomerInteraction, { id, deletedAt: null, ...commandScopeWhere(ctx) })
         if (!interaction) {
           enforceRecordGoneIsConflict({ resourceKind: 'customers.interaction', resourceId: id, request: ctx.request ?? null })
           throw notFound('Interaction not found')
         }
         ensureTenantScope(ctx, interaction.tenantId)
         ensureOrganizationScope(ctx, interaction.organizationId)
+        await ensureInteractionMutationAccess(ctx, trx, interaction)
 
         await enforceCommandOptimisticLockWithGuards(ctx.container, {
           resourceKind: 'customers.interaction',
@@ -1523,6 +1627,7 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
       const { interaction, nextInteractionId } = await runInTransaction(em, async (trx) => {
         const entity = await requireTimelineParentEntity(trx, before.interaction.entityId, { tenantId: before.interaction.tenantId, organizationId: before.interaction.organizationId })
         let interaction = await findOneWithDecryption(trx, CustomerInteraction, { id: before.interaction.id })
+        await ensureInteractionRestoreAccess(ctx, trx, interaction, before.interaction)
         if (!interaction) {
           interaction = trx.create(CustomerInteraction, {
             id: before.interaction.id,
@@ -1532,6 +1637,7 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
             interactionType: before.interaction.interactionType,
             title: before.interaction.title,
             body: before.interaction.body,
+            bodyFormat: before.interaction.bodyFormat ?? null,
             status: before.interaction.status,
             scheduledAt: before.interaction.scheduledAt,
             occurredAt: before.interaction.occurredAt,
@@ -1563,6 +1669,7 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
           interaction.interactionType = before.interaction.interactionType
           interaction.title = before.interaction.title
           interaction.body = before.interaction.body
+          interaction.bodyFormat = before.interaction.bodyFormat ?? null
           interaction.status = before.interaction.status
           interaction.scheduledAt = before.interaction.scheduledAt
           interaction.occurredAt = before.interaction.occurredAt

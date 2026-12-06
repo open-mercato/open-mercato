@@ -5,8 +5,10 @@ import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/c
 import { resolveRedoSnapshot, restoreCreatedRow, reviveSnapshotSeed } from '@open-mercato/shared/lib/commands/redo'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CrudHttpError, conflict, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, conflict, forbidden, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { Currency, ExchangeRate } from '../data/entities'
 import {
   currencyCreateSchema,
@@ -19,6 +21,8 @@ import {
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { buildCurrencyCommandWhere, ensureCurrencyCommandScope } from './scope'
+
+const logger = createLogger('currencies').child({ component: 'currency-commands' })
 
 const currencyCrudEvents: CrudEventsConfig = {
   module: 'currencies',
@@ -245,6 +249,18 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
     ensureCurrencyCommandScope(ctx, parsed)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+
+    if (ctx.auth && ctx.auth.isSuperAdmin !== true) {
+      const organizationHierarchy = ctx.container.resolve('organizationHierarchyService') as OrganizationHierarchyService
+      const ancestorIds = await organizationHierarchy.resolveAncestorIds({
+        tenantId: parsed.tenantId,
+        organizationId: parsed.organizationId,
+      })
+      if (ancestorIds === null) {
+        throw forbidden()
+      }
+    }
+
     const scope = scopeOf(parsed)
     let demotedBaseCurrencyIds: string[] = []
     let record!: Currency
@@ -439,6 +455,7 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
   id: 'currencies.currencies.update',
   async prepare(input, ctx) {
     requireId(input.id, 'Currency ID is required')
+    currencyUpdateSchema.shape.id.parse(input.id)
     const em = ctx.container.resolve('em') as EntityManager
     const before = await loadCurrencySnapshot(em, input.id, ctx)
     return { before }
@@ -509,6 +526,14 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
           ) as Record<string, { from: unknown; to: unknown }>
 
           promoted = changes.isBase?.to === true
+          if (changes.isActive?.to === false && (record.isBase || promoted)) {
+            logger.warn('[deprecated] Deactivating the base currency will be rejected in a future minor release', {
+              currencyId: record.id,
+              tenantId: record.tenantId,
+              organizationId: record.organizationId,
+              promoted,
+            })
+          }
           if (promoted) {
             demotedBaseCurrencyIds = await findLiveBaseCurrencyIds(em, scope, record.id)
           }
@@ -623,6 +648,7 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
   id: 'currencies.currencies.delete',
   async prepare(input, ctx) {
     requireId(input.id, 'Currency ID is required')
+    currencyDeleteSchema.shape.id.parse(input.id)
     const em = ctx.container.resolve('em') as EntityManager
     const before = await loadCurrencySnapshot(em, input.id, ctx)
     return { before }

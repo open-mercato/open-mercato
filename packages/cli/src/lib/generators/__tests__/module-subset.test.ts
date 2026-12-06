@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import ts from 'typescript'
 import type { PackageResolver, ModuleEntry } from '../../resolver'
 import { generateModuleRegistry, generateModuleRegistryApp, generateModuleRegistryCli } from '../module-registry'
 
@@ -175,6 +176,76 @@ afterEach(() => {
 })
 
 describe('generateModuleRegistry with module subsets', () => {
+  describe.each([
+    ['full', generateModuleRegistry],
+    ['app', generateModuleRegistryApp],
+    ['CLI', generateModuleRegistryCli],
+  ] as const)('Catalog dependencies in the %s registry', (_name, generate) => {
+    const minimalModules = ['auth', 'directory', 'configs', 'audit_logs', 'catalog']
+    const catalogDependencies = ['attachments', 'currencies', 'dictionaries', 'entities']
+
+    function catalogResolver(moduleIds: string[]): PackageResolver {
+      for (const moduleId of moduleIds) {
+        const moduleRoot = path.join(tmpDir, 'node_modules', 'pkg', 'dist', 'modules', moduleId)
+        if (moduleId === 'catalog' || moduleId === 'entities') {
+          const sourceRoot = path.resolve(__dirname, '../../../../../core/src/modules', moduleId)
+          for (const fileName of ['index', 'acl']) {
+            const sourcePath = path.join(sourceRoot, `${fileName}.ts`)
+            if (!fs.existsSync(sourcePath)) continue
+            const compiled = ts.transpileModule(fs.readFileSync(sourcePath, 'utf8'), {
+              compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+            })
+            touchFile(path.join(moduleRoot, `${fileName}.js`), compiled.outputText)
+          }
+        } else {
+          touchFile(path.join(moduleRoot, 'index.js'), `exports.metadata = ${JSON.stringify({ name: moduleId })}\n`)
+        }
+      }
+      return createStandaloneMockResolver(tmpDir, moduleIds.map((id) => ({ id, from: '@open-mercato/core' })))
+    }
+
+    it('rejects the minimal Catalog selection before writing a broken registry', async () => {
+      const resolver = catalogResolver(minimalModules)
+      const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('[internal] Module dependency validation exited')
+      })
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        await expect(generate({ resolver, quiet: true })).rejects.toThrow('Module dependency validation exited')
+        expect(exitSpy).toHaveBeenCalledWith(1)
+        const diagnostics = errorSpy.mock.calls.flat().join('\n')
+        expect(diagnostics).toContain('Module "catalog" requires:')
+        for (const dependency of catalogDependencies) expect(diagnostics).toContain(dependency)
+        expect(fs.readdirSync(resolver.getOutputDir())).toEqual([])
+      } finally {
+        exitSpy.mockRestore()
+        errorSpy.mockRestore()
+      }
+    })
+
+    it('rejects a missing transitive Query Index dependency', async () => {
+      const resolver = catalogResolver([...minimalModules, ...catalogDependencies])
+      const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('[internal] Module dependency validation exited')
+      })
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        await expect(generate({ resolver, quiet: true })).rejects.toThrow('Module dependency validation exited')
+        expect(errorSpy.mock.calls.flat().join('\n')).toContain('Module "entities" requires: query_index')
+      } finally {
+        exitSpy.mockRestore()
+        errorSpy.mockRestore()
+      }
+    })
+
+    it('generates successfully with the dependency closure and Sales disabled', async () => {
+      const resolver = catalogResolver([...minimalModules, ...catalogDependencies, 'query_index'])
+      const result = await generate({ resolver, quiet: true })
+      expect(result.errors).toEqual([])
+      expect(result.filesWritten.length).toBeGreaterThan(0)
+    })
+  })
+
   it('generates valid output with zero modules enabled', async () => {
     const resolver = createMockResolver(tmpDir, [])
     const result = await generateModuleRegistry({ resolver, quiet: true })
@@ -355,7 +426,7 @@ describe('generateModuleRegistry with module subsets', () => {
             methods: [
               "GET"
             ],
-            load: async () => import("@open-mercato/core/modules/orders/api/orders/route")
+            load: async (): ReturnType<ApiRouteManifestEntry['load']> => import("@open-mercato/core/modules/orders/api/orders/route")
           }
         ];
 
@@ -1182,6 +1253,22 @@ export default async function handle(): Promise<void> {}
     expect(second.filesWritten).not.toContain(manifestPath)
   })
 
+  it('runs bootstrap registrations before dev supervisor probes for any enabled plugin owner', async () => {
+    scaffoldModule(tmpDir, 'custom_runtime', 'pkg', ['generators.ts'])
+    touchFile(
+      path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'custom_runtime', 'generators.ts'),
+      `export const generatorPlugins = [{
+        id: 'custom.runtime',
+        bootstrapRegistration: { entriesExportName: 'entries', registrationImports: [], buildCall: () => '' },
+      }]`,
+    )
+    const resolver = createMockResolver(tmpDir, [{ id: 'custom_runtime', from: '@open-mercato/core' }])
+    const result = await generateModuleRegistryCli({ resolver, quiet: true })
+    expect(result.errors).toEqual([])
+    const manifestPath = path.join(tmpDir, 'output', 'generated', 'dev-supervisor.generated.json')
+    expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).requiresFullBootstrap).toBe(true)
+  })
+
   it('falls back to full bootstrap for worker overrides and computed scheduler commands', async () => {
     scaffoldModule(tmpDir, 'events', 'pkg', ['workers/dispatch.ts'])
     scaffoldModule(tmpDir, 'scheduler', 'pkg', ['cli.ts'])
@@ -1318,6 +1405,38 @@ export default async function handle(): Promise<void> {}
     expect(output).toContain('cli: CLI_configs')
     expect(output).toContain('features:')
     expect(output).toContain('id: "configs"')
+  })
+
+  it('keeps the lightweight dev supervisor manifest for a compiled standalone scheduler CLI', async () => {
+    touchFile(
+      path.join(tmpDir, 'node_modules', 'pkg', 'dist', 'modules', 'scheduler', 'index.js'),
+      "export const metadata = { name: 'Scheduler' }\n",
+    )
+    touchFile(
+      path.join(tmpDir, 'node_modules', 'pkg', 'dist', 'modules', 'scheduler', 'cli.js'),
+      [
+        'const listCommand = { command: "list", run: async () => {} };',
+        'const startCommand = {',
+        '  command: "start",',
+        '  run: async () => {}',
+        '};',
+        'var cli_default = [listCommand, startCommand];',
+        'export {',
+        '  cli_default as default',
+        '};',
+        '',
+      ].join('\n'),
+    )
+
+    const resolver = createStandaloneMockResolver(tmpDir, [{ id: 'scheduler', from: '@open-mercato/core' }])
+    const result = await generateModuleRegistryCli({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    const manifestPath = path.join(tmpDir, '.mercato', 'generated', 'dev-supervisor.generated.json')
+    expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8'))).toMatchObject({
+      schedulerStartStatus: 'ok',
+      requiresFullBootstrap: false,
+    })
   })
 
   it('preserves standalone CLI convention files when discovery uses a src mirror', async () => {
@@ -1989,7 +2108,7 @@ describe('all generated files are valid with varying subsets', () => {
     await generateModuleRegistry({ resolver: disabledResolver, quiet: true })
     expect(fs.existsSync(outputPath)).toBe(false)
     expect(fs.existsSync(checksumPath)).toBe(false)
-    expect(fs.existsSync(manifestPath)).toBe(false)
+    expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8'))).toEqual(['database-declarations.generated.ts'])
   })
 
   it('notifications.generated.ts uses typed fallback for legacy "types" export', async () => {

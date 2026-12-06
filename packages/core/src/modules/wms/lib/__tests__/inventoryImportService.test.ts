@@ -260,6 +260,57 @@ describe('validateInventoryImport', () => {
     expect(result.rows[0]?.warnings).toHaveLength(0)
     expect(result.rows[0]?.resolved?.delta).toBe(10)
   })
+
+  it.each([
+    ['additive', '1,000'],
+    ['additive', 'abc'],
+    ['reconcile', '1,000'],
+    ['reconcile', 'abc'],
+    ['reconcile', '1,5'],
+    ['reconcile', 'Infinity'],
+  ] as const)('rejects an unparseable quantity in %s mode instead of treating %s as zero', async (mode, quantity) => {
+    mockWarehouseLocationVariant(42)
+    const ctx = createCtx()
+    const result = await validateInventoryImport(ctx, {
+      tenantId: TENANT,
+      organizationId: ORG,
+      mode,
+      rows: [
+        {
+          warehouseCode: 'WH-MAIN',
+          locationCode: 'BIN-1',
+          sku: 'SKU-001',
+          quantity,
+        },
+      ],
+    })
+
+    expect(result.rows[0]?.status).toBe('error')
+    expect(result.rows[0]?.errors).toEqual(['quantity_invalid'])
+    expect(result.rows[0]?.resolved).toBeUndefined()
+    expect(result.ok).toBe(false)
+  })
+
+  it('still accepts a decimal quantity written with a dot', async () => {
+    mockWarehouseLocationVariant(0)
+    const ctx = createCtx()
+    const result = await validateInventoryImport(ctx, {
+      tenantId: TENANT,
+      organizationId: ORG,
+      rows: [
+        {
+          warehouseCode: 'WH-MAIN',
+          locationCode: 'BIN-1',
+          sku: 'SKU-001',
+          quantity: '2.5',
+        },
+      ],
+    })
+
+    expect(result.rows[0]?.status).toBe('valid')
+    expect(result.rows[0]?.errors).toHaveLength(0)
+    expect(result.rows[0]?.resolved?.delta).toBe(2.5)
+  })
 })
 
 describe('applyInventoryImport', () => {
@@ -336,6 +387,49 @@ describe('applyInventoryImport', () => {
       expect.objectContaining({ input: expect.objectContaining({ delta: 5 }) }),
     )
     expect(result.summary.applied).toBe(1)
+  })
+
+  it('reports the branded error code of a CrudHttpError thrown from another bundle', async () => {
+    mockWarehouseLocationVariant(0)
+    const foreignError = Object.assign(new Error('insufficient'), {
+      [Symbol.for('@open-mercato/CrudHttpError')]: true,
+      status: 409,
+      body: { error: 'insufficient_stock' },
+    })
+    const ctx = {
+      container: {
+        resolve: (name: string) => {
+          if (name === 'em') return {}
+          if (name === 'queryEngine') return queryEngine
+          if (name === 'commandBus') return { execute: jest.fn(async () => { throw foreignError }) }
+          throw new Error(`Unexpected resolve: ${name}`)
+        },
+      },
+      auth: { sub: USER_ID, tenantId: TENANT, orgId: ORG },
+      organizationScope: null,
+      selectedOrganizationId: ORG,
+      organizationIds: [ORG],
+    }
+
+    const result = await applyInventoryImport(ctx, {
+      tenantId: TENANT,
+      organizationId: ORG,
+      importBatchId: '88888888-8888-4888-8888-888888888888',
+      performedBy: USER_ID,
+      continueOnError: true,
+      rows: [
+        {
+          rowNumber: 1,
+          warehouseId: WAREHOUSE_ID,
+          locationId: LOCATION_ID,
+          catalogVariantId: VARIANT_ID,
+          quantity: 5,
+          delta: 5,
+        },
+      ],
+    })
+
+    expect(result.rows[0]).toMatchObject({ status: 'failed', error: 'insufficient_stock' })
   })
 
   // Reconcile mode restores the pre-#4105 opening-balance semantics, but only when the

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/catalog/extension-points'
 import Link from 'next/link'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -20,7 +21,8 @@ import type { FilterOption } from '@open-mercato/ui/backend/FilterOverlay'
 import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
 import { markdownToPlainText } from '@open-mercato/ui/backend/markdown/markdownToPlainText'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { E } from '#generated/entities.ids.generated'
@@ -92,11 +94,8 @@ type ProductsResponse = {
 const PAGE_SIZE = 25
 const ENTITY_ID = E.catalog.catalog_product
 
-function formatDate(value?: string): string {
-  if (!value) return '—'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '—'
-  return date.toLocaleDateString()
+function formatDate(value: string | undefined, locale: string | undefined): string {
+  return formatDisplayDateTime(value, locale) ?? '—'
 }
 
 function renderOffers(offers: OfferInfo[] | undefined): React.ReactNode {
@@ -172,6 +171,7 @@ export default function ProductsDataTable({
   onSnapshotChange,
 }: ProductsDataTableProps = {}) {
   const t = useT()
+  const dateLocale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const scopeVersion = useOrganizationScopeVersion()
   const [rows, setRows] = React.useState<ProductRow[]>([])
@@ -181,7 +181,7 @@ export default function ProductsDataTable({
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'title', desc: false }])
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(false)
   const [reloadToken, setReloadToken] = React.useState(0)
@@ -195,8 +195,8 @@ export default function ProductsDataTable({
     setReloadToken((token) => token + 1)
   })
   const [customFieldsetFilter, setCustomFieldsetFilter] = React.useState<string | null>(null)
-  const { data: customFieldDefs = [] } = useCustomFieldDefs(ENTITY_ID, {
-    keyExtras: [scopeVersion, reloadToken],
+  const { data: customFieldDefs = [], isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefs(ENTITY_ID, {
+    keyExtras: [scopeVersion],
   })
   const [channelOptionsCache, setChannelOptionsCache] = React.useState<Record<string, FilterOption>>({})
   const [categoryOptionsCache, setCategoryOptionsCache] = React.useState<Record<string, FilterOption>>({})
@@ -467,11 +467,11 @@ export default function ProductsDataTable({
       {
         accessorKey: 'updated_at',
         header: t('catalog.products.table.updatedAt'),
-        cell: ({ row }) => <span className="text-xs text-muted-foreground">{formatDate(row.original.updated_at)}</span>,
+        cell: ({ row }) => <span className="text-xs text-muted-foreground">{formatDate(row.original.updated_at, dateLocale)}</span>,
       },
     ]
     return applyCustomFieldVisibility(base, customFieldDefs)
-  }, [customFieldDefs, productTypeLabelMap, t])
+  }, [customFieldDefs, productTypeLabelMap, t, dateLocale])
 
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value)
@@ -507,8 +507,9 @@ export default function ProductsDataTable({
   )
 
   const handleRefresh = React.useCallback(() => {
+    void refetchCustomFieldDefs()
     setReloadToken((token) => token + 1)
-  }, [])
+  }, [refetchCustomFieldDefs])
 
   const queryParams = React.useMemo(() => {
     const params = new URLSearchParams()
@@ -665,10 +666,10 @@ export default function ProductsDataTable({
   return (
     <>
       <DataTable<ProductRow>
-      title={t('catalog.products.page.title', 'Products & services')}
+      title={t('catalog.products.page.title', 'Products')}
       titleHeadingLevel={1}
         entityId={ENTITY_ID}
-        customFieldFilterKeyExtras={[scopeVersion, reloadToken]}
+        customFieldFilterKeyExtras={[scopeVersion]}
         refreshButton={{
           label: t('catalog.products.actions.refresh', 'Refresh'),
           onRefresh: handleRefresh,
@@ -688,7 +689,7 @@ export default function ProductsDataTable({
         data={rows}
         emptyState={(
           <ListEmptyState
-            entityName={t('catalog.products.page.title', 'Products & services')}
+            entityName={t('catalog.products.page.title', 'Products')}
             createHref="/backend/catalog/products/create"
             createLabel={t('catalog.products.actions.create', 'Create')}
           />
@@ -730,7 +731,7 @@ export default function ProductsDataTable({
           cacheStatus,
         }}
         exporter={exportConfig}
-        isLoading={isLoading}
+        isLoading={isLoading || customFieldDefsLoading}
         perspective={{ tableId: extensionPoints.hosts.productsTable.tableId }}
         stickyActionsColumn
         rowActions={(row) => (

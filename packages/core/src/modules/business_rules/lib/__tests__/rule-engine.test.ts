@@ -5,7 +5,7 @@ import * as ruleEvaluator from '../rule-evaluator'
 import * as actionExecutor from '../action-executor'
 import type { RuleEngineContext } from '../rule-engine'
 import type { ActionExecutionOutcome } from '../action-executor'
-import type { BusinessRule } from '../../data/entities'
+import { BusinessRule } from '../../data/entities'
 
 // Mock dependencies
 jest.mock('../rule-evaluator')
@@ -78,6 +78,51 @@ describe('Rule Engine (Unit Tests)', () => {
 
     // Reset all mocks
     jest.clearAllMocks()
+  })
+
+  test('looks up a named workflow rule only within the supplied tenant and organization', async () => {
+    const rule = {
+      id: testEntityId,
+      ruleId: 'WORKFLOW-START',
+      ruleName: 'Workflow START rule',
+      ruleType: 'GUARD',
+      enabled: true,
+      tenantId: testTenantId,
+      organizationId: testOrgId,
+    } as BusinessRule
+    const storedQuery = {
+      ruleId: rule.ruleId,
+      tenantId: testTenantId,
+      organizationId: testOrgId,
+      deletedAt: null,
+    }
+    mockEm.findOne.mockResolvedValueOnce(rule).mockResolvedValue(null)
+    jest.mocked(ruleEvaluator.evaluateSingleRule).mockResolvedValue({
+      rule,
+      conditionsPassed: true,
+      evaluationCompleted: true,
+      evaluationTime: 1,
+    })
+    const context = {
+      ruleId: rule.ruleId,
+      data: { workflowContext: {} },
+      tenantId: testTenantId,
+      organizationId: testOrgId,
+      dryRun: true,
+      skipActions: true,
+    }
+    await expect(ruleEngine.executeRuleByRuleId(mockEm, context)).resolves.toMatchObject({
+      conditionResult: true,
+    })
+    const otherId = '00000000-0000-4000-8000-000000000004'
+    await expect(ruleEngine.executeRuleByRuleId(mockEm, { ...context, organizationId: otherId }))
+      .resolves.toMatchObject({ error: 'Rule not found' })
+    await expect(ruleEngine.executeRuleByRuleId(mockEm, { ...context, tenantId: otherId }))
+      .resolves.toMatchObject({ error: 'Rule not found' })
+    expect(mockEm.findOne).toHaveBeenNthCalledWith(1, BusinessRule, storedQuery)
+    expect(mockEm.findOne).toHaveBeenNthCalledWith(2, BusinessRule, { ...storedQuery, organizationId: otherId })
+    expect(mockEm.findOne).toHaveBeenNthCalledWith(3, BusinessRule, { ...storedQuery, tenantId: otherId })
+    expect(ruleEvaluator.evaluateSingleRule).toHaveBeenCalledTimes(1)
   })
 
   describe('findApplicableRules', () => {
@@ -350,6 +395,83 @@ describe('Rule Engine (Unit Tests)', () => {
         mockRule.successActions,
         expect.any(Object)
       )
+    })
+
+    test('passes the last saver of the rule to the actions as the rule author', async () => {
+      const context: RuleEngineContext = {
+        entityType: 'WorkOrder',
+        entityId: testEntityId,
+        data: { status: 'RELEASED' },
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        dryRun: true,
+      }
+      jest.mocked(actionExecutor.executeActions).mockResolvedValue(allowOutcome)
+
+      for (const [authorFields, expectedAuthor] of [
+        [{ createdBy: 'creator-user', updatedBy: 'editor-user' }, 'editor-user'],
+        [{ createdBy: 'creator-user', updatedBy: null }, 'creator-user'],
+        [{ createdBy: null, updatedBy: null }, null],
+      ] as const) {
+        const rule = { ...mockRule, ...authorFields } as BusinessRule
+        jest.mocked(ruleEvaluator.evaluateSingleRule).mockResolvedValue({
+          rule,
+          conditionsPassed: true,
+          evaluationCompleted: true,
+          evaluationTime: 1,
+        })
+        jest.mocked(actionExecutor.executeActions).mockClear()
+
+        await ruleEngine.executeSingleRule(mockEm, rule, context)
+
+        expect(actionExecutor.executeActions).toHaveBeenCalledWith(
+          mockRule.successActions,
+          expect.objectContaining({ ruleAuthorId: expectedAuthor }),
+        )
+      }
+    })
+
+    test('forwards the caller rbacService to the actions from executeRules and executeRuleById', async () => {
+      const rbacService = { loadAcl: jest.fn() } as any
+      const rule = { ...mockRule, id: testEntityId } as BusinessRule
+      jest.mocked(ruleEvaluator.evaluateSingleRule).mockResolvedValue({
+        rule,
+        conditionsPassed: true,
+        evaluationCompleted: true,
+        evaluationTime: 1,
+      })
+      jest.mocked(actionExecutor.executeActions).mockResolvedValue(allowOutcome)
+      mockEm.find.mockResolvedValue([rule])
+      mockEm.findOne.mockResolvedValue(rule)
+
+      await ruleEngine.executeRules(mockEm, {
+        entityType: 'WorkOrder',
+        data: { status: 'RELEASED' },
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        dryRun: true,
+      }, { rbacService })
+      await ruleEngine.executeRuleById(mockEm, {
+        ruleId: testEntityId,
+        data: { status: 'RELEASED' },
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        dryRun: true,
+      }, { rbacService })
+
+      expect(actionExecutor.executeActions).toHaveBeenCalledTimes(2)
+      for (const [, actionContext] of jest.mocked(actionExecutor.executeActions).mock.calls) {
+        expect(actionContext.rbacService).toBe(rbacService)
+      }
+    })
+
+    test('resolveBusinessRuleRbacService returns undefined when the container cannot resolve it', () => {
+      const rbacService = { loadAcl: jest.fn() }
+      expect(ruleEngine.resolveBusinessRuleRbacService(() => rbacService)).toBe(rbacService)
+      expect(ruleEngine.resolveBusinessRuleRbacService(() => null)).toBeUndefined()
+      expect(ruleEngine.resolveBusinessRuleRbacService(() => {
+        throw new Error('not registered')
+      })).toBeUndefined()
     })
 
     // `dryRun` only suppresses the execution LOG — the test above proves it,

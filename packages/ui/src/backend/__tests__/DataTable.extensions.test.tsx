@@ -84,6 +84,90 @@ describe('DataTable extensions', () => {
     registerComponentOverrides([])
   })
 
+  it.each(['parent', 'injected'])('waits for all initial columns when %s columns finish first', (firstReady) => {
+    let columnsLoading = true
+    useInjectionDataWidgetsMock.mockImplementation((spotId: string) => ({
+      widgets: spotId.endsWith(':columns') && !columnsLoading
+        ? [{ metadata: { id: 'test.delayed-column' }, columns: [{ id: 'gateway_status', header: 'Gateway status', accessorKey: 'name' }] }]
+        : [],
+      isLoading: spotId.endsWith(':columns') && columnsLoading,
+      error: null,
+    }))
+    const props = {
+      columns: [{ accessorKey: 'name', header: 'Name' }],
+      data: [{ id: 'r1', name: 'Alice' }],
+      extensionTableId: 'tests.delayed-columns',
+      isLoading: true,
+    }
+    const view = renderTable(props)
+    expect(screen.queryAllByRole('columnheader')).toHaveLength(0)
+    expect(screen.getByText('Loading data...')).toBeInTheDocument()
+
+    columnsLoading = firstReady === 'parent'
+    view.rerenderTable({ ...props, isLoading: firstReady !== 'parent' })
+    expect(screen.queryAllByRole('columnheader')).toHaveLength(0)
+
+    columnsLoading = false
+    view.rerenderTable({
+      ...props,
+      isLoading: false,
+      columns: [...props.columns, { accessorKey: 'cf_role', header: 'Buying role' }],
+    })
+    expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Name', 'Buying role', 'Gateway status'])
+
+    columnsLoading = true
+    view.rerenderTable({ ...props, isLoading: true })
+    expect(screen.getByRole('columnheader', { name: 'Name' })).toBeInTheDocument()
+    view.cleanupQueryClient()
+  })
+
+  it('does not wait for disabled column injection on a table without an extension ID', () => {
+    useInjectionDataWidgetsMock.mockImplementation(() => ({ widgets: [], isLoading: true, error: null }))
+    const view = renderTable({
+      columns: [{ accessorKey: 'name', header: 'Name' }],
+      data: [{ id: 'r1', name: 'Alice' }],
+    })
+
+    expect(screen.getByRole('columnheader', { name: 'Name' })).toBeInTheDocument()
+    view.cleanupQueryClient()
+  })
+
+  it('shows the table when column injection finishes with an error', () => {
+    useInjectionDataWidgetsMock.mockImplementation(() => ({ widgets: [], isLoading: false, error: 'Load failed' }))
+    const view = renderTable({
+      columns: [{ accessorKey: 'name', header: 'Name' }],
+      data: [{ id: 'r1', name: 'Alice' }],
+      extensionTableId: 'tests.failed-columns',
+    })
+
+    expect(screen.getByRole('columnheader', { name: 'Name' })).toBeInTheDocument()
+    view.cleanupQueryClient()
+  })
+
+  // With no widgets registered, the header/footer injection spots render
+  // nothing; their wrappers must collapse instead of leaving an empty gap
+  // under the filter bar and an empty bordered strip above the pagination.
+  it.each([false, true])('collapses empty header and footer injection spot wrappers (embedded: %s)', async (embedded) => {
+    const view = renderTable({
+      title: 'People',
+      columns: [{ accessorKey: 'name', header: 'Name' }],
+      data: [{ id: 'r1', name: 'Alice' }],
+      extensionTableId: 'tests.empty-slots',
+      embedded,
+    })
+
+    await waitFor(() => expect(screen.getByRole('columnheader', { name: 'Name' })).toBeInTheDocument())
+    const slotWrappers = Array.from(view.container.querySelectorAll('div.empty\\:hidden'))
+    expect(slotWrappers).toHaveLength(2)
+    slotWrappers.forEach((wrapper) => expect(wrapper).toBeEmptyDOMElement())
+
+    const widget = document.createElement('div')
+    widget.textContent = 'Injected footer widget'
+    slotWrappers[1].appendChild(widget)
+    expect(slotWrappers[1]).not.toBeEmptyDOMElement()
+    view.cleanupQueryClient()
+  })
+
   it('executes transforms and wrappers at the derived DataTable handle', () => {
     registerComponentOverrides([
       {
@@ -364,6 +448,160 @@ describe('DataTable extensions', () => {
     }
   })
 
+  it('keeps count, native rows, and widget IDs aligned across page, filter, order, and refresh changes', async () => {
+    const native = jest.fn(() => false)
+    const extension = jest.fn(async () => ({ ok: false }))
+    useInjectionDataWidgetsMock.mockImplementation((spotId: string) => ({
+      widgets: spotId.endsWith(':bulk-actions') ? [{
+        metadata: { id: 'test.selection' },
+        bulkActions: [{ id: 'inspect', label: 'Inspect extension', requiresSelection: false, onExecute: extension }],
+      }] : [],
+      isLoading: false,
+      error: null,
+    }))
+    const alice = { id: 'a', name: 'Alice' }
+    const bob = { id: 'b', name: 'Bob' }
+    const clara = { id: 'c', name: 'Clara' }
+    const props = {
+      columns: [{ accessorKey: 'name', header: 'Name' }],
+      extensionTableId: 'tests.selection',
+      injectionContext: { search: '' },
+      bulkActions: [{ id: 'native', label: 'Inspect native', onExecute: native }],
+      pagination: { page: 1, pageSize: 2, total: 3, totalPages: 2, onPageChange: jest.fn() },
+    }
+    const view = renderTable({ ...props, data: [alice] })
+    const showRows = (page: number, data: Row[]) => view.rerenderTable({
+      ...props, pagination: { ...props.pagination, page }, data,
+    })
+    const checkSelection = async (expected: Row[]) => {
+      if (expected.length) {
+        expect(screen.getByText(`${expected.length} selected`)).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Inspect native' }))
+        expect(native).toHaveBeenLastCalledWith(expected)
+      } else {
+        expect(screen.queryByText(/^[1-9]\d* selected$/)).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Inspect native' })).not.toBeInTheDocument()
+      }
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Inspect extension' })) })
+      expect(extension).toHaveBeenLastCalledWith(expected, expect.objectContaining({
+        injectionContext: expected.length ? {
+          ...props.injectionContext, selectedRowIds: expected.map((row) => row.id), selectedCount: expected.length,
+        } : props.injectionContext,
+      }))
+    }
+    try {
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select row' }))
+      await checkSelection([alice])
+      showRows(2, [bob, clara])
+      await checkSelection([])
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select all rows' }))
+      await checkSelection([bob, clara])
+      const refreshedBob = { ...bob, name: 'Robert' }
+      showRows(2, [clara, refreshedBob])
+      await checkSelection([clara, refreshedBob])
+      showRows(2, [refreshedBob])
+      await checkSelection([refreshedBob])
+      showRows(2, [bob, clara])
+      await checkSelection([bob])
+      showRows(1, [alice])
+      await checkSelection([])
+    } finally {
+      view.cleanupQueryClient()
+    }
+  })
+
+  it('suspends selection during loading or errors and restores it only in the original page and scope', async () => {
+    const inspect = jest.fn(async () => ({ ok: false }))
+    const native = jest.fn(() => false)
+    useInjectionDataWidgetsMock.mockImplementation((spotId: string) => ({
+      widgets: spotId.endsWith(':bulk-actions') ? [{
+        metadata: { id: 'test.suspended' },
+        bulkActions: [{ id: 'inspect', label: 'Inspect', requiresSelection: false, onExecute: inspect }],
+      }] : [],
+      isLoading: false,
+      error: null,
+    }))
+    const props = {
+      columns: [{ accessorKey: 'name', header: 'Name' }],
+      extensionTableId: 'tests.suspended',
+      injectionContext: { filter: 'active' },
+      bulkActions: [{ id: 'native', label: 'Native', onExecute: native }],
+      data: [{ id: 'a', name: 'Alice' }],
+      selectionScopeKey: 'first',
+      pagination: { page: 1, pageSize: 1, total: 2, totalPages: 2, onPageChange: jest.fn() },
+    }
+    const view = renderTable(props)
+    try {
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select row' }))
+      for (const placeholder of [{ isLoading: true }, { error: 'Unable to load' }, { isLoading: true, data: [] }]) {
+        view.rerenderTable({ ...props, ...placeholder })
+        expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Native' })).not.toBeInTheDocument()
+        const selectAll = screen.getByRole('checkbox', { name: 'Select all rows' })
+        expect(selectAll).toBeDisabled()
+        expect(selectAll).not.toBeChecked()
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Inspect' })) })
+        expect(inspect).toHaveBeenLastCalledWith([], expect.objectContaining({ injectionContext: props.injectionContext }))
+      }
+      const updated = [{ id: 'a', name: 'Updated' }]
+      view.rerenderTable({ ...props, data: updated })
+      expect(screen.getByText('1 selected')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Native' }))
+      expect(native).toHaveBeenLastCalledWith(updated)
+
+      for (const changedScope of [{ pagination: { ...props.pagination, page: 2 } }, { selectionScopeKey: 'second' }]) {
+        view.rerenderTable({ ...props, ...changedScope, isLoading: true })
+        view.rerenderTable(props)
+        expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Select row' }))
+      }
+    } finally {
+      view.cleanupQueryClient()
+    }
+  })
+
+  it('selects and clears only displayed rows when a tree has collapsed children', () => {
+    const child = { id: 'child', name: 'Child' }
+    const parent = { id: 'parent', name: 'Parent', children: [child] }
+    const native = jest.fn(() => false)
+    const view = renderTable({
+      columns: [{ accessorKey: 'name', header: 'Name' }], data: [parent],
+      getSubRows: (row: { children?: Row[] }) => row.children,
+      bulkActions: [{ id: 'native', label: 'Native', onExecute: native }],
+    })
+    try {
+      expect(screen.queryByText('Child')).not.toBeInTheDocument()
+      const selectAll = screen.getByRole('checkbox', { name: 'Select all rows' })
+      fireEvent.click(selectAll)
+      expect(selectAll).toBeChecked()
+      expect(screen.getByText('1 selected')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Native' }))
+      expect(native).toHaveBeenCalledWith([parent])
+      fireEvent.click(selectAll)
+      expect(selectAll).not.toBeChecked()
+      expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+    } finally {
+      view.cleanupQueryClient()
+    }
+  })
+
+  it('does not transfer an index-based selection to a replacement row', () => {
+    const props = {
+      columns: [{ accessorKey: 'name', header: 'Name' }],
+      bulkActions: [{ id: 'bulk', label: 'Bulk', onExecute: jest.fn() }],
+    }
+    const view = renderTable({ ...props, data: [{ name: 'First' }] })
+    try {
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select row' }))
+      expect(screen.getByText('1 selected')).toBeInTheDocument()
+      view.rerenderTable({ ...props, data: [{ name: 'Second' }] })
+      expect(screen.getByRole('checkbox', { name: 'Select row' })).not.toBeChecked()
+      expect(screen.queryByRole('button', { name: 'Bulk' })).not.toBeInTheDocument()
+    } finally {
+      view.cleanupQueryClient()
+    }
+  })
+
   it('clears selection when selectionScopeKey changes', async () => {
     const rendered = renderTable({
       columns: [{ accessorKey: 'name', header: 'Name' }],
@@ -387,6 +625,27 @@ describe('DataTable extensions', () => {
       await waitFor(() => expect(screen.queryByText('1 selected')).not.toBeInTheDocument())
     } finally {
       rendered.cleanupQueryClient()
+    }
+  })
+
+  it('adopts the first defined scope key and clears selection when that key changes', () => {
+    const props = {
+      columns: [{ accessorKey: 'name', header: 'Name' }],
+      data: [{ id: 'r1', name: 'Alice' }],
+      bulkActions: [{ id: 'bulk', label: 'Bulk', onExecute: jest.fn() }],
+    }
+    const view = renderTable(props)
+    try {
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select row' }))
+      view.rerenderTable({ ...props, selectionScopeKey: 'first' })
+      expect(screen.getByText('1 selected')).toBeInTheDocument()
+      view.rerenderTable(props)
+      view.rerenderTable({ ...props, selectionScopeKey: 'second' })
+      expect(screen.getByText('1 selected')).toBeInTheDocument()
+      view.rerenderTable({ ...props, selectionScopeKey: 'third' })
+      expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+    } finally {
+      view.cleanupQueryClient()
     }
   })
 

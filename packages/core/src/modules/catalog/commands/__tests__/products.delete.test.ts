@@ -2,6 +2,9 @@ export {}
 
 import { CatalogOffer, CatalogProductVariant } from '../../data/entities'
 import { E } from '#generated/entities.ids.generated'
+import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { AwilixContainer } from 'awilix'
+import { PRODUCT_DELETE_NOT_FOUND } from '../../lib/productDeleteNotFound'
 
 const registerCommand = jest.fn()
 const emitCatalogQueryIndexEvent = jest.fn().mockResolvedValue(undefined)
@@ -46,6 +49,24 @@ describe('catalog.products.delete', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     jest.resetModules()
+  })
+
+  it('identifies a missing product while preserving the HTTP 404 response', async () => {
+    jest.isolateModules(() => {
+      require('../products')
+    })
+    const deleteCommand = registerCommand.mock.calls.find(
+      ([command]) => command.id === 'catalog.products.delete',
+    )?.[0] as CommandHandler<{ id: string }>
+    const em = { findOne: jest.fn().mockResolvedValue(null), fork: jest.fn() }
+    em.fork.mockReturnValue(em)
+    const container = { resolve: jest.fn().mockReturnValue(em) } as unknown as AwilixContainer
+
+    await expect(deleteCommand.execute({ id: 'prod-1' }, { container, auth: null })).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'Catalog product not found' },
+      cause: PRODUCT_DELETE_NOT_FOUND,
+    })
   })
 
   it('emits reindex events for variants when a product is deleted', async () => {
@@ -145,5 +166,40 @@ describe('catalog.products.delete', () => {
         action: 'deleted',
       }),
     ])
+  })
+
+  it('invalidates the offers list cache alias on delete so a stale offers list is not served after the write (#7721)', async () => {
+    let deleteCommand: any
+    jest.isolateModules(() => {
+      require('../products')
+      deleteCommand = registerCommand.mock.calls.find(([cmd]) => cmd.id === 'catalog.products.delete')?.[0]
+    })
+    expect(deleteCommand).toBeDefined()
+
+    const beforeSnapshot = {
+      id: '11111111-1111-4111-8111-111111111111',
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+      gtuCodes: [],
+      offers: [
+        {
+          id: 'offer-1',
+          channelId: 'channel-1',
+          title: 'Existing offer',
+          isActive: true,
+        },
+      ],
+      tags: [],
+      categoryIds: [],
+      custom: null,
+    }
+
+    const log = await deleteCommand.buildLog({
+      snapshots: { before: beforeSnapshot, children: null },
+    })
+
+    expect(log?.context?.cacheAliases).toEqual(
+      expect.arrayContaining(['catalog.product', 'catalog.offer']),
+    )
   })
 })

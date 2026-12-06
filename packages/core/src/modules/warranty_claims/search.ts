@@ -9,6 +9,7 @@ import type {
 import { E } from '#generated/entities.ids.generated'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { buildWarrantyClaimCitationLabel, buildWarrantyClaimHref } from './lib/recordLinks'
 
 const logger = createLogger('warranty_claims')
 
@@ -41,17 +42,20 @@ function resolveClaimId(record: Record<string, unknown>): string | null {
   return readString(record, 'id', 'id')
 }
 
-function resolvePresenter(record: Record<string, unknown>): SearchResultPresenter {
-  const claimNumber = readString(record, 'claim_number', 'claimNumber') ?? 'Warranty claim'
+async function resolvePresenter(record: Record<string, unknown>): Promise<SearchResultPresenter> {
+  const { t } = await resolveTranslations()
+  const claimNumber = buildWarrantyClaimCitationLabel(record) ?? 'Warranty claim'
   const customerName = readString(record, 'customer_name', 'customerName')
   const claimType = readString(record, 'claim_type', 'claimType')
   const status = readString(record, 'status', 'status')
-  const subtitle = [customerName, claimType].filter((value): value is string => Boolean(value)).join(' — ')
+  const statusLabel = status ? t(`warranty_claims.status.${status}`, status) : null
+  const subtitle = [customerName, claimType, statusLabel]
+    .filter((value): value is string => Boolean(value))
+    .join(' — ')
   return {
     title: claimNumber,
     subtitle: subtitle || undefined,
     icon: 'shield-check',
-    badge: status ?? undefined,
   }
 }
 
@@ -110,8 +114,7 @@ function appendLineRows(lines: string[], lineRows: Array<Record<string, unknown>
 }
 
 function buildClaimUrl(record: Record<string, unknown>): string | null {
-  const claimId = resolveClaimId(record)
-  return claimId ? `/backend/warranty_claims/${claimId}` : null
+  return buildWarrantyClaimHref(resolveClaimId(record))
 }
 
 export const searchConfig: SearchModuleConfig = {
@@ -138,7 +141,7 @@ export const searchConfig: SearchModuleConfig = {
         appendLineRows(lines, lineRows)
         if (!lines.length) return null
 
-        const presenter = resolvePresenter(record)
+        const presenter = await resolvePresenter(record)
         const url = buildClaimUrl(record)
         const links: SearchResultLink[] = url ? [{ href: url, label: presenter.title, kind: 'primary' }] : []
         return {
@@ -153,7 +156,7 @@ export const searchConfig: SearchModuleConfig = {
         }
       },
 
-      formatResult: (ctx: SearchBuildContext): SearchResultPresenter | null => {
+      formatResult: async (ctx: SearchBuildContext): Promise<SearchResultPresenter | null> => {
         assertTenantContext(ctx)
         return resolvePresenter(ctx.record)
       },

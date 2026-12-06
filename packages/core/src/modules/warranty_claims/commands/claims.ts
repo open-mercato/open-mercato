@@ -8,8 +8,11 @@ import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shar
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readSafeDecryptedString } from '../lib/decryptionSafety'
+import { isInitialReplacementOrderApproval } from '../lib/replacementOrderUndo'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { E } from '#generated/entities.ids.generated'
@@ -63,6 +66,7 @@ import type { WarrantyEntitlementInput, WarrantyEntitlementResolver } from '../s
 import {
   WARRANTY_CLAIM_RESOURCE_KIND,
   appendClaimEvent,
+  assertUniqueClaimLineNumbers,
   enforceWarrantyClaimOptimisticLock,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -70,7 +74,31 @@ import {
   requireScopedClaim,
   throwUndoRefusal,
   type WarrantyClaimScope,
+  exactMoneyInput,
+  withWarrantyExactAmounts,
+  withoutWarrantyExactKeys,
 } from './shared'
+import {
+  DEFAULT_AMOUNT_DECIMAL_PLACES,
+  FX_DECIMAL_PLACES,
+  addDecimals,
+  compareDecimals,
+  countDecimalPlaces,
+  decimalToString,
+  decimalsEqual,
+  divideDecimals,
+  isZeroDecimal,
+  minDecimal,
+  multiplyDecimals,
+  parseDecimal,
+  roundDecimal,
+  subtractDecimals,
+  sumDecimals,
+  toDecimal,
+  type DecimalInput,
+  type DecimalValue,
+} from '@open-mercato/shared/lib/decimal'
+import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
 
 const claimCrudEvents: CrudEventsConfig = {
   module: 'warranty_claims',
@@ -237,11 +265,12 @@ type ClaimEventPayload = {
 type ReferenceLookupResult = 'missing' | 'unknown'
 
 type ReferenceValidationInput = {
+  customerId?: string | null
   orderId?: string | null
   salesReturnId?: string | null
   replacementOrderId?: string | null
   creditMemoId?: string | null
-  lineOrderRefs?: Array<{ orderLineId: string; orderId: string | null }>
+  lineOrderRefs?: Array<{ orderLineId: string; orderId: string | null; allowMissing?: boolean }>
 }
 
 const intakeStatuses = new Set<WarrantyClaimStatus>(['draft', 'submitted', 'in_review', 'info_requested'])
@@ -257,11 +286,11 @@ const preReceivedStatuses = new Set<WarrantyClaimStatus>([
 ])
 
 function parseCommandInput<T>(schema: z.ZodType<T>, rawInput: unknown): T {
-  const result = schema.safeParse(rawInput ?? {})
+  const result = schema.safeParse(withoutWarrantyExactKeys(rawInput) ?? {})
   if (!result.success) {
     throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidInput' })
   }
-  return result.data
+  return withWarrantyExactAmounts(result.data, rawInput)
 }
 
 function hasOwn(input: object, key: string): boolean {
@@ -304,9 +333,8 @@ function toDateOnly(value: string | null): Date | null {
 function amountString(value: number | string | null | undefined, fallback = '0'): string | null {
   if (value === null) return null
   if (value === undefined) return fallback
-  const parsed = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(parsed)) return fallback
-  return String(parsed)
+  const parsed = parseDecimal(value)
+  return parsed ? decimalToString(parsed) : fallback
 }
 
 function nullableAmountString(value: number | string | null | undefined): string | null {
@@ -424,10 +452,10 @@ function buildInitialLineData(
     disposition: input.disposition ?? null,
     vendorName: input.vendorName ?? null,
     lineStatus: 'pending',
-    creditAmount: nullableAmountString(input.creditAmount),
-    restockingFee: nullableAmountString(input.restockingFee),
-    coreChargeAmount: nullableAmountString(input.coreChargeAmount),
-    coreCreditAmount: nullableAmountString(input.coreCreditAmount),
+    creditAmount: nullableAmountString(exactMoneyInput(input, 'creditAmount')),
+    restockingFee: nullableAmountString(exactMoneyInput(input, 'restockingFee')),
+    coreChargeAmount: nullableAmountString(exactMoneyInput(input, 'coreChargeAmount')),
+    coreCreditAmount: nullableAmountString(exactMoneyInput(input, 'coreCreditAmount')),
     createdAt: new Date(),
     updatedAt: new Date(),
   }
@@ -674,9 +702,25 @@ async function assertUndoSnapshotCurrent(ctx: CommandRuntimeContext, after: Clai
 
 async function restoreSnapshot(em: EntityManager, before: ClaimSnapshot, after: ClaimSnapshot): Promise<WarrantyClaim> {
   const { claim, lines } = await requireCurrentUndoSnapshot(em, after)
-  restoreClaimDelta(claim, before, after)
   const beforeLinesById = new Map((Array.isArray(before.lines) ? before.lines : []).map((line) => [line.id, line]))
   const afterLinesById = new Map((Array.isArray(after.lines) ? after.lines : []).map((line) => [line.id, line]))
+  const projectedLines = []
+  for (const line of lines) {
+    const beforeLine = beforeLinesById.get(line.id)
+    const afterLine = afterLinesById.get(line.id)
+    if (!beforeLine || !afterLine) return throwClaimUndoConflict()
+    const deletedAt = beforeLine.deletedAt !== afterLine.deletedAt ? beforeLine.deletedAt : line.deletedAt
+    const lineNo = beforeLine.lineNo !== afterLine.lineNo ? beforeLine.lineNo : line.lineNo
+    projectedLines.push({ id: line.id, lineNo, deletedAt, changesNumber: Boolean(line.deletedAt) || lineNo !== line.lineNo })
+  }
+  for (const projected of projectedLines) {
+    if (projected.deletedAt || !projected.changesNumber) continue
+    await assertUniqueClaimLineNumbers([
+      projected.lineNo,
+      ...projectedLines.filter((line) => !line.deletedAt && line.id !== projected.id && line.lineNo === projected.lineNo).map((line) => line.lineNo),
+    ])
+  }
+  restoreClaimDelta(claim, before, after)
   for (const line of lines) {
     const beforeLine = beforeLinesById.get(line.id)
     const afterLine = afterLinesById.get(line.id)
@@ -854,6 +898,7 @@ type SalesReferenceDb = {
     order_id: string
     product_id: string | null
     product_variant_id: string | null
+    service_id: string | null
     name: string | null
     kind: 'product' | 'service' | 'shipping' | 'discount' | 'adjustment'
     currency_code: string
@@ -953,8 +998,64 @@ async function querySalesOrderLineReferences(
   }
 }
 
+type CatalogReferenceDb = {
+  catalog_services: {
+    id: string
+    tenant_id: string | null
+    organization_id: string | null
+    deleted_at: Date | null
+  }
+}
+
+async function queryLiveCatalogServiceIds(
+  ctx: CommandRuntimeContext,
+  scope: WarrantyClaimScope,
+  ids: string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set()
+  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const db = em.getKysely<CatalogReferenceDb>()
+  try {
+    const rows = await db
+      .selectFrom('catalog_services')
+      .select(['id'])
+      .where('id', 'in', ids)
+      .where('tenant_id', '=', scope.tenantId)
+      .where('organization_id', '=', scope.organizationId)
+      .where('deleted_at', 'is', null)
+      .execute()
+    return new Set(rows.map((row) => row.id))
+  } catch (err) {
+    if (isMissingReferenceTableError(err)) return new Set()
+    throw err
+  }
+}
+
+async function querySalesOrderCustomers(
+  ctx: CommandRuntimeContext,
+  scope: WarrantyClaimScope,
+  ids: string[],
+): Promise<Record<string, unknown>[] | undefined> {
+  if (ids.length === 0) return []
+  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const db = em.getKysely<SalesReferenceDb>()
+  try {
+    const rows = await db
+      .selectFrom('sales_orders')
+      .select(['id', 'customer_entity_id'])
+      .where('id', 'in', ids)
+      .where('tenant_id', '=', scope.tenantId)
+      .where('organization_id', '=', scope.organizationId)
+      .where('deleted_at', 'is', null)
+      .execute()
+    return rows as Record<string, unknown>[]
+  } catch (err) {
+    if (isMissingReferenceTableError(err)) return undefined
+    throw err
+  }
+}
+
 const CLAIMED_QUANTITY_SCALE = 10_000n
-const TAX_RATE_FORMULA_SCALE = 1_000_000n
 
 function claimedQuantityUnits(value: string | number | null | undefined): bigint | null {
   if (value === null || value === undefined) return null
@@ -973,12 +1074,6 @@ function claimedQuantityUnits(value: string | number | null | undefined): bigint
   return sign === '-' ? -units : units
 }
 
-function roundHalfUpDivision(numerator: bigint, denominator: bigint): bigint {
-  if (denominator <= 0n) throw new Error('[internal] Positive denominator required')
-  if (numerator < 0n) return -roundHalfUpDivision(-numerator, denominator)
-  return (numerator + denominator / 2n) / denominator
-}
-
 function formatScaledUnits(units: bigint): string {
   const sign = units < 0n ? '-' : ''
   const absolute = units < 0n ? -units : units
@@ -987,9 +1082,19 @@ function formatScaledUnits(units: bigint): string {
   return `${sign}${whole}.${fraction}`
 }
 
-function netUnitsFromGross(grossUnits: bigint, taxRateUnits: bigint): bigint {
-  const denominator = TAX_RATE_FORMULA_SCALE + taxRateUnits
-  return roundHalfUpDivision(grossUnits * TAX_RATE_FORMULA_SCALE, denominator)
+function divideAmount(dividend: DecimalInput, divisor: DecimalInput, amountDecimalPlaces: number): DecimalValue {
+  if (compareDecimals(divisor, 0) <= 0) throw new Error('[internal] Positive denominator required')
+  return roundDecimal(divideDecimals(dividend, divisor, FX_DECIMAL_PLACES), amountDecimalPlaces)
+}
+
+function netAmountFromGross(grossAmount: DecimalValue, taxRate: DecimalValue, amountDecimalPlaces: number): DecimalValue {
+  if (isZeroDecimal(taxRate)) return grossAmount
+  const netAmount = divideAmount(multiplyDecimals(grossAmount, 100), addDecimals(100, taxRate), amountDecimalPlaces)
+  return compareDecimals(grossAmount, 0) > 0 ? minDecimal(netAmount, grossAmount) : netAmount
+}
+
+function formatCreditMemoAmount(value: DecimalInput): string {
+  return toDecimal(value).toFixed(Math.max(DEFAULT_AMOUNT_DECIMAL_PLACES, countDecimalPlaces(value)))
 }
 
 export async function assertClaimedQtyWithinSold(
@@ -1363,10 +1468,30 @@ export async function validateClaimReferences(
   for (const lineRef of lineRefs) {
     const result = lineRowsById.get(lineRef.orderLineId)
     if (!result) {
+      if (lineRef.allowMissing) continue
       throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidReference' })
     }
     if (lineRef.orderId && readString(result, 'order_id') !== lineRef.orderId) {
       throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidReference' })
+    }
+  }
+  if (!input.customerId) return
+  const missingParentOrderAllowed = new Map<string, boolean>()
+  for (const lineRef of lineRefs) {
+    const row = lineRowsById.get(lineRef.orderLineId)
+    const orderId = row ? readString(row, 'order_id') : null
+    if (orderId) missingParentOrderAllowed.set(orderId, (missingParentOrderAllowed.get(orderId) ?? true) && lineRef.allowMissing === true)
+  }
+  const orders = await querySalesOrderCustomers(ctx, scope, Array.from(missingParentOrderAllowed.keys()))
+  if (orders === undefined) return
+  const ordersById = new Map(orders.map((order) => [readString(order, 'id'), order]))
+  for (const [orderId, allowMissing] of missingParentOrderAllowed) {
+    const order = ordersById.get(orderId)
+    if (!order && allowMissing) continue
+    if (!order) throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidReference' })
+    const orderCustomerId = readString(order, 'customer_entity_id')
+    if (orderCustomerId && orderCustomerId !== input.customerId) {
+      throw new CrudHttpError(400, { error: 'warranty_claims.errors.customerOrderMismatch' })
     }
   }
 }
@@ -1420,7 +1545,7 @@ function assertClaimUpdateFields(claim: WarrantyClaim, input: ClaimUpdateInput):
 
 function applyClaimUpdate(claim: WarrantyClaim, input: ClaimUpdateInput, customerName: string | null, orderNumber: string | null): void {
   if (hasOwn(input, 'customerId')) claim.customerId = input.customerId ?? null
-  if (hasOwn(input, 'customerName')) claim.customerName = customerName
+  if (hasOwn(input, 'customerId') || hasOwn(input, 'customerName')) claim.customerName = customerName
   if (hasOwn(input, 'orderId')) {
     claim.orderId = input.orderId ?? null
     claim.orderNumber = orderNumber
@@ -1453,8 +1578,8 @@ async function recomputeClaimRollups(em: EntityManager, claim: WarrantyClaim): P
     { tenantId: claim.tenantId, organizationId: claim.organizationId },
   )
   const totals = computeHeaderRollups(lines, { claimType: claim.claimType })
-  claim.totalClaimedAmount = String(totals.totalClaimedAmount)
-  claim.totalApprovedAmount = String(totals.totalApprovedAmount)
+  claim.totalClaimedAmount = totals.totalClaimedAmountExact
+  claim.totalApprovedAmount = totals.totalApprovedAmountExact
 }
 
 function assertCanResolve(lines: readonly WarrantyClaimLine[]): void {
@@ -1474,11 +1599,12 @@ function assertVendorRecoveryLines(lines: readonly WarrantyClaimLine[], requeste
   }
 }
 
-function buildClaimLog(
-  actionLabel: string,
+async function buildClaimLog(
+  actionLabelKey: string,
+  actionLabelFallback: string,
   resourceId: string,
   snapshots: { before?: unknown; after?: unknown },
-): {
+): Promise<{
   actionLabel: string
   resourceKind: string
   resourceId: string
@@ -1487,11 +1613,12 @@ function buildClaimLog(
   snapshotBefore: unknown
   snapshotAfter: unknown
   payload: { undo: ClaimUndoPayload }
-} {
+}> {
+  const { translate } = await resolveTranslations()
   const after = snapshots.after as ClaimSnapshot | null | undefined
   const before = snapshots.before as ClaimSnapshot | null | undefined
   return {
-    actionLabel,
+    actionLabel: translate(actionLabelKey, actionLabelFallback),
     resourceKind: WARRANTY_CLAIM_RESOURCE_KIND,
     resourceId,
     tenantId: after?.tenantId ?? before?.tenantId ?? null,
@@ -1507,9 +1634,11 @@ const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> 
   isUndoable: true,
   async execute(rawInput, ctx) {
     const input = parseCommandInput(claimCreateSchema, rawInput)
+    await assertUniqueClaimLineNumbers((input.lines ?? []).map((line, index) => line.lineNo ?? index + 1))
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await validateClaimReferences(ctx, scope, {
+      customerId: input.customerId ?? null,
       orderId: input.orderId ?? null,
       salesReturnId: input.salesReturnId ?? null,
       replacementOrderId: input.replacementOrderId ?? null,
@@ -1592,8 +1721,8 @@ const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> 
           return line
         })
         const totals = computeHeaderRollups(createdLines, { claimType: claim.claimType })
-        claim.totalClaimedAmount = String(totals.totalClaimedAmount)
-        claim.totalApprovedAmount = String(totals.totalApprovedAmount)
+        claim.totalClaimedAmount = totals.totalClaimedAmountExact
+        claim.totalApprovedAmount = totals.totalApprovedAmountExact
         appendClaimEvent(em, claim, 'system', {
           visibility: 'internal',
           payload: { action: 'created' },
@@ -1613,7 +1742,7 @@ const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadClaimSnapshot(em, result.claimId, scope)
   },
-  buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.create', result.claimId, snapshots),
+  buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.create', 'Create claim', result.claimId, snapshots),
   undo: async ({ logEntry, ctx }) => {
     const payload = extractUndoPayload<ClaimUndoPayload>(logEntry)
     const after = payload?.after
@@ -1656,24 +1785,49 @@ const updateClaimCommand: CommandHandler<ClaimUpdateInput, { claimId: string }> 
     const claim = await requireScopedClaim(em, input.id, scope)
     await enforceWarrantyClaimOptimisticLock(ctx, claim)
     assertClaimUpdateFields(claim, input)
+    const effectiveOrderId = hasOwn(input, 'orderId') ? (input.orderId ?? null) : (claim.orderId ?? null)
+    const orderChanged = effectiveOrderId !== (claim.orderId ?? null)
     await validateClaimReferences(ctx, scope, {
-      orderId: hasOwn(input, 'orderId') && (input.orderId ?? null) !== (claim.orderId ?? null) ? input.orderId ?? null : null,
+      orderId: orderChanged ? effectiveOrderId : null,
       salesReturnId: hasOwn(input, 'salesReturnId') && (input.salesReturnId ?? null) !== (claim.salesReturnId ?? null) ? input.salesReturnId ?? null : null,
       replacementOrderId: hasOwn(input, 'replacementOrderId') && (input.replacementOrderId ?? null) !== (claim.replacementOrderId ?? null) ? input.replacementOrderId ?? null : null,
       creditMemoId: hasOwn(input, 'creditMemoId') && (input.creditMemoId ?? null) !== (claim.creditMemoId ?? null) ? input.creditMemoId ?? null : null,
     })
-    const effectiveOrderId = hasOwn(input, 'orderId') ? (input.orderId ?? null) : (claim.orderId ?? null)
     const effectiveCustomerId = hasOwn(input, 'customerId') ? (input.customerId ?? null) : (claim.customerId ?? null)
     await assertOrderBelongsToCustomer(em, scope, effectiveOrderId, effectiveCustomerId)
     const customerChanged = hasOwn(input, 'customerId') && (input.customerId ?? null) !== (claim.customerId ?? null)
     const shouldRefreshCustomerName = hasOwn(input, 'customerId') || hasOwn(input, 'customerName')
     const customerName = shouldRefreshCustomerName
-      ? await resolveCustomerName(ctx, input.customerId ?? claim.customerId, scope, input.customerName ?? claim.customerName, { strict: customerChanged })
+      ? await resolveCustomerName(ctx, effectiveCustomerId, scope, customerChanged ? input.customerName : (input.customerName ?? claim.customerName), { strict: customerChanged })
       : claim.customerName ?? null
     const orderNumber = hasOwn(input, 'orderId')
       ? await resolveOrderNumber(ctx, input.orderId, scope, (input.orderId ?? null) === (claim.orderId ?? null) ? claim.orderNumber : null)
       : claim.orderNumber ?? null
     await withAtomicFlush(em, [
+      async () => {
+        if (!hasOwn(input, 'orderId') && !customerChanged) return
+        await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        await enforceWarrantyClaimOptimisticLock(ctx, claim)
+        assertClaimUpdateFields(claim, input)
+        await assertOrderBelongsToCustomer(
+          em, scope, input.orderId ?? null, hasOwn(input, 'customerId') ? (input.customerId ?? null) : (claim.customerId ?? null),
+        )
+        if (!customerChanged && (input.orderId ?? null) === (claim.orderId ?? null)) return
+        const retainedLines = await findWithDecryption(
+          em,
+          WarrantyClaimLine,
+          { claim: claim.id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+          {},
+          scope,
+        )
+        const lineOrderRefs = retainedLines.flatMap((line) => line.orderLineId
+          ? [{ orderLineId: line.orderLineId, orderId: effectiveOrderId }]
+          : [])
+        if (lineOrderRefs.length > 0 && orderChanged && !effectiveOrderId) {
+          throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidReference' })
+        }
+        await validateClaimReferences(ctx, scope, { lineOrderRefs, customerId: effectiveCustomerId })
+      },
       () => applyClaimUpdate(claim, input, customerName, orderNumber),
     ], { transaction: true, label: 'warranty_claims.claim.update' })
     await emitClaimCrud(ctx, 'updated', claim)
@@ -1685,7 +1839,7 @@ const updateClaimCommand: CommandHandler<ClaimUpdateInput, { claimId: string }> 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadClaimSnapshot(em, result.claimId, scope)
   },
-  buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.update', result.claimId, snapshots),
+  buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.update', 'Update claim', result.claimId, snapshots),
   undo: async ({ logEntry, ctx }) => {
     const payload = extractUndoPayload<ClaimUndoPayload>(logEntry)
     const before = payload?.before
@@ -1749,7 +1903,7 @@ const deleteClaimCommand: CommandHandler<ClaimDeleteInput, { claimId: string }> 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadClaimSnapshot(em, result.claimId, scope)
   },
-  buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.delete', result.claimId, snapshots),
+  buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.delete', 'Delete claim', result.claimId, snapshots),
   undo: async ({ logEntry, ctx }) => {
     const payload = extractUndoPayload<ClaimUndoPayload>(logEntry)
     const before = payload?.before
@@ -1909,6 +2063,10 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
           if (hasOwn(input, 'resolutionSummary')) claim.resolutionSummary = input.resolutionSummary ?? null
         }
         if (input.toStatus === 'closed') claim.closedAt = now
+        else if (fromStatus === 'closed') {
+          claim.closedAt = null
+          claim.resolvedAt = null
+        }
         applySlaResume(em, claim, fromStatus, input.toStatus, now, effectiveSettings)
         applySlaPause(em, claim, fromStatus, input.toStatus, now, effectiveSettings)
         claim.awaitingStaffReply = false
@@ -1934,7 +2092,7 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadClaimSnapshot(em, result.claimId, scope)
   },
-  buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.transition', result.claimId, snapshots),
+  buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.transition', 'Change claim status', result.claimId, snapshots),
   undo: async ({ logEntry, ctx }) => {
     const payload = extractUndoPayload<ClaimUndoPayload>(logEntry)
     const before = payload?.before
@@ -2038,7 +2196,7 @@ const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetRe
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadClaimSnapshot(em, result.claimId, scope)
   },
-  buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.set_return_label', result.claimId, snapshots),
+  buildLog: async ({ result, snapshots }) => buildClaimLog('warranty_claims.audit.claim.set_return_label', 'Set return label', result.claimId, snapshots),
   undo: async ({ logEntry, ctx }) => {
     const payload = extractUndoPayload<ClaimUndoPayload>(logEntry)
     const before = payload?.before
@@ -2284,8 +2442,8 @@ const createVendorRecoveryCommand: CommandHandler<VendorRecoveryInput, { claimId
           return copiedLine
         })
       const totals = computeHeaderRollups(copiedLines)
-      recoveryClaim.totalClaimedAmount = String(totals.totalClaimedAmount)
-      recoveryClaim.totalApprovedAmount = String(totals.totalApprovedAmount)
+      recoveryClaim.totalClaimedAmount = totals.totalClaimedAmountExact
+      recoveryClaim.totalApprovedAmount = totals.totalApprovedAmountExact
       appendClaimEvent(tx, lockedSource, 'system', {
         visibility: 'internal',
         payload: { action: 'vendor_recovery_created', recoveryClaimId: recoveryClaim.id },
@@ -2506,7 +2664,7 @@ const createSalesReturnCommand: CommandHandler<ClaimCreateSalesReturnInput, Clai
     return loadClaimSnapshot(em, result.claimId, scope)
   },
   buildLog: async ({ result, snapshots }) => {
-    const base = buildClaimLog('warranty_claims.audit.claim.create_sales_return', result.claimId, snapshots)
+    const base = await buildClaimLog('warranty_claims.audit.claim.create_sales_return', 'Create sales return', result.claimId, snapshots)
     const after = snapshots.after as { orderId?: string | null } | null | undefined
     const undoPayload: ClaimSalesReturnUndoPayload = {
       ...(base.payload.undo as ClaimUndoPayload),
@@ -2573,6 +2731,8 @@ type CreditMemoLineInput = {
   totalGrossAmount: string
   metadata: { warrantyClaimLineId: string }
   name?: string
+  kind?: SalesOrderLineKind
+  serviceId?: string
 }
 
 type CreditMemoCreateInput = {
@@ -2592,9 +2752,9 @@ type CreditMemoCreateInput = {
 
 type PreparedCreditMemoLine = {
   input: CreditMemoLineInput
-  netUnits: bigint
-  grossUnits: bigint
-  taxUnits: bigint
+  netAmount: DecimalValue
+  grossAmount: DecimalValue
+  taxAmount: DecimalValue
 }
 
 type ClaimCreditMemoUndoPayload = ClaimUndoPayload & {
@@ -2619,56 +2779,64 @@ function prepareCreditMemoLine(
   sourceLine: Record<string, unknown>,
   creditedQuantityUnits: bigint,
   currencyCode: string,
+  amountDecimalPlaces: number,
 ): PreparedCreditMemoLine | null {
   const orderQuantityUnits = claimedQuantityUnits(sourceLine.quantity as string | number | null | undefined)
-  const sourceGrossUnits = claimedQuantityUnits(sourceLine.total_gross_amount as string | number | null | undefined)
-  const sourceNetUnits = claimedQuantityUnits(sourceLine.total_net_amount as string | number | null | undefined)
-  const taxRateUnits = claimedQuantityUnits(sourceLine.tax_rate as string | number | null | undefined)
+  const sourceGrossAmount = parseDecimal(sourceLine.total_gross_amount)
+  const sourceNetAmount = parseDecimal(sourceLine.total_net_amount)
+  const taxRate = parseDecimal(sourceLine.tax_rate)
   if (
     orderQuantityUnits === null
     || orderQuantityUnits <= 0n
     || creditedQuantityUnits > orderQuantityUnits
-    || sourceGrossUnits === null
-    || sourceNetUnits === null
-    || taxRateUnits === null
+    || sourceGrossAmount === null
+    || sourceNetAmount === null
+    || taxRate === null
   ) {
     return null
   }
 
-  let netBasisUnits = sourceNetUnits
-  if (sourceGrossUnits > 0n && netBasisUnits <= 0n) {
-    netBasisUnits = netUnitsFromGross(sourceGrossUnits, taxRateUnits)
+  const creditedQuantity = formatScaledUnits(creditedQuantityUnits)
+  const orderQuantity = formatScaledUnits(orderQuantityUnits)
+  let netBasisAmount = sourceNetAmount
+  if (compareDecimals(sourceGrossAmount, 0) > 0 && compareDecimals(netBasisAmount, 0) <= 0) {
+    netBasisAmount = netAmountFromGross(sourceGrossAmount, taxRate, amountDecimalPlaces)
   }
-  const proratedGrossUnits = roundHalfUpDivision(sourceGrossUnits * creditedQuantityUnits, orderQuantityUnits)
-  const proratedNetUnits = roundHalfUpDivision(netBasisUnits * creditedQuantityUnits, orderQuantityUnits)
-  const creditAmountUnits = claimedQuantityUnits(claimLine.creditAmount)
-  const restockingFeeUnits = claimedQuantityUnits(claimLine.restockingFee) ?? 0n
-  const coreCreditUnits = claimedQuantityUnits(claimLine.coreCreditAmount) ?? 0n
-  const baseGrossUnits = creditAmountUnits ?? proratedGrossUnits
-  const adjustedGrossUnits = baseGrossUnits - restockingFeeUnits + coreCreditUnits
-  const grossUnits = adjustedGrossUnits > 0n ? adjustedGrossUnits : 0n
-  let netUnits = grossUnits === proratedGrossUnits
-    ? proratedNetUnits
-    : netUnitsFromGross(grossUnits, taxRateUnits)
-  if (grossUnits > 0n && netUnits <= 0n) {
-    netUnits = netUnitsFromGross(grossUnits, taxRateUnits)
+  const proratedGrossAmount = divideAmount(multiplyDecimals(sourceGrossAmount, creditedQuantity), orderQuantity, amountDecimalPlaces)
+  const proratedNetAmount = divideAmount(multiplyDecimals(netBasisAmount, creditedQuantity), orderQuantity, amountDecimalPlaces)
+  const parsedCreditAmount = parseDecimal(claimLine.creditAmount)
+  const creditAmount = parsedCreditAmount === null ? null : roundDecimal(parsedCreditAmount, amountDecimalPlaces)
+  const restockingFee = roundDecimal(parseDecimal(claimLine.restockingFee) ?? 0, amountDecimalPlaces)
+  const coreCreditAmount = roundDecimal(parseDecimal(claimLine.coreCreditAmount) ?? 0, amountDecimalPlaces)
+  const baseGrossAmount = creditAmount ?? proratedGrossAmount
+  const adjustedGrossAmount = addDecimals(subtractDecimals(baseGrossAmount, restockingFee), coreCreditAmount)
+  const grossAmount = compareDecimals(adjustedGrossAmount, 0) > 0 ? adjustedGrossAmount : toDecimal(0)
+  let netAmount = decimalsEqual(grossAmount, proratedGrossAmount)
+    ? proratedNetAmount
+    : netAmountFromGross(grossAmount, taxRate, amountDecimalPlaces)
+  if (compareDecimals(grossAmount, 0) > 0 && compareDecimals(netAmount, 0) <= 0) {
+    netAmount = netAmountFromGross(grossAmount, taxRate, amountDecimalPlaces)
   }
-  const taxUnits = grossUnits - netUnits
+  const taxAmount = subtractDecimals(grossAmount, netAmount)
   const input: CreditMemoLineInput = {
     orderLineId: claimLine.orderLineId as string,
-    quantity: formatScaledUnits(creditedQuantityUnits),
+    quantity: creditedQuantity,
     currencyCode,
-    unitPriceNet: formatScaledUnits(roundHalfUpDivision(netUnits * CLAIMED_QUANTITY_SCALE, creditedQuantityUnits)),
-    unitPriceGross: formatScaledUnits(roundHalfUpDivision(grossUnits * CLAIMED_QUANTITY_SCALE, creditedQuantityUnits)),
-    taxRate: formatScaledUnits(taxRateUnits),
-    taxAmount: formatScaledUnits(taxUnits),
-    totalNetAmount: formatScaledUnits(netUnits),
-    totalGrossAmount: formatScaledUnits(grossUnits),
+    unitPriceNet: formatCreditMemoAmount(divideAmount(netAmount, creditedQuantity, amountDecimalPlaces)),
+    unitPriceGross: formatCreditMemoAmount(divideAmount(grossAmount, creditedQuantity, amountDecimalPlaces)),
+    taxRate: formatCreditMemoAmount(taxRate),
+    taxAmount: formatCreditMemoAmount(taxAmount),
+    totalNetAmount: formatCreditMemoAmount(netAmount),
+    totalGrossAmount: formatCreditMemoAmount(grossAmount),
     metadata: { warrantyClaimLineId: claimLine.id },
   }
   const name = readString(sourceLine, 'name')
   if (name) input.name = name
-  return { input, netUnits, grossUnits, taxUnits }
+  const kind = readSalesOrderLineKind(sourceLine.kind)
+  if (kind) input.kind = kind
+  const serviceId = readString(sourceLine, 'service_id')
+  if (serviceId) input.serviceId = serviceId
+  return { input, netAmount, grossAmount, taxAmount }
 }
 
 async function dispatchCreditMemoDelete(
@@ -2737,9 +2905,25 @@ const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimC
       ctx,
       scope,
       Array.from(new Set(claimLines.flatMap((line) => line.orderLineId ? [line.orderLineId] : []))),
-      ['id', 'order_id', 'name', 'currency_code', 'quantity', 'total_net_amount', 'total_gross_amount', 'tax_rate'],
+      [
+        'id',
+        'order_id',
+        'name',
+        'kind',
+        'service_id',
+        'currency_code',
+        'quantity',
+        'total_net_amount',
+        'total_gross_amount',
+        'tax_rate',
+      ],
     )
     const sourceLinesById = new Map((sourceLineRows ?? []).map((row) => [readString(row, 'id'), row]))
+    const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
+      code: orderCurrencyCode,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
     const preparedLines: PreparedCreditMemoLine[] = []
     const skippedLineIds: string[] = []
     for (const claimLine of claimLines) {
@@ -2770,6 +2954,7 @@ const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimC
         sourceLine,
         creditedQuantityUnits,
         orderCurrencyCode,
+        amountDecimalPlaces,
       )
       if (!preparedLine) {
         skippedLineIds.push(claimLine.id)
@@ -2781,16 +2966,8 @@ const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimC
       throw new CrudHttpError(400, { error: 'warranty_claims.errors.creditMemoNoEligibleLines' })
     }
 
-    const totals = preparedLines.reduce(
-      (result, line) => ({
-        netUnits: result.netUnits + line.netUnits,
-        grossUnits: result.grossUnits + line.grossUnits,
-        taxUnits: result.taxUnits + line.taxUnits,
-      }),
-      { netUnits: 0n, grossUnits: 0n, taxUnits: 0n },
-    )
-    const grandTotalNetAmount = formatScaledUnits(totals.netUnits)
-    const grandTotalGrossAmount = formatScaledUnits(totals.grossUnits)
+    const grandTotalNetAmount = formatCreditMemoAmount(sumDecimals(preparedLines.map((line) => line.netAmount)))
+    const grandTotalGrossAmount = formatCreditMemoAmount(sumDecimals(preparedLines.map((line) => line.grossAmount)))
     const creditMemoInput: CreditMemoCreateInput = {
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
@@ -2801,7 +2978,7 @@ const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimC
       lines: preparedLines.map((line) => line.input),
       subtotalNetAmount: grandTotalNetAmount,
       subtotalGrossAmount: grandTotalGrossAmount,
-      taxTotalAmount: formatScaledUnits(totals.taxUnits),
+      taxTotalAmount: formatCreditMemoAmount(sumDecimals(preparedLines.map((line) => line.taxAmount))),
       grandTotalNetAmount,
       grandTotalGrossAmount,
     }
@@ -2900,7 +3077,7 @@ const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimC
     return loadClaimSnapshot(em, result.claimId, scope)
   },
   buildLog: async ({ result, snapshots }) => {
-    const base = buildClaimLog('warranty_claims.audit.claim.create_credit_memo', result.claimId, snapshots)
+    const base = await buildClaimLog('warranty_claims.audit.claim.create_credit_memo', 'Create credit memo', result.claimId, snapshots)
     const undoPayload: ClaimCreditMemoUndoPayload = {
       ...(base.payload.undo as ClaimUndoPayload),
       creditMemo: { id: result.creditMemoId, updatedAt: result.creditMemoUpdatedAt },
@@ -2976,6 +3153,7 @@ type ReplacementOrderLineInput = {
   unitPriceGross: string
   productId?: string
   productVariantId?: string
+  serviceId?: string
   name?: string
   taxRate?: string
 }
@@ -3002,6 +3180,7 @@ type ClaimCreateReplacementOrderResult = {
   replacementOrderId: string
   replacementOrderUpdatedAt: string | null
   skippedLineIds: string[]
+  unavailableServiceLines: Array<{ id: string; lineNo: number }>
   pricing: 'zero' | 'original'
 }
 
@@ -3015,13 +3194,20 @@ async function dispatchSalesOrderDelete(
   ctx: CommandRuntimeContext,
   scope: WarrantyClaimScope,
   replacementOrderId: string,
+  expectedUpdatedAt?: string,
 ): Promise<void> {
   const commandBus = ctx.container.resolve('commandBus') as CommandBus
+  const dispatchContext = scrubbedDispatchContext(ctx)
+  if (expectedUpdatedAt) {
+    dispatchContext.request = new Request(ctx.request?.url ?? 'http://localhost', {
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: expectedUpdatedAt },
+    })
+  }
   await commandBus.execute(
     'sales.orders.delete',
     {
       input: { id: replacementOrderId, tenantId: scope.tenantId, organizationId: scope.organizationId },
-      ctx: scrubbedDispatchContext(ctx),
+      ctx: dispatchContext,
     },
   )
 }
@@ -3029,6 +3215,7 @@ async function dispatchSalesOrderDelete(
 const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderInput, ClaimCreateReplacementOrderResult> = {
   id: 'warranty_claims.claim.create_replacement_order',
   isUndoable: true,
+  redo: ({ input, ctx }) => createReplacementOrderCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateReplacementOrderSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -3090,6 +3277,7 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
         'order_id',
         'product_id',
         'product_variant_id',
+        'service_id',
         'name',
         'kind',
         'currency_code',
@@ -3099,8 +3287,17 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       ],
     )
     const sourceLinesById = new Map((sourceLineRows ?? []).map((row) => [readString(row, 'id'), row]))
+    const liveServiceIds = await queryLiveCatalogServiceIds(
+      ctx,
+      scope,
+      Array.from(new Set((sourceLineRows ?? []).flatMap((row) => {
+        const referencedServiceId = readString(row, 'service_id')
+        return referencedServiceId ? [referencedServiceId] : []
+      }))),
+    )
     const replacementLines: ReplacementOrderLineInput[] = []
     const skippedLineIds: string[] = []
+    const unavailableServiceLines: Array<{ id: string; lineNo: number }> = []
     for (const line of lines) {
       const effectiveQty = line.qtyApproved ?? line.qtyClaimed
       const quantityUnits = claimedQuantityUnits(effectiveQty) ?? 0n
@@ -3117,6 +3314,7 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       const sourceLine = sourceLinesById.get(line.orderLineId) ?? null
       const productId = sourceLine ? readString(sourceLine, 'product_id') : null
       const productVariantId = sourceLine ? readString(sourceLine, 'product_variant_id') : null
+      const serviceId = sourceLine ? readString(sourceLine, 'service_id') : null
       const name = sourceLine ? readString(sourceLine, 'name') : null
       const kind = sourceLine ? readSalesOrderLineKind(sourceLine.kind) : null
       const currencyCode = sourceLine ? readString(sourceLine, 'currency_code') : null
@@ -3128,12 +3326,17 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       if (
         !sourceLine
         || sourceLine.order_id !== claim.orderId
-        || (!productId && !productVariantId && !name)
+        || (!productId && !productVariantId && !serviceId && !name)
         || !kind
         || !currencyCode
         || originalPricingIncomplete
       ) {
         skippedLineIds.push(line.id)
+        continue
+      }
+      if (serviceId && !liveServiceIds.has(serviceId)) {
+        skippedLineIds.push(line.id)
+        unavailableServiceLines.push({ id: line.id, lineNo: line.lineNo })
         continue
       }
 
@@ -3146,12 +3349,17 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       }
       if (productId) replacementLine.productId = productId
       if (productVariantId) replacementLine.productVariantId = productVariantId
+      if (serviceId) replacementLine.serviceId = serviceId
       if (name) replacementLine.name = name
       if (input.pricing === 'original') replacementLine.taxRate = taxRate as string
       replacementLines.push(replacementLine)
     }
     if (replacementLines.length === 0) {
-      throw new CrudHttpError(400, { error: 'warranty_claims.errors.replacementNoEligibleLines' })
+      throw new CrudHttpError(400, {
+        error: unavailableServiceLines.length > 0
+          ? 'warranty_claims.errors.replacementServicesUnavailable'
+          : 'warranty_claims.errors.replacementNoEligibleLines',
+      })
     }
 
     const orderInput: ReplacementOrderCreateInput = {
@@ -3251,6 +3459,7 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
       replacementOrderId,
       replacementOrderUpdatedAt,
       skippedLineIds,
+      unavailableServiceLines,
       pricing: input.pricing,
     }
   },
@@ -3261,7 +3470,7 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
     return loadClaimSnapshot(em, result.claimId, scope)
   },
   buildLog: async ({ result, snapshots }) => {
-    const base = buildClaimLog('warranty_claims.audit.claim.create_replacement_order', result.claimId, snapshots)
+    const base = await buildClaimLog('warranty_claims.audit.claim.create_replacement_order', 'Create replacement order', result.claimId, snapshots)
     const undoPayload: ClaimReplacementOrderUndoPayload = {
       ...(base.payload.undo as ClaimUndoPayload),
       replacementOrder: {
@@ -3289,10 +3498,13 @@ const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderI
         const currentUpdatedAt = currentRow.updated_at
           ? new Date(currentRow.updated_at as string | Date).toISOString()
           : null
-        if (!replacementOrder.updatedAt || !currentUpdatedAt || currentUpdatedAt !== replacementOrder.updatedAt) {
+        if (!replacementOrder.updatedAt || !currentUpdatedAt || (
+          currentUpdatedAt !== replacementOrder.updatedAt
+          && !await isInitialReplacementOrderApproval(ctx, scope, replacementOrder.id, replacementOrder.updatedAt, currentUpdatedAt)
+        )) {
           throw new CrudHttpError(409, { error: 'warranty_claims.errors.replacementOrderChangedUndoAborted' })
         }
-        await dispatchSalesOrderDelete(ctx, scope, replacementOrder.id)
+        await dispatchSalesOrderDelete(ctx, scope, replacementOrder.id, currentUpdatedAt)
       } else {
         replacementOrderBridgeLogger.info('warranty_claims.claim.create_replacement_order undo found replacement order already absent', {
           claimId: before.id,

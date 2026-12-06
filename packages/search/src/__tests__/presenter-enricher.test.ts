@@ -5,6 +5,7 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { SearchResult } from '@open-mercato/shared/modules/search'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { decryptIndexDocForSearch } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { createPresenterEnricher } from '../lib/presenter-enricher'
 
 jest.mock('@open-mercato/shared/lib/encryption/indexDoc', () => ({
@@ -68,6 +69,47 @@ function createResult(overrides: Partial<SearchResult> = {}): SearchResult {
 describe('createPresenterEnricher', () => {
   beforeEach(() => {
     mockedDecryptIndexDocForSearch.mockReset()
+  })
+
+  it.each(['throw', 'null'])('keeps protected contacts out of the read-time fallback when callbacks %s', async (failure) => {
+    const doc = { id: 'person-1', name: 'Safe display name', email: 'private-contact@example.com', password_hash: 'private-password' }
+    mockedDecryptIndexDocForSearch.mockResolvedValue(doc)
+    const unavailable = () => {
+      if (failure === 'throw') throw new Error('[internal] Injected formatter failure')
+      return null
+    }
+    const config = createConfig({
+      fieldPolicy: { searchable: ['name', 'email', 'password_hash'], hashOnly: ['email'], excluded: ['password_hash'] },
+      formatResult: unavailable, buildSource: unavailable,
+    })
+    const enrich = createPresenterEnricher(
+      createKyselyMock([{ entity_type: config.entityId, entity_id: doc.id, doc }]),
+      new Map([[config.entityId, config]]),
+    )
+    const [enriched] = await enrich([createResult()], 'tenant-1', 'org-1')
+    expect(enriched.presenter?.title).toBe('Safe display name')
+    expect(JSON.stringify(enriched.presenter)).not.toContain('private-')
+  })
+
+  it('answers EncryptionUnavailableError instead of the stored doc when no read key is available (D37)', async () => {
+    const previous = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    try {
+      const unavailable = new EncryptionUnavailableError({ cause: new Error('driver down') })
+      mockedDecryptIndexDocForSearch.mockRejectedValue(unavailable)
+      const config = createConfig({ formatResult: async (ctx) => ({ title: String(ctx.record.name) }) })
+      const enrich = createPresenterEnricher(
+        createKyselyMock([{ entity_type: config.entityId, entity_id: 'person-1', doc: { id: 'person-1', name: 'enc:v1:name' } }]),
+        new Map([[config.entityId, config]]),
+        undefined,
+        { getReadDeks: async () => [] } as never,
+      )
+
+      await expect(enrich([createResult()], 'tenant-1', 'org-1')).rejects.toBe(unavailable)
+    } finally {
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previous
+    }
   })
 
   it('uses search config presenters and the stored organization scope for doc decryption', async () => {
@@ -493,3 +535,12 @@ describe('createPresenterEnricher', () => {
     expect(enriched[1]?.url).toBe(`/backend/customers/people-v2/${entityId}#notes`)
   })
 })
+
+jest.mock('@open-mercato/core/modules/query_index/lib/search-scope', () => ({
+  buildQueryIndexSearchScopePredicate: () => jest.requireActual('kysely').sql`true`,
+  filterQueryIndexSearchRecords: async (_database: unknown, _scope: unknown, records: unknown[]) => records,
+  resolveQueryIndexSearchScope: async () => ({
+    blockedEntityTypes: [],
+    tenantGlobalEntityTypes: jest.requireActual('@open-mercato/core/modules/query_index/lib/tenant-global').listTenantGlobalEntityTypes(),
+  }),
+}))

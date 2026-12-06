@@ -13,6 +13,8 @@ import {
   linkDialogPlugin,
   imagePlugin,
   tablePlugin,
+  codeBlockPlugin,
+  codeMirrorPlugin,
   markdownShortcutPlugin,
   diffSourcePlugin,
   toolbarPlugin,
@@ -30,49 +32,82 @@ import {
   DiffSourceToggleWrapper,
 } from '@mdxeditor/editor'
 import '@mdxeditor/editor/style.css'
+import { EditorView } from '@codemirror/view'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useTheme } from '../../theme'
+import { useContentSecurityPolicyNonce } from '../../theme/ContentSecurityPolicyProvider'
 
-type MdxEditorImplProps = {
-  value?: string
-  onChange: (markdown: string) => void
-}
+import type { MarkdownFieldProps } from './MarkdownField'
+import { resolveMarkdownCodeBlockLanguages } from '../markdown/codeBlockLanguages'
 
-// WYSIWYG Markdown editor (MDXEditor / Lexical) wired to the CrudForm value/onChange
-// contract. Markdown is the source of truth. Edits are buffered locally and committed
-// on blur to avoid re-rendering the whole form on every keystroke.
-export default function MdxEditorImpl({ value = '', onChange }: MdxEditorImplProps) {
+export default function MdxEditorImpl({ id, ariaLabelledBy, value = '', onChange, readOnly, codeBlockLanguages }: MarkdownFieldProps) {
   const editorRef = React.useRef<MDXEditorMethods>(null)
+  const [container, setContainer] = React.useState<HTMLDivElement | null>(null)
   const latestRef = React.useRef<string>(value)
-  const typingRef = React.useRef(false)
   const { resolvedTheme } = useTheme()
+  const t = useT()
+  const nonce = useContentSecurityPolicyNonce()
+  const codeMirrorExtensions = React.useMemo(() => nonce ? [EditorView.cspNonce.of(nonce)] : [], [nonce])
 
-  // External value changes (form reset / async initial load) are pushed into the editor,
-  // but never while the user is actively typing (would reset the caret).
   React.useEffect(() => {
-    if (typingRef.current) return
     if (value !== latestRef.current) {
       latestRef.current = value
       editorRef.current?.setMarkdown(value ?? '')
     }
   }, [value])
 
-  const commit = React.useCallback(() => {
-    if (!typingRef.current) return
-    typingRef.current = false
-    onChange(latestRef.current)
-  }, [onChange])
+  React.useEffect(() => {
+    if (!ariaLabelledBy || !container) return
+
+    const applyLabelAttributes = () => {
+      const contentEditable = container.querySelector<HTMLElement>('.om-mdx-prose[contenteditable]')
+      if (!contentEditable) return
+      if (id && contentEditable.getAttribute('id') !== id) {
+        contentEditable.setAttribute('id', id)
+      }
+      if (contentEditable.getAttribute('aria-labelledby') !== ariaLabelledBy) {
+        contentEditable.setAttribute('aria-labelledby', ariaLabelledBy)
+      }
+    }
+
+    applyLabelAttributes()
+    const observer = new MutationObserver(applyLabelAttributes)
+    observer.observe(container, { childList: true, subtree: true })
+
+    return () => {
+      observer.disconnect()
+      const contentEditable = container.querySelector<HTMLElement>('.om-mdx-prose[contenteditable]')
+      if (!contentEditable) return
+      if (id && contentEditable.getAttribute('id') === id) {
+        contentEditable.removeAttribute('id')
+      }
+      if (contentEditable.getAttribute('aria-labelledby') === ariaLabelledBy) {
+        contentEditable.removeAttribute('aria-labelledby')
+      }
+    }
+  }, [ariaLabelledBy, container, id])
 
   return (
-    <div className="w-full overflow-hidden rounded-md border border-input bg-background" onBlur={commit}>
-      <MDXEditor
+    <div
+      ref={setContainer}
+      data-testid="mdx-editor-container"
+      className="w-full overflow-hidden rounded-md border border-input bg-background"
+    >
+      {container && <MDXEditor
         ref={editorRef}
+        overlayContainer={container.closest<HTMLElement>('[role="dialog"]') ?? undefined}
         markdown={value ?? ''}
-        onChange={(markdown) => {
-          typingRef.current = true
+        readOnly={readOnly}
+        onChange={(markdown, initialMarkdownNormalize) => {
+          if (readOnly || initialMarkdownNormalize || markdown === latestRef.current) return
           latestRef.current = markdown
+          onChange(markdown)
         }}
-        className={cn('om-mdx-editor', resolvedTheme === 'dark' && 'dark-theme')}
+        className={cn(
+          'om-mdx-editor [&.mdxeditor-popup-container]:z-popover! [&_[class*=codeMirrorToolbar]]:static! [&_[class*=codeMirrorToolbar]]:flex-wrap [&_[class*=codeMirrorToolbar]]:justify-end',
+          resolvedTheme === 'dark' && 'dark-theme',
+        )}
         contentEditableClassName="om-mdx-prose"
         plugins={[
           headingsPlugin(),
@@ -83,8 +118,13 @@ export default function MdxEditorImpl({ value = '', onChange }: MdxEditorImplPro
           linkDialogPlugin(),
           imagePlugin(),
           tablePlugin(),
+          codeBlockPlugin({ defaultCodeBlockLanguage: '' }),
+          codeMirrorPlugin({
+            codeMirrorExtensions,
+            codeBlockLanguages: resolveMarkdownCodeBlockLanguages(t, codeBlockLanguages),
+          }),
           markdownShortcutPlugin(),
-          diffSourcePlugin({ viewMode: 'rich-text' }),
+          diffSourcePlugin({ viewMode: 'rich-text', codeMirrorExtensions }),
           toolbarPlugin({
             toolbarContents: () => (
               <DiffSourceToggleWrapper>
@@ -107,7 +147,7 @@ export default function MdxEditorImpl({ value = '', onChange }: MdxEditorImplPro
             ),
           }),
         ]}
-      />
+      />}
     </div>
   )
 }

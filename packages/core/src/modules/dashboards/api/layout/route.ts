@@ -1,3 +1,4 @@
+import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import { randomUUID } from 'node:crypto'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -5,14 +6,14 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { DashboardLayout } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardLayoutSchema } from '@open-mercato/core/modules/dashboards/data/validators'
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
+import { resolvePublicWidgetModuleId } from '@open-mercato/core/modules/dashboards/lib/publicWidgetModuleId'
 import { resolveAllowedWidgetIds } from '@open-mercato/core/modules/dashboards/lib/access'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   dashboardsTag,
@@ -80,15 +81,19 @@ export async function GET(req: Request) {
   // Use a fresh fork to avoid carrying over pending entities from other operations
   const em = (container.resolve('em') as any).fork({ clear: true, freshEventManager: true, useContext: true })
   const rbac = container.resolve('rbacService') as any
-  const url = new URL(req.url)
+  const userId = await resolveUserDataSubject(em, auth)
+  if (!userId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
 
   const scope: LayoutScope = {
-    userId: String(auth.sub),
+    userId,
     tenantId: auth.tenantId ?? null,
     organizationId: auth.orgId ?? null,
   }
 
-  const effectiveFeatures = await rbac.getEffectiveFeatures(scope.userId, {
+  const effectiveFeatures = await rbac.getEffectiveFeatures(auth.sub, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
   })
@@ -128,7 +133,7 @@ export async function GET(req: Request) {
       size: widget.metadata.defaultSize ?? DEFAULT_SIZE,
       settings: widget.metadata.defaultSettings ?? undefined,
     }))
-    if (hasRegisteredWidgets) {
+    if (hasRegisteredWidgets && !auth.isApiKey) {
       layout = em.create(DashboardLayout, {
         userId: scope.userId,
         tenantId: scope.tenantId,
@@ -138,7 +143,7 @@ export async function GET(req: Request) {
       em.persist(layout)
       hasChanged = true
     }
-  } else if (hasRegisteredWidgets) {
+  } else if (hasRegisteredWidgets || auth.isApiKey) {
     const existingLayout = layout
     const filtered = items.filter((item) => allowedIds.includes(item.widgetId))
     if (filtered.length !== items.length) {
@@ -152,11 +157,11 @@ export async function GET(req: Request) {
     ) {
       hasChanged = true
     }
-    existingLayout.layoutJson = items
+    if (!auth.isApiKey) existingLayout.layoutJson = items
     layout = existingLayout
   }
 
-  if (hasChanged) {
+  if (hasChanged && !auth.isApiKey) {
     await em.flush()
   }
 
@@ -201,7 +206,7 @@ export async function GET(req: Request) {
       defaultEnabled: !!widget.metadata.defaultEnabled,
       defaultSettings: widget.metadata.defaultSettings ?? null,
       features: widget.metadata.features ?? [],
-      moduleId: widget.moduleId,
+      moduleId: resolvePublicWidgetModuleId(widget),
       icon: widget.metadata.icon ?? null,
       loaderKey: widget.key,
       supportsRefresh: !!widget.metadata.supportsRefresh,
@@ -209,6 +214,10 @@ export async function GET(req: Request) {
   }
 
   return NextResponse.json(response)
+}
+
+function invalidPayloadResponse(error: ZodError) {
+  return NextResponse.json({ error: 'Invalid layout payload', issues: error.issues }, { status: 400 })
 }
 
 export async function PUT(req: Request) {
@@ -222,23 +231,27 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
   }
   const parsed = dashboardLayoutSchema.safeParse(body)
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid layout payload', issues: parsed.error.issues }, { status: 400 })
-  }
+  if (!parsed.success) return invalidPayloadResponse(parsed.error)
 
   const container = await createRequestContainer()
   const { resolve } = container
   const em = (resolve('em') as any).fork({ clear: true, freshEventManager: true, useContext: true })
   const rbac = resolve('rbacService') as any
 
+  const userId = await resolveUserDataSubject(em, auth)
+  if (!userId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+
   const scope: LayoutScope = {
-    userId: String(auth.sub),
+    userId,
     tenantId: auth.tenantId ?? null,
     organizationId: auth.orgId ?? null,
   }
 
   const canConfigure = await rbac.userHasAllFeatures(
-    scope.userId,
+    auth.sub,
     ['dashboards.configure'],
     { tenantId: scope.tenantId, organizationId: scope.organizationId },
   )
@@ -246,19 +259,28 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: scope.tenantId ?? '',
-    organizationId: scope.organizationId,
-    userId: scope.userId,
-    resourceKind: RESOURCE_KIND,
-    resourceId: scope.userId,
-    operation: 'update',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: { items: parsed.data.items },
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: {
+      tenantId: scope.tenantId ?? '',
+      organizationId: scope.organizationId,
+      userId: auth.sub,
+    },
+    input: {
+      resourceKind: RESOURCE_KIND,
+      resourceId: scope.userId,
+      operation: 'update',
+      mutationPayload: { items: parsed.data.items },
+    },
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
+  }
+  if (guardResult.modifiedPayload) {
+    const updated = dashboardLayoutSchema.safeParse(guardResult.modifiedPayload)
+    if (!updated.success) return invalidPayloadResponse(updated.error)
+    parsed.data = updated.data
   }
 
   const widgets = await loadAllWidgets()
@@ -271,7 +293,7 @@ export async function PUT(req: Request) {
   if (widgets.length === 0) {
     return NextResponse.json({ error: 'Widget registry unavailable' }, { status: 503 })
   }
-  const effectiveFeatures = await rbac.getEffectiveFeatures(scope.userId, {
+  const effectiveFeatures = await rbac.getEffectiveFeatures(auth.sub, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
   })
@@ -319,19 +341,7 @@ export async function PUT(req: Request) {
   }
   await em.flush()
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: scope.tenantId ?? '',
-      organizationId: scope.organizationId,
-      userId: scope.userId,
-      resourceKind: RESOURCE_KIND,
-      resourceId: scope.userId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({ ok: true })
 }
@@ -349,6 +359,7 @@ const layoutGetDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
+    { status: 403, description: 'No user binding in the authenticated scope', schema: dashboardsErrorSchema },
   ],
 }
 

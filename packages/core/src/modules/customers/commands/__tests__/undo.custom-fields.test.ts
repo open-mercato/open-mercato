@@ -1,3 +1,7 @@
+jest.mock('../../lib/companyHierarchy', () => ({
+  ...jest.requireActual('../../lib/companyHierarchy'),
+  lockCompanyHierarchy: jest.fn(async () => undefined),
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
@@ -16,6 +20,7 @@ import { commandRegistry, registerCommand } from '@open-mercato/shared/lib/comma
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
 import {
   CustomerEntity,
   CustomerPersonProfile,
@@ -30,6 +35,8 @@ import {
   CustomerTodoLink,
 } from '../../data/entities'
 import { CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import {
   registerCoreInjectionTables,
   registerCoreInjectionWidgets,
@@ -316,6 +323,17 @@ describe('customers commands undo custom fields', () => {
       })
     )
     expect(existingEntity.displayName).toBe('Before Name')
+    const lockCallIndex = em.findOne.mock.calls.findIndex(
+      ([ctor, , opts]: unknown[]) =>
+        ctor === CustomerEntity && (opts as { lockMode?: LockMode } | undefined)?.lockMode === LockMode.PESSIMISTIC_WRITE,
+    )
+    const profileCallIndex = em.findOne.mock.calls.findIndex(([ctor]: unknown[]) => ctor === CustomerPersonProfile)
+    expect(lockCallIndex).toBeGreaterThanOrEqual(0)
+    const lockWhere = em.findOne.mock.calls[lockCallIndex][1] as Record<string, unknown>
+    expect(lockWhere).toEqual({ id: 'person-1', tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(lockWhere).not.toHaveProperty('deletedAt')
+    expect(profileCallIndex).toBeGreaterThan(lockCallIndex)
+    expect(em.findOne.mock.invocationCallOrder[lockCallIndex]).toBeLessThan(em.flush.mock.invocationCallOrder[0])
   })
 
   it('companies.update undo restores custom fields', async () => {
@@ -740,6 +758,9 @@ describe('customers commands undo custom fields', () => {
             deletedAt: null,
           } as any
         }
+        if (ctor === User && where.id === 'user-1' && where.tenantId === 'tenant-1' && (where.organizationId === undefined || where.organizationId === 'org-1') && (where.deletedAt === undefined || where.deletedAt === null)) {
+          return { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null }
+        }
         return null
       }),
       create: jest.fn((_ctor, data) => data),
@@ -1140,6 +1161,9 @@ describe('customers commands undo custom fields', () => {
     const findOne = jest.fn(async (ctor, where: any) => {
       if (ctor === CustomerEntity && where.id === entity.id) return entity
       if (ctor === CustomerInteraction && where.id === 'todo-1') return null
+      if (ctor === User && where.id === 'user-1' && where.tenantId === 'tenant-1' && (where.organizationId === undefined || where.organizationId === 'org-1') && (where.deletedAt === undefined || where.deletedAt === null)) {
+        return { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null }
+      }
       return null
     })
 
@@ -1306,6 +1330,7 @@ describe('customers commands undo custom fields', () => {
 
     const em = {
       fork: () => em,
+      findOne: jest.fn(async (ctor) => ctor === Organization ? { id: TEST_ORG_ID, tenant: TEST_TENANT_ID, deletedAt: null } : null),
       create: jest.fn((ctor, data) => {
         if (ctor === CustomerEntity) {
           const entity = {
@@ -1369,6 +1394,7 @@ describe('customers commands undo custom fields', () => {
 
     const em = {
       fork: () => em,
+      findOne: jest.fn(async (ctor) => ctor === Organization ? { id: TEST_ORG_ID, tenant: TEST_TENANT_ID, deletedAt: null } : null),
       create: jest.fn((ctor, data) => {
         if (ctor === CustomerEntity) {
           return {
@@ -1659,6 +1685,8 @@ describe('customers commands undo custom fields', () => {
         if (ctor === CustomerCompanyProfile && where.entity === entity) return profile
         return null
       }),
+      find: jest.fn(async () => []),
+      count: jest.fn(async () => 0),
       nativeDelete: jest.fn(async () => 1),
       remove: jest.fn(() => {}),
       flush: jest.fn(async () => {}),
@@ -1737,6 +1765,8 @@ describe('customers commands undo custom fields', () => {
         if (ctor === CustomerPersonProfile && where.entity === entity) return profile
         return null
       }),
+      find: jest.fn(async () => []),
+      count: jest.fn(async () => 0),
       nativeDelete: jest.fn(async () => 1),
       remove: jest.fn(() => em),
       flush: jest.fn(async () => {}),

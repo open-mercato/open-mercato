@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/queue",
-  "version": "0.9.0",
+  "version": "0.11.0",
   "license": "MIT",
   "description": "Multi-strategy job queue with local and BullMQ support",
   "type": "module",
@@ -9,6 +9,7 @@
     "build": "node build.mjs",
     "watch": "node watch.mjs",
     "test": "jest --config jest.config.cjs",
+    "test:redis": "jest --config jest.config.cjs --runInBand async.coalescing.redis.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "exports": {
@@ -33,18 +34,6 @@
       "default": "./dist/*/*.js"
     }
   },
-  "peerDependencies": {
-    "bullmq": "^5.0.0 || ^6.0.0",
-    "bullmq-otel": "^1.3.0"
-  },
-  "peerDependenciesMeta": {
-    "bullmq": {
-      "optional": true
-    },
-    "bullmq-otel": {
-      "optional": true
-    }
-  },
   "devDependencies": {
     "@types/jest": "^30.0.0",
     "@types/node": "^26.4.0",
@@ -56,8 +45,12 @@
     "access": "public"
   },
   "dependencies": {
+    "@open-mercato/queue-provider-bullmq": "workspace:*",
+    "@open-mercato/queue-provider-kit": "workspace:*",
+    "@open-mercato/queue-provider-local": "workspace:*",
     "@open-mercato/shared": "workspace:*",
-    "@open-mercato/telemetry": "workspace:*"
+    "@open-mercato/telemetry": "workspace:*",
+    "zod": "^4.6.6"
   },
   "repository": {
     "type": "git",

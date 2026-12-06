@@ -11,11 +11,9 @@ import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/er
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { plannerAvailabilityDateSpecificReplaceSchema } from '../data/validators'
+import { zonedDateKey } from '../lib/availabilityTimezone'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { PlannerAvailabilityRule } from '../data/entities'
 import { parseAvailabilityRuleWindow } from '../lib/availabilitySchedule'
 import { assertAvailabilityWriteAccess, resolveAvailabilityActorId } from './access'
@@ -26,11 +24,9 @@ const logger = createLogger('planner').child({ component: 'availability' })
 export const metadata = {
   POST: { requireAuth: true },
 }
-
 type RequestContext = {
   ctx: CommandRuntimeContext
 }
-
 async function resolveRequestContext(req: Request): Promise<RequestContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
@@ -60,66 +56,84 @@ async function resolveRequestContext(req: Request): Promise<RequestContext> {
   return { ctx }
 }
 
+async function assertNoProtectedDates(
+  ctx: CommandRuntimeContext,
+  input: z.infer<typeof plannerAvailabilityDateSpecificReplaceSchema>,
+  translate: Awaited<ReturnType<typeof resolveTranslations>>['translate'],
+) {
+  const dateSet = resolveDateSet(input)
+  if (!dateSet.size) return
+  const em = ctx.container.resolve('em') as EntityManager
+  const rules = await findWithDecryption(
+    em,
+    PlannerAvailabilityRule,
+    {
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      subjectType: input.subjectType,
+      subjectId: input.subjectId,
+      kind: 'unavailability',
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: input.tenantId, organizationId: input.organizationId },
+  )
+  const blocked = rules.some((rule) => {
+    const window = parseAvailabilityRuleWindow(rule)
+    if (window.repeat !== 'once') return false
+    return dateSet.has(zonedDateKey(window.startAt, rule.timezone))
+  })
+  if (blocked) {
+    throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+  }
+}
+
 export async function POST(req: Request) {
   try {
     const { ctx } = await resolveRequestContext(req)
     const { translate } = await resolveTranslations()
     const payload = await req.json().catch(() => ({}))
     const normalized = normalizeDateSpecificPayload(payload)
-    const input = parseScopedCommandInput(plannerAvailabilityDateSpecificReplaceSchema, normalized, ctx, translate)
-    const isUnavailability = input.kind === 'unavailability' || input.isAvailable === false
-    const access = await assertAvailabilityWriteAccess(
-      ctx,
-      { subjectType: input.subjectType, subjectId: input.subjectId, requiresUnavailability: isUnavailability },
-      translate,
-    )
-    if (!access.canManageAll && !access.canManageUnavailability) {
-      const dateSet = resolveDateSet(input)
-      if (dateSet.size) {
-        const em = ctx.container.resolve('em') as EntityManager
-        const rules = await findWithDecryption(
-          em,
-          PlannerAvailabilityRule,
-          {
-            tenantId: input.tenantId,
-            organizationId: input.organizationId,
-            subjectType: input.subjectType,
-            subjectId: input.subjectId,
-            kind: 'unavailability',
-            deletedAt: null,
-          },
-          undefined,
-          { tenantId: input.tenantId, organizationId: input.organizationId },
-        )
-        const blocked = rules.some((rule) => {
-          const window = parseAvailabilityRuleWindow(rule)
-          if (window.repeat !== 'once') return false
-          return dateSet.has(formatDateKey(window.startAt))
-        })
-        if (blocked) {
-          throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
-        }
+    let input = parseScopedCommandInput(plannerAvailabilityDateSpecificReplaceSchema, normalized, ctx, translate)
+    const assertDateSpecificAccess = async (candidate: typeof input) => {
+      const { subjectType, subjectId, kind, isAvailable } = candidate
+      const requiresUnavailability = kind === 'unavailability' || isAvailable === false
+      const access = await assertAvailabilityWriteAccess(ctx, { subjectType, subjectId, requiresUnavailability }, translate)
+      if (!access.canManageAll && !access.canManageUnavailability) {
+        await assertNoProtectedDates(ctx, candidate, translate)
       }
     }
-    const guardInput = {
-      tenantId: input.tenantId,
-      organizationId: input.organizationId,
-      userId: resolveAvailabilityActorId(ctx.auth),
-      resourceKind: 'planner.availability',
-      resourceId: input.subjectId,
-      operation: 'custom' as const,
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-    }
-    const guardResult = await validateCrudMutationGuard(ctx.container, { ...guardInput, mutationPayload: input })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    await assertDateSpecificAccess(input)
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: {
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        userId: resolveAvailabilityActorId(ctx.auth),
+      },
+      legacyOperation: 'custom',
+      input: {
+        resourceKind: 'planner.availability',
+        resourceId: input.subjectId,
+        operation: 'custom',
+        mutationPayload: input,
+      },
+    })
+    if (!guardResult.ok) return guardResult.response
+    if (guardResult.modifiedPayload) {
+      input = parseScopedCommandInput(plannerAvailabilityDateSpecificReplaceSchema, {
+        ...guardResult.modifiedPayload,
+        subjectId: input.subjectId,
+        subjectType: input.subjectType,
+        organizationId: input.organizationId,
+        tenantId: input.tenantId,
+      }, ctx, translate)
+      await assertDateSpecificAccess(input)
     }
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
     const { logEntry } = await commandBus.execute('planner.availability.date-specific.replace', { input, ctx })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, { ...guardInput, metadata: guardResult.metadata ?? null })
-    }
+    await guardResult.runAfterSuccess()
     const response = NextResponse.json({ ok: true })
     if (logEntry?.undoToken && logEntry?.id && logEntry?.commandId) {
       response.headers.set(
@@ -214,11 +228,4 @@ function resolveDateSet(input: { date?: string; dates?: string[] }): Set<string>
     })
   }
   return dates
-}
-
-function formatDateKey(value: Date): string {
-  const year = value.getFullYear()
-  const month = String(value.getMonth() + 1).padStart(2, '0')
-  const day = String(value.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
 }

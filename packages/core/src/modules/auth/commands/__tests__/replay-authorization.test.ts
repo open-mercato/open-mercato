@@ -55,6 +55,8 @@ import type {
 } from '@open-mercato/shared/lib/commands'
 import { lockReplayAuthorizationState } from '@open-mercato/core/modules/auth/lib/commandReplay'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { registerEntityIds, getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import type { EntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 
 const tenantA = '11111111-1111-4111-8111-111111111111'
 const tenantB = '22222222-2222-4222-8222-222222222222'
@@ -262,6 +264,7 @@ function makeHarness(
       if (name === 'dataEngine') return dataEngine
       if (name === 'cache')
         return { deleteByTags: jest.fn(async () => undefined) }
+      if (name === 'tenantEncryptionService') return undefined
       throw new Error(`Unexpected dependency: ${name}`)
     },
   }
@@ -297,6 +300,23 @@ function makeHarness(
 }
 
 describe('auth command replay authorization', () => {
+  // The api_keys module is optional (see module-decoupling.test.ts): its entity
+  // metadata is only registered with the ORM when the module is enabled. This
+  // suite exercises the API-key-referencing path, so it owns its own snapshot of
+  // the process-global entity id registry instead of relying on whatever the
+  // surrounding run happens to have registered.
+  let previousEntityIds: EntityIds | null = null
+
+  beforeEach(() => {
+    previousEntityIds = getEntityIds(false)
+    registerEntityIds({ api_keys: { api_key: 'api_keys:api_key' } })
+  })
+
+  afterEach(() => {
+    registerEntityIds(previousEntityIds ?? ({} as EntityIds))
+    previousEntityIds = null
+  })
+
   it('locks authorization parents and children in the canonical anti-phantom order', async () => {
     const harness = makeHarness({
       userRoles: [
@@ -848,6 +868,31 @@ describe('auth command replay authorization', () => {
     expect(harness.updateOrmEntity).not.toHaveBeenCalled()
     expect(harness.markOrmEntityChange).not.toHaveBeenCalled()
     expect(harness.actionLogService.log).not.toHaveBeenCalled()
+  })
+
+  it('keeps staff email undo within the current direct grant ceiling', async () => {
+    const before = userSnapshot({ email: 'before@example.com' })
+    const after = userSnapshot({ email: 'after@example.com' })
+    const harness = makeHarness({
+      user: { ...after },
+      userAcls: [{ tenantId: tenantA, featuresJson: ['example.manage'] }],
+    })
+    harness.actionLogService.findByUndoToken.mockResolvedValue({
+      id: 'staff-email-log',
+      commandId: 'auth.users.update',
+      resourceId: userId,
+      commandPayload: {
+        __redoInput: { id: userId, email: after.email },
+        undo: { before, after },
+      },
+    })
+
+    await expect(new CommandBus().undo('staff-email-token', harness.ctx))
+      .rejects.toMatchObject<Partial<CrudHttpError>>({ status: 403 })
+
+    expect(harness.state.user).toEqual(after)
+    expect(harness.updateOrmEntity).not.toHaveBeenCalled()
+    expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
   })
 
   it('allows a fresh self-service email undo and preserves normal side effects', async () => {

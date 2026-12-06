@@ -9,11 +9,15 @@ coverage
 dist
 .turbo
 
-.env
-.env.local
-.env.*.local
+**/.env*
+!**/.env.example
 *.log
 
-.mercato/generated
+# Generated files and local runtime state, rebuilt by `yarn generate` and `yarn build` in the container
+.mercato
+
+# Agent and tooling workspaces (never needed by the image build)
+.ai
+.claude
 
 storage

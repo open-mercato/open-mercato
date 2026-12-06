@@ -2,8 +2,15 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import type { ProgressService } from '../../../progress/lib/progressService'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { enqueueBulkJob } from '../../lib/enqueueBulkJob'
+import {
+  CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS,
+  resolveCatalogProgressService,
+  resolveCatalogProgressUnavailableMessage,
+} from '../../lib/bulkProgress'
 import {
   CATALOG_PRODUCT_BULK_DELETE_QUEUE,
   getCatalogQueue,
@@ -51,7 +58,23 @@ export async function POST(req: Request) {
 
   const ids = Array.from(new Set(parsed.data.ids))
   const container = await createRequestContainer()
-  const progressService = container.resolve('progressService') as ProgressService
+  const progressService = resolveCatalogProgressService(container)
+  if (!progressService) {
+    return NextResponse.json(responseSchema.parse({
+      ok: false,
+      progressJobId: null,
+      message: await resolveCatalogProgressUnavailableMessage(),
+    }), { status: CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS })
+  }
+  const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  if (orgScope?.selectionRejected) {
+    return NextResponse.json(responseSchema.parse({
+      ok: false,
+      progressJobId: null,
+      message: 'Your selected organization is no longer available. Please re-select an organization and try again.',
+    }), { status: 422 })
+  }
+  const organizationId = orgScope?.selectedId ?? auth.orgId
 
   const progressJob = await progressService.createJob(
     {
@@ -69,21 +92,35 @@ export async function POST(req: Request) {
     },
     {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: auth.sub,
     },
   )
 
-  const queue = getCatalogQueue(CATALOG_PRODUCT_BULK_DELETE_QUEUE)
-  await queue.enqueue({
-    progressJobId: progressJob.id,
-    ids,
-    scope: {
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
-      userId: auth.sub,
+  const { translate } = await resolveTranslations()
+  const queued = await enqueueBulkJob({
+    queueName: CATALOG_PRODUCT_BULK_DELETE_QUEUE,
+    getQueue: getCatalogQueue,
+    payload: {
+      progressJobId: progressJob.id,
+      ids,
+      scope: {
+        organizationId,
+        tenantId: auth.tenantId,
+        userId: auth.sub,
+      },
     },
+    progressService,
+    progressContext: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+    failureMessage: translate('catalog.bulk.errors.enqueueFailed', 'The bulk operation could not be queued'),
   })
+  if (!queued) {
+    return NextResponse.json(responseSchema.parse({
+      ok: false,
+      progressJobId: progressJob.id,
+      message: translate('catalog.bulk.errors.enqueueFailed', 'The bulk operation could not be queued'),
+    }), { status: 500 })
+  }
 
   return NextResponse.json(responseSchema.parse({
     ok: true,

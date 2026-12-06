@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/messages/extension-points'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -8,13 +9,15 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
+import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useAppEventCoalesced } from '@open-mercato/ui/backend/injection/useAppEventCoalesced'
 import { Archive, ChevronDown, FilePenLine, Inbox, Layers, Send } from 'lucide-react'
 import { getMessageUiComponentRegistry } from './utils/typeUiRegistry'
@@ -45,6 +48,7 @@ type MessageListItem = {
   sourceEntityType?: string | null
   priority: string
   status: string
+  isDraft: boolean
   hasObjects: boolean
   objectCount: number
   hasAttachments: boolean
@@ -86,6 +90,10 @@ export function MessagesInboxPageClient() {
   const t = useT()
   const queryClient = useQueryClient()
   const scopeVersion = useOrganizationScopeVersion()
+  const { payload: chrome } = useBackendChrome()
+  const canUseMessageActions = hasFeature(chrome?.grantedFeatures, 'messages.view')
+  const canCompose = hasFeature(chrome?.grantedFeatures, 'messages.compose')
+  const canListUsers = hasFeature(chrome?.grantedFeatures, 'auth.users.list')
 
   const invalidateMessageListQueries = React.useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['messages', 'list'] })
@@ -94,11 +102,11 @@ export function MessagesInboxPageClient() {
   useAppEventCoalesced('messages.message.*', invalidateMessageListQueries, [invalidateMessageListQueries])
 
   // Reconnect means events were missed while offline, so it refreshes uncoalesced.
-  useAppEvent('om:bridge:reconnected', invalidateMessageListQueries, [invalidateMessageListQueries])
+  useAppEvent(BRIDGE_RECONNECTED_EVENT_ID, invalidateMessageListQueries, [invalidateMessageListQueries])
 
   const [folder, setFolder] = React.useState<MessageFolder>('inbox')
   const [folderMenuOpen, setFolderMenuOpen] = React.useState(false)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [page, setPage] = React.useState(1)
   const pageSize = 20
@@ -152,6 +160,7 @@ export function MessagesInboxPageClient() {
 
   const messageTypesQuery = useQuery({
     queryKey: ['messages', 'types', scopeVersion],
+    enabled: canUseMessageActions,
     queryFn: async () => {
       const call = await apiCall<{ items?: MessageTypeItem[] }>('/api/messages/types')
       if (!call.ok) {
@@ -175,14 +184,14 @@ export function MessagesInboxPageClient() {
   }, [listQuery.error, t])
 
   React.useEffect(() => {
-    if (!messageTypesQuery.error) return
+    if (!canUseMessageActions || !messageTypesQuery.error) return
     flash(
       messageTypesQuery.error instanceof Error
         ? messageTypesQuery.error.message
         : t('messages.errors.loadTypesFailed', 'Failed to load message types.'),
       'error',
     )
-  }, [messageTypesQuery.error, t])
+  }, [canUseMessageActions, messageTypesQuery.error, t])
 
   const messageTypeLabelMap = React.useMemo(() => {
     const map: Record<string, string> = {}
@@ -206,6 +215,7 @@ export function MessagesInboxPageClient() {
   }, [])
 
   const loadSenderOptions = React.useCallback(async (query?: string) => {
+    if (!canListUsers) return []
     const params = new URLSearchParams()
     params.set('page', '1')
     params.set('pageSize', '20')
@@ -240,7 +250,7 @@ export function MessagesInboxPageClient() {
       mergeSenderOptions(next)
     }
     return next
-  }, [mergeSenderOptions, scopeVersion])
+  }, [canListUsers, mergeSenderOptions, scopeVersion])
 
   React.useEffect(() => {
     const items = listQuery.data?.items ?? []
@@ -304,6 +314,7 @@ export function MessagesInboxPageClient() {
               bodyFormat: 'text' as const,
               priority: (item.priority as 'low' | 'normal' | 'high' | 'urgent') ?? 'normal',
               sentAt: item.sentAt ? new Date(item.sentAt) : null,
+              isDraft: item.isDraft,
               senderName: getMessageListParticipantLabel(item, folder, t),
               hasObjects: item.hasObjects,
               objectCount: item.objectCount,
@@ -358,7 +369,7 @@ export function MessagesInboxPageClient() {
   const totalPages = listQuery.data?.totalPages ?? 0
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 max-w-full space-y-4 [&_.isolate]:overflow-x-auto">
       <DataTable
         title={t('messages.title', 'Messages')}
         titleHeadingLevel={1}
@@ -368,7 +379,7 @@ export function MessagesInboxPageClient() {
         extensionTableId={extensionPoints.hosts.inboxTable.tableId}
         columns={columns}
         data={rows}
-        bulkActions={bulkActions}
+        bulkActions={canUseMessageActions ? bulkActions : undefined}
         selectionScopeKey={selectionScopeKey}
         searchValue={search}
         onSearchChange={(value) => {
@@ -444,9 +455,11 @@ export function MessagesInboxPageClient() {
                 </div>
               ) : null}
             </div>
-            <Button asChild>
-              <Link href="/backend/messages/compose">{t('messages.compose', 'Compose message')}</Link>
-            </Button>
+            {canCompose ? (
+              <Button asChild>
+                <Link href="/backend/messages/compose">{t('messages.compose', 'Compose message')}</Link>
+              </Button>
+            ) : null}
           </div>
         }
         onRowClick={(row) => {
@@ -455,7 +468,7 @@ export function MessagesInboxPageClient() {
         emptyState={(
           <ListEmptyState
             entityName={t('messages.title', 'Messages')}
-            createHref="/backend/messages/compose"
+            createHref={canCompose ? '/backend/messages/compose' : undefined}
             createLabel={t('messages.compose', 'Compose message')}
           />
         )}

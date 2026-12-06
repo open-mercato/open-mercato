@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
+  Asn,
   InventoryBalance,
   InventoryLot,
   InventoryMovement,
@@ -16,6 +17,8 @@ const TREND_DAYS = 7
 const MONTHLY_TREND_MONTHS = 6
 const ACTIVITY_LIMIT = 10
 const EXPIRY_CARD_LIMIT = 5
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export type OperationalDashboardScope = {
   organizationId: string
@@ -52,8 +55,12 @@ export type OperationalDashboardActivityRow = {
   variantId: string
   referenceType: string | null
   referenceId: string | null
+  /** Human-readable reference (e.g. ASN reference number) — never the idempotency UUID. */
+  referenceLabel: string | null
   reason: string | null
   reasonCode: string | null
+  /** Movement metadata `source` (e.g. `asn_receive`) for activity label recovery. */
+  source: string | null
   locationLabel: string
   performedAt: string
 }
@@ -340,6 +347,66 @@ async function loadVariantSkus(
   return map
 }
 
+function readMovementMetadataRecord(
+  metadata: InventoryMovement['metadata'],
+): Record<string, unknown> | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null
+  return metadata as Record<string, unknown>
+}
+
+export function extractActivityMovementSource(
+  metadata: InventoryMovement['metadata'],
+): string | null {
+  const record = readMovementMetadataRecord(metadata)
+  const source = record?.source
+  return typeof source === 'string' && source.trim() ? source.trim() : null
+}
+
+export function extractActivityAsnId(metadata: InventoryMovement['metadata']): string | null {
+  const record = readMovementMetadataRecord(metadata)
+  const asnId = record?.asnId
+  if (typeof asnId !== 'string') return null
+  const trimmed = asnId.trim()
+  return UUID_PATTERN.test(trimmed) ? trimmed : null
+}
+
+export function extractActivityAsnReferenceNumber(
+  metadata: InventoryMovement['metadata'],
+): string | null {
+  const record = readMovementMetadataRecord(metadata)
+  const value = record?.asnReferenceNumber
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+async function loadAsnReferenceNumbers(
+  em: EntityManager,
+  scope: OperationalDashboardScope,
+  asnIds: string[],
+): Promise<Map<string, string>> {
+  if (asnIds.length === 0) return new Map()
+  const decryptionScope = resolveDecryptionScope(scope)
+  const asns = await findWithDecryption(
+    em,
+    Asn,
+    {
+      id: { $in: asnIds },
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    },
+    undefined,
+    decryptionScope,
+  )
+  const map = new Map<string, string>()
+  for (const asn of asns) {
+    const label = asn.referenceNumber?.trim()
+    if (label) map.set(asn.id, label)
+  }
+  return map
+}
+
 async function loadVariantIdsForProductLevelProfiles(
   em: EntityManager,
   scope: OperationalDashboardScope,
@@ -538,6 +605,42 @@ async function loadPastDueLotCount(
   return toOperationalDashboardNumber(rows[0]?.count)
 }
 
+async function loadExpiringSoonLotCount(
+  em: EntityManager,
+  scope: OperationalDashboardScope,
+  todayStart: Date,
+  expiringCutoff: Date,
+): Promise<number> {
+  const params: unknown[] = [scope.organizationId, scope.tenantId, todayStart, expiringCutoff]
+  let sql = `
+    select count(distinct l.id)::int as count
+    from wms_inventory_lots l
+    join wms_inventory_balances b
+      on b.lot_id = l.id
+     and b.organization_id = l.organization_id
+     and b.tenant_id = l.tenant_id
+     and b.deleted_at is null
+     and (
+       coalesce(b.quantity_on_hand, 0)
+       - coalesce(b.quantity_reserved, 0)
+       - coalesce(b.quantity_allocated, 0)
+     ) > 0
+    where l.organization_id = ?
+      and l.tenant_id = ?
+      and l.deleted_at is null
+      and l.status = 'available'
+      and l.expires_at is not null
+      and l.expires_at >= ?
+      and l.expires_at <= ?
+  `
+  if (scope.warehouseId) {
+    sql += ' and b.warehouse_id = ?'
+    params.push(scope.warehouseId)
+  }
+  const rows = await em.getConnection().execute<Array<{ count: string | number }>>(sql, params)
+  return toOperationalDashboardNumber(rows[0]?.count)
+}
+
 async function loadPastDueDailyCounts(
   em: EntityManager,
   scope: OperationalDashboardScope,
@@ -708,16 +811,13 @@ export async function loadOperationalDashboard(
     variantIdsByProduct,
   )
 
-  const expiringSoonCount = expiringSoonLots.filter(
-    (lot) => resolveLotAvailableQuantity(lot.id, balances, scope.warehouseId) > 0,
-  ).length
-
   const agingReservationsCount = reservations.length
 
   const [
     todaysMoveCount,
     yesterdaysMoveCount,
     pastDueCount,
+    expiringSoonCount,
     lowStockSparklineRows,
     reorderCriticalSparklineRows,
     expiringSoonSparklineRows,
@@ -729,6 +829,7 @@ export async function loadOperationalDashboard(
     countMovementsBetween(em, scope, todayStart, tomorrowStart),
     countMovementsBetween(em, scope, yesterdayStart, todayStart),
     loadPastDueLotCount(em, scope, todayStart),
+    loadExpiringSoonLotCount(em, scope, todayStart, expiringCutoff),
     loadMovementDailyCounts(em, scope, trendStart, { types: ['adjust'], quantitySign: 'negative' }),
     loadMovementDailyCounts(em, scope, trendStart, { types: ['adjust'], quantitySign: 'negative' }),
     loadExpiringSoonDailyCounts(em, scope, dayBuckets),
@@ -785,8 +886,27 @@ export async function loadOperationalDashboard(
   const variantIds = Array.from(new Set(activityMovements.map((movement) => movement.catalogVariantId)))
   const variantSkus = await loadVariantSkus(em, scope, variantIds)
 
+  const asnIdsNeedingLookup = Array.from(
+    new Set(
+      activityMovements
+        .map((movement) => {
+          if (extractActivityAsnReferenceNumber(movement.metadata)) return null
+          return extractActivityAsnId(movement.metadata)
+        })
+        .filter((id): id is string => Boolean(id)),
+    ),
+  )
+  const asnReferenceNumbers = await loadAsnReferenceNumbers(em, scope, asnIdsNeedingLookup)
+
   const recentActivity: OperationalDashboardActivityRow[] = activityMovements.map((movement) => {
     const warehouseLabel = resolveWarehouseLabel(movement.warehouse, movement.warehouse.id)
+    const source = extractActivityMovementSource(movement.metadata)
+    const metadataAsnReference = extractActivityAsnReferenceNumber(movement.metadata)
+    const asnId = extractActivityAsnId(movement.metadata)
+    const referenceLabel =
+      metadataAsnReference ?? (asnId ? asnReferenceNumbers.get(asnId) ?? null : null)
+    const reasonCode =
+      movement.reasonCode?.trim() || (source === 'asn_receive' ? 'asn_receive' : null)
     return {
       id: movement.id,
       movementType: movement.type,
@@ -795,8 +915,10 @@ export async function loadOperationalDashboard(
       variantId: movement.catalogVariantId,
       referenceType: movement.referenceType ?? null,
       referenceId: movement.referenceId ?? null,
+      referenceLabel,
       reason: movement.reason ?? null,
-      reasonCode: movement.reasonCode ?? null,
+      reasonCode,
+      source,
       locationLabel: resolveLocationLabel(
         warehouseLabel,
         movement.locationFrom?.code,

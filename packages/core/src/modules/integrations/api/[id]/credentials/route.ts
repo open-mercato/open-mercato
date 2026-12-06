@@ -2,20 +2,31 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
+import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
+import {
+  getIntegration,
+  type IntegrationCredentialField,
+  type IntegrationCredentialsSchema,
+} from '@open-mercato/shared/modules/integrations/types'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitIntegrationsEvent } from '../../../events'
 import { saveCredentialsSchema } from '../../../data/validators'
 import {
   isCredentialsEncryptionUnavailableError,
   isCredentialsSealedWhileDisabledError,
+  isCredentialsUndecryptableError,
+  isReservedOAuthGrantId,
   type CredentialsService,
 } from '../../../lib/credentials-service'
 import { collectCredentialUrlValidationErrors } from '../../../lib/credentials-field-validation'
 import {
+  MASKED_SECRET_VALUE,
   maskSecretCredentials,
   mergeMaskedSecretCredentials,
+  MaskedSecretDestinationChangedError,
 } from '../../../lib/credentials-masking'
 import {
   resolveUserFeatures,
@@ -48,14 +59,141 @@ function reportSealedCredentials(integrationId: string, tenantId: string): void 
   )
 }
 
+/**
+ * No available key opens the stored credentials although the tenant's current key was in hand (a
+ * changed or wrong key, not an outage). The form loads empty so the admin can enter every secret
+ * again; only a full replacement is saved over the unreadable blob.
+ *
+ * An admin who leaves the form open reads the same unreadable blob on every load, so the error is
+ * reported to telemetry once per integration and scope in this process; later reads only log the
+ * warning. A refused save always reports, and a saved replacement re-arms the report.
+ */
+const MAX_REPORTED_UNDECRYPTABLE_KEYS = 1000
+const reportedUndecryptableReads = new Set<string>()
+
+function undecryptableReportKey(integrationId: string, scope: { tenantId: string; organizationId: string }): string {
+  return `${scope.tenantId}:${scope.organizationId}:${integrationId}`
+}
+
+function reportUndecryptableCredentials(
+  error: unknown,
+  integrationId: string,
+  scope: { tenantId: string; organizationId: string },
+  options: { oncePerProcess: boolean },
+): void {
+  logger.warn(
+    'Integration credentials cannot be opened with any available encryption key. The admin form will '
+      + 'show them as unconfigured; only a full replacement of the credentials is saved.',
+    { integrationId, tenantId: scope.tenantId },
+  )
+  const reportKey = undecryptableReportKey(integrationId, scope)
+  if (options.oncePerProcess && reportedUndecryptableReads.has(reportKey)) return
+  if (reportedUndecryptableReads.size >= MAX_REPORTED_UNDECRYPTABLE_KEYS) reportedUndecryptableReads.clear()
+  reportedUndecryptableReads.add(reportKey)
+  getTelemetryRuntime()?.reportError(error, {
+    module: 'integrations',
+    code: 'integrations.credentials_undecryptable',
+    attributes: { integrationId, tenantId: scope.tenantId },
+  })
+}
+
+function hasEnteredValue(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== ''
+}
+
+function isCredentialFieldShown(
+  field: IntegrationCredentialField,
+  credentials: Record<string, unknown>,
+): boolean {
+  return !field.visibleWhen || credentials[field.visibleWhen.field] === field.visibleWhen.equals
+}
+
+/**
+ * A full replacement carries the whole credential set again: no masked or "unchanged" secret, at
+ * least one entered value, and a value for every required field the form shows. An empty or
+ * partial payload is not one, so it cannot stand in for the secrets the unreadable blob still holds.
+ */
+function isFullCredentialsReplacement(
+  schema: IntegrationCredentialsSchema | undefined,
+  credentials: Record<string, unknown>,
+  unchangedSecretFields: readonly string[] | undefined,
+): boolean {
+  if (unchangedSecretFields && unchangedSecretFields.length > 0) return false
+  const values = Object.values(credentials)
+  if (values.some((value) => value === MASKED_SECRET_VALUE)) return false
+  if (!values.some(hasEnteredValue)) return false
+  return (schema?.fields ?? []).every((field) => (
+    !field.required
+    || !isCredentialFieldShown(field, credentials)
+    || hasEnteredValue(credentials[field.key])
+  ))
+}
+
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['integrations.credentials.manage'] },
   PUT: { requireAuth: true, requireFeatures: ['integrations.credentials.manage'] },
 }
 
-export const openApi = {
-  tags: ['Integrations'],
+const errorResponseSchema = z.object({ error: z.string(), code: z.string().optional() })
+
+const credentialsResponseSchema = z.object({
+  integrationId: z.string(),
+  schema: z.object({ fields: z.array(z.record(z.string(), z.unknown())) }).optional(),
+  credentials: z.record(z.string(), z.unknown()),
+  secretFieldsConfigured: z.record(z.string(), z.boolean()),
+  storedCredentialsUnreadable: z.boolean(),
+  updatedAt: z.string().nullable(),
+})
+
+const KEY_UNAVAILABLE_DESCRIPTION =
+  'The encryption key for the stored credentials is temporarily unavailable (for example a key-store outage). Nothing was read or changed; retry later.'
+
+export const openApi: OpenApiRouteDoc = {
+  tag: 'Integrations',
   summary: 'Get or save integration credentials',
+  methods: {
+    GET: {
+      summary: 'Get integration credentials',
+      description:
+        'Returns the credential schema and the stored values with every secret masked. storedCredentialsUnreadable is true when credentials are stored but no available encryption key opens them: the form then loads empty and only a full replacement can be saved.',
+      responses: [{ status: 200, description: 'Credential schema and masked values', schema: credentialsResponseSchema }],
+      errors: [
+        { status: 400, description: 'Invalid integration id, or the organization scope cannot be resolved', schema: errorResponseSchema },
+        { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 404, description: 'Integration not found', schema: errorResponseSchema },
+        { status: 503, description: KEY_UNAVAILABLE_DESCRIPTION, schema: errorResponseSchema },
+      ],
+    },
+    PUT: {
+      summary: 'Save integration credentials',
+      description:
+        'Saves the credentials. A masked secret or a field listed in unchangedSecretFields keeps its stored value.',
+      requestBody: { schema: saveCredentialsSchema },
+      responses: [{ status: 200, description: 'Credentials saved', schema: z.object({ ok: z.literal(true) }) }],
+      errors: [
+        { status: 400, description: 'Invalid integration id, or the organization scope cannot be resolved', schema: errorResponseSchema },
+        { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 404, description: 'Integration not found', schema: errorResponseSchema },
+        {
+          status: 409,
+          description:
+            'Either the record changed since it was loaded (optimistic lock), or code CREDENTIALS_UNDECRYPTABLE: no available encryption key opens the stored credentials and the payload is not a full replacement (a masked or unchanged secret, no entered value, or a missing required field). The stored credentials are left unchanged; send every credential again.',
+          schema: errorResponseSchema,
+        },
+        { status: 422, description: 'Invalid credentials payload', schema: errorResponseSchema },
+        { status: 503, description: KEY_UNAVAILABLE_DESCRIPTION, schema: errorResponseSchema },
+      ],
+    },
+  },
+}
+
+/**
+ * Ids ending in the reserved `__oauth_grant` suffix address OAuth grant rows, which this admin route
+ * never reads or writes, even when an integration with such an id is registered.
+ */
+function resolveCredentialsIntegration(integrationId: string) {
+  if (isReservedOAuthGrantId(integrationId)) return undefined
+  return getIntegration(integrationId)
 }
 
 function resolveParams(ctx: { params?: Promise<{ id?: string }> | { id?: string } }): Promise<{ id?: string } | undefined> | { id?: string } | undefined {
@@ -82,7 +220,7 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
     return NextResponse.json({ error: 'Invalid integration id' }, { status: 400 })
   }
 
-  const integration = getIntegration(parsedParams.data.id)
+  const integration = resolveCredentialsIntegration(parsedParams.data.id)
   if (!integration) {
     return NextResponse.json({ error: 'Integration not found' }, { status: 404 })
   }
@@ -93,12 +231,19 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
 
   let values: Record<string, unknown> | null
   let updatedAt: Date | null
+  let storedCredentialsUnreadable = false
   try {
     values = await credentialsService.resolve(integration.id, scope)
     updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
   } catch (error) {
-    if (isCredentialsSealedWhileDisabledError(error)) {
+    if (isCredentialsUndecryptableError(error)) {
+      reportUndecryptableCredentials(error, integration.id, scope, { oncePerProcess: true })
+      storedCredentialsUnreadable = true
+      values = null
+      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
+    } else if (isCredentialsSealedWhileDisabledError(error)) {
       reportSealedCredentials(integration.id, auth.tenantId)
+      storedCredentialsUnreadable = true
       values = null
       updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
     } else if (isCredentialsEncryptionUnavailableError(error)) {
@@ -116,6 +261,7 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
     schema,
     credentials,
     secretFieldsConfigured,
+    storedCredentialsUnreadable,
     updatedAt: updatedAt?.toISOString() ?? null,
   })
 }
@@ -136,7 +282,7 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     return NextResponse.json({ error: 'Invalid integration id' }, { status: 400 })
   }
 
-  const integration = getIntegration(parsedParams.data.id)
+  const integration = resolveCredentialsIntegration(parsedParams.data.id)
   if (!integration) {
     return NextResponse.json({ error: 'Integration not found' }, { status: 404 })
   }
@@ -212,13 +358,26 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
 
   try {
     let existing: Record<string, unknown> | null = null
+    let replacedUndecryptable = false
     try {
       existing = await credentialsService.resolve(integration.id, scope)
     } catch (error) {
-      // Nothing to merge against, but the save itself must go through: this is the state the
-      // re-entry is meant to escape from.
-      if (!isCredentialsSealedWhileDisabledError(error)) throw error
-      reportSealedCredentials(integration.id, auth.tenantId)
+      if (isCredentialsUndecryptableError(error)) {
+        if (!isFullCredentialsReplacement(schema, payloadData.credentials, payloadData.unchangedSecretFields)) {
+          reportUndecryptableCredentials(error, integration.id, scope, { oncePerProcess: false })
+          const { t } = await resolveTranslations()
+          return NextResponse.json(
+            { error: t('integrations.credentials.errors.undecryptable'), code: 'CREDENTIALS_UNDECRYPTABLE' },
+            { status: 409 },
+          )
+        }
+        reportUndecryptableCredentials(error, integration.id, scope, { oncePerProcess: true })
+        replacedUndecryptable = true
+      } else if (isCredentialsSealedWhileDisabledError(error)) {
+        reportSealedCredentials(integration.id, auth.tenantId)
+      } else {
+        throw error
+      }
     }
     const credentialsToSave = mergeMaskedSecretCredentials(
       schema,
@@ -227,7 +386,17 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
       payloadData.unchangedSecretFields,
     )
     await credentialsService.save(integration.id, credentialsToSave, scope)
+    if (replacedUndecryptable) reportedUndecryptableReads.delete(undecryptableReportKey(integration.id, scope))
   } catch (error) {
+    if (error instanceof MaskedSecretDestinationChangedError) {
+      getTelemetryRuntime()?.reportError(error, { module: 'integrations', code: 'integrations.masked_secret_destination_changed' })
+      const { t } = await resolveTranslations()
+      const message = t('integrations.credentials.errors.destinationChanged')
+      return NextResponse.json({
+        error: message,
+        details: { fieldErrors: Object.fromEntries(error.fields.map((field) => [field, message])) },
+      }, { status: 422 })
+    }
     if (isCredentialsEncryptionUnavailableError(error)) {
       return NextResponse.json({ error: 'Integration credentials encryption is unavailable' }, { status: 503 })
     }

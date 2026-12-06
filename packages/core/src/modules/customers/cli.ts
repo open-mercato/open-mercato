@@ -1,8 +1,10 @@
+import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { randomUUID } from 'crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
+import { z } from 'zod'
 import { Dictionary, DictionaryEntry, type DictionaryManagerVisibility } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { installCustomEntitiesFromModules } from '@open-mercato/core/modules/entities/lib/install-from-ce'
 import type { CacheStrategy } from '@open-mercato/cache/types'
@@ -13,6 +15,7 @@ import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
 import { buildIndexDocument, type IndexCustomFieldValue } from '@open-mercato/core/modules/query_index/lib/document'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
@@ -33,134 +36,46 @@ import {
   CustomerTag,
 } from './data/entities'
 import { ensureDictionaryEntry } from './commands/shared'
+import { backfillPersonPhoneDigests } from './lib/backfillPersonPhoneDigests'
+import { hashPersonPhoneDigits } from './lib/personPhoneLookup'
 import { recomputeNextInteraction } from './lib/interactionProjection'
+import { backfillCustomerLookupHashes } from './lib/backfillLookupHashes'
 import {
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
   CUSTOMER_INTERACTION_TODO_ADAPTER_SOURCE,
 } from './lib/interactionCompatibility'
 import { CUSTOMER_CUSTOM_FIELD_SETS } from './customFieldDefaults'
+import {
+  ENTITY_STATUS_DEFAULTS,
+  ENTITY_SOURCE_DEFAULTS,
+  ENTITY_LIFECYCLE_STAGE_DEFAULTS,
+  ADDRESS_TYPE_DEFAULTS,
+  ACTIVITY_TYPE_DEFAULTS,
+  INTERACTION_STATUS_DEFAULTS,
+  JOB_TITLE_DEFAULTS,
+  DEAL_STATUS_DEFAULTS,
+  PIPELINE_STAGE_DEFAULTS,
+  INDUSTRY_DEFAULTS,
+  TEMPERATURE_DEFAULTS,
+  PERSON_COMPANY_ROLE_DEFAULTS,
+} from './lib/dictionaryDefaults'
+
+export {
+  DEAL_STATUS_DEFAULTS,
+  PIPELINE_STAGE_DEFAULTS,
+  ENTITY_STATUS_DEFAULTS,
+  ENTITY_LIFECYCLE_STAGE_DEFAULTS,
+  ENTITY_SOURCE_DEFAULTS,
+  INTERACTION_STATUS_DEFAULTS,
+} from './lib/dictionaryDefaults'
 
 type SeedArgs = {
   tenantId: string
   organizationId: string
 }
 
-type DictionaryDefault = {
-  value: string
-  label: string
-  color?: string
-  icon?: string
-}
-
 type CustomFieldValuesPayload = Parameters<DataEngine['setCustomFields']>[0]['values']
 type ProgressBarHandle = ReturnType<typeof createProgressBar>
-
-export const DEAL_STATUS_DEFAULTS: DictionaryDefault[] = [
-  { value: 'open', label: 'Open', color: '#2563eb', icon: 'lucide:circle' },
-  { value: 'closed', label: 'Closed', color: '#6b7280', icon: 'lucide:check-circle' },
-  { value: 'win', label: 'Win', color: '#22c55e', icon: 'lucide:trophy' },
-  { value: 'lost', label: 'Lost', color: '#ef4444', icon: 'lucide:flag' },
-  { value: 'in_progress', label: 'In progress', color: '#f59e0b', icon: 'lucide:activity' },
-]
-
-export const PIPELINE_STAGE_DEFAULTS: DictionaryDefault[] = [
-  { value: 'opportunity', label: 'Opportunity', color: '#38bdf8', icon: 'lucide:target' },
-  { value: 'marketing_qualified_lead', label: 'Marketing Qualified Lead', color: '#a855f7', icon: 'lucide:sparkles' },
-  { value: 'sales_qualified_lead', label: 'Sales Qualified Lead', color: '#f97316', icon: 'lucide:users' },
-  { value: 'offering', label: 'Offering', color: '#22c55e', icon: 'lucide:package' },
-  { value: 'negotiations', label: 'Negotiations', color: '#facc15', icon: 'lucide:handshake' },
-  { value: 'win', label: 'Win', color: '#16a34a', icon: 'lucide:award' },
-  { value: 'lost', label: 'Lost', color: '#ef4444', icon: 'lucide:flag' },
-  { value: 'stalled', label: 'Stalled', color: '#6b7280', icon: 'lucide:alert-circle' },
-]
-
-export const ENTITY_STATUS_DEFAULTS: DictionaryDefault[] = [
-  { value: 'active', label: 'Active', color: '#22c55e', icon: 'lucide:user-check' },
-  { value: 'inactive', label: 'Inactive', color: '#94a3b8', icon: 'lucide:pause-circle' },
-  { value: 'pending', label: 'Pending', color: '#f59e0b', icon: 'lucide:clock' },
-  { value: 'archived', label: 'Archived', color: '#64748b', icon: 'lucide:archive' },
-]
-
-export const ENTITY_LIFECYCLE_STAGE_DEFAULTS: DictionaryDefault[] = [
-  { value: 'lead', label: 'Lead', color: '#3b82f6', icon: 'lucide:sparkles' },
-  { value: 'prospect', label: 'Prospect', color: '#8b5cf6', icon: 'lucide:eye' },
-  { value: 'customer', label: 'Customer', color: '#22c55e', icon: 'lucide:handshake' },
-  { value: 'subscriber', label: 'Subscriber', color: '#10b981', icon: 'lucide:bell' },
-  { value: 'churned', label: 'Churned', color: '#ef4444', icon: 'lucide:user-x' },
-  { value: 'other', label: 'Other', color: '#94a3b8', icon: 'lucide:circle' },
-]
-
-export const ENTITY_SOURCE_DEFAULTS: DictionaryDefault[] = [
-  { value: 'linkedin', label: 'LinkedIn', color: '#0a66c2', icon: 'lucide:linkedin' },
-  { value: 'email', label: 'Email', color: '#3b82f6', icon: 'lucide:mail' },
-  { value: 'web_form', label: 'Web form', color: '#22c55e', icon: 'lucide:globe' },
-  { value: 'referral', label: 'Referral', color: '#8b5cf6', icon: 'lucide:users' },
-  { value: 'customer_referral', label: 'Customer referral', color: '#22c55e', icon: 'lucide:thumbs-up' },
-  { value: 'partner_referral', label: 'Partner referral', color: '#3b82f6', icon: 'lucide:handshake' },
-  { value: 'event', label: 'Conference / Event', color: '#f59e0b', icon: 'lucide:calendar' },
-  { value: 'cold_outreach', label: 'Cold outreach', color: '#94a3b8', icon: 'lucide:phone' },
-  { value: 'facebook', label: 'Facebook', color: '#1877f2', icon: 'lucide:facebook' },
-  { value: 'typeform', label: 'Typeform', color: '#262627', icon: 'lucide:file-text' },
-  { value: 'other', label: 'Other', color: '#64748b', icon: 'lucide:circle' },
-]
-
-const ADDRESS_TYPE_DEFAULTS: DictionaryDefault[] = [
-  { value: 'office', label: 'Office', color: '#3b82f6', icon: 'lucide:building' },
-  { value: 'work', label: 'Work', color: '#6366f1', icon: 'lucide:briefcase' },
-  { value: 'billing', label: 'Billing', color: '#f97316', icon: 'lucide:wallet' },
-  { value: 'shipping', label: 'Shipping', color: '#22c55e', icon: 'lucide:truck' },
-  { value: 'home', label: 'Home', color: '#10b981', icon: 'lucide:map-pin' },
-]
-
-const ACTIVITY_TYPE_DEFAULTS: DictionaryDefault[] = [
-  { value: 'call', label: 'Call', color: '#2563eb', icon: 'lucide:phone-call' },
-  { value: 'email', label: 'Email', color: '#16a34a', icon: 'lucide:mail' },
-  { value: 'event', label: 'Event', color: '#6366f1', icon: 'lucide:calendar' },
-  { value: 'meeting', label: 'Meeting', color: '#f59e0b', icon: 'lucide:users' },
-  { value: 'note', label: 'Note', color: '#a855f7', icon: 'lucide:notebook' },
-  { value: 'task', label: 'Task', color: '#ef4444', icon: 'lucide:check-square' },
-]
-
-export const INTERACTION_STATUS_DEFAULTS: DictionaryDefault[] = [
-  { value: 'planned', label: 'Planned', color: '#2563eb', icon: 'lucide:circle' },
-  { value: 'in_progress', label: 'In progress', color: '#f59e0b', icon: 'lucide:activity' },
-  { value: 'waiting', label: 'Waiting / blocked', color: '#a855f7', icon: 'lucide:pause-circle' },
-  { value: 'done', label: 'Done', color: '#22c55e', icon: 'lucide:check-circle' },
-  { value: 'canceled', label: 'Canceled', color: '#6b7280', icon: 'lucide:x-circle' },
-]
-
-const JOB_TITLE_DEFAULTS: DictionaryDefault[] = [
-  { value: 'Director of Operations', label: 'Director of Operations', color: '#f97316', icon: 'lucide:settings' },
-  { value: 'VP of Partnerships', label: 'VP of Partnerships', color: '#6366f1', icon: 'lucide:users' },
-  { value: 'Founder & Principal', label: 'Founder & Principal', color: '#ec4899', icon: 'lucide:star' },
-  { value: 'Senior Project Manager', label: 'Senior Project Manager', color: '#0ea5e9', icon: 'lucide:clipboard-list' },
-  { value: 'Chief Revenue Officer', label: 'Chief Revenue Officer', color: '#8b5cf6', icon: 'lucide:bar-chart-3' },
-  { value: 'Director of Retail Partnerships', label: 'Director of Retail Partnerships', color: '#f59e0b', icon: 'lucide:shopping-bag' },
-]
-
-const INDUSTRY_DEFAULTS: DictionaryDefault[] = [
-  { value: 'Renewable Energy', label: 'Renewable Energy' },
-  { value: 'Software', label: 'Software' },
-  { value: 'Interior Design', label: 'Interior Design' },
-  { value: 'SaaS', label: 'SaaS' },
-  { value: 'E-commerce', label: 'E-commerce' },
-  { value: 'Healthcare', label: 'Healthcare' },
-  { value: 'Manufacturing', label: 'Manufacturing' },
-  { value: 'Logistics', label: 'Logistics' },
-  { value: 'Financial Services', label: 'Financial Services' },
-  { value: 'Retail', label: 'Retail' },
-  { value: 'Hospitality', label: 'Hospitality' },
-  { value: 'Energy', label: 'Energy' },
-  { value: 'Media', label: 'Media' },
-]
-
-const TEMPERATURE_DEFAULTS: DictionaryDefault[] = [
-  { value: 'hot', label: 'Hot', color: '#ef4444', icon: 'lucide:flame' },
-  { value: 'high', label: 'High', color: '#f59e0b', icon: 'lucide:trending-up' },
-  { value: 'medium', label: 'Medium', color: '#8b5cf6', icon: 'lucide:sparkles' },
-  { value: 'low', label: 'Low', color: '#64748b', icon: 'lucide:clock' },
-  { value: 'cold', label: 'Cold', color: '#94a3b8', icon: 'lucide:snowflake' },
-]
 
 const CUSTOM_TAG_SEED_DEFAULTS = [
   { value: 'architecture', label: 'architecture' },
@@ -177,15 +92,6 @@ const CUSTOM_TAG_SEED_DEFAULTS = [
   { value: 'strategic-account', label: 'strategic-account' },
   { value: 'reference-customer', label: 'reference-customer' },
   { value: 'case-study-candidate', label: 'case-study-candidate' },
-]
-
-const PERSON_COMPANY_ROLE_DEFAULTS = [
-  { value: 'decision_maker', label: 'Decision maker', color: '#f59e0b', icon: 'lucide:crown' },
-  { value: 'influencer', label: 'Influencer', color: '#8b5cf6', icon: 'lucide:sparkles' },
-  { value: 'budget_holder', label: 'Budget holder', color: '#3b82f6', icon: 'lucide:wallet' },
-  { value: 'technical_evaluator', label: 'Technical evaluator', color: '#22c55e', icon: 'lucide:wrench' },
-  { value: 'primary_contact', label: 'Primary contact', color: '#0ea5e9', icon: 'lucide:star' },
-  { value: 'end_user', label: 'End user', color: '#64748b', icon: 'lucide:user' },
 ]
 
 const PRIORITY_CURRENCIES = ['EUR', 'USD', 'GBP', 'PLN']
@@ -1095,18 +1001,7 @@ type StressTestOptions = {
 }
 
 function parseArgs(rest: string[]): Record<string, string> {
-  const args: Record<string, string> = {}
-  for (let i = 0; i < rest.length; i += 1) {
-    const part = rest[i]
-    if (!part?.startsWith('--')) continue
-    const [keyRaw, valueRaw] = part.slice(2).split('=')
-    if (keyRaw) {
-      if (valueRaw !== undefined) args[keyRaw] = valueRaw
-      else if (i + 1 < rest.length && !rest[i + 1].startsWith('--')) args[keyRaw] = rest[i + 1]
-      else args[keyRaw] = 'true'
-    }
-  }
-  return args
+  return parseModuleCliOptions(rest, { flagValue: 'true', skipEmptyKeys: true, consumeEmptyValues: true, advancePastValue: false })
 }
 
 async function seedCustomerDictionaries(em: EntityManager, { tenantId, organizationId }: SeedArgs) {
@@ -2205,6 +2100,7 @@ async function seedCustomerStressTest(
     owner_user_id: string | null
     primary_email: string | null
     primary_phone: string | null
+    primary_phone_digits_hash?: string | null
     status: string | null
     lifecycle_stage: string | null
     source: string | null
@@ -2482,6 +2378,7 @@ async function seedCustomerStressTest(
     const email = `${emailHandle}.${sequence}@${STRESS_TEST_EMAIL_DOMAIN}`
     const timezone = randomChoice(STRESS_TEST_TIMEZONES)
     const personEntityId = randomUUID()
+    const primaryPhone = buildPhone(sequence)
     const personEntityRow: CustomerEntityRow = {
       id: personEntityId,
       organization_id: organizationId,
@@ -2491,7 +2388,8 @@ async function seedCustomerStressTest(
       description: `Stress test contact #${sequence}`,
       owner_user_id: null,
       primary_email: email,
-      primary_phone: buildPhone(sequence),
+      primary_phone: primaryPhone,
+      primary_phone_digits_hash: hashPersonPhoneDigits(primaryPhone, organizationId),
       status: companyRecord.status,
       lifecycle_stage: companyRecord.lifecycleStage,
       source: companyRecord.source,
@@ -2679,7 +2577,6 @@ async function seedCustomerStressTest(
   return { created: toCreate, existing: existingPersons }
 }
 
-
 const STRESS_TEST_REQUIRED_COLUMNS: Record<string, readonly string[]> = {
   customer_entities: [
     'id',
@@ -2827,6 +2724,7 @@ async function warnIfStressTestSchemaChanged(db: Kysely<any>) {
 }
 
 const seedDictionaries: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'seed-dictionaries',
   async run(rest) {
     const args = parseArgs(rest)
@@ -2848,6 +2746,7 @@ const seedDictionaries: ModuleCli = {
 }
 
 const seedExamples: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'seed-examples',
   async run(rest) {
     const args = parseArgs(rest)
@@ -2871,6 +2770,7 @@ const seedExamples: ModuleCli = {
 }
 
 const seedStressTest: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'seed-stresstest',
   async run(rest) {
     const args = parseArgs(rest)
@@ -3229,6 +3129,7 @@ async function backfillInteractions(
 }
 
 const interactionsBackfill: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'interactions:backfill',
   async run(rest) {
     const args = parseArgs(rest)
@@ -3254,7 +3155,84 @@ const interactionsBackfill: ModuleCli = {
   },
 }
 
-const customersCliCommands = [seedDictionaries, seedExamples, seedStressTest, interactionsBackfill]
+const phoneDigestBackfill: ModuleCli = {
+  command: 'phone-digests:backfill',
+  async run(rest) {
+    const options = z.strictObject({
+      tenant: z.uuid(),
+      org: z.uuid(),
+      'dry-run': z.string().optional(),
+    }).safeParse(parseArgs(rest))
+    if (!options.success) {
+      throw new Error('[internal] Usage: mercato customers phone-digests:backfill --tenant <uuid> --org <uuid> [--dry-run]')
+    }
+
+    const dryRunToken = options.data['dry-run']
+    const dryRun = dryRunToken === undefined ? false : parseBooleanToken(dryRunToken)
+    if (dryRun === null) {
+      throw new Error('[internal] Invalid value for --dry-run. Use true or false')
+    }
+
+    const container = await createRequestContainer()
+    const em = container.resolve('em') as EntityManager
+    const encryption = container.resolve<TenantDataEncryptionService>('tenantEncryptionService')
+    const stats = await backfillPersonPhoneDigests(em, encryption, {
+      tenantId: options.data.tenant,
+      organizationId: options.data.org,
+      dryRun,
+    })
+    console.log('[phone-digests:backfill]', { dryRun, ...stats })
+  },
+}
+
+const lookupHashBackfillOptions = z.strictObject({
+  'tenant-id': z.uuid().optional(),
+  'organization-id': z.uuid().optional(),
+  'dry-run': z.literal(true).optional(),
+})
+
+const lookupHashBackfillUsage = 'mercato customers lookup-hashes:backfill [--tenant-id <uuid>] [--organization-id <uuid>] [--dry-run]'
+
+const lookupHashBackfill: ModuleCli = {
+  command: 'lookup-hashes:backfill',
+  help: lookupHashBackfillUsage,
+  async run(rest) {
+    const result = lookupHashBackfillOptions.safeParse(parseModuleCliOptions(rest))
+    if (!result.success) throw new Error(`Usage: ${lookupHashBackfillUsage}`)
+
+    const { resolve } = await createRequestContainer()
+    const dryRun = result.data['dry-run'] === true
+    const complete = await backfillCustomerLookupHashes(
+      resolve<EntityManager>('em'),
+      resolve<TenantDataEncryptionService>('tenantEncryptionService'),
+      {
+        tenantId: result.data['tenant-id'],
+        organizationId: result.data['organization-id'],
+        dryRun,
+      },
+      (report) => {
+        const scope = `tenant=${report.tenantId} organization=${report.organizationId} field=${report.field}`
+        switch (report.status) {
+          case 'unprotected-field':
+            console.log(`[lookup-hashes] ${scope}: skipped, field has no active encryption rule.`)
+            break
+          case 'unreconciled-map':
+            console.warn(`[lookup-hashes] ${scope}: reconcile the encryption map before retrying.`)
+            break
+          case 'no-pepper':
+            console.warn(`[lookup-hashes] ${scope}: configure LOOKUP_HASH_PEPPER before retrying.`)
+            break
+          case 'processed':
+            console.log(`[lookup-hashes] ${scope}: ${report.changed} ${dryRun ? 'to update' : 'updated'}, ${report.undecryptable} undecryptable, ${report.concurrentChanges} concurrent changes.`)
+            break
+        }
+      },
+    )
+    if (!complete) throw new Error('CRM lookup hash backfill was incomplete. Resolve the reported scope issues and retry.')
+  },
+}
+
+const customersCliCommands = [seedDictionaries, seedExamples, seedStressTest, interactionsBackfill, phoneDigestBackfill, lookupHashBackfill]
 
 export default customersCliCommands
 export async function ensureCustomerCustomFieldDefinitions(

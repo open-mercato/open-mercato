@@ -26,6 +26,12 @@ jest.mock('../../logger', () => {
   return { createLogger: () => logger }
 })
 
+const reportErrorMock = jest.fn()
+
+jest.mock('../../telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportErrorMock(...args) }),
+}))
+
 const createBootstrapMock = jest.fn(() => () => {})
 
 jest.mock(
@@ -42,20 +48,33 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { createLogger } from '../../logger'
+import { BOOTSTRAP_REGISTRATIONS_FAILED_KEY, didBootstrapRegistrationsFail } from '../bootstrapRegistrations'
 import { bootstrapFromAppRoot } from '../dynamicLoader'
 
 const mockedLogger = createLogger('shared') as unknown as {
   debug: jest.Mock
+  warn: jest.Mock
   error: jest.Mock
 }
 
 const APP_DI_CALL_COUNTER_KEY = '__omTestAppDiRegisterCalls__'
+const BOOTSTRAP_REGISTRATION_CALL_COUNTER_KEY = '__omTestBootstrapRegistrationCalls__'
 
 const GENERATED_MODULES: Record<string, { ts: string; compiled: string }> = {
   'entities.ids.generated': { ts: 'export const E = {}', compiled: 'module.exports = { E: {} }' },
   'modules.cli.generated': { ts: 'export const modules = []', compiled: 'module.exports = { modules: [] }' },
   'entities.generated': { ts: 'export const entities = []', compiled: 'module.exports = { entities: [] }' },
   'di.generated': { ts: 'export const diRegistrars = []', compiled: 'module.exports = { diRegistrars: [] }' },
+  'bootstrap-registrations.generated': {
+    ts: 'export function runBootstrapRegistrations() {}',
+    compiled: [
+      'module.exports = {',
+      '  runBootstrapRegistrations: () => {',
+      `    globalThis['${BOOTSTRAP_REGISTRATION_CALL_COUNTER_KEY}'] = (globalThis['${BOOTSTRAP_REGISTRATION_CALL_COUNTER_KEY}'] ?? 0) + 1`,
+      '  },',
+      '}',
+    ].join('\n'),
+  },
 }
 
 const APP_TSCONFIG = JSON.stringify({
@@ -153,7 +172,68 @@ describe('bootstrapFromAppRoot — app-level DI reaches worker/CLI processes', (
     createBootstrapMock.mockClear()
     mockedLogger.debug.mockClear()
     mockedLogger.error.mockClear()
+    mockedLogger.warn.mockClear()
     delete (globalThis as Record<string, unknown>)[APP_DI_CALL_COUNTER_KEY]
+    delete (globalThis as Record<string, unknown>)[BOOTSTRAP_REGISTRATION_CALL_COUNTER_KEY]
+    delete (globalThis as Record<string, unknown>)[BOOTSTRAP_REGISTRATIONS_FAILED_KEY]
+    reportErrorMock.mockClear()
+  })
+
+  it('flags and reports the failure when the generated registrations cannot load', async () => {
+    const appRoot = createAppRoot(null)
+    const generatedDir = path.join(appRoot, '.mercato', 'generated')
+    writeCompiledPair(
+      appRoot,
+      path.join(generatedDir, 'bootstrap-registrations.generated.ts'),
+      path.join(generatedDir, 'bootstrap-registrations.generated.mjs'),
+      { ts: 'export function runBootstrapRegistrations() {}', compiled: "throw new Error('broken module')" },
+    )
+
+    await expect(bootstrapFromAppRoot(appRoot)).resolves.toBeDefined()
+
+    expect(didBootstrapRegistrationsFail()).toBe(true)
+    expect(reportErrorMock).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ code: 'shared.bootstrap_registrations_load_failed' }),
+    )
+  })
+
+  it('flags missing generated registrations without reporting an error, and still bootstraps', async () => {
+    const appRoot = createAppRoot(null)
+    fs.rmSync(path.join(appRoot, '.mercato', 'generated', 'bootstrap-registrations.generated.ts'))
+
+    await expect(bootstrapFromAppRoot(appRoot)).resolves.toBeDefined()
+
+    expect(didBootstrapRegistrationsFail()).toBe(true)
+    expect(createBootstrapMock).toHaveBeenCalledTimes(1)
+    expect(mockedLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('bootstrap registrations are missing'),
+      expect.objectContaining({ file: 'bootstrap-registrations.generated.ts' }),
+    )
+    expect(mockedLogger.error).not.toHaveBeenCalled()
+    expect(reportErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('does not flag a failure when the generated registrations load', async () => {
+    const appRoot = createAppRoot(null)
+
+    await bootstrapFromAppRoot(appRoot)
+
+    expect(didBootstrapRegistrationsFail()).toBe(false)
+  })
+
+  it('runs generated registrations for worker and CLI processes (#7980)', async () => {
+    const appRoot = createAppRoot(null)
+
+    createBootstrapMock.mockImplementationOnce(() => {
+      expect((globalThis as Record<string, unknown>)[BOOTSTRAP_REGISTRATION_CALL_COUNTER_KEY]).toBe(1)
+      return () => {}
+    })
+
+    await bootstrapFromAppRoot(appRoot)
+
+    expect((globalThis as Record<string, unknown>)[BOOTSTRAP_REGISTRATION_CALL_COUNTER_KEY]).toBe(1)
+    expect(mockedLogger.error).not.toHaveBeenCalled()
   })
 
   it('passes the app DI register() from src/di.ts to createBootstrap', async () => {

@@ -5,6 +5,19 @@ import type { RateLimitConfig, RateLimitGlobalConfig, RateLimitStrategy } from '
 const VALID_STRATEGIES: RateLimitStrategy[] = ['memory', 'redis']
 const logger = createLogger('ratelimit').child({ component: 'config' })
 
+/**
+ * Whether rate limiting is switched on, read without validating the rest of the
+ * `RATE_LIMIT_*` configuration, so a deployment that disabled rate limiting on purpose
+ * is recognised even when an unused setting such as `RATE_LIMIT_STRATEGY` is invalid.
+ */
+export function readRateLimitEnabled(): boolean {
+  const integrationTest = parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
+  if (integrationTest) {
+    return process.env.OM_TEST_MODE === '1' && process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled'
+  }
+  return parseBooleanWithDefault(process.env.RATE_LIMIT_ENABLED, true)
+}
+
 export function readRateLimitConfig(): RateLimitGlobalConfig {
   const strategy = (process.env.RATE_LIMIT_STRATEGY ?? 'memory') as RateLimitStrategy
   if (!VALID_STRATEGIES.includes(strategy)) {
@@ -13,18 +26,8 @@ export function readRateLimitConfig(): RateLimitGlobalConfig {
 
   const trustProxyDepth = parseTrustProxyDepth(process.env.RATE_LIMIT_TRUST_PROXY_DEPTH)
 
-  // Integration test runs disable rate limiting globally so suites do not
-  // have to juggle per-endpoint bypass headers or reshape default caps.
-  // The targeted OM_TEST_MODE + OM_TEST_AUTH_RATE_LIMIT_MODE=opt-in escape
-  // hatch (checkAuthRateLimit) still works for suites that explicitly test
-  // rate-limit behavior.
-  const integrationTest = parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
-  const enabled = integrationTest
-    ? false
-    : parseBooleanWithDefault(process.env.RATE_LIMIT_ENABLED, true)
-
   return {
-    enabled,
+    enabled: readRateLimitEnabled(),
     strategy,
     keyPrefix: process.env.RATE_LIMIT_KEY_PREFIX ?? 'rl',
     redisUrl: process.env.REDIS_URL,

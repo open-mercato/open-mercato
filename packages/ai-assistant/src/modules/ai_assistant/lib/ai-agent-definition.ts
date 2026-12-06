@@ -11,6 +11,7 @@ import type {
   ToolChoice,
   ToolSet,
 } from 'ai'
+import type { AiAgentCallSettings } from './agent-call-contract'
 
 export type AiAgentExecutionMode = 'chat' | 'object'
 
@@ -196,6 +197,7 @@ export interface LoopStepRecord {
   /** Model id resolved for this step (relevant when prepareStep swaps models). */
   modelId: string
   toolCalls: Array<{
+    toolCallId?: string
     toolName: string
     args: unknown
     result?: unknown
@@ -239,6 +241,11 @@ export interface LoopTrace {
     | 'abort'
   totalDurationMs: number
   totalUsage: { inputTokens: number; outputTokens: number }
+  /**
+   * Run identifier the turn is persisted under (`ai_agent_runs.id`). Additive;
+   * spec `2026-10-21-chat-run-tracing-and-citations` §2.
+   */
+  runId?: string
 }
 
 export type AiAgentMutationPolicy =
@@ -294,6 +301,20 @@ export interface AiAgentSuggestion {
   prompt: string
 }
 
+export interface AiAgentCitationsConfig {
+  /**
+   * When false, the agent never exposes `meta.cite_sources` and its citing
+   * tools keep the legacy per-call citation emission. Defaults to true.
+   */
+  enabled?: boolean
+  /**
+   * When true (default), a step whose text is non-empty and whose only tool
+   * calls are `meta.cite_sources` ends the turn, so declaring sources costs
+   * no extra model round trip.
+   */
+  stopAfterDeclaration?: boolean
+}
+
 export interface AiAgentTaskPlanConfig {
   /**
    * Enables the optional visible planning helper for this agent. When true,
@@ -304,6 +325,15 @@ export interface AiAgentTaskPlanConfig {
    * other agents can opt in from their agent definition or extension config.
    */
   enabled?: boolean
+}
+
+export interface AiAgentMcpToolConfig {
+  name?: string
+  description?: string
+  inputSchema?: ZodTypeAny
+  toPrompt?: (input: unknown) => string
+  requiredFeatures?: string[]
+  expose?: boolean
 }
 
 export interface AiAgentDefinition {
@@ -378,7 +408,10 @@ export interface AiAgentDefinition {
    * `baseUrl`, `loopBudget`) and the per-tenant settings override stored in
    * `ai_agent_runtime_overrides` are both suppressed. Steps 1 and 3 of the
    * model-factory resolution chain are skipped for this agent, and the
-   * `loopBudget` query parameter is ignored by the chat dispatcher.
+   * `loopBudget` query parameter is ignored by the chat dispatcher. Per-call
+   * `callSettings` passed to `runAiAgentText` / `runAiAgentObject` are
+   * rejected with `AgentPolicyError` code `runtime_override_disabled`; the
+   * agent's own `modelSettings` still apply.
    *
    * Default is `true` (permissive). Agents that pin a specific model for
    * correctness reasons (e.g. a structured-output agent whose JSON-mode schema
@@ -400,6 +433,8 @@ export interface AiAgentDefinition {
   acceptedMediaTypes?: AiAgentAcceptedMediaType[]
   requiredFeatures?: string[]
   taskPlan?: AiAgentTaskPlanConfig
+  /** Grounded answer sources (spec `2026-12-03-ai-answer-sources-from-record-reads`). */
+  citations?: AiAgentCitationsConfig
   uiParts?: string[]
   readOnly?: boolean
   mutationPolicy?: AiAgentMutationPolicy
@@ -435,6 +470,29 @@ export interface AiAgentDefinition {
   keywords?: string[]
   domain?: string
   dataCapabilities?: AiAgentDataCapabilities
+  /**
+   * Optional author-declared agent version, recorded on run traces so a past
+   * answer can be tied to the definition that produced it.
+   *
+   * Spec `2026-10-21-chat-run-tracing-and-citations` §6.
+   */
+  version?: string
+  /**
+   * Agent-level default model call settings (temperature, topP, ...).
+   * Call-time `callSettings` win key by key; provider defaults apply to
+   * anything left unset.
+   *
+   * Spec `2026-10-21-chat-run-tracing-and-citations` §6.
+   */
+  modelSettings?: AiAgentCallSettings
+  /**
+   * Publishes this object-mode agent as one tool (chat, MCP, `/tools/execute`).
+   * Valid only with `executionMode: 'object'` and `output`; the tool loader
+   * rejects other declarations with a logged error.
+   *
+   * Spec `2026-10-21-mcp-tool-exposure-parity-and-audit` §4 Form A.
+   */
+  mcpTool?: AiAgentMcpToolConfig
 }
 
 export interface AiAgentExtension {

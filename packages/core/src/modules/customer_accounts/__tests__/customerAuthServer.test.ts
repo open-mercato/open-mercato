@@ -65,6 +65,10 @@ describe('getCustomerAuthFromCookies — session claim binding', () => {
     })
     findOneWithDecryption.mockResolvedValue({
       id: userId,
+      tenantId,
+      organizationId,
+      customerEntityId: null,
+      personEntityId: null,
       sessionsRevokedAt: null,
       deletedAt: null,
       isActive: true,
@@ -76,6 +80,39 @@ describe('getCustomerAuthFromCookies — session claim binding', () => {
       deletedAt: null,
       expiresAt: new Date(Date.now() + 60 * 60 * 1000),
     })
+  })
+
+  it('reports unavailable identity storage separately while preserving the legacy null result', async () => {
+    const { resolveCustomerAuthFromCookiesDetailed } = await import('../lib/customerAuthServer')
+    setCustomerCookie(signCustomerToken())
+    findActiveSessionForClaims.mockRejectedValue(new Error('[internal] identity store unavailable'))
+    expect(await resolveCustomerAuthFromCookiesDetailed()).toEqual({ auth: null, status: 'error' })
+    expect(await getCustomerAuthFromCookies()).toBeNull()
+  })
+
+  it('accepts a post-reset session within the same JWT second', async () => {
+    const second = Math.floor(Date.now() / 1000)
+    findOneWithDecryption.mockResolvedValueOnce({
+      id: userId, tenantId, organizationId, customerEntityId: null, personEntityId: null,
+      sessionsRevokedAt: new Date(second * 1000 + 100), deletedAt: null, isActive: true,
+    })
+    findActiveSessionForClaims.mockResolvedValueOnce({ id: sessionId, createdAt: new Date(second * 1000 + 200) })
+    setCustomerCookie(signCustomerToken({ iat: second }))
+
+    await expect(getCustomerAuthFromCookies()).resolves.toMatchObject({ sub: userId, sid: sessionId })
+  })
+
+  it('rejects a pre-reset session even if the JWT was refreshed later', async () => {
+    const second = Math.floor(Date.now() / 1000)
+    findOneWithDecryption.mockResolvedValueOnce({
+      id: userId, tenantId, organizationId, customerEntityId: null, personEntityId: null,
+      sessionsRevokedAt: new Date(second * 1000 + 100), deletedAt: null, isActive: true,
+    })
+    findActiveSessionForClaims.mockResolvedValueOnce({ id: sessionId, createdAt: new Date(second * 1000 - 100) })
+    setCustomerCookie(signCustomerToken({ iat: second + 1 }))
+
+    await expect(getCustomerAuthFromCookies()).resolves.toBeNull()
+    expect(loadAcl).not.toHaveBeenCalled()
   })
 
   it('binds cookie authentication to the session owner and scope', async () => {
@@ -104,5 +141,46 @@ describe('getCustomerAuthFromCookies — session claim binding', () => {
       tenantId,
       organizationId,
     })
+  })
+
+  it('re-derives customerEntityId/personEntityId from the DB record, not the token (#2244)', async () => {
+    const dbCustomerEntityId = 'dbdbdbdb-dbdb-4dbd-8dbd-dbdbdbdbdbdb'
+    findOneWithDecryption.mockResolvedValueOnce({
+      id: userId,
+      tenantId,
+      organizationId,
+      customerEntityId: dbCustomerEntityId,
+      personEntityId: null,
+      sessionsRevokedAt: null,
+      deletedAt: null,
+      isActive: true,
+    })
+    const forgedCustomerEntityId = 'fafafafa-fafa-4afa-8afa-fafafafafafa'
+    setCustomerCookie(signCustomerToken({ customerEntityId: forgedCustomerEntityId }))
+
+    const result = await getCustomerAuthFromCookies()
+
+    expect(result).not.toBeNull()
+    expect(result!.customerEntityId).toBe(dbCustomerEntityId)
+    expect(result!.customerEntityId).not.toBe(forgedCustomerEntityId)
+  })
+
+  it.each(['tenantId', 'organizationId'] as const)('rejects a token whose %s no longer matches the persisted record (#2244)', async (field) => {
+    findOneWithDecryption.mockResolvedValueOnce({
+      id: userId,
+      tenantId,
+      organizationId,
+      [field]: 'ssssssss-ssss-4sss-8sss-ssssssssssss',
+      customerEntityId: null,
+      personEntityId: null,
+      sessionsRevokedAt: null,
+      deletedAt: null,
+      isActive: true,
+    })
+    setCustomerCookie(signCustomerToken())
+
+    await expect(getCustomerAuthFromCookies()).resolves.toBeNull()
+    expect(loadAcl).not.toHaveBeenCalled()
+    expect(getEffectiveFeatures).not.toHaveBeenCalled()
   })
 })

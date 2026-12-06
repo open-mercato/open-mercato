@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import test from 'node:test'
+import vm from 'node:vm'
+import { parse } from 'yaml'
 
 const packagePreviewWorkflowPath = path.resolve('.github/workflows/package-previews.yml')
 const npmSnapshotPreviewWorkflowPath = path.resolve('.github/workflows/npm-snapshot-preview.yml')
@@ -83,23 +85,185 @@ test('npm snapshot previews preserve PR canary behavior behind manual dispatch',
   assert.doesNotMatch(workflow, /issue_number: context\.issue\.number/)
 })
 
-test('published standalone lanes verify the disabled baseline before activating TC-EXAMPLE-016', () => {
-  for (const workflowPath of [snapshotWorkflowPath, npmSnapshotPreviewWorkflowPath]) {
-    assertStandaloneExampleActivationLane(readText(workflowPath))
-  }
+test('npm snapshot credentials are isolated behind the preview environment', () => {
+  const workflow = parse(readText(npmSnapshotPreviewWorkflowPath))
+  const snapshot = workflow.jobs.snapshot
+  const checkoutIndex = snapshot.steps.findIndex((step) => step.uses?.startsWith('actions/checkout@'))
+  const approvalIndex = snapshot.steps.findIndex((step) => step.name === 'Verify independent preview approval')
+
+  assert.equal(snapshot.environment, 'npm-preview')
+  assert.equal(snapshot.permissions.actions, 'read')
+  assert.equal(snapshot.env.YARN_NPM_AUTH_TOKEN, '${{ secrets.NPM_PREVIEW_TOKEN }}')
+  assert.ok(approvalIndex >= 0 && approvalIndex < checkoutIndex)
+  assert.equal(snapshot.steps[approvalIndex].env.PR_AUTHOR_ID, '${{ needs.resolve-pr.outputs.author_id }}')
+  assert.equal(snapshot.steps[approvalIndex].env.TRIGGERING_ACTOR, '${{ github.triggering_actor }}')
+  assert.equal(snapshot.steps[approvalIndex].env.RUN_ATTEMPT, '${{ github.run_attempt }}')
+  assert.equal(snapshot.steps[checkoutIndex].with.ref, '${{ needs.resolve-pr.outputs.head_sha }}')
+  assert.equal(workflow.jobs['resolve-pr'].outputs.author_id, '${{ steps.pr.outputs.author_id }}')
+  assert.match(workflow.jobs['resolve-pr'].steps[0].with.script, /core\.setOutput\('author_id', String\(pr\.user\.id\)\)/)
+
+  const authentication = snapshot.steps.find((step) => step.name === 'Configure npm authentication')
+  assert.equal(authentication.env.NPM_TOKEN, '${{ secrets.NPM_PREVIEW_TOKEN }}')
+  assert.match(authentication.run, /test -n "\$NPM_TOKEN"/)
+  assert.deepEqual([...readText(npmSnapshotPreviewWorkflowPath).matchAll(/secrets\.(\w+)/g)].map((match) => match[1]), [
+    'NPM_PREVIEW_TOKEN',
+    'NPM_PREVIEW_TOKEN',
+  ])
+  assert.equal(workflow.jobs['resolve-pr'].env, undefined)
+  assert.deepEqual(workflow.jobs['standalone-integration'].env, {
+    NPM_PROPAGATION_VERSION: '${{ needs.snapshot.outputs.snapshot_version }}',
+  })
 })
+
+test('npm snapshot approval rejects self approval and fails closed before PR checkout', async () => {
+  const workflow = parse(readText(npmSnapshotPreviewWorkflowPath))
+  const script = workflow.jobs.snapshot.steps.find((step) => step.name === 'Verify independent preview approval')?.with.script
+  assert.equal(typeof script, 'string')
+  const review = (login = 'reviewer', id = 4, environment = 'npm-preview', state = 'approved') => ({
+    user: { login, id },
+    environments: [{ name: environment }],
+    state,
+  })
+  const scenarios = [
+    { name: 'independent reviewer', reviews: [review()], approved: true },
+    { name: 'no approval or bypass', reviews: [] },
+    { name: 'PR author', reviews: [review('author', 1)] },
+    { name: 'dispatcher', reviews: [review('DISPATCHER', 2)] },
+    { name: 'rerun actor', reviews: [review('RERUNNER', 3)] },
+    { name: 'production approval', reviews: [review('reviewer', 4, 'production')] },
+    { name: 'rejected approval', reviews: [review('reviewer', 4, 'npm-preview', 'rejected')] },
+    { name: 'old run approval', reviews: [review()], attempt: '2' },
+  ]
+
+  for (const scenario of scenarios) {
+    const failures = []
+    const context = {
+      github: { rest: { actions: { getReviewsForRun: async (request) => {
+        assert.deepEqual(JSON.parse(JSON.stringify(request)), { owner: 'open-mercato', repo: 'open-mercato', run_id: 123 })
+        return { data: scenario.reviews }
+      } } } },
+      context: { repo: { owner: 'open-mercato', repo: 'open-mercato' }, runId: 123, actor: 'dispatcher' },
+      process: { env: { PR_AUTHOR_ID: '1', TRIGGERING_ACTOR: 'rerunner', RUN_ATTEMPT: scenario.attempt ?? '1' } },
+      core: { setFailed: (message) => failures.push(message) },
+    }
+
+    await vm.runInNewContext(`(async () => {${script}\n})()`, context, { timeout: 1000 })
+    assert.equal(failures.length, scenario.approved ? 0 : 1, scenario.name)
+  }
+
+  await assert.rejects(vm.runInNewContext(`(async () => {${script}\n})()`, {
+    github: { rest: { actions: { getReviewsForRun: async () => { throw new Error('API unavailable') } } } },
+    context: { repo: {}, runId: 123, actor: 'dispatcher' },
+    process: { env: { PR_AUTHOR_ID: '1', TRIGGERING_ACTOR: 'rerunner', RUN_ATTEMPT: '1' } },
+    core: { setFailed: () => assert.fail('API errors must abort the step') },
+  }, { timeout: 1000 }), /API unavailable/)
+})
+
+test('published standalone lanes verify the disabled baseline before activating TC-EXAMPLE-016', () => {
+  assertStandaloneExampleActivationLane(readText(npmSnapshotPreviewWorkflowPath))
+  assert.match(readText(snapshotWorkflowPath), /scripts\/ci\/standalone-integration\.mjs/)
+  const runner = readText(path.resolve('scripts/ci/standalone-integration.mjs'))
+  const baselineIndex = runner.indexOf("run('yarn', ['generate']")
+  const activationIndex = runner.indexOf('scripts/prepare-standalone-example-integration.ts')
+  const activatedGenerationIndex = runner.indexOf("run('yarn', ['generate']", baselineIndex + 1)
+  const buildIndex = runner.indexOf("run('yarn', ['build']")
+  const startIndex = runner.indexOf('await startServer()')
+  const testIndex = runner.indexOf("run('yarn', ['test:integration'")
+  assert.ok(baselineIndex >= 0 && baselineIndex < activationIndex)
+  assert.ok(activationIndex < activatedGenerationIndex && activatedGenerationIndex < buildIndex)
+  assert.ok(buildIndex < startIndex && startIndex < testIndex)
+})
+
+function standaloneEnvironmentSource() {
+  return readText(path.resolve('scripts/lib/standalone-integration-env.mjs'))
+}
+
+function standaloneRunnerStep(workflow) {
+  return workflow.jobs['standalone-integration'].steps.find(
+    (step) => step.run?.includes('scripts/ci/standalone-integration.mjs'),
+  )
+}
+
+test('published standalone test processes drain queues when app workers are disabled', () => {
+  const preview = parse(readText(npmSnapshotPreviewWorkflowPath))
+  const previewSteps = preview.jobs['standalone-integration'].steps
+  const previewConfigure = previewSteps.find((step) => step.name === 'Configure standalone app environment')
+  const previewIntegration = previewSteps.find((step) => step.name === 'Run integration tests')
+
+  assert.match(previewConfigure.run, /^AUTO_SPAWN_WORKERS=false$/m, npmSnapshotPreviewWorkflowPath)
+  assert.equal(previewIntegration.env.AUTO_SPAWN_WORKERS, 'false', npmSnapshotPreviewWorkflowPath)
+  assert.equal(previewIntegration.env.OM_TEST_APP_ROOT, '/tmp/standalone-app', npmSnapshotPreviewWorkflowPath)
+
+  const snapshot = parse(readText(snapshotWorkflowPath))
+  assert.ok(standaloneRunnerStep(snapshot), 'snapshot workflow runs the shared standalone lifecycle')
+  const environment = standaloneEnvironmentSource()
+  assert.match(environment, /AUTO_SPAWN_WORKERS: 'false'/)
+  assert.match(environment, /AUTO_SPAWN_SCHEDULER: 'false'/)
+  assert.match(environment, /OM_TEST_APP_ROOT: appDir/)
+  assert.match(environment, /assertStandaloneIntegrationEnvironment\(environment\)/)
+})
+
+for (const workflowPath of [snapshotWorkflowPath, npmSnapshotPreviewWorkflowPath]) {
+  test(`${path.basename(workflowPath)} marks the standalone test process as isolated`, () => {
+    const workflow = parse(readText(workflowPath))
+    const standalone = workflow.jobs['standalone-integration']
+    assert.equal(standalone.services.postgres.env.POSTGRES_DB, 'mercato_test')
+
+    if (workflowPath === snapshotWorkflowPath) {
+      const runner = standaloneRunnerStep(workflow)
+      assert.ok(runner, 'snapshot workflow runs the shared standalone lifecycle')
+      assert.equal(new URL(runner.env.STANDALONE_DATABASE_URL).pathname, '/mercato_test')
+      const environment = standaloneEnvironmentSource()
+      assert.match(environment, /OM_INTEGRATION_TEST: 'true'/)
+      assert.match(environment, /OM_TEST_APP_ROOT: appDir/)
+      assert.match(environment, /DATABASE_URL: databaseUrl/)
+      return
+    }
+
+    const configure = standalone.steps.find((step) => step.name === 'Configure standalone app environment')
+    const integration = standalone.steps.find((step) => step.name === 'Run integration tests')
+
+    assert.match(configure.run, /^OM_INTEGRATION_TEST=true$/m)
+    assert.equal(integration.env.OM_INTEGRATION_TEST, 'true')
+    assert.equal(integration.env.OM_TEST_APP_ROOT, '/tmp/standalone-app')
+    assert.ok(configure.run.includes(`DATABASE_URL=${integration.env.DATABASE_URL}`))
+    assert.equal(new URL(integration.env.DATABASE_URL).pathname, '/mercato_test')
+  })
+}
 
 test('develop snapshot standalone initialization replaces the scaffold database URL', () => {
   const workflow = readText(snapshotWorkflowPath)
-  const configureStart = stepIndex(workflow, 'Configure standalone app environment')
-  const installStart = stepIndex(workflow, 'Install standalone app dependencies')
-  const configureStep = workflow.slice(configureStart, installStart)
-  const appendedEnvironment = configureStep.slice(configureStep.indexOf("cat >> .env"))
+  const runner = readText(path.resolve('scripts/ci/standalone-integration.mjs'))
+  assert.match(workflow, /STANDALONE_DATABASE_URL: postgres:\/\/mercato:secret@localhost:5432\/mercato_test/)
+  assert.match(runner, /process\.env\.STANDALONE_DATABASE_URL/)
+  assert.match(runner, /writeStandaloneIntegrationEnv\(appDir, appEnv\)/)
+  assert.match(runner, /run\('yarn', \['initialize'\], \{ cwd: appDir, env: appEnv \}\)/)
+})
 
-  assert.ok(configureStep.includes(
-    "sed -i 's|^DATABASE_URL=.*$|DATABASE_URL=postgres://mercato:secret@localhost:5432/mercato_test|' .env",
-  ))
-  assert.equal(countOccurrences(appendedEnvironment, 'DATABASE_URL='), 0)
+test('develop snapshot standalone post-publish canary runs on a clean copy and never skips the integration suite', () => {
+  const workflow = readText(snapshotWorkflowPath)
+  const integrationIndex = stepIndex(workflow, 'Run published standalone integration suite')
+  const canaryIndex = stepIndex(workflow, 'Post-publish canary - yarn ci on a clean scaffold (7 GB cap)')
+  assert.ok(integrationIndex < canaryIndex, 'A canary failure must not skip the integration suite')
+  assert.match(workflow.slice(integrationIndex, canaryIndex), /--canary-dir \/tmp\/standalone-app-canary/)
+
+  const runner = readText(path.resolve('scripts/ci/standalone-integration.mjs'))
+  const installIndex = runner.indexOf("await run('yarn', ['install']")
+  const copyIndex = runner.indexOf("await run('cp', ['-a', appDir, canaryDir])")
+  const readyIndex = runner.indexOf('canary-ready=true')
+  const configureIndex = runner.indexOf('writeStandaloneIntegrationEnv(appDir, appEnv)')
+  const enterpriseIndex = runner.indexOf("await run('yarn', ['add',")
+  const activationIndex = runner.indexOf('scripts/prepare-standalone-example-integration.ts')
+  assert.ok(installIndex >= 0 && installIndex < copyIndex)
+  assert.ok(copyIndex < readyIndex && readyIndex < configureIndex)
+  assert.ok(configureIndex < enterpriseIndex && enterpriseIndex < activationIndex)
+
+  const canaryStep = workflow.slice(canaryIndex)
+  assert.match(canaryStep, /if: \$\{\{ !cancelled\(\) && steps\.standalone\.outputs\.canary-ready == 'true' \}\}/)
+  assert.match(canaryStep, /\byarn ci\b/)
+  assert.match(canaryStep, /docker run --rm --memory=7g --memory-swap=7g --cpus=2/)
+  assert.match(canaryStep, /-e CIRCLE_NODE_TOTAL=2\b/, 'Next must start one build worker, as on a real 2-vCPU runner')
+  assert.match(canaryStep, /-w \/tmp\/standalone-app-canary/)
 })
 
 test('standalone example activation helper is executable through the workflow CJS entrypoint', () => {
@@ -115,7 +279,7 @@ test('standalone example activation helper is executable through the workflow CJ
   assert.doesNotMatch(output, /Top-level await is currently not supported/)
   assert.match(activationScript, /EXAMPLE_INTEGRATION_ACTIVATION_ENTRY/)
   assert.match(activationScript, /DESIGN_SYSTEM_ACTIVATION_ENTRY/)
-  assert.equal(countOccurrences(activationScript, 'enableModuleEntry(configPath,'), 2)
+  assert.equal(countOccurrences(activationScript, 'enableModuleEntry(configPath,'), 3)
 })
 
 test('auto publish skill only dispatches pkg.pr.new previews and is tiered as automation', () => {

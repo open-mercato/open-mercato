@@ -4,6 +4,7 @@ import { promises as fs } from "node:fs";
 import type { EntityManager } from "@mikro-orm/postgresql";
 import type { AwilixContainer } from "awilix";
 import { SalesChannel } from "@open-mercato/core/modules/sales/data/entities";
+import { isSalesModuleAvailable } from "../lib/salesModuleAvailability";
 import {
   CatalogOffer,
   CatalogPriceKind,
@@ -59,10 +60,10 @@ async function ensureAttachmentPartition(
   em: EntityManager,
   code: string,
 ): Promise<AttachmentPartition> {
-  let partition = await em.findOne(AttachmentPartition, { code });
+  let partition = await em.findOne(AttachmentPartition, { code, tenantId: null, organizationId: null });
   if (!partition) {
     await ensureDefaultPartitions(em);
-    partition = await em.findOne(AttachmentPartition, { code });
+    partition = await em.findOne(AttachmentPartition, { code, tenantId: null, organizationId: null });
   }
   if (!partition) {
     throw new Error(`Attachment partition "${code}" is not configured.`);
@@ -824,11 +825,20 @@ async function loadPriceKinds(
   return map;
 }
 
+export function listCatalogExampleKeys(): { productHandles: string[]; variantSkus: string[] } {
+  return {
+    productHandles: PRODUCT_SEEDS.map((seed) => seed.handle),
+    variantSkus: PRODUCT_SEEDS.flatMap((seed) => seed.variants.map((variant) => variant.sku)),
+  };
+}
+
 export async function seedCatalogExamples(
   em: EntityManager,
   container: AwilixContainer,
   scope: SeedScope,
 ): Promise<boolean> {
+  if (!isSalesModuleAvailable(em, SalesChannel)) return false;
+
   await ensureFieldsetsAndDefinitions(em, scope);
   await ensureDefaultPartitions(em);
 
@@ -852,7 +862,7 @@ export async function seedCatalogExamples(
   const defaultTaxRateValue = defaultTaxRate?.rate ?? null;
   if (!regularKind || !saleKind) {
     throw new Error(
-      "Missing catalog price kinds; run `mercato catalog seed-price-kinds` first.",
+      "[internal] Catalog price kinds `regular` and `sale` must exist and not be deleted; run `mercato catalog seed-price-kinds` to create missing ones, or restore deleted ones.",
     );
   }
 

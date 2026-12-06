@@ -55,6 +55,12 @@ function createFakeDb(pages: Array<Array<{ id: string }>>) {
       groupBy: () => chain,
       set: () => chain,
       execute: async () => {
+        // `todos` carries `tenant_id` / `organization_id`; the reindexer refuses a
+        // tenant-scoped sweep of a table whose column probe reports no tenant
+        // column, so the probe has to answer with the real shape.
+        if (table === 'information_schema.columns') {
+          return ['id', 'tenant_id', 'organization_id', 'deleted_at'].map((column_name) => ({ column_name }))
+        }
         if (table.startsWith('todos')) {
           baseTableSelects.push(table)
           return remainingPages.shift() ?? []
@@ -135,6 +141,32 @@ describe('reindexEntity write reconciliation (GSM-266)', () => {
     expect(baseTableSelects).toHaveLength(1)
     expect(mockPurgeOrphans).not.toHaveBeenCalled()
     // Still finalized, otherwise the scope stays wedged behind the active-job guard.
+    expect(mockFinalizeJob).toHaveBeenCalledWith(expect.anything(), expect.anything(), { status: 'failed' })
+  })
+
+  it('awaits asynchronous progress callbacks before completing the sweep', async () => {
+    const { em } = makeEm([[{ id: '1' }]])
+    mockUpsertIndexBatch.mockResolvedValue(batchResult({ attempted: 1, written: 1 }))
+    const progress: number[] = []
+    let settled = false
+    const completion = reindexEntity(em, {
+      ...OPTIONS,
+      onProgress: async ({ processed }) => {
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(settled).toBe(false)
+        progress.push(processed)
+      },
+    }).then(() => { settled = true })
+    await completion
+    expect(progress).toEqual([0, 1])
+  })
+
+  it('finalizes the job when an awaited progress callback fails', async () => {
+    const { em } = makeEm([[{ id: '1' }]])
+    await expect(reindexEntity(em, {
+      ...OPTIONS,
+      onProgress: async () => { throw new Error('[internal] progress failed') },
+    })).rejects.toThrow('progress failed')
     expect(mockFinalizeJob).toHaveBeenCalledWith(expect.anything(), expect.anything(), { status: 'failed' })
   })
 
