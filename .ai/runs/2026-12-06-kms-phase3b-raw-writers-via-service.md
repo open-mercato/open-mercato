@@ -38,3 +38,5 @@ The three raw-KMS writers (integration credentials, OAuth grant saves, MCP sessi
 
 - [x] 2.1 Unit tests per 3b.5 (new KmsService per simulated request) — 719f66213a, 13873e66b0
 - [x] 2.2 Spec changelog line
+
+PR: #11799 (https://github.com/open-mercato/open-mercato/pull/11799)
