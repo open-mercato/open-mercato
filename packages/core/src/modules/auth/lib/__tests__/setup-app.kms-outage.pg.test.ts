@@ -138,17 +138,16 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
     expect(decryptWithAesGcm(String(row.email), key!)).toBe(setup.primaryUser.email)
   }, 60_000)
 
-  it('with the env fallback key and Vault down, seals the owner e-mail with the derived key', async () => {
+  it('with the env fallback key and Vault down, refuses under reject and writes no row and no derived key (Phase 3)', async () => {
     process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'setup-fallback-secret'
     vault?.setMode('5xx')
-    const setup = options()
+    const before = await counts()
+    const keysBefore = (vault?.keyIds() ?? []).length
 
-    const result = await setupInitialTenant(orm!.em.fork() as EntityManager, setup)
+    await expect(setupInitialTenant(orm!.em.fork() as EntityManager, options())).rejects.toMatchObject({ status: 503 })
 
-    expect(vault?.keyFor(result.tenantId)).toBeNull()
-    const derived = await createDerivedKeyKmsService('setup-fallback-secret').getTenantDek(result.tenantId)
-    const [row] = await orm!.em.getConnection().execute('select email from users where tenant_id = ?', [result.tenantId])
-    expect(decryptWithAesGcm(String(row.email), derived!.key)).toBe(setup.primaryUser.email)
+    expect(await counts()).toEqual(before)
+    expect((vault?.keyIds() ?? []).length).toBe(keysBefore)
   }, 60_000)
 
   it('runs onTenantCreated inside the pin, so a hook still gets the key after Vault goes down', async () => {

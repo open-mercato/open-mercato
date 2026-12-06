@@ -273,15 +273,14 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
       }))
       expect(rejected.status).toBe(503)
       expect(await rejected.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
-      expect(vault?.keyRequestCount()).toBe(keyRequestsBefore + 2)
+      expect(vault?.keyRequestCount()).toBe(keyRequestsBefore + 1)
       expect(refused.kms.isHealthy()).toBe(true)
     }
     expect(vault?.keyWriteCount()).toBe(keyWritesBefore)
+    vault?.restoreKey(scope.tenantId)
 
     const after = await refused.orm.em.getConnection().execute('select count(*)::int as count from customer_entities where tenant_id = ?', [scope.tenantId])
     expect(Number(after[0].count)).toBe(Number(before[0].count))
-    expect(vault?.keyFor(scope.tenantId)).toBeNull()
-    vault?.restoreKey(scope.tenantId)
     expect(vault?.keyFor(scope.tenantId)).toBe(originalKey)
   }, 60_000)
 })

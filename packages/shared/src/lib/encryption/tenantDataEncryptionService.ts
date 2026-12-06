@@ -639,7 +639,8 @@ export class TenantDataEncryptionService {
 
   /**
    * The strict write key (Proposed Solution 2): a key the process holds (`getHeldCurrentDek`: the
-   * strict map, the KMS cache, the Vault key the KMS held after a read-key listing), then the KMS's
+   * strict map, the KMS cache, the Vault key the KMS held after a read-key listing; a key found outside
+   * the strict map is recorded there, because the KMS may live one request, D55), then the KMS's
    * `resolveTenantWriteDek`, which never yields the env-derived key and sends no request while its
    * breaker is open. A remembered `absent` answers `null` without a request unless `createIfMissing`
    * is set (D66); a successful create replaces it. Concurrent lookups of one key id share one
@@ -647,9 +648,13 @@ export class TenantDataEncryptionService {
    * `strictProvider` service.
    */
   private async lookupStrictWriteDek(keyId: string, createIfMissing: boolean): Promise<TenantDek | null> {
-    const held = this.getHeldCurrentDek(keyId)
-    if (held) return held
     const entry = this.readStrictWriteEntry(keyId)
+    if (entry && 'dek' in entry) return entry.dek
+    const held = this.getHeldCurrentDek(keyId)
+    if (held) {
+      this.strictWriteDeks.set(keyId, { dek: held })
+      return held
+    }
     if (entry && !createIfMissing) {
       debug('🔎 dek.strict.absent-remembered', { tenantId: keyId })
       return null
