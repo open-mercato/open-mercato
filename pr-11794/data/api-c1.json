@@ -1,0 +1,208 @@
+{
+  "c1_full": {
+    "who": "admin@acme.com",
+    "path": "/api/search/search/global?q=Elar%20Dell&limit=10",
+    "status": 200,
+    "count": 1,
+    "allPartial": false,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [
+      "tokens"
+    ],
+    "rows": [
+      "customers:customer_person_profile:cbf5fdaa-5af1-4b91-bc92-2aa9d65020ff tokens score=0.013 title=Elar Dell"
+    ],
+    "error": null
+  },
+  "c1_typo": {
+    "who": "admin@acme.com",
+    "path": "/api/search/search/global?q=Elar%20Dlel&limit=10",
+    "status": 200,
+    "count": 2,
+    "allPartial": true,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [
+      "tokens"
+    ],
+    "rows": [
+      "customers:customer_person_profile:cbf5fdaa-5af1-4b91-bc92-2aa9d65020ff tokens score=0.013 partial title=Elar Dell",
+      "customers:customer_person_profile:d0c2d2f4-cbe5-446f-bffe-c99a64744681 tokens score=0.013 partial title=Elar Kowalski"
+    ],
+    "error": null
+  },
+  "c1_smi": {
+    "who": "admin@acme.com",
+    "path": "/api/search/search/global?q=smi&limit=10",
+    "status": 200,
+    "count": 2,
+    "allPartial": false,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [
+      "tokens"
+    ],
+    "rows": [
+      "customers:customer_person_profile:a6a6bd5a-5bbb-41d9-8817-0b2f9755c6ab tokens score=0.013 title=Nora Smith",
+      "customers:customer_person_profile:b63b2670-a5ea-4d47-a65d-20756a6c1993 tokens score=0.013 title=Zorvex Smith"
+    ],
+    "error": null
+  },
+  "c1_hybrid_full": {
+    "who": "admin@acme.com",
+    "path": "/api/search/search?q=Elar%20Dell&strategies=tokens",
+    "status": 200,
+    "count": 1,
+    "allPartial": false,
+    "strategiesUsed": [
+      "tokens"
+    ],
+    "rows": [
+      "customers:customer_person_profile:cbf5fdaa-5af1-4b91-bc92-2aa9d65020ff tokens score=0.013 title=Elar Dell"
+    ],
+    "error": null
+  },
+  "c1_hybrid_typo": {
+    "who": "admin@acme.com",
+    "path": "/api/search/search?q=Elar%20Dlel&strategies=tokens",
+    "status": 200,
+    "count": 2,
+    "allPartial": true,
+    "strategiesUsed": [
+      "tokens"
+    ],
+    "rows": [
+      "customers:customer_person_profile:cbf5fdaa-5af1-4b91-bc92-2aa9d65020ff tokens score=0.013 partial title=Elar Dell",
+      "customers:customer_person_profile:d0c2d2f4-cbe5-446f-bffe-c99a64744681 tokens score=0.013 partial title=Elar Kowalski"
+    ],
+    "error": null
+  },
+  "c2_admin_zorvex": {
+    "who": "admin@acme.com",
+    "path": "/api/search/search/global?q=Zorvex%20Quillan&limit=10",
+    "status": 200,
+    "count": 1,
+    "allPartial": false,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [
+      "tokens"
+    ],
+    "rows": [
+      "messages:message:7d7ebf26-6978-4984-b33e-7327331983ef tokens score=0.013 title=Zorvex Quillan quarterly note"
+    ],
+    "error": null
+  },
+  "c2_emp_zorvex": {
+    "who": "employee@acme.com",
+    "path": "/api/search/search/global?q=Zorvex%20Quillan&limit=10",
+    "status": 200,
+    "count": 1,
+    "allPartial": true,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [
+      "tokens"
+    ],
+    "rows": [
+      "customers:customer_person_profile:b63b2670-a5ea-4d47-a65d-20756a6c1993 tokens score=0.013 partial title=Zorvex Smith"
+    ],
+    "error": null
+  },
+  "c2_admin_quorrin": {
+    "who": "admin@acme.com",
+    "path": "/api/search/search/global?q=Quorrin%20Vantrel&limit=10",
+    "status": 200,
+    "count": 1,
+    "allPartial": true,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [
+      "tokens"
+    ],
+    "rows": [
+      "customers:customer_person_profile:c7a07431-868d-489c-994c-b031861cb06b tokens score=0.013 partial title=Vantrel Abbot"
+    ],
+    "error": null
+  },
+  "c2_emp_quorrin": {
+    "who": "employee@acme.com",
+    "path": "/api/search/search/global?q=Quorrin%20Vantrel&limit=10",
+    "status": 200,
+    "count": 1,
+    "allPartial": true,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [
+      "tokens"
+    ],
+    "rows": [
+      "customers:customer_person_profile:c7a07431-868d-489c-994c-b031861cb06b tokens score=0.013 partial title=Vantrel Abbot"
+    ],
+    "error": null
+  },
+  "c8_emp_brask_10": {
+    "who": "employee@acme.com",
+    "path": "/api/search/search/global?q=Brask%20Tolmen&limit=10",
+    "status": 200,
+    "count": 0,
+    "allPartial": false,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [],
+    "rows": [],
+    "error": null
+  },
+  "c8_emp_brask_50": {
+    "who": "employee@acme.com",
+    "path": "/api/search/search/global?q=Brask%20Tolmen&limit=50",
+    "status": 200,
+    "count": 1,
+    "allPartial": true,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [
+      "tokens"
+    ],
+    "rows": [
+      "customers:customer_person_profile:1cac95ab-8aa1-4239-b985-b8b4494a99a8 tokens score=0.013 partial title=Brask Hale"
+    ],
+    "error": null
+  },
+  "c8_admin_brask_10": {
+    "who": "admin@acme.com",
+    "path": "/api/search/search/global?q=Brask%20Tolmen&limit=10",
+    "status": 200,
+    "count": 10,
+    "allPartial": false,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [
+      "tokens"
+    ],
+    "rows": [
+      "messages:message:ee52d6fa-d7a9-4de3-bb3f-08db2767b8f8 tokens score=0.013 title=Brask Tolmen memo 5",
+      "messages:message:117a5fa5-49fb-4e16-b1aa-64ed50bbb1d2 tokens score=0.013 title=Brask Tolmen memo 2",
+      "messages:message:16db9993-df40-4557-96f1-e07bbac6b6aa tokens score=0.013 title=Brask Tolmen memo 11",
+      "messages:message:1bf37343-484a-4550-8fae-87e7684fee54 tokens score=0.013 title=Brask Tolmen memo 9",
+      "messages:message:21bcfe2d-556d-4b24-ad1b-73d8b1e0a299 tokens score=0.012 title=Brask Tolmen memo 12",
+      "messages:message:2b517e4f-7b98-4b72-bd2a-3361aac56f6a tokens score=0.012 title=Brask Tolmen memo 7",
+      "messages:message:3d521260-67a9-4f23-bb52-d29240376361 tokens score=0.012 title=Brask Tolmen memo 8",
+      "messages:message:8e453e6a-fbe7-44ad-8fce-1eebba8e19c6 tokens score=0.012 title=Brask Tolmen memo 4",
+      "messages:message:92546cfd-4f4a-4dbd-834e-d8c871d3ef99 tokens score=0.012 title=Brask Tolmen memo 6",
+      "messages:message:931dc92e-f609-4de4-9902-92eef78145ba tokens score=0.011 title=Brask Tolmen memo 10"
+    ],
+    "error": null
+  }
+}
