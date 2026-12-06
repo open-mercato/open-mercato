@@ -10,6 +10,7 @@ import {
 import { decryptWithAesGcm, encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { IntegrationCredentials } from '../../data/entities'
 import {
   buildCredentialsFilter,
@@ -47,6 +48,11 @@ function mockKms(dek: string | null) {
     getTenantDek: jest.fn(async (tenantId: string) => dek ? { tenantId, key: dek, fetchedAt: Date.now() } : null),
     createTenantDek: jest.fn(async (tenantId: string) => dek ? { tenantId, key: dek, fetchedAt: Date.now() } : null),
   })
+}
+
+function forgetProcessWideTenantKey(tenantId: string): void {
+  const kms = { isHealthy: () => false, getTenantDek: async () => null, createTenantDek: async () => null }
+  new TenantDataEncryptionService({} as never, { kms, defaultEncryptionMaps: [] }).invalidateDek(tenantId)
 }
 
 function createMockEntityManager() {
@@ -119,6 +125,7 @@ describe('buildCredentialsFilter (per-user / tenant isolation)', () => {
 describe('integration credentials service encryption', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    forgetProcessWideTenantKey(scope.tenantId)
   })
 
   it('encrypts credentials only with a DEK resolved from KMS', async () => {
@@ -280,6 +287,7 @@ describe('integration credentials with tenant data encryption disabled', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    forgetProcessWideTenantKey(scope.tenantId)
     process.env.TENANT_DATA_ENCRYPTION = 'no'
   })
 
