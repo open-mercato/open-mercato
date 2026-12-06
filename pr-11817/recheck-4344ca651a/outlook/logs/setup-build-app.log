@@ -1,0 +1,309 @@
+▲ Next.js 16.4.5 (Turbopack)
+- Environments: .env
+✓ Running next.config.ts took 1007ms
+- Experiments (use with caution):
+  · optimizePackageImports
+  ⨯ serverMinification
+  ⨯ turbopackMinify
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 33.2s
+  Running TypeScript ...
+  Finished TypeScript in 70s ...
+  Collecting page data using 15 workers ...
+  Generating static pages using 15 workers (0/6) ...
+  Generating static pages using 15 workers (1/6) 
+  Generating static pages using 15 workers (2/6) 
+  Generating static pages using 15 workers (4/6) 
+{"level":40,"time":1796571159931,"pid":47456,"hostname":"kromas.local","name":"shared","component":"i18n-locale-registry","msg":"Replacing an already-registered supported-locales resolver"}
+✓ Generating static pages using 15 workers (6/6) in 870ms
+Turbopack build encountered 6 warnings:
+./apps/mercato/src/modules/example/api/qa-events/route.ts:48:10
+Warning: Dynamic filesystem access causes tracing of the whole project
+  [90m46 |[0m   [36mtry[0m {
+  [90m47 |[0m     [36mconst[0m filePath = getCapturedEventsFilePath()
+[33m[1m>[0m [90m48 |[0m     [36mif[0m (!fs.existsSync(filePath)) [36mreturn[0m []
+  [90m   |[0m          [33m[1m^^^^^^^^^^^^^^^^^^^^^^^[0m
+  [90m49 |[0m     [36mreturn[0m fs.readFileSync(filePath, [32m'utf8'[0m)
+  [90m50 |[0m       .split([32m'\n'[0m)
+  [90m51 |[0m       .map((line) => line.trim())
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: fs.existsSync(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import traces:
+  #1 [App Route]:
+    ./apps/mercato/src/modules/example/api/qa-events/route.ts
+    ./apps/mercato/.mercato/generated/api-routes.generated.ts
+    ./apps/mercato/src/app/api/docs/openapi/route.ts
+
+  #2 [App Route]:
+    ./apps/mercato/src/modules/example/api/qa-events/route.ts
+    ./packages/core/dist/modules/communication_channels/lib/test-seed.js
+    ./packages/core/dist/modules/communication_channels/setup.js
+    ./apps/mercato/.mercato/generated/modules.runtime.generated.ts
+    ./apps/mercato/src/app/api/docs/markdown/route.ts
+
+
+./apps/mercato/src/modules/example/api/qa-events/route.ts:49:12
+Warning: Dynamic filesystem access causes tracing of the whole project
+  [90m47 |[0m     [36mconst[0m filePath = getCapturedEventsFilePath()
+  [90m48 |[0m     [36mif[0m (!fs.existsSync(filePath)) [36mreturn[0m []
+[33m[1m>[0m [90m49 |[0m     [36mreturn[0m fs.readFileSync(filePath, [32m'utf8'[0m)
+  [90m   |[0m            [33m[1m^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^[0m
+  [90m50 |[0m       .split([32m'\n'[0m)
+  [90m51 |[0m       .map((line) => line.trim())
+  [90m52 |[0m       .filter([33mBoolean[0m)
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: fs.readFileSync(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import traces:
+  #1 [App Route]:
+    ./apps/mercato/src/modules/example/api/qa-events/route.ts
+    ./apps/mercato/.mercato/generated/api-routes.generated.ts
+    ./apps/mercato/src/app/api/docs/openapi/route.ts
+
+  #2 [App Route]:
+    ./apps/mercato/src/modules/example/api/qa-events/route.ts
+    ./packages/core/dist/modules/communication_channels/lib/test-seed.js
+    ./packages/core/dist/modules/communication_channels/setup.js
+    ./apps/mercato/.mercato/generated/modules.runtime.generated.ts
+    ./apps/mercato/src/app/api/docs/markdown/route.ts
+
+
+./packages/ai-assistant/dist/modules/ai_assistant/lib/generated-registry-loader.js:181:56
+Warning: Dynamic filesystem access causes tracing of the whole project
+  [90m179 |[0m ... (target) => toSafeJsStringLiteral(runtime === [32m"esm"[0m ? pathToFileURL(target).href : ta...
+  [90m180 |[0m ...= (target) => {
+[33m[1m>[0m [90m181 |[0m ...xistsSync(target) ? target : fs.existsSync(target + [32m".ts"[0m) ? target + [32m".ts"[0m : target;
+  [90m    |[0m                                 [33m[1m^^^^^^^^^^^^^^^^^^^^^^^^^^^^^[0m
+  [90m182 |[0m ...l(candidate);
+  [90m183 |[0m ...
+  [90m184 |[0m ...lativePath) => {
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: fs.existsSync(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import traces:
+  App Route:
+    ./packages/ai-assistant/dist/modules/ai_assistant/lib/generated-registry-loader.js
+    ./packages/ai-assistant/dist/modules/ai_assistant/lib/tool-loader.js
+    ./packages/ai-assistant/dist/modules/ai_assistant/api/ai/actions/[id]/confirm/route.js
+    ./apps/mercato/.mercato/generated/modules.runtime.generated.ts
+    ./apps/mercato/src/app/api/docs/openapi/route.ts
+
+  Server Component:
+    ./packages/ai-assistant/dist/modules/ai_assistant/lib/generated-registry-loader.js
+    ./packages/ai-assistant/dist/modules/ai_assistant/lib/agent-registry.js
+    ./packages/ai-assistant/dist/index.js
+    ./packages/channel-discord/dist/modules/channel_discord/subscribers/ai-auto-reply.js
+    ./apps/mercato/.mercato/generated/modules.app.generated.ts
+    ./apps/mercato/src/app/start/page.tsx
+
+  Instrumentation:
+    ./packages/ai-assistant/dist/modules/ai_assistant/lib/generated-registry-loader.js
+    ./packages/ai-assistant/dist/modules/ai_assistant/lib/agent-registry.js
+    ./packages/ai-assistant/dist/index.js
+    ./packages/channel-discord/dist/modules/channel_discord/subscribers/ai-auto-reply.js
+    ./apps/mercato/.mercato/generated/modules.bootstrap.generated.ts
+    ./apps/mercato/src/bootstrap-common.ts
+    ./apps/mercato/src/bootstrap-api.ts
+    ./apps/mercato/src/instrumentation.ts
+
+
+./packages/core/dist/modules/attachments/lib/storage.js:24:10
+Warning: Dynamic filesystem access causes tracing of the whole project
+  [90m22 |[0m     [36mreturn[0m path.resolve(envPath);
+  [90m23 |[0m   }
+[33m[1m>[0m [90m24 |[0m   [36mreturn[0m path.join(resolveStorageRoot(), code);
+  [90m   |[0m          [33m[1m^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^[0m
+  [90m25 |[0m }
+  [90m26 |[0m [36mfunction[0m sanitizeFileName(fileName) {
+  [90m27 |[0m   [36mif[0m (!fileName) [36mreturn[0m [32m"file"[0m;
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: path.join(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import traces:
+  App Route:
+    ./packages/core/dist/modules/attachments/lib/storage.js
+    ./packages/core/dist/modules/catalog/seed/examples.js
+    ./packages/core/dist/modules/catalog/lib/seeds.js
+    ./packages/core/dist/modules/catalog/setup.js
+    ./apps/mercato/.mercato/generated/modules.runtime.generated.ts
+    ./apps/mercato/src/app/api/docs/openapi/route.ts
+
+  Instrumentation:
+    ./packages/core/dist/modules/attachments/lib/storage.js
+    ./packages/core/dist/modules/sync_excel/lib/upload-storage.js
+    ./packages/core/dist/modules/sync_excel/lib/adapters/customers.js
+    ./packages/core/dist/modules/sync_excel/di.js
+    ./apps/mercato/.mercato/generated/di.generated.ts
+    ./apps/mercato/src/bootstrap-common.ts
+    ./apps/mercato/src/bootstrap-api.ts
+    ./apps/mercato/src/instrumentation.ts
+
+  Server Component:
+    ./packages/core/dist/modules/attachments/lib/storage.js
+    ./packages/core/dist/modules/sync_excel/lib/upload-storage.js
+    ./packages/core/dist/modules/sync_excel/lib/adapters/customers.js
+    ./packages/core/dist/modules/sync_excel/di.js
+    ./apps/mercato/.mercato/generated/di.generated.ts
+    ./apps/mercato/src/bootstrap-common.ts
+    ./apps/mercato/src/bootstrap.ts
+    ./apps/mercato/src/app/start/page.tsx
+
+
+./packages/core/dist/modules/communication_channels/lib/test-seed.js:105:22
+Warning: Dynamic filesystem access causes tracing of the whole project
+  [90m103 |[0m [36masync[0m [36mfunction[0m readTestSeedCapturedMessages() {
+  [90m104 |[0m   [36mconst[0m capturePath = resolveCapturePath();
+[33m[1m>[0m [90m105 |[0m   [36mconst[0m text = [36mawait[0m readFile(capturePath, [32m"utf8"[0m).[36mcatch[0m(() => [32m""[0m);
+  [90m    |[0m                      [33m[1m^^^^^^^^^^^^^^^^^^^^^^^^^^^^^[0m
+  [90m106 |[0m   [36mreturn[0m text.split([35m/\r?\n/[0m).map((line) => line.trim()).filter((line) => line.length > [35m0[0m)...
+  [90m107 |[0m     [36mtry[0m {
+  [90m108 |[0m       [36mreturn[0m [33mJSON[0m.parse(line);
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: fs.readFile(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import traces:
+  App Route:
+    ./packages/core/dist/modules/communication_channels/lib/test-seed.js
+    ./packages/core/dist/modules/communication_channels/setup.js
+    ./apps/mercato/.mercato/generated/modules.runtime.generated.ts
+    ./apps/mercato/src/app/api/docs/openapi/route.ts
+
+  Server Component:
+    ./packages/core/dist/modules/communication_channels/lib/test-seed.js
+    ./packages/core/dist/modules/communication_channels/setup.js
+    ./apps/mercato/.mercato/generated/modules.app.generated.ts
+    ./apps/mercato/src/app/start/page.tsx
+
+  Instrumentation:
+    ./packages/core/dist/modules/communication_channels/lib/test-seed.js
+    ./packages/core/dist/modules/communication_channels/di.js
+    ./apps/mercato/.mercato/generated/di.generated.ts
+    ./apps/mercato/src/bootstrap-common.ts
+    ./apps/mercato/src/bootstrap-api.ts
+    ./apps/mercato/src/instrumentation.ts
+
+
+./packages/queue-provider-local/dist/base-dir.js:5:21
+Warning: Dynamic filesystem access causes tracing of the whole project
+  [90m3 |[0m ...eLocalQueueBaseDir(baseDir) {
+  [90m4 |[0m ...cess = globalThis.process;
+[33m[1m>[0m [90m5 |[0m ...r ?? path.resolve(nodeProcess?.env?.[33mQUEUE_BASE_DIR[0m || [33mDEFAULT_LOCAL_QUEUE_BASE_DIR[0m);
+  [90m  |[0m         [33m[1m^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^[0m
+  [90m6 |[0m ...
+  [90m7 |[0m ...
+  [90m8 |[0m ...ueueBaseDir
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: path.resolve(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import traces:
+  App Route:
+    ./packages/queue-provider-local/dist/base-dir.js
+    ./packages/queue-provider-local/dist/strategy.js
+    ./packages/queue/dist/factory.js
+    ./packages/core/dist/bootstrap.js
+    ./apps/mercato/src/app/api/[...slug]/route.ts
+
+  Instrumentation:
+    ./packages/queue-provider-local/dist/base-dir.js
+    ./packages/queue-provider-local/dist/strategy.js
+    ./packages/queue/dist/factory.js
+    ./packages/core/dist/bootstrap.js
+    ./apps/mercato/src/di.ts
+    ./apps/mercato/src/bootstrap-api.ts
+    ./apps/mercato/src/instrumentation.ts
+
+  Server Component:
+    ./packages/queue-provider-local/dist/base-dir.js
+    ./packages/queue-provider-local/dist/strategy.js
+    ./packages/queue/dist/factory.js
+    ./packages/core/dist/modules/attachments/lib/documentStructure/queue.js
+    ./packages/core/dist/modules/attachments/di.js
+    ./apps/mercato/.mercato/generated/di.generated.ts
+    ./apps/mercato/src/bootstrap-common.ts
+    ./apps/mercato/src/bootstrap.ts
+    ./apps/mercato/src/app/start/page.tsx
+
+  Client Component SSR:
+    ./packages/queue-provider-local/dist/base-dir.js [Client Component SSR]
+    ./packages/queue-provider-local/dist/strategy.js [Client Component SSR]
+    ./packages/queue/dist/factory.js [Client Component SSR]
+    ./packages/core/dist/bootstrap.js [Client Component SSR]
+    ./packages/shared/dist/lib/di/container.js [Client Component SSR]
+    ./packages/core/dist/modules/inbox_ops/lib/messageObjectPreviews.js [Client Component SSR]
+    ./packages/core/dist/modules/inbox_ops/message-objects.js [Client Component SSR]
+    ./apps/mercato/.mercato/generated/messages.client.generated.ts [Client Component SSR]
+    ./apps/mercato/src/components/ClientBootstrap.tsx [Client Component SSR]
+    ./apps/mercato/src/components/AppProviders.tsx [Client Component SSR]
+    ./apps/mercato/src/components/AppProviders.tsx [Server Component]
+    ./apps/mercato/src/app/layout.tsx [Server Component]
+
+
+  Finalizing page optimization ...
+
+Route (app)
+┌ ƒ /
+├ ƒ /_not-found
+├ ƒ /[...slug]
+├ ƒ /api/[...slug]
+├ ƒ /api/auth/login
+├ ƒ /api/dev-runtime/actions/[action]
+├ ƒ /api/dev-runtime/diagnostics
+├ ƒ /api/dev-runtime/logs
+├ ƒ /api/dev-runtime/status
+├ ƒ /api/docs/markdown
+├ ƒ /api/docs/openapi
+├ ƒ /api/healthz
+├ ƒ /backend
+├ ƒ /backend/[...slug]
+├ ƒ /login
+└ ƒ /start
+
+
+ƒ Proxy (Middleware)
+
+ƒ  (Dynamic)  server-rendered on demand
+

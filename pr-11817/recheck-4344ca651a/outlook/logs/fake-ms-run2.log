@@ -1,0 +1,13 @@
+2026-12-06T15:40:13.514Z fake microsoft listening on 58852
+2026-12-06T15:40:21.242Z GET login.microsoftonline.com/organizations/oauth2/v2.0/authorize
+2026-12-06T15:40:21.296Z POST login.microsoftonline.com/organizations/oauth2/v2.0/token
+2026-12-06T15:40:21.296Z    token grant_type=authorization_code tenantSegment=organizations has_code_verifier=true scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+2026-12-06T15:40:21.298Z GET graph.microsoft.com/v1.0/me ?$select auth=ok
+2026-12-06T15:40:27.955Z POST __ctl/add
+2026-12-06T15:40:36.655Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$select auth=ok
+2026-12-06T15:40:36.655Z    delta from=0 returned=1
+2026-12-06T15:40:36.657Z GET graph.microsoft.com/v1.0/me/messages/AAMk-outlook-base-164013/$value auth=ok
+2026-12-06T15:40:48.719Z POST __ctl/add
+2026-12-06T15:46:01.301Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T15:46:01.301Z    delta from=1 returned=1
+2026-12-06T15:46:01.302Z GET graph.microsoft.com/v1.0/me/messages/AAMk-outlook-outage-164013/$value auth=ok

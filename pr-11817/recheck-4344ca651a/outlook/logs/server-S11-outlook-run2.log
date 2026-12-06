@@ -1,0 +1,40 @@
+=== start 2026-12-06T15:40:14Z profile=vault-fallback policy=reject
+{"level":40,"time":1796571618703,"pid":55074,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":40,"time":1796571618704,"pid":55074,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+◇ injected env (0) from .env // tip: ⌘ enable debugging { debug: true }
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running server:start 
+[events] OM_EVENTS_SINGLE_DELIVERY is on (default) but this process auto-spawns no events worker (AUTO_SPAWN_WORKERS=off) and OM_EVENTS_EXTERNAL_WORKER is not set. Persistent subscribers would be skipped inline with nothing to drain the queue, silently dropping notifications, queued emails, and indexing. Running them inline instead, on the caller's request path. Delivery stays exactly-once: the queued job is stamped so an events worker that does drain the queue skips it. To move this work off the request path, run an events worker (`mercato queue worker events`) and set OM_EVENTS_EXTERNAL_WORKER=true, or enable AUTO_SPAWN_WORKERS.
+[server] WARNING: single-instance infrastructure strategies detected in production.
+  - CACHE_STRATEGY=memory (multi-instance-safe: redis)
+  - QUEUE_STRATEGY=local (multi-instance-safe: async)
+  - RATE_LIMIT_STRATEGY=memory (multi-instance-safe: redis)
+[server] Running multiple instances against these strategies will cause duplicate jobs, stale ACLs, and weakened rate limits. Set OM_MULTI_INSTANCE=1 to make this a hard failure once you scale out.
+[server] Starting Open Mercato in production mode...
+▲ Next.js 16.4.5
+- Local:         http://localhost:5094
+- Network:       http://192.168.100.16:5094
+✓ Ready in 76ms
+✓ Running next.config.ts took 30ms
+Tenant data encryption: KMS mode vault+env-fallback
+Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+{"level":30,"time":1796571620538,"pid":55142,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+{"level":40,"time":1796571621174,"pid":55142,"hostname":"kromas.local","name":"communication_channels","component":"oauth-state","context":"startup","startup":true,"cacheStrategy":"memory","msg":"OAuth state single-use protection needs a store shared across replicas. CACHE_STRATEGY=memory is per-process or per-node; multi-replica deployments MUST set CACHE_STRATEGY=redis."}
+{"level":30,"time":1796571624042,"pid":55142,"hostname":"kromas.local","name":"shared","component":"kms","snapshot":"boot-time snapshot; not re-checked while the process runs","msg":"Vault capability check passed: the token can read and create tenant keys under VAULT_KV_PATH"}
+[custom-domain] warm-up skipped: INTERNAL_APP_ORIGIN or DOMAIN_RESOLVE_SECRET is not configured
+{"level":40,"time":1796571991366,"pid":55142,"hostname":"kromas.local","name":"shared","component":"i18n-locale-registry","msg":"Replacing an already-registered supported-locales resolver"}
+{"level":30,"time":1796571993057,"pid":55142,"hostname":"kromas.local","name":"ai_assistant","agentId":"example.todo_assistant","change":"replaced","msg":"Agent changed by override"}
+{"level":30,"time":1796571993306,"pid":55142,"hostname":"kromas.local","name":"ai_assistant","component":"tools","toolCount":2,"msg":"Registered Code Mode tools"}
+{"level":30,"time":1796571993340,"pid":55142,"hostname":"kromas.local","name":"ai_assistant","component":"tools","toolName":"example.get_todo_summary","msg":"Tool replaced by override"}
+{"level":30,"time":1796571993340,"pid":55142,"hostname":"kromas.local","name":"ai_assistant","component":"tools","toolCount":98,"msg":"Registered module-contributed AI tools"}
+{"level":30,"time":1796571993340,"pid":55142,"hostname":"kromas.local","name":"ai_assistant","component":"tools","toolCount":0,"msg":"Registered agent tools"}
+{"level":30,"time":1796571993340,"pid":55142,"hostname":"kromas.local","name":"ai_assistant","component":"tools","routeCount":878,"msg":"Registered API route manifests for API-backed tools"}
+[server] Shutting down...
+[server] Shutting down...
+[server] Shutting down...
+[server] Shutting down...
+⏱️ Done in 389740ms

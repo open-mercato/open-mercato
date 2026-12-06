@@ -1,0 +1,37 @@
+# P3-S11 per-user Outlook/MS365 channel (fake Microsoft), head 4344ca651a
+fake microsoft pid 48781 on :58852
+up after 7s pid 48818
+login b HTTP 200
+## server preload check
+   server group 48818: node pids with ms-preload: 48818 48823 
+## CRM person for the sender (inbound email admission needs a known contact)
+HTTP 201 retry-after=none time=0.171761s  [POST /api/customers/people as b at 15:33:55]
+{"id":"e996592b-983f-4ec7-9571-c56c60cadea1","personId":"92721f97-7102-4a38-9ae5-0024952c927a"}
+## poll-tick schedule row for tenant B (copy of tenant A's module row, 10s)
+7db2becf-8f62-4298-92c3-62bf82aaa4e6|10s|communication-channels-poll-tick
+INSERT 0 1
+## tenant-level Microsoft 365 OAuth client for B (fake client id/secret, tenant 'organizations')
+HTTP 200 retry-after=none time=0.027003s  [PUT /api/integrations/channel_ms365/credentials as b at 15:33:55]
+{"ok":true}
+## OAuth connect as adminb: initiate -> (fake consent) -> callback with code
+   initiate -> authorizeUrl host+path: null, has state: 0, PKCE S256: 0
+   initiate body: {"error":"OAuth is not available","code":"missing_secret"}
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import sys,urllib.parse as u;print(u.parse_qs(u.urlparse(sys.argv[1]).query)['state'][0])
+                                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+KeyError: 'state'
+   fake consent page answer: 200
+   callback -> HTTP 302 redirect=http://localhost:5094/backend/profile/communication-channels?oauth=error&code=<x>&provider=ms365
+ERROR:  invalid input syntax for type uuid: ""
+LINE 1: ... user_id is not null from communication_channels where id=''
+                                                                     ^
+ERROR:  invalid input syntax for type uuid: ""
+LINE 1: ...ials_ref is not null from communication_channels where id=''
+                                                                     ^
+ERROR:  invalid input syntax for type uuid: ""
+LINE 1: ... external_identifier from communication_channels where id=''
+                                                                     ^
+channel  (user_id set: , credentials_ref set: , external_identifier=)
+connect failed, abort
+stopped

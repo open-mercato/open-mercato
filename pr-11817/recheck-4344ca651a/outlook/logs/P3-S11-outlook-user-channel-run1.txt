@@ -1,0 +1,123 @@
+# P3-S11 per-user Outlook/MS365 channel (fake Microsoft), head 4344ca651a
+fake microsoft pid 49393 on :58852
+up after 7s pid 49477
+login b HTTP 200
+## server preload check
+   server group 49477: node pids with ms-preload: 49477 49482 
+## CRM person for the sender (inbound email admission needs a known contact)
+   already exists (earlier aborted attempt)
+## poll-tick schedule row for tenant B (copy of tenant A's module row, 10s)
+   already exists: 7db2becf-8f62-4298-92c3-62bf82aaa4e6|10s
+## tenant-level Microsoft 365 OAuth client for B (fake client id/secret, tenant 'organizations')
+HTTP 200 retry-after=none time=0.052837s  [PUT /api/integrations/channel_ms365/credentials as b at 15:34:28]
+{"ok":true}
+## OAuth connect as adminb: initiate -> (fake consent) -> callback with code
+   initiate -> authorizeUrl host+path: login.microsoftonline.com/organizations/oauth2/v2.0/authorize, has state: 1, PKCE S256: 1
+   fake consent page answer: 200
+   callback -> HTTP 302 redirect=http://localhost:5094/backend/profile?oauth=connected&provider=ms365&channelId=755c2b48-1414-40dc-a994-03637b599937
+channel 755c2b48-1414-40dc-a994-03637b599937 (user_id set: t, credentials_ref set: t, external_identifier=b-outlook@qa.local)
+   poll interval set to 10s (DB)
+   per-user credentials row: channel_ms365 user_scoped=true len=1199
+{"tenant_id":"31c33380-a79c-4a5b-aac6-8c2d49cf846a","vaultKeyExists":true,"credentials":{"stored":"ENVELOPE","opensWith":"vault","ciphertextPrefix":"fsQ+VLdnPFGNT+J3","innerOpensWith":"vault","innerFields":["accessToken","refreshToken","expiresAt","scopes","requestedScopes","email","displayName","tenantId","userId"]}}
+## scheduler + workers (separate processes, preload in each)
+sched pid 49707
+tick pid 49713
+poll pid 49719
+   sched group 49707 node pid 49707: NODE_OPTIONS has ms-preload=1 QA_FAKE_MS=QA_FAKE_MS=http://127.0.0.1:58852
+   sched group 49707 node pid 49722: NODE_OPTIONS has ms-preload=1 QA_FAKE_MS=QA_FAKE_MS=http://127.0.0.1:58852
+   tick group 49713 node pid 49713: NODE_OPTIONS has ms-preload=1 QA_FAKE_MS=QA_FAKE_MS=http://127.0.0.1:58852
+   tick group 49713 node pid 49723: NODE_OPTIONS has ms-preload=1 QA_FAKE_MS=QA_FAKE_MS=http://127.0.0.1:58852
+   poll group 49719 node pid 49719: NODE_OPTIONS has ms-preload=1 QA_FAKE_MS=QA_FAKE_MS=http://127.0.0.1:58852
+   poll group 49719 node pid 49724: NODE_OPTIONS has ms-preload=1 QA_FAKE_MS=QA_FAKE_MS=http://127.0.0.1:58852
+## baseline (Vault up): fake mail outlook-base, no manual poll
+{"id":"AAMk-outlook-base-163418","count":1}
+   [15:34:35] channel status=connected last_error=null last_polled_at=15:34:34 deltaLink=qa-0 watermark=2026-12-06T15:32:28.308Z  msgs=0  dead_letters(B)=0  tick_last_run=15:34:33
+   [15:36:37] channel status=connected last_error=null last_polled_at=15:36:33 deltaLink=qa-1 watermark=2026-12-06T15:34:35.355Z  msgs=1  dead_letters(B)=0  tick_last_run=15:36:33
+
+## OUTAGE: restart tick+poll workers (tenant B cold in them), add outlook-outage mail, pause Vault; no manual poll
+tick (49713) stopped
+poll (49719) stopped
+tick pid 51701
+poll pid 51707
+   tick group 51701 node pid 51701: NODE_OPTIONS has ms-preload=1 QA_FAKE_MS=QA_FAKE_MS=http://127.0.0.1:58852
+   tick group 51701 node pid 51710: NODE_OPTIONS has ms-preload=1 QA_FAKE_MS=QA_FAKE_MS=http://127.0.0.1:58852
+   poll group 51707 node pid 51707: NODE_OPTIONS has ms-preload=1 QA_FAKE_MS=QA_FAKE_MS=http://127.0.0.1:58852
+   poll group 51707 node pid 51711: NODE_OPTIONS has ms-preload=1 QA_FAKE_MS=QA_FAKE_MS=http://127.0.0.1:58852
+{"id":"AAMk-outlook-outage-163418","count":2}
+## Vault paused at 15:36:47 (paused)
+   [15:36:47] channel status=connected last_error=null last_polled_at=15:36:33 deltaLink=qa-1 watermark=2026-12-06T15:34:35.355Z  msgs=1  dead_letters(B)=0  tick_last_run=15:36:33
+   [15:37:03] channel status=connected last_error=null last_polled_at=15:36:33 deltaLink=qa-1 watermark=2026-12-06T15:34:35.355Z  msgs=1  dead_letters(B)=0  tick_last_run=15:36:33
+   [15:37:18] channel status=connected last_error=null last_polled_at=15:36:33 deltaLink=qa-1 watermark=2026-12-06T15:34:35.355Z  msgs=1  dead_letters(B)=0  tick_last_run=15:36:33
+   [15:37:33] channel status=connected last_error=null last_polled_at=15:36:33 deltaLink=qa-1 watermark=2026-12-06T15:34:35.355Z  msgs=1  dead_letters(B)=0  tick_last_run=15:37:33
+   [15:37:48] channel status=connected last_error=credentials_unavailable last_polled_at=15:36:33 deltaLink=qa-1 watermark=2026-12-06T15:34:35.355Z  msgs=1  dead_letters(B)=0  tick_last_run=15:37:33
+   [15:38:04] channel status=connected last_error=credentials_unavailable last_polled_at=15:36:33 deltaLink=qa-1 watermark=2026-12-06T15:34:35.355Z  msgs=1  dead_letters(B)=0  tick_last_run=15:37:33
+   [15:38:19] channel status=connected last_error=credentials_unavailable last_polled_at=15:36:33 deltaLink=qa-1 watermark=2026-12-06T15:34:35.355Z  msgs=1  dead_letters(B)=0  tick_last_run=15:37:33
+   [15:38:34] channel status=connected last_error=credentials_unavailable last_polled_at=15:36:33 deltaLink=qa-1 watermark=2026-12-06T15:34:35.355Z  msgs=1  dead_letters(B)=0  tick_last_run=15:38:33
+   [15:38:49] channel status=connected last_error=credentials_unavailable last_polled_at=15:36:33 deltaLink=qa-1 watermark=2026-12-06T15:34:35.355Z  msgs=1  dead_letters(B)=0  tick_last_run=15:38:33
+   [15:39:04] channel status=connected last_error=credentials_unavailable last_polled_at=15:36:33 deltaLink=qa-1 watermark=2026-12-06T15:34:35.355Z  msgs=1  dead_letters(B)=0  tick_last_run=15:38:33
+## fake Microsoft API calls (Graph + Entra login) during the outage window 2026-12-06T15:36:47..2026-12-06T15:39:20: 0
+## tick/poll/scheduler log lines written during the outage window (first 25 each, cut):
+  worker-S11o-sched.log: 46 new lines
+      {"level":30,"time":1796571433718,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","count":1,"msg":"Found due schedules"}
+      {"level":30,"time":1796571433727,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"c308ef09-680b-e017-cbc6-6daadb6e754b","scheduleName":"Push delivery stuck-row reclaim","msg":"Ex
+      {"level":30,"time":1796571433729,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"c308ef09-680b-e017-cbc6-6daadb6e754b","targetQueue":"push-stuck-reclaim","msg":"Enqueued job to 
+      {"level":30,"time":1796571433733,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"c308ef09-680b-e017-cbc6-6daadb6e754b","scheduleName":"Push delivery stuck-row reclaim","msg":"Sc
+      {"level":30,"time":1796571453724,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","count":1,"msg":"Found due schedules"}
+      {"level":30,"time":1796571453729,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7db2becf-8f62-4298-92c3-62bf82aaa4e6","scheduleName":"Communication channels poll tick","msg":"E
+      {"level":30,"time":1796571453732,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7db2becf-8f62-4298-92c3-62bf82aaa4e6","targetQueue":"communication-channels-poll-tick","msg":"En
+      {"level":30,"time":1796571453736,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7db2becf-8f62-4298-92c3-62bf82aaa4e6","scheduleName":"Communication channels poll tick","msg":"S
+      {"level":30,"time":1796571458727,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","count":2,"msg":"Found due schedules"}
+      {"level":30,"time":1796571458729,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"d7b35802-c638-5286-b08f-de475797c50f","scheduleName":"CrudForm extension delivery sweep","msg":"
+      {"level":30,"time":1796571458733,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"d7b35802-c638-5286-b08f-de475797c50f","targetQueue":"crud-form-section-outbox-sweep","msg":"Enqu
+      {"level":30,"time":1796571458738,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"d7b35802-c638-5286-b08f-de475797c50f","scheduleName":"CrudForm extension delivery sweep","msg":"
+      {"level":30,"time":1796571458739,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"9090acae-ff3d-8142-12ef-a1869f955ff7","scheduleName":"Communication channels poll tick","msg":"E
+      {"level":30,"time":1796571458741,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"9090acae-ff3d-8142-12ef-a1869f955ff7","targetQueue":"communication-channels-poll-tick","msg":"En
+      {"level":30,"time":1796571458745,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"9090acae-ff3d-8142-12ef-a1869f955ff7","scheduleName":"Communication channels poll tick","msg":"S
+      {"level":30,"time":1796571493745,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","count":5,"msg":"Found due schedules"}
+      {"level":30,"time":1796571493753,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"94c9b3e8-8a59-4636-baf1-2e723c9f0e45","scheduleName":"Cart release-stale-locks sweep","msg":"Exe
+      {"level":30,"time":1796571493756,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"94c9b3e8-8a59-4636-baf1-2e723c9f0e45","targetQueue":"cart-release-stale-locks","msg":"Enqueued j
+      {"level":30,"time":1796571493761,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"94c9b3e8-8a59-4636-baf1-2e723c9f0e45","scheduleName":"Cart release-stale-locks sweep","msg":"Sch
+      {"level":30,"time":1796571493762,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"24558719-0034-e05a-73c6-5bb27cade581","scheduleName":"AI pending-action cleanup","msg":"Executin
+      {"level":30,"time":1796571493764,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"24558719-0034-e05a-73c6-5bb27cade581","targetQueue":"ai-pending-action-cleanup","msg":"Enqueued 
+      {"level":30,"time":1796571493767,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"24558719-0034-e05a-73c6-5bb27cade581","scheduleName":"AI pending-action cleanup","msg":"Schedule
+      {"level":30,"time":1796571493768,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"49d2904b-e946-51cc-8f90-f3cad5a3f3ac","scheduleName":"Autopay payment status reconciliation","ms
+      {"level":30,"time":1796571493770,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"49d2904b-e946-51cc-8f90-f3cad5a3f3ac","targetQueue":"gateway-autopay-status-poller","msg":"Enque
+      {"level":30,"time":1796571493773,"pid":49722,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"49d2904b-e946-51cc-8f90-f3cad5a3f3ac","scheduleName":"Autopay payment status reconciliation","ms
+  worker-S11o-poll-tick.log: 6 new lines
+      {"level":30,"time":1796571453753,"pid":51710,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":1,"recovered":0,"tenantId":"31c33380-a79c-4a5b-aac6-8c2d49cf846a","msg":"enqueued 
+      {"level":30,"time":1796571453754,"pid":51710,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"e3338b3c-e4cb-464b-85a5-b845280b33ee","msg":"Job completed"}
+      {"level":30,"time":1796571458760,"pid":51710,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"5631cc8f-2afd-469e-b0ee-69eef00fd9f3","msg":"Job completed"}
+      {"level":30,"time":1796571513800,"pid":51710,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":1,"recovered":0,"tenantId":"31c33380-a79c-4a5b-aac6-8c2d49cf846a","msg":"enqueued 
+      {"level":30,"time":1796571513800,"pid":51710,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"fab1d4c7-fc96-4cde-96c4-515ff4713191","msg":"Job completed"}
+      {"level":30,"time":1796571518787,"pid":51710,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"89ddaecb-0871-4bd1-a70c-519f132df138","msg":"Job completed"}
+  worker-S11o-poll.log: 10 new lines
+      Tenant data encryption: KMS mode vault+env-fallback
+      Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+      OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+      {"level":30,"time":1796571453885,"pid":51711,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+      {"level":40,"time":1796571454931,"pid":51711,"hostname":"kromas.local","name":"shared","component":"kms","path":"secret/data/tenant_key_31c33380-a79c-4a5b-aac6-8c2d49cf846a","err":{"type":"VaultRequestTimeoutError","mess
+      {"level":40,"time":1796571454993,"pid":51711,"hostname":"kromas.local","name":"communication_channels","component":"poll-channel","channelId":"755c2b48-1414-40dc-a994-03637b599937","reason":"no-dek","msg":"channel creden
+      {"level":30,"time":1796571455002,"pid":51711,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll","jobId":"78ff9f11-8e8b-4e3a-8780-53b74ed6ecf6","msg":"Job completed"}
+      {"level":40,"time":1796571514821,"pid":51711,"hostname":"kromas.local","name":"shared","component":"kms","path":"secret/data/tenant_key_31c33380-a79c-4a5b-aac6-8c2d49cf846a","err":{"type":"VaultRequestTimeoutError","mess
+      {"level":40,"time":1796571514821,"pid":51711,"hostname":"kromas.local","name":"communication_channels","component":"poll-channel","channelId":"755c2b48-1414-40dc-a994-03637b599937","reason":"no-dek","msg":"channel creden
+      {"level":30,"time":1796571514826,"pid":51711,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll","jobId":"a117e982-99d5-4785-91d0-c95704d9b66d","msg":"Job completed"}
+## worker log lines during the outage (warn/error, distinct msg+reason)
+  worker-S11o-poll.log:
+   2     channel credentials unavailable; skipping poll | reason=no-dek | 755c2b48-1414-40dc-a994-03637b599937
+   2     Vault read error | reason=VaultRequestTimeoutError | 
+  worker-S11o-poll-tick.log:
+  worker-S11o-sched.log:
+   1     Local scheduler strategy provides no cross-process protection: duplicate prevention is in-process only, so a second process polling the same database will execute the same due schedule. Run exactly one process with QUEUE_STRATEGY=local, or use the async strategy for distributed locking. | reason= | 
+
+## RECOVERY: Vault unpaused at 15:39:20; same scheduler/tick/poll pids 49707 51701 51707; no manual poll
+   [15:39:35] channel status=connected last_error=null last_polled_at=15:39:34 deltaLink=qa-2 watermark=2026-12-06T15:36:47.818Z  msgs=2  dead_letters(B)=0  tick_last_run=15:39:33
+   [15:39:47] channel status=connected last_error=null last_polled_at=15:39:34 deltaLink=qa-2 watermark=2026-12-06T15:36:47.818Z  msgs=2  dead_letters(B)=0  tick_last_run=15:39:33
+## ingested messages:
+outlook-base-163418@qa.local|15:36:33
+outlook-outage-163418@qa.local|15:39:34
+## fake Microsoft calls after unpause: 2
+## processes alive: 49707 51701 51707 
+sched (49707) stopped
+tick (51701) stopped
+poll (51707) stopped
+fake microsoft stopped
