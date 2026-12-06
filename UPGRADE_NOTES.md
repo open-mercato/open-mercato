@@ -517,6 +517,18 @@ During a rolling upgrade, clients must treat an absent `created_by_user_id` in a
 
 See [CRM record creation provenance](.ai/specs/2026-10-22-crm-record-creation-provenance.md) for the attribution and compatibility details.
 
+## Internal CRM Calendar activities (#5935)
+
+Non-email activities can now exist without a primary CRM record. Check
+`CustomerInteraction.entity` and `entityId` in interaction lifecycle payloads
+before dereferencing a CRM parent. Unlinked rows report null, and linked rows
+continue to return their existing CRM identifier.
+
+Apply the Customers migration and upgrade all application and worker instances
+before creating unlinked activities. To roll back the migration, first link or
+export and remove every row with a null `entity_id`. The rollback refuses to
+restore the required constraint while any unlinked row remains.
+
 ## API handlers reuse the dispatcher's auth resolution (#2958)
 
 The API dispatcher (`app/api/[...slug]/route.ts`) already resolves the caller's auth before
