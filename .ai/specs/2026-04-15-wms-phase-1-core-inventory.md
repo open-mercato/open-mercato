@@ -405,6 +405,7 @@ All validators live in `data/validators.ts`:
 - `reservationCreateSchema`: `quantity` must be positive, must not exceed `quantity_available` in target buckets
 - `lotCreateSchema`: `expires_at >= best_before_at >= manufactured_at` when dates are provided
 - `wms.lots.update`: when any date is patched, checks the stored dates merged with the patched ones in the same order as create (`inventoryLotDateOrderingSchema`)
+- `wms.inventoryProfiles.create` / `.update`: `catalogVariantId`, when set, must be a live variant of `catalogProductId` in the same tenant and organization (`422`, `catalogVariantId` field error); update re-checks only when the product or variant changes
 - `movementCreateSchema`: enforce valid `type` and `reference_type` combinations
 - `cycleCountCreateSchema`: `countedQuantity` and `reason` required; used by `POST /api/wms/inventory/cycle-count` / `cycleCountReconcile`
 
@@ -684,6 +685,9 @@ None.
 - **Fully compliant**: Approved — ready for implementation
 
 ## Changelog
+
+### 2026-11-29
+- An inventory profile's `catalogVariantId` must be a live variant of its `catalogProductId` in the same tenant and organization. `wms.inventoryProfiles.create` and `.update` now answer `422` with a `catalogVariantId` field error instead of saving a variant of another product. Update only re-checks when the product or variant changes, so existing mismatched profiles stay editable and are not repaired; undo restores the stored pair as before. Coverage: `configuration.inventoryProfileVariantScope.test.ts`, `TC-WMS-PROFILE-SCOPE-001`.
 
 ### 2026-11-28
 - Archiving a warehouse that still had stock left its balances live, so the stock kept counting as available while the warehouse disappeared from the configuration page and pickers. `wms.warehouses.delete` and the undo of `wms.warehouses.create` now refuse with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity. Warehouses already archived with stock are not repaired. Coverage: `configuration.warehouseDeleteStock.test.ts`, `TC-WMS-WAREHOUSE-DELETE-001`.
