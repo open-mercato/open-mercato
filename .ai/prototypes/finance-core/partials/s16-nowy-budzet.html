@@ -1,0 +1,20 @@
+<!--meta
+{
+  "id": "s16-nowy-budzet", "order": 16.1, "label": "16a Budżety — nowy budżet",
+  "task": "Kontroler zakłada budżet roczny dla centrum kosztów z limitem, który będzie sprawdzany przy każdym wniosku zakupowym.",
+  "base": "s16", "overlay": "modal",
+  "refs": ["Figma 14:39599"],
+  "notes": ["Nazwa, rok, centrum kosztów i limit są wymagane. Limit wpisuje się w PLN z dwoma miejscami po przecinku; po zapisie budżet pojawia się w kafelkach i na wykresie planu."]
+}
+meta-->
+<div class="fin-modal w-600">
+  <div class="fin-modal-head"><div><b>Nowy budżet</b><small>Budżety i limity</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s16"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Nazwa *</label><div class="fin-input">Budżet działu IT</div></div>
+    <div class="fin-field"><label>Rok *</label><button class="fin-select" type="button"><span>2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Centrum kosztów *</label><button class="fin-select" type="button"><span>IT</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Limit roczny (PLN) *</label><div class="fin-input right num">120 000,00</div></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s16">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s16">Zapisz budżet</button></div>
+</div>

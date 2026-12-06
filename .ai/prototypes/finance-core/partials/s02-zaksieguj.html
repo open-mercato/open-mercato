@@ -1,0 +1,18 @@
+<!--meta
+{
+  "id": "s02-zaksieguj", "order": 2.2, "label": "02b Nowy zapis — zaksięguj dokument",
+  "task": "Przed zaksięgowaniem system pokazuje podsumowanie: równość Winien = Ma oraz otwarty okres.",
+  "base": "s02", "overlay": "modal",
+  "refs": ["Figma 14:40020"],
+  "notes": ["Dialog pojawia się tylko gdy bilans jest poprawny i okres otwarty; w przeciwnym razie przycisk „Zaksięguj” jest nieaktywny (ekrany 26 i 27)."]
+}
+meta-->
+<div class="fin-modal">
+  <div class="fin-modal-head"><div><b>Zaksięguj dokument</b><small>Sprawdź sumy przed zatwierdzeniem</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s02"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-info-tile"><b>Winien = Ma</b><small><span class="num">12 300,00 PLN</span> / 2 pozycje</small></div>
+    <div class="fin-info-tile"><b>Okres: wrzesień 2026</b><small>Otwarty okres księgowania</small></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s02">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s02-zaksiegowany">Zaksięguj</button></div>
+</div>

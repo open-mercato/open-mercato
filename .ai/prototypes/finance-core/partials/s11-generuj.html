@@ -1,0 +1,19 @@
+<!--meta
+{
+  "id": "s11-generuj", "order": 11.1, "label": "11a Sprawozdania — generuj raport",
+  "task": "Księgowa wybiera rodzaj sprawozdania, okres i format; wygenerowany raport trafia do zestawień i do eksportu.",
+  "base": "s11", "overlay": "modal",
+  "refs": ["Figma 14:39580"],
+  "notes": ["Rodzaj raportu jest wstępnie ustawiony z kafelka, z którego otwarto formularz. Okres domyślnie odpowiada wyborowi w nagłówku strony. Po zatwierdzeniu raport otwiera się w eksporcie (ekran 11b)."]
+}
+meta-->
+<div class="fin-modal w-600">
+  <div class="fin-modal-head"><div><b>Generuj raport</b><small>Sprawozdania finansowe</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s11"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Raport *</label><button class="fin-select" type="button"><span>Rachunek wyników</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Okres *</label><button class="fin-select" type="button"><span>Styczeń–wrzesień 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Format *</label><button class="fin-select" type="button"><span>PDF</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s11">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s11-eksport">Generuj raport</button></div>
+</div>

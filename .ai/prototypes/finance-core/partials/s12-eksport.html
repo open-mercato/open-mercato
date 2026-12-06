@@ -1,0 +1,17 @@
+<!--meta
+{
+  "id": "s12-eksport", "order": 12.2, "label": "12b Dziennik audytu — eksport dziennika",
+  "task": "Audytor wybiera format i zakres eksportu dziennika audytu.",
+  "base": "s12", "overlay": "modal", "refs": ["Figma 14:41637"],
+  "notes": ["Zakres \"Bieżące wyniki\" respektuje aktywne filtry i zakładkę; dostępne są też pełny dziennik i zakres dat. Formaty: CSV, XLSX, PDF."]
+}
+meta-->
+<div class="fin-modal w-600 s-registry">
+  <div class="fin-modal-head"><div><b>Eksport dziennika</b><small>7 zdarzeń, 23–25 września 2026</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s12"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Format <span class="req">*</span></label><button class="fin-select" type="button"><span>CSV</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Zakres <span class="req">*</span></label><button class="fin-select" type="button"><span>Bieżące wyniki</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s12">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s12-eksport-gotowy">Eksportuj</button></div>
+</div>

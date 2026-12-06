@@ -1,0 +1,18 @@
+<!--meta
+{
+  "id": "s05-przekaz", "order": 5.1, "label": "05a Zamknięcie — przekaż okres do akceptacji",
+  "task": "Księgowa wskazuje akceptującego i dodaje uwagę; przekazanie uruchamia obieg akceptacji okresu.",
+  "base": "s05", "overlay": "modal",
+  "refs": ["Figma 14:40210"],
+  "notes": ["Lista akceptujących pochodzi z ról obiegu (ekran 17). Uwaga trafia do powiadomienia i historii obiegu."]
+}
+meta-->
+<div class="fin-modal s04-import">
+  <div class="fin-modal-head"><div><b>Przekaż okres do akceptacji</b><small>Sierpień 2026 / 4 z 5 kontroli</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s05"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Akceptujący *</label><button class="fin-select" type="button"><span>Kontroler finansowy</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Uwaga</label><div class="fin-input">Kontrole zakończone, proszę o zatwierdzenie</div></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s05">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s05-czeka">Przekaż</button></div>
+</div>
