@@ -85,5 +85,5 @@ Unchanged paths: an unavailable key answers 503 (`EncryptionUnavailableError`) o
 ### Phase 3: Spec and verification
 
 - [x] 3.1 Spec D55 follow-up, Risks, changelog — 95ff08c674
-- [ ] 3.2 Validation gate
-- [ ] 3.3 Live QA P3-S2, P3-S3, P3-S8 with Vault audit counts
+- [x] 3.2 Validation gate — 05fb60b6d7, 8db07f972a
+- [x] 3.3 Live QA P3-S2, P3-S3, P3-S8 with Vault audit counts — 8db07f972a
