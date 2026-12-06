@@ -11,6 +11,7 @@ import {
   type TenantDek,
 } from '@open-mercato/shared/lib/encryption/kms'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { withHeldCurrentDek } from '@open-mercato/shared/lib/encryption/heldKeyKms'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
@@ -168,7 +169,7 @@ type EncryptionMapCacheInvalidator = Pick<TenantDataEncryptionService, 'invalida
  * write-key resolver. With `requireWriteDek` present the credentials write key comes from it (D55).
  */
 export type CredentialsEncryptionService = EncryptionMapCacheInvalidator
-  & Partial<Pick<TenantDataEncryptionService, 'requireWriteDek'>>
+  & Partial<Pick<TenantDataEncryptionService, 'requireWriteDek' | 'getHeldCurrentDek'>>
 
 export type CredentialsWriteOptions = {
   deferAfterCommit?: (callback: () => void | Promise<void>) => void
@@ -448,8 +449,16 @@ export function createCredentialsService(
   options?: { kms?: KmsService },
 ) {
 
+  /**
+   * The read KMS also counts the current key the process holds in the encryption service's
+   * process-wide key maps (D55), so a Vault-sealed blob opens during an outage when the process holds
+   * its key although this per-call KMS does not. With an explicit `kms` only a passed service counts.
+   */
   function credentialsKms(): KmsService {
-    return options?.kms ?? createKmsService()
+    const source = encryptionService?.getHeldCurrentDek
+      ? encryptionService
+      : options?.kms ? null : resolveTenantEncryptionService(em)
+    return withHeldCurrentDek(options?.kms ?? createKmsService(), source)
   }
 
   async function lookupCredentialsWriteDek(tenantId: string): Promise<TenantDek | null> {
