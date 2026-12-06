@@ -338,6 +338,174 @@ describe('createShopifyClient', () => {
     ])
   })
 
+  it('drains inventory levels past the first page and reads on-hand quantities', async () => {
+    const level = (id: string) => ({
+      id: `gid://shopify/InventoryLevel/${id}`,
+      location: { id: `gid://shopify/Location/${id}` },
+      quantities: [{ name: 'available', quantity: 1 }, { name: 'on_hand', quantity: Number(id) }],
+    })
+    const fetchImpl = jest.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> }
+      if (body.query.includes('query ShopifyLocations')) {
+        expect(body.variables).toEqual({ first: 10, after: null })
+        return jsonResponse({
+          data: {
+            locations: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{ id: 'gid://shopify/Location/1', name: 'Dock', isActive: false }],
+            },
+          },
+        })
+      }
+      if (body.query.includes('query ShopifyInventoryLevels')) {
+        expect(body.variables).toEqual({
+          id: 'gid://shopify/InventoryItem/1',
+          first: 2,
+          after: body.variables.after === null ? null : 'lvl-2',
+        })
+        return jsonResponse({
+          data: {
+            inventoryItem: {
+              inventoryLevels: body.variables.after === null ? {
+                pageInfo: { hasNextPage: true, endCursor: 'lvl-2' },
+                nodes: [level('1'), level('2')],
+              } : {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [level('3')],
+              },
+            },
+          },
+        })
+      }
+      expect(body.variables).toEqual({ first: 10, after: null })
+      expect(body.query).not.toContain('inventoryLevels')
+      return jsonResponse({
+        data: {
+          inventoryItems: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [{
+              id: 'gid://shopify/InventoryItem/1',
+              variant: { id: 'gid://shopify/ProductVariant/1' },
+            }],
+          },
+        },
+      })
+    })
+    const shopify = createShopifyClient(credentials, {
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      nestedPageSize: 2,
+    })
+    const locations = await shopify.listLocations(null, 10)
+    expect(locations.nodes).toEqual([{ id: 'gid://shopify/Location/1', name: 'Dock', isActive: false }])
+    const items = await shopify.listInventoryItems(null, 10)
+    expect(items.nodes[0]?.variantId).toBe('gid://shopify/ProductVariant/1')
+    expect(items.nodes[0]?.levels.map((entry) => entry.onHand)).toEqual([1, 2, 3])
+    expect(fetchImpl).toHaveBeenCalledTimes(4)
+  })
+
+  it('separates a standard 25-item batch from bounded per-item level queries', async () => {
+    const itemIds = Array.from({ length: 25 }, (_, index) => `gid://shopify/InventoryItem/${index + 1}`)
+    const readIds: string[] = []
+    const fetchImpl = jest.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> }
+      if (body.query.includes('query ShopifyInventoryItems')) {
+        expect(body.variables).toEqual({ first: 25, after: 'item-page-1' })
+        expect(body.query).not.toContain('inventoryLevels')
+        return jsonResponse({ data: { inventoryItems: {
+          pageInfo: { hasNextPage: true, endCursor: 'item-page-2' },
+          nodes: itemIds.map((id) => ({ id, variant: { id: id.replace('InventoryItem', 'ProductVariant') } })),
+        } } })
+      }
+      expect(body.query).toContain('query ShopifyInventoryLevels')
+      expect(body.variables.first).toBe(50)
+      expect(body.variables.after).toBeNull()
+      readIds.push(String(body.variables.id))
+      return jsonResponse({ data: { inventoryItem: { inventoryLevels: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [{ id: `${body.variables.id}-level`, location: { id: 'gid://shopify/Location/1' }, quantities: [{ name: 'on_hand', quantity: 7 }] }],
+      } } } })
+    })
+    const page = await createShopifyClient(credentials, { fetchImpl: fetchImpl as unknown as typeof fetch }).listInventoryItems('item-page-1', 25)
+    expect(readIds).toEqual(itemIds)
+    expect(page).toMatchObject({ endCursor: 'item-page-2', hasNextPage: true })
+    expect(page.nodes).toHaveLength(25)
+    expect(page.nodes.every((item) => item.levels.length === 1 && item.levels[0]?.onHand === 7)).toBe(true)
+    expect(fetchImpl).toHaveBeenCalledTimes(26)
+  })
+
+  it.each([
+    { inventoryItem: null },
+    { inventoryItem: { inventoryLevels: null } },
+    { inventoryItem: { inventoryLevels: { nodes: [], pageInfo: { hasNextPage: true, endCursor: null } } } },
+  ])('refuses incomplete inventory-level scans: %j', async (levelData) => {
+    const fetchImpl = jest.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { query: string }
+      return jsonResponse({ data: body.query.includes('query ShopifyInventoryItems') ? {
+        inventoryItems: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [{ id: 'gid://shopify/InventoryItem/1', variant: { id: 'gid://shopify/ProductVariant/1' } }],
+        },
+      } : levelData })
+    })
+    await expect(createShopifyClient(credentials, { fetchImpl: fetchImpl as unknown as typeof fetch }).listInventoryItems(null, 25)).rejects.toThrow()
+  })
+
+  it.each([
+    null,
+    {},
+    { id: 'gid://shopify/InventoryLevel/1' },
+    { location: { id: 'gid://shopify/Location/1' } },
+  ])('refuses inventory levels without complete identity: %j', async (level) => {
+    const fetchImpl = jest.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { query: string }
+      return jsonResponse({ data: body.query.includes('query ShopifyInventoryItems') ? {
+        inventoryItems: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [{ id: 'gid://shopify/InventoryItem/1', variant: { id: 'gid://shopify/ProductVariant/1' } }],
+        },
+      } : {
+        inventoryItem: { inventoryLevels: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [level] } },
+      } })
+    })
+    await expect(createShopifyClient(credentials, { fetchImpl: fetchImpl as unknown as typeof fetch }).listInventoryItems(null, 25)).rejects.toThrow('without its ID or location ID')
+  })
+
+  it.each([null, {}, { variant: { id: 'gid://shopify/ProductVariant/1' } }])('refuses inventory items without identity: %j', async (item) => {
+    const fetchImpl = jest.fn(async () => jsonResponse({ data: {
+      inventoryItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [item] },
+    } }))
+    await expect(createShopifyClient(credentials, { fetchImpl: fetchImpl as unknown as typeof fetch }).listInventoryItems(null, 25)).rejects.toThrow('without its ID')
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    null,
+    {},
+    { nodes: [], pageInfo: {} },
+    { pageInfo: { hasNextPage: false, endCursor: null } },
+  ])('refuses incomplete inventory-item connections: %j', async (connection) => {
+    const fetchImpl = jest.fn(async () => jsonResponse({ data: { inventoryItems: connection } }))
+    await expect(createShopifyClient(credentials, { fetchImpl: fetchImpl as unknown as typeof fetch }).listInventoryItems(null, 25)).rejects.toThrow('incomplete inventory connection')
+  })
+
+  it.each([null, undefined, 'unknown', ''])('preserves a level with an unknown on-hand quantity: %j', async (quantity) => {
+    const fetchImpl = jest.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { query: string }
+      return jsonResponse({ data: body.query.includes('query ShopifyInventoryItems') ? {
+        inventoryItems: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [{ id: 'gid://shopify/InventoryItem/1', variant: { id: 'gid://shopify/ProductVariant/1' } }],
+        },
+      } : {
+        inventoryItem: { inventoryLevels: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{
+          id: 'gid://shopify/InventoryLevel/1', location: { id: 'gid://shopify/Location/1' }, quantities: [{ name: 'on_hand', quantity }],
+        }] } },
+      } })
+    })
+    const page = await createShopifyClient(credentials, { fetchImpl: fetchImpl as unknown as typeof fetch }).listInventoryItems(null, 25)
+    expect(page.nodes[0]?.levels).toEqual([{ id: 'gid://shopify/InventoryLevel/1', locationId: 'gid://shopify/Location/1', onHand: null }])
+  })
+
   it('omits the client secret from a refused token exchange', async () => {
     const fetchImpl = jest.fn(async () => jsonResponse({
       error: 'shop_not_permitted',

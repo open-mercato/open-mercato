@@ -3,7 +3,7 @@ export const SHOPIFY_PROVIDER_KEY = 'shopify'
 export const DEFAULT_SHOPIFY_API_VERSION = '2026-07'
 export const SHOPIFY_API_VERSIONS = ['2026-10', '2026-07', '2026-04', '2026-01'] as const
 
-export const SHOPIFY_ENTITY_TYPES = ['products', 'customers', 'orders'] as const
+export const SHOPIFY_ENTITY_TYPES = ['products', 'customers', 'orders', 'inventory'] as const
 export type ShopifyEntityType = (typeof SHOPIFY_ENTITY_TYPES)[number]
 
 export type ShopifySelectedOption = {
@@ -94,6 +94,24 @@ export type ShopifyOrderNode = {
   totalTax: ShopifyMoney | null
   shippingLines: ShopifyShippingLineNode[]
   lines: ShopifyOrderLineNode[]
+}
+
+export type ShopifyLocationNode = {
+  id: string
+  name: string
+  isActive: boolean
+}
+
+export type ShopifyInventoryLevelNode = {
+  id: string
+  locationId: string
+  onHand: number | null
+}
+
+export type ShopifyInventoryItemNode = {
+  id: string
+  variantId: string | null
+  levels: ShopifyInventoryLevelNode[]
 }
 
 export type ShopifyPage<T> = {

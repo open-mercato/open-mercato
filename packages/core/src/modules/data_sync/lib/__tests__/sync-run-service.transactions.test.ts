@@ -30,6 +30,7 @@ function buildRun(overrides: Record<string, unknown> = {}) {
     integrationId: 'sync_excel',
     entityType: 'products',
     direction: 'import' as const,
+    status: 'running',
     createdCount: 5,
     updatedCount: 1,
     skippedCount: 0,
@@ -159,6 +160,88 @@ describe('SyncRunService.commitBatchProgress — ownership fencing against a con
     )
     expect(em.commit).toHaveBeenCalledTimes(1)
     expect(run.cursor).toBe('new-cursor')
+  })
+
+  it('records committed writes on a cancelled run without reviving it or rewinding the shared cursor', async () => {
+    const em = buildFakeEm()
+    em.nativeUpdate.mockResolvedValueOnce(0).mockResolvedValueOnce(1)
+    const run = buildRun({ status: 'running' })
+    const cursorRow = { cursor: 'newer-run-cursor' }
+    mockLookups(run, cursorRow)
+    const service = createSyncRunService(em as unknown as Parameters<typeof createSyncRunService>[0])
+
+    await service.commitBatchProgress('run-1', { createdCount: 1, batchesCompleted: 1 }, 'safe-checkpoint', SCOPE, {
+      expectedBatchesCompleted: 2, allowCancelled: true,
+    })
+
+    expect(em.nativeUpdate).toHaveBeenNthCalledWith(2, SyncRun,
+      expect.objectContaining({ status: 'cancelled', batchesCompleted: 2, organizationId: SCOPE.organizationId, tenantId: SCOPE.tenantId }),
+      expect.anything(),
+    )
+    expect(run.status).toBe('cancelled')
+    expect(run.createdCount).toBe(6)
+    expect(run.cursor).toBe('safe-checkpoint')
+    expect(cursorRow.cursor).toBe('newer-run-cursor')
+    expect(em.commit).toHaveBeenCalledTimes(1)
+  })
+
+  it('still mirrors a committed batch cursor while its run remains running', async () => {
+    const em = buildFakeEm()
+    const run = buildRun({ status: 'running' })
+    const cursorRow = { cursor: 'old-cursor' }
+    mockLookups(run, cursorRow)
+    const service = createSyncRunService(em as unknown as Parameters<typeof createSyncRunService>[0])
+
+    await service.commitBatchProgress('run-1', { batchesCompleted: 1 }, 'new-cursor', SCOPE, {
+      expectedBatchesCompleted: 2, allowCancelled: true,
+    })
+
+    expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
+    expect(run.status).toBe('running')
+    expect(cursorRow.cursor).toBe('new-cursor')
+  })
+
+  it.each(['cancelled', 'failed', 'completed'])('rejects a stale or terminal %s run when the ownership fence is lost', async (status) => {
+    const em = buildFakeEm()
+    em.nativeUpdate.mockResolvedValue(0)
+    const run = buildRun({ status })
+    mockLookups(run, { cursor: 'newer-run-cursor' })
+    const service = createSyncRunService(em as unknown as Parameters<typeof createSyncRunService>[0])
+
+    await expect(service.commitBatchProgress('run-1', { createdCount: 1, batchesCompleted: 1 }, 'unsafe-cursor', SCOPE, {
+      expectedBatchesCompleted: 1, allowCancelled: true,
+    })).rejects.toBeInstanceOf(SyncRunOwnershipConflictError)
+    expect(em.nativeUpdate).toHaveBeenNthCalledWith(2, SyncRun, expect.objectContaining({ status: 'cancelled', batchesCompleted: 1 }), expect.anything())
+    expect(run.cursor).toBe('old-cursor')
+    expect(run.createdCount).toBe(5)
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(em.commit).not.toHaveBeenCalled()
+  })
+
+  it('does not admit cancelled status without the explicit option', async () => {
+    const em = buildFakeEm()
+    em.nativeUpdate.mockResolvedValue(0)
+    mockLookups(buildRun({ status: 'cancelled' }), null)
+    const service = createSyncRunService(em as unknown as Parameters<typeof createSyncRunService>[0])
+
+    await expect(service.commitBatchProgress('run-1', { batchesCompleted: 1 }, 'cursor', SCOPE, {
+      expectedBatchesCompleted: 2,
+    })).rejects.toBeInstanceOf(SyncRunOwnershipConflictError)
+    expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
+    expect(em.nativeUpdate).toHaveBeenCalledWith(SyncRun, expect.objectContaining({ status: 'running' }), expect.anything())
+    expect(em.commit).not.toHaveBeenCalled()
+  })
+
+  it('requires a batch-count fence when allowing cancelled progress', async () => {
+    const em = buildFakeEm()
+    mockLookups(buildRun({ status: 'cancelled' }), null)
+    const service = createSyncRunService(em as unknown as Parameters<typeof createSyncRunService>[0])
+
+    await expect(service.commitBatchProgress('run-1', { batchesCompleted: 1 }, 'cursor', SCOPE, {
+      allowCancelled: true,
+    })).rejects.toThrow('requires expectedBatchesCompleted')
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(em.commit).not.toHaveBeenCalled()
   })
 
   it('fences the first commit of a run that has completed no batches yet', async () => {
