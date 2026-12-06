@@ -4,12 +4,14 @@ import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   COMMUNICATION_CHANNELS_DELIVER_OUTBOUND_COMMAND_ID,
   type DeliverOutboundMessageInput,
   type DeliverOutboundMessageResult,
 } from '../commands/deliver-outbound-message'
 import { Message } from '../../messages/data/entities'
+import { isCredentialsEncryptionUnavailableError } from '../../integrations/lib/credentials-service'
 import { MessageChannelLink } from '../data/entities'
 import {
   AcceptedOutboundPersistenceError,
@@ -49,9 +51,13 @@ type OutboundPersistencePayload = {
   acceptedDelivery: AcceptedOutboundDelivery
 }
 
-type WorkerPayload = OutboundDeliveryPayload | OutboundPersistencePayload
+type WorkerPayload = (OutboundDeliveryPayload | OutboundPersistencePayload) & {
+  keyOutageRetryUntil?: number
+}
 
 export const OUTBOUND_DELIVERY_MAX_ATTEMPTS = 3
+const KEY_OUTAGE_RETRY_DELAY_MS = 60_000
+const KEY_OUTAGE_RETRY_WINDOW_MS = 60 * KEY_OUTAGE_RETRY_DELAY_MS
 
 export const metadata: WorkerMeta = {
   queue: COMMUNICATION_CHANNELS_QUEUES.outbound,
@@ -150,6 +156,19 @@ export default async function handle(
     )
     outcome = result
   } catch (err) {
+    const encryptionUnavailable = isEncryptionUnavailableError(err)
+    if (encryptionUnavailable || (isCredentialsEncryptionUnavailableError(err) && err.reason === 'no-dek')) {
+      const now = Date.now()
+      const keyOutageRetryUntil = payload.keyOutageRetryUntil ?? now + KEY_OUTAGE_RETRY_WINDOW_MS
+      const retryAfterSeconds = encryptionUnavailable ? Number(new Headers(err.headers).get('Retry-After')) : 0
+      const delayMs = Number.isFinite(retryAfterSeconds)
+        ? Math.max(KEY_OUTAGE_RETRY_DELAY_MS, Math.ceil(retryAfterSeconds * 1_000))
+        : KEY_OUTAGE_RETRY_DELAY_MS
+      if (now + delayMs > keyOutageRetryUntil) throw err
+      await enqueueDelivery({ ...payload, keyOutageRetryUntil }, delayMs)
+      return
+    }
+
     if (err instanceof AcceptedOutboundPersistenceError || retryingPersistence) {
       const persistenceError = err instanceof AcceptedOutboundPersistenceError ? err : undefined
       const receipt = persistenceError ? persistenceError.receipt : acceptedDelivery
@@ -216,13 +235,12 @@ export default async function handle(
 }
 
 async function reenqueue(payload: WorkerPayload, attempt: number): Promise<void> {
-  const next: WorkerPayload = {
-    ...payload,
-    attempt: attempt + 1,
-  }
-  const delayMs = computeBackoffMs(attempt)
-  const queueName = 'draftLinkId' in next && next.draftLinkId
+  await enqueueDelivery({ ...payload, attempt: attempt + 1 }, computeBackoffMs(attempt))
+}
+
+async function enqueueDelivery(payload: WorkerPayload, delayMs: number): Promise<void> {
+  const queueName = 'draftLinkId' in payload && payload.draftLinkId
     ? COMMUNICATION_CHANNELS_QUEUES.draftOutbound
     : COMMUNICATION_CHANNELS_QUEUES.outbound
-  await getCommunicationChannelsQueue(queueName).enqueue(next, { delayMs })
+  await getCommunicationChannelsQueue(queueName).enqueue(payload, { delayMs })
 }

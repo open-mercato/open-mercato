@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { emitCommunicationChannelsEvent } from '../events'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { classifyOutboundError, isReauthError } from '../lib/error-classification'
@@ -33,6 +34,7 @@ import type { ChannelNativeContent, SendMessageResult } from '../lib/adapter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import { isUniqueViolation } from '../lib/pg-errors'
 import { Message } from '../../messages/data/entities'
+import { isCredentialsEncryptionUnavailableError } from '../../integrations/lib/credentials-service'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
 import {
   ExternalMessage,
@@ -295,7 +297,11 @@ const deliverOutboundMessageCommand: CommandHandler<
       try {
         credentials =
           (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
-      } catch {
+      } catch (error) {
+        if (isEncryptionUnavailableError(error) ||
+          (isCredentialsEncryptionUnavailableError(error) && error.reason === 'no-dek')) {
+          throw error
+        }
         credentials = {}
       }
     }
