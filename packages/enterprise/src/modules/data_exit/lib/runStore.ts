@@ -34,7 +34,7 @@ function isStoredItemCursor(value: unknown): value is StoredItemCursor {
 export async function createRunRecord(em: EntityManager, input: CreateRunInput): Promise<DataExitRun> {
   const now = input.now ?? new Date()
   return em.transactional(async (tx) => {
-    await tx.getConnection().execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${input.tenantId}`])
+    await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${input.tenantId}`])
     const active = await tx.count(DataExitRun, {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
@@ -300,7 +300,7 @@ export async function claimRun(
   const now = input.now ?? new Date()
   const staleBefore = new Date(now.getTime() - DATA_EXIT_STALE_HEARTBEAT_MS)
   return em.fork().transactional(async (tx) => {
-    await tx.getConnection().execute('select pg_advisory_xact_lock(hashtext(?))', ['data_exit:claim'])
+    await tx.execute('select pg_advisory_xact_lock(hashtext(?))', ['data_exit:claim'])
     const run = await tx.findOne(DataExitRun, { id: runId, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE })
     if (!run) return { kind: 'skip', reason: 'missing' }
     if (run.status !== 'queued' && run.status !== 'running') return { kind: 'skip', reason: 'not_runnable' }
@@ -360,9 +360,18 @@ export async function markRetrying(em: EntityManager, runId: string, errorCode: 
 
 export type RunTransition = { ok: true; run: DataExitRun; enqueue: boolean } | { ok: false; code: 'not_cancellable' | 'not_resumable' | 'run_limit' }
 
+function lockRunForTransition(tx: EntityManager, run: DataExitRun): Promise<DataExitRun> {
+  return tx.findOneOrFail(DataExitRun, {
+    id: run.id,
+    tenantId: run.tenantId,
+    organizationId: run.organizationId ?? null,
+    deletedAt: null,
+  }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+}
+
 export async function requestCancel(em: EntityManager, run: DataExitRun, now: Date = new Date()): Promise<RunTransition> {
   return em.fork().transactional(async (tx) => {
-    const current = await tx.findOneOrFail(DataExitRun, { id: run.id })
+    const current = await lockRunForTransition(tx, run)
     if (current.status === 'scheduled' || current.status === 'queued') {
       current.status = 'cancelled'
       current.finishedAt = now
@@ -391,8 +400,8 @@ export function isResumable(run: DataExitRun, now: Date = new Date()): boolean {
 
 export async function requestResume(em: EntityManager, run: DataExitRun, now: Date = new Date()): Promise<RunTransition> {
   return em.fork().transactional(async (tx) => {
-    await tx.getConnection().execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${run.tenantId}`])
-    const current = await tx.findOneOrFail(DataExitRun, { id: run.id })
+    await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${run.tenantId}`])
+    const current = await lockRunForTransition(tx, run)
     if (!isResumable(current, now)) return { ok: false, code: 'not_resumable' }
     const active = await tx.count(DataExitRun, {
       id: { $ne: current.id },

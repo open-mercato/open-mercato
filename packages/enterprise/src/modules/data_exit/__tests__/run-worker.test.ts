@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -107,7 +108,7 @@ function makeHarness(runOverrides: Partial<DataExitRun> = {}): Harness {
         strategyContext: () => {
           throw new Error('no strategies')
         },
-        readAttachment: async (row) => Readable.from([Buffer.alloc(20_000, row.id.charCodeAt(row.id.length - 1))]),
+        readAttachment: async () => Readable.from([randomBytes(20_000)]),
         encryptionMaps: async () => ({ maps: [] }),
       }
     },

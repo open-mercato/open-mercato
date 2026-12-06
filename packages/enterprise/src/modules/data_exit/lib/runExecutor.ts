@@ -381,10 +381,10 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
     }))
     const maps = input.mode === 'encrypted' && deps.encryptionMaps ? await deps.encryptionMaps() : null
     let manifest: DataExitManifest | null = null
-    await partSet.finish((sealedParts, finalSeq) => {
+    await partSet.finish((_sealedParts, finalSeq, oversize) => {
       const partRefs: ManifestPartRef[] = [
         ...parts,
-        { seq: finalSeq, file: `part-${String(finalSeq).padStart(4, '0')}.zip`, sizeBytes: null, sha256: null, oversize: false, final: true },
+        { seq: finalSeq, file: `part-${String(finalSeq).padStart(4, '0')}.zip`, sizeBytes: null, sha256: null, oversize, final: true },
       ]
       manifest = buildManifest({
         runId: input.runId,
@@ -397,11 +397,10 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
         excludedTables: input.plan.skipped,
         excludedTenantShared: input.excludedTenantShared ?? {},
         files: { ok: written.size, failed: failedFiles },
-        oversizeParts: parts.filter((part) => part.oversize).map((part) => part.seq),
+        oversizeParts: partRefs.filter((part) => part.oversize).map((part) => part.seq),
         restartedItems: states.filter((state) => state.restarted).map((state) => state.strategyId),
         parts: partRefs,
       })
-      void sealedParts
       const trailer: PartEntry[] = []
       if (maps !== null) {
         const body = JSON.stringify(maps, null, 2)

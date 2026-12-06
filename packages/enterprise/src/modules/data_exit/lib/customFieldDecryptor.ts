@@ -1,7 +1,4 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
-import { selectVisibleDefinitionWinner } from '@open-mercato/core/modules/entities/lib/definition-scope'
-import { createVisibleDefinitionScopeClause } from '@open-mercato/core/modules/entities/lib/definition-scope-where'
 import { TenantDataEncryptionError } from '@open-mercato/shared/lib/encryption/aes'
 import {
   decryptCustomEntityDocument,
@@ -13,9 +10,24 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { DataExitError, type RowDecryptor } from './tableJsonExporter'
 
+type CustomFieldDefinition = {
+  id: string
+  entityId: string
+  key: string
+  kind: string
+  tenantId: string | null
+  organizationId: string | null
+  updatedAt: Date
+}
+
+const CUSTOM_FIELD_DEFINITION = 'CustomFieldDef'
 const CUSTOM_FIELD_VALUE = 'entities:custom_field_value'
 const CUSTOM_ENTITY_STORAGE = 'entities:custom_entity_storage'
 const DEFINITION_CACHE_LIMIT = 128
+
+function definitionSpecificity(definition: CustomFieldDefinition): number {
+  return Number(Boolean(definition.tenantId)) * 2 + Number(Boolean(definition.organizationId))
+}
 
 function hasEncryptedDocumentField(value: unknown): boolean {
   return Array.isArray(value) ? value.some(isCustomEntityDocumentCiphertext) : isCustomEntityDocumentCiphertext(value)
@@ -31,16 +43,23 @@ export function createCustomFieldDecryptor(
     const cacheKey = JSON.stringify([entityId, tenantId, organizationId])
     const cached = definitions.get(cacheKey)
     if (cached) return cached
+    const metadata = em.getMetadata().getByClassName<CustomFieldDefinition, false>(CUSTOM_FIELD_DEFINITION, false)
+    if (!metadata || metadata.tableName !== 'custom_field_defs') return new Map<string, CustomEntityDocumentField>()
+
     const scope = { tenantId, organizationId }
-    const rows = await findWithDecryption<CustomFieldDef>(em, CustomFieldDef, {
+    const rows = await findWithDecryption(em, metadata.class, {
       entityId,
-      ...createVisibleDefinitionScopeClause(scope),
-    }, { orderBy: { updatedAt: 'desc', id: 'asc' }, disableIdentityMap: true }, scope)
-    const candidates = new Map<string, CustomFieldDef>()
+      $and: [
+        organizationId ? { $or: [{ organizationId }, { organizationId: null }] } : { organizationId: null },
+        { $or: [{ tenantId }, { tenantId: null }] },
+      ],
+    }, { orderBy: { updatedAt: 'desc', id: 'desc' }, disableIdentityMap: true }, scope)
+    const candidates = new Map<string, CustomFieldDefinition>()
     for (const definition of rows) {
       const current = candidates.get(definition.key)
-      const winner = current ? selectVisibleDefinitionWinner([current, definition]) : definition
-      if (winner) candidates.set(definition.key, winner)
+      if (!current || definitionSpecificity(definition) > definitionSpecificity(current)) {
+        candidates.set(definition.key, definition)
+      }
     }
     const fields = new Map(Array.from(candidates, ([key, definition]) => [
       key,

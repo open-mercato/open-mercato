@@ -78,7 +78,7 @@ describe('ZipArchiveWriter', () => {
 describe('ZipPartSet', () => {
   const PART_SIZE = 64 * 1024
 
-  async function build(entries: Array<{ name: string; size: number; compress?: boolean }>): Promise<SealedPart[]> {
+  function createPartSet(reserveBytes?: number) {
     const sealed: SealedPart[] = []
     const set = new ZipPartSet({
       workspaceDir: workspace,
@@ -86,11 +86,16 @@ describe('ZipPartSet', () => {
       startSeq: 1,
       filePrefix: 'run',
       readme: (seq) => `part ${seq}`,
-      reserveBytes: 1024,
+      reserveBytes,
       onSeal: async (part) => {
         sealed.push(part)
       },
     })
+    return { sealed, set }
+  }
+
+  async function build(entries: Array<{ name: string; size: number; compress?: boolean }>): Promise<SealedPart[]> {
+    const { sealed, set } = createPartSet(1024)
     for (const entry of entries) {
       const data = randomBuffer(entry.size)
       await set.add({ name: entry.name, source: data, estimatedBytes: entry.size, compress: entry.compress ?? false })
@@ -151,5 +156,57 @@ describe('ZipPartSet', () => {
     await set.add({ name: 'files/x', source: Buffer.from('x'), estimatedBytes: 1, attachmentId: 'x' })
     await set.finish(() => [])
     expect(sealed[0]).toMatchObject({ seq: 3, attachmentIds: ['x'] })
+  })
+
+  it('budgets central-directory entries for many small files with UTF-8 paths', async () => {
+    const { sealed, set } = createPartSet()
+    const names = Array.from({ length: 420 }, (_, index) => `files/${'é'.repeat(60)}-${index}`)
+    for (const name of names) {
+      await set.add({ name, source: 'x', estimatedBytes: 1, compress: false })
+    }
+    await set.finish(() => [])
+
+    expect(sealed.length).toBeGreaterThan(1)
+    for (const part of sealed) {
+      expect(part.oversize).toBe(false)
+      expect(part.sizeBytes).toBeLessThanOrEqual(PART_SIZE)
+    }
+    expect(sealed.flatMap((part) => readZip(part.filePath).slice(1).map((entry) => entry.name))).toEqual(names)
+  })
+
+  it('rolls to a control part when a large manifest does not fit alongside the data', async () => {
+    const { sealed, set } = createPartSet()
+    const payload = randomBuffer(56_000)
+    const metadata = randomBuffer(24_000).toString('hex')
+    await set.add({ name: 'files/data', source: payload, estimatedBytes: payload.length, compress: false })
+    await set.finish((parts, finalSeq, oversize) => {
+      const source = JSON.stringify({ metadata, previousParts: parts.map((part) => part.seq), finalSeq, oversize })
+      return [{ name: 'manifest.json', source, estimatedBytes: source.length }]
+    })
+
+    expect(sealed).toHaveLength(2)
+    expect(sealed.every((part) => !part.oversize && part.sizeBytes <= PART_SIZE)).toBe(true)
+    expect(readZip(sealed[0].filePath).map((entry) => entry.name)).toEqual(['README.txt', 'files/data'])
+    const manifest = readZip(sealed[1].filePath).find((entry) => entry.name === 'manifest.json')
+    expect(JSON.parse(manifest!.data.toString('utf8'))).toEqual({ metadata, previousParts: [1], finalSeq: 2, oversize: false })
+  })
+
+  it('marks a control part that alone cannot fit the cap and leaves earlier data parts capped', async () => {
+    const { sealed, set } = createPartSet()
+    const metadata = randomBuffer(140_000).toString('hex')
+    await set.add({ name: 'files/data', source: 'x', estimatedBytes: 1 })
+    await set.finish((_parts, finalSeq, oversize) => {
+      const source = JSON.stringify({ metadata, finalSeq, oversize })
+      return [{ name: 'manifest.json', source, estimatedBytes: source.length }]
+    })
+
+    expect(sealed).toHaveLength(2)
+    expect(sealed[0].oversize).toBe(false)
+    expect(sealed[0].sizeBytes).toBeLessThanOrEqual(PART_SIZE)
+    expect(sealed[1].oversize).toBe(true)
+    expect(sealed[1].sizeBytes).toBeGreaterThan(PART_SIZE)
+    const controlEntries = readZip(sealed[1].filePath)
+    expect(controlEntries.map((entry) => entry.name)).toEqual(['README.txt', 'manifest.json'])
+    expect(JSON.parse(controlEntries[1].data.toString('utf8'))).toEqual({ metadata, finalSeq: 2, oversize: true })
   })
 })

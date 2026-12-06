@@ -64,6 +64,7 @@ function collectRows(parts: SealedPart[]): { notes: string[]; files: string[]; m
 }
 
 const scope = { tenantId: TENANT, organizationId: null }
+const randomFiles = { readAttachment: async (row: { file_size: number }) => Readable.from([crypto.randomBytes(row.file_size)]) }
 
 describe('executeDataExit', () => {
   it('exports every scoped row and file once, across capped standalone parts', async () => {
@@ -72,7 +73,7 @@ describe('executeDataExit', () => {
     const plan = buildDataExitPlan({ tables, declarations: [], scope })
     const result = await executeDataExit(
       { runId: 'run-a', scope, mode: 'encrypted', includeFiles: true, partSizeBytes: 64 * 1024, plan, workspaceDir: workspace },
-      baseDeps(db, sealed, { encryptionMaps: async () => ({ maps: [] }) }),
+      baseDeps(db, sealed, { ...randomFiles, encryptionMaps: async () => ({ maps: [] }) }),
     )
     expect(result.status).toBe('completed')
     const { notes, files, manifest } = collectRows(sealed)
@@ -98,6 +99,7 @@ describe('executeDataExit', () => {
       executeDataExit(
         { runId: 'run-b', scope, mode: 'encrypted', includeFiles: true, partSizeBytes: 64 * 1024, plan, workspaceDir: workspace },
         baseDeps(db, sealed, {
+          ...randomFiles,
           onSeal: async (part, state) => {
             seals++
             if (seals === 3) throw new Error('worker killed')
@@ -113,7 +115,7 @@ describe('executeDataExit', () => {
     expect(sealed).toHaveLength(2)
     const result = await executeDataExit(
       { runId: 'run-b', scope, mode: 'encrypted', includeFiles: true, partSizeBytes: 64 * 1024, plan, workspaceDir: workspace, resume: checkpoint },
-      baseDeps(db, sealed),
+      baseDeps(db, sealed, randomFiles),
     )
     expect(result.status).toBe('completed')
     expect(sealed.map((part) => part.seq)).toEqual(sealed.map((_, index) => index + 1))
@@ -127,12 +129,11 @@ describe('executeDataExit', () => {
   })
 
   it.each([
-    { label: 'oversize parts', partSizeBytes: 64 * 1024, fileSize: 20_000 },
-    { label: 'shared parts', partSizeBytes: 1024 * 1024 + 300 * 1024, fileSize: 100_000 },
+    { label: 'oversize parts', partSizeBytes: 64 * 1024, fileSize: 80_000 },
+    { label: 'shared parts', partSizeBytes: 250 * 1024, fileSize: 100_000 },
   ])('never duplicates or drops rows, files or file metadata when crashing at any seal ($label)', async ({ partSizeBytes, fileSize }) => {
     const plan = buildDataExitPlan({ tables, declarations: [], scope })
     const baseline: SealedPart[] = []
-    const randomFiles = { readAttachment: async (row: { file_size: number }) => Readable.from([crypto.randomBytes(row.file_size)]) }
     await executeDataExit(
       { runId: 'run-base', scope, mode: 'encrypted', includeFiles: true, partSizeBytes, plan, workspaceDir: workspace },
       baseDeps(makeDatabase({ fileSize }), baseline, randomFiles),

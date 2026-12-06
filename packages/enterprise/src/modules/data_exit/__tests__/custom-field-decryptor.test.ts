@@ -21,12 +21,15 @@ const encryptedDocument = {
   organization_id: organizationId, doc: { 'cf:code': [sealed, 'legacy'], title: 'Public' },
 }
 
+class TestCustomFieldDefinition {}
+
 function batch(
   mode: 'plain' | 'encrypted',
   tableName: string,
   entityId: string,
   row: Record<string, unknown>,
   getDek = jest.fn(async (): Promise<{ key: string } | null> => ({ key })),
+  definitionRegistered = true,
 ) {
   const service = {
     getDek,
@@ -44,6 +47,13 @@ function batch(
   }
   const [{ rule }] = resolveScopeRules([table])
   if (!rule) throw new Error('[internal] No scope rule')
+  const em = {
+    getMetadata: () => ({
+      getByClassName: () => definitionRegistered
+        ? { tableName: 'custom_field_defs', class: TestCustomFieldDefinition }
+        : undefined,
+    }),
+  } as unknown as EntityManager
   return readTableBatch({
     mode,
     exec: async () => [row],
@@ -51,7 +61,7 @@ function batch(
     after: null,
     limit: 10,
     plan: { table, rule, exportedColumns: table.columns, omittedColumns: [], includeTenantSharedRows: false },
-    decrypt: createRowDecryptor(container, {} as EntityManager),
+    decrypt: createRowDecryptor(container, em),
   })
 }
 
@@ -74,7 +84,7 @@ it.each(fixtures)('decrypts $tableName using definitions visible from the stored
   await expect(batch('plain', tableName, entityId, row)).resolves.toMatchObject({ rows: [expected] })
   expect(findWithDecryption).toHaveBeenCalledWith(
     expect.anything(),
-    expect.anything(),
+    TestCustomFieldDefinition,
     {
       entityId: definitionEntity,
       $and: [
@@ -111,4 +121,12 @@ it('rejects ciphertext nested under unknown document fields', async () => {
   const row = { ...encryptedDocument, doc: { other: [{ nested: sealed }] } }
   await expect(batch('plain', 'custom_entities_storage', 'entities:custom_entity_storage', row))
     .rejects.toMatchObject({ code: 'encryption_key_unavailable' })
+})
+
+it.each(fixtures)('fails closed on $tableName when the entities metadata is absent', async ({ tableName, entityId, row }) => {
+  const getDek = jest.fn()
+  await expect(batch('plain', tableName, entityId, row, getDek, false))
+    .rejects.toMatchObject({ code: 'encryption_key_unavailable' })
+  expect(findWithDecryption).not.toHaveBeenCalled()
+  expect(getDek).not.toHaveBeenCalled()
 })

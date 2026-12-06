@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { promisify } from 'node:util'
 import zlib from 'node:zlib'
 
 const LOCAL_FILE_HEADER = 0x04034b50
@@ -17,6 +18,12 @@ const METHOD_STORE = 0
 const METHOD_DEFLATE = 8
 const MAX_UINT32 = 0xffffffff
 const MAX_UINT16 = 0xffff
+const LOCAL_HEADER_BYTES = 30 + 20
+const DATA_DESCRIPTOR_BYTES = 24
+const CENTRAL_HEADER_BYTES = 46 + 28
+const ZIP_FOOTER_BYTES = 56 + 20 + 22
+const DEFLATE_OPTIONS = { level: 6 }
+const deflateRaw = promisify(zlib.deflateRaw)
 
 export const ZIP_ENTRY_OVERHEAD_BYTES = 256
 
@@ -57,6 +64,7 @@ export class ZipArchiveWriter {
   private offset = 0n
   private readonly hash = crypto.createHash('sha256')
   private readonly entries: CentralEntry[] = []
+  private centralDirectoryBytes = 0
   private finalized = false
 
   constructor(readonly filePath: string) {}
@@ -67,6 +75,10 @@ export class ZipArchiveWriter {
 
   get entryCount(): number {
     return this.entries.length
+  }
+
+  get finalizedSizeBytes(): number {
+    return this.bytesWritten + this.centralDirectoryBytes + ZIP_FOOTER_BYTES
   }
 
   async open(): Promise<void> {
@@ -125,7 +137,7 @@ export class ZipArchiveWriter {
         await this.write(buffer)
       }
     } else {
-      const deflate = zlib.createDeflateRaw({ level: 6 })
+      const deflate = zlib.createDeflateRaw(DEFLATE_OPTIONS)
       const drain = (async () => {
         for await (const out of deflate) await this.write(out as Buffer)
       })()
@@ -146,7 +158,7 @@ export class ZipArchiveWriter {
     }
     const compressed = this.offset - dataStart
 
-    const descriptor = Buffer.alloc(24)
+    const descriptor = Buffer.alloc(DATA_DESCRIPTOR_BYTES)
     descriptor.writeUInt32LE(DATA_DESCRIPTOR, 0)
     descriptor.writeUInt32LE(crc >>> 0, 4)
     descriptor.writeBigUInt64LE(compressed, 8)
@@ -154,6 +166,7 @@ export class ZipArchiveWriter {
     await this.write(descriptor)
 
     this.entries.push({ name, crc32: crc >>> 0, compressedSize: compressed, uncompressedSize: uncompressed, offset, method, dosTime, dosDate })
+    this.centralDirectoryBytes += CENTRAL_HEADER_BYTES + name.length
   }
 
   async finalize(): Promise<{ sizeBytes: number; sha256: string; entries: number }> {
@@ -249,6 +262,27 @@ export type PartEntry = {
   attachmentId?: string
 }
 
+function entryLayoutBytes(entry: PartEntry): number {
+  return LOCAL_HEADER_BYTES + DATA_DESCRIPTOR_BYTES + CENTRAL_HEADER_BYTES + 2 * Buffer.byteLength(entry.name)
+}
+
+function entryPayloadBytes(entry: PartEntry): number {
+  return typeof entry.source === 'function' ? entry.estimatedBytes : Buffer.byteLength(entry.source)
+}
+
+function entrySizeUpperBound(entry: PartEntry): number {
+  const bytes = entryPayloadBytes(entry)
+  if (entry.compress === false) return entryLayoutBytes(entry) + bytes
+  const deflateOverhead = Math.ceil(bytes / 4096) + Math.ceil(bytes / 16384) + Math.ceil(bytes / 33554432) + 13
+  return entryLayoutBytes(entry) + bytes + deflateOverhead
+}
+
+async function trailerEntrySize(entry: PartEntry): Promise<number> {
+  if (entry.compress === false || typeof entry.source === 'function') return entrySizeUpperBound(entry)
+  const compressed = await deflateRaw(entry.source, DEFLATE_OPTIONS)
+  return entryLayoutBytes(entry) + compressed.length
+}
+
 export type ZipPartSetOptions = {
   workspaceDir: string
   partSizeBytes: number
@@ -283,17 +317,13 @@ export class ZipPartSet {
     return this.currentSeq
   }
 
-  private get reserve(): number {
-    return this.options.reserveBytes ?? 1024 * 1024
-  }
-
-  private async openPart(oversize = false): Promise<ZipArchiveWriter> {
+  private async openPart(): Promise<ZipArchiveWriter> {
     const fileName = partFileName(this.currentSeq)
     const writer = new ZipArchiveWriter(path.join(this.options.workspaceDir, `${this.options.filePrefix}-${fileName}`))
     await fs.rm(writer.filePath, { force: true })
     await writer.open()
     this.current = writer
-    this.currentOversize = oversize
+    this.currentOversize = false
     this.currentAttachmentIds = []
     await writer.addEntry('README.txt', this.options.readme(this.currentSeq))
     return writer
@@ -304,6 +334,9 @@ export class ZipPartSet {
     const writer = this.current
     if (!writer) return null
     const result = await writer.finalize()
+    if (!this.currentOversize && result.sizeBytes > this.options.partSizeBytes) {
+      throw new Error('[internal] ZIP part exceeded its size budget')
+    }
     const part: SealedPart = {
       seq: this.currentSeq,
       filePath: writer.filePath,
@@ -321,10 +354,6 @@ export class ZipPartSet {
     return part
   }
 
-  private fits(writer: ZipArchiveWriter, estimatedBytes: number): boolean {
-    return writer.bytesWritten + estimatedBytes + ZIP_ENTRY_OVERHEAD_BYTES + this.reserve <= this.options.partSizeBytes
-  }
-
   async add(entry: PartEntry): Promise<void> {
     await this.addGroup([entry])
   }
@@ -332,22 +361,17 @@ export class ZipPartSet {
   async addGroup(entries: readonly PartEntry[]): Promise<void> {
     if (entries.length === 0) return
     if (this.sealPending) await this.sealCurrent()
-    const estimatedBytes = entries.reduce((sum, entry) => sum + entry.estimatedBytes, 0) + ZIP_ENTRY_OVERHEAD_BYTES * (entries.length - 1)
-    const isOversize = estimatedBytes + ZIP_ENTRY_OVERHEAD_BYTES + this.reserve > this.options.partSizeBytes
-    if (isOversize) {
-      if (this.current && this.current.entryCount > 1) await this.sealCurrent()
-      const writer = this.current ?? (await this.openPart(true))
-      this.currentOversize = true
-      for (const entry of entries) await this.write(writer, entry)
-      this.sealPending = true
-      return
-    }
+    const estimatedBytes = entries.reduce((sum, entry) => sum + entrySizeUpperBound(entry), 0)
     let writer = this.current ?? (await this.openPart())
-    if (!this.fits(writer, estimatedBytes) && writer.entryCount > 1) {
+    const preferredLimit = this.options.partSizeBytes - (this.options.reserveBytes ?? 0)
+    if (writer.finalizedSizeBytes + estimatedBytes > preferredLimit && writer.entryCount > 1) {
       await this.sealCurrent()
       writer = await this.openPart()
     }
+    const dedicatedPart = writer.finalizedSizeBytes + estimatedBytes > this.options.partSizeBytes
     for (const entry of entries) await this.write(writer, entry)
+    this.currentOversize = dedicatedPart && writer.finalizedSizeBytes > this.options.partSizeBytes
+    this.sealPending = this.currentOversize
   }
 
   private async write(writer: ZipArchiveWriter, entry: PartEntry): Promise<void> {
@@ -355,10 +379,35 @@ export class ZipPartSet {
     if (entry.attachmentId) this.currentAttachmentIds.push(entry.attachmentId)
   }
 
-  async finish(trailer: (parts: readonly SealedPart[], finalSeq: number) => PartEntry[]): Promise<SealedPart | null> {
+  private async trailerFits(writer: ZipArchiveWriter, entries: readonly PartEntry[]): Promise<boolean> {
+    const available = this.options.partSizeBytes - writer.finalizedSizeBytes
+    if (entries.reduce((sum, entry) => sum + entrySizeUpperBound(entry), 0) <= available) return true
+    let remaining = available
+    for (const entry of entries) {
+      remaining -= await trailerEntrySize(entry)
+      if (remaining < 0) return false
+    }
+    return remaining >= 0
+  }
+
+  async finish(
+    trailer: (parts: readonly SealedPart[], finalSeq: number, oversize: boolean) => PartEntry[],
+  ): Promise<SealedPart | null> {
     if (this.sealPending) await this.sealCurrent()
-    const writer = this.current ?? (await this.openPart())
-    for (const entry of trailer(this.sealed, this.currentSeq)) await this.write(writer, entry)
+    let writer = this.current ?? (await this.openPart())
+    let entries = trailer(this.sealed, this.currentSeq, false)
+    let fits = await this.trailerFits(writer, entries)
+    if (!fits && writer.entryCount > 1) {
+      await this.sealCurrent()
+      writer = await this.openPart()
+      entries = trailer(this.sealed, this.currentSeq, false)
+      fits = await this.trailerFits(writer, entries)
+    }
+    if (!fits) {
+      this.currentOversize = true
+      entries = trailer(this.sealed, this.currentSeq, true)
+    }
+    for (const entry of entries) await this.write(writer, entry)
     return this.sealCurrent()
   }
 
