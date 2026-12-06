@@ -245,7 +245,7 @@ The audit's candidate numbering had gaps (2–5, 7–9, 12–13, 18–19); those
 | P0.5 statement/lock timeouts | Partial | `DB_STATEMENT_TIMEOUT_MS` / `DB_LOCK_TIMEOUT_MS` wired (#2964/#3033) but unset by default |
 | P1.2 staff-auth cache | Open | `sessionIntegrity.ts` still uncached; the proposed `OM_STAFF_AUTH_TTL_MS` flag does not exist (#2978) |
 | P1.3 rate-limit breadth | Open | opt-in per route via `metadata.rateLimit`, IP-keyed at the dispatcher; only ~27 of ~685 module `api/**/route.ts` files reference rate limiting |
-| P1.4 request-container memo | Open | `createRequestContainer()` still unmemoized, no AsyncLocalStorage; the proposed `OM_REQUEST_CONTAINER_MEMO` flag does not exist (#2977) |
+| P1.4 request-container memo | Partial | Opt-in `OM_REQUEST_CONTAINER_MEMO` (default off) aliases the audited process DI root when `OM_PROCESS_CONTAINER_ROOT` is unset. Registration/bootstrap reuse spans HTTP, workers, CLI and pages; every caller retains its own EntityManager and services (#2977, #8989). Default-on remains pending workload qualification |
 | P1.5 super-admin probe | Open | instance-scoped `globalSuperAdminCache` on a `.scoped()` service (#2978) |
 | P2.1 indexing off the write thread | Partial | the heavy tail (search tokens, vectorize, fulltext) has run as a fire-and-forget deferral by default since #2549 (2026-06-05); projection write still inline, subscriber still ephemeral (`persistent: false`). #3236 added the opt-in `OM_CACHE_SAFETY_ALWAYS_CONSISTENT` mode, which runs the whole chain inline instead |
 | P2.2 fire-and-forget | Partial | access-log writes async (#2044 Phase 1); `emit()` still awaits the global SSE taps + `pg_notify`. A focused spec for opt-in coalescing of that browser-facing half landed as [`2026-09-04-client-broadcast-sse-coalescing.md`](2026-09-04-client-broadcast-sse-coalescing.md) (#5895, merged 2026-09-24); its implementation PR #5896 is still open |
@@ -280,6 +280,12 @@ Priority implication: the benchmarked build already contained the shipped P0 fix
 
 Existing helper unit tests establish that the dispatcher result is reused; the HTTP cases establish authentication and scope parity through a real consumer. The HTTP suite is expected to remain valid when the optimization is disabled. This coverage does not change MFA, revocation or scope semantics.
 
+## Migration & Backward Compatibility
+
+The #2977 review repair uses the existing #8989 process-root lifecycle rather than sharing an initialized request container. `OM_REQUEST_CONTAINER_MEMO` remains supported as an alias only when `OM_PROCESS_CONTAINER_ROOT` is unset; an explicit process-root value wins. Both flags default to off. `createRequestContainer({ fresh: true })` remains accepted, and every caller has isolated services regardless of that option. The old request-only reuse guarantee is replaced by process-wide registration reuse, including workers, CLI and pages. Unsafe custom registrars and overrides fall back to the complete legacy builder. No schema, API route, event or DI-key migration is required.
+
+Regression coverage includes caller-local auth and EntityManager isolation, eager legacy registrar fallback, flag precedence, the cart/promotion concurrency cases, valid `/api/promotions/evaluate` requests, and CRM partial updates and multi-caller units of work with the alias enabled and disabled. Runtime validation results are recorded with the PR, not inferred from flag parsing tests.
+
 ## Changelog
 - **2026-06-03** — initial research + roadmap from 8 parallel domain audits; no code change.
 - **2026-08-29** — recovered from the local `refs/codex/snapshots/*` history (identical blob in all seven `startup-cleanup` snapshots) and submitted to `develop` for the first time via PR #5777, resolving #4635. Added the Recovery & status addendum: provenance, roadmap→tracker mapping for #2958–#2983 (#2972 implemented), a develop-verified roadmap status table (P0 largely shipped since June — P0.1–P0.3 and P1.1 done, P0.4 done for the shared engines (#3278, #3395) with the custom-handler rollout still open (#3386), P0.5 partial; P1.2–P1.5, P2.2's SSE/NOTIFY half, P2.3, P2.4's webhooks negative cache, and P3.1–P3.3 still open), pointers to the 2026-08 follow-up issues, and empirical validation from the 2026-08 production-topology benchmarks.
@@ -297,6 +303,10 @@ Existing helper unit tests establish that the dispatcher result is reused; the H
   - Re-pinned the mechanism line references and noted the WMS enricher cache adoption (#5894).
   - Added a `[2026-08 correction]` pointer under the Risks table for the superseded 2.1 row.
   - Spelled out the sub-item ids that were undefined before (`P2.2b`, `P2.4d`).
+- **2026-11-16** — P1.4 marked Partial: opt-in `OM_REQUEST_CONTAINER_MEMO` shares one request container across the dispatcher's auth, authorization and handler phases through the request scope added for #2963 (#2977). Default-on and the portal remain open.
+
+- **2026-11-21** — Replaced unsafe request-container sharing with the approved compatibility alias to #8989’s audited process root; preserved caller isolation, legacy fallback and the fresh option, and documented flag precedence and runtime regression coverage.
+
 - **2026-11-21** — #2967 row: process-wide query_index column map and DI-cached custom-field definitions and sort kinds; the event-wiring half shipped with #9628. `customEntityCache` deliberately stays per instance (#2939).
 - **2026-11-25** — #8994 MCP crypto half: derive tenant keys asynchronously with bounded process caching. MCP session lookup reuses the process `kmsService` and retries with a fresh KMS when the shared provider cannot decrypt the session. The lint-ratchet half of #8994 stays open.
 - **2026-11-23** — #2958 row: the API dispatcher now shares its `authenticated` resolution with the route handler through the trusted-auth hook (`shareDispatcherAuthResolution`), on by default with an `OM_DISPATCHER_TRUSTED_AUTH=off` kill switch.
@@ -304,3 +314,4 @@ Existing helper unit tests establish that the dispatcher result is reused; the H
 - **2026-11-24** — Added real HTTP coverage for dispatcher auth reuse across permissions, MFA, session revocation and selected tenant/organization boundaries, addressing PR #10479’s integration review.
 - **2026-11-23** — #8990 (request-scoped memos, encryption-policy part): encryption-policy reads are shared across one owned request or worker job (`getRequestScopeSlot` in `lib/di/request-scope`), bounded by `OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS` (default 5000, `0` = per-EntityManager as before); transactional reads keep their own memo.
 - **2026-12-01** — #8993 budget tests: in integration mode (`OM_INTEGRATION_TEST`) every API response carries its statement, container and schema-probe counts (`x-om-request-cost`), and `TC-CUSTOMERS-BUDGET-001` caps the company list, lookup, create and update routes at today's cost. The flag policy, endpoint-cache re-measurement and one process per CPU stay open on #8993.
+- **2026-12-02** — #8991 (search-token table probe): the token-availability resolver remembers a present `search_tokens` table for the process instead of for one request, so warm company list, lookup, create and update requests send no `information_schema` statement. A missing table is still probed on every request, so a migration that creates it applies without a restart.

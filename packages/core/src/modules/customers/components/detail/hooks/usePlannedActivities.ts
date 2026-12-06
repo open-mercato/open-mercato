@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { TERMINAL_INTERACTION_STATUS_LIST } from '../../../lib/interactionStatus'
 import type { InteractionSummary } from '../types'
 import { useInteractionMutations, type GuardedMutationRunner } from './useInteractionMutations'
@@ -101,7 +101,7 @@ export function usePlannedActivities({
     } catch (err) {
       if (loadId !== latestLoadRef.current) return
       logger.error('load planned activities failed', { component: logContext, err })
-      getTelemetryRuntime()?.reportError(err, { module: 'customers', code: 'customers.planned_activities_load_failed' })
+      reportTelemetryError(err, { module: 'customers', code: 'customers.planned_activities_load_failed' })
       setPlannedLoadFailed(true)
     }
   }, [logContext, url])

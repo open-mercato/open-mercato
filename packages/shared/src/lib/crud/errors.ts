@@ -6,16 +6,21 @@ export class CrudHttpError extends Error {
   readonly [CRUD_HTTP_ERROR_MARKER] = true
   status: number
   body: Record<string, any>
+  headers?: HeadersInit
 
   constructor(
     status: number,
     body?: Record<string, any> | string,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; headers?: HeadersInit },
   ) {
     const normalizedBody = typeof body === 'string' ? { error: body } : body ?? {}
-    super(typeof body === 'string' ? body : normalizedBody.error ?? 'Request failed', options)
+    super(
+      typeof body === 'string' ? body : normalizedBody.error ?? 'Request failed',
+      options && 'cause' in options ? { cause: options.cause } : undefined,
+    )
     this.status = status
     this.body = normalizedBody
+    if (options?.headers && new Headers(options.headers).keys().next().done === false) this.headers = options.headers
   }
 }
 

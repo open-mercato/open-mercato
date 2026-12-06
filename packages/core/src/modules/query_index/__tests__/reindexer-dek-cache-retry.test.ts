@@ -145,3 +145,30 @@ describe('reindexEntity custom-field DEK cache between batch rows', () => {
     expect(cachedKeyBeforeEachRow).toEqual([undefined, 'resolved-key'])
   })
 })
+
+describe('reindexEntity ciphertext guard per batch row (D18)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('decides each row from the status its own decryptDoc reported', async () => {
+    const outcomes = [false, true]
+    mockDecrypt.mockImplementation(async (_entity, doc, _scope, _service, _cache, _kinds, status) => {
+      if (status) status.readKeyAvailable = outcomes.shift()
+      return doc
+    })
+    const guards: boolean[] = []
+    mockUpsertIndexBatch.mockImplementation(async (_db, _entityType, rows, _overrides, opts) => {
+      await opts!.decryptDoc!('example:todo', { id: '1' }, SCOPE)
+      guards.push(opts!.ciphertextGuard!())
+      await opts!.decryptDoc!('example:todo', { id: '2' }, SCOPE)
+      guards.push(opts!.ciphertextGuard!())
+      return batchResult({ attempted: rows.length, written: rows.length })
+    })
+    const { em } = makeEm([[{ id: '1' }, { id: '2' }]])
+
+    await reindexEntity(em, OPTIONS)
+
+    expect(guards).toEqual([true, false])
+  })
+})

@@ -21,6 +21,7 @@ jest.mock('@open-mercato/shared/lib/ratelimit/service', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/encryption/kms', () => ({
   createKmsService: jest.fn(() => ({ isHealthy: () => true })),
+  writeKmsBootBanner: jest.fn(),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
   TenantDataEncryptionService: class {
@@ -354,4 +355,17 @@ it('binds process-root subscriber containers to the resolving caller and forward
   })
 
   expect(seen).toEqual([first, second, job, 'job'])
+})
+
+it('prints the KMS boot banner from both bootstrap entry points with their KMS service', async () => {
+  const { writeKmsBootBanner } = jest.requireMock('@open-mercato/shared/lib/encryption/kms') as { writeKmsBootBanner: jest.Mock }
+  writeKmsBootBanner.mockClear()
+  const root = createContainer()
+  await bootstrapProcessRoot(root)
+  expect(writeKmsBootBanner).toHaveBeenCalledWith(root.resolve('kmsService'))
+  const container = createContainer()
+  container.register({ em: asValue({}) })
+  await bootstrap(container).catch(() => undefined)
+  expect(writeKmsBootBanner).toHaveBeenCalledTimes(2)
+  await root.dispose()
 })
