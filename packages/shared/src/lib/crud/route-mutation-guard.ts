@@ -28,6 +28,8 @@ export type RouteMutationGuardOperation = 'create' | 'update' | 'delete' | 'cust
 
 export type RouteMutationGuardAuth = {
   userId: string
+  /** Authenticated subject to use for RBAC when the callback actor represents a different user. */
+  featurePrincipalId?: string
   tenantId: string
   organizationId?: string | null
   organizationScope?: OrganizationScope | null
@@ -69,7 +71,7 @@ export type RouteMutationGuardPassed = {
    * failures are caught and logged so a committed write still succeeds — call
    * this only after the mutation has committed.
    */
-  runAfterSuccess: () => Promise<void>
+  runAfterSuccess: (resourceId?: string, legacyResourceId?: string) => Promise<void>
 }
 
 export type RouteMutationGuardResult = RouteMutationGuardBlocked | RouteMutationGuardPassed
@@ -101,7 +103,7 @@ async function resolveRouteUserFeatures(
   try {
     const rbac = container.resolve('rbacService') as RbacServiceLike | undefined
     if (rbac?.getGrantedFeatures) {
-      return await rbac.getGrantedFeatures(auth.userId, {
+      return await rbac.getGrantedFeatures(auth.featurePrincipalId ?? auth.userId, {
         tenantId: auth.tenantId,
         organizationId: auth.organizationId ?? null,
       })
@@ -120,15 +122,17 @@ async function resolveRouteUserFeatures(
  */
 export async function runRouteMutationGuards(params: {
   container: AwilixContainer
-  req: Request
+  req: Pick<Request, 'method' | 'headers'>
   auth: RouteMutationGuardAuth
   input: RouteMutationGuardInput
+  /** Original operation for routes migrating from the legacy, four-operation DI contract. */
+  legacyOperation?: RouteMutationGuardOperation
 }): Promise<RouteMutationGuardResult> {
   const { container, req, auth, input } = params
   const operation = toRegistryMutationOperation(input.operation)
 
   const allGuards: MutationGuard[] = [...getAllMutationGuardInstances()]
-  const legacyGuard = bridgeLegacyGuard(container, auth.organizationScope)
+  const legacyGuard = bridgeLegacyGuard(container, auth.organizationScope, params.legacyOperation)
   if (legacyGuard) allGuards.push(legacyGuard)
 
   const userFeatures = await resolveRouteUserFeatures(container, auth)
@@ -163,7 +167,7 @@ export async function runRouteMutationGuards(params: {
   return {
     ok: true,
     modifiedPayload: guardResult.modifiedPayload,
-    runAfterSuccess: async () => {
+    runAfterSuccess: async (resourceId = input.resourceId ?? '', legacyResourceId) => {
       for (const { guard, metadata } of guardResult.afterSuccessCallbacks) {
         try {
           await guard.afterSuccess!({
@@ -171,7 +175,7 @@ export async function runRouteMutationGuards(params: {
             organizationId: auth.organizationId ?? null,
             userId: auth.userId,
             resourceKind: input.resourceKind,
-            resourceId: input.resourceId ?? '',
+            resourceId: guard === legacyGuard ? legacyResourceId ?? resourceId : resourceId,
             operation,
             requestMethod: req.method,
             requestHeaders: req.headers,
