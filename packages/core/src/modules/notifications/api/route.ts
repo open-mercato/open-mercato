@@ -43,9 +43,7 @@ export const metadata = {
 }
 
 const NOTIFICATIONS_LIST_TTL_MS = 10_000
-// v2: the key gained the selected-organization scope (#4840). Bumping the version
-// retires v1 entries, which were shared across organizations for the same user.
-const NOTIFICATIONS_LIST_CACHE_VERSION = 2
+const NOTIFICATIONS_LIST_CACHE_VERSION = 3
 const NOTIFICATIONS_LIST_RESOURCE = 'notifications.notification'
 
 type NotificationsListPayload = {
@@ -197,11 +195,17 @@ export async function GET(req: Request) {
     totalPages: Math.ceil(total / input.pageSize),
   }
 
-  if (cache && cacheKey) {
+  const cacheTtlMs = notifications.reduce(
+    (ttl, notification) => notification.expiresAt
+      ? Math.min(ttl, notification.expiresAt.getTime() - Date.now())
+      : ttl,
+    NOTIFICATIONS_LIST_TTL_MS,
+  )
+  if (cache && cacheKey && cacheTtlMs > 0) {
     try {
       await runWithCacheTenant(scope.tenantId, () =>
         cache.set(cacheKey, payload, {
-          ttl: NOTIFICATIONS_LIST_TTL_MS,
+          ttl: cacheTtlMs,
           tags: buildCollectionTags(
             NOTIFICATIONS_LIST_RESOURCE,
             scope.tenantId,
