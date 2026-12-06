@@ -10,6 +10,7 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveOrganizationScopeForRequest, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { parseSelectedOrganizationCookie } from '@open-mercato/core/modules/directory/utils/scopeCookies'
 import { isRecord } from '../utils'
+import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -1822,7 +1823,13 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
 
   // Issue #11834: with no selected-org cookie a superadmin reads every organization, so a
   // create of an organization-owned record targets the home organization, as the org
-  // switcher does for that state. Routes without orgField keep null as tenant-wide.
+  // switcher does for that state. Any om_selected_org cookie, including the explicit
+  // "All organizations" choice, keeps the caller's selection; unlike
+  // resolveActiveOrganizationId alone, a tenant the superadmin switched into never
+  // inherits the home organization of the actor's own tenant. A body that names an
+  // organization keeps the unrestricted scope its command reads back through. The second
+  // scope resolution is not caught like the first: it succeeded a moment ago, so a
+  // failure there is an outage to report, not a missing organization.
   function resolveUnselectedHomeOrganizationId(
     auth: NonNullable<AuthContext>,
     scope: OrganizationScope,
@@ -1830,13 +1837,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   ): string | null {
     if (scope.selectedId || scope.filterIds !== null || scope.allowedIds !== null) return null
     if (parseSelectedOrganizationCookie(request.headers.get('cookie'))) return null
-    const readActorId = (actorValue: unknown, ownValue: string | null): string | null => {
-      if (actorValue === undefined) return ownValue
-      return typeof actorValue === 'string' && actorValue.length > 0 ? actorValue : null
-    }
-    const actorTenantId = readActorId(auth.actorTenantId, auth.tenantId)
-    if (!actorTenantId || actorTenantId !== scope.tenantId) return null
-    return readActorId(auth.actorOrgId, auth.orgId)
+    const actorTenantId = auth.actorTenantId === undefined ? auth.tenantId : auth.actorTenantId
+    if (typeof actorTenantId !== 'string' || !actorTenantId || actorTenantId !== scope.tenantId) return null
+    return resolveActiveOrganizationId(auth)
   }
 
   async function withCtx(request: Request, options: { defaultToHomeOrganization?: boolean } = {}): Promise<CrudCtx> {
@@ -2770,7 +2773,11 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     try {
       const useCommand = !!opts.actions?.create
       if (!opts.create && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
-      const ctx = await withCtx(request, { defaultToHomeOrganization: Boolean(ormCfg.orgField) })
+      const requestedBody = ormCfg.orgField ? await request.clone().json().catch(() => null) : null
+      const bodyNamesOrganization = isRecord(requestedBody)
+        && (Object.prototype.hasOwnProperty.call(requestedBody, 'organizationId')
+          || Object.prototype.hasOwnProperty.call(requestedBody, 'organization_id'))
+      const ctx = await withCtx(request, { defaultToHomeOrganization: Boolean(ormCfg.orgField) && !bodyNamesOrganization })
       if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
       const createSelectionRejected = rejectInvalidOrgSelection(ctx, 'create')
       if (createSelectionRejected) return createSelectionRejected

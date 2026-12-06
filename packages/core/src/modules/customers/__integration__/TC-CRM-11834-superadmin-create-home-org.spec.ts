@@ -22,14 +22,15 @@ test.describe('TC-CRM-11834: superadmin creates a person with no organization se
     const token = await getAuthToken(request, 'superadmin')
     const { organizationId: homeOrganizationId } = getTokenContext(token)
     expectId(homeOrganizationId, 'Superadmin token should carry a home organization')
-    let createdId: string | null = null
+    const createdIds: string[] = []
     try {
       const created = await withCredentialIsolatedRequest(async (isolated) => {
         const response = await apiRequest(isolated, 'POST', '/api/customers/people', { token, data: personPayload('no-selection') })
         return { status: response.status(), body: await readJsonSafe<CreateBody>(response) }
       })
       expect(created.status, 'POST without a selected organization should create the person').toBe(201)
-      createdId = expectId(created.body?.id, 'Create response should include the person id')
+      const createdId = expectId(created.body?.id, 'Create response should include the person id')
+      createdIds.push(createdId)
 
       const listResponse = await apiRequest(request, 'GET', `/api/customers/people?ids=${createdId}`, {
         token,
@@ -45,9 +46,11 @@ test.describe('TC-CRM-11834: superadmin creates a person with no organization se
         data: personPayload('all-orgs'),
         headers: { Cookie: 'om_selected_org=__all__' },
       })
+      const unexpected = await readJsonSafe<CreateBody>(allOrganizations)
+      if (typeof unexpected?.id === 'string') createdIds.push(unexpected.id)
       expect(allOrganizations.status(), 'An explicit "All organizations" choice should still refuse the create').toBe(400)
     } finally {
-      await deletePersonIfExists(request, token, createdId)
+      for (const id of createdIds) await deletePersonIfExists(request, token, id)
     }
   })
 })

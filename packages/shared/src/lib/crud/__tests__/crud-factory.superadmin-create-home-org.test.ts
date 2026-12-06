@@ -93,11 +93,11 @@ const buildRoute = (orgField: 'organizationId' | null) => makeCrudRoute({
 const route = buildRoute('organizationId')
 const tenantLevelRoute = buildRoute(null)
 
-function createRequest(cookie?: string): Request {
+function createRequest(cookie?: string, body: Record<string, unknown> = { name: 'Ada' }): Request {
   return new Request('http://localhost/api/example/people', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
-    body: JSON.stringify({ name: 'Ada' }),
+    body: JSON.stringify(body),
   })
 }
 
@@ -160,6 +160,15 @@ describe('CRUD create for a superadmin with no organization selection (#11834)',
     expect(scopeCalls).toEqual([{ selectedId: undefined }])
     expect(capturedCtx[0].selectedOrganizationId).toBeNull()
     expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it.each(['organizationId', 'organization_id'])('keeps the unrestricted scope when the body names an organization (%s)', async (field) => {
+    const response = await route.POST(createRequest(undefined, { name: 'Ada', [field]: otherOrgId }))
+
+    expect(response.status).toBe(400)
+    expect(scopeCalls).toEqual([{ selectedId: undefined }])
+    expect(capturedCtx[0].selectedOrganizationId).toBeNull()
+    expect(capturedCtx[0].organizationIds).toBeNull()
   })
 
   it('leaves an explicit organization selection untouched', async () => {
