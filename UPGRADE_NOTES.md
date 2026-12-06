@@ -390,6 +390,10 @@ Workflow workers now honor the event declaration's `excludeFromTriggers` flag fo
 
 During a rolling upgrade, workers on the earlier version can still start workflows for excluded events. Restart or replace all workflow event workers to apply the exclusion consistently.
 
+## Pricing provider failures reach the existing error handlers (#11101)
+
+Storefront requests that need pricing require the registered `catalogPricingService`. If the registration is missing or the service fails to initialize, those requests return the existing generic error. Catalog price writes likewise surface initialization errors from a registered `taxCalculationService`. Catalog installations without Sales still support numeric tax rates and return the existing validation error for a selected tax class.
+
 ## Legacy notification command-action cleanup (#7675)
 
 After upgrading the notification action authorization fix, operators can review and expire old command actions that cannot be distinguished from API-created copies. Choose the timestamp when every app/worker was upgraded and run a preview for one tenant from the matching release checkout. Prepare the checkout with `yarn install --immutable`, `yarn build:packages`, and `yarn generate`. The script loads the database configuration from `apps/mercato/.env` and the process environment.
