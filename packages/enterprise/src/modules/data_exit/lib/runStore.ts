@@ -230,36 +230,58 @@ export async function persistSeal(
   })
 }
 
-export async function finalizeRun(
-  em: EntityManager,
-  runId: string,
-  input: {
-    status: Extract<DataExitRunStatus, 'completed' | 'incomplete' | 'cancelled' | 'failed'>
-    items?: readonly ExecutorItemState[]
-    parts?: number
-    errorCode?: string | null
-    resumable?: boolean
-    retentionExpiresAt?: Date | null
-    leaseId?: string | null
-    now?: Date
-  },
-): Promise<DataExitRun> {
+type FinalizeRunInput = {
+  status: Extract<DataExitRunStatus, 'completed' | 'incomplete' | 'cancelled' | 'failed'>
+  items?: readonly ExecutorItemState[]
+  parts?: number
+  errorCode?: string | null
+  resumable?: boolean
+  retentionExpiresAt?: Date | null
+  leaseId?: string | null
+  now?: Date
+}
+
+async function applyRunFinalization(tx: EntityManager, run: DataExitRun, input: FinalizeRunInput): Promise<DataExitRun> {
   const now = input.now ?? new Date()
+  if (input.items) {
+    await writeItemStates(tx, run.id, input.items)
+    run.totals = totalsOf(input.items, input.parts ?? run.totals?.parts ?? 0)
+  }
+  run.status = input.status
+  run.finishedAt = now
+  run.errorCode = input.errorCode ?? null
+  run.resumable = input.resumable ?? false
+  run.retentionExpiresAt = input.retentionExpiresAt ?? null
+  run.lastHeartbeatAt = now
+  run.leaseId = null
+  await tx.flush()
+  return run
+}
+
+export async function finalizeRun(em: EntityManager, runId: string, input: FinalizeRunInput): Promise<DataExitRun> {
   return em.fork().transactional(async (tx) => {
     const run = await loadLeasedRun(tx, runId, input.leaseId)
-    if (input.items) {
-      await writeItemStates(tx, runId, input.items)
-      run.totals = totalsOf(input.items, input.parts ?? run.totals?.parts ?? 0)
-    }
-    run.status = input.status
-    run.finishedAt = now
-    run.errorCode = input.errorCode ?? null
-    run.resumable = input.resumable ?? false
-    run.retentionExpiresAt = input.retentionExpiresAt ?? null
-    run.lastHeartbeatAt = now
-    run.leaseId = null
-    await tx.flush()
-    return run
+    return applyRunFinalization(tx, run, input)
+  })
+}
+
+export async function finalizeAbandonedRun(
+  em: EntityManager,
+  runId: string,
+  expectedAttempt: number,
+  retentionExpiresAt: (run: DataExitRun, now: Date) => Date | null,
+  now = new Date(),
+): Promise<DataExitRun | null> {
+  return em.fork().transactional(async (tx) => {
+    const run = await tx.findOne(DataExitRun, { id: runId, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+    if (!run || run.attempt !== expectedAttempt || !isAbandonedRun(run, now)) return null
+    return applyRunFinalization(tx, run, {
+      status: 'failed',
+      errorCode: 'worker_lost',
+      resumable: true,
+      retentionExpiresAt: retentionExpiresAt(run, now),
+      now,
+    })
   })
 }
 
@@ -279,7 +301,7 @@ export async function claimRun(
   const staleBefore = new Date(now.getTime() - DATA_EXIT_STALE_HEARTBEAT_MS)
   return em.fork().transactional(async (tx) => {
     await tx.getConnection().execute('select pg_advisory_xact_lock(hashtext(?))', ['data_exit:claim'])
-    const run = await tx.findOne(DataExitRun, { id: runId, deletedAt: null })
+    const run = await tx.findOne(DataExitRun, { id: runId, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE })
     if (!run) return { kind: 'skip', reason: 'missing' }
     if (run.status !== 'queued' && run.status !== 'running') return { kind: 'skip', reason: 'not_runnable' }
     if (run.status === 'running' && run.lastHeartbeatAt && run.lastHeartbeatAt > staleBefore) {
@@ -326,14 +348,14 @@ export async function isCancelRequested(em: EntityManager, runId: string): Promi
 }
 
 export async function markRetrying(em: EntityManager, runId: string, errorCode: string, leaseId?: string | null): Promise<void> {
-  const fork = em.fork()
-  const run = await fork.findOne(DataExitRun, { id: runId })
-  if (!run || run.status !== 'running') return
-  if (leaseId && run.leaseId !== leaseId) return
-  run.status = 'queued'
-  run.errorCode = errorCode
-  run.leaseId = null
-  await fork.flush()
+  await em.fork().transactional(async (tx) => {
+    const run = await tx.findOne(DataExitRun, { id: runId, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+    if (!run || run.status !== 'running' || (leaseId != null && run.leaseId !== leaseId)) return
+    run.status = 'queued'
+    run.errorCode = errorCode
+    run.leaseId = null
+    await tx.flush()
+  })
 }
 
 export type RunTransition = { ok: true; run: DataExitRun; enqueue: boolean } | { ok: false; code: 'not_cancellable' | 'not_resumable' | 'run_limit' }

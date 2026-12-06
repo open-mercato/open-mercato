@@ -3,9 +3,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { bridgeLegacyGuard, runMutationGuards, type MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
-import { getAllMutationGuardInstances } from '@open-mercato/shared/lib/crud/mutation-guard-store'
-import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { DataExitRun } from '../data/entities'
 import {
@@ -14,8 +13,6 @@ import {
   resolveTargetTenantId,
   type DataExitAccessContext,
 } from './access'
-
-const logger = createLogger('data_exit').child({ component: 'api' })
 
 export const DATA_EXIT_RESOURCE_KIND = 'data_exit.run'
 
@@ -64,11 +61,11 @@ export async function resolveDataExitRequest(
 ): Promise<{ ok: true; ctx: DataExitRequestContext } | { ok: false; response: NextResponse }> {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.sub) return { ok: false, response: await apiError('unauthorized', 401) }
-  const container = (await createRequestContainer()) as unknown as AwilixContainer
+  const container = (getRequestScopeContainer() ?? await createRequestContainer()) as AwilixContainer
   const rbac = container.resolve('rbacService') as RbacLike
   const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
   if (!auth.tenantId && !acl.isSuperAdmin) return { ok: false, response: await apiError('tenant_required', 400) }
-  const em = (container.resolve('em') as EntityManager).fork()
+  const em = container.resolve<EntityManager>('em')
   return {
     ok: true,
     ctx: {
@@ -164,48 +161,29 @@ export async function authorizeRunAction(
   return true
 }
 
-function userFeatures(auth: NonNullable<AuthContext>): string[] {
-  const features = (auth as { features?: unknown }).features
-  return Array.isArray(features) ? features.filter((value): value is string => typeof value === 'string') : []
-}
-
 export async function runDataExitGuards<T extends Record<string, unknown>>(
   ctx: DataExitRequestContext,
   req: Request,
   input: { resourceId: string; operation: 'create' | 'update'; tenantId: string; organizationId: string | null; payload: T },
 ): Promise<
   | { ok: true; payload: T; afterSuccess: () => Promise<void> }
-  | { ok: false; response: NextResponse }
+  | { ok: false; response: Response }
 > {
-  const guards: MutationGuard[] = [...getAllMutationGuardInstances()]
-  const legacy = bridgeLegacyGuard(ctx.container)
-  if (legacy) guards.push(legacy)
-  const guardInput = {
-    tenantId: input.tenantId,
-    organizationId: input.organizationId,
-    userId: ctx.auth.sub,
-    resourceKind: DATA_EXIT_RESOURCE_KIND,
-    resourceId: input.resourceId,
-    operation: input.operation,
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-  }
-  const result = await runMutationGuards(guards, { ...guardInput, mutationPayload: input.payload }, { userFeatures: userFeatures(ctx.auth) })
-  if (!result.ok) {
-    return { ok: false, response: NextResponse.json(result.errorBody ?? { error: 'blocked' }, { status: result.errorStatus ?? 422 }) }
-  }
+  const result = await runRouteMutationGuards({
+    container: ctx.container,
+    req,
+    auth: { userId: ctx.auth.sub, tenantId: input.tenantId, organizationId: input.organizationId },
+    input: {
+      resourceKind: DATA_EXIT_RESOURCE_KIND,
+      resourceId: input.resourceId,
+      operation: input.operation,
+      mutationPayload: input.payload,
+    },
+  })
+  if (!result.ok) return { ok: false, response: result.response }
   return {
     ok: true,
-    payload: { ...input.payload, ...(result.modifiedPayload ?? {}) } as T,
-    async afterSuccess() {
-      for (const callback of result.afterSuccessCallbacks) {
-        if (!callback.guard.afterSuccess) continue
-        try {
-          await callback.guard.afterSuccess({ ...guardInput, metadata: callback.metadata ?? null })
-        } catch (error) {
-          logger.error('Mutation guard afterSuccess callback failed', { guardId: callback.guard.id, err: error })
-        }
-      }
-    },
+    payload: { ...input.payload, ...result.modifiedPayload },
+    afterSuccess: result.runAfterSuccess,
   }
 }

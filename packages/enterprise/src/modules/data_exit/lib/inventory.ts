@@ -123,6 +123,28 @@ export async function readPhysicalSchema(
   return { columns: groupByTable(columnRows), primaryKeys: groupByTable(keyRows) }
 }
 
+const SCHEMA_CACHE_TTL_MS = 60_000
+const physicalSchemas = new WeakMap<object, Map<string, { expiresAt: number; schema: Promise<PhysicalSchema> }>>()
+
+export function getCachedPhysicalSchema(
+  connection: object,
+  schemaVersion: string,
+  exec: Parameters<typeof readPhysicalSchema>[0],
+): Promise<PhysicalSchema> {
+  const versions = physicalSchemas.get(connection) ?? new Map<string, { expiresAt: number; schema: Promise<PhysicalSchema> }>()
+  physicalSchemas.set(connection, versions)
+  const cached = versions.get(schemaVersion)
+  const now = Date.now()
+  if (cached && cached.expiresAt > now) return cached.schema
+
+  const schema = readPhysicalSchema(exec).catch((error: unknown) => {
+    if (versions.get(schemaVersion)?.schema === schema) versions.delete(schemaVersion)
+    throw error
+  })
+  versions.set(schemaVersion, { expiresAt: now + SCHEMA_CACHE_TTL_MS, schema })
+  return schema
+}
+
 export function reconcileWithPhysicalSchema(tables: TableDescriptor[], schema: PhysicalSchema): TableDescriptor[] {
   const result: TableDescriptor[] = []
   for (const table of tables) {

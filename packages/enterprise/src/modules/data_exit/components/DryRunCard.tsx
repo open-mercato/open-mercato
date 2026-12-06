@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
@@ -68,43 +69,43 @@ export function DryRunCard({ request, ready }: { request: DryRunRequest; ready: 
       ) : null}
       {estimate ? (
         <div className="overflow-x-auto rounded-md border border-border">
-          <table className="w-full text-sm">
-            <thead className="bg-muted/50 text-left">
-              <tr>
-                <th className="px-3 py-2 font-medium">{t('data_exit.form.dryRun.module', 'Module')}</th>
-                <th className="px-3 py-2 font-medium">{t('data_exit.form.dryRun.source', 'Source')}</th>
-                <th className="px-3 py-2 text-right font-medium">{t('data_exit.form.dryRun.records', 'Records')}</th>
-                <th className="px-3 py-2 text-right font-medium">{t('data_exit.form.dryRun.files', 'Files')}</th>
-                <th className="px-3 py-2 text-right font-medium">{t('data_exit.form.dryRun.size', 'Size')}</th>
-              </tr>
-            </thead>
-            <tbody>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('data_exit.form.dryRun.module', 'Module')}</TableHead>
+                <TableHead>{t('data_exit.form.dryRun.source', 'Source')}</TableHead>
+                <TableHead className="text-right">{t('data_exit.form.dryRun.records', 'Records')}</TableHead>
+                <TableHead className="text-right">{t('data_exit.form.dryRun.files', 'Files')}</TableHead>
+                <TableHead className="text-right">{t('data_exit.form.dryRun.size', 'Size')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {estimate.modules.map((entry) => (
-                <tr key={entry.strategyId} className="border-t border-border">
-                  <td className="px-3 py-2">{entry.moduleId}</td>
-                  <td className="px-3 py-2 text-muted-foreground">{entry.strategyId}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">
+                <TableRow key={entry.strategyId}>
+                  <TableCell>{entry.moduleId}</TableCell>
+                  <TableCell className="text-muted-foreground">{entry.strategyId}</TableCell>
+                  <TableCell className="text-right tabular-nums">
                     {entry.exact ? '' : '~'}
                     {formatNumber(entry.records)}
-                  </td>
-                  <td className="px-3 py-2 text-right tabular-nums">{formatNumber(entry.files)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{formatBytes(entry.bytes)}</td>
-                </tr>
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{formatNumber(entry.files)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatBytes(entry.bytes)}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-            <tfoot>
-              <tr className="border-t border-border font-medium">
-                <td className="px-3 py-2" colSpan={2}>
+            </TableBody>
+            <TableFooter>
+              <TableRow>
+                <TableCell colSpan={2}>
                   {t('data_exit.form.dryRun.total', 'Total · about {parts} archive part(s)', { parts: formatNumber(estimate.estimatedParts) })}
-                </td>
-                <td className="px-3 py-2 text-right tabular-nums" data-testid="data-exit-dry-run-records">
+                </TableCell>
+                <TableCell className="text-right tabular-nums" data-testid="data-exit-dry-run-records">
                   {formatNumber(estimate.totals.records)}
-                </td>
-                <td className="px-3 py-2 text-right tabular-nums">{formatNumber(estimate.totals.files)}</td>
-                <td className="px-3 py-2 text-right tabular-nums">{formatBytes(estimate.totals.bytes)}</td>
-              </tr>
-            </tfoot>
-          </table>
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{formatNumber(estimate.totals.files)}</TableCell>
+                <TableCell className="text-right tabular-nums">{formatBytes(estimate.totals.bytes)}</TableCell>
+              </TableRow>
+            </TableFooter>
+          </Table>
         </div>
       ) : null}
       {estimate && estimate.modules.some((entry) => !entry.exact) ? (

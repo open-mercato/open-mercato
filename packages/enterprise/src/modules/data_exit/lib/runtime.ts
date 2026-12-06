@@ -11,11 +11,12 @@ import {
   type DataExitScope,
 } from '@open-mercato/shared/modules/data-exit'
 import { createAttachmentFileReader, type AttachmentFileReader } from './fileStreamer'
-import { buildTableInventory, listUnmappedTenantTables, readPhysicalSchema, reconcileWithPhysicalSchema } from './inventory'
+import { buildTableInventory, getCachedPhysicalSchema, listUnmappedTenantTables, reconcileWithPhysicalSchema } from './inventory'
 import { buildDataExitPlan, type DataExitPlan, type PlannedItem } from './planner'
 import { createEmSqlExecutor } from './sql'
 import { readTableBatch, type RowDecryptor, type SqlExecutor, type TableExportPlan } from './tableJsonExporter'
 import { DATA_EXIT_BATCH_SIZE } from './constants'
+import { createCustomFieldDecryptor } from './customFieldDecryptor'
 
 export type DataExitRuntime = {
   em: EntityManager
@@ -40,10 +41,10 @@ export async function loadDataExitPlan(
   container: AwilixContainer,
   input: { scope: DataExitScope; moduleIds?: readonly string[] | null },
 ): Promise<DataExitRuntime> {
-  const em = (container.resolve('em') as EntityManager).fork()
+  const em = container.resolve<EntityManager>('em')
   const exec = createEmSqlExecutor(em)
-  const schema = await readPhysicalSchema(exec)
   const declared = buildTableInventory(em)
+  const schema = await getCachedPhysicalSchema(em.getConnection(), JSON.stringify(declared), exec)
   const mapped = reconcileWithPhysicalSchema(declared, schema)
   const unmapped = listUnmappedTenantTables(schema, new Set(declared.map((table) => table.tableName)))
   const plan = buildDataExitPlan({
@@ -58,9 +59,11 @@ export async function loadDataExitPlan(
 
 export function createRowDecryptor(container: AwilixContainer, em: EntityManager): RowDecryptor {
   const service = tryResolve<TenantDataEncryptionService>(container, 'tenantEncryptionService')
+  if (!service) return async (_entityId, row) => row
+  const decryptCustomFields = createCustomFieldDecryptor(em, service)
   return async (entityId, row, scope) => {
-    if (!service) return row
-    return service.decryptEntityPayload(entityId, row, scope.tenantId, scope.organizationId, { em })
+    const decrypted = await service.decryptEntityPayload(entityId, row, scope.tenantId, scope.organizationId, { em })
+    return decryptCustomFields(entityId, decrypted, scope)
   }
 }
 

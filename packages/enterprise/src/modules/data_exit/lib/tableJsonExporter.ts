@@ -1,5 +1,5 @@
 import type { DataExitMode, DataExitScope } from '@open-mercato/shared/modules/data-exit'
-import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { isRotationCiphertextShape } from '@open-mercato/shared/lib/encryption/aes'
 import { buildScopeFilter, buildTenantSharedFilter, quoteIdentifier, type ResolvedScopeRule, type TableDescriptor } from './scope'
 
 export type SqlExecutorOptions = { statementTimeoutMs?: number }
@@ -122,11 +122,12 @@ function serializeRow(row: Record<string, unknown>, columns: readonly string[]):
   return result
 }
 
-function assertNoCiphertext(row: Record<string, unknown>): void {
-  for (const value of Object.values(row)) {
-    if (typeof value === 'string' && isEncryptedPayloadShape(value)) {
-      throw new DataExitError('encryption_key_unavailable')
-    }
+function assertNoCiphertext(value: unknown): void {
+  if (isRotationCiphertextShape(value)) throw new DataExitError('encryption_key_unavailable')
+  if (Array.isArray(value)) {
+    for (const entry of value) assertNoCiphertext(entry)
+  } else if (value !== null && typeof value === 'object' && !(value instanceof Date) && !Buffer.isBuffer(value)) {
+    for (const entry of Object.values(value)) assertNoCiphertext(entry)
   }
 }
 

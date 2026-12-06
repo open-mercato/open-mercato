@@ -3,7 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
-import type { DataExitStrategy } from '@open-mercato/shared/modules/data-exit'
+import * as telemetry from '@open-mercato/shared/lib/telemetry/runtime'
+import type { DataExitContext, DataExitStrategy } from '@open-mercato/shared/modules/data-exit'
 import { buildDataExitPlan } from '../lib/planner'
 import { executeDataExit, type ExecutorCheckpoint, type ExecutorDeps } from '../lib/runExecutor'
 import type { SealedPart } from '../lib/zipPartWriter'
@@ -214,6 +215,54 @@ describe('executeDataExit', () => {
     expect(result.manifest).toBeNull()
   })
 
+  it.each([2, 3])('recovers all files when seal %i fails in a multi-file strategy', async (failAt) => {
+    const records = [
+      { file: 'alpha.jsonl', id: 'alpha-1' },
+      { file: 'beta.jsonl', id: 'beta-1' },
+      { file: 'alpha.jsonl', id: 'alpha-2' },
+    ]
+    const strategy: DataExitStrategy = {
+      id: 'notes.multi',
+      entities: ['notes:note'],
+      estimate: async () => ({ records: records.length, exact: true }),
+      export: async function* ({ cursor }) {
+        for (const [index, record] of records.entries()) {
+          if (index < Number(cursor ?? 0)) continue
+          yield { file: record.file, records: [{ id: record.id, payload: 'x'.repeat(90_000) }], cursor: index + 1 }
+        }
+      },
+    }
+    const plan = buildDataExitPlan({ tables, declarations: [{ moduleId: 'notes', strategies: [strategy] }], scope, moduleIds: ['notes'] })
+    const input = {
+      runId: 'multi-file',
+      scope,
+      mode: 'encrypted' as const,
+      includeFiles: false,
+      partSizeBytes: 64 * 1024,
+      plan,
+      workspaceDir: workspace,
+    }
+    const sealed: SealedPart[] = []
+    const deps = baseDeps(makeDatabase(), sealed, { strategyContext: (_item, cursor) => ({ cursor }) as DataExitContext })
+    let checkpoint: ExecutorCheckpoint | undefined
+    await expect(executeDataExit(input, {
+      ...deps,
+      onSeal: async (part, state) => {
+        if (part.seq === failAt) throw new Error('seal failed')
+        await deps.onSeal(part, state)
+        checkpoint = state
+      },
+    })).rejects.toThrow('seal failed')
+    expect(checkpoint?.items[0].cursor).toBe(failAt - 1)
+    const result = await executeDataExit({ ...input, resume: checkpoint }, deps)
+    expect(result.status).toBe('completed')
+    const exported = sealed.flatMap((part) => readZip(part.filePath))
+      .filter((entry) => entry.name.startsWith('modules/notes/'))
+      .map((entry) => JSON.parse(entry.data.toString('utf8')).id)
+    expect(exported).toEqual(records.map((record) => record.id))
+    expect(result.items[0].recordsDone).toBe(records.length)
+  })
+
   it('marks the run incomplete when a strategy fails and continues with other items', async () => {
     const db = makeDatabase()
     const failing: DataExitStrategy = {
@@ -227,10 +276,13 @@ describe('executeDataExit', () => {
     }
     const plan = buildDataExitPlan({ tables, declarations: [{ moduleId: 'notes', strategies: [failing] }], scope })
     const sealed: SealedPart[] = []
+    const reportError = jest.fn(() => { throw new Error('telemetry unavailable') })
+    const reporter = jest.spyOn(telemetry, 'getTelemetryRuntime').mockReturnValue({ reportError } as unknown as telemetry.TelemetryRuntime)
     const result = await executeDataExit(
       { runId: 'run-d', scope, mode: 'encrypted', includeFiles: true, partSizeBytes: 64 * 1024, plan, workspaceDir: workspace },
-      baseDeps(db, sealed, { strategyContext: () => ({}) as never }),
-    )
+      baseDeps(db, sealed, { strategyContext: () => ({}) as DataExitContext }),
+    ).finally(() => reporter.mockRestore())
+    expect(reportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ code: 'data_exit.strategy_failed' }))
     expect(result.status).toBe('incomplete')
     expect(result.items.find((item) => item.strategyId === 'notes.broken')).toMatchObject({ status: 'failed', errorCode: 'strategy_failed' })
     expect(collectRows(sealed).files).toHaveLength(6)

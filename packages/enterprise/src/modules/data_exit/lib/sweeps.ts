@@ -17,7 +17,7 @@ export type DispatchPorts = {
   listAbandoned(staleBefore: Date): Promise<SweepRun[]>
   enqueue(runId: string): Promise<void>
   emitQueued(run: SweepRun): Promise<void>
-  failAbandoned(run: SweepRun): Promise<void>
+  failAbandoned(run: SweepRun): Promise<boolean | void>
 }
 
 export type DispatchResult = { dispatched: number; requeued: number; failed: number }
@@ -40,8 +40,7 @@ export async function dispatchDueRuns(
   let failed = 0
   for (const run of [...lost, ...abandoned]) {
     if (run.status === 'running' && run.attempt >= maxAttempts) {
-      await ports.failAbandoned(run)
-      failed += 1
+      if (await ports.failAbandoned(run) !== false) failed += 1
       continue
     }
     await ports.enqueue(run.id)

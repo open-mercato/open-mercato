@@ -46,6 +46,7 @@ const em = {
 
 const rbacService = {
   loadAcl: async () => acl,
+  getGrantedFeatures: async () => acl.features,
   userHasAllFeatures: async (_user: string, required: string[]) =>
     acl.isSuperAdmin || required.every((feature) => acl.features.includes(feature) || acl.features.includes('data_exit.*')),
 }
@@ -163,9 +164,10 @@ describe('POST /api/data_exit/runs', () => {
     await expect(response.json()).resolves.toEqual(expect.objectContaining({ code: 'run_limit' }))
   })
 
-  it('lets a mutation guard block the run', async () => {
+  it('resolves RBAC grants for a feature-gated guard without features on the auth context', async () => {
     mockGuards.push({
       id: 'test.block',
+      features: ['data_exit.export_organization'],
       targetEntity: 'data_exit.*',
       operations: ['create'],
       validate: async () => ({ ok: false, status: 423, message: 'locked' }),

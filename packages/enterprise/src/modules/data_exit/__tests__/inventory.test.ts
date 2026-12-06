@@ -1,4 +1,4 @@
-import { listUnmappedTenantTables, readPhysicalSchema, reconcileWithPhysicalSchema } from '../lib/inventory'
+import { getCachedPhysicalSchema, listUnmappedTenantTables, readPhysicalSchema, reconcileWithPhysicalSchema } from '../lib/inventory'
 import type { TableDescriptor } from '../lib/scope'
 
 const schemaRows = {
@@ -41,6 +41,21 @@ const declared: TableDescriptor[] = [
 ]
 
 describe('physical schema reconciliation', () => {
+  it('shares concurrent and repeated physical probes per connection and schema version', async () => {
+    const exec = jest.fn(async (sql: string) => sql.includes('PRIMARY KEY') ? schemaRows.keys : schemaRows.columns)
+    const connection = {}
+    await Promise.all([
+      getCachedPhysicalSchema(connection, 'first', exec),
+      getCachedPhysicalSchema(connection, 'first', exec),
+    ])
+    await getCachedPhysicalSchema(connection, 'first', exec)
+    expect(exec).toHaveBeenCalledTimes(2)
+    await getCachedPhysicalSchema(connection, 'second', exec)
+    expect(exec).toHaveBeenCalledTimes(4)
+    await getCachedPhysicalSchema({}, 'second', exec)
+    expect(exec).toHaveBeenCalledTimes(6)
+  })
+
   it('drops declared columns, relations and tables that do not exist in the database', async () => {
     const reconciled = reconcileWithPhysicalSchema(declared, await loadSchema())
     expect(reconciled).toHaveLength(1)

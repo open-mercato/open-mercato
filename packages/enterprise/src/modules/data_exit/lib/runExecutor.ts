@@ -1,3 +1,4 @@
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import crypto from 'node:crypto'
 import type { Readable } from 'node:stream'
@@ -9,6 +10,8 @@ import { buildIndex, buildManifest, buildReadme, chunkPath, type DataExitManifes
 import { ATTACHMENT_ENTITY_ID, type DataExitPlan, type PlannedItem } from './planner'
 import { DataExitError, readTableBatch, toJsonValue, type RowDecryptor, type SqlExecutor } from './tableJsonExporter'
 import { ZipPartSet, type PartEntry, type SealedPart } from './zipPartWriter'
+
+const logger = createLogger('data_exit').child({ component: 'executor' })
 
 export const JSONL_CHUNK_FLUSH_BYTES = 8 * 1024 * 1024
 
@@ -267,6 +270,7 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
       state.status = 'running'
       await writeCommittedFiles(index)
       if (await checkCancelled()) break
+      let processingBatch = false
       try {
         if (item.kind === 'table') {
           const file = item.file
@@ -303,44 +307,52 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
             if (await checkCancelled()) break
           }
         } else {
-          const chunks = new Map<string, PendingChunk>()
           const ctx = deps.strategyContext(item, state.cursor, controller.signal)
           let cursor: unknown = state.cursor
-          const flushAll = async () => {
-            const entries = Array.from(chunks.entries())
-            chunks.clear()
-            if (entries.length === 0) {
-              await flushChunk(index, item, `${item.strategyId}.jsonl`, { lines: [], rows: 0, bytes: 0 }, cursor)
-              return
-            }
-            for (const [file, pending] of entries) await flushChunk(index, item, file, pending, cursor)
+          let file = `${item.strategyId}.jsonl`
+          let chunk: PendingChunk = { lines: [], rows: 0, bytes: 0 }
+          const flush = async () => {
+            await flushChunk(index, item, file, chunk, cursor)
+            chunk = { lines: [], rows: 0, bytes: 0 }
           }
           for await (const raw of item.strategy.export(ctx)) {
             const batch = dataExitBatchSchema.parse(raw) as DataExitBatch
-            const pending = chunks.get(batch.file) ?? { lines: [], rows: 0, bytes: 0 }
-            for (const record of batch.records) {
-              const line = `${JSON.stringify(toJsonValue(record))}\n`
-              pending.lines.push(line)
-              pending.rows += 1
-              pending.bytes += Buffer.byteLength(line)
+            const lines = batch.records.map((record) => `${JSON.stringify(toJsonValue(record))}\n`)
+            processingBatch = true
+            if (file !== batch.file && chunk.rows > 0) await flush()
+            file = batch.file
+            for (const line of lines) {
+              chunk.lines.push(line)
+              chunk.rows += 1
+              chunk.bytes += Buffer.byteLength(line)
             }
-            chunks.set(batch.file, pending)
             state.recordsDone += batch.records.length
             cursor = batch.cursor
             for (const id of batch.attachmentIds ?? []) pendingAttachmentIds.push(id)
-            const buffered = Array.from(chunks.values()).reduce((sum, entry) => sum + entry.bytes, 0)
-            if (buffered >= JSONL_CHUNK_FLUSH_BYTES || pendingAttachmentIds.length > 0) await flushAll()
+            if (chunk.bytes >= JSONL_CHUNK_FLUSH_BYTES || pendingAttachmentIds.length > 0) await flush()
             await deps.onProgress?.(progress(), states)
             if (await checkCancelled()) break
+            processingBatch = false
           }
-          await flushAll()
+          processingBatch = true
+          await flush()
         }
         if (controller.signal.aborted) break
         state.status = 'done'
         flushed[index] = cloneState(state)
       } catch (error) {
         if (error instanceof DataExitError && error.code === 'encryption_key_unavailable') throw error
-        if (item.kind !== 'strategy') throw error
+        if (item.kind !== 'strategy' || processingBatch) throw error
+        try {
+          getTelemetryRuntime()?.reportError(error, {
+            module: 'data_exit',
+            code: 'data_exit.strategy_failed',
+            attributes: { runId: input.runId, strategyId: item.strategyId },
+          })
+        } catch (telemetryError) {
+          logger.error('Strategy error reporting failed', { err: telemetryError })
+        }
+        Object.assign(state, flushed[index])
         state.status = 'failed'
         state.errorCode = 'strategy_failed'
         flushed[index] = cloneState(state)

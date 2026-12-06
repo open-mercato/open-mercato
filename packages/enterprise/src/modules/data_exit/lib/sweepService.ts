@@ -7,7 +7,7 @@ import { resolveDataExitConfig } from './config'
 import { DATA_EXIT_MAX_ATTEMPTS } from './constants'
 import { createRunLifecycleHooks, emitRunEvent } from './runHooks'
 import { createContainerPartStorage, enqueueDataExitRun } from './runService'
-import { DATA_EXIT_STALE_HEARTBEAT_MS, finalizeRun } from './runStore'
+import { DATA_EXIT_STALE_HEARTBEAT_MS, finalizeAbandonedRun } from './runStore'
 import { retentionExpiry } from './runWorker'
 import { dispatchDueRuns, expireRuns, type DispatchPorts, type ExpirePorts, type SweepRun } from './sweeps'
 
@@ -64,17 +64,9 @@ export function createDispatchPorts(container: AwilixContainer): DispatchPorts {
         requestedByUserId: run.requestedByUserId,
       }),
     async failAbandoned(run) {
-      const now = new Date()
-      const current = await em.fork().findOne(DataExitRun, { id: run.id })
-      if (!current) return
-      const failed = await finalizeRun(em, run.id, {
-        status: 'failed',
-        errorCode: 'worker_lost',
-        resumable: true,
-        retentionExpiresAt: retentionExpiry(current, config, now),
-        now,
-      })
-      await createRunLifecycleHooks(container).onFinished?.(failed, 'failed', 'worker_lost')
+      const failed = await finalizeAbandonedRun(em, run.id, run.attempt, (current, now) => retentionExpiry(current, config, now))
+      if (failed) await createRunLifecycleHooks(container).onFinished?.(failed, 'failed', 'worker_lost')
+      return Boolean(failed)
     },
   }
 }

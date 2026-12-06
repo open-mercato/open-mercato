@@ -1,4 +1,4 @@
-import type { StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
+import type { StatusMap, StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import type { DataExitRunRow } from './types'
 
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -18,7 +18,8 @@ export function formatDateTime(value: string | null): string {
   return value ? new Date(value).toLocaleString() : '—'
 }
 
-const STATUS_VARIANTS: Record<string, StatusBadgeVariant> = {
+const STATUS_VARIANTS: StatusMap = {
+  abandoned: 'warning',
   scheduled: 'neutral',
   queued: 'info',
   running: 'info',

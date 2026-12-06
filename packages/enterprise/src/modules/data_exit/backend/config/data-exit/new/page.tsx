@@ -5,12 +5,14 @@ import { z } from 'zod'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm, type CrudField, type CrudFormGroup, type CrudCustomFieldRenderProps } from '@open-mercato/ui/backend/CrudForm'
-import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { DryRunCard, type DryRunRequest } from '../../../../components/DryRunCard'
+import { DataExitLoadError } from '../../../../components/LoadError'
 import type { DataExitOptions } from '../../../../components/types'
 
 type FormValues = {
@@ -64,15 +66,67 @@ export default function NewDataExitPage() {
   const [options, setOptions] = React.useState<DataExitOptions | null>(null)
   const [loadError, setLoadError] = React.useState(false)
 
-  React.useEffect(() => {
-    void apiCall<DataExitOptions>('/api/data_exit/options', undefined, { fallback: null }).then((call) => {
+  const load = React.useCallback(async () => {
+    setLoadError(false)
+    try {
+      const call = await apiCall<DataExitOptions>('/api/data_exit/options', undefined, { fallback: null })
       if (call.ok && call.result) setOptions(call.result)
       else setLoadError(true)
-    })
+    } catch {
+      setLoadError(true)
+    }
   }, [])
 
+  React.useEffect(() => {
+    void load()
+  }, [load])
+
+  return (
+    <Page>
+      <PageBody>
+        {loadError ? (
+          <DataExitLoadError label={t('data_exit.form.loadError', 'Could not load data exit options.')} onRetry={() => void load()} />
+        ) : options ? (
+          <NewDataExitForm initialOptions={options} />
+        ) : (
+          <LoadingMessage label={t('data_exit.form.loading', 'Loading…')} />
+        )}
+      </PageBody>
+    </Page>
+  )
+}
+
+function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }) {
+  const t = useT()
+  const [tenantId, setTenantId] = React.useState(initialOptions.tenantId)
+  const [targetOptions, setTargetOptions] = React.useState<DataExitOptions | null>(null)
+  const [failedTenant, setFailedTenant] = React.useState<string | null>(null)
+  const [attempt, setAttempt] = React.useState(0)
+  const matchedOptions = tenantId === initialOptions.tenantId
+    ? initialOptions
+    : targetOptions?.tenantId === tenantId ? targetOptions : null
+  const options = matchedOptions ?? initialOptions
+  const loadFailed = failedTenant === tenantId
+  const loadLabel = t('data_exit.form.loadError', 'Could not load data exit options.')
+
+  React.useEffect(() => {
+    if (tenantId === initialOptions.tenantId) return
+    let current = true
+    const load = async () => {
+      try {
+        const call = await apiCall<DataExitOptions>(`/api/data_exit/options?tenantId=${encodeURIComponent(tenantId)}`, undefined, { fallback: null })
+        if (!current) return
+        if (call.ok && call.result?.tenantId === tenantId) setTargetOptions(call.result)
+        else setFailedTenant(tenantId)
+      } catch {
+        if (current) setFailedTenant(tenantId)
+      }
+    }
+    void load()
+    return () => { current = false }
+  }, [tenantId, initialOptions.tenantId, attempt])
+
   const schema = React.useMemo(() => {
-    if (!options) return undefined
     const minMb = options.partSize.minBytes / MB
     const maxMb = options.partSize.maxBytes / MB
     return z
@@ -93,7 +147,9 @@ export default function NewDataExitPage() {
         scheduledFor: z.string().optional(),
       })
       .superRefine((values, ctx) => {
-        if (values.scope === 'organization' && !values.organizationId) {
+        if (!matchedOptions || (options.isSuperAdmin && values.tenantId !== matchedOptions.tenantId)) {
+          ctx.addIssue({ code: 'custom', path: ['tenantId'], message: loadFailed ? loadLabel : t('data_exit.form.loading', 'Loading…') })
+        } else if (values.scope === 'organization' && !matchedOptions.organizations.some((organization) => organization.id === values.organizationId)) {
           ctx.addIssue({ code: 'custom', path: ['organizationId'], message: t('data_exit.form.errors.organizationRequired', 'Select an organization.') })
         }
         if (values.moduleSelection === 'pick' && !values.moduleIds?.length) {
@@ -110,10 +166,9 @@ export default function NewDataExitPage() {
           ctx.addIssue({ code: 'custom', path: ['scheduledFor'], message: t('data_exit.form.errors.scheduleFuture', 'Pick a time in the future.') })
         }
       })
-  }, [options, t])
+  }, [options, matchedOptions, loadFailed, loadLabel, t])
 
   const fields = React.useMemo<CrudField[]>(() => {
-    if (!options) return []
     const scopeItems = [
       ...(options.capabilities.exportOrganization ? [{ value: 'organization', label: t('data_exit.scope.organization', 'One organization') }] : []),
       ...(options.capabilities.exportTenant ? [{ value: 'tenant', label: t('data_exit.scope.tenant', 'Whole tenant') }] : []),
@@ -125,8 +180,25 @@ export default function NewDataExitPage() {
       list.push({
         id: 'tenantId',
         label: t('data_exit.form.tenant', 'Tenant'),
-        type: 'select',
-        options: options.tenants.map((tenant) => ({ value: tenant.id, label: tenant.name })),
+        type: 'custom',
+        component: ({ value, setValue, setFormValue, labelId, disabled }) => (
+          <Select
+            value={typeof value === 'string' ? value : undefined}
+            disabled={disabled}
+            onValueChange={(nextTenant) => {
+              setValue(nextTenant)
+              setFormValue?.('organizationId', '')
+              setTargetOptions(null)
+              setFailedTenant(null)
+              setTenantId(nextTenant)
+            }}
+          >
+            <SelectTrigger aria-labelledby={labelId}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {initialOptions.tenants.map((tenant) => <SelectItem key={tenant.id} value={tenant.id}>{tenant.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        ),
       })
     }
     list.push(
@@ -134,7 +206,8 @@ export default function NewDataExitPage() {
         id: 'organizationId',
         label: t('data_exit.form.organization', 'Organization'),
         type: 'select',
-        options: options.organizations.map((organization) => ({ value: organization.id, label: organization.name })),
+        options: matchedOptions?.organizations.map((organization) => ({ value: organization.id, label: organization.name })) ?? [],
+        disabled: !matchedOptions,
         visibleWhen: { field: 'scope', equals: 'organization' },
       },
       {
@@ -222,10 +295,9 @@ export default function NewDataExitPage() {
       },
     )
     return list
-  }, [options, t])
+  }, [options, matchedOptions, initialOptions.tenants, t])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => {
-    if (!options) return []
     return [
       {
         id: 'scope',
@@ -241,59 +313,67 @@ export default function NewDataExitPage() {
         column: 1,
         component: ({ values }) => {
           const current = values as Partial<FormValues>
-          const ready = current.scope === 'tenant' || Boolean(current.organizationId)
-          return <DryRunCard request={toRequest(current, options)} ready={ready} />
+          const ready = Boolean(matchedOptions && (
+            current.scope === 'tenant' || matchedOptions.organizations.some((organization) => organization.id === current.organizationId)
+          ))
+          return <DryRunCard key={tenantId} request={toRequest(current, options)} ready={ready} />
         },
       },
     ]
-  }, [options, t])
-
-  if (loadError) return <Page><PageBody><ErrorMessage label={t('data_exit.form.loadError', 'Could not load data exit options.')} /></PageBody></Page>
-  if (!options || !schema) return <Page><PageBody><LoadingMessage label={t('data_exit.form.loading', 'Loading…')} /></PageBody></Page>
+  }, [options, matchedOptions, tenantId, t])
 
   const initialValues: Partial<FormValues> = {
-    scope: options.capabilities.exportOrganization ? 'organization' : 'tenant',
-    tenantId: options.tenantId,
-    organizationId: options.organizations.length === 1 ? options.organizations[0].id : '',
+    scope: initialOptions.capabilities.exportOrganization ? 'organization' : 'tenant',
+    tenantId: initialOptions.tenantId,
+    organizationId: initialOptions.organizations.length === 1 ? initialOptions.organizations[0].id : '',
     moduleSelection: 'all',
     moduleIds: [],
     mode: 'encrypted',
     plainAcknowledged: false,
     includeFiles: true,
-    partSizeMb: options.partSize.defaultBytes / MB,
+    partSizeMb: initialOptions.partSize.defaultBytes / MB,
     when: 'now',
     scheduledFor: '',
   }
 
   return (
-    <Page>
-      <PageBody>
-        <CrudForm<FormValues>
-          title={t('data_exit.form.title', 'New data exit')}
-          titleHeadingLevel={1}
-          backHref="/backend/config/data-exit"
-          cancelHref="/backend/config/data-exit"
-          schema={schema as unknown as z.ZodType<FormValues>}
-          fields={fields}
-          groups={groups}
-          initialValues={initialValues}
-          submitLabel={t('data_exit.form.submit', 'Start data exit')}
-          onSubmit={async (values) => {
-            const request = toRequest(values, options)
-            const call = await createCrud<{ runId: string }>(
-              'data_exit/runs',
-              {
-                ...request,
-                mode: values.mode,
-                scheduledFor: values.when === 'schedule' && values.scheduledFor ? new Date(values.scheduledFor).toISOString() : null,
-              },
-              { errorMessage: t('data_exit.form.submitFailed', 'Could not start the data exit.') },
-            )
-            return { resourceId: call.result?.runId }
+    <>
+      {loadFailed ? (
+        <DataExitLoadError
+          label={loadLabel}
+          onRetry={() => {
+            setFailedTenant(null)
+            setAttempt((previous) => previous + 1)
           }}
-          successRedirect={(_values, result) => (result && result.resourceId ? `/backend/config/data-exit/${result.resourceId}` : '/backend/config/data-exit')}
         />
-      </PageBody>
-    </Page>
+      ) : !matchedOptions ? (
+        <LoadingMessage label={t('data_exit.form.loading', 'Loading…')} />
+      ) : null}
+      <CrudForm<FormValues>
+        title={t('data_exit.form.title', 'New data exit')}
+        titleHeadingLevel={1}
+        backHref="/backend/config/data-exit"
+        cancelHref="/backend/config/data-exit"
+        schema={schema as unknown as z.ZodType<FormValues>}
+        fields={fields}
+        groups={groups}
+        initialValues={initialValues}
+        submitLabel={t('data_exit.form.submit', 'Start data exit')}
+        onSubmit={async (values) => {
+          const request = toRequest(values, options)
+          const call = await createCrud<{ runId: string }>(
+            'data_exit/runs',
+            {
+              ...request,
+              mode: values.mode,
+              scheduledFor: values.when === 'schedule' && values.scheduledFor ? new Date(values.scheduledFor).toISOString() : null,
+            },
+            { errorMessage: t('data_exit.form.submitFailed', 'Could not start the data exit.') },
+          )
+          return { resourceId: call.result?.runId }
+        }}
+        successRedirect={(_values, result) => (result && result.resourceId ? `/backend/config/data-exit/${result.resourceId}` : '/backend/config/data-exit')}
+      />
+    </>
   )
 }

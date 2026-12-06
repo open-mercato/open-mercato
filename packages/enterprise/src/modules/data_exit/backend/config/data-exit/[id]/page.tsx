@@ -4,12 +4,14 @@ import * as React from 'react'
 import Link from 'next/link'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Progress } from '@open-mercato/ui/primitives/progress'
+import { DataExitLoadError } from '../../../../components/LoadError'
 import { DataExitStatusBadge } from '../../../../components/DataExitStatusBadge'
 import {
   ACTIVE_STATUSES,
@@ -54,18 +56,31 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
   const runId = params?.id ?? ''
   const [detail, setDetail] = React.useState<DataExitRunDetail | null>(null)
   const [options, setOptions] = React.useState<DataExitOptions | null>(null)
-  const [error, setError] = React.useState<string | null>(null)
+  const [error, setError] = React.useState<'notFound' | 'load' | null>(null)
+  const requestId = React.useRef(0)
 
   const load = React.useCallback(async () => {
-    if (!runId) return
-    const call = await apiCall<DataExitRunDetail>(`/api/data_exit/runs/${encodeURIComponent(runId)}`, undefined, { fallback: null })
-    if (call.ok && call.result) {
-      setDetail(call.result)
-      setError(null)
-    } else {
-      setError(t('data_exit.errors.not_found', 'The data exit was not found.'))
+    const id = ++requestId.current
+    if (!runId) {
+      setError('notFound')
+      return
     }
-  }, [runId, t])
+    try {
+      const call = await apiCall<DataExitRunDetail>(`/api/data_exit/runs/${encodeURIComponent(runId)}`, undefined, { fallback: null })
+      if (id !== requestId.current) return
+      if (call.ok && call.result) {
+        setDetail(call.result)
+        setError(null)
+      } else if (call.status === 404) {
+        setDetail(null)
+        setError('notFound')
+      } else {
+        setError('load')
+      }
+    } catch {
+      if (id === requestId.current) setError('load')
+    }
+  }, [runId])
 
   React.useEffect(() => {
     void load()
@@ -95,7 +110,31 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
 
   const { cancelRun, resumeRun, ConfirmDialogElement } = useRunActions('data-exit-run-detail', load)
 
-  if (error) return <Page><PageBody><ErrorMessage label={error} /></PageBody></Page>
+  if (error === 'notFound') {
+    return (
+      <Page>
+        <PageBody>
+          <RecordNotFoundState
+            label={t('data_exit.errors.not_found', 'The data exit was not found.')}
+            backHref="/backend/config/data-exit"
+            backLabel={t('data_exit.detail.back', 'Back to data exits')}
+          />
+        </PageBody>
+      </Page>
+    )
+  }
+  if (error === 'load') {
+    return (
+      <Page>
+        <PageBody>
+          <DataExitLoadError
+            label={t('data_exit.detail.loadError', 'Could not load the data exit.')}
+            onRetry={() => void load()}
+          />
+        </PageBody>
+      </Page>
+    )
+  }
   if (!detail) return <Page><PageBody><LoadingMessage label={t('data_exit.detail.loading', 'Loading data exit…')} /></PageBody></Page>
 
   const { run, items, parts } = detail
@@ -188,81 +227,81 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
           <section className="flex flex-col gap-2">
             <h2 className="text-lg font-semibold">{t('data_exit.detail.itemsTitle', 'Progress per module')}</h2>
             <div className="overflow-x-auto rounded-md border border-border">
-              <table className="w-full text-sm" data-testid="data-exit-items">
-                <thead className="bg-muted/50 text-left">
-                  <tr>
-                    <th className="px-3 py-2 font-medium">{t('data_exit.form.dryRun.module', 'Module')}</th>
-                    <th className="px-3 py-2 font-medium">{t('data_exit.form.dryRun.source', 'Source')}</th>
-                    <th className="px-3 py-2 font-medium">{t('data_exit.list.columns.status', 'Status')}</th>
-                    <th className="px-3 py-2 font-medium">{t('data_exit.list.columns.progress', 'Progress')}</th>
-                    <th className="px-3 py-2 text-right font-medium">{t('data_exit.form.dryRun.records', 'Records')}</th>
-                  </tr>
-                </thead>
-                <tbody>
+              <Table data-testid="data-exit-items">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('data_exit.form.dryRun.module', 'Module')}</TableHead>
+                    <TableHead>{t('data_exit.form.dryRun.source', 'Source')}</TableHead>
+                    <TableHead>{t('data_exit.list.columns.status', 'Status')}</TableHead>
+                    <TableHead>{t('data_exit.list.columns.progress', 'Progress')}</TableHead>
+                    <TableHead className="text-right">{t('data_exit.form.dryRun.records', 'Records')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {items.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="px-3 py-6 text-center text-muted-foreground">
+                    <TableRow>
+                      <TableCell colSpan={5} className="py-6 text-center text-muted-foreground">
                         {t('data_exit.detail.itemsEmpty', 'Modules appear when the data exit starts.')}
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   ) : (
                     items.map((item) => {
                       const itemPercent =
                         item.status === 'done' ? 100 : item.recordsEstimated ? Math.min(99, Math.floor((item.recordsDone / item.recordsEstimated) * 100)) : null
                       return (
-                        <tr key={item.id} className="border-t border-border">
-                          <td className="px-3 py-2">{item.moduleId}</td>
-                          <td className="px-3 py-2 text-muted-foreground">{item.strategyId}</td>
-                          <td className="px-3 py-2">
+                        <TableRow key={item.id}>
+                          <TableCell>{item.moduleId}</TableCell>
+                          <TableCell className="text-muted-foreground">{item.strategyId}</TableCell>
+                          <TableCell>
                             <span className="flex items-center gap-2">
                               <DataExitStatusBadge status={item.status === 'done' ? 'completed' : item.status} />
                               {item.restarted ? <span className="text-xs text-muted-foreground">{t('data_exit.detail.resumed', 'resumed')}</span> : null}
                             </span>
-                          </td>
-                          <td className="min-w-32 px-3 py-2">{itemPercent !== null ? <Progress value={itemPercent} size="sm" /> : null}</td>
-                          <td className="px-3 py-2 text-right tabular-nums">{formatNumber(item.recordsDone)}</td>
-                        </tr>
+                          </TableCell>
+                          <TableCell className="min-w-32">{itemPercent !== null ? <Progress value={itemPercent} size="sm" /> : null}</TableCell>
+                          <TableCell className="text-right tabular-nums">{formatNumber(item.recordsDone)}</TableCell>
+                        </TableRow>
                       )
                     })
                   )}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </div>
           </section>
 
           <section id="parts" className="flex flex-col gap-2">
             <h2 className="text-lg font-semibold">{t('data_exit.detail.partsTitle', 'Archive parts')}</h2>
             <div className="overflow-x-auto rounded-md border border-border">
-              <table className="w-full text-sm" data-testid="data-exit-parts">
-                <thead className="bg-muted/50 text-left">
-                  <tr>
-                    <th className="px-3 py-2 font-medium">{t('data_exit.detail.part', 'Part')}</th>
-                    <th className="px-3 py-2 text-right font-medium">{t('data_exit.form.dryRun.size', 'Size')}</th>
-                    <th className="px-3 py-2 font-medium">SHA-256</th>
-                    <th className="px-3 py-2 font-medium">{t('data_exit.detail.sealedAt', 'Sealed')}</th>
-                    <th className="px-3 py-2" />
-                  </tr>
-                </thead>
-                <tbody>
+              <Table data-testid="data-exit-parts">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('data_exit.detail.part', 'Part')}</TableHead>
+                    <TableHead className="text-right">{t('data_exit.form.dryRun.size', 'Size')}</TableHead>
+                    <TableHead>SHA-256</TableHead>
+                    <TableHead>{t('data_exit.detail.sealedAt', 'Sealed')}</TableHead>
+                    <TableHead />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {parts.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="px-3 py-6 text-center text-muted-foreground">
+                    <TableRow>
+                      <TableCell colSpan={5} className="py-6 text-center text-muted-foreground">
                         {t('data_exit.detail.partsEmpty', 'No archive parts yet.')}
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   ) : (
                     parts.map((part) => (
-                      <tr key={part.seq} className="border-t border-border">
-                        <td className="px-3 py-2">
+                      <TableRow key={part.seq}>
+                        <TableCell>
                           {String(part.seq).padStart(4, '0')}
                           {part.oversize ? <span className="ml-2 text-xs text-muted-foreground">{t('data_exit.detail.oversize', 'oversize file')}</span> : null}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums">{formatBytes(part.sizeBytes)}</td>
-                        <td className="px-3 py-2 font-mono text-xs text-muted-foreground" title={part.sha256}>
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">{formatBytes(part.sizeBytes)}</TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground" title={part.sha256}>
                           {part.sha256.slice(0, 16)}…
-                        </td>
-                        <td className="px-3 py-2">{formatDateTime(part.sealedAt)}</td>
-                        <td className="px-3 py-2 text-right">
+                        </TableCell>
+                        <TableCell>{formatDateTime(part.sealedAt)}</TableCell>
+                        <TableCell className="text-right">
                           {part.available && canDownload ? (
                             <Button asChild size="sm" variant="outline">
                               <a href={partDownloadHref(run.id, part.seq)} download data-testid={`data-exit-download-${part.seq}`}>
@@ -272,12 +311,12 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
                           ) : !part.available ? (
                             <span className="text-xs text-muted-foreground">{t('data_exit.status.expired', 'Expired')}</span>
                           ) : null}
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     ))
                   )}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </div>
           </section>
         </div>

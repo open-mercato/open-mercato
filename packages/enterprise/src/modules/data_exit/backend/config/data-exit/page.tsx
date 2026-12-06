@@ -13,8 +13,10 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Progress } from '@open-mercato/ui/primitives/progress'
-import { DataExitStatusBadge } from '../../../components/DataExitStatusBadge'
+import { DataExitLoadError } from '../../../components/LoadError'
+import { describeDataExitStatus } from '../../../components/DataExitStatusBadge'
 import { formatBytes, formatDateTime, formatNumber, isCancellable, runProgressPercent } from '../../../components/format'
 import type { DataExitOptions, DataExitRunList, DataExitRunRow } from '../../../components/types'
 import { useRunActions } from '../../../components/useRunActions'
@@ -37,19 +39,30 @@ export default function DataExitRunsPage() {
   const [options, setOptions] = React.useState<DataExitOptions | null>(null)
   const [kpis, setKpis] = React.useState<Kpis>({ running: null, scheduled: null, completed: null })
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState(false)
+  const requestId = React.useRef(0)
 
   const load = React.useCallback(async () => {
+    const id = ++requestId.current
     setIsLoading(true)
+    setLoadError(false)
     const since = new Date(Date.now() - 30 * 86_400_000).toISOString()
-    const [list, running, scheduled, completed] = await Promise.all([
-      apiCall<DataExitRunList>(`/api/data_exit/runs?page=${page}&pageSize=${PAGE_SIZE}`, undefined, { fallback: EMPTY_LIST }),
-      countRuns('status=running'),
-      countRuns('status=scheduled'),
-      countRuns(`status=completed&createdAfter=${encodeURIComponent(since)}`),
-    ])
-    if (list.ok && list.result) setData(list.result)
-    setKpis({ running, scheduled, completed })
-    setIsLoading(false)
+    try {
+      const [list, running, scheduled, completed] = await Promise.all([
+        apiCall<DataExitRunList>(`/api/data_exit/runs?page=${page}&pageSize=${PAGE_SIZE}`, undefined, { fallback: null }),
+        countRuns('status=running'),
+        countRuns('status=scheduled'),
+        countRuns(`status=completed&createdAfter=${encodeURIComponent(since)}`),
+      ])
+      if (id !== requestId.current) return
+      if (list.ok && list.result) setData(list.result)
+      else setLoadError(true)
+      setKpis({ running, scheduled, completed })
+    } catch {
+      if (id === requestId.current) setLoadError(true)
+    } finally {
+      if (id === requestId.current) setIsLoading(false)
+    }
   }, [page])
 
   React.useEffect(() => {
@@ -100,9 +113,10 @@ export default function DataExitRunsPage() {
       {
         accessorKey: 'status',
         header: t('data_exit.list.columns.status', 'Status'),
-        cell: ({ row }) => (
-          <DataExitStatusBadge status={row.original.status} abandoned={row.original.abandoned} cancelRequested={row.original.cancelRequested} />
-        ),
+        cell: ({ row }) => {
+          const { variant, label } = describeDataExitStatus(row.original, t)
+          return <StatusBadge variant={variant} dot>{label}</StatusBadge>
+        },
       },
       {
         id: 'progress',
@@ -171,6 +185,12 @@ export default function DataExitRunsPage() {
           }
           columns={columns}
           data={data.items}
+          error={loadError ? (
+            <DataExitLoadError
+              label={t('data_exit.list.loadError', 'Could not load data exits.')}
+              onRetry={() => void load()}
+            />
+          ) : null}
           emptyState={
             <div className="py-10 text-center text-sm text-muted-foreground">
               {t('data_exit.list.empty', 'No data exits yet. Start one to export all data of a tenant or organization.')}

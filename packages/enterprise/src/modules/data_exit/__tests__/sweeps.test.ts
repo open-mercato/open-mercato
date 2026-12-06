@@ -1,3 +1,5 @@
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
+import { finalizeAbandonedRun, markRetrying } from '../lib/runStore'
 import { DATA_EXIT_LOST_JOB_AFTER_MS, dispatchDueRuns, expireRuns, type DispatchPorts, type ExpirePorts, type SweepRun } from '../lib/sweeps'
 import { registerDataExitSchedules } from '../setup'
 
@@ -50,6 +52,45 @@ describe('dispatchDueRuns', () => {
     expect(ports.failAbandoned).toHaveBeenCalledWith(exhausted)
     expect(ports.enqueue).not.toHaveBeenCalled()
     expect(result.failed).toBe(1)
+  })
+})
+
+describe('fenced run transitions', () => {
+  function transactionWithCurrentRun(attempt: number, lastHeartbeatAt: Date) {
+    const current = {
+      id: 'run',
+      status: 'running',
+      leaseId: 'current-lease',
+      attempt,
+      lastHeartbeatAt,
+    }
+    const tx = {
+      findOne: jest.fn(async () => current),
+      flush: jest.fn(async () => undefined),
+    }
+    const em = {
+      fork: () => ({ transactional: (work: (context: typeof tx) => unknown) => work(tx) }),
+    } as unknown as EntityManager
+    return { current, tx, em }
+  }
+
+  it.each([
+    { attempt: 3, heartbeatAge: 0 },
+    { attempt: 4, heartbeatAge: 120_000 },
+  ])('rechecks the heartbeat and the attempt after acquiring the row lock (%o)', async ({ attempt, heartbeatAge }) => {
+    const { current, tx, em } = transactionWithCurrentRun(attempt, new Date(NOW.getTime() - heartbeatAge))
+    await expect(finalizeAbandonedRun(em, current.id, 3, () => null, NOW)).resolves.toBeNull()
+    expect(tx.findOne).toHaveBeenCalledWith(expect.anything(), { id: current.id, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+    expect(tx.flush).not.toHaveBeenCalled()
+    expect(current).toMatchObject({ status: 'running', leaseId: 'current-lease' })
+  })
+
+  it('rejects a stale worker retry after the successor takes the row', async () => {
+    const { current, tx, em } = transactionWithCurrentRun(4, NOW)
+    await markRetrying(em, current.id, 'retrying', 'previous-lease')
+    expect(tx.findOne).toHaveBeenCalledWith(expect.anything(), { id: current.id, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+    expect(tx.flush).not.toHaveBeenCalled()
+    expect(current).toMatchObject({ status: 'running', leaseId: 'current-lease' })
   })
 })
 
