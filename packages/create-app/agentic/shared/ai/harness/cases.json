@@ -20142,7 +20142,7 @@
             "data.entities"
           ],
           "maxFiles": 10,
-          "maxBytes": 261767
+          "maxBytes": 263416
         }
       ],
       "sourceReferenceIds": [
@@ -20226,7 +20226,7 @@
     "timeoutMs": 600000,
     "maxContextFiles": 16,
     "maxInitialContextBytes": 98304,
-    "maxTotalContextBytes": 262144,
+    "maxTotalContextBytes": 327680,
     "relatedCases": [
       "OMH-214",
       "OMH-224"

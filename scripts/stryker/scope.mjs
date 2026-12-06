@@ -211,8 +211,10 @@ export function readChangedFiles(baseRef, runGit = defaultRunGit) {
     .filter((line) => line !== '')
 }
 
+const GIT_OUTPUT_MAX_BYTES = 256 * 1024 * 1024
+
 function defaultRunGit(args) {
-  return execFileSync('git', args, { encoding: 'utf8' })
+  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: GIT_OUTPUT_MAX_BYTES })
 }
 
 export function parseArgs(argv) {
