@@ -11,6 +11,7 @@ import { isCrudHttpError, type CrudHttpError } from '@open-mercato/shared/lib/cr
 import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { createKmsService, resolveWriteDek, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { withHeldCurrentDek } from '@open-mercato/shared/lib/encryption/heldKeyKms'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -711,7 +712,10 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
   }
 
   function openPin(): TenantDekPin {
-    return pinTenantDek(deps.kms ?? createKmsService(), writeDekSource)
+    const heldKeySource = encryptionService?.getHeldCurrentDek
+      ? encryptionService
+      : deps.kms ? null : resolveTenantEncryptionService(deps.em)
+    return pinTenantDek(withHeldCurrentDek(deps.kms ?? createKmsService(), heldKeySource), writeDekSource)
   }
 
   /**

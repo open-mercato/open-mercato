@@ -32,12 +32,26 @@ export function resolveVaultRecoveryCooldownMs(): number {
 }
 
 /**
+ * Whether Vault is configured for the implicit KMS selection: a non-empty `VAULT_ADDR` (D64). A
+ * missing `VAULT_TOKEN` does not make it "not configured"; it is a configuration error that fails
+ * closed (no write key) instead of writing with the env fallback key.
+ */
+export function isVaultAddressConfigured(): boolean {
+  return Boolean(normalizeEnv(process.env.VAULT_ADDR))
+}
+
+function isVaultConfigured(): boolean {
+  return isVaultAddressConfigured() && Boolean(normalizeEnv(process.env.VAULT_TOKEN))
+}
+
+/**
  * `Retry-After` seconds for an `EncryptionUnavailableError`: the Vault recovery cooldown while a
- * remote key store (Vault or a selected KMS driver) is configured, so clients retry after it may
- * have recovered; `null` when no key store is configured, where retrying cannot help.
+ * remote key store (Vault with its address and token, or a selected KMS driver) is configured, so
+ * clients retry after it may have recovered; `null` when no key store is configured or Vault lacks
+ * its token, where retrying cannot help (D69).
  */
 export function resolveEncryptionRetryAfterSeconds(): number | null {
-  const remoteKeyStore = Boolean(process.env.VAULT_ADDR?.trim()) || describeKmsDriverSelection().kind === 'driver'
+  const remoteKeyStore = isVaultConfigured() || describeKmsDriverSelection().kind === 'driver'
   if (!remoteKeyStore) return null
   return Math.max(1, Math.ceil(resolveVaultRecoveryCooldownMs() / 1000))
 }
@@ -83,10 +97,11 @@ export interface KmsService {
    */
   readonly readKeyListingIsComplete?: boolean
   /**
-   * The one key a write may use for this tenant, provisioning one when `createIfMissing` is set.
-   * Optional: without it {@link resolveWriteDek} keeps the legacy selection. Only `resolveWriteDek`
-   * consults it today; `TenantDataEncryptionService.getWriteDek` starts using it with the strict
-   * write resolver.
+   * The one key a write may use for this tenant, provisioning one when `createIfMissing` is set;
+   * never the env-derived key while Vault is configured. Implemented by the Vault KMS (Vault-only
+   * and Vault with an env fallback key). A KMS that has it makes `TenantDataEncryptionService` use
+   * the strict write resolver; without it {@link resolveWriteDek} keeps the legacy selection.
+   * Throws when the key store fails or refuses; `null` means no key exists (or Vault lacks its token).
    */
   resolveTenantWriteDek?(tenantId: string, options?: { createIfMissing?: boolean }): Promise<TenantDek | null>
   /**
@@ -154,10 +169,35 @@ export async function resolveWriteDek(
   return (await kms.createTenantDek(keyId)) ?? null
 }
 
+type VaultPrimaryKms = KmsService & { isConfigured?(): boolean }
+
+const LEGACY_DERIVED_KEY_WARNING_KEY = Symbol.for('@open-mercato/shared/kms-legacy-derived-key-warning')
+
+/**
+ * Warns once per process that a legacy key getter (`getTenantDek`/`createTenantDek`, and
+ * `TenantDataEncryptionService.getDek`/`createDek` through them) handed out the env-derived key
+ * while Vault is configured: since the strict write resolver a value sealed with it is a value no
+ * in-repo write would produce (D54).
+ */
+function warnLegacyDerivedKeyHandout(): void {
+  const state = globalThis as typeof globalThis & { [LEGACY_DERIVED_KEY_WARNING_KEY]?: boolean }
+  if (state[LEGACY_DERIVED_KEY_WARNING_KEY]) return
+  state[LEGACY_DERIVED_KEY_WARNING_KEY] = true
+  logger.warn('A deprecated tenant key getter returned the env fallback key while Vault is configured', {
+    hint: 'getDek()/createDek() and KmsService.getTenantDek()/createTenantDek() keep the legacy key selection until their removal; write through requireWriteDek()/resolveWriteDek(), which never seal with the env fallback key while Vault is configured.',
+  })
+}
+
+/** Test seam for the once-per-process legacy derived-key warning. */
+export function resetLegacyDerivedKeyWarningForTests(): void {
+  const state = globalThis as typeof globalThis & { [LEGACY_DERIVED_KEY_WARNING_KEY]?: boolean }
+  delete state[LEGACY_DERIVED_KEY_WARNING_KEY]
+}
+
 class FallbackKmsService implements KmsService {
   private notified = false
   constructor(
-    private readonly primary: KmsService,
+    private readonly primary: VaultPrimaryKms,
     private readonly fallback: KmsService | null,
     private readonly onFallback?: () => void,
   ) {}
@@ -198,7 +238,9 @@ class FallbackKmsService implements KmsService {
     }
     if (this.fallback?.isHealthy()) {
       this.notifyFallback()
-      return this.fallback.getTenantDek(tenantId)
+      const derived = await this.fallback.getTenantDek(tenantId)
+      if (derived) warnLegacyDerivedKeyHandout()
+      return derived
     }
     return null
   }
@@ -210,9 +252,27 @@ class FallbackKmsService implements KmsService {
     }
     if (this.fallback?.isHealthy()) {
       this.notifyFallback()
-      return this.fallback.createTenantDek(tenantId)
+      const derived = await this.fallback.createTenantDek(tenantId)
+      if (derived) warnLegacyDerivedKeyHandout()
+      return derived
     }
     return null
+  }
+
+  /**
+   * The strict write key: the Vault key only, never the env-derived key (D57, D72). Cached Vault key
+   * first; the primary's `resolveTenantWriteDek` sends no request while its breaker is open and
+   * throws for a refusal or failure. A primary without its token is a configuration error, not an
+   * outage: `null`, without asking it (D64).
+   */
+  async resolveTenantWriteDek(tenantId: string, options?: { createIfMissing?: boolean }): Promise<TenantDek | null> {
+    const cached = this.getCachedTenantDek(tenantId)
+    if (cached) return cached
+    if (this.primary.isConfigured?.() === false) return null
+    if (typeof this.primary.resolveTenantWriteDek !== 'function') {
+      throw new Error('[internal] The Vault KMS cannot resolve a strict write key')
+    }
+    return (await this.primary.resolveTenantWriteDek(tenantId, options)) ?? null
   }
 
   async getTenantReadDeks(tenantId: string): Promise<TenantDek[]> {
@@ -366,9 +426,19 @@ export class HashicorpVaultKmsService extends VaultKmsClient implements KmsServi
 
 let loggedDerivedKeyFallbackBanner = false
 
-export function buildDerivedKeyFallbackBannerLines(opts: DerivedSecret): string[] {
+export function buildDerivedKeyFallbackBannerLines(
+  opts: DerivedSecret,
+  mode: 'env-key' | 'vault+env-fallback' = 'env-key',
+): string[] {
   const sourceLine =
     opts.source === 'explicit' ? `Source: ${opts.envName}` : 'Source: dev default secret (do NOT use in production)'
+  if (mode === 'vault+env-fallback') {
+    return [
+      '🚨 Env fallback tenant encryption key in use for reading only (Vault unavailable or has no key for a tenant)',
+      sourceLine,
+      'Values sealed with it stay readable; new values are sealed with the Vault key only. Keep this secret until that data is re-sealed.',
+    ]
+  }
   return [
     '🚨 Using derived tenant encryption keys (Vault unavailable / no DEK)',
     sourceLine,
@@ -376,13 +446,16 @@ export function buildDerivedKeyFallbackBannerLines(opts: DerivedSecret): string[
   ]
 }
 
-function logDerivedKeyFallbackBanner(opts: DerivedSecret): void {
+function logDerivedKeyFallbackBanner(opts: DerivedSecret, mode: 'env-key' | 'vault+env-fallback'): void {
   if (process.env.NODE_ENV === 'test' || loggedDerivedKeyFallbackBanner) return
   loggedDerivedKeyFallbackBanner = true
-  writeKmsWarning(buildDerivedKeyFallbackBannerLines(opts))
-  logger.warn('Using derived tenant encryption keys (Vault unavailable / no DEK)', {
-    fallbackSource: opts.envName,
-  })
+  writeKmsWarning(buildDerivedKeyFallbackBannerLines(opts, mode))
+  logger.warn(
+    mode === 'vault+env-fallback'
+      ? 'Env fallback tenant encryption key in use for reading only (Vault unavailable or has no key for a tenant)'
+      : 'Using derived tenant encryption keys (Vault unavailable / no DEK)',
+    { fallbackSource: opts.envName },
+  )
 }
 
 /**
@@ -433,6 +506,16 @@ export function buildKmsBootBannerLines(mode: KmsMode, policy: EncryptionUnavail
     ]
   }
   const policyLine = `OM_ENCRYPTION_UNAVAILABLE_POLICY=${policy}. ${describePolicyOutcome(policy)}`
+  if (isVaultAddressConfigured() && !normalizeEnv(process.env.VAULT_TOKEN) && (mode === 'none' || mode === 'vault+env-fallback')) {
+    return [
+      header,
+      'Configuration error: VAULT_ADDR is set, VAULT_TOKEN is empty. No tenant key can be written until VAULT_TOKEN is set or VAULT_ADDR is unset, then restart.',
+      mode === 'vault+env-fallback'
+        ? 'The env fallback key stays read-only: values sealed with it remain readable.'
+        : 'No key source can be used; this does not recover on its own.',
+      policyLine,
+    ]
+  }
   if (mode === 'none') {
     return [
       header,
@@ -496,26 +579,25 @@ export function createKmsService(): KmsService {
 
   const derived = resolveDerivedKeySecret()
   const fallback = derived ? new DerivedKmsService(derived.secret) : null
-  const notifyFallback = derived
-    ? () => {
-        logDerivedKeyFallbackBanner(derived)
-      }
-    : undefined
 
-  if (!primary.isHealthy()) {
-    if (fallback) {
-      notifyFallback?.()
-      return fallback
+  if (isVaultAddressConfigured()) {
+    if (fallback && derived) {
+      if (!primary.isConfigured()) {
+        logger.warn('VAULT_ADDR is set but VAULT_TOKEN is empty: no tenant key can be written; the env fallback key is read-only')
+      }
+      return new FallbackKmsService(primary, fallback, () => logDerivedKeyFallbackBanner(derived, 'vault+env-fallback'))
     }
-    logger.warn('Vault not healthy or misconfigured (missing VAULT_ADDR/VAULT_TOKEN) and no fallback secret provided; falling back to noop KMS')
+    if (primary.isConfigured()) return primary
+    logger.warn('VAULT_ADDR is set but VAULT_TOKEN is empty and no fallback secret is provided; falling back to noop KMS')
     return new NoopKmsService()
   }
 
-  if (fallback) {
-    return new FallbackKmsService(primary, fallback, notifyFallback)
+  if (fallback && derived) {
+    logDerivedKeyFallbackBanner(derived, 'env-key')
+    return fallback
   }
-
-  return primary
+  logger.warn('Vault not configured (missing VAULT_ADDR) and no fallback secret provided; falling back to noop KMS')
+  return new NoopKmsService()
 }
 
 export { hashForLookup }

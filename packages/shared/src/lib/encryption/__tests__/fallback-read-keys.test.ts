@@ -184,18 +184,18 @@ describe('reads of values sealed with the env fallback key while Vault is config
     expect(decrypted.note).toBe('')
   })
 
-  it('does not look for other keys when every field opens with the current key', async () => {
+  it('lists the read keys once for a cold tenant and not again once the current key is held (Phase 3, D57)', async () => {
     configureVaultWithFallback()
     const tenantId = 'fallback-read-not-needed'
     installVault({ [tenantId]: vaultKey })
     const kms = createKmsService()
     const readDeks = jest.spyOn(kms as Required<KmsService>, 'getTenantReadDeks')
-    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms })
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms, isolatedKeyCache: true })
+    const stored = { secret: encryptWithAesGcm('vault value', vaultKey).value, note: 'legacy plaintext' }
 
-    const decrypted = await service.decryptEntityPayload(entityId, { secret: encryptWithAesGcm('vault value', vaultKey).value, note: 'legacy plaintext' }, tenantId)
-
-    expect(decrypted).toEqual({ secret: 'vault value', note: 'legacy plaintext' })
-    expect(readDeks).not.toHaveBeenCalled()
+    expect(await service.decryptEntityPayload(entityId, stored, tenantId)).toEqual({ secret: 'vault value', note: 'legacy plaintext' })
+    expect(await service.decryptEntityPayload(entityId, stored, tenantId)).toEqual({ secret: 'vault value', note: 'legacy plaintext' })
+    expect(readDeks).toHaveBeenCalledTimes(1)
   })
 
   it('decrypts with the single key when the KMS offers no read keys', async () => {

@@ -18,6 +18,8 @@ import {
 } from '@open-mercato/shared/lib/encryption/kms'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { withHeldCurrentDek } from '@open-mercato/shared/lib/encryption/heldKeyKms'
+import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { encryptWithAesGcm, decryptWithAesGcm, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { getSharedApiKeyAuthCache } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
@@ -104,8 +106,16 @@ async function resolveSessionSecretWriteDekFromKms(
     warnSessionSecretNotStored(tenantId)
     return null
   }
-  const dek = await resolveWriteDek(kms, tenantId, { createIfMissing: true })
-  return dek?.key ? dek : null
+  try {
+    const dek = await resolveWriteDek(kms, tenantId, { createIfMissing: true })
+    if (dek?.key) return dek
+  } catch (err) {
+    warnSessionSecretNotStored(tenantId, err)
+    reportTelemetryError(err, { module: 'api_keys', code: 'api_keys.session_secret_key_unavailable', attributes: { tenantId } })
+    return null
+  }
+  warnSessionSecretNotStored(tenantId)
+  return null
 }
 
 type SessionSecretRecovery =
@@ -343,6 +353,7 @@ export type SessionSecretOptions = {
    * `requireWriteDek(tenantId, { secret: true })`. Without it the write key comes from `kms`.
    */
   encryptionService?: Pick<TenantDataEncryptionService, 'requireWriteDek'>
+    & Partial<Pick<TenantDataEncryptionService, 'getHeldCurrentDek'>>
   /** Retry recovery through the default KMS when the supplied provider cannot open a session. */
   retryWithFreshKms?: boolean
 }
@@ -525,6 +536,18 @@ export type SessionApiKeyLookup =
   | { status: 'rejected' }
   | { status: 'unavailable'; reason: SessionApiKeyUnavailableReason }
 
+/**
+ * The KMS a session-secret read uses: `kms` (or a fresh one) that also counts the current key the
+ * process holds in the encryption service's process-wide key maps, because the DI `kmsService` lives
+ * one request under default settings (D55).
+ */
+function sessionSecretReadKms(em: EntityManager, options: SessionSecretOptions, kms?: KmsService): KmsService {
+  const source = options.encryptionService?.getHeldCurrentDek
+    ? options.encryptionService
+    : resolveTenantEncryptionService(em)
+  return withHeldCurrentDek(kms ?? createKmsService(), source)
+}
+
 async function lookupWithoutStoredSecret(
   em: EntityManager,
   record: ApiKey,
@@ -532,9 +555,9 @@ async function lookupWithoutStoredSecret(
 ): Promise<SessionApiKeyLookup> {
   const tenantId = record.tenantId ?? null
   if (!tenantId) return { status: 'rejected' }
-  let unavailable = await isSessionSecretKeyUnavailable(tenantId, options.kms)
+  let unavailable = await isSessionSecretKeyUnavailable(tenantId, sessionSecretReadKms(em, options, options.kms))
   if (unavailable && options.kms && options.retryWithFreshKms) {
-    unavailable = await isSessionSecretKeyUnavailable(tenantId)
+    unavailable = await isSessionSecretKeyUnavailable(tenantId, sessionSecretReadKms(em, options))
   }
   if (!unavailable) return { status: 'rejected' }
   try {
@@ -580,9 +603,9 @@ async function resolveSessionApiKeySecret(
   if (!tenantId || !await isSessionOwnerEligible(em, record)) return { status: 'rejected' }
 
   // Decrypt the secret
-  let recovery = await decryptSessionSecret(storedSecret, tenantId, options.kms)
+  let recovery = await decryptSessionSecret(storedSecret, tenantId, sessionSecretReadKms(em, options, options.kms))
   if (recovery.secret === null && options.kms && options.retryWithFreshKms) {
-    recovery = await decryptSessionSecret(storedSecret, tenantId)
+    recovery = await decryptSessionSecret(storedSecret, tenantId, sessionSecretReadKms(em, options))
   }
   if (!recovery.secret) {
     logger.warn('Failed to decrypt session secret', { apiKeyId: record.id })
