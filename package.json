@@ -126,6 +126,7 @@
     "check:tokens": "node scripts/check-token-parity.mjs",
     "check:time-bombs": "node scripts/time-bomb-scanner.mjs",
     "check:time-bombs:fail": "node scripts/time-bomb-scanner.mjs --fail",
+    "deprecations:check": "node scripts/check-deprecations.mjs",
     "agents:check-budget": "node scripts/check-agents-md-budget.mjs",
     "packages:check-peer-deps": "node scripts/check-package-peer-deps.mjs",
     "documents:check-bundles": "node scripts/check-documents-bundle-budgets.mjs",
