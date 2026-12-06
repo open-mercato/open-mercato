@@ -34,7 +34,7 @@ export const integrationMeta = {
   dependsOnModules: ['wms', 'catalog'],
 }
 
-const LOADING_TEXT = /Loading data/i
+const LOADING_TEXT = /Loading (data|table)/i
 
 async function createWmsActor(request: APIRequestContext) {
   const bootstrapToken = await getAuthToken(request, 'admin')

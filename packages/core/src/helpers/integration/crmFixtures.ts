@@ -5,6 +5,8 @@ import { readJsonSafe } from './generalFixtures';
 
 type JsonRecord = Record<string, unknown>;
 
+const ERROR_BODY_MAX_LENGTH = 1000;
+
 export { readJsonSafe } from './generalFixtures';
 
 export async function loadCustomerMessageObjectTypes() {
@@ -46,7 +48,8 @@ async function createEntity(
 ): Promise<string> {
   const response = await apiRequest(request, 'POST', path, { token, data });
   const payload = await readJsonSafe(response);
-  expect(response.ok(), `Failed POST ${path}: ${response.status()}`).toBeTruthy();
+  const body = JSON.stringify(payload).slice(0, ERROR_BODY_MAX_LENGTH);
+  expect(response.ok(), `Failed POST ${path}: ${response.status()} ${body}`).toBeTruthy();
   const id = findStringByKeys(payload, idKeys);
   expect(id, `No id in ${path} response`).toBeTruthy();
   return id as string;
@@ -172,4 +175,12 @@ export async function deleteEntityIfExists(
   } catch {
     return;
   }
+}
+
+export async function deletePersonIfExists(
+  request: APIRequestContext,
+  token: string | null,
+  personId: string | null,
+): Promise<void> {
+  await deleteEntityIfExists(request, token, '/api/customers/people', personId);
 }

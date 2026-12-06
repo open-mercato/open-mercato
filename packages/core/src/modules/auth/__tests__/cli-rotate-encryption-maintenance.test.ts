@@ -13,7 +13,7 @@ const assertLive = jest.fn(async () => {})
 jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
   TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
     isEnabled: () => true,
-    getDek: async () => ({ tenantId: 'tenant-1', key: 'k', fetchedAt: 0 }),
+    getWriteDek: async () => ({ tenantId: 'tenant-1', key: 'k', fetchedAt: 0 }),
     encryptEntityPayload,
   })),
 }))
