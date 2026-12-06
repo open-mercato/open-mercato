@@ -62,6 +62,10 @@ test.describe('TC-DIR-022: Organization mutation actor scope (#8677)', () => {
         roleId, features: ['directory.organizations.view', 'directory.organizations.manage'], organizations: [childId],
       })
       expect((await postForm(page.request, '/api/auth/login', { email, password })).status()).toBe(200)
+      const rolesRequests: string[] = []
+      page.on('request', (request) => {
+        if (new URL(request.url()).pathname === '/api/auth/roles') rolesRequests.push(request.url())
+      })
       await page.goto(`/backend/directory/organizations/${childId}/edit`)
       await expect(page.getByRole('textbox', { name: /^Name\b/ })).toHaveValue(childName)
       const slug = `qa-scoped-${stamp}`
@@ -70,6 +74,7 @@ test.describe('TC-DIR-022: Organization mutation actor scope (#8677)', () => {
         new URL(response.url()).pathname === '/api/directory/organizations' && response.request().method() === 'PUT')
       await page.getByRole('button', { name: 'Save', exact: true }).first().click()
       expect((await save).status()).toBe(200)
+      expect(rolesRequests).toEqual([])
 
       const saved = await apiRequest(request, 'GET', `/api/directory/organizations?view=manage&ids=${childId}`, {
         token: adminToken,

@@ -64,7 +64,7 @@ export default function EditOrganizationPage({ params }: { params?: { id?: strin
     let cancelled = false
     async function loadActor() {
       try {
-        const { ok, result } = await apiCall<{ isSuperAdmin?: boolean }>('/api/auth/roles?page=1&pageSize=1')
+        const { ok, result } = await apiCall<{ isSuperAdmin?: boolean }>('/api/directory/organization-switcher')
         if (!cancelled && ok) setActorIsSuperAdmin(Boolean(result?.isSuperAdmin))
       } catch {
         if (!cancelled) setActorIsSuperAdmin(false)
