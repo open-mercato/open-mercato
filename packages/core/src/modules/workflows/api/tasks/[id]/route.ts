@@ -15,6 +15,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { UserTask } from '../../../data/entities'
 import { serializeUserTask } from '../serialize'
 import { loadTaskDecisionContext } from '../../../lib/task-decision-context'
+import { withEntityRecordHrefs } from '../../../lib/work-inbox/entity-links'
 import { evaluateTaskCompletionGuards } from '../../../lib/task-completion-guards'
 import {
   workflowsTag,
@@ -130,9 +131,12 @@ export async function GET(
       completionBlock,
     )
 
+    const serialized = serializeUserTask(task)
+
     return NextResponse.json({
       data: {
-        ...serializeUserTask(task),
+        ...serialized,
+        entityBindings: withEntityRecordHrefs(serialized.entityBindings),
         stepId,
         decisions,
         formKey,

@@ -95,6 +95,7 @@ Apply every applicable section based on which files changed. Skip sections that 
 - [ ] Side effects (`emitCrudSideEffects`) called OUTSIDE `withAtomicFlush`
 - [ ] Both `emitCrudSideEffects` and `emitCrudUndoSideEffects` include `indexer: { entityType, cacheAliases }`
 - [ ] Availability/uniqueness decisions that race use a database constraint, lock, compare-and-swap, or one atomic claim seam; no read/check followed by an unguarded create
+- [ ] Upsert/settings pages (row created by the first save) send `buildUpsertOptimisticLockHeader(updatedAt)` (or `optimisticLockUpdatedAt={updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION}`); the server checks before create and maps a unique violation to the standard 409 (`optimisticLockConflictFromUniqueViolation`)
 - [ ] Idempotency retries return the original outcome and concurrent contenders have a deterministic single winner
 
 ## 7. Search Configuration

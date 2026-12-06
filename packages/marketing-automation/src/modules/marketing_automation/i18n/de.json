@@ -1,4 +1,6 @@
 {
+  "entities.customFieldText.customers:customer_person_profile.marketing_birth_date.description": "Wird für Geburtstagskampagnen verwendet. Nur Monat und Tag werden abgeglichen. Ist das Jahr unbekannt, kann es geschätzt werden.",
+  "entities.customFieldText.customers:customer_person_profile.marketing_birth_date.label": "Geburtsdatum",
   "marketing_automation.action.addStep": "Schritt hinzufügen",
   "marketing_automation.action.addToVariant": "Schritte hier hinzufügen",
   "marketing_automation.action.addTrigger": "Auslöser hinzufügen",
@@ -312,6 +314,9 @@
   "marketing_automation.nps.band.detractor": "Kritiker",
   "marketing_automation.nps.band.passive": "Indifferent",
   "marketing_automation.nps.band.promoter": "Promoter",
+  "marketing_automation.optionalRequires.catalog": "Produkt- und Kategorie-Zielgruppen (geplant)",
+  "marketing_automation.optionalRequires.sales": "Verkaufsauslöser und kaufbasierte Zielgruppen (geplant)",
+  "marketing_automation.optionalRequires.scheduler": "Regelmäßige Kampagnen- und Wiederherstellungsplanung (geplant)",
   "marketing_automation.params.tagsUnavailable": "Die Tag-Liste konnte nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
   "marketing_automation.picker.change": "Ändern",
   "marketing_automation.picker.noMatches": "Niemand passt dazu.",

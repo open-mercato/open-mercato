@@ -1,11 +1,13 @@
 /** @jest-environment node */
-import { decryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptWithAesGcm, encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createKmsService, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
-import { createCredentialsService } from '../../credentials-service'
+import { createCredentialsService, readCredentialRowLayered } from '../../credentials-service'
 import { pinTenantDek } from '../pin-tenant-dek'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn().mockResolvedValue([]),
+  findOneWithDecryption: jest.fn(),
 }))
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -177,5 +179,81 @@ describe('pinTenantDek', () => {
     expect(pin.isHealthy()).toBe(true)
     pin.invalidateDek?.(TENANT_ID)
     expect(kms.calls.invalidateDek).toBe(1)
+  })
+
+  it('stays single-key behind the pin when the wrapped KMS has no read members', () => {
+    const pin = pinTenantDek(createStubKms({ existing: generateDek() }))
+
+    expect('getTenantReadDeks' in pin).toBe(false)
+    expect('getCachedTenantDek' in pin).toBe(false)
+  })
+
+  it('lists the memoized key first, then the wrapped read keys deduplicated, once per tenant', async () => {
+    const vault = generateDek()
+    const derived = generateDek()
+    const getTenantReadDeks = jest.fn(async (tenantId: string) => [dekFor(tenantId, vault), dekFor(tenantId, derived)])
+    const getCachedTenantDek = jest.fn((tenantId: string) => dekFor(tenantId, vault))
+    const kms: KmsService = { ...createStubKms({ existing: vault }), getTenantReadDeks, getCachedTenantDek }
+    const pin = pinTenantDek(kms)
+
+    const first = await pin.getTenantReadDeks?.(TENANT_ID)
+    const second = await pin.getTenantReadDeks?.(TENANT_ID)
+
+    expect(first?.map((entry) => entry.key)).toEqual([vault, derived])
+    expect(second).toBe(first)
+    expect(getTenantReadDeks).toHaveBeenCalledTimes(1)
+    expect(pin.getCachedTenantDek?.(TENANT_ID)?.key).toBe(vault)
+    expect(getCachedTenantDek).toHaveBeenCalledWith(TENANT_ID)
+  })
+
+  describe('grant reads behind the pin', () => {
+    const grantScope = { tenantId: TENANT_ID, organizationId: 'org-1' }
+    const validate = (value: Record<string, unknown>) => value
+
+    function storedGrantSealedWith(key: string) {
+      const envelope = encryptWithAesGcm(JSON.stringify({ accessToken: 'at' }), key).value
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ id: 'grant-row', credentials: { [ENVELOPE_KEY]: envelope } })
+    }
+
+    it('keeps envelope_undecryptable for a grant sealed under another key on an env-key-only install', async () => {
+      storedGrantSealedWith(generateDek())
+      const pin = pinTenantDek(createStubKms({ existing: generateDek() }))
+      await pin.resolve(TENANT_ID)
+
+      await expect(readCredentialRowLayered({} as never, 'grant__oauth_grant', grantScope, { kms: pin, validate }))
+        .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'grant-row' })
+    })
+
+    it('reports no_dek for a Vault-sealed grant during a Vault+fallback outage with no cached Vault key', async () => {
+      const vault = generateDek()
+      const derived = generateDek()
+      storedGrantSealedWith(vault)
+      const kms: KmsService = {
+        ...createStubKms({ existing: derived }),
+        getTenantReadDeks: async (tenantId: string) => [dekFor(tenantId, derived)],
+        getCachedTenantDek: () => null,
+      }
+      const pin = pinTenantDek(kms)
+      await pin.resolve(TENANT_ID)
+
+      await expect(readCredentialRowLayered({} as never, 'grant__oauth_grant', grantScope, { kms: pin, validate }))
+        .resolves.toEqual({ kind: 'no_dek', rowId: 'grant-row', reason: 'no-dek' })
+    })
+
+    it('opens a grant sealed with the derived key behind the pin while the Vault key is current', async () => {
+      const vault = generateDek()
+      const derived = generateDek()
+      storedGrantSealedWith(derived)
+      const kms: KmsService = {
+        ...createStubKms({ existing: vault }),
+        getTenantReadDeks: async (tenantId: string) => [dekFor(tenantId, vault), dekFor(tenantId, derived)],
+        getCachedTenantDek: (tenantId: string) => dekFor(tenantId, vault),
+      }
+      const pin = pinTenantDek(kms)
+      await pin.resolve(TENANT_ID)
+
+      await expect(readCredentialRowLayered({} as never, 'grant__oauth_grant', grantScope, { kms: pin, validate }))
+        .resolves.toEqual({ kind: 'ok', rowId: 'grant-row', value: { accessToken: 'at' } })
+    })
   })
 })
