@@ -7,7 +7,7 @@ import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createDerivedKeyKmsService, createKmsService, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createDerivedKeyKmsService, createKmsService, type KmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -120,6 +120,7 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
   })
 
   async function startAppProcess(options: { kms?: KmsService } = {}) {
+    resetKmsServiceForTests()
     const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
     processes.push(orm)
     const kms = options.kms ?? createKmsService()

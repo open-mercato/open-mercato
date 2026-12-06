@@ -2,7 +2,7 @@ import { encryptWithAesGcm } from '../aes'
 import { EncryptionUnavailableError } from '../encryptionUnavailableError'
 import { registerEntityIds } from '../entityIds'
 import { resetKmsDriverStateForTests } from '../kms-driver'
-import { createKmsService, describeKmsMode, resetKmsServiceForTests } from '../kms'
+import { createKmsService, describeKmsMode, resetKmsServiceForTests, type KmsService } from '../kms'
 import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 
 jest.mock('../../logger', () => {
@@ -138,6 +138,24 @@ describe('createKmsService() is one instance per process and configuration (#118
     const first = createKmsService()
     resetKmsServiceForTests()
     expect(createKmsService()).not.toBe(first)
+  })
+
+  it.each<[string, Profile]>([
+    ['Vault only', 'vault'],
+    ['Vault with the env fallback key', 'vault+env-fallback'],
+  ])('builds a new instance after a caller closes the shared Vault client: %s', async (_label, profile) => {
+    configure(profile)
+    const fetchMock = installVault({ down: false })
+    const first = createKmsService()
+    const vault = profile === 'vault'
+      ? first
+      : (first as unknown as { primary: KmsService }).primary
+    ;(vault as unknown as { close(): void }).close()
+    const second = createKmsService()
+    expect(second).not.toBe(first)
+    expect(createKmsService()).toBe(second)
+    expect((await second.resolveTenantWriteDek?.('tenant-after-close'))?.key).toEqual(expect.any(String))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it('keeps neither the Vault token nor the fallback secret in the memo', () => {

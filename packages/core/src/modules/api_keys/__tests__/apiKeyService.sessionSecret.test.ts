@@ -294,9 +294,9 @@ describe('session secret through a Vault outage on the process KMS', () => {
     await kms.getTenantDek('tenant-whose-read-fails')
     const vaultReadsBeforeLookup = fetchMock.mock.calls.length
 
-    const duringCooldown = await findSessionApiKeyWithSecret(em as never, 'sess_alice', { kms, retryWithFreshKms: true })
+    const duringCooldown = await lookupSessionApiKeyWithSecret(em as never, 'sess_alice', { kms, retryWithFreshKms: true })
 
-    expect(duringCooldown).toBeNull()
+    expect(duringCooldown).toEqual({ status: 'unavailable', reason: 'key-unavailable' })
     expect(fetchMock.mock.calls.length).toBe(vaultReadsBeforeLookup)
   })
 })
