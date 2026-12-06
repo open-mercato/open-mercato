@@ -175,6 +175,7 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'channel_discord', from: '@open-mercato/channel-discord' },
   { id: 'sync_akeneo', from: '@open-mercato/sync-akeneo' },
   { id: 'sync_shopify', from: '@open-mercato/sync-shopify' },
+  { id: 'sync_xero', from: '@open-mercato/sync-xero' },
   { id: 'gus_regon', from: '@open-mercato/gus-regon' },
   { id: 'tillio', from: '@open-mercato/tillio' },
   { id: 'shipping_carriers', from: '@open-mercato/core' },

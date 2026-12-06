@@ -1586,6 +1586,10 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
+      - name: Run Xero contact writer suite against real Postgres
+        if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/sync-xero,')) }}
+        run: yarn workspace @open-mercato/sync-xero test:pg-integration
+
       - name: Check OAuth grant import paths resolve against the built dist
         if: ${{ !cancelled() && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/shared,')) }}
         run: node scripts/check-oauth-publish-shape.mjs

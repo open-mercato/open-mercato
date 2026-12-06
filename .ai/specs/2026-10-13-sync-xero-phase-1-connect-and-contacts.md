@@ -2,7 +2,7 @@
 
 **Status:** Ready for review.
 **Parent:** [App Spec: Xero Integration](2026-09-26-app-spec-xero-integration.md) § 7 Phase 1. The App Spec owns the business rules (matching, field ownership, field mapping, archive and merge handling, failure handling); this spec owns the technical design and the commit plan, and cites the App Spec instead of restating it. When the two disagree, the App Spec wins and this spec is corrected.
-**Depends on:** the OAuth2 grant lifecycle core, Phase 1 ([feature spec](2026-10-01-oauth2-grant-lifecycle-core.md), PR #7057, merged on 2026-10-21). This package uses only its public surface (`UPGRADE_NOTES.md` → "OAuth2 Grant Lifecycle Core"); it imports no export marked `@internal`. The change that closes issue #7872 (App Spec § 10 #31), which keeps encrypted custom fields out of index-time search build contexts, lands before this phase's PR and carries the regression tests for the App Spec's Phase 1 criterion on those build contexts.
+**Depends on:** the OAuth2 grant lifecycle core, Phase 1 ([feature spec](2026-10-01-oauth2-grant-lifecycle-core.md), PR #7057, merged on 2026-10-21). This package uses only its public surface (`UPGRADE_NOTES.md` → "OAuth2 Grant Lifecycle Core"); it imports no export marked `@internal`. The change that closes issue #7872 (App Spec § 10 #31), which keeps encrypted custom fields out of index-time search build contexts, merged as #8410. The Company's tax ID is the native `CustomerCompanyProfile.taxId` of #8538 ([spec](2026-11-10-crm-company-tax-id.md)), which this phase writes and matches against.
 **Branching:** one implementation PR (#7337) against `main`, one commit per step. It served as the core's Q7 consumer gate before #7057 merged.
 
 ## TLDR
@@ -60,7 +60,8 @@ A workspace package `packages/sync-xero`, laid out like `packages/sync-akeneo`, 
 | Callback path `GET /api/sync_xero/oauth/callback` | The module route convention (`api/get/oauth/callback/route.ts`). Every tenant registers this URL in its Xero app, so it is an external contract that never moves without a bridge (core R2) |
 | The adapter preloads per run and per page instead of looking up per Contact | A Xero page holds up to 1,000 Contacts; mapping rows, mapped Companies, their custom fields and their Xero-owned addresses load in a fixed number of queries per page (§ Performance) |
 | The marker, tax-number and name indexes load lazily, on the first unmapped Contact of a run | An incremental run whose Contacts are all mapped never reads the organization's marker values, tax numbers or Company names |
-| `xero_tax_number` is an encrypted custom field | A Xero Contact can be a sole trader or a consumer, whose tax number is personal data (`TaxNumberType` includes `SSN`). Custom-field encryption is declared per field and decrypted by the shared helpers; the index decrypts the values it reads, which it must read in full anyway (App Spec § 0.2.7). The Company search source keeps the value out of its text, but its index-time build context still carries it, decrypted, so the `search` change of App Spec § 10 #31 (issue #7872), which keeps encrypted custom fields out of those build contexts, merges before this phase's PR |
+| The Xero tax number goes to the Company's native `taxId`, not to a custom field of its own | `taxId` is the Company's one tax ID (App Spec § 0.2 #6): the company forms show it as "VAT ID", and a VAT ID a user typed is the value a first-sync match needs, so a second field would duplicate Companies and show two tax fields. A Xero Contact can be a sole trader or a consumer, whose tax number is personal data (`TaxNumberType` includes `SSN`): the company profile encryption map encrypts `tax_id`, the index reads it decrypted with `findWithDecryption` together with the Companies it already loads (§ Indexes), and the `customers` search policy indexes it as exact-match hashes only (`hashOnly`) |
+| A tax number whose `TaxNumberType` is `SSN`, `ITIN` or `ATIN` is never written to `taxId`, but still serves as a first-sync matching key | These US types identify a person, and the Companies list shows the VAT ID by default; an `EIN`, a missing or any other type is written as before. No run-log row is written for it: the value is not rejected, it is outside the Company's VAT ID by rule, and a row per such Contact on every update would only repeat that rule |
 | Custom-field definitions are ensured at runtime, on every Organisation save and at the start of each run, with no `ce.ts` | `sync_akeneo`'s precedent (`ensureCustomFieldDefinitions(em, sets, { organizationId, tenantId })`, `catalog-importer.ts:1445-1448`). No package declares `ce.ts` fields on another module's entity, and `ce.ts` definitions reach a tenant only through `mercato entities install` or a lazy install. The entity id is the literal `customers:customer_company_profile`, the value App Spec § 10 #5 names, because a package cannot import the app's generated ids |
 | Invoice endpoints and the batched Contact fetch (`GET /Contacts?IDs=…&includeArchived=true`) ship with Phase 2 | Only the invoices adapter and its self-heal use them; App Spec § 4 scores them in WF3's API client commit |
 | Default schedules ship in Phase A | They are the grant's keep-alive (App Spec § 10 #13), and Phase A's grant-handling tests run scheduled runs |
@@ -182,7 +183,7 @@ packages/sync-xero/
     __integration__/   TC-XERO-*.spec.ts, helpers/xeroTestFakes.ts, helpers/xeroSeamOrganization.ts
 ```
 
-`index.ts` declares `requires: ['integrations', 'data_sync', 'customers', 'entities']`. The `scheduler` module stays optional: without it, `saveSchedule` throws "Scheduler module is not available", and the tab shows that schedules cannot be created (§ Default schedules). `di.ts` calls `registerDataSyncAdapter(xeroContactsAdapter)` and registers `xeroHealthCheck` with `asValue`, as every provider does (`channel_gmail`, `gateway_tpay`). The health service resolves checks from the root container (`createHealthService(container, …)` in `integrations/di.ts`), so `check()` opens its own `createRequestContainer()` and resolves `integrationOAuthGrantService` there, never a root-scoped `em`. There is no `acl.ts`, no `setup.ts` and no `ce.ts`:
+`index.ts` declares `requires: ['integrations', 'data_sync', 'customers', 'entities', 'communication_channels']`; `communication_channels` provides the OAuth state helper (`lib/oauth-state`) the Connect initiate and callback routes use. The `scheduler` module stays optional: without it, `saveSchedule` throws "Scheduler module is not available", and the tab shows that schedules cannot be created (§ Default schedules). `di.ts` is a process-safe registrar (`defineProcessDiRegistrar`, as `sync_akeneo` does): it publishes `registerDataSyncAdapter(xeroContactsAdapter)` on process activation and registers `xeroHealthCheck` as a scoped factory (`createXeroHealthCheck`, as `tillio` does). The health service is scoped (`asScopedService` in `integrations/di.ts`) and resolves checks in the caller's request container, so the check gets that scope's `integrationCredentialsService` and `integrationOAuthGrantService` and never opens a second container. There is no `acl.ts`, no `setup.ts` and no `ce.ts`:
 - features are reused (App Spec § 1.4, Access control);
 - there is no env preset (App Spec § 10 #18);
 - custom-field definitions are ensured at runtime (§ Design Decisions).
@@ -249,7 +250,7 @@ sequenceDiagram
    - `connected` or `account_pending`;
    - `connect_cancelled` (Xero returned `error=access_denied`);
    - `connect_state_invalid` (also for a state without an `organizationId`);
-   - `client_misconfigured`, `connect_exchange_failed`, `connect_persist_failed`, `connect_grant_unreadable`;
+   - `client_misconfigured`, `connect_client_changed` (the Client ID or Secret changed between the code exchange and the grant store, which then stores nothing), `connect_interrupted` (a Disconnect happened after the code exchange started, or its revoke from the last minute was still pending, so nothing was stored; or a Disconnect ended the stored grant before the automatic Organisation selection), `connect_exchange_failed`, `connect_persist_failed`, `connect_grant_unreadable`;
    - `oauth_base_url_not_configured`, `connect_origin_rejected`, `organization_scope_required`;
    - `guard_blocked`;
    - `connect_failed`, the default for any other code, including a Xero `error` other than `access_denied`. The core's failure unions are additive-only, so the mapping has a default branch.
@@ -274,10 +275,7 @@ Xero's error body is never echoed.
 4. Run the `integrations.oauth_grant` `update` guard with `{ integrationId, providerData }`. A guard may rename the Organisation. Another Organisation or connection, or an invalid `providerData`, answers 422 `guard_payload_invalid`. Then call `updateProviderData` with the guarded `providerData` and the Grant Revision from the optimistic-lock header (rule 7; a stale revision returns the core's 409).
 5. Call `ensureXeroFieldDefinitions` (Phase B) and `ensureDefaultSchedules`. Cursors are not touched: they carry their Organisation (App Spec § 6.5).
 
-**Tax numbers before the first sync.** The definitions exist from the first Organisation save, so an admin can fill in `xero_tax_number` on existing Companies before any run writes. The setup guide says how:
-1. Connect while the integration is still disabled; the scheduled worker skips a disabled integration (App Spec § 0.2.8).
-2. Fill in the tax numbers.
-3. Enable the integration.
+**Tax numbers before the first sync.** The first sync matches by the Companies' VAT ID (`taxId`), so an admin fills in the VAT ID of existing Companies before enabling the integration; the scheduled worker skips a disabled integration (App Spec § 0.2.8). The setup guide says how.
 
 This keeps App Spec § 6.1's defence against duplicates of Companies entered by hand (§ 10 #7).
 
@@ -393,14 +391,14 @@ A9 ships steps 1, 4 and 6 and the pass-completion cursor of step 7, with every C
    The classification runs before the mapping, so a GDPR-redacted Contact whose name Xero blanked still flips its Company's status.
 3. **Match an unmapped Contact** (App Spec § 6.1):
    - the marker index (`xero_contact_id`);
-   - then the tax-number index: normalized `TaxNumber`, then `CompanyNumber`, among Companies without a `sync_xero` mapping, skipping a Company whose marker names another Contact of the same Organisation. More than one candidate → an item warning naming them, at most 20 plus the total (`xero.company_match_ambiguous`), and the oldest is used (§ 6.1b option B);
+   - then the tax-number index: normalized `TaxNumber`, then `CompanyNumber`, matched against the Companies' normalized `taxId`, among Companies without a `sync_xero` mapping, skipping a Company whose marker names another Contact of the same Organisation. More than one candidate → an item warning naming them, at most 20 plus the total (`xero.company_match_ambiguous`), and the oldest is used (§ 6.1b option B);
    - a fallback match logs `xero.company_matched_by_tax_number` (info), naming the Company;
    - otherwise `customers.companies.create` with every Xero-owned value (the mapper of step 5) and the marker in `customFields`. When the name index (§ Indexes) holds the Contact's normalized `Name`, the item logs `xero.company_duplicate_risk` naming the existing Companies.
 4. **Company claim** for a first mapping (§ Company claim). After a lost claim with a winner, use the winner's Company and delete a Company this item created; a winner deleted in OM refuses the item with `xero.company_deleted_in_om`. After a lost claim without a winner (the candidate is mapped to another Contact), return to step 3 without that candidate, whether it came from the marker or the fallback. After 20 attempts the run fails.
 5. **Map and compare** (`contacts/mapping.ts`, `contacts/compare.ts`; App Spec § 6.2a Company table, rules 1–4, and § 6.2 rule 3).
-   - The pure mapper returns the Xero-owned values (`displayName`, `legalName`, `primaryEmail`, `primaryPhone`, `websiteUrl`, `status` / `isActive`, the custom field `xero_tax_number`) and the warnings.
-   - Each value is checked with the field's own validator from `customers/data/validators.ts` and truncated to its limit (`displayName` and `legalName` 200).
-   - A created Company already holds these values, so only a matched or mapped Company is compared. The update input holds only keys whose value differs, so an OM-only field is never present. With no difference the item is `skip` and no command runs.
+   - The pure mapper returns the Xero-owned values (`displayName`, `legalName`, `primaryEmail`, `primaryPhone`, `websiteUrl`, `status` / `isActive`, and `taxId` from `TaxNumber`, except when `TaxNumberType` is `SSN`, `ITIN` or `ATIN`, § Design Decisions) and the warnings.
+   - Each value is checked with the field's own validator from `customers/data/validators.ts` and truncated to its limit (`displayName` and `legalName` 200). A `TaxNumber` the `taxId` validator rejects (over `COMPANY_TAX_ID_MAX_LENGTH`, 64) is left out with `xero.value_left_out` naming `taxId`, and still serves as the matching key of step 3.
+   - A created Company already holds these values, so only a matched or mapped Company is compared. The update input holds only keys whose value differs, so an OM-only field is never present; `taxId` differs only after normalization, and a blank `TaxNumber` never clears it. With no difference the item is `skip` and no command runs. The mapper's warnings are logged for every Company the item writes or leaves unchanged, so a value left out is reported on each run that reads it.
 6. **Write** through `commandBus.execute('customers.companies.create' | 'customers.companies.update', { input, ctx })`.
    - The context is the system-actor context `sync_excel` builds (`sync_excel/lib/adapters/customers.ts:374-387`): `{ container, auth: null, organizationScope: { selectedId, filterIds: [organizationId], allowedIds: [organizationId], tenantId }, selectedOrganizationId, organizationIds: [organizationId] }`.
    - It adds `syncOrigin: 'sync_xero'`. The company and address commands ignore it today, but commands that forward it tag their side effects.
@@ -431,15 +429,15 @@ claimCompanyMapping({ em, scope, xeroOrganisationId, contactId, candidateEntityI
 
 The callback does milliseconds of DB work: no Xero call, no command and no fork (the lock helper's contract). `AdvisoryLockUnavailableError` (the 15 s deadline, a transient DB error or a commit of unknown outcome) fails the run with `xero.claim_lock_unavailable`; the next run resumes from the committed cursor, and its marker index finds the Company this run created.
 
-After a claim lost with a winner, the item deletes a Company it created in this item through `customers.companies.delete`. After a claim lost without a winner, the created Company stays with its marker and the orphan report names it. A refusal (422 `COMPANY_HAS_DEPENDENTS`) leaves the Company unmapped and logs `xero.company_claim_cleanup_refused`. This handling is the adapter's (B3); `claim.ts` only returns the outcome. In Phase 1 `data_sync` refuses a second `xero.contacts` run, so a claim loses only to a stale marker or to two runs started in the same instant (§ Risks, overlap race). The invoices self-heal of Phase 2 is the concurrent writer the claim exists for.
+After a claim lost with a winner, the item deletes a Company it created in this item through `customers.companies.delete`; a 404 means a user already deleted it. After a claim lost without a winner, the created Company stays with its marker and the orphan report names it. A refusal (422 `COMPANY_HAS_DEPENDENTS`) leaves the Company unmapped and logs `xero.company_claim_cleanup_refused`. This handling is the adapter's (B3); `claim.ts` only returns the outcome. In Phase 1 `data_sync` refuses a second `xero.contacts` run, so a claim loses only to a stale marker or to two runs started in the same instant (§ Risks, overlap race). The invoices self-heal of Phase 2 is the concurrent writer the claim exists for.
 
 ### Indexes
 
 `contacts/indexes.ts` builds the three indexes once per run, on the first unmapped Contact:
-- **Reading the values:** read the organization's `CustomFieldValue` rows for `entityId 'customers:customer_company_profile'` with field key `xero_contact_id` or `xero_tax_number`, and `deletedAt: null`. Decrypt them with `decryptCustomFieldValue` where the definition is encrypted.
-- **Resolving to Companies:** resolve the profile record ids to their `CustomerEntity` ids, keeping only Companies that are not deleted.
+- **Reading the values:** read the organization's `CustomFieldValue` rows for `entityId 'customers:customer_company_profile'` with field key `xero_contact_id` and `deletedAt: null`; with each chunk of Companies the name index reads, read their profiles' decrypted `taxId` (`findWithDecryption` on `CustomerCompanyProfile`, `taxId` not null, fields `id`, `entity` and `taxId`).
+- **Resolving to Companies:** resolve the markers' profile record ids to their `CustomerEntity` ids, keeping only Companies that are not deleted.
 - **Marker index:** `<xeroOrganisationId>:<ContactID>` → entity id, for Companies without a `sync_xero` mapping only (App Spec § 6.1 step 1).
-- **Tax index:** normalized value (whitespace stripped, uppercase) → entity ids, oldest first, unmapped Companies only. A lookup skips a Company whose marker names another Contact of the same Organisation. A Company leaves the index as soon as it is claimed. A per-run claimed-by map (normalized `TaxNumber` → the `ContactID` that claimed it) lets a second Contact with the same number log `xero.tax_number_shared` naming both Contacts.
+- **Tax index:** normalized `taxId` (whitespace stripped, uppercase) → entity ids, oldest first, unmapped Companies only. A lookup skips a Company whose marker names another Contact of the same Organisation. A Company leaves the index as soon as it is claimed. A per-run claimed-by map (normalized `TaxNumber` → the `ContactID` that claimed it) lets a second Contact with the same number log `xero.tax_number_shared` naming both Contacts.
 - **Name index:** the organization's Companies (`kind: 'company'`, not deleted), read in chunks of 500 with `findWithDecryption`, because `displayName` is encrypted. It keeps only the normalized name (lowercase, punctuation stripped, whitespace collapsed) → entity ids, and serves only the duplicate-risk warning, never a match (App Spec § 6.1).
 
 All three indexes are per run, so the per-page query count stays fixed.
@@ -448,15 +446,19 @@ All three indexes are per run, so the per-page query count stays fixed.
 
 `contacts/addresses.ts` implements App Spec § 6.2a "Addresses" from the `xero.contacts` run only. For each of `POBOX` and `STREET` that has an address line:
 1. Read the mapped `CustomerAddress` (mapping `<xeroOrganisationId>:<ContactID>:<AddressType>`).
-2. When that row exists and still belongs to the Company, update it through `customers.addresses.update` only for columns that differ. A blank Xero value is left out of the update input, never sent as `''` or `null`, so it clears nothing (App Spec § 6.2a rule 1). A 404 from that update means the row was deleted during the run: continue with step 3.
-3. Otherwise create a row through `customers.addresses.create` (`entityId` = the `CustomerEntity` id, `isPrimary: false`, `purpose` `billing` or `office`) and store the mapping. When the mapping cannot be stored, remove the new row through `customers.addresses.delete` and let the error continue; a refused removal is reported as `sync_xero.address_cleanup_failed`.
+2. When that row exists and still belongs to the Company, update it through `customers.addresses.update` only for columns that differ. The page preload only decides that an update is needed: right before it, the row is read again, and the update runs only when the row still belongs to the Company and still differs. The update never sends `entityId`, so it never moves a row back; it sends `expectedEntityId` (the Company), which the command checks under a row lock in its own write transaction (below). A blank Xero value is left out of the update input, never sent as `''` or `null`, so it clears nothing (App Spec § 6.2a rule 1). A 404 from that update means the row was deleted during the run, and a 409 with code `customers.address_owner_changed` means it moved to another customer before the write: continue with step 3.
+3. Otherwise, including a row a user deleted or moved to another customer, which is left untouched, create a row through `customers.addresses.create` (`entityId` = the `CustomerEntity` id, `isPrimary: false`, `purpose` `billing` or `office`) and claim the mapping for it under the claim lock (`claimAddressMapping`): the mapping is re-pointed to the new row only while it still names the row the page preload saw, or none. When an overlapping run re-pointed it first, the new row is removed through `customers.addresses.delete` and the winner's row is used. When the mapping cannot be stored, remove the new row the same way and let the error continue; a refused removal is reported as `sync_xero.address_cleanup_failed`. A 404 from the create means the Company was deleted during the run: the item is refused as `xero.company_deleted_in_om`, and no further address of the Contact is written.
+
+`customers.addresses.update` accepts an optional command-only `expectedEntityId` (`addressUpdateCommandSchema`; the HTTP route's `addressUpdateSchema` drops it). When it is set, the command locks the row (`SELECT … FOR UPDATE`) inside its write transaction, re-reads its owner and answers 409 `customers.address_owner_changed` when the owner differs, writing nothing. A move committed between the re-read above and the command's write therefore leaves the moved row untouched. Callers that omit the field keep the existing behavior.
+
+An address's warnings are logged whether the row is written or unchanged.
 
 `Country` converts to an ISO 3166-1 alpha-2 code when it equals a code or an English name of `ISO_COUNTRIES` (`@open-mercato/shared/lib/location/countries`, `{ code, name }`), compared case-insensitively. Otherwise it is kept as written, with `xero.address_country_unrecognised`. A postal code over 30 characters is left out; lines are truncated to 300 characters, and city, region and a country kept as written to 150.
 
 ### Merge mark and orphan report
 
 - **Merge mark:** a mapped Contact with a non-empty `MergedToContactID` writes only `xero_merged_into` = the surviving `ContactID`, through `customers.companies.update` when it differs. It logs the refused item `xero.contact_merged`, naming both OM Companies when the survivor is mapped (App Spec § 6.1, § 10 #22 (b)).
-- **Orphan report:** after a drained full pass, `contacts/orphans.ts` reads every marker again. It logs `xero.company_orphaned` for each marked Company whose marker's Contact maps to another Company or to none, skipping Companies created within the last minute. It runs before the final batch's `yield`, never deletes a Company, and a failure of the report is reported without failing the run.
+- **Orphan report:** after a drained full pass, `contacts/orphans.ts` reads every marker again, with the Companies but without their `taxId`. It logs `xero.company_orphaned` for each marked Company whose marker's Contact maps to another Company or to none, skipping Companies created within the last minute. It runs before the final batch's `yield`, never deletes a Company, and a failure of the report is reported without failing the run.
 
 ### Grant-state handling and quiet ends
 
@@ -488,7 +490,7 @@ How the outcomes work:
 
 `xeroHealthCheck` is `{ check(credentials, scope) }`:
 0. When the seam marks the organization but its fakes are not running, return `{ status: 'unhealthy', details: { code: 'xero.test_fakes_unavailable' } }` (the check catches that error from `resolveXeroEndpoints`).
-1. Open a request container (`createRequestContainer()`) and resolve `integrationOAuthGrantService` from it. Then `inspection = inspectGrant(createXeroDescriptor(await resolveXeroEndpoints({ scope, credentialsService })), owner)`.
+1. Use the injected `integrationOAuthGrantService` and `integrationCredentialsService` of the request scope. Then `inspection = inspectGrant(createXeroDescriptor(await resolveXeroEndpoints({ scope, credentialsService })), owner)`.
 2. `health = mapInspectionToHealth(inspection)`.
 3. Only when `health.details.code` is `oauth.connected` and the grant has no External Account, the result becomes `{ status: 'degraded', details: { code: 'xero.account_pending' } }`. Every unhealthy or degraded code of the core mapping wins over Account pending.
 
@@ -504,9 +506,9 @@ The check makes no network call (core R10), and `details` never carries a token.
 
 Saving the Organisation (the `organisation` route and the callback's automatic selection) creates the default schedules for a caller who holds `integrations.credentials.manage` even without `data_sync.configure`: the schedules are the grant's keep-alive (App Spec § 10 #13), the values are the fixed default unless the `data_sync.schedule` mutation guard, which still runs, transforms them; an existing schedule is never touched. Only the tab's "Create default schedule" and `POST schedules` require `data_sync.configure`.
 
-An existing schedule is never changed. A failure or a block per entity type is logged as `xero.schedule_create_failed`, returned to the caller and never undoes the Organisation save (App Spec § 6.7, US-4.1). When Phase 2 adds `xero.invoices`, a `xero.contacts` run or an Organisation save that finds a Contacts schedule equal to this default (`interval`, `1h`, incremental, enabled) creates the missing Invoices default and then moves the Contacts schedule to its cron form, in one step (App Spec § 6.7); once moved, the schedule no longer matches, so the step needs no marker, and until then the next run repeats it. In a run it is a system write that runs no route guard, since a scheduled run has no user; Organisation saves keep the `data_sync.schedule` guard. Where an admin changed or deleted the Contacts default, the tab shows the Invoices schedule as missing, with "Create default schedule".
+An existing schedule is never changed. The check and the creation run under one advisory lock per OM organization, so a callback, an Organisation save and a restore that overlap create one schedule per type, not two; a lock that cannot be taken counts as a failure for every type it did not reach. The key is read again right before the save, after the guard ran, so a schedule an admin saved meanwhile through `data_sync`'s route is kept. A failure or a block per entity type is logged as `xero.schedule_create_failed`, returned to the caller and never undoes the Organisation save (App Spec § 6.7, US-4.1). When Phase 2 adds `xero.invoices`, a `xero.contacts` run or an Organisation save that finds a Contacts schedule equal to this default (`interval`, `1h`, incremental, enabled) creates the missing Invoices default and then moves the Contacts schedule to its cron form, in one step (App Spec § 6.7); once moved, the schedule no longer matches, so the step needs no marker, and until then the next run repeats it. In a run it is a system write that runs no route guard, since a scheduled run has no user; Organisation saves keep the `data_sync.schedule` guard. Where an admin changed or deleted the Contacts default, the tab shows the Invoices schedule as missing, with "Create default schedule".
 
-The check and the create are not atomic, and `sync_schedules` has no unique index on its key. Two Organisation saves of one organization in the same instant can therefore both create a schedule. `data_sync`'s own schedule route has the same check-then-act; `getByKey` and the tab show one of the rows. Both rows fire together and `data_sync`'s overlap refusal is check-then-act (§ Risks & Impact Review, Overlap race), so their runs can overlap: the Company claim protects Companies, and a duplicate Xero-owned address row is that risk's residual.
+`sync_schedules` has no unique index on its key, and the lock orders only this module's writers. A schedule an admin creates through `data_sync`'s own schedule route, which is check-then-act, in the same instant can still add a second row; `getByKey` and the tab show one of the rows. Both rows fire together and `data_sync`'s overlap refusal is check-then-act (§ Risks & Impact Review, Overlap race), so their runs can overlap: the Company claim protects Companies, and the address claim the Xero-owned address rows.
 
 ### Test seam
 
@@ -524,16 +526,16 @@ App Spec § 4.5 "Test seam", made concrete.
 - The fakes of an organization live on `globalThis.__omSyncXeroTestFakes__`, a `Map` from organization id to both fakes.
 - **The seam mark:** `start` generates the Client Configuration with the Client ID `om_test_seam_<random hex>` and passes the same `clientId` to `startFakeAuthorizationServer`. The prefix survives the credentials form's saves, and real Xero Client IDs never carry it.
 - **Resolution:** `resolveXeroEndpoints({ scope, credentialsService })` is async and reads the Client Configuration.
-  - With `OM_ENABLE_TEST_OAUTH_GRANTS` on and the organization in the Map, it returns the fakes' endpoints.
+  - With `OM_ENABLE_TEST_OAUTH_GRANTS` on, the organization in the Map and the organization belonging to the seam (below), it returns the fakes' endpoints.
   - With the flag on, a marked Client ID and no running fakes (a queue worker, a restarted server), it throws `xero.test_fakes_unavailable`, so no descriptor or client is built.
   - Everything else gets Xero's endpoints.
 
 **Test-only route** `POST /api/sync_xero/test-fakes`:
 - Gating and access: the flag off → 404 before any fake is imported; `integrations.credentials.manage`; the rule 1 checks; guards with `custom`.
 - Actions, validated as a zod discriminated union on `action`:
-  - `start`: both fakes, plus a generated Client Configuration with the mark. It answers `{ started, clientId, authorizationEndpoint }`, never the secret. On fakes that are already running it clears their data and keeps the client. An organization *belongs to the seam* when its Client ID carries the mark or it is in the in-process Map. `start` answers 409 `real_xero_state` for an organization that does not belong to the seam yet holds `sync_xero` state: a grant, a mapping, a cursor or a non-blank Client ID. A blank Client ID counts as not configured.
+  - `start`: both fakes, plus a generated Client Configuration with the mark. It answers `{ started, clientId, authorizationEndpoint }`, never the secret. On fakes that are already running it clears their data and keeps the client. An organization *belongs to the seam* when its saved Client ID carries the mark, or when no Client ID is saved and the organization is in the in-process Map. A saved real Client ID wins over running fakes: an admin who replaced the seam's Client ID with a real app's no longer gets the fakes, the "test mode" badge or a reset, and `start` and `reset` stop those stale fakes. `start` answers 409 `real_xero_state` for an organization that does not belong to the seam yet holds `sync_xero` state: a grant, a mapping, a cursor or a non-blank Client ID. A blank Client ID counts as not configured.
   - `seed`: fake Xero data, plus `customers.company` mappings in an organization `start` prepared.
-  - `inject`, `authorize` (calls `issueAuthorizationCode`), `counters`. These and `seed` answer 409 `not_started` while the organization has no running fakes.
+  - `inject`, `authorize` (calls `issueAuthorizationCode`), `counters`. These and `seed` answer 409 `not_started` while the organization has no running fakes, and 409 `not_seam_organization` (after stopping the fakes) when it no longer belongs to the seam. Every action of one organization runs one at a time in the process, so none judges ownership halfway through a `start`.
   - `reset`: refused with 409 `not_seam_organization` for an organization that does not belong to the seam. It erases only the seam's rows, through public service calls except where noted, and works whether or not the fakes are still running:
     - the grant: `disconnect(descriptor, owner, { force: true, expectedRevisedAt: null })` with a reset descriptor that has no `revocationEndpoint`. The core revokes whenever it captured a readable grant, so a descriptor without one gives the outcome `unsupported`. It never sends the seam's secrets to an endpoint. When the fakes are gone, the reset descriptor uses the fake authorization server's last endpoints or loopback placeholders;
     - the schedules: `dataSyncScheduleService.deleteSchedule`;
@@ -541,7 +543,7 @@ App Spec § 4.5 "Test seam", made concrete.
     - the cursors: a direct delete of the organization's `sync_xero` `SyncCursor` rows (there is no service method), followed by `dataSyncRunService.resetResumePosition`, as `data_sync/AGENTS.md` prescribes;
     - the Client Configuration: saved empty.
 
-    Then it stops the fakes. The three custom-field definitions stay: they are organization configuration that holds no test data, identical in every connected organization and ensured idempotently. Each spec deletes the Companies it creates.
+    Then it stops the fakes. The two custom-field definitions stay: they are organization configuration that holds no test data, identical in every connected organization and ensured idempotently. Each spec deletes the Companies it creates.
 - No response carries a token.
 - The Xero tab shows a notice while the seam is active for the organization.
 
@@ -558,27 +560,26 @@ App Spec § 4.5 "Test seam", made concrete.
 | Each page (≤ 1,000 Contacts) | About 5 preload queries (mapped Companies, profiles, custom-field values, address mappings, addresses), independent of the page size | 1 | B3 asserts that the count stays constant |
 | Each unchanged Contact | None beyond the preload; at most one `readGrantStatus` per second | 0 | — |
 | Each changed or new Contact | 1–3 commands (Company, up to two addresses); a first mapping adds one claim transaction (two reads and one write) | 0 | Commands only on a real difference |
-| Lazy indexes, first unmapped Contact of a run | Marker and tax values: custom-field reads and profile-to-Company resolution in chunks of 500. Names: Companies in chunks of 500, decrypted | 0 | Grows with the organization's Companies, for example 10,000 Companies ≈ 100 chunked reads and 10,000 decryptions. Only runs that meet a new Contact pay it, and memory holds normalized strings and ids |
+| Lazy indexes, first unmapped Contact of a run | Markers: custom-field reads and profile-to-Company resolution in chunks of 500. Names and tax IDs: Companies in chunks of 500, decrypted, each with one read of its profiles' `taxId` | 0 | Grows with the organization's Companies, for example 10,000 Companies ≈ 100 chunked reads and 10,000 decryptions. Only runs that meet a new Contact pay it, and memory holds normalized strings and ids |
 | Full pass | As per page | `ceil(Contacts ÷ 1,000)` | Commands only for changed records (App Spec § 6.7 cost table) |
 
 ### Commands & Events
 
-- **Commands called:** `customers.companies.create`, `.update` and `.delete` (`.delete` only for a Company whose claim was lost to a different Company); `customers.addresses.create`, `.update` and `.delete` (`.delete` only for a row this item created and could not map). Each is undoable through the audit log like any command; an undone update or address write is re-applied by the next sync that returns the Contact, and an undone Company create is refused with `xero.company_deleted_in_om` (App Spec § 6.5).
+- **Commands called:** `customers.companies.create`, `.update` and `.delete` (`.delete` only for a Company whose claim was lost to a different Company); `customers.addresses.create`, `.update` and `.delete` (`.delete` only for a row this item created and could not map; `.update` always sends `expectedEntityId`, § Xero-owned addresses). Each is undoable through the audit log like any command; an undone update or address write is re-applied by the next sync that returns the Contact, and an undone Company create is refused with `xero.company_deleted_in_om` (App Spec § 6.5).
 - **Commands and events defined:** none. The grant core logs its own `integrations.oauth_*` entries; this package adds `xero.*` log codes only (§ Data Models).
 
 ## Data Models
 
 No new table, column or migration, so there is no data-model graph. `sync_xero` owns these records on existing entities.
 
-**Custom fields** on `customers:customer_company_profile`, ensured per organization by `ensureXeroFieldDefinitions`: `ensureCustomFieldDefinitions` from the `entities` module, then `invalidateDefinitionsCache` for that entity whenever a definition was created or updated, as `sync_akeneo` does. This way the Companies form shows `xero_tax_number` right after the first Organisation save:
+**Custom fields** on `customers:customer_company_profile`, ensured per organization by `ensureXeroFieldDefinitions`: `ensureCustomFieldDefinitions` from the `entities` module, then `invalidateDefinitionsCache` for that entity whenever a definition was created or updated, as `sync_akeneo` does, so the Companies form and API know the fields right after the first Organisation save. `custom_field_defs` has no unique key, so the read-then-insert runs under the per-organization advisory lock `sync_xero_field_definitions:<tenant>:<organization>` (20 s wait): a run and an Organisation save ensuring at the same time never insert a field twice. A commit of unknown outcome after the ensure finished keeps its result and still drops the cache (reported as `sync_xero.field_definitions_lock_commit_unknown`). Any other lock failure fails a run with `xero.field_definitions_lock_unavailable`, and the Organisation-save paths report it without undoing the save:
 
 | Key | Kind | Options | Written by |
 |---|---|---|---|
 | `xero_contact_id` | text | `formEditable: false`, `filterable: false`, `listVisible: false` | the adapter, on every Company it creates or matches |
-| `xero_tax_number` | text | `encrypted: true`, `formEditable: true` (an admin may fill it before the first sync, App Spec § 6.1), `filterable: false`, `listVisible: false` (holders of `customers.companies.view` still read it on the Company page and through the API) | the adapter (Xero-owned) |
 | `xero_merged_into` | text | `filterable: true`, `formEditable: false` | the adapter, on the Company of a merged-away Contact |
 
-Labels are plain strings, because field definitions take no i18n keys.
+Labels are plain strings, because field definitions take no i18n keys. The Xero `TaxNumber` is no custom field: the adapter writes it to the Company's native `taxId` through the `customers` commands (App Spec § 0.2 #6).
 
 **Mapping rows** (`SyncExternalIdMapping`, `integrationId 'sync_xero'`):
 
@@ -587,7 +588,7 @@ Labels are plain strings, because field definitions take no i18n keys.
 | `customers.company` | `<xeroOrganisationId>:<ContactID>` | `CustomerEntity` id |
 | `customers.address` | `<xeroOrganisationId>:<ContactID>:<POBOX\|STREET>` | `CustomerAddress` id |
 
-**Client Configuration** (`integration.ts`, `credentials.fields`): `clientId` (text, required) and `clientSecret` (secret, required). Their labels and help text are plain English strings, because the integrations page renders credential labels as given, as it does for `sync_akeneo`. Phase 2 adds `weeklyFullResync`.
+**Client Configuration** (`integration.ts`, `credentials.fields`): `clientId` (text, required) and `clientSecret` (secret, required). Their English labels and help text are the fallbacks; the integrations page translates them through `sync_xero.credentials.<key>.label` and `.helpText`, which every locale file carries. Phase 2 adds `weeklyFullResync`.
 
 **Grant `providerData`** (`lib/provider-data.ts`, written only by `updateProviderData`):
 
@@ -608,7 +609,7 @@ const xeroProviderDataSchema = z.object({
 | `xero.run_stopped_not_connected`, `xero.run_stopped_invalidated` | warn | quiet ends |
 | `xero.account_pending` | warn | scheduled quiet end |
 | `xero.daily_limit_reached` | warn | quiet end on Xero's daily limit |
-| `xero.organisation_changed`, `xero.organisation_not_authorised`, `xero.client_misconfigured`, `xero.scope_insufficient`, `xero.unauthorized`, `xero.forbidden`, `xero.request_rejected`, `xero.account_pending` (manual run), `xero.claim_lock_unavailable`, `xero.test_fakes_unavailable`, `xero.transient`, `xero.platform_unavailable` | — | run failures: the code that opens the run's failure message, in the engine's `data_sync.run_failed` row |
+| `xero.organisation_changed`, `xero.organisation_not_authorised`, `xero.client_misconfigured`, `xero.scope_insufficient`, `xero.unauthorized`, `xero.forbidden`, `xero.request_rejected`, `xero.account_pending` (manual run), `xero.claim_lock_unavailable`, `xero.field_definitions_lock_unavailable`, `xero.test_fakes_unavailable`, `xero.transient`, `xero.platform_unavailable` | — | run failures: the code that opens the run's failure message, in the engine's `data_sync.run_failed` row |
 | `xero.company_matched_by_tax_number` | info | a first-sync fallback match |
 | `xero.contact_invalid` | — | failed item (`data.errorCode`, logged by the engine) |
 | `xero.company_deleted_in_om`, `xero.contact_merged` | warn | refused items |
@@ -638,7 +639,7 @@ All routes follow these conventions:
 | `GET /api/sync_xero/connection` | `integrations.view` | — | `{ redirectUri, baseUrlMissing, configured, canManage, canConfigureSchedules, seamActive, grant: { status, connectionState, unavailableReason, organisation: { id, name } \| null, previousOrganisation \| null, revisedAt \| null, refreshedAt, obtainedAt, refreshExpiresInDays \| null, clientChanged, missingScopes, lastDisconnect }, schedules: [{ entityType, exists, isEnabled, fullSync, scheduleValue }] }` | — |
 | `GET /api/sync_xero/organisations?scope=consent\|all` | `integrations.credentials.manage` + rule 1 | `scope`, default `consent` | `{ organisations: [{ xeroOrganisationId, xeroConnectionId, name }], filtered: boolean, selected: string \| null, previous: [{ xeroOrganisationId, name \| null, companyCount, invoiceCount }] }` | 409 `not_connected`; 409 `xero.client_misconfigured` when Xero rejects the Client ID or Secret (fixed on the Credentials tab, never by a reconnect); 409 `xero.account_unavailable` when the grant can no longer be used, or when Xero answers a second 401, an insufficient scope or a 403; 503 `transient` or `platform_unavailable` when no token can be obtained right now; 503 `xero.unavailable` when Xero times out, fails or rate-limits within the interactive budget |
 | `PUT /api/sync_xero/organisation` | `integrations.credentials.manage` + rule 1; guard `update` | `{ xeroOrganisationId: guid, confirmChange?: boolean }`; header `x-om-ext-optimistic-lock-expected-updated-at` = `revisedAt` | `{ organisation, revisedAt, schedules }` | 409 core conflict body; 409 `xero.organisation_change_confirmation_required` `{ next, previous: [{ xeroOrganisationId, name \| null, companyCount }] }`; 409 `xero.organisation_switch_blocked` `{ previous: [{ xeroOrganisationId, name \| null, invoiceCount }] }`; 422 `xero.organisation_not_authorised`; 422 `guard_payload_invalid`; 409 `not_connected` and 503 `transient` (from `updateProviderData`); on a token failure, as `GET organisations`: 409 `xero.client_misconfigured` or `xero.account_unavailable`, 503 `transient` or `platform_unavailable`; 503 `xero.unavailable` (interactive budget) |
-| `POST /api/sync_xero/disconnect` | `integrations.credentials.manage` + rule 1; guard `delete` | `{ force?: boolean, removeClientCredentials?: boolean }`; revision header | `{ erased, revocation, failureReason, steps: { healthCheck, disable, removeClientCredentials } }`, each step `ok` / `failed` / `skipped` | 409 core conflict body; 409 `disconnect_tokens_unreadable` (the tab offers "Disconnect anyway"); 422 `guard_payload_invalid` (a guard changed the integration, added `force` or returned an invalid one); 503 `transient` or `platform_unavailable`. Without a live grant: 200 with `erased: false` and every step `skipped` |
+| `POST /api/sync_xero/disconnect` | `integrations.credentials.manage` + rule 1; guard `delete` | `{ force?: boolean, removeClientCredentials?: boolean }` (an empty body counts as `{}`); revision header | `{ erased, revocation, failureReason, steps: { healthCheck, disable, removeClientCredentials }, reconnected }`, each step `ok` / `failed` / `skipped` | 400 `invalid_request` for malformed JSON, `null` or an unknown key, before anything is erased; 409 core conflict body; 409 `disconnect_tokens_unreadable` (the tab offers "Disconnect anyway"); 422 `guard_payload_invalid` (a guard changed the integration, added `force` or returned an invalid one); 503 `transient` or `platform_unavailable`. Without a live grant: 200 with `erased: false` and every step `skipped` |
 | `POST /api/sync_xero/schedules` | `data_sync.configure` + `integrations.view`; the `data_sync.schedule` `create` guard runs per missing schedule inside `ensureDefaultSchedules` | — | `{ schedules }` (as in `connection`) | 503 `xero.schedule_create_failed` |
 | `GET /api/sync_xero/companies/[id]` | `customers.companies.view` | path `id` = `CustomerEntity` id | `{ link: { externalUrl, linkedSince } \| null }` | 400 `invalid_request` (id not a UUID) or `organization_scope_required` (session without a tenant); 404 `not_found` when the Company is outside the caller's scope |
 | `POST /api/sync_xero/test-fakes` | flag on; `integrations.credentials.manage` + rule 1; guard `custom` | `{ action: 'start' \| 'seed' \| 'inject' \| 'authorize' \| 'counters' \| 'reset', ... }` | per action (§ Test seam) | 404 with the flag off; 409 `real_xero_state`, `not_seam_organization` or `not_started` (§ Test seam); 422 `guard_payload_invalid` (a guard rewrote the action) |
@@ -646,8 +647,20 @@ All routes follow these conventions:
 **Disconnect order** (App Spec US-1.2 failure table). The route runs:
 1. `disconnect(descriptor, owner, { expectedRevisedAt, force, actorUserId })`, behind the `integrations.oauth_grant` `delete` guard with `{ integrationId, force }`. A guard may withdraw `force`, but it may not add it, since that would erase an unreadable grant without a revoke the admin did not choose;
 2. one `integrationHealthService.runHealthCheck('sync_xero', scope)`;
-3. `integrationStateService.upsert('sync_xero', { isEnabled: false }, scope)`. The integrations state route requires `integrations.manage`, so this step runs only when the admin holds it as well, and reports `skipped` otherwise (`failed` when the permission check itself fails); after a `skipped` step the tab warns that the integration stays enabled. Runs still end quietly without a grant;
-4. when asked, `integrationCredentialsService.save('sync_xero', { ...current, clientId: '', clientSecret: '' }, scope)`. `save` replaces the whole row, so the route merges the current values, which keeps Phase 2's `weeklyFullResync` (App Spec US-1.2).
+3. `integrationStateService.upsert('sync_xero', { isEnabled: false }, scope)`, then `integrations.state.updated` as the state route emits it. The integrations state route requires `integrations.manage`, so this step runs only when the admin holds it as well, and reports `skipped` otherwise (`failed` when the permission check itself fails); after a `skipped` step the tab warns that the integration stays enabled. Runs still end quietly without a grant;
+4. when asked, `integrationCredentialsService.save('sync_xero', { ...current, clientId: '', clientSecret: '' }, scope)`, then `integrations.credentials.updated` as the credentials route emits it. `save` replaces the whole row, so the route merges the current values, which keeps Phase 2's `weeklyFullResync` (App Spec US-1.2).
+
+**Disconnect and a concurrent Reconnect.** The core releases the Grant Lock before it revokes, so another admin can reconnect while a Disconnect still runs. Steps 3 and 4 must never damage that new connection:
+- when `disconnect` answers `revocation: 'skipped_reconnected'`, the route runs none of steps 2–4 and answers every step `skipped` with `reconnected: true`;
+- step 1 (the erase and the revoke) runs under the Xero connection lock (`withAdvisoryXactLock`, key `sync_xero_connection:<tenantId>:<organizationId>`, 20-second wait, at most four holders per process), so a grant store never lands between the erase and the core's reconnect check; a lock that cannot be obtained answers 503 `transient` and erases nothing;
+- otherwise steps 3 and 4 run under the same lock, taken again after the health check. Under it they first read `readGrantStatus`: a live grant skips both (`reconnected: true`), an `unavailable` status fails both unwritten, and only without a grant do they write. A lock that cannot be obtained fails both unwritten;
+- the callback stores the grant under the same lock, and only while the Client ID and Secret it exchanged the code with are still saved (re-read on the lock transaction); otherwise it answers `connect_client_changed` and stores nothing; it does not revoke the new tokens, because a Xero revoke would also end that Xero user's other grants for the app. Under the lock it also stores nothing when the last Disconnect (`inspectGrant().lastDisconnect`) happened after the callback started the code exchange, since its revoke may already have ended the new tokens, or while the revoke of a Disconnect from the last minute is still `pending`, and answers `connect_interrupted`. So a Reconnect stored before the cleanup keeps its grant, Client ID and Secret and enabled state, and one that reaches the lock after the cleanup stores no grant for removed or replaced credentials.
+
+The lock is a mutex only: its transaction writes nothing, and the work under it (the grant store or the erase, which take the Grant Lock on their own connection, `inspectGrant`, the state and credentials writes) runs through its own services, unlike the helper's usual one-transaction use; `lockEm` serves only the callback's fresh Client ID and Secret read. Every caller takes it before the Grant Lock. A commit failure after the work returned keeps the work's result and is reported (`sync_xero.connection_lock_commit_unknown`). A callback that cannot obtain it within 20 seconds answers `connect_persist_failed` without storing.
+
+One case stays outside this ordering. A forced Disconnect ("Disconnect anyway", which skips the revision check in core) can erase a grant a Reconnect stored a moment before, and then runs steps 3 and 4 as for any Disconnect.
+
+With `reconnected: true` the tab warns that the new connection, its Client ID and Secret and the enabled state were kept, instead of the missing-permission warning.
 
 Steps 3 and 4 change the integration's state and credentials, so they run behind one `runRouteMutationGuards` call with `resourceKind: 'integrations.integration'` and operation `update`, as the platform's state and credentials routes do. The payload is `{ isEnabled?: false, removeClientCredentials }`. A block reports each requested step `failed`. A guard may skip a step. A guard that adds a step the admin did not ask for or may not run, or that returns an invalid payload, fails both steps like a block, and this is reported to telemetry. A failure in steps 2–4 is reported in `steps` and never undoes the erase.
 
@@ -702,9 +715,9 @@ Server-side messages use `resolveTranslations()`. Internal throws are prefixed `
 
   Disconnect is offered in every state with a grant except `unavailable`, which has its own actions above. "Create default schedule" is disabled for a viewer without `data_sync.configure` (`canConfigureSchedules`).
 - **Organisation picker:** `RadioField` over the Organisations, pre-selecting the previous Organisation when the consent round lists it. From Account pending it lists the consent round's Organisations (`scope=consent`); "Change Organisation" lists every Organisation of the grant (`scope=all`). A previous Organisation retained with its old `authEventId` (Step 0 (d)) is missing from the consent list: the admin reconnects and selects it in Xero, and saving another one asks for the change confirmation. The confirmation dialogs carry the 409 bodies (change confirmation, switch blocked).
-- **Disconnect dialog:** loads `organisations?scope=all`, lists the other Organisations it finds, and warns that Disconnect ends this Xero user's access through this Xero app for every OM organization connected that way (App Spec § 10 #14, Step 0 (g)). It has a `CheckboxField` for "Also remove the Client ID and Secret". After disconnecting it shows the revocation outcome (a confirmed revoke, a failed one telling the admin to remove the app in Xero, or, for a forced or `invalidated` disconnect, a message that no revocation was attempted).
+- **Disconnect dialog:** loads `organisations?scope=all`, lists the other Organisations it finds, and warns that Disconnect ends this Xero user's access through this Xero app for every OM organization connected that way (App Spec § 10 #14, Step 0 (g)). It has a `CheckboxField` for "Also remove the Client ID and Secret". After disconnecting it shows the revocation outcome (a confirmed revoke, a failed one telling the admin to remove the app in Xero, or, for a forced or `invalidated` disconnect and when the revoke was never sent because the client is not configured or the platform is unavailable, a message that no revocation was attempted).
 - **Primitives:** `Alert`, `Button`, `IconButton` (copy, with `aria-label`), `StatusBadge`, `Dialog` (every dialog submits on `Cmd/Ctrl+Enter` and cancels on `Escape`), `LoadingMessage` and `ErrorMessage`.
-- **Writes:** wrapped in `useGuardedMutation(...).runMutation(...)` with `retryLastMutation` from the injection context and `buildOptimisticLockHeader(revisedAt)`. The routes return the core's 409 conflict body unchanged, `useGuardedMutation` passes it to `surfaceRecordConflict`, and the open dialog then closes and the tab reloads.
+- **Writes:** wrapped in `useGuardedMutation(...).runMutation(...)` with `retryLastMutation` from the injection context and `buildOptimisticLockHeader(revisedAt)`. Each write runs the global mutation lifecycle (`backend:record:current`: record locks, injected headers) and, nested inside it, the host's `integrationDetailWidgetSpotId` lifecycle, so a block from either sends no request. "Open Credentials" sets `?tab=credentials` through the router, because the integrations page re-applies its active tab from the URL. The routes return the core's 409 conflict body unchanged, `useGuardedMutation` passes it to `surfaceRecordConflict`, and the open dialog then closes and the tab reloads.
 - **Tokens:** semantic status tokens only, no arbitrary sizes, lucide icons.
 
 **Company badge** (`widgets/injection/company-badge`, slot `detail:customers.company:status-badges`, widget feature `customers.companies.view`):
@@ -737,12 +750,13 @@ Server-side messages use `resolveTranslations()`. Internal throws are prefixed `
 - `CACHE_STRATEGY=redis` for single-use state across replicas (core rule 3).
 - `OM_HUB_OAUTH_STATE_KEY` or `KMS_MASTER_KEY`: `createOAuthState` fails closed in production without one of them (`communication_channels/lib/oauth-state.ts:132-154`), and initiate then answers 500. The README lists it with `APP_URL`.
 - `OM_ENABLE_TEST_OAUTH_GRANTS`: the core's flag, reused for the seam. It is set only in the CLI test harness and the CI runner env, never in `.env.example`.
-- No new env variable for deployments. The CLI's integration-test env builders (`packages/cli/src/lib/testing/integration.ts`, both builders, next to `OM_ENABLE_TEST_OAUTH_GRANTS`) get a throwaway `OM_HUB_OAUTH_STATE_KEY` in A7 (`om-ephemeral-integration-oauth-state-key`, unless the environment sets one), since the test app runs with `NODE_ENV=production`.
+- No new env variable for deployments. The test app runs with `NODE_ENV=production`; it gets its `OM_HUB_OAUTH_STATE_KEY` from the CLI's ephemeral integration env (`packages/cli/src/lib/testing/integration.ts`), which sets a test-only key unless the environment provides one.
 
 ## Migration & Backward Compatibility
 
 - **Existing contract surfaces:** none changes.
-- **New surfaces, additive:**
+- **New surfaces, additive (core `customers`):** the optional command-only input `expectedEntityId` of `customers.addresses.update`, its 409 code `customers.address_owner_changed`, and the exports `addressUpdateCommandSchema`, `AddressUpdateCommandInput` and `ADDRESS_OWNER_CHANGED_ERROR_CODE` (`customers/data/validators.ts`). `addressUpdateSchema` and the HTTP route are unchanged (§ Xero-owned addresses).
+- **New surfaces, additive (`sync_xero`):**
   - the integration id `sync_xero`;
   - the API routes above, except the test-only `POST /api/sync_xero/test-fakes`;
   - the DI name `xeroHealthCheck`;
@@ -758,7 +772,7 @@ Server-side messages use `resolveTranslations()`. Internal throws are prefixed `
 - **Wiring:** follows `sync-akeneo` for the app and `gateway_tpay` for the template:
   - `apps/mercato/package.json` and `src/modules.ts`;
   - the create-app template's `package.json.template` installs the package, and its `src/modules.ts` lists `sync_xero` commented out (a `TEMPLATE_COMMENTED_MODULES` entry in `scripts/template-sync.ts`), as for `gateway_tpay`. Enabling it in the template would ship a module fact-sheet that needs a standalone-harness case, a maintainer call made through `om-refresh-standalone-harness`;
-  - `scripts/template-sync.ts`, the three `Dockerfile` `COPY` lines and `scripts/package-peer-deps-allowlist.json`.
+  - `scripts/template-sync.ts` and the three `Dockerfile` `COPY` lines; `@open-mercato/ai-assistant` and `react-is` are declared as peers, so the peer-dependency allowlist stays unchanged.
 
   `.github/workflows/package-previews.yml` is not changed; `gateway-tpay` is not in that list either.
 - **Rollback:** first Disconnect every connected organization with "Also remove the Client ID and Secret", which revokes the grant at Xero and erases the credentials, and disable the integration: after removal no route can revoke a stored refresh token or clear the stored secret, and an enabled `sync_xero` schedule still starts a run that fails with `No import adapter registered`. Then remove the package and its wiring. Rows this package wrote stay as plain custom-field values, mappings, logs and idle `SyncSchedule` rows, and Companies stay editable.
@@ -803,7 +817,7 @@ The OAuth part is A1, A3, A4, A5 and A10 — five commits, the core's bound for 
 | A4 | Xero tab (states, redirect URI copy, Connect and Reconnect, unavailable actions, picker); `GET connection`, `GET organisations`, `PUT organisation` (rules 7, 8, 11; App Spec § 10 #2, #20) | Jest for the routes: `GET connection` (each grant state, no token in the body), `GET organisations` (the consent filter, the unfiltered fallback, `not_connected`, each token failure: `xero.client_misconfigured`, `transient`, `platform_unavailable`, `xero.account_unavailable`), `PUT organisation` (stale revision 409, confirmation 409 with several previous Organisations, switch block, unknown Organisation 422, a guard rename saved, 422 `guard_payload_invalid` for another integration, Organisation or connection, or an invalid `providerData`); the `groupId === connectTabId` assertion |
 | A5 | `POST disconnect` and the dialog (other Organisations, credential removal, forced path, step reporting) | Jest: each US-1.2 failure row; `invalidated` erased without a revoke; guard transformations (`force` withdrawn honoured, `force` added or another integration answers 422, a follow-up step skipped by a guard, a step added by a guard fails both steps) |
 | A6 | Test seam 1: `fakeXeroApi.ts`, `seam.ts`, and the seam branch of `endpoints.ts` (no fallback for a marked organization) | Jest: the fake's paging and token checks; the endpoint resolution matrix (flag, Map, mark) |
-| A7 | Test seam 2: `POST test-fakes`, the Playwright helper, the tab's seam notice, the throwaway `OM_HUB_OAUTH_STATE_KEY` in the CLI's integration-test env; TC-XERO-001, TC-XERO-002 and TC-XERO-005 | Playwright (below); Jest for `start`'s 409, `reset`'s refusal of an unmarked organization, `reset` with the fakes gone, and 422 for a guard that rewrites the action |
+| A7 | Test seam 2: `POST test-fakes`, the Playwright helper, the tab's seam notice; TC-XERO-001, TC-XERO-002 and TC-XERO-005 | Playwright (below); Jest for `start`'s 409, `reset`'s refusal of an unmarked organization, `reset` with the fakes gone, and 422 for a guard that rewrites the action |
 | A8 | `keyset.ts`, `cursor.ts`, `dates.ts`; `listContacts` | Jest: boundary de-duplication, an overfull second, an edit during the walk, a short final page, cursor parsing and identity |
 | A9 | `xero.contacts` adapter, read-only: registration, `getMapping`, the explicit first token call, the walk with `skip` items, cursor commits, full-pass fields, `signal` | Jest with the fake Xero API and the grant double: an incremental run, a full pass committing `lastFullAt`, a resumed pass, cancellation, and a run that outlives its access token. In that case the double rotates the token mid-run and the fake Xero API rejects the old one, so the adapter must ask before each request and retry once with `rejectedAccessToken` |
 | A10 | `run-guard.ts`, `health.ts`, `xeroHealthCheck` in `di.ts` and `healthCheck` in `integration.ts`: run origin (step 2), grant failures at every token call, quiet ends, the per-item grant presence check (≤ 1 s reuse) in the read-only loop, Organisation change, `operationalTelemetry` off (WF5) | Jest: each row of the grant-state table; a scheduled run after a Disconnect fires no `data_sync.run.failed`; the one-second stop; health mapping (an unhealthy core code wins over `xero.account_pending`; the seam's `xero.test_fakes_unavailable`); thrown messages and log payloads free of personal data and tokens |
@@ -815,9 +829,9 @@ The OAuth part is A1, A3, A4, A5 and A10 — five commits, the core's bound for 
 
 | Step | Commit | Tests |
 |---|---|---|
-| B1 | `field-definitions.ts` (three fields, also called from both Organisation-save paths), `contacts/indexes.ts` | Jest: idempotent definitions; marker, tax and name indexes (normalization, unmapped only, a Company marked for another Contact of the Organisation skipped, ambiguity, claimed-by, encrypted values decrypted) |
+| B1 | `field-definitions.ts` (two fields, also called from both Organisation-save paths), `contacts/indexes.ts` | Jest: idempotent definitions; marker, tax and name indexes (normalization, unmapped only, a Company marked for another Contact of the Organisation skipped, ambiguity, claimed-by, the native `taxId` read decrypted with each chunk of Companies) |
 | B2 | `contacts/claim.ts` | Jest with `withAdvisoryXactLock` mocked to run the callback on a fake transaction and the mapping service bound to it (§ Test doubles): won, already won, lost with a winner, lost without one, lock unavailable |
-| B3 | US-2.1a writes: `preload.ts`, `mapping.ts`, `compare.ts`, the match order, the commands with the system context, `company_deleted_in_om`, the fallback-match, duplicate-risk and shared-number logs, the item `data` without personal data | Jest: § 6.2a Company rows (phone formatting and Italy's trunk zero, website scheme, truncation, invalid values left out); no command for an unchanged Contact; an update input never holding an OM-only key; a Contact read twice in one run is updated, and nothing is created; a lost claim deletes the Company the item created, and a 422 refusal logs `xero.company_claim_cleanup_refused`; a Contact whose Company was deleted in OM is refused; the query count per page; a candidate another Contact claimed dropped for the next one; a created Company kept when its claim has no winner; at most 20 Companies named in a log row |
+| B3 | US-2.1a writes: `preload.ts`, `mapping.ts`, `compare.ts`, the match order, the commands with the system context, `taxId` written on create and on a normalized difference only, `company_deleted_in_om`, the fallback-match, duplicate-risk and shared-number logs, the item `data` without personal data | Jest: § 6.2a Company rows (phone formatting and Italy's trunk zero, website scheme, truncation, invalid values left out); no command for an unchanged Contact; an update input never holding an OM-only key; a Contact read twice in one run is updated, and nothing is created; a lost claim deletes the Company the item created, and a 422 refusal logs `xero.company_claim_cleanup_refused`; a Contact whose Company was deleted in OM is refused; the query count per page; a candidate another Contact claimed dropped for the next one; a created Company kept when its claim has no winner; at most 20 Companies named in a log row. DB-backed `test:pg-integration` suite (real Postgres, customers commands and encryption, run in CI): a VAT ID match claims the existing Company without a duplicate, a changed TaxNumber persists encrypted, a blank one never clears it, SSN/ITIN numbers match but are never written, and an address moved to another Company after the preload, or while the update waits for the row lock, stays untouched while the Company gets a new mapped row. The core's `addresses.update.expected-owner` real-Postgres suite covers the command's 409 under the same interleaving |
 | B4 | US-2.1c: `rules.ts` (archived, GDPR, supplier-only, merge mark), `orphans.ts` | Jest: each § 6.4 row; merge wins over archive; orphan report skips Companies younger than a minute |
 | B5 | US-2.1b: `addresses.ts` | Jest: create and map, a row removed when its mapping fails, a row deleted during the run re-created, update only on difference, a moved row re-created, a user row untouched, `isPrimary` never set, country conversion |
 | B6 | Company badge: `GET companies/[id]`, the widget; TC-XERO-003 | Jest for the route (scope, no mapping); Playwright |
@@ -836,11 +850,11 @@ Real-Postgres coverage of the claim under concurrency arrives with Phase 2, toge
 
 ### Integration coverage
 
-Every new API path and key UI path, in module `__integration__/` specs that create their own fixtures through the API and clean up. `__integration__/meta.ts` declares `dependsOnModules` (`integrations`, `data_sync`, `customers`, `sync_xero`), so a standalone app that installs the package with the module off does not discover them:
+Every new API path and key UI path, in module `__integration__/` specs that create their own fixtures through the API and clean up. TC-XERO-001 to 005 run in throwaway organizations the spec creates: teardown resets the seam, soft-deletes the spec's Companies, users and roles through their routes, and hard-deletes the organization's `sync_xero` integration state, logs, mappings, schedules, cursors and runs, the two Xero Company field definitions, the credential rows and the organization. A spec that started the seam requires the reset to succeed; a refused reset is accepted only for an organization that never started it. Every teardown step runs even when one fails, and a failure fails the test, so no spec leaves rows in the admin's organization or leaks them silently. `__integration__/meta.ts` declares `dependsOnModules` (`integrations`, `data_sync`, `customers`, `sync_xero`), so a standalone app that installs the package with the module off does not discover them:
 
 | Spec | Covers |
 |---|---|
-| TC-XERO-001 | A consent round with two Organisations → picker → save → Connected → Disconnect, warning naming the other Organisation → Not connected. A11 adds the assertion that the save created the `xero.contacts` schedule. A connection of the admin's organization reads as no grant from another organization. Paths: initiate, callback, `organisations`, `PUT organisation`, `connection`, `disconnect`, the tab |
+| TC-XERO-001 | A consent round with two Organisations → picker → save → Connected → Disconnect, warning naming the other Organisation → Not connected. A11 adds the assertion that the save created the `xero.contacts` schedule. A connection of one throwaway organization reads as no grant from another. Paths: initiate, callback, `organisations`, `PUT organisation`, `connection`, `disconnect`, the tab |
 | TC-XERO-002 | A single-Organisation consent auto-selects; a Reconnect re-selects the previous Organisation; a consent with no Organisation leaves Account pending; a change of Organisation asks for confirmation |
 | TC-XERO-003 | A seeded mapping shows the badge to a user holding `customers.companies.view` without `integrations.view`; no badge without a mapping; a mapped Company of another organization answers 404 without its Contact id (`companies/[id]`, the badge widget) |
 | TC-XERO-004 | "Also remove the Client ID and Secret" leaves the tab "not configured"; a deleted schedule shows the warning, and "Create default schedule" restores it (`schedules`) |
@@ -855,10 +869,12 @@ Runs and adapters are covered in Jest only: runs execute on queue workers outsid
 | `packages/sync-xero/**` | Create | The package (§ Package layout) |
 | `apps/mercato/package.json`, `apps/mercato/src/modules.ts` | Modify | Enable the module |
 | `packages/create-app/template/package.json.template`, `packages/create-app/template/src/modules.ts` | Modify | Install the package in standalone apps; the module entry stays commented out |
-| `scripts/template-sync.ts`, `scripts/package-peer-deps-allowlist.json`, `Dockerfile` | Modify | Package bookkeeping |
+| `scripts/template-sync.ts`, `Dockerfile` | Modify | Package bookkeeping |
 | `apps/docs/docs/user-guide/xero.mdx`, `apps/docs/sidebars.ts` | Create, modify | Setup guide (like `akeneo-pim.mdx`) |
 | `apps/docs/docs/architecture/module-dependencies.mdx`, `apps/docs/docs/framework/modules/integrations-oauth-grants.mdx` | Modify | `sync_xero` row and its dependencies; the note that a provider's own test seam is not a contract |
-| `packages/cli/src/lib/testing/integration.ts` | Modify | Throwaway `OM_HUB_OAUTH_STATE_KEY` for the test app (A7) |
+| `packages/core/src/modules/customers/commands/addresses.ts`, `packages/core/src/modules/customers/data/validators.ts`, `packages/core/src/modules/customers/i18n/*.json` | Modify | The command-only `expectedEntityId` of `customers.addresses.update` and its 409 (§ Xero-owned addresses) |
+| `packages/core/src/modules/customers/commands/__tests__/addresses.update.expected-owner.integration.test.ts`, `packages/core/package.json` | Create, modify | The real-Postgres regression of that check and its `test:pg-integration` pattern |
+| `.github/workflows/ci.yml`, `.github/ci-scope.json` | Modify | The sync-xero real-Postgres step and the package's CI scope |
 | `yarn.lock` | Modify | Workspace entry |
 
 ## Risks & Impact Review
@@ -866,7 +882,7 @@ Runs and adapters are covered in Jest only: runs execute on queue workers outsid
 ### Data Integrity Failures
 - **A crash between writes:** a crash between a Company create and its claim, or between an address create and its mapping, leaves the residuals of App Spec § 6.1 and § 6.2a. The marker and the orphan report bound them.
 - **Atomicity:** each command is atomic on its own; the claim is atomic in its lock transaction. The adapter never spans a transaction across a Xero call.
-- **Overlap race:** `data_sync`'s overlap refusal is check-then-act and mappings have no unique index (App Spec § 0.2.7). Two `xero.contacts` runs started in the same instant could both create a Xero-owned address row; the second row then counts as the user's, a residual like § 6.2a's crash case. Companies are protected by the claim.
+- **Overlap race:** `data_sync`'s overlap refusal is check-then-act and mappings have no unique index (App Spec § 0.2.7). Two `xero.contacts` runs started in the same instant can both create a Xero-owned address row; the address claim keeps one, and the other run removes its row (a refused removal leaves a row that counts as the user's, like § 6.2a's crash case). Companies are protected by the Company claim.
 - **Default schedule race:** two Organisation saves of one organization in the same instant can create two schedules for one key (§ Default schedules), as `data_sync`'s own schedule route can.
 - **`linkedSince`:** `storeExternalIdMapping` sets `lastSyncedAt` on every store, so the badge's date is the link date only while the claim is the sole writer of Company mappings. Phase 2's self-heal also stores through the claim, so the constraint holds; the Phase 2 spec must keep it.
 
@@ -910,18 +926,18 @@ Runs and adapters are covered in Jest only: runs execute on queue workers outsid
 - **Mitigation**: the marker, the claim, the unmapped-only fallback, the duplicate-risk and ambiguity warnings, and the orphan report (App Spec § 6.1).
 - **Residual risk**: App Spec § 6.1 residuals (1) to (3), visible in run logs.
 
-#### Tax numbers in search build contexts
-- **Scenario**: the Company search source's build context carries every Company-profile custom field, decrypted. The source keeps `xero_tax_number` out of its text through the `customers` search policy, but nothing in the indexer stops a source or a presenter from reading it there and passing it to a search index or an embedding provider.
+#### Tax numbers in search indexes
+- **Scenario**: an imported tax number reaches a search index or an embedding provider in clear.
 - **Severity**: High
-- **Affected area**: every imported `xero_tax_number`
-- **Mitigation**: the `search` change of App Spec § 10 #31 (issue #7872) has `SearchIndexer` and the opt-in `VectorIndexService` drop custom fields whose definition is `encrypted` from every build context they create and merges before this phase's PR; `sync_xero` cannot opt its field out, since a field definition has no search flag.
+- **Affected area**: every imported tax number
+- **Mitigation**: the tax number lives in the Company's native encrypted `tax_id`, which the `customers` search policy marks `hashOnly` for the Company source (`customers/search.ts:835`), so it is indexed as exact-match hashes only and kept out of text and embeddings; `sync_xero` declares no encrypted custom field. The `search` change of App Spec § 10 #31 (#8410, merged) keeps encrypted custom fields out of build contexts for every module.
 - **Residual risk**: the hashed token index keeps the number as unkeyed hashes of every prefix, from which someone who can read that table can recover it, accepted as the Company search config accepts it for `tax_id` and `registration_number` (App Spec § 10 #31).
 
 #### Personal data in logs or run data
 - **Scenario**: a Contact's name, email or tax number reaches `integration_logs` through an item's `data` or a warning payload.
 - **Severity**: High
 - **Affected area**: logs shown to operators
-- **Mitigation**: item `data` and log payloads carry only ids and codes (§ `xero.contacts` adapter, step 8); B3 has a test asserting it; `xero_tax_number` is encrypted at rest.
+- **Mitigation**: item `data` and log payloads carry only ids and codes (§ `xero.contacts` adapter, step 8); B3 has a test asserting it; the native `taxId` is encrypted at rest.
 - **Residual risk**: a future warning added carelessly; reviewers check payloads against this rule.
 
 #### Xero's daily limit on small plans
@@ -946,9 +962,9 @@ Runs and adapters are covered in Jest only: runs execute on queue workers outsid
 - **Residual risk**: one line to change with the core.
 
 #### Custom-field definitions missing for an existing tenant
-- **Scenario**: a tenant created before the package was enabled has no `xero_*` definitions, so values would be stored without the `encrypted` and `filterable` options.
+- **Scenario**: a tenant created before the package was enabled has no `xero_*` definitions, so values would be stored without the `formEditable` and `filterable` options.
 - **Severity**: Medium
-- **Affected area**: tax-number encryption, the merged-into filter
+- **Affected area**: the read-only marker, the merged-into filter
 - **Mitigation**: `ensureXeroFieldDefinitions` runs at the start of every run, before the first write.
 - **Residual risk**: none.
 
@@ -1002,7 +1018,7 @@ Runs and adapters are covered in Jest only: runs execute on queue workers outsid
 | packages/core/AGENTS.md | Export `openApi` from every route | Compliant | All routes |
 | packages/core/AGENTS.md | Custom write routes run mutation guards | Compliant | Callback `custom`, organisation `update`, disconnect `delete`, schedules `create`, test-fakes `custom`; each guard's transformation is validated and persisted (§ API Contracts) |
 | packages/core/AGENTS.md | Domain writes through commands | Compliant | `customers` commands; mappings through `externalIdMappingService` |
-| packages/core/AGENTS.md → Encryption | Sensitive fields encrypted, reads decrypted | Compliant | `xero_tax_number` encrypted; Company fields follow `customers`' maps; mapping reads use `findWithDecryption` |
+| packages/core/AGENTS.md → Encryption | Sensitive fields encrypted, reads decrypted | Compliant | The tax number in the encrypted native `taxId`; Company fields follow `customers`' maps; mapping and index reads use `findWithDecryption` |
 | packages/core/AGENTS.md | Cross-module coupling through sanctioned mechanisms | Compliant | Commands, DI services, widget spots; `requires` lists hard dependencies only |
 | integrations/AGENTS.md | Health check registered in DI by the provider | Compliant | `xeroHealthCheck` in `sync_xero/di.ts` |
 | integrations/AGENTS.md | Secret fields use `secret` | Compliant | `clientSecret` |
@@ -1028,11 +1044,11 @@ Runs and adapters are covered in Jest only: runs execute on queue workers outsid
 
 ### Non-Compliant Items
 
-None. One open dependency: issue #7872 (§ header, App Spec § 10 #31).
+None.
 
 ### Verdict
 
-Fully compliant. The core's public surface was signed off on 2026-10-15 (core Q3); shipping waits on issue #7872.
+Fully compliant. The core's public surface was signed off on 2026-10-15 (core Q3); the `search` change of issue #7872 merged as #8410. The `customers.addresses.update` expected-owner input is an additive core surface this phase adds (§ Migration & Backward Compatibility).
 
 ## Implementation Status
 
@@ -1043,6 +1059,27 @@ Fully compliant. The core's public surface was signed off on 2026-10-15 (core Q3
 | Phase B — Contacts into Companies | Done | 2026-10-13 | B1–B6, one commit each. Gate: the full validation list, Playwright TC-XERO-001 to 005 with the core's TC-INT-OAUTH specs, and the timed Demo Company QA (changelog) |
 
 ## Changelog
+
+### 2026-11-30
+- A Xero-owned address update names the expected owner, and `customers.addresses.update` checks it under a row lock inside its write transaction (409 `customers.address_owner_changed`), so a row moved to another customer at any point before the write stays untouched and the Company gets a new mapped row (§ Xero-owned addresses).
+
+### 2026-11-23
+- Disconnect never damages a concurrent Reconnect: on `skipped_reconnected` it runs no follow-up step, and the disable and the credential removal run under the Xero connection lock only while no grant is live; the callback stores the grant under the same lock and only with the Client ID and Secret it exchanged with. The response adds `reconnected` (§ API Contracts, Disconnect and a concurrent Reconnect).
+- `POST /disconnect` and `POST /oauth/initiate` answer 400 `invalid_request` for malformed JSON or `null`; an empty body still counts as `{}`.
+- Xero-owned address updates re-read the row first and leave a row that moved to another customer untouched (§ Xero-owned addresses); value and address warnings are logged for unchanged items too.
+- Xero tab writes run the global mutation lifecycle with the host's detail lifecycle nested inside, and "Open Credentials" navigates through `?tab=credentials`.
+- Credential labels and help text are translated in every locale, and `sync_xero` is registered strict in `eslint.ds.config.mjs`.
+
+### 2026-11-22
+- Aligned with `main`'s process-safe DI: `di.ts` uses `defineProcessDiRegistrar`, publishing the Contacts adapter on process activation, and `xeroHealthCheck` is a scoped factory resolved in the caller's request container (the scoped `integrationHealthService`), so a health check never opens a second container.
+- The OAuth callback redirects to a relative `Location`, never to a host taken from request headers.
+- A Xero `Website` is written only with an `http` or `https` scheme; any other scheme is left out with the `xero.value_left_out` warning (App Spec § 6.2a).
+- Disconnect's follow-up steps emit the core routes' events after each write: `integrations.state.updated` after the disable, `integrations.credentials.updated` after the Client ID and Secret are removed. A failed emit is reported and leaves the step `ok`.
+- The `xero.claim_lock_unavailable` message names no cause, since the lock helper fails on its deadline, a transient database error or a commit of unknown outcome alike.
+- A default schedule's guard `afterSuccess` receives the organization id as `resourceId`, the id the guard validated; the shared route guard helper has no way to pass the created schedule's id, unlike the core schedules route.
+
+### 2026-11-17
+- The Xero tax number goes to the Company's native encrypted `taxId` (#8538) instead of a `sync_xero` custom field: `TaxNumber` is written through the `customers` commands (set on create when non-blank, on update only when it differs after normalization, never cleared by a blank value, left out with `xero.value_left_out` when the `taxId` validator rejects it, never written when `TaxNumberType` is `SSN`, `ITIN` or `ATIN`, which still serves as a matching key), the tax index reads the decrypted `taxId` with each chunk of Companies, and `sync_xero` declares two custom fields, `xero_contact_id` and `xero_merged_into` (§ Design Decisions, § `xero.contacts` adapter, § Indexes, § Data Models, § Risks). The `search` change of App Spec § 10 #31 merged as #8410.
 
 ### 2026-11-06
 - Aligned with the App Spec's 2026-11-06 changes. The prerequisite is named by issue #7872, not by a PR. The request table, the claim and address failure paths, the error mapping of interactive calls, the import list and the integration table match the shipped package.
@@ -1055,7 +1092,7 @@ Fully compliant. The core's public surface was signed off on 2026-10-15 (core Q3
 
 ### 2026-10-26
 - Phase 2's schedule upgrade creates the Invoices default and then moves a Contacts schedule equal to the Phase 1 default to cron, in one step from a run or a save, and again only when a Contacts schedule equals the Phase 1 default; a run's write runs no route guard, as App Spec § 6.7 states (§ Default schedules).
-- Two default-schedule rows of one key fire together and their runs can overlap, since `data_sync`'s overlap refusal is check-then-act (§ Default schedules).
+- Two default-schedule rows of one key, possible only when an admin creates one through `data_sync`'s route in the same instant, fire together and their runs can overlap, since `data_sync`'s overlap refusal is check-then-act (§ Default schedules).
 
 ### 2026-10-23
 - The `search` change of App Spec § 10 #31 (issue #7872; no encrypted custom fields in search build contexts) merges before this phase's PR; recorded as a risk.
@@ -1075,7 +1112,7 @@ Fully compliant. The core's public surface was signed off on 2026-10-15 (core Q3
   - the adapter preloads per run and per page, with lazy marker, tax-number and name indexes;
   - `xero_tax_number` is encrypted;
   - custom-field definitions are ensured at runtime, on every Organisation save and every run, instead of through `ce.ts`;
-  - the health check is registered as a value and opens its own request container;
+  - the health check is registered as a value and opens its own request container (superseded on 2026-11-22);
   - invoice endpoints and fetches by id move to Phase 2, and default schedules to Phase A;
   - run failures map onto `data_sync`'s single failed state;
   - the seam mark is a Client ID prefix;

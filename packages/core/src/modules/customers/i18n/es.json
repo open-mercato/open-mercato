@@ -2049,6 +2049,7 @@
   "customers.email.visibility.flipToShared.success": "Correo compartido con el equipo",
   "customers.errors.access_denied": "Acceso denegado",
   "customers.errors.activity_required": "Se requiere el ID de la actividad",
+  "customers.errors.address_owner_changed": "La dirección ahora pertenece a otro cliente.",
   "customers.errors.address_required": "Se requiere el ID de la dirección",
   "customers.errors.assign_failed": "No se pudo asignar la etiqueta",
   "customers.errors.assignable_staff_load_failed": "No se pudo cargar el personal asignable",
