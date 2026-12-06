@@ -6,7 +6,9 @@
  */
 import * as React from 'react'
 import '@testing-library/jest-dom'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { loadWarehouseOptions } from '../../../../components/backend/wmsLookupLoaders'
 import SalesOrderStockContextWidget, { type SalesOrderRecord } from '../widget.client'
 
 jest.mock('next/link', () => ({
@@ -25,15 +27,32 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (_key: string, fallback?: string) => fallback ?? _key,
 }))
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
-  useOrganizationScopeDetail: () => ({ organizationId: 'org-1', tenantId: 'tenant-1' }),
+  useOrganizationScopeDetail: () => ({ organizationId: 'parent-org', tenantId: 'tenant-1' }),
 }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({ raiseCrudError: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
-  useGuardedMutation: () => ({ runMutation: jest.fn(), retryLastMutation: jest.fn() }),
+  useGuardedMutation: () => ({
+    runMutation: ({ operation }: { operation: () => Promise<void> }) => operation(),
+    retryLastMutation: jest.fn(),
+  }),
 }))
-jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({ ComboboxInput: () => null }))
+jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
+  ComboboxInput: ({ onChange, loadSuggestions, disabled, value }: {
+    onChange: (value: string) => void
+    loadSuggestions: (query: string) => Promise<unknown>
+    disabled: boolean
+    value: string
+  }) => (
+    <>
+      <input aria-label="Selected warehouse" readOnly value={value} />
+      <button disabled={disabled} onClick={() => onChange('warehouse-1')}>Assign warehouse</button>
+      <button disabled={disabled} onClick={() => onChange('')}>Clear warehouse</button>
+      <button disabled={disabled} onClick={() => void loadSuggestions('fixture')}>Search warehouses</button>
+    </>
+  ),
+}))
 jest.mock('../../../../components/backend/useWmsInventoryMutationAccess', () => ({
   useWmsInventoryMutationAccess: () => ({ canRelease: true, canAdjust: true }),
 }))
@@ -44,11 +63,15 @@ jest.mock('../../../../components/backend/inventoryMutationLoaders', () => ({
 }))
 jest.mock('../../../../components/backend/ReleaseReservationDialog', () => ({ ReleaseReservationDialog: () => null }))
 
-function renderWidget(status: string | null) {
+function renderWidget(status: string | null, scope: Partial<SalesOrderRecord> = {
+  organizationId: 'parent-org',
+  tenantId: 'tenant-1',
+}) {
   const data: SalesOrderRecord = {
     id: 'order-1',
     status,
     _wms: { reservationSummary: { status: 'unreserved', reservationIds: [] }, stockSummary: [] },
+    ...scope,
   }
   return render(<SalesOrderStockContextWidget {...({ data } as never)} />)
 }
@@ -62,5 +85,78 @@ describe('SalesOrderStockContextWidget on a cancelled order (issue #4521)', () =
   it('keeps "Re-run reservation" for an active order', () => {
     renderWidget('confirmed')
     expect(screen.getByRole('button', { name: /Re-run reservation/ })).toBeInTheDocument()
+  })
+})
+
+describe('SalesOrderStockContextWidget mutation scope', () => {
+  const mockApiCall = jest.mocked(apiCall)
+
+  beforeEach(() => {
+    mockApiCall.mockClear()
+    mockApiCall.mockImplementation(async () => ({
+      ok: true,
+      result: null,
+      status: 200,
+      response: {} as Response,
+      cacheStatus: null,
+    }))
+  })
+
+  it.each([
+    ['Assign warehouse', 'PUT', 'warehouse-assignment', { warehouseId: 'warehouse-1' }],
+    ['Clear warehouse', 'DELETE', 'warehouse-assignment', {}],
+    ['Re-run reservation', 'POST', 're-run-reservation', {}],
+  ] as const)('uses the record scope for %s', async (name, method, endpoint, payload) => {
+    renderWidget('confirmed', { organizationId: 'child-org', tenantId: 'tenant-1' })
+    const action = screen.getByRole('button', { name })
+    await waitFor(() => expect(action).toBeEnabled())
+    fireEvent.click(action)
+
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledWith(
+      `/api/wms/sales-orders/order-1/${endpoint}`,
+      expect.objectContaining({
+        method,
+        body: JSON.stringify({ organizationId: 'child-org', tenantId: 'tenant-1', ...payload }),
+      }),
+    ))
+  })
+
+  it('accepts snake-case record scope', async () => {
+    renderWidget('confirmed', { organization_id: 'child-org', tenant_id: 'tenant-1' })
+    fireEvent.click(screen.getByRole('button', { name: 'Re-run reservation' }))
+
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledWith(
+      '/api/wms/sales-orders/order-1/re-run-reservation',
+      expect.objectContaining({
+        body: JSON.stringify({ organizationId: 'child-org', tenantId: 'tenant-1' }),
+      }),
+    ))
+  })
+
+  it('loads the persisted child assignment and scopes warehouse suggestions to the order', async () => {
+    mockApiCall.mockResolvedValueOnce({
+      ok: true,
+      result: { assignment: { warehouseId: 'child-warehouse', warehouseName: 'Child warehouse' } },
+      status: 200,
+      response: {} as Response,
+      cacheStatus: null,
+    })
+    renderWidget('confirmed', { organizationId: 'child-org', tenantId: 'tenant-1' })
+
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Selected warehouse' })).toHaveValue('child-warehouse'))
+    expect(mockApiCall).toHaveBeenCalledWith(
+      '/api/wms/sales-orders/order-1/warehouse-assignment?organizationId=child-org',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Search warehouses' }))
+    expect(loadWarehouseOptions).toHaveBeenCalledWith('fixture', 'child-org')
+  })
+
+  it('keeps mutation controls unavailable without an order organization', () => {
+    renderWidget('confirmed', { tenantId: 'tenant-1' })
+
+    expect(screen.queryByRole('button', { name: 'Assign warehouse' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Re-run reservation' })).not.toBeInTheDocument()
+    expect(mockApiCall).not.toHaveBeenCalled()
   })
 })
