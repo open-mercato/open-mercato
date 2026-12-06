@@ -1696,6 +1696,17 @@ describe('CRUD Factory', () => {
     expect(mockDataEngine.emitOrmEntityEvent).not.toHaveBeenCalled()
   })
 
+  it('returns a retryable 503 when the pg pool times out acquiring a connection', async () => {
+    setRecordCustomFields.mockImplementationOnce(async () => {
+      throw new Error('timeout exceeded when trying to connect')
+    })
+    const res = await route.POST(new Request('http://x/api/example/todos', { method: 'POST', body: JSON.stringify({ title: 'Pool timeout', is_done: true, cf_priority: 3 }), headers: { 'content-type': 'application/json' } }))
+    expect(res.status).toBe(503)
+    expect(res.headers.get('Retry-After')).toBe('2')
+    const body = await res.json()
+    expect(body.code).toBe('DATABASE_UNAVAILABLE')
+  })
+
   it('echoes an inbound x-request-id on the 503 transient-DB response', async () => {
     setRecordCustomFields.mockImplementationOnce(async () => {
       throw Object.assign(new Error('sorry, too many clients already'), { code: '53300' })

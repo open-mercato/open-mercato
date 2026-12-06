@@ -7,8 +7,11 @@ import {
   createKmsService,
   resolveEncryptionMode,
   resolveReadDeks,
+  resolveWriteDek,
   type KmsService,
+  type TenantDek,
 } from '@open-mercato/shared/lib/encryption/kms'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
@@ -64,10 +67,11 @@ const CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE = 'CREDENTIALS_ENCRYPTION_UNAVAILA
 export class CredentialsEncryptionUnavailableError extends Error {
   readonly code = CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE
   readonly reason: CredentialsEncryptionUnavailableReason
-  constructor(tenantId: string, reason: CredentialsEncryptionUnavailableReason = 'no-dek') {
+  constructor(tenantId: string, reason: CredentialsEncryptionUnavailableReason = 'no-dek', options?: { cause?: unknown }) {
     super(
       `Cannot encrypt or decrypt integration credentials for tenant ${tenantId}: ` +
         CREDENTIALS_ENCRYPTION_REMEDY[reason],
+      options?.cause === undefined ? undefined : { cause: options.cause },
     )
     this.name = 'CredentialsEncryptionUnavailableError'
     this.reason = reason
@@ -160,6 +164,13 @@ export function bundleFallthroughId(integrationId: string): string | null {
 }
 
 type EncryptionMapCacheInvalidator = Pick<TenantDataEncryptionService, 'invalidateMap'>
+
+/**
+ * The encryption service a credentials service is given: the map invalidator and, optionally, the
+ * write-key resolver. With `requireWriteDek` present the credentials write key comes from it (D55).
+ */
+export type CredentialsEncryptionService = EncryptionMapCacheInvalidator
+  & Partial<Pick<TenantDataEncryptionService, 'requireWriteDek'>>
 
 export type CredentialsWriteOptions = {
   deferAfterCommit?: (callback: () => void | Promise<void>) => void
@@ -318,13 +329,6 @@ async function openStoredCredentials(
   return { kind: 'open', record: opened }
 }
 
-async function resolveTenantDekKey(kms: KmsService, tenantId: string): Promise<string | null> {
-  const existing = await kms.getTenantDek(tenantId)
-  if (existing?.key) return existing.key
-  const created = await kms.createTenantDek(tenantId)
-  return created?.key ?? null
-}
-
 async function withCredentialWriteLock<T>(
   em: EntityManager,
   integrationId: string,
@@ -444,13 +448,16 @@ export async function readCredentialRowLayered<T>(
 }
 
 /**
- * `encryptionService` is the map invalidator. The third parameter is `@internal` (the OAuth grant
- * service's pinned KMS): its `kms` replaces the per-call `createKmsService()` of the
- * credentials-envelope DEK resolution, for both `save` and `getRaw`.
+ * `encryptionService` is the map invalidator and, when it has `requireWriteDek`, the source of the
+ * credentials write key (the DI `tenantEncryptionService`, whose key maps are process-wide, D55).
+ * The third parameter is `@internal`: its `kms` replaces the per-call `createKmsService()` of the
+ * read keys and, only when `encryptionService` has no `requireWriteDek`, resolves the write key
+ * directly (tests and callers outside an app container). Without either, the write key comes from
+ * the encryption service resolved for `em`.
  */
 export function createCredentialsService(
   em: EntityManager,
-  encryptionService?: EncryptionMapCacheInvalidator | null,
+  encryptionService?: CredentialsEncryptionService | null,
   options?: { kms?: KmsService },
 ) {
 
@@ -458,19 +465,30 @@ export function createCredentialsService(
     return options?.kms ?? createKmsService()
   }
 
+  async function lookupCredentialsWriteDek(tenantId: string): Promise<TenantDek | null> {
+    if (encryptionService?.requireWriteDek) return encryptionService.requireWriteDek(tenantId, { secret: true })
+    if (options?.kms) return resolveWriteDek(options.kms, tenantId, { createIfMissing: true })
+    const service = resolveTenantEncryptionService(em)
+    if (service) return service.requireWriteDek(tenantId, { secret: true })
+    return resolveWriteDek(createKmsService(), tenantId, { createIfMissing: true })
+  }
+
   /**
    * Resolve the DEK a credentials write seals with, or `null` when the operator has switched tenant
-   * data encryption off. Under `TENANT_DATA_ENCRYPTION=no` the KMS is a noop, which `getTenantDek`
-   * alone cannot tell apart from a Vault outage; an outage must not downgrade a secret to plaintext,
-   * so only `unavailable` throws. Reads never come through here: they use the read keys and never
-   * provision.
+   * data encryption off. An outage must not downgrade a secret to plaintext, so a missing key, an
+   * `EncryptionUnavailableError` and a KMS throw all become `CredentialsEncryptionUnavailableError`
+   * (`no-dek`). Reads never come through here: they use the read keys and never provision.
    */
   async function resolveCredentialsWriteDek(scope: IntegrationScope): Promise<string | null> {
-    const kms = credentialsKms()
-    if (resolveEncryptionMode(kms) === 'disabled') return null
+    if (!isTenantDataEncryptionEnabled()) return null
 
-    const key = await resolveTenantDekKey(kms, scope.tenantId)
-    if (key) return key
+    let dek: TenantDek | null
+    try {
+      dek = await lookupCredentialsWriteDek(scope.tenantId)
+    } catch (error) {
+      throw new CredentialsEncryptionUnavailableError(scope.tenantId, 'no-dek', { cause: error })
+    }
+    if (dek?.key) return dek.key
 
     throw new CredentialsEncryptionUnavailableError(scope.tenantId)
   }
