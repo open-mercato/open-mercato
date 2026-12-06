@@ -42,6 +42,7 @@ import {
 } from '../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
 
 const moduleLogger = createLogger('communication_channels').child({ component: 'deliver-outbound-message' })
 const MAX_EMAIL_REPLY_REFERENCES = 40
@@ -293,7 +294,7 @@ const deliverOutboundMessageCommand: CommandHandler<
     if (channel.credentialsRef && credentialsService) {
       try {
         credentials =
-          (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
+          (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
       } catch {
         credentials = {}
       }
@@ -310,6 +311,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       {
         adapter,
         channelId: channel.id,
+        credentialsRef: channel.credentialsRef,
         credentials,
         scope: credentialsScope,
         force: Boolean(input.forceCredentialRefresh),

@@ -302,6 +302,13 @@ export type RequireWriteDekOptions = {
   createIfMissing?: boolean
   /** The value is an explicitly flagged secret: a missing key always rejects, whatever the policy. */
   secret?: boolean
+  /**
+   * The key id is brand new (a tenant being created): while the KMS is healthy, provision the key
+   * before looking it up, so a KMS with a fallback key (Vault with the env fallback key) stores the
+   * tenant's own key instead of answering the derived fallback key. Ignored for a preview. Only for
+   * the paths that create a tenant; ordinary writes must not pass it.
+   */
+  provisionFirst?: boolean
 }
 
 export type WriteDecision = {
@@ -573,7 +580,8 @@ export class TenantDataEncryptionService {
    * It reads the key cache before the KMS health flag, so a tenant with a cached key keeps
    * encrypting while the instance is unhealthy, and makes no KMS call on a miss while unhealthy.
    * A lookup that throws counts as "no key available" and never provisions. Inside a
-   * `runWithPinnedWriteDek` scope for `keyId` it answers from the pin.
+   * `runWithPinnedWriteDek` scope for `keyId` it answers from the pin. With `provisionFirst` it
+   * provisions once, before the lookup, while the KMS is healthy; everything else is unchanged.
    */
   async requireWriteDek(
     keyId: string | null | undefined,
@@ -585,15 +593,26 @@ export class TenantDataEncryptionService {
     const preview = options?.createIfMissing === false
     let cause: unknown
     let dek: TenantDek | null = null
+    const provisionFirst = options?.provisionFirst === true && !preview && this.kms.isHealthy()
+    let provisionCause: unknown
+    if (provisionFirst) {
+      try {
+        await this.provisionDek(keyId)
+      } catch (err) {
+        if (this.strictProvider) throw err
+        provisionCause = err
+      }
+    }
     try {
       dek = await this.lookupCurrentDek(keyId)
     } catch (err) {
       if (this.strictProvider) throw err
       cause = err
     }
+    if (dek === null && cause === undefined) cause = provisionCause
     const found = dek !== null
     if (!isUsableDek(dek)) dek = null
-    if (!found && cause === undefined && !preview && this.kms.isHealthy()) {
+    if (!found && cause === undefined && !preview && !provisionFirst && this.kms.isHealthy()) {
       try {
         dek = await this.provisionDek(keyId)
       } catch (err) {
