@@ -524,6 +524,17 @@ export function buildKmsBootBannerLines(mode: KmsMode, policy: EncryptionUnavail
       policyLine,
     ]
   }
+  if (mode === 'vault+env-fallback') {
+    const lines = [
+      header,
+      'Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.',
+    ]
+    if (policy === 'plaintext') {
+      lines.push('While Vault is unavailable, encrypted fields are stored without encryption (secrets are still refused). Set OM_ENCRYPTION_UNAVAILABLE_POLICY=reject to refuse those writes instead.')
+    }
+    lines.push(policyLine)
+    return lines
+  }
   return [header, policyLine]
 }
 
