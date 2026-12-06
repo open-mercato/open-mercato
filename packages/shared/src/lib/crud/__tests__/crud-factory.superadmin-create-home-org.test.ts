@@ -171,6 +171,14 @@ describe('CRUD create for a superadmin with no organization selection (#11834)',
     expect(capturedCtx[0].organizationIds).toBeNull()
   })
 
+  it.each([null, ''])('still uses the home organization when the body organization is empty (%p)', async (value) => {
+    const response = await route.POST(createRequest(undefined, { name: 'Ada', organizationId: value }))
+
+    expect(response.status).toBe(201)
+    expect(scopeCalls).toEqual([{ selectedId: undefined }, { selectedId: homeOrgId }])
+    expect(capturedCtx[0].selectedOrganizationId).toBe(homeOrgId)
+  })
+
   it('leaves an explicit organization selection untouched', async () => {
     currentScope = { selectedId: otherOrgId, filterIds: [otherOrgId], allowedIds: null, tenantId }
 

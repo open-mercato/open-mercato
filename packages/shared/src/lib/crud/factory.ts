@@ -1842,6 +1842,13 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     return resolveActiveOrganizationId(auth)
   }
 
+  async function requestBodyNamesOrganization(request: Request): Promise<boolean> {
+    if (request.bodyUsed) return false
+    const body = await request.clone().json().catch(() => null)
+    if (!isRecord(body)) return false
+    return [body.organizationId, body.organization_id].some((value) => typeof value === 'string' && value.trim().length > 0)
+  }
+
   async function withCtx(request: Request, options: { defaultToHomeOrganization?: boolean } = {}): Promise<CrudCtx> {
     const container = await createRequestContainer()
     const rawAuth = await ensureAuth(request)
@@ -1858,7 +1865,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     const homeOrganizationId = options.defaultToHomeOrganization && rawAuth && scope
       ? resolveUnselectedHomeOrganizationId(rawAuth, scope, request)
       : null
-    if (homeOrganizationId) {
+    if (homeOrganizationId && !(await requestBodyNamesOrganization(request))) {
       const homeScope = await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request, selectedId: homeOrganizationId })
       if (homeScope.selectedId === homeOrganizationId && !homeScope.selectionRejected) scope = homeScope
     }
@@ -2773,11 +2780,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     try {
       const useCommand = !!opts.actions?.create
       if (!opts.create && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
-      const requestedBody = ormCfg.orgField ? await request.clone().json().catch(() => null) : null
-      const bodyNamesOrganization = isRecord(requestedBody)
-        && (Object.prototype.hasOwnProperty.call(requestedBody, 'organizationId')
-          || Object.prototype.hasOwnProperty.call(requestedBody, 'organization_id'))
-      const ctx = await withCtx(request, { defaultToHomeOrganization: Boolean(ormCfg.orgField) && !bodyNamesOrganization })
+      const ctx = await withCtx(request, { defaultToHomeOrganization: Boolean(ormCfg.orgField) })
       if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
       const createSelectionRejected = rejectInvalidOrgSelection(ctx, 'create')
       if (createSelectionRejected) return createSelectionRejected
