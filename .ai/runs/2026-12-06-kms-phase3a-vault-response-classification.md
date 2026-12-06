@@ -40,5 +40,5 @@ PR: #11800
 
 ### Phase 2: Validation and review
 
-- [ ] 2.1 Full validation gate
-- [ ] 2.2 om-auto-review-pr autofix loop
+- [x] 2.1 Full validation gate — 278a5d2034
+- [x] 2.2 om-auto-review-pr autofix loop — 810ec286fb, 021ddd2843
