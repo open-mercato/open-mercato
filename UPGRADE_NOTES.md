@@ -1,5 +1,37 @@
 # Upgrade Notes
 
+## One credentials row per mailbox channel (#11702)
+
+Run `yarn db:migrate`. A user-owned channel (`communication_channels.user_id` set) now stores its credentials in its own `integration_credentials` row (new nullable column `credential_key`, the channel id) and reads and refreshes them only through `communication_channels.credentials_ref`. Before, all mailboxes of one user and provider shared one row, so connecting a second mailbox overwrote the first. Spec: `.ai/specs/2026-12-05-per-channel-mailbox-credentials.md`.
+
+**Users.** The migration clears missing or out-of-scope credential references. It also clears the references of channels belonging to a user who ever connected two distinct mailboxes for the same provider, including a mailbox that was later disconnected or deleted. Affected channels become inactive with status `requires_reauth` and `last_error = credentials_shared_reconnect_required`. Reconnect each affected mailbox. For channels without a mailbox address, such as Discord, distinct channel IDs count as distinct mailboxes. Undoing a disconnect requires reconnect if the saved credentials cannot be verified as belonging to that channel.
+
+**Operators.** Stop every web, worker and scheduler process of the previous version **before** `yarn db:migrate`; do not run a rolling upgrade. Previous code treats the new rows as duplicates of the user's shared row: a connect or token refresh there can write one mailbox's secrets into another mailbox's row and blank the rest.
+
+**Rollback.** Do not revert the code alone: previous code reads by user scope, so a channel with its own row would silently use another mailbox's shared secrets. With all processes stopped, first run the following (there is no CLI command for down migrations), then deploy the previous version and reconnect these mailboxes:
+
+```sql
+update communication_channels set status = 'requires_reauth', is_active = false, credentials_ref = null
+  where credentials_ref in (select id from integration_credentials where credential_key is not null);
+drop index integration_credentials_key_uq;
+drop index integration_credentials_user_lookup_idx;
+update integration_credentials set deleted_at = coalesce(deleted_at, now()), credentials = '{}' where credential_key is not null;
+create unique index integration_credentials_user_lookup_idx on integration_credentials (integration_id, organization_id, tenant_id, user_id) where user_id is not null and deleted_at is null;
+alter table integration_credentials drop column credential_key;
+delete from mikro_orm_migrations_integrations where name = 'Migration20261205120000_integrations';
+delete from mikro_orm_migrations_communication_channels where name = 'Migration20261205120100_communication_channels';
+```
+
+**Known limits.** If a second mailbox was rejected as already connected through another provider, its secrets may still have overwritten the shared row; the migration cannot detect this, so reconnect that channel if it reads the wrong mailbox.
+
+**Module authors.**
+- Channel providers that read a user-owned channel's credentials themselves must use `resolveChannelCredentials` (`communication_channels/lib/channel-credentials`).
+- `integrationCredentialsService.resolve/getRaw/save` no longer see instance rows, so they no longer return the credentials of a mailbox connected or reconnected after the upgrade. Read them with `resolveById(channel.credentialsRef, 'channel_<provider>', { tenantId, organizationId, userId })`.
+- DI replacements of `integrationCredentialsService` need `resolveById`, `saveById`, and `saveInstance` for user-owned channels, and `hasInstance` to verify saved credentials when undoing a disconnect.
+- Pass the new optional `credentialsRef` to `refreshCredentialsIfNeeded` for user-owned channels; without it refreshed tokens are not stored.
+- `buildCredentialsFilter` now also filters on `credentialKey: null`.
+- Tenant-wide channels (`user_id` null) are unchanged.
+
 ## Optimistic locking: reserved version zero for records created on first save (#11705)
 
 Spec: `.ai/specs/2026-12-05-optimistic-lock-not-yet-saved-version.md`. No migration.
