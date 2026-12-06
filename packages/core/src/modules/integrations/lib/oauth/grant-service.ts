@@ -9,9 +9,11 @@ import {
 import { isTransientLockDbError } from '@open-mercato/shared/lib/db/pg-errors'
 import { isCrudHttpError, type CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { createKmsService, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { createKmsService, resolveWriteDek, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 import { IntegrationCredentials } from '../../data/entities'
@@ -19,9 +21,11 @@ import {
   buildCredentialsFilter,
   bundleFallthroughId,
   createCredentialsService,
+  CredentialsEncryptionUnavailableError,
   eraseIntegrationCredentials,
   isCredentialsEncryptionUnavailableError,
   readCredentialRowLayered,
+  type CredentialsEncryptionService,
   type LayeredCredentialRead,
 } from '../credentials-service'
 import {
@@ -53,7 +57,7 @@ import {
   serializeOAuthGrantBlob,
   type OAuthGrantRecord,
 } from './grant-blob'
-import { pinTenantDek, type TenantDekPin, type TenantDekPinOutcome } from './pin-tenant-dek'
+import { pinTenantDek, type TenantDekPin, type TenantWriteDekSource } from './pin-tenant-dek'
 import { resolveOAuthRedirectUri } from './redirect'
 import {
   OAuthTokenEndpointError,
@@ -212,10 +216,17 @@ type DetachedLogInput = Parameters<IntegrationLogService['write']>[0]
 export type IntegrationOAuthGrantServiceDeps = {
   /** The request (container) EntityManager. */
   em: EntityManager
-  /** DI `kmsService`; absent → one `createKmsService()` per operation. */
+  /**
+   * DI `kmsService`, for read keys; absent → one `createKmsService()` per operation. It resolves the
+   * write key only when `encryptionService` has no `requireWriteDek` (tests).
+   */
   kms?: KmsService | null
-  /** DI `tenantEncryptionService`; passed to every credentials service the grant service builds. */
-  encryptionService?: Pick<TenantDataEncryptionService, 'invalidateMap'> | null
+  /**
+   * DI `tenantEncryptionService`: the map invalidator of every credentials service the grant service
+   * builds and, through `requireWriteDek(tenantId, { secret: true })`, the source of the grant write
+   * key (D55). Without either, the write key comes from the service resolved for `em`.
+   */
+  encryptionService?: CredentialsEncryptionService | null
   /** The token and revocation client; defaults to `requestTokenEndpoint` and `revokeToken`. */
   tokenClient?: { requestTokenEndpoint: typeof requestTokenEndpoint; revokeToken: typeof revokeToken }
   now?: () => Date
@@ -321,7 +332,7 @@ type DisconnectInput = {
   expectedRevisedAt: string | Date | null
   force: boolean
   actorUserId: string | null
-  pin: TenantDekPin | null
+  pin: TenantDekPin
 }
 
 type ErasedDisconnect = { kind: 'erased'; disconnectId: string; captured: OAuthGrantRecord | null }
@@ -335,7 +346,7 @@ type DisconnectOutcome =
 type DisconnectCleanup = {
   descriptor: ResolvedDescriptor
   owner: OAuthGrantOwner
-  pin: TenantDekPin | null
+  pin: TenantDekPin
   disconnectId: string
   captured: OAuthGrantRecord | null
 }
@@ -594,9 +605,8 @@ function classifyTokenEndpointError(error: OAuthTokenEndpointError): TokenEndpoi
   return { kind: 'client_misconfigured', reason: 'token_endpoint_rejected', providerErrorCode: error.error }
 }
 
-function inspectGrantRead(read: LayeredCredentialRead<OAuthGrantRecord>, pinned: TenantDekPinOutcome): InspectedGrant {
+function inspectGrantRead(read: LayeredCredentialRead<OAuthGrantRecord>): InspectedGrant {
   if (read.kind === 'none') return { kind: 'none' }
-  if (pinned.status === 'unavailable') return { kind: 'unavailable', reason: 'platform' }
   if (read.kind === 'ok') return { kind: 'readable', grant: read.value }
   if (read.kind === 'envelope_undecryptable' || read.kind === 'invalid') return { kind: 'unavailable', reason: 'unreadable' }
   return { kind: 'unavailable', reason: 'platform' }
@@ -687,6 +697,39 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
   const now = deps.now ?? (() => new Date())
   const encryptionService = deps.encryptionService ?? null
   const tokenClient = deps.tokenClient ?? { requestTokenEndpoint, revokeToken }
+  const writeDekSource = resolveWriteDekSource()
+
+  function resolveWriteDekSource(): TenantWriteDekSource {
+    const requireWriteDek = encryptionService?.requireWriteDek?.bind(encryptionService)
+    if (requireWriteDek) return (tenantId) => requireWriteDek(tenantId, { secret: true })
+    const kms = deps.kms
+    if (kms) return (tenantId) => resolveWriteDek(kms, tenantId, { createIfMissing: true })
+    return async (tenantId) => {
+      const service = resolveTenantEncryptionService(deps.em)
+      if (service) return service.requireWriteDek(tenantId, { secret: true })
+      return resolveWriteDek(createKmsService(), tenantId, { createIfMissing: true })
+    }
+  }
+
+  function openPin(): TenantDekPin {
+    return pinTenantDek(deps.kms ?? createKmsService(), writeDekSource)
+  }
+
+  /**
+   * Resolves the operation's write key before a side effect that must be saved (a connect, a provider
+   * data update, a token endpoint call, an invalidation), so a missing key fails before it instead of
+   * after it. Throws `CredentialsEncryptionUnavailableError` (`no-dek`) when no key is available.
+   */
+  async function requireGrantWriteDek(pin: TenantDekPin, owner: OAuthGrantOwner): Promise<void> {
+    if (!isTenantDataEncryptionEnabled()) return
+    let found: boolean
+    try {
+      found = Boolean((await pin.requireWriteDek(owner.tenantId))?.key)
+    } catch (error) {
+      throw new CredentialsEncryptionUnavailableError(owner.tenantId, 'no-dek', { cause: error })
+    }
+    if (!found) throw new CredentialsEncryptionUnavailableError(owner.tenantId)
+  }
 
   function reportGrantError(error: unknown, code: string, owner: OAuthGrantOwner): void {
     try {
@@ -737,7 +780,14 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
     pin: TenantDekPin,
     afterCommit: AfterCommitCallback[],
   ): Promise<void> {
-    await createCredentialsService(txEm, encryptionService, { kms: pin }).save(
+    const invalidator = encryptionService ?? resolveTenantEncryptionService(txEm)
+    const writer: CredentialsEncryptionService = {
+      invalidateMap: async (entityId, tenantId, organizationId) => {
+        await invalidator?.invalidateMap(entityId, tenantId, organizationId)
+      },
+      requireWriteDek: (tenantId) => pin.requireWriteDek(tenantId),
+    }
+    await createCredentialsService(txEm, writer, { kms: pin }).save(
       oauthGrantRowId(owner.integrationId),
       serializeOAuthGrantBlob(grant),
       grantScope(owner),
@@ -908,6 +958,7 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
     reason: OAuthInvalidatedReason,
     call: TokenCall,
   ): Promise<TokenOutcome> {
+    await requireGrantWriteDek(call.pin, call.owner)
     try {
       const invalidated: OAuthGrantRecord = { ...grant, status: 'invalidated', invalidatedReason: reason, invalidatedAt: now() }
       await saveGrant(txEm, call.owner, invalidated, call.pin, call.afterCommit)
@@ -994,6 +1045,7 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
     if (recordedFailure === 'client_misconfigured') return recordedClientMisconfiguration(grant)
     const refreshToken = grant.refreshToken
     if (refreshToken === null) return answerWithoutRefreshToken(txEm, grant, call)
+    await requireGrantWriteDek(call.pin, call.owner)
 
     let response: OAuthTokenEndpointResponse
     try {
@@ -1117,11 +1169,6 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
     return { kind: 'updated', revisedAt }
   }
 
-  function reportInspectPinFailure(pinned: TenantDekPinOutcome, owner: OAuthGrantOwner): void {
-    if (pinned.status !== 'unavailable' || pinned.error == null) return
-    reportGrantError(new OAuthGrantError('platform_unavailable', { cause: pinned.error }), REPORT_CODES.inspectFailed, owner)
-  }
-
   async function readLastDisconnect(em: EntityManager, owner: OAuthGrantOwner): Promise<OAuthLastDisconnect | null> {
     const scope = grantScope(owner)
     try {
@@ -1146,15 +1193,13 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
     let configuration: ClientConfigurationRead
     let inspected: InspectedGrant
     try {
-      const pin = pinTenantDek(deps.kms ?? createKmsService())
-      const pinned = await pin.resolve(owner.tenantId)
-      reportInspectPinFailure(pinned, owner)
+      const pin = openPin()
       configuration = await readClientConfiguration(em, owner.integrationId, scope, pin)
       const read = await readCredentialRowLayered(em, oauthGrantRowId(owner.integrationId), scope, {
         kms: pin,
         validate: parseOAuthGrantBlob,
       })
-      inspected = inspectGrantRead(read, pinned)
+      inspected = inspectGrantRead(read)
     } catch (error) {
       reportGrantError(error, REPORT_CODES.inspectFailed, owner)
       return { status: 'unavailable', connectionState: 'unavailable', unavailableReason: 'platform', baseUrlMissing }
@@ -1212,16 +1257,21 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
   async function disconnectUnderLock(txEm: EntityManager, input: DisconnectInput): Promise<DisconnectOutcome> {
     const rowId = oauthGrantRowId(input.owner.integrationId)
     let captured: OAuthGrantRecord | null = null
-    if (input.pin) {
-      const read = await readCredentialRowLayered(txEm, rowId, input.scope, { kms: input.pin, validate: parseOAuthGrantBlob })
-      if (read.kind === 'none') return { kind: 'not_connected' }
-      if (read.kind === 'ok') {
-        const conflict = findRevisionConflict(read.value, input.owner, input.expectedRevisedAt)
-        if (conflict) return { kind: 'conflict', error: conflict }
-        captured = read.value
-      } else if (!input.force) {
-        return { kind: 'unreadable' }
-      }
+    let read: LayeredCredentialRead<OAuthGrantRecord> | null = null
+    try {
+      read = await readCredentialRowLayered(txEm, rowId, input.scope, { kms: input.pin, validate: parseOAuthGrantBlob })
+    } catch (error) {
+      if (!isEncryptionUnavailableError(error)) throw error
+      if (!input.force) throw tokensUnreadableError(input.owner, error)
+      reportGrantError(error, REPORT_CODES.platformUnavailable, input.owner)
+    }
+    if (read?.kind === 'none') return { kind: 'not_connected' }
+    if (read?.kind === 'ok') {
+      const conflict = findRevisionConflict(read.value, input.owner, input.expectedRevisedAt)
+      if (conflict) return { kind: 'conflict', error: conflict }
+      captured = read.value
+    } else if (!input.force) {
+      return { kind: 'unreadable' }
     }
     if (!(await eraseIntegrationCredentials(txEm, rowId, input.scope))) return { kind: 'not_connected' }
 
@@ -1285,7 +1335,7 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
 
   async function resolveRevocation(input: DisconnectCleanup): Promise<RevocationResult> {
     const captured = input.captured
-    if (captured === null || input.pin === null) return revocationFailure('undecryptable')
+    if (captured === null) return revocationFailure('undecryptable')
     if (captured.status === 'invalidated') return revocationOutcome('skipped_invalidated')
     const revocationEndpoint = input.descriptor.revocationEndpoint
     if (!revocationEndpoint) return revocationOutcome('unsupported')
@@ -1322,19 +1372,11 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
       const resolved = resolveOAuthProviderDescriptor(descriptor, owner)
       const tokenOptions = parseInput(accessTokenOptionsSchema, options ?? {}, 'options')
 
-      const pin = pinTenantDek(deps.kms ?? createKmsService())
-      const pinned = await pin.resolve(owner.tenantId)
-      if (pinned.status === 'unavailable') {
-        const error = new OAuthGrantError('platform_unavailable', pinned.error == null ? {} : { cause: pinned.error })
-        reportGrantError(error, REPORT_CODES.platformUnavailable, owner)
-        throw error
-      }
-
       const call: TokenCall = {
         descriptor: resolved,
         owner,
         scope: grantScope(owner),
-        pin,
+        pin: openPin(),
         callStart,
         minValidityMs: tokenOptions.minValidityMs ?? null,
         rejectedAccessToken: tokenOptions.rejectedAccessToken ?? null,
@@ -1351,6 +1393,16 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
         return settleTokenError(error, call)
       }
       if (evaluation.kind === 'settled') return settleTokenOutcome(evaluation.outcome, owner)
+      try {
+        await requireGrantWriteDek(call.pin, owner)
+      } catch (error) {
+        const fallback = transientOutcome(call.lastRead, call)
+        if (fallback.kind === 'token' && isCredentialsEncryptionUnavailableError(error)) {
+          reportGrantError(new OAuthGrantError('platform_unavailable', { cause: error }), REPORT_CODES.platformUnavailable, owner)
+          return toAccessToken(fallback.grant, true)
+        }
+        return settleTokenError(error, call)
+      }
 
       let outcome: TokenOutcome
       try {
@@ -1373,9 +1425,12 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
       const tokens = parseInput(tokenResponseSchema, tokenResponse, 'tokenResponse')
       const scope = grantScope(owner)
 
-      const pin = pinTenantDek(deps.kms ?? createKmsService())
-      const pinned = await pin.resolve(owner.tenantId)
-      if (pinned.status === 'unavailable') throw await failConnectPersist(owner, 'no_dek', pinned.error)
+      const pin = openPin()
+      try {
+        await requireGrantWriteDek(pin, owner)
+      } catch (error) {
+        throw await failConnectPersist(owner, 'no_dek', error)
+      }
 
       const afterCommit: AfterCommitCallback[] = []
       const input: ConnectInput = {
@@ -1414,9 +1469,12 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
       const providerData = parseInput(providerDataSchema, data, 'data')
       const writeOptions = parseInput(providerDataOptionsSchema, options, 'options')
 
-      const pin = pinTenantDek(deps.kms ?? createKmsService())
-      const pinned = await pin.resolve(owner.tenantId)
-      if (pinned.status === 'unavailable') throw platformUnavailableError(owner, pinned.error)
+      const pin = openPin()
+      try {
+        await requireGrantWriteDek(pin, owner)
+      } catch (error) {
+        throw platformUnavailableError(owner, error)
+      }
 
       const afterCommit: AfterCommitCallback[] = []
       const input: ProviderDataInput = {
@@ -1458,13 +1516,7 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
       try {
         const em = deps.em.fork(DETACHED_FORK_OPTIONS)
         if (!(await hasLiveGrantRow(em, owner))) return null
-        const pin = pinTenantDek(deps.kms ?? createKmsService())
-        const pinned = await pin.resolve(scope.tenantId)
-        if (pinned.status === 'unavailable') {
-          reportInspectPinFailure(pinned, owner)
-          return 'unavailable'
-        }
-        const read = await readCredentialRowLayered(em, rowId, strictScope, { kms: pin, validate: parseOAuthGrantBlob })
+        const read = await readCredentialRowLayered(em, rowId, strictScope, { kms: openPin(), validate: parseOAuthGrantBlob })
         if (read.kind === 'none') return null
         return read.kind === 'ok' ? read.value.status : 'unavailable'
       } catch (error) {
@@ -1478,17 +1530,13 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
       const disconnectOptions = parseInput(disconnectOptionsSchema, options, 'options')
       const force = disconnectOptions.force === true
 
-      const pin = pinTenantDek(deps.kms ?? createKmsService())
-      const pinned = await pin.resolve(owner.tenantId)
-      if (pinned.status === 'unavailable' && !force) throw tokensUnreadableError(owner, pinned.error)
-
       const input: DisconnectInput = {
         owner,
         scope: grantScope(owner),
         expectedRevisedAt: disconnectOptions.expectedRevisedAt,
         force,
         actorUserId: disconnectOptions.actorUserId ?? null,
-        pin: pinned.status === 'unavailable' ? null : pin,
+        pin: openPin(),
       }
 
       const attempt: { erased: ErasedDisconnect | null } = { erased: null }

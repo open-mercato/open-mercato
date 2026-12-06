@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server'
+import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { getPasswordHasher, isPasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordHasher'
-import { passwordHasherBusyResponse } from '@open-mercato/core/modules/auth/api/routeError'
+import { handleAuthRouteError, passwordHasherBusyResponse } from '@open-mercato/core/modules/auth/api/routeError'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { loginSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
@@ -40,6 +43,13 @@ export async function POST(req: Request) {
     if (isPasswordHasherBusyError(error)) {
       const { translate } = await resolveTranslations()
       return passwordHasherBusyResponse(translate('auth.login.errors.invalidCredentials', 'Invalid email or password'))
+    }
+    if (isEncryptionUnavailableError(error)) {
+      const { translate } = await resolveTranslations()
+      return handleAuthRouteError(error, {
+        scope: 'customer_accounts.login',
+        message: translate('auth.login.errors.generic', 'An error occurred. Please try again.'),
+      })
     }
     throw error
   }
@@ -87,8 +97,6 @@ async function handlePortalLoginRequest(req: Request) {
 
   const container = await createRequestContainer()
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
-  const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
-  const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
 
   const user = await customerUserService.findByEmail(email, tenantId)
 
@@ -132,64 +140,80 @@ async function handlePortalLoginRequest(req: Request) {
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
-  if (!(await customerUserService.resetFailedAttemptsUnlessLocked(user))) {
-    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }).catch(reportLoginEventError)
-    return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
-  }
-  await customerUserService.updateLastLoginAt(user)
-  // Upgrade an outdated password hash (OM_PASSWORD_HASH) while the plaintext is at hand; never
-  // fails the login. Guarded because apps may override `customerUserService` with a class that predates it.
-  if (typeof customerUserService.rehashPasswordIfNeeded === 'function') {
-    await customerUserService.rehashPasswordIfNeeded(user, password)
-  }
+  return runWithDatabaseExecutionContext({ kind: 'tenant', tenantId, source: 'public-token', operation: 'customer-login' }, async () => {
+    const tenantContainer = await createRequestContainer()
+    try {
+      const customerUserService = tenantContainer.resolve('customerUserService') as CustomerUserService
+      const customerSessionService = tenantContainer.resolve('customerSessionService') as CustomerSessionService
+      const customerRbacService = tenantContainer.resolve('customerRbacService') as CustomerRbacService
 
-  if (compoundKey) {
-    await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
-  }
+      if (!(await customerUserService.resetFailedAttemptsUnlessLocked(user))) {
+        void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }).catch(reportLoginEventError)
+        return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
+      }
+      await customerUserService.updateLastLoginAt(user)
+      // Upgrade an outdated password hash (OM_PASSWORD_HASH) while the plaintext is at hand; never
+      // fails the login. Guarded because apps may override `customerUserService` with a class that predates it.
+      if (typeof customerUserService.rehashPasswordIfNeeded === 'function') {
+        await customerUserService.rehashPasswordIfNeeded(user, password)
+      }
 
-  const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, {
-    tenantId,
-    organizationId: user.organizationId,
+      if (compoundKey) {
+        await resetAuthRateLimit(compoundKey, customerLoginRateLimitConfig)
+      }
+
+      const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, {
+        tenantId,
+        organizationId: user.organizationId,
+      })
+
+      const ip = getClientIp(req, 0)
+      const userAgent = req.headers.get('user-agent') || null
+      const { rawToken, jwt } = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
+
+      const presentedEmail = isEncryptedPayloadShape(user.email) ? email : user.email
+      const presentedDisplayName = isEncryptedPayloadShape(user.displayName) ? '' : user.displayName
+
+      await emitCustomerAccountsEvent('customer_accounts.login.success', {
+        id: user.id,
+        email: presentedEmail,
+        tenantId,
+        organizationId: user.organizationId,
+      }).catch(reportLoginEventError)
+
+      const res = NextResponse.json({
+        ok: true,
+        user: {
+          id: user.id,
+          email: presentedEmail,
+          displayName: presentedDisplayName,
+          emailVerified: !!user.emailVerifiedAt,
+        },
+        resolvedFeatures,
+      })
+
+      res.cookies.set('customer_auth_token', jwt, {
+        httpOnly: true,
+        path: '/',
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+        maxAge: 60 * 60 * 8,
+      })
+      res.cookies.set('customer_session_token', rawToken, {
+        httpOnly: true,
+        path: '/',
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+        maxAge: 60 * 60 * 24 * 30,
+      })
+
+      return res
+
+      return res
+    } finally {
+      await tenantContainer.dispose()
+    }
   })
-
-  const ip = getClientIp(req, 0)
-  const userAgent = req.headers.get('user-agent') || null
-  const { rawToken, jwt, session } = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
-
-  void emitCustomerAccountsEvent('customer_accounts.login.success', {
-    id: user.id,
-    email: user.email,
-    tenantId,
-    organizationId: user.organizationId,
-  }).catch(reportLoginEventError)
-
-  const res = NextResponse.json({
-    ok: true,
-    user: {
-      id: user.id,
-      email: user.email,
-      displayName: user.displayName,
-      emailVerified: !!user.emailVerifiedAt,
-    },
-    resolvedFeatures,
-  })
-
-  res.cookies.set('customer_auth_token', jwt, {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 60 * 60 * 8,
-  })
-  res.cookies.set('customer_session_token', rawToken, {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 60 * 60 * 24 * 30,
-  })
-
-  return res
 }
 
 const loginSuccessSchema = z.object({
@@ -224,6 +248,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Invalid credentials', schema: errorSchema },
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
     { status: 429, description: 'Too many login attempts', schema: rateLimitErrorSchema },
+    { status: 500, description: 'The tenant encryption key is unavailable; generic error without a code', schema: errorSchema },
     { status: 503, description: 'Password hashing capacity temporarily exhausted; retry after the Retry-After interval', schema: errorSchema },
   ],
 }

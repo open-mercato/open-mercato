@@ -1,3 +1,4 @@
+import { DEFAULT_QUOTE_VALID_FOR_DAYS, MAX_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { z } from 'zod'
 import { amountComparisonTolerance, withDecimalCaps, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
 import {
@@ -88,6 +89,13 @@ const statusListSchema = z
   .max(200)
   .optional()
   .nullable()
+
+export const quoteValidityDaysSchema = z.coerce.number().int().min(1).max(MAX_QUOTE_VALID_FOR_DAYS)
+export const quoteValiditySettingsSchema = z.object({ defaultQuoteValidityDays: quoteValidityDaysSchema })
+export const quoteValiditySettingsResponseSchema = quoteValiditySettingsSchema.extend({ updatedAt: z.string().nullable() })
+export type QuoteValiditySettings = z.infer<typeof quoteValiditySettingsResponseSchema>
+export const quoteValiditySettingsSaveSchema = scoped.extend(quoteValiditySettingsSchema.shape)
+export type QuoteValiditySettingsSaveInput = z.infer<typeof quoteValiditySettingsSaveSchema>
 
 export const salesSettingsUpsertSchema = scoped.extend({
   orderNumberFormat: numberFormatSchema,
@@ -260,7 +268,7 @@ export const salesTagCreateSchema = scoped.extend({
     .regex(/^[a-z0-9_-]+$/, 'Slug must be lowercase and may contain dashes or underscores'),
   label: z.string().trim().min(1).max(120),
   color: z.string().trim().max(30).optional(),
-  description: z.string().trim().max(400).optional(),
+  description: z.string().trim().max(400).nullable().optional(),
 })
 
 export const salesTagUpdateSchema = z
@@ -402,6 +410,7 @@ const lineSharedSchema = z.object({
   // into this schema, so `null` must be as acceptable as omitting the field.
   productId: uuid().nullable().optional(),
   productVariantId: uuid().nullable().optional(),
+  serviceId: uuid().nullable().optional(),
   name: z.string().trim().max(255).nullable().optional(),
   description: z.string().trim().max(4000).nullable().optional(),
   comment: z.string().trim().max(2000).nullable().optional(),
@@ -420,7 +429,7 @@ export const orderLineCreateSchema = scoped.extend({
   lineNumber: z.coerce.number().int().min(0).optional(),
   ...lineSharedSchema.shape,
   ...linePricingSchema.shape,
-  catalogSnapshot: z.record(z.string(), z.unknown()).optional(),
+  catalogSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
 })
 
 export const orderLineUpdateSchema = z
@@ -505,7 +514,7 @@ export const quoteLineCreateSchema = scoped.extend({
   lineNumber: z.coerce.number().int().min(0).optional(),
   ...lineSharedSchema.shape,
   ...linePricingSchema.shape,
-  catalogSnapshot: z.record(z.string(), z.unknown()).optional(),
+  catalogSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
 })
 
 export const quoteLineUpdateSchema = z
@@ -1032,6 +1041,7 @@ export const invoiceCreateSchema = scoped.extend({
         orderLineId: uuid().optional(),
         lineNumber: z.coerce.number().int().min(0).optional(),
         kind: lineKindSchema.optional(),
+        serviceId: uuid().nullable().optional(),
         name: z.string().trim().max(500).optional(),
         sku: z.string().trim().max(191).optional(),
         description: z.string().trim().max(4000).optional(),
@@ -1084,6 +1094,8 @@ export const creditMemoCreateSchema = scoped.extend({
       z.object({
         orderLineId: uuid().optional(),
         lineNumber: z.coerce.number().int().min(0).optional(),
+        kind: lineKindSchema.optional(),
+        serviceId: uuid().nullable().optional(),
         name: z.string().trim().max(500).optional(),
         sku: z.string().trim().max(191).optional(),
         description: z.string().trim().max(4000).optional(),
@@ -1247,7 +1259,7 @@ export const quoteSendCcAddressSchema = z.string().trim().email()
 
 export const quoteSendSchema = z.object({
   quoteId: z.string().uuid(),
-  validForDays: z.coerce.number().int().min(1).max(365).default(14),
+  validForDays: quoteValidityDaysSchema.default(DEFAULT_QUOTE_VALID_FOR_DAYS),
   cc: z.array(quoteSendCcAddressSchema).max(QUOTE_SEND_CC_LIMIT).default([]),
 })
 
