@@ -12,13 +12,13 @@ import type {
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { mergeAndRankResults } from './lib/merger'
 import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
+import { searchError } from './lib/debug'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 function preferFullTokenMatches(results: SearchResult[]): SearchResult[] {
   const kept = new Set(preferFullMatches(results.filter((result) => result.source === 'tokens')))
   return results.filter((result) => result.source !== 'tokens' || kept.has(result))
 }
-import { searchError } from './lib/debug'
-import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 /**
  * Default merge configuration.

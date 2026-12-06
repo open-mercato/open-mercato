@@ -139,7 +139,8 @@ export type SearchViewer = {
 }
 
 /**
- * Input of `SearchEntityConfig.filterResults`: the merged results of one entity,
+ * Input of `SearchEntityConfig.filterResults`: one entity's results as each strategy
+ * returned them, before the merge (the same record may appear once per strategy),
  * already tenant- and organization-scoped, plus the caller.
  */
 export type SearchResultVisibilityContext = {
@@ -399,8 +400,9 @@ export type SearchEntityConfig = {
    */
   shouldIndex?: (ctx: SearchBuildContext) => boolean | Promise<boolean>
   /**
-   * Per-record result visibility, evaluated by `SearchService.search()` after
-   * merging and before presenter enrichment (additive, 2026-11-13). Return the
+   * Per-record result visibility, evaluated by `SearchService.search()` on each
+   * strategy's rows before merging (since #11484; the same record may appear once
+   * per strategy) and before presenter enrichment (additive, 2026-11-13). Return the
    * subset of `results` (the same objects) the viewer may see; anything else is
    * dropped, and a returned object the service did not pass in is ignored. When the search has no
    * `SearchOptions.viewer`, or the hook throws, every result of the entity is
