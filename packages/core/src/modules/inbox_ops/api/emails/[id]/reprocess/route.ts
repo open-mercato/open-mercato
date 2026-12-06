@@ -25,6 +25,8 @@ import {
   planInboundAttachmentReprocess,
   resetFinalizedInboundAttachmentIngest,
 } from '../../../../lib/inboundAttachmentReprocess'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('inbox_ops').child({ component: 'email-reprocess' })
 
@@ -232,6 +234,7 @@ export async function POST(req: Request) {
         error: translate('inbox_ops.errors.actionsAlreadyExecuted', err.message),
       }, { status: 409 })
     }
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
 
     logger.error('Reprocess failed', { err })
     const translate = await resolveErrorTranslate()

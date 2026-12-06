@@ -684,7 +684,7 @@ export class DefaultAttachmentService implements AttachmentService {
     const changes = []
     for (const attachment of attachments) {
       const partition = partitionsByCode.get(attachment.partitionCode)!
-      const accessInput = { context, auth, partition, action: 'reassign' as const, requireAuthForPublic: true }
+      const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true }
       const sourceAccess = await evaluateAttachmentAccess({ ...accessInput, attachment })
       if (!sourceAccess.ok) await throwAttachmentAccessError(sourceAccess.status)
       const storageMetadata = input.moveAssignments

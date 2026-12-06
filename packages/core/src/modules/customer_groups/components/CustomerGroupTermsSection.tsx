@@ -18,6 +18,7 @@ import {
   tagLookupSource,
 } from '@open-mercato/core/modules/catalog/components/lookupSources'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import {
   decimalToString,
   isDecimalInput,
@@ -54,10 +55,12 @@ export type CustomerGroupTermsDTO = {
   updatedAt: string
 }
 
-// Lock token sent with the first save of a group that has no terms row yet. No real
-// row can carry this `updated_at`, so if another editor created the row meanwhile the
-// route's lock check against that row answers 409 instead of silently overwriting it.
-export const TERMS_NOT_YET_CREATED_LOCK_TOKEN = new Date(0).toISOString()
+/**
+ * @deprecated Use `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION` from
+ * `@open-mercato/shared/lib/crud/optimistic-lock-headers` (same value).
+ * earliest-removal=0.13.0
+ */
+export const TERMS_NOT_YET_CREATED_LOCK_TOKEN = OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
 
 // `inherit` maps to `null` on the wire: the field is left unset on this group and
 // resolves from the parent chain / tenant default, like the other terms fields.
@@ -358,7 +361,7 @@ export function CustomerGroupTermsSection({
       }
       // `updateCrud` PUTs to `/api/customer_groups/customer-groups/{groupId}/terms`, matching the
       // upsert route (Step 2.4). `optimisticLockUpdatedAt` below is
-      // `TERMS_NOT_YET_CREATED_LOCK_TOKEN` on the first save (no `terms` row yet).
+      // `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION` on the first save (no `terms` row yet).
       const call = await updateCrud<{ terms: CustomerGroupTermsDTO }>(`customer_groups/customer-groups/${groupId}/terms`, payload, {
         errorMessage: t('customer_groups.groups.form.terms.errors.save', 'Failed to save commercial terms.'),
       })
@@ -404,7 +407,7 @@ export function CustomerGroupTermsSection({
           fields={fields}
           groups={groups}
           initialValues={initialValues}
-          optimisticLockUpdatedAt={terms?.updatedAt ?? TERMS_NOT_YET_CREATED_LOCK_TOKEN}
+          optimisticLockUpdatedAt={terms?.updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION}
           readOnly={!canManage}
           readOnlyOverlay={(
             <div className="rounded-xl border border-border/70 bg-background/95 px-4 py-3 text-sm text-muted-foreground shadow-sm">

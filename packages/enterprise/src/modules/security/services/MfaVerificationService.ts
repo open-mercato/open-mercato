@@ -57,18 +57,7 @@ export class MfaVerificationService {
       throw new MfaVerificationServiceError('No MFA methods configured', 400, MFA_NO_METHODS_CONFIGURED_CODE)
     }
 
-    const availableMethods = methods
-      .map((method) => {
-        const provider = this.mfaProviderRegistry.get(method.type)
-        if (!provider) return null
-        return {
-          type: provider.type,
-          label: provider.label,
-          icon: provider.icon,
-          ...(provider.components ? { components: provider.components } : {}),
-        }
-      })
-      .filter((item): item is AvailableMethod => item !== null)
+    const availableMethods = this.toAvailableMethods(methods)
     if (availableMethods.length === 0) {
       throw new MfaVerificationServiceError('No registered MFA providers are available for the configured methods', 400)
     }
@@ -87,6 +76,30 @@ export class MfaVerificationService {
       challengeId: challenge.id,
       availableMethods,
     }
+  }
+
+  async describeChallenge(challengeId: string, scope: MfaVerificationAuthScope): Promise<ChallengeCreationResult> {
+    const challenge = await this.getValidChallenge(challengeId, scope)
+    const availableMethods = this.toAvailableMethods(await this.getActiveMethods(scope.userId))
+    if (availableMethods.length === 0) {
+      throw new MfaVerificationServiceError('No MFA methods configured', 400, MFA_NO_METHODS_CONFIGURED_CODE)
+    }
+    return { challengeId: challenge.id, availableMethods }
+  }
+
+  private toAvailableMethods(methods: UserMfaMethod[]): AvailableMethod[] {
+    return methods
+      .map((method) => {
+        const provider = this.mfaProviderRegistry.get(method.type)
+        if (!provider) return null
+        return {
+          type: provider.type,
+          label: provider.label,
+          icon: provider.icon,
+          ...(provider.components ? { components: provider.components } : {}),
+        }
+      })
+      .filter((item): item is AvailableMethod => item !== null)
   }
 
   /**
