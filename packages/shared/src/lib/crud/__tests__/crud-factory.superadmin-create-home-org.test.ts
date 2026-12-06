@@ -1,6 +1,7 @@
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { badRequest } from '@open-mercato/shared/lib/crud/errors'
 import { z } from 'zod'
+import type { InterceptorRequest } from '@open-mercato/shared/lib/crud/api-interceptor'
 
 const tenantId = '123e4567-e89b-12d3-a456-426614174000'
 const otherTenantId = '223e4567-e89b-12d3-a456-426614174000'
@@ -34,6 +35,7 @@ const allOrganizationsScope = (scopeTenantId: string): TestScope => ({
 let currentAuth: TestAuth
 let currentScope: TestScope
 let homeSelectionScope: TestScope | null
+let interceptorOrganizationId: string | null
 const scopeCalls: ScopeArgs[] = []
 const capturedCtx: CrudCtx[] = []
 const commandBus = { execute: jest.fn(async () => ({ result: { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }, logEntry: null })) }
@@ -69,6 +71,17 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   },
 }))
 
+jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => ({
+  runApiInterceptorsBefore: async ({ request }: { request: InterceptorRequest }) => ({
+    ok: true,
+    request: interceptorOrganizationId
+      ? { ...request, body: { ...request.body, organizationId: interceptorOrganizationId } }
+      : request,
+    metadataByInterceptor: {},
+  }),
+  runApiInterceptorsAfter: async ({ response }: { response: object }) => ({ ok: true, ...response }),
+}))
+
 class Person {}
 
 const buildRoute = (orgField: 'organizationId' | null) => makeCrudRoute({
@@ -77,13 +90,14 @@ const buildRoute = (orgField: 'organizationId' | null) => makeCrudRoute({
   actions: {
     create: {
       commandId: 'example.person.create',
-      schema: z.object({ name: z.string() }),
+      schema: z.object({ name: z.string(), organizationId: z.string().nullish(), organization_id: z.string().nullish() }),
       mapInput: async ({ parsed, ctx }) => {
         capturedCtx.push(ctx)
-        if (!(ctx.selectedOrganizationId ?? ctx.auth?.orgId)) {
+        const organizationId = parsed.organizationId || parsed.organization_id || ctx.selectedOrganizationId || ctx.auth?.orgId
+        if (!organizationId) {
           throw badRequest('Organization context is required')
         }
-        return { ...parsed, organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId }
+        return { ...parsed, organizationId }
       },
       response: () => ({ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }),
       status: 201,
@@ -106,6 +120,7 @@ describe('CRUD create for a superadmin with no organization selection (#11834)',
     scopeCalls.length = 0
     capturedCtx.length = 0
     homeSelectionScope = null
+    interceptorOrganizationId = null
     commandBus.execute.mockClear()
     currentAuth = { sub: 'user-1', tenantId, orgId: homeOrgId, isSuperAdmin: true }
     currentScope = allOrganizationsScope(tenantId)
@@ -165,10 +180,24 @@ describe('CRUD create for a superadmin with no organization selection (#11834)',
   it.each(['organizationId', 'organization_id'])('keeps the unrestricted scope when the body names an organization (%s)', async (field) => {
     const response = await route.POST(createRequest(undefined, { name: 'Ada', [field]: otherOrgId }))
 
-    expect(response.status).toBe(400)
+    expect(response.status).toBe(201)
     expect(scopeCalls).toEqual([{ selectedId: undefined }])
     expect(capturedCtx[0].selectedOrganizationId).toBeNull()
     expect(capturedCtx[0].organizationIds).toBeNull()
+  })
+
+  it('keeps the original scope when a before interceptor names an organization', async () => {
+    interceptorOrganizationId = otherOrgId
+
+    const response = await route.POST(createRequest())
+
+    expect(response.status).toBe(201)
+    expect(scopeCalls).toEqual([{ selectedId: undefined }])
+    expect(capturedCtx[0].organizationIds).toBeNull()
+    expect(commandBus.execute).toHaveBeenCalledWith(
+      'example.person.create',
+      expect.objectContaining({ input: expect.objectContaining({ organizationId: otherOrgId }) }),
+    )
   })
 
   it.each([null, ''])('still uses the home organization when the body organization is empty (%p)', async (value) => {
