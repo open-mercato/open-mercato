@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import * as telemetry from '@open-mercato/shared/lib/telemetry/runtime'
 import type { DataExitRun } from '../data/entities'
 import { resolveDataExitConfig } from '../lib/config'
 import type { DataExitManifest } from '../lib/manifest'
@@ -178,7 +179,7 @@ describe('processDataExitRun', () => {
     expect(outcome.outcome).toBe('completed')
     expect(harness.finals).toEqual([{ status: 'completed', errorCode: undefined, resumable: false }])
     expect(harness.parts.map((part) => part.seq)).toEqual(harness.parts.map((_, index) => index + 1))
-    expect(fs.existsSync(path.join(root, 'workspace', `data-exit-${harness.run.id}`))).toBe(false)
+    expect(fs.readdirSync(deps(harness).config.workspaceDir)).toEqual([])
   })
 
   it('resumes after a crash after part 2 with identical manifest totals', async () => {
@@ -221,6 +222,27 @@ describe('processDataExitRun', () => {
     const outcome = await processDataExitRun(harness.run.id, deps(harness))
     expect(outcome.outcome).toBe('cancelled')
     expect(harness.finals).toEqual([{ status: 'cancelled', errorCode: undefined, resumable: true }])
+  })
+
+  it('reports heartbeat failures without letting telemetry interrupt the export', async () => {
+    const harness = makeHarness()
+    const failure = new Error('[internal] heartbeat unavailable')
+    harness.ports.heartbeat = async () => { throw failure }
+    const reportError = jest.fn(() => { throw new Error('[internal] telemetry unavailable') })
+    const runtime = jest.spyOn(telemetry, 'getTelemetryRuntime').mockReturnValue({
+      reportError,
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, work) => work(),
+      recordHttpDuration() {},
+      async shutdown() {},
+    })
+    try {
+      await expect(processDataExitRun(harness.run.id, deps(harness))).resolves.toMatchObject({ outcome: 'completed' })
+      expect(reportError).toHaveBeenCalledWith(failure, { module: 'data_exit', code: 'data_exit.heartbeat_failed' })
+    } finally {
+      runtime.mockRestore()
+    }
   })
 
   it('stops without finalizing when another worker took over the run lease', async () => {

@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { expect, test } from '@playwright/test'
 import { asValue, createContainer } from 'awilix'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
@@ -6,7 +10,8 @@ import { resolveIntegrationDatabaseUrl, withClient } from '@open-mercato/core/he
 import { DataExitPart, DataExitRun, DataExitRunItem } from '@open-mercato/enterprise/modules/data_exit/data/entities'
 import { resolveDataExitConfig, retentionExpiry } from '@open-mercato/enterprise/modules/data_exit/lib/config'
 import { claimRun, deletePendingPartUpload, persistSeal, registerPartUpload, requestCancel, requestResume } from '@open-mercato/enterprise/modules/data_exit/lib/runStore'
-import { createExpirePorts } from '@open-mercato/enterprise/modules/data_exit/lib/sweepService'
+import { createLocalWorkspace } from '@open-mercato/enterprise/modules/data_exit/lib/localWorkspace'
+import { createExpirePorts, runExpireSweep } from '@open-mercato/enterprise/modules/data_exit/lib/sweepService'
 import { expireRuns } from '@open-mercato/enterprise/modules/data_exit/lib/sweeps'
 
 test('TC-DATAEXIT-011: expiry and upload recovery respect cancellation, retention, and resume', async () => {
@@ -162,6 +167,36 @@ test('TC-DATAEXIT-011: expiry and upload recovery respect cancellation, retentio
       },
     }, successorExpiry)).resolves.toEqual({ expired: 1, partsDeleted: 1, failed: 0 })
     expect(storedParts.size).toBe(0)
+    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dx-expiry-'))
+    try {
+      const prefix = path.join(workspaceDir, `data-exit-${staleRunId}`)
+      const abandoned = await fs.mkdtemp(`${prefix}-${oldLeaseId}-work-`)
+      const oldLock = new DatabaseSync(path.join(abandoned, 'writer.sqlite'))
+      oldLock.exec('BEGIN EXCLUSIVE')
+      try {
+        await fs.writeFile(path.join(abandoned, 'ready'), '')
+        await fs.writeFile(path.join(abandoned, 'partial.zip'), 'unsealed')
+      } finally {
+        oldLock.close()
+      }
+      const live = await createLocalWorkspace(`${prefix}-${randomUUID()}`)
+      try {
+        const livePart = path.join(live.directory, 'live.zip')
+        await fs.writeFile(livePart, 'successor')
+        const terminal = await expiry.fork().findOneOrFail(DataExitRun, staleRunId)
+        const container = createContainer().register({ em: asValue(expiry) })
+        await expect(runExpireSweep(container, successorExpiry, { ...resolveDataExitConfig(), workspaceDir }))
+          .resolves.toEqual({ expired: 0, partsDeleted: 0, failed: 0 })
+        await expect(fs.stat(abandoned)).rejects.toMatchObject({ code: 'ENOENT' })
+        await expect(fs.readFile(livePart, 'utf8')).resolves.toBe('successor')
+        const expired = await expiry.fork().findOneOrFail(DataExitRun, staleRunId)
+        expect(expired).toMatchObject({ status: 'expired', checkpoint: terminal.checkpoint })
+      } finally {
+        await live.close()
+      }
+    } finally {
+      await fs.rm(workspaceDir, { recursive: true, force: true })
+    }
     const adoptedRunId = randomUUID()
     const adoptedLeaseId = randomUUID()
     const adoptedKey = 'adopted-upload.zip'

@@ -4,6 +4,7 @@ import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import type { DataExitRun } from '../data/entities'
 import { retentionExpiry, type DataExitRuntimeConfig } from './config'
 import { DATA_EXIT_HEARTBEAT_INTERVAL_MS, DATA_EXIT_MAX_ATTEMPTS } from './constants'
+import { createLocalWorkspace, reapLocalWorkspaces, reportWorkspaceError } from './localWorkspace'
 import type { DataExitPlan } from './planner'
 import {
   executeDataExit,
@@ -114,7 +115,7 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
   const leaseId = run.leaseId ?? null
   const scope = runScope(run)
   const partSizeBytes = Number(run.partSizeBytes)
-  const workspace = runWorkspaceDir(config, run.id, leaseId)
+  let workspace: Awaited<ReturnType<typeof createLocalWorkspace>> | undefined
   const superseded = (): RunWorkerOutcome => ({ outcome: 'skipped', reason: 'superseded' })
 
   let leaseLost = false
@@ -142,7 +143,14 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
       if (cancelled || hookCancelled === true) cancelFromProgress = true
     } catch (error) {
       if (isLeaseLost(error)) leaseLost = true
-      else logger.warn('Data exit heartbeat failed', { err: error, runId: run.id })
+      else {
+        logger.warn('Data exit heartbeat failed', { err: error, runId: run.id })
+        try {
+          getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.heartbeat_failed' })
+        } catch {
+          // Telemetry must not interrupt heartbeat handling.
+        }
+      }
     } finally {
       beating = false
     }
@@ -157,9 +165,9 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
 
   try {
     await fs.mkdir(config.workspaceDir, { recursive: true })
+    await reapLocalWorkspaces(config.workspaceDir).catch(reportWorkspaceError)
     if ((await ports.freeBytes(config.workspaceDir)) < partSizeBytes * 2) throw new DataExitError('workspace_insufficient')
-    await fs.rm(workspace, { recursive: true, force: true })
-    await fs.mkdir(workspace, { recursive: true, mode: 0o700 })
+    workspace = await createLocalWorkspace(runWorkspaceDir(config, run.id, leaseId))
 
     const runtime = await ports.loadRuntime(run)
     await ports.ensureItems(run, runtime.plan)
@@ -183,7 +191,7 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
         includeFiles: run.includeFiles,
         partSizeBytes,
         plan,
-        workspaceDir: workspace,
+        workspaceDir: workspace.directory,
         resume,
       },
       {
@@ -202,10 +210,7 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
       },
     )
 
-    if (leaseLost) {
-      await fs.rm(workspace, { recursive: true, force: true })
-      return superseded()
-    }
+    if (leaseLost) return superseded()
     const finishedAt = now()
     const status: FinalStatus = result.status
     const finished = await ports.finalize(run.id, {
@@ -216,11 +221,9 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
       retentionExpiresAt: retentionExpiry(run, config, finishedAt),
       leaseId,
     })
-    await fs.rm(workspace, { recursive: true, force: true })
     await hooks?.onFinished?.(finished, status, null)
     return { outcome: status, result }
   } catch (error) {
-    await fs.rm(workspace, { recursive: true, force: true }).catch(() => undefined)
     if (leaseLost || isLeaseLost(error)) {
       logger.warn('Data exit run was taken over by another worker; stopping', { runId: run.id })
       return superseded()
@@ -242,5 +245,6 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
     throw error
   } finally {
     if (keepAlive) clearInterval(keepAlive)
+    await workspace?.close().catch(reportWorkspaceError)
   }
 }

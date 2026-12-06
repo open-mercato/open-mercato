@@ -158,7 +158,8 @@ last part additionally:
 
 - Before uploading a sealed ZIP, the worker commits its lease-specific storage key as an upload intent on the run. The checkpoint transaction adopts that key and removes the intent atomically. Cleanup serializes with adoption and deletes an object only while its intent is still pending. Interrupted uploads remain eligible for expiry cleanup. S3-backed archive storage requires scoped multipart listing and abort permissions for this cleanup.
 - Checkpoint = at part seal: `data_exit_parts` row (seq, storage key, size, sha256) + each item's `cursor` and counters as of the seal, written in one transaction after the upload is confirmed. The executor flushes a strategy’s buffered records before switching output files so the persisted cursor cannot advance beyond entries in a sealed part.
-- On restart (`attempts` > 1, or `POST …/resume`): delete the unsealed local part, reload item cursors from the last sealed checkpoint, continue with part `seq + 1`. The file-dedupe set is not separate state: it is rebuilt from `data_exit_part_files` (attachment ids written per sealed part), so resume neither duplicates nor misses files. At most one part of work (≤ `partSizeBytes`) is redone after a crash. Strategy cursors must be deterministic (a strategy that cannot resume returns `cursor: null` and restarts its item; the manifest records `restartedItems`).
+- Each export attempt owns a private, lease-specific workspace and holds a local SQLite lock while writing. Worker startup, export preflight and expiry sweep abandoned workspaces after acquiring the writer lock. Use a worker-local filesystem with SQLite locking for `OM_DATA_EXIT_WORKSPACE`. Cleanup can resume if a worker stops while deleting a workspace.
+- On restart (`attempts` > 1, or `POST …/resume`): reclaim the abandoned workspace on the worker’s local filesystem before the free-space check, reload item cursors from the last sealed checkpoint, continue with part `seq + 1`. The file-dedupe set is not separate state: it is rebuilt from `data_exit_part_files` (attachment ids written per sealed part), so resume neither duplicates nor misses files. At most one part of work (≤ `partSizeBytes`) is redone after a crash. Strategy cursors must be deterministic (a strategy that cannot resume returns `cursor: null` and restarts its item; the manifest records `restartedItems`).
 - A run failing 3 times becomes `failed` with a resumable flag; operator resume is explicit.
 
 ### Scheduling
@@ -313,7 +314,7 @@ Clickable prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index
    - TC-DATAEXIT-006 compares stored encrypted custom-field values with the values in plain exports.
    - TC-DATAEXIT-007 verifies a manual resume preserves a worker lease refreshed by a concurrent PostgreSQL transaction.
    - TC-DATAEXIT-010 verifies completion notices use the requester’s notification scope for both cross-organization and cross-tenant targets.
-   - TC-DATAEXIT-011 verifies a resumed run survives stale expiry selection and retains the plain-mode deadline when cancelled while queued.
+   - TC-DATAEXIT-011 verifies a resumed run survives stale expiry selection and retains the plain-mode deadline when cancelled while queued. The expiry sweep also removes an abandoned lease’s local ZIP while preserving a locked workspace and the terminal checkpoint.
 
 ### Phase 5 — Module strategies & docs
 1. `entities`, `sales`, `attachments`, `audit_logs`, `query_index` declarations with tests.

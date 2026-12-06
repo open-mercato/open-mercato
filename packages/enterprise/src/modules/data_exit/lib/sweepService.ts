@@ -3,8 +3,9 @@ import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { DataExitPart, DataExitRun } from '../data/entities'
-import { resolveDataExitConfig, retentionExpiry } from './config'
+import { resolveDataExitConfig, retentionExpiry, type DataExitRuntimeConfig } from './config'
 import { DATA_EXIT_MAX_ATTEMPTS } from './constants'
+import { reapLocalWorkspaces, reportWorkspaceError } from './localWorkspace'
 import { createRunLifecycleHooks, emitRunEvent } from './runHooks'
 import { createContainerPartStorage, enqueueDataExitRun } from './runService'
 import { DATA_EXIT_STALE_HEARTBEAT_MS, deletePendingPartUpload, finalizeAbandonedRun } from './runStore'
@@ -149,6 +150,11 @@ export async function runDispatchSweep(container: AwilixContainer, now: Date = n
   })
 }
 
-export async function runExpireSweep(container: AwilixContainer, now: Date = new Date()) {
+export async function runExpireSweep(
+  container: AwilixContainer,
+  now: Date = new Date(),
+  config: DataExitRuntimeConfig = resolveDataExitConfig(),
+) {
+  await reapLocalWorkspaces(config.workspaceDir).catch(reportWorkspaceError)
   return expireRuns(createExpirePorts(container), now)
 }
