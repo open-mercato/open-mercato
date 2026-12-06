@@ -119,13 +119,55 @@ The system SHALL keep encrypting and decrypting for a tenant whose key is cached
 - WHEN the KMS instance is unhealthy AND the tenant's write key is cached
 - THEN the tenant keeps encrypting with it
 
-### Scenario: Read with and without a cached key (Vault-only)
+### Scenario: Read with and without a cached key
 - WHEN the KMS instance is unhealthy
-- THEN a tenant whose key is cached reads decrypted values on every path, a tenant without a cached key gets the stored value or a 503 where a query engine would otherwise return ciphertext, and no KMS call is made per row
+- THEN a tenant whose key is cached reads decrypted values on every path, a tenant without a cached key gets 503 `ENCRYPTION_UNAVAILABLE` for a read that finds a value still sealed (never ciphertext; plaintext values and a value no available key opens while the current key is in hand are returned as stored; the staff identity checks keep the stored value), and no KMS call is made per row
 
 ### Scenario: Selected driver outage on read
 - WHEN a selected KMS driver throws on a key lookup for a read
 - THEN the read answers 503 `ENCRYPTION_UNAVAILABLE` and never returns ciphertext
+
+Source: .ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md
+
+## Requirement: Vault configured, env fallback key present
+The system SHALL never seal a write with the env-derived key while Vault is configured (a non-empty `VAULT_ADDR`, with or without `VAULT_TOKEN`); the derived key stays a read key.
+
+### Scenario: Vault unavailable or refusing
+- WHEN Vault is unreachable, refuses the token, answers 429, has no KV v2 route for the key path, or reports the tenant key deleted, AND the tenant's Vault key is not held by the process
+- THEN no key is created, the write follows the unavailable policy (`reject`: 503 `ENCRYPTION_UNAVAILABLE`; `plaintext`: stored as plaintext with a warning), and derived-sealed values stay readable
+
+### Scenario: Tenant Vault key held by the process
+- WHEN Vault is unavailable AND the tenant's Vault key is in the process-wide key maps
+- THEN writes and reads keep using that key
+
+### Scenario: Vault token missing
+- WHEN `VAULT_ADDR` is non-empty AND `VAULT_TOKEN` is empty
+- THEN there is no write key (the policy applies, no `Retry-After`), derived-sealed values stay readable with a fallback key, and the startup line names the missing token without printing any value
+
+### Scenario: Legacy key getters
+- WHEN a caller uses the deprecated `getDek`/`createDek` or `KmsService.getTenantDek`/`createTenantDek`, a subclass overrides `getDek`, or a replacement service implements only `getDek`/`createDek`
+- THEN the legacy selection (Vault key, else derived key) applies until `getDek` is removed, and the first derived key handed out while Vault is configured logs one warning per process
+
+Source: .ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md
+
+## Requirement: Vault configured and healthy, tenant without a Vault key
+The system SHALL create the tenant's Vault key on its first encrypted write and use it for writes.
+
+### Scenario: First encrypted write
+- WHEN Vault is healthy, answers that the tenant key is absent, AND a write sets an encrypted field
+- THEN a Vault key is created (check-and-set 0, adopting a key another process created), every encrypted column of that row is re-sealed with it, and older derived-sealed values stay readable
+
+### Scenario: Plaintext-only update
+- WHEN an update sets no encrypted field
+- THEN derived-sealed values are left as they are
+
+### Scenario: Reads of a tenant without a Vault key
+- WHEN a tenant without a Vault key is read
+- THEN no key is created, the absent answer is remembered for `VAULT_RECOVERY_COOLDOWN_MS` (at most one Vault request per cooldown per process), and a key another process creates is used for reads within one cooldown
+
+### Scenario: Token without create
+- WHEN the token cannot create the missing key
+- THEN the write follows the unavailable policy (503 under `reject`)
 
 Source: .ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md
 
