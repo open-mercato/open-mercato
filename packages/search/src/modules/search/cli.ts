@@ -25,6 +25,10 @@ type ParsedArgs = Record<string, string | boolean>
 
 type PartitionProgressInfo = { processed: number; total: number }
 
+async function disposeCliContainer(container: Awaited<ReturnType<typeof createRequestContainer>>): Promise<void> {
+  if (typeof container.dispose === 'function') await container.dispose()
+}
+
 function isIndexerVerbose(): boolean {
   const parsed = parseBooleanToken(process.env.OM_INDEXER_VERBOSE ?? '')
   return parsed === true
@@ -194,10 +198,7 @@ async function searchCommand(rest: string[]): Promise<void> {
       console.log('')
     }
   } finally {
-    try {
-      const em = container.resolve('em') as any
-      await em?.getConnection?.()?.close?.()
-    } catch {}
+    await disposeCliContainer(container)
   }
 }
 
@@ -248,10 +249,7 @@ async function statusCommand(): Promise<void> {
     console.log(`  OM_SEARCH_ENABLED: ${process.env.OM_SEARCH_ENABLED ?? 'true (default)'}`)
     console.log('')
   } finally {
-    try {
-      const em = container.resolve('em') as any
-      await em?.getConnection?.()?.close?.()
-    } catch {}
+    await disposeCliContainer(container)
   }
 }
 
@@ -326,10 +324,7 @@ async function indexCommand(rest: string[]): Promise<void> {
 
     console.log('Record indexed successfully!')
   } finally {
-    try {
-      const em = container.resolve('em') as any
-      await em?.getConnection?.()?.close?.()
-    } catch {}
+    await disposeCliContainer(container)
   }
 }
 
