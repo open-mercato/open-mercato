@@ -1,0 +1,661 @@
+• turbo 2.10.12
+
+   • Packages in scope: @open-mercato/ai-assistant, @open-mercato/cache, @open-mercato/cache-provider-aws-elasticache, @open-mercato/cache-provider-azure-managed-redis, @open-mercato/cache-provider-google-memorystore, @open-mercato/cache-provider-ignite, @open-mercato/cache-provider-infinispan, @open-mercato/cache-provider-jsonfile, @open-mercato/cache-provider-keydb, @open-mercato/cache-provider-kit, @open-mercato/cache-provider-managed-kit, @open-mercato/cache-provider-memcached, @open-mercato/cache-provider-memory, @open-mercato/cache-provider-redis, @open-mercato/cache-provider-redis-legacy, @open-mercato/cache-provider-sqlite, @open-mercato/cache-provider-valkey, @open-mercato/cache-redis-protocol, @open-mercato/carrier-inpost, @open-mercato/channel-apns, @open-mercato/channel-discord, @open-mercato/channel-expo, @open-mercato/channel-fcm, @open-mercato/channel-gmail, @open-mercato/channel-imap, @open-mercato/channel-ms365, @open-mercato/channel-resend, @open-mercato/channel-ses, @open-mercato/channel-smtp, @open-mercato/checkout, @open-mercato/cli, @open-mercato/content, @open-mercato/core, @open-mercato/documents, @open-mercato/enterprise, @open-mercato/enterprise-queue-azure-storage, @open-mercato/enterprise-queue-gcp-pubsub, @open-mercato/enterprise-queue-kit, @open-mercato/enterprise-queue-rabbitmq, @open-mercato/enterprise-queue-sqs, @open-mercato/eslint-plugin-ds, @open-mercato/events, @open-mercato/gateway-autopay, @open-mercato/gateway-stripe, @open-mercato/gateway-tpay, @open-mercato/gus-regon, @open-mercato/kms-driver-vault, @open-mercato/marketing-automation, @open-mercato/onboarding, @open-mercato/queue, @open-mercato/queue-provider-bullmq, @open-mercato/queue-provider-kit, @open-mercato/queue-provider-local, @open-mercato/scheduler, @open-mercato/search, @open-mercato/shared, @open-mercato/starter, @open-mercato/storage-s3, @open-mercato/sync-akeneo, @open-mercato/sync-shopify, @open-mercato/telemetry, @open-mercato/tillio, @open-mercato/ui, @open-mercato/upgrade-actions, @open-mercato/web-research, @open-mercato/web-research-browser, @open-mercato/web-research-exa, @open-mercato/web-research-firecrawl, @open-mercato/web-research-model, @open-mercato/web-research-searxng, @open-mercato/web-research-serp, @open-mercato/web-research-tavily, @open-mercato/webhooks, create-mercato-app
+   • Running build in 74 packages
+   • Remote caching disabled, using shared worktree cache
+
+@open-mercato/core:build: cache miss, executing 466c9e3612e5f19b
+@open-mercato/cache-provider-sqlite:build: cache hit, replaying logs bdf778a1231cfb69
+@open-mercato/cache-provider-sqlite:build: [build:cache-provider-sqlite] found 1 entry points
+@open-mercato/cache-provider-sqlite:build: [build:cache-provider-sqlite] built successfully
+@open-mercato/web-research-tavily:build: cache hit, replaying logs 832e9ee5e856c8e0
+@open-mercato/web-research-tavily:build: [build:web-research-tavily] found 2 entry points
+@open-mercato/web-research-tavily:build: [build:web-research-tavily] built successfully
+@open-mercato/cache-provider-google-memorystore:build: cache hit, replaying logs 6bfa1c14d772ce90
+@open-mercato/cache-provider-google-memorystore:build: [build:cache-provider-google-memorystore] found 3 entry points
+@open-mercato/cache-provider-google-memorystore:build: [build:cache-provider-google-memorystore] built successfully
+@open-mercato/kms-driver-vault:build: cache hit, replaying logs af719a822db809fa
+@open-mercato/kms-driver-vault:build: [build:kms-driver-vault] found 2 entry points
+@open-mercato/kms-driver-vault:build: [build:kms-driver-vault] built successfully
+@open-mercato/web-research-model:build: cache hit, replaying logs 5bd9f551ece4fefe
+@open-mercato/web-research-model:build: [build:web-research-model] found 4 entry points
+@open-mercato/web-research-model:build: [build:web-research-model] built successfully
+@open-mercato/channel-ses:build: cache hit, replaying logs b09348801eadda00
+@open-mercato/cache-redis-protocol:build: cache hit, replaying logs 02d90f72701dce65
+@open-mercato/cache-provider-jsonfile:build: cache hit, replaying logs 7f7a13efb9c33f5a
+@open-mercato/channel-ses:build: [build:channel-ses] found 12 entry points
+@open-mercato/channel-ses:build: [build:channel-ses] built successfully
+@open-mercato/cache-redis-protocol:build: [build:cache-redis-protocol] found 9 entry points
+@open-mercato/cache-redis-protocol:build: [build:cache-redis-protocol] built successfully
+@open-mercato/cache-provider-jsonfile:build: [build:cache-provider-jsonfile] found 1 entry points
+@open-mercato/cache-provider-jsonfile:build: [build:cache-provider-jsonfile] built successfully
+@open-mercato/cache:build: cache hit, replaying logs 81b543668791a2b5
+@open-mercato/cache:build: [build:cache] found 17 entry points
+@open-mercato/cache:build: [build:cache] built successfully
+@open-mercato/web-research-browser:build: cache hit, replaying logs c4ec4d0e76fca62c
+@open-mercato/web-research-browser:build: [build:web-research-browser] found 8 entry points
+@open-mercato/web-research-browser:build: [build:web-research-browser] built successfully
+@open-mercato/cache-provider-kit:build: cache hit, replaying logs 7c78448ebe4e6bff
+@open-mercato/cache-provider-kit:build: [build:cache-provider-kit] found 6 entry points
+@open-mercato/cache-provider-kit:build: [build:cache-provider-kit] built successfully
+@open-mercato/enterprise-queue-azure-storage:build: cache hit, replaying logs 9a85196da5d5482c
+@open-mercato/enterprise-queue-azure-storage:build: [build:enterprise-queue-azure-storage] found 1 entry points
+@open-mercato/enterprise-queue-azure-storage:build: [build:enterprise-queue-azure-storage] built successfully
+@open-mercato/cache-provider-memcached:build: cache hit, replaying logs 153547109665e370
+@open-mercato/cache-provider-memcached:build: [build:cache-provider-memcached] found 13 entry points
+@open-mercato/cache-provider-memcached:build: [build:cache-provider-memcached] built successfully
+@open-mercato/channel-expo:build: cache hit, replaying logs e406a9dec3a3ba49
+@open-mercato/channel-expo:build: [build:channel-expo] found 16 entry points
+@open-mercato/channel-expo:build: [build:channel-expo] built successfully
+@open-mercato/upgrade-actions:build: cache hit, replaying logs 95649b268c4f3528
+@open-mercato/upgrade-actions:build: [build:upgrade-actions] found 16 entry points
+@open-mercato/upgrade-actions:build: [build:upgrade-actions] built successfully
+@open-mercato/queue-provider-bullmq:build: cache hit, replaying logs 033851fa174a9cbb
+@open-mercato/queue-provider-bullmq:build: [build:queue-provider-bullmq] found 3 entry points
+@open-mercato/queue-provider-bullmq:build: [build:queue-provider-bullmq] built successfully
+@open-mercato/queue-provider-local:build: cache hit, replaying logs 58df0618f7adcdfa
+@open-mercato/queue-provider-local:build: [build:queue-provider-local] found 4 entry points
+@open-mercato/queue-provider-local:build: [build:queue-provider-local] built successfully
+@open-mercato/cache-provider-ignite:build: cache hit, replaying logs 95b426d3aa935462
+@open-mercato/cache-provider-ignite:build: [build:cache-provider-ignite] found 5 entry points
+@open-mercato/cache-provider-ignite:build: [build:cache-provider-ignite] built successfully
+@open-mercato/gateway-autopay:build: cache hit, replaying logs 4990cac8d036323c
+@open-mercato/gateway-autopay:build: [build:gateway-autopay] found 30 entry points
+@open-mercato/gateway-autopay:build: [build:gateway-autopay] built successfully
+@open-mercato/queue:build: cache hit, replaying logs 122f391083db2ae5
+@open-mercato/queue:build: [build:queue] found 15 entry points
+@open-mercato/queue:build: [build:queue] built successfully
+@open-mercato/cache-provider-infinispan:build: cache hit, replaying logs 69f072a090aace9a
+@open-mercato/cache-provider-infinispan:build: [build:cache-provider-infinispan] found 8 entry points
+@open-mercato/cache-provider-infinispan:build: [build:cache-provider-infinispan] built successfully
+@open-mercato/sync-shopify:build: cache hit, replaying logs e726ad8bd783ca06
+@open-mercato/content:build: cache hit, replaying logs 785626990a012186
+@open-mercato/sync-shopify:build: [build:sync-shopify] found 17 entry points
+@open-mercato/sync-shopify:build: [build:sync-shopify] built successfully
+@open-mercato/content:build: [build:content] found 7 entry points
+@open-mercato/content:build: [build:content] built successfully
+@open-mercato/web-research-firecrawl:build: cache hit, replaying logs e6f4d5974340f4d4
+@open-mercato/web-research-firecrawl:build: [build:web-research-firecrawl] found 2 entry points
+@open-mercato/web-research-firecrawl:build: [build:web-research-firecrawl] built successfully
+@open-mercato/channel-imap:build: cache hit, replaying logs 123e6cf60199fb06
+@open-mercato/channel-imap:build: [build:channel-imap] found 35 entry points
+@open-mercato/channel-imap:build: [build:channel-imap] built successfully
+@open-mercato/enterprise-queue-gcp-pubsub:build: cache hit, replaying logs b05e57ded22a4794
+@open-mercato/enterprise-queue-gcp-pubsub:build: [build:enterprise-queue-gcp-pubsub] found 1 entry points
+@open-mercato/enterprise-queue-gcp-pubsub:build: [build:enterprise-queue-gcp-pubsub] built successfully
+@open-mercato/tillio:build: cache hit, replaying logs 31b6f643b9722e78
+@open-mercato/tillio:build: [build:tillio] found 38 entry points
+@open-mercato/tillio:build: [build:tillio] built successfully
+@open-mercato/web-research-serp:build: cache hit, replaying logs 0d5aaed6e72e1517
+@open-mercato/web-research-serp:build: [build:web-research-serp] found 4 entry points
+@open-mercato/web-research-serp:build: [build:web-research-serp] built successfully
+@open-mercato/sync-akeneo:build: cache hit, replaying logs 4d56f91747892cc2
+@open-mercato/sync-akeneo:build: [build:sync-akeneo] found 30 entry points
+@open-mercato/sync-akeneo:build: [build:sync-akeneo] built successfully
+@open-mercato/onboarding:build: cache hit, replaying logs ec7681ddc64131ec
+@open-mercato/onboarding:build: [build:onboarding] found 45 entry points
+@open-mercato/onboarding:build: [build:onboarding] built successfully
+@open-mercato/cache-provider-redis:build: cache hit, replaying logs 72e42ac4b85d909d
+@open-mercato/cache-provider-redis:build: [build:cache-provider-redis] found 1 entry points
+@open-mercato/cache-provider-redis:build: [build:cache-provider-redis] built successfully
+@open-mercato/channel-fcm:build: cache hit, replaying logs f8fd780ca3f1df0c
+@open-mercato/channel-fcm:build: [build:channel-fcm] found 17 entry points
+@open-mercato/channel-fcm:build: [build:channel-fcm] built successfully
+@open-mercato/cache-provider-redis-legacy:build: cache hit, replaying logs 76c510f709fb59b4
+@open-mercato/cache-provider-redis-legacy:build: [build:cache-provider-redis-legacy] found 1 entry points
+@open-mercato/cache-provider-redis-legacy:build: [build:cache-provider-redis-legacy] built successfully
+@open-mercato/cache-provider-managed-kit:build: cache hit, replaying logs 62919159bb4ae711
+@open-mercato/cache-provider-managed-kit:build: [build:cache-provider-managed-kit] found 4 entry points
+@open-mercato/cache-provider-managed-kit:build: [build:cache-provider-managed-kit] built successfully
+@open-mercato/cache-provider-keydb:build: cache hit, replaying logs 4fc63de059df65f6
+@open-mercato/cache-provider-keydb:build: [build:cache-provider-keydb] found 1 entry points
+@open-mercato/cache-provider-keydb:build: [build:cache-provider-keydb] built successfully
+@open-mercato/channel-smtp:build: cache hit, replaying logs 8144283e831599e5
+@open-mercato/channel-smtp:build: [build:channel-smtp] found 16 entry points
+@open-mercato/channel-smtp:build: [build:channel-smtp] built successfully
+@open-mercato/gus-regon:build: cache hit, replaying logs 1c2dce9ce493e9a2
+@open-mercato/gus-regon:build: [build:gus-regon] found 37 entry points
+@open-mercato/gus-regon:build: [build:gus-regon] built successfully
+@open-mercato/channel-resend:build: cache hit, replaying logs 27fdae982e9e6e81
+@open-mercato/channel-resend:build: [build:channel-resend] found 12 entry points
+@open-mercato/channel-resend:build: [build:channel-resend] built successfully
+@open-mercato/queue-provider-kit:build: cache hit, replaying logs a37581ee24a2e759
+@open-mercato/queue-provider-kit:build: [build:queue-provider-kit] found 7 entry points
+@open-mercato/queue-provider-kit:build: [build:queue-provider-kit] built successfully
+@open-mercato/web-research-exa:build: cache hit, replaying logs a42d117239b3da08
+@open-mercato/web-research-exa:build: [build:web-research-tavily] found 2 entry points
+@open-mercato/web-research-exa:build: [build:web-research-tavily] built successfully
+@open-mercato/carrier-inpost:build: cache hit, replaying logs fd50fc69f9edc42c
+@open-mercato/carrier-inpost:build: [build:carrier-inpost] found 26 entry points
+@open-mercato/carrier-inpost:build: [build:carrier-inpost] built successfully
+@open-mercato/cache-provider-valkey:build: cache hit, replaying logs f2f88fdc8ea05036
+@open-mercato/cache-provider-valkey:build: [build:cache-provider-valkey] found 1 entry points
+@open-mercato/cache-provider-valkey:build: [build:cache-provider-valkey] built successfully
+@open-mercato/enterprise-queue-sqs:build: cache hit, replaying logs 1e1715b78daccce5
+@open-mercato/enterprise-queue-sqs:build: [build:enterprise-queue-sqs] found 1 entry points
+@open-mercato/enterprise-queue-sqs:build: [build:enterprise-queue-sqs] built successfully
+@open-mercato/storage-s3:build: cache hit, replaying logs 620485f4ba9d9af3
+@open-mercato/storage-s3:build: Found 27 entry points
+@open-mercato/storage-s3:build: storage-s3 built successfully
+@open-mercato/cache-provider-aws-elasticache:build: cache hit, replaying logs 86663c37299c2b29
+@open-mercato/cache-provider-aws-elasticache:build: [build:cache-provider-aws-elasticache] found 3 entry points
+@open-mercato/cache-provider-aws-elasticache:build: [build:cache-provider-aws-elasticache] built successfully
+@open-mercato/cache-provider-azure-managed-redis:build: cache hit, replaying logs e0fb64c4c8895115
+@open-mercato/cache-provider-azure-managed-redis:build: [build:cache-provider-azure-managed-redis] found 3 entry points
+@open-mercato/cache-provider-azure-managed-redis:build: [build:cache-provider-azure-managed-redis] built successfully
+@open-mercato/channel-apns:build: cache hit, replaying logs d7fd2aec37643772
+@open-mercato/channel-apns:build: [build:channel-apns] found 16 entry points
+@open-mercato/channel-apns:build: [build:channel-apns] built successfully
+@open-mercato/gateway-stripe:build: cache hit, replaying logs e28467dcc1e7d384
+@open-mercato/gateway-stripe:build: [build:gateway-stripe] found 28 entry points
+@open-mercato/gateway-stripe:build: [build:gateway-stripe] built successfully
+@open-mercato/web-research-searxng:build: cache hit, replaying logs 747fdd617e026a9a
+@open-mercato/web-research-searxng:build: [build:web-research-searxng] found 2 entry points
+@open-mercato/web-research-searxng:build: [build:web-research-searxng] built successfully
+@open-mercato/enterprise-queue-kit:build: cache hit, replaying logs ef3d16543618c81f
+@open-mercato/enterprise-queue-kit:build: [build:enterprise-queue-kit] found 1 entry points
+@open-mercato/enterprise-queue-kit:build: [build:enterprise-queue-kit] built successfully
+@open-mercato/channel-ms365:build: cache hit, replaying logs a28b41bf24985842
+@open-mercato/channel-ms365:build: [build:channel-ms365] found 24 entry points
+@open-mercato/channel-ms365:build: [build:channel-ms365] built successfully
+@open-mercato/cache-provider-memory:build: cache hit, replaying logs 5154933a22659ae0
+@open-mercato/cache-provider-memory:build: [build:cache-provider-memory] found 1 entry points
+@open-mercato/cache-provider-memory:build: [build:cache-provider-memory] built successfully
+@open-mercato/marketing-automation:build: cache hit, replaying logs 6ff4026b7cb78287
+@open-mercato/marketing-automation:build: [build:marketing-automation] found 16 entry points
+@open-mercato/marketing-automation:build: [build:marketing-automation] built successfully
+@open-mercato/enterprise-queue-rabbitmq:build: cache hit, replaying logs 3b8e06096ff7ac2c
+@open-mercato/enterprise-queue-rabbitmq:build: [build:enterprise-queue-rabbitmq] found 5 entry points
+@open-mercato/enterprise-queue-rabbitmq:build: [build:enterprise-queue-rabbitmq] built successfully
+@open-mercato/events:build: cache hit, replaying logs 4513471a1c75026d
+@open-mercato/events:build: [build:events] found 11 entry points
+@open-mercato/events:build: [build:events] built successfully
+@open-mercato/channel-gmail:build: cache hit, replaying logs 29e0d41eec7f5dd4
+@open-mercato/channel-gmail:build: [build:channel-gmail] found 25 entry points
+@open-mercato/channel-gmail:build: [build:channel-gmail] built successfully
+@open-mercato/channel-discord:build: cache hit, replaying logs ef470275976fd46f
+@open-mercato/channel-discord:build: [build:channel-discord] found 69 entry points
+@open-mercato/channel-discord:build: [build:channel-discord] built successfully
+@open-mercato/telemetry:build: cache hit, replaying logs 15262169c8bea35b
+@open-mercato/telemetry:build: [build:telemetry] found 34 entry points
+@open-mercato/telemetry:build: [build:telemetry] built successfully
+@open-mercato/gateway-tpay:build: cache hit, replaying logs 3e12ec51efcbfb73
+@open-mercato/gateway-tpay:build: [build:gateway-tpay] found 32 entry points
+@open-mercato/gateway-tpay:build: [build:gateway-tpay] built successfully
+@open-mercato/scheduler:build: cache hit, replaying logs cfd0e5d2c486b475
+@open-mercato/scheduler:build: [build:scheduler] found 74 entry points
+@open-mercato/scheduler:build: [build:scheduler] built successfully
+@open-mercato/web-research:build: cache hit, replaying logs f66bcb66b1037922
+@open-mercato/web-research:build: [build:web-research] found 35 entry points
+@open-mercato/web-research:build: [build:web-research] built successfully
+@open-mercato/search:build: cache hit, replaying logs 02025d176a42466f
+@open-mercato/search:build: [build:search] found 119 entry points
+@open-mercato/search:build: [build:search] built successfully
+@open-mercato/webhooks:build: cache hit, replaying logs b158e9456657f427
+@open-mercato/webhooks:build: [build:webhooks] found 86 entry points
+@open-mercato/webhooks:build: [build:webhooks] built successfully
+@open-mercato/checkout:build: cache hit, replaying logs d0d4400c2c76de3b
+@open-mercato/checkout:build: [build:checkout] found 181 entry points
+@open-mercato/checkout:build: [build:checkout] built successfully
+@open-mercato/documents:build: cache hit, replaying logs 82b682b434c0e0f9
+@open-mercato/documents:build: [build:documents] found 222 entry points
+@open-mercato/documents:build: [build:documents] built successfully
+@open-mercato/documents:build: [build:documents-collab] found 1 entry points
+@open-mercato/documents:build: [build:documents-collab] built successfully
+@open-mercato/ai-assistant:build: cache hit, replaying logs 4a73a7b8728ed166
+@open-mercato/ai-assistant:build: [build:ai-assistant] found 347 entry points
+@open-mercato/ai-assistant:build: [build:ai-assistant] built successfully
+@open-mercato/shared:build: cache hit, replaying logs a5e3d76677e1b756
+@open-mercato/shared:build: [generate-countries] up to date (259 countries)
+@open-mercato/shared:build: [build:shared] found 425 entry points
+@open-mercato/shared:build: [build:shared] built successfully
+@open-mercato/ui:build: cache hit, replaying logs 3fab7037893dde1d
+@open-mercato/ui:build: Generated lucide registry with 191 icons -> /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/860461be-5bdc-4f0e-b527-df18a9f0b99e/packages/ui/src/backend/icons/lucideRegistry.generated.tsx
+@open-mercato/ui:build: [build:ui] found 497 entry points
+@open-mercato/ui:build: [build:ui] built successfully
+@open-mercato/enterprise:build: cache hit, replaying logs 732e68551671a38d
+@open-mercato/enterprise:build: [build:enterprise] found 1135 entry points
+@open-mercato/enterprise:build: [build:enterprise] built successfully
+@open-mercato/cli:build: cache hit, replaying logs ef2911291caa7947
+@open-mercato/cli:build: [build:cli] found 161 entry points
+@open-mercato/cli:build: Copied create-app/agentic/ → dist/agentic.staging/
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for ai_assistant
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for carrier_inpost
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_apns
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_discord
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_expo
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_fcm
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_gmail
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_imap
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_ms365
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_resend
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_ses
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_smtp
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for checkout
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/checkout/src/modules/checkout/search.ts:11
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/checkout/src/modules/checkout/search.ts:31
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/checkout/src/modules/checkout/search.ts:58
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for content
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for api_docs
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for api_keys
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for assisted_selling
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for attachments
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for audit_logs
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for auth
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for availability
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for business_rules
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for cart
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for catalog
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for communication_channels
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for configs
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for currencies
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for customer_accounts
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for customer_groups
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for customers
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for dashboards
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for data_sync
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for design_system
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for devices
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for dictionaries
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for directory
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for ecommerce
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for entities
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for eudr
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/eudr/search.ts:103
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/eudr/search.ts:128
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/eudr/search.ts:153
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for feature_toggles
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for forms
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for inbox_ops
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/inbox_ops/search.ts:26
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for integrations
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for ledger
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for messages
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for notifications
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for payment_gateways
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for perspectives
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for phone_calls
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for planner
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for portal
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for progress
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for promotions
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for push_notifications
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for query_index
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for resources
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sales
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sales_invoices_gl_posting
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for seeds
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for shipping_carriers
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for staff
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/staff/search.ts:267
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sync_excel
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for translations
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for warranty_claims
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for wms
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for workflows
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for documents
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/documents/src/modules/documents/search.ts:92
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for agent_orchestrator
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for backups
+@open-mercato/cli:build: [module-facts] cli.ts default export is neither an array nor an object literal: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/enterprise/src/modules/backups/cli.ts
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for database_usage
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for maintenance
+@open-mercato/cli:build: [module-facts] cli.ts default export is neither an array nor an object literal: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/enterprise/src/modules/maintenance/cli.ts
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for record_locks
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for security
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sso
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for system_status_overlays
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for tenant_boundaries
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for events
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gateway_autopay
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gateway_stripe
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gateway_tpay
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gus_regon
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for marketing_automation
+@open-mercato/cli:build: Generated 93 module fact-sheets → dist/agentic.staging/guides/modules/
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for onboarding
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for scheduler
+@open-mercato/cli:build: [module-facts] cli.ts default export is neither an array nor an object literal: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/scheduler/src/modules/scheduler/cli.ts
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for search
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for generators
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for storage_s3
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sync_akeneo
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sync_shopify
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for telemetry
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for tillio
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for upgrade_actions
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for webhooks
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for ai_assistant
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for carrier_inpost
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_apns
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_discord
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_expo
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_fcm
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_gmail
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_imap
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_ms365
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_resend
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_ses
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_smtp
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for checkout
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/checkout/src/modules/checkout/search.ts:11
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/checkout/src/modules/checkout/search.ts:31
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/checkout/src/modules/checkout/search.ts:58
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for content
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for api_docs
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for api_keys
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for assisted_selling
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for attachments
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for audit_logs
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for auth
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for availability
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for business_rules
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for cart
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for catalog
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for communication_channels
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for configs
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for currencies
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for customer_accounts
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for customer_groups
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for customers
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for dashboards
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for data_sync
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for design_system
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for devices
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for dictionaries
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for directory
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for ecommerce
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for entities
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for eudr
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/eudr/search.ts:103
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/eudr/search.ts:128
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/eudr/search.ts:153
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for feature_toggles
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for forms
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for inbox_ops
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/inbox_ops/search.ts:26
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for integrations
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for ledger
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for messages
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for notifications
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for payment_gateways
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for perspectives
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for phone_calls
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for planner
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for portal
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for progress
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for promotions
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for push_notifications
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for query_index
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for resources
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sales
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sales_invoices_gl_posting
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for seeds
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for shipping_carriers
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for staff
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/staff/search.ts:267
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sync_excel
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for translations
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for warranty_claims
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for wms
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for workflows
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for documents
+@open-mercato/cli:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/documents/src/modules/documents/search.ts:92
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for agent_orchestrator
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for backups
+@open-mercato/cli:build: [module-facts] cli.ts default export is neither an array nor an object literal: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/enterprise/src/modules/backups/cli.ts
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for database_usage
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for maintenance
+@open-mercato/cli:build: [module-facts] cli.ts default export is neither an array nor an object literal: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/enterprise/src/modules/maintenance/cli.ts
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for record_locks
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for security
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sso
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for system_status_overlays
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for tenant_boundaries
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for events
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gateway_autopay
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gateway_stripe
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gateway_tpay
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gus_regon
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for marketing_automation
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for onboarding
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for scheduler
+@open-mercato/cli:build: [module-facts] cli.ts default export is neither an array nor an object literal: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/scheduler/src/modules/scheduler/cli.ts
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for search
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for generators
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for storage_s3
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sync_akeneo
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sync_shopify
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for telemetry
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for tillio
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for upgrade_actions
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for webhooks
+@open-mercato/cli:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for example
+@open-mercato/cli:build: Generated 1 local reference projection(s) → dist/agentic.staging/guides/reference-modules/
+@open-mercato/cli:build: Published dist/agentic.staging/ → dist/agentic/
+@open-mercato/cli:build: [build:cli] built successfully
+@open-mercato/core:build: [build:core] found 7369 entry points
+create-mercato-app:build: cache hit, replaying logs a151eb54672e3650
+create-mercato-app:build: Copied src/lib/templates/ → dist/templates/
+create-mercato-app:build: Copied agentic/ → dist/agentic.staging/
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for ai_assistant
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for carrier_inpost
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_apns
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_discord
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_expo
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_fcm
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_gmail
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_imap
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_ms365
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_resend
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_ses
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_smtp
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for checkout
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/checkout/src/modules/checkout/search.ts:11
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/checkout/src/modules/checkout/search.ts:31
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/checkout/src/modules/checkout/search.ts:58
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for content
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for api_docs
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for api_keys
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for assisted_selling
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for attachments
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for audit_logs
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for auth
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for availability
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for business_rules
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for cart
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for catalog
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for communication_channels
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for configs
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for currencies
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for customer_accounts
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for customer_groups
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for customers
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for dashboards
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for data_sync
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for design_system
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for devices
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for dictionaries
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for directory
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for ecommerce
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for entities
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for eudr
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/eudr/search.ts:103
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/eudr/search.ts:128
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/eudr/search.ts:153
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for feature_toggles
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for forms
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for inbox_ops
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/inbox_ops/search.ts:26
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for integrations
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for ledger
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for messages
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for notifications
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for payment_gateways
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for perspectives
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for phone_calls
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for planner
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for portal
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for progress
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for promotions
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for push_notifications
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for query_index
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for resources
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sales
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sales_invoices_gl_posting
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for seeds
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for shipping_carriers
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for staff
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/staff/search.ts:267
+create-mercato-app:build: Generated 93 module fact-sheets → dist/agentic.staging/guides/modules/
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sync_excel
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for translations
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for warranty_claims
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for wms
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for workflows
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for documents
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/documents/src/modules/documents/search.ts:92
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for agent_orchestrator
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for backups
+create-mercato-app:build: [module-facts] cli.ts default export is neither an array nor an object literal: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/enterprise/src/modules/backups/cli.ts
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for database_usage
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for maintenance
+create-mercato-app:build: [module-facts] cli.ts default export is neither an array nor an object literal: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/enterprise/src/modules/maintenance/cli.ts
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for record_locks
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for security
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sso
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for system_status_overlays
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for tenant_boundaries
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for events
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gateway_autopay
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gateway_stripe
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gateway_tpay
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gus_regon
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for marketing_automation
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for onboarding
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for scheduler
+create-mercato-app:build: [module-facts] cli.ts default export is neither an array nor an object literal: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/scheduler/src/modules/scheduler/cli.ts
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for search
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for generators
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for storage_s3
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sync_akeneo
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sync_shopify
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for telemetry
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for tillio
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for upgrade_actions
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for webhooks
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for ai_assistant
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for carrier_inpost
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_apns
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_discord
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_expo
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_fcm
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_gmail
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_imap
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_ms365
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_resend
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_ses
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for channel_smtp
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for checkout
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/checkout/src/modules/checkout/search.ts:11
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/checkout/src/modules/checkout/search.ts:31
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/checkout/src/modules/checkout/search.ts:58
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for content
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for api_docs
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for api_keys
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for assisted_selling
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for attachments
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for audit_logs
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for auth
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for availability
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for business_rules
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for cart
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for catalog
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for communication_channels
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for configs
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for currencies
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for customer_accounts
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for customer_groups
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for customers
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for dashboards
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for data_sync
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for design_system
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for devices
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for dictionaries
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for directory
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for ecommerce
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for entities
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for eudr
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/eudr/search.ts:103
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/eudr/search.ts:128
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/eudr/search.ts:153
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for feature_toggles
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for forms
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for inbox_ops
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/inbox_ops/search.ts:26
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for integrations
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for ledger
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for messages
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for notifications
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for payment_gateways
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for perspectives
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for phone_calls
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for planner
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for portal
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for progress
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for promotions
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for push_notifications
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for query_index
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for resources
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sales
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sales_invoices_gl_posting
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for seeds
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for shipping_carriers
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for staff
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/core/src/modules/staff/search.ts:267
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sync_excel
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for translations
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for warranty_claims
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for wms
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for workflows
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for documents
+create-mercato-app:build: [module-facts] searchConfig entityId is not statically resolvable: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/documents/src/modules/documents/search.ts:92
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for agent_orchestrator
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for backups
+create-mercato-app:build: [module-facts] cli.ts default export is neither an array nor an object literal: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/enterprise/src/modules/backups/cli.ts
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for database_usage
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for maintenance
+create-mercato-app:build: [module-facts] cli.ts default export is neither an array nor an object literal: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/enterprise/src/modules/maintenance/cli.ts
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for record_locks
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for security
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sso
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for system_status_overlays
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for tenant_boundaries
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for events
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gateway_autopay
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gateway_stripe
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gateway_tpay
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for gus_regon
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for marketing_automation
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for onboarding
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for scheduler
+create-mercato-app:build: [module-facts] cli.ts default export is neither an array nor an object literal: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/d09ae0f5-d900-47bb-9fda-92901270efb6/packages/scheduler/src/modules/scheduler/cli.ts
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for search
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for generators
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for storage_s3
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sync_akeneo
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for sync_shopify
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for telemetry
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for tillio
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for upgrade_actions
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for webhooks
+create-mercato-app:build: [module-facts] module registry unavailable (registryPath not provided); API route auth omitted for example
+create-mercato-app:build: Generated 1 local reference projection(s) → dist/agentic.staging/guides/reference-modules/
+create-mercato-app:build: Published agentic/ → dist/agentic/
+create-mercato-app:build: Build complete: dist/index.js
+@open-mercato/core:build: [build:core] built successfully
+
+ Tasks:    72 successful, 72 total
+Cached:    71 cached, 72 total
+  Time:    7.121s 
+

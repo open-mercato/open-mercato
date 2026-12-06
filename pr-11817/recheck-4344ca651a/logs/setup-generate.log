@@ -1,0 +1,270 @@
+• turbo 2.10.12
+
+   • Packages in scope: @open-mercato/app
+   • Running generate in 1 packages
+   • Remote caching disabled, using shared worktree cache
+
+@open-mercato/app:generate: cache bypass, force executing 8d12ee265be60039
+@open-mercato/app:generate: 
+@open-mercato/app:generate: ⚠️  No .env was found, so one was created from .env.example.
+@open-mercato/app:generate:    /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/ed98f40f-8704-40cf-8f13-9704459a824f/apps/mercato/.env
+@open-mercato/app:generate:    A unique tenant encryption key was generated; keep it — data encrypted with it is unreadable without it.
+@open-mercato/app:generate:    It carries the example placeholders — review DATABASE_URL and secrets before continuing.
+@open-mercato/app:generate: 
+@open-mercato/app:generate: ◇ injected env (127) from .env // tip: ⌘ suppress logs { quiet: true }
+@open-mercato/app:generate: ╔═══════════════════════╗
+@open-mercato/app:generate: ║  🧩 Open Mercato CLI  ║
+@open-mercato/app:generate: ╚═══════════════════════╝
+@open-mercato/app:generate: 
+@open-mercato/app:generate: 🚀 Running generate:all 
+@open-mercato/app:generate: Running all generators...
+@open-mercato/app:generate: Generated .mercato/generated/entities.ids.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-route-eca075c1164a4550.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-route-2510b662c0368fe3.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-derived-routes.generated.json
+@open-mercato/app:generate: Generated .mercato/generated/modules.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/modules.runtime.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/frontend-routes.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-routes.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-routes.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.000.api-keys.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.001.audit-logs.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.002.auth.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.003.availability.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.004.blog.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.005.calendar.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.006.catalog.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.007.channel_discord.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.008.checkout.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.009.codes.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.010.communication_channels.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.011.component-overrides.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.012.config.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.013.currencies.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.014.customer_accounts.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.015.customer-groups.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.016.customer-tasks.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.017.customers.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.018.data-sync.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.019.definitions.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.020.design-system.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.021.devices.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.022.directory.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.023.docs.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.024.documents.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.025.entities.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.026.eudr.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.027.events.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.028.example.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.029.exchange-rates.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.030.feature-toggles.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.031.forms.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.032.inbox-ops.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.033.instances.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.034.integrations.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.035.ledger.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.036.logs.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.037.messages.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.038.mutation-lifecycle.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.039.notifications.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.040.payment-gateways.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.041.payments.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.042.phone_calls.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.043.planner.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.044.products.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.045.profile.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.046.promotions.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.047.push_notifications.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.048.query-indexes.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.049.resources.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.050.roles.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.051.rules.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.052.sales.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.053.sets.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.054.settings.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.055.shipping-carriers.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.056.sidebar-customization.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.057.staff.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.058.storage.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.059.tasks.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.060.todos.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.061.umes-extensions.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.062.umes-handlers.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.063.umes-integrations.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.064.umes-next-phases.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.065.umes-query-extensions.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.066.users.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.067.warranty_claims.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.068.webhooks.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.069.wms.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shard.070.work-inbox.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-shards.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-route-metadata.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.000.ai_assistant.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.001.api_keys.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.002.assisted_selling.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.003.attachments.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.004.audit_logs.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.005.auth.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.006.availability.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.007.business_rules.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.008.cart.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.009.catalog.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.010.channel_discord.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.011.checkout.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.012.communication_channels.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.013.configs.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.014.currencies.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.015.customer_accounts.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.016.customer_groups.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.017.customers.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.018.dashboards.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.019.data_sync.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.020.devices.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.021.dictionaries.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.022.directory.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.023.documents.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.024.ecommerce.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.025.entities.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.026.eudr.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.027.events.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.028.example.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.029.example-customers-sync.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.030.extensions.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.031.feature_toggles.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.032.forms.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.033.gateway_autopay.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.034.gus_regon.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.035.inbox_ops.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.036.integrations.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.037.ledger.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.038.messages.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.039.notifications.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.040.onboarding.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.041.payment_gateways.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.042.perspectives.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.043.phone_calls.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.044.planner.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.045.progress.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.046.promotions.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.047.push_notifications.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.048.query_index.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.049.resources.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.050.sales.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.051.scheduler.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.052.search.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.053.shipping-carriers.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.054.staff.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.055.sync_akeneo.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.056.sync_excel.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.057.telemetry.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.058.tillio.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.059.translations.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.060.version.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.061.warranty_claims.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.062.webhooks.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.063.wms.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shard.064.workflows.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-shards.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/api-route-metadata.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/subscribers.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/command-loaders.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/search.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/notifications.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/notifications.client.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/payments.client.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/notification-handlers.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/message-types.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/message-objects.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/messages.client.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/ai-tools.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/ai-agents.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/events.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/analytics.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/translations-fields.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/enrichers.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/interceptors.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/component-overrides.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/inbox-actions.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/guards.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/command-interceptors.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/frontend-middleware.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/backend-middleware.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/dashboard-widgets.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/injection-widgets.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/injection-tables.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/workflows.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/workflow-registrations.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/database-declarations.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/attachment-access.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/notifications-delivery-strategies.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/notification-channels.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/webhook-sources.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/webhook-handlers.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/example-reference-index.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/bootstrap-registrations.generated.ts
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.create.brand add; fields: 1, payload leaves: extensions.example.brand, defaults: 0, stores: brand/table, field rules: 0
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.create.details replace; fields: 2, payload leaves: none, defaults: 0, stores: none, field rules: 1
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.create.erp add; fields: 2, payload leaves: extensions.example.erpCostCenter, extensions.example.erpSupplierRef, defaults: 0, stores: erpSupplierRef/external, erpCostCenter/external, field rules: 0
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.create.observer add; fields: 1, payload leaves: extensions.example.observerNote, defaults: 0, stores: observerNote/sink, field rules: 0
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.create.season add; fields: 1, payload leaves: none, defaults: 0, stores: cf_season/customField, field rules: 0
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.create.status replace; fields: 0, payload leaves: is_done, defaults: 0, stores: none, field rules: 0
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.create.title hide; fields: 0, payload leaves: none, defaults: 1, stores: none, field rules: 0
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.update.brand add; fields: 1, payload leaves: extensions.example.brand, defaults: 0, stores: brand/table, field rules: 0
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.update.details replace; fields: 2, payload leaves: none, defaults: 0, stores: none, field rules: 1
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.update.erp add; fields: 2, payload leaves: extensions.example.erpCostCenter, extensions.example.erpSupplierRef, defaults: 0, stores: erpSupplierRef/external, erpCostCenter/external, field rules: 0
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.update.observer add; fields: 1, payload leaves: extensions.example.observerNote, defaults: 0, stores: observerNote/sink, field rules: 0
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.update.season add; fields: 1, payload leaves: none, defaults: 0, stores: cf_season/customField, field rules: 0
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.update.status replace; fields: 0, payload leaves: is_done, defaults: 0, stores: none, field rules: 0
+@open-mercato/app:generate: [generate] CrudForm extension example/example.todo-extensions.showcase.update.title hide; fields: 0, payload leaves: none, defaults: 0, stores: none, field rules: 0
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-facts.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-runtime.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-ae5b5faddb98d6ddb236.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-10c8176b0aee2046742e.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-68d9159f43b9ae79bfbd.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-29fcb36a80a8a63b5025.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-02c533077c54ef1bbf92.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-11dd7becac546860785c.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-a1f5fb8c4400aaf5ffbc.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-ba477ea0a8a4d12cdbd0.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-183b0bad08802b76ebe4.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-ee9d872b00be7c35e309.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-3e5b9b7f1de00a7cf51f.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-6ccb10188c559a5b4534.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-97b261cb8316cfc58e79.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/crud-form-section-extension-5e25a831905ef8aefff6.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/modules.app.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/modules.bootstrap.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/modules.i18n.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/modules.i18n.de.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/modules.i18n.en.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/modules.i18n.es.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/modules.i18n.ko.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/modules.i18n.pl.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/modules.i18n.loaders.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/bootstrap-modules.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/enabled-module-ids.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/modules.cli.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/cli-modules.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/dev-supervisor.generated.json
+@open-mercato/app:generate: Generated .mercato/generated/entities.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/di.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/module-package-sources.css
+@open-mercato/app:generate: Generated .mercato/generated/web-research-adapters.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/cache-providers.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/kms-drivers.generated.ts
+@open-mercato/app:generate: Generated .mercato/generated/queue-providers.generated.ts
+@open-mercato/app:generate: [OpenAPI] Found 754 API route files
+@open-mercato/app:generate: [OpenAPI] Bundle approach: 754 paths, 551 with requestBody schemas
+@open-mercato/app:generate: Generated /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/ed98f40f-8704-40cf-8f13-9704459a824f/apps/mercato/.mercato/generated/openapi.generated.json
+@open-mercato/app:generate: [OpenAPI] Generated 754 API paths
+@open-mercato/app:generate: [generate] Invalidating generated structure...
+@open-mercato/app:generate: [generate] Structural invalidation completed (0 cache entries, 440 generated artifacts refreshed).
+@open-mercato/app:generate: [generate] 1 inactive optional module capabilities. Run yarn mercato module doctor.
+@open-mercato/app:generate: All generators completed.
+@open-mercato/app:generate: ⏱️ Done in 11639ms
+
+ Tasks:    1 successful, 1 total
+Cached:    0 cached, 1 total
+  Time:    12.703s 
+

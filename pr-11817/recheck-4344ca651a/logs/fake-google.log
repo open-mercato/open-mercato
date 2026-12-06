@@ -1,0 +1,11 @@
+2026-12-06T15:18:23.132Z fake google listening on 58842
+2026-12-06T15:18:30.517Z POST oauth2.googleapis.com/token
+2026-12-06T15:18:30.517Z    token grant_type=authorization_code
+2026-12-06T15:18:30.519Z GET www.googleapis.com/oauth2/v3/userinfo
+2026-12-06T15:18:30.520Z GET gmail.googleapis.com/gmail/v1/users/me/profile
+2026-12-06T15:18:31.046Z POST __ctl/add
+2026-12-06T15:18:35.866Z GET gmail.googleapis.com/gmail/v1/users/me/history ?startHistoryId,labelId,historyTypes
+2026-12-06T15:18:35.867Z GET gmail.googleapis.com/gmail/v1/users/me/messages/gm-gmail-base-161823 ?format
+2026-12-06T15:18:46.526Z POST __ctl/add
+2026-12-06T15:21:45.624Z GET gmail.googleapis.com/gmail/v1/users/me/history ?startHistoryId,labelId,historyTypes
+2026-12-06T15:21:45.626Z GET gmail.googleapis.com/gmail/v1/users/me/messages/gm-gmail-outage-161823 ?format

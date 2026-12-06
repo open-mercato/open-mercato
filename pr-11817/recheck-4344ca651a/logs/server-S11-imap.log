@@ -1,0 +1,73 @@
+=== start 2026-12-06T15:14:08Z profile=vault-fallback policy=reject
+{"level":40,"time":1796570053101,"pid":95247,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":40,"time":1796570053103,"pid":95247,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+◇ injected env (0) from .env // tip: ⌁ auth for agents [www.vestauth.com]
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running server:start 
+[events] OM_EVENTS_SINGLE_DELIVERY is on (default) but this process auto-spawns no events worker (AUTO_SPAWN_WORKERS=off) and OM_EVENTS_EXTERNAL_WORKER is not set. Persistent subscribers would be skipped inline with nothing to drain the queue, silently dropping notifications, queued emails, and indexing. Running them inline instead, on the caller's request path. Delivery stays exactly-once: the queued job is stamped so an events worker that does drain the queue skips it. To move this work off the request path, run an events worker (`mercato queue worker events`) and set OM_EVENTS_EXTERNAL_WORKER=true, or enable AUTO_SPAWN_WORKERS.
+[server] WARNING: single-instance infrastructure strategies detected in production.
+  - CACHE_STRATEGY=memory (multi-instance-safe: redis)
+  - QUEUE_STRATEGY=local (multi-instance-safe: async)
+  - RATE_LIMIT_STRATEGY=memory (multi-instance-safe: redis)
+[server] Running multiple instances against these strategies will cause duplicate jobs, stale ACLs, and weakened rate limits. Set OM_MULTI_INSTANCE=1 to make this a hard failure once you scale out.
+[server] Starting Open Mercato in production mode...
+▲ Next.js 16.4.5
+- Local:         http://localhost:5093
+- Network:       http://192.168.100.16:5093
+✓ Ready in 108ms
+✓ Running next.config.ts took 91ms
+Tenant data encryption: KMS mode vault+env-fallback
+Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+{"level":30,"time":1796570055230,"pid":95303,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+(node:95303) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"level":30,"time":1796570058588,"pid":95303,"hostname":"kromas.local","name":"shared","component":"kms","snapshot":"boot-time snapshot; not re-checked while the process runs","msg":"Vault capability check passed: the token can read and create tenant keys under VAULT_KV_PATH"}
+[server] Shutting down...
+[server] Shutting down...
+[server] Shutting down...
+[server] Shutting down...
+⏱️ Done in 250905ms
+=== start 2026-12-06T15:22:50Z profile=vault-fallback policy=reject
+{"level":40,"time":1796570575736,"pid":23612,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":40,"time":1796570575737,"pid":23612,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+◇ injected env (0) from .env // tip: ⌁ auth for agents [www.vestauth.com]
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running server:start 
+[events] OM_EVENTS_SINGLE_DELIVERY is on (default) but this process auto-spawns no events worker (AUTO_SPAWN_WORKERS=off) and OM_EVENTS_EXTERNAL_WORKER is not set. Persistent subscribers would be skipped inline with nothing to drain the queue, silently dropping notifications, queued emails, and indexing. Running them inline instead, on the caller's request path. Delivery stays exactly-once: the queued job is stamped so an events worker that does drain the queue skips it. To move this work off the request path, run an events worker (`mercato queue worker events`) and set OM_EVENTS_EXTERNAL_WORKER=true, or enable AUTO_SPAWN_WORKERS.
+[server] WARNING: single-instance infrastructure strategies detected in production.
+  - CACHE_STRATEGY=memory (multi-instance-safe: redis)
+  - QUEUE_STRATEGY=local (multi-instance-safe: async)
+  - RATE_LIMIT_STRATEGY=memory (multi-instance-safe: redis)
+[server] Running multiple instances against these strategies will cause duplicate jobs, stale ACLs, and weakened rate limits. Set OM_MULTI_INSTANCE=1 to make this a hard failure once you scale out.
+[server] Starting Open Mercato in production mode...
+▲ Next.js 16.4.5
+- Local:         http://localhost:5093
+- Network:       http://192.168.100.16:5093
+✓ Ready in 104ms
+✓ Running next.config.ts took 31ms
+Tenant data encryption: KMS mode vault+env-fallback
+Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+{"level":30,"time":1796570577731,"pid":24674,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+(node:24674) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"level":30,"time":1796570581150,"pid":24674,"hostname":"kromas.local","name":"shared","component":"kms","snapshot":"boot-time snapshot; not re-checked while the process runs","msg":"Vault capability check passed: the token can read and create tenant keys under VAULT_KV_PATH"}
+[custom-domain] warm-up skipped: INTERNAL_APP_ORIGIN or DOMAIN_RESOLVE_SECRET is not configured
+{"level":40,"time":1796570792198,"pid":24674,"hostname":"kromas.local","name":"shared","component":"i18n-locale-registry","msg":"Replacing an already-registered supported-locales resolver"}
+{"level":30,"time":1796570793055,"pid":24674,"hostname":"kromas.local","name":"ai_assistant","agentId":"example.todo_assistant","change":"replaced","msg":"Agent changed by override"}
+{"level":30,"time":1796570793527,"pid":24674,"hostname":"kromas.local","name":"ai_assistant","component":"tools","toolCount":2,"msg":"Registered Code Mode tools"}
+{"level":30,"time":1796570793553,"pid":24674,"hostname":"kromas.local","name":"ai_assistant","component":"tools","toolName":"example.get_todo_summary","msg":"Tool replaced by override"}
+{"level":30,"time":1796570793553,"pid":24674,"hostname":"kromas.local","name":"ai_assistant","component":"tools","toolCount":98,"msg":"Registered module-contributed AI tools"}
+{"level":30,"time":1796570793553,"pid":24674,"hostname":"kromas.local","name":"ai_assistant","component":"tools","toolCount":0,"msg":"Registered agent tools"}
+{"level":30,"time":1796570793553,"pid":24674,"hostname":"kromas.local","name":"ai_assistant","component":"tools","routeCount":878,"msg":"Registered API route manifests for API-backed tools"}
+[server] Shutting down...
+[server] Shutting down...
+[server] Shutting down...
+⏱️ Done in 234001ms

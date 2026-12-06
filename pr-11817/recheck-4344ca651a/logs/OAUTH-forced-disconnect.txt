@@ -1,0 +1,28 @@
+# OAuth forced disconnect re-check, head 4344ca651a
+up after 6s pid 93619
+## connect test grant for B (Vault up)
+HTTP 200 retry-after=none time=0.201584s  [POST /api/integrations/test-oauth-grants as b at 15:13:44]
+{"ok":true}
+HTTP 200 retry-after=none time=0.048285s  [POST /api/integrations/test-oauth-grants as b at 15:13:45]
+{"reconnect":false,"revisedAt":"2026-12-06T15:13:45.048Z"}
+{"tenant_id":"b7a9c9ff-6088-40c9-a28c-9b5e03b60a61","vaultKeyExists":true,"credentials":{"stored":"ENVELOPE","opensWith":"vault","ciphertextPrefix":"xVPT5GztseMwkJ9K","innerOpensWith":"vault","innerFields":["version","status","accessToken","refreshToken","expiresAt","tokenType","clientId","grantedSc
+   grant row: deleted=false credentials_md5=a81df94f04583862746dfdcc41b32b95 len=1231
+## Vault paused 15:13:45; separate cold node process, vault-fallback reject
+{"force":false,"outcome":"threw","name":"OAuthGrantError","code":"disconnect_tokens_unreadable","status":null,"message":"[internal] OAuth grant operation failed: disconnect_tokens_unreadable","stack":"at tokensUnreadableError (file://(/core/dist/modules/integrations/lib/oauth/grant-service.js:795:19) <- at disconnectUnderLock (file://(/core/dist/modules/integrations/lib/oauth/grant-service.js:811:31) <- at async withAdvisoryXactLock.waitDeadlineMs (file://(/core/dist/modules/integrations/lib/oauth/grant-service.js:1065:26) <- at async file://(/shared/dist/lib/db/advisoryLock.js:126:23 <- at async TransactionManager.executeTransactionFlow (file://(/@mikro-orm/core/utils/TransactionManager.js:256:21) <- at async PostgreSqlConnection.transactional (file://(/@mikro-orm/sql/AbstractSqlConnection.js:108:25) <- at async attemptLock (file://(/shared/dist/lib/db/advisoryLock.js:122:12) <- at async withAdvisoryXactLock (file://(/shared/dist/lib/db/advisoryLock.js:153:17) <- at async Object.disconnect (file://(/core/dist/modules/integrations/lib/oauth/grant-service.js:1064:19) <- at async file:///Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/ed98f40f-8704-40cf-8f13-9704459a824f/apps/mercato/.mercato/qa-oauth-disconnect.mjs:21:18","ms":1102}
+   grant row: deleted=false credentials_md5=a81df94f04583862746dfdcc41b32b95 len=1231
+{"force":true,"outcome":"returned","result":{"erased":true,"disconnectId":"97b29b1d-392d-45e8-8982-62bdb7ad2bdb","revocation":"failed","failureReason":"undecryptable"},"ms":1116}
+   grant row: deleted=true credentials_md5=99914b932bd37a50b983c5e7c90ae93b len=2
+   live grant rows: 0
+## integration logs for test_oauth_grant (B)
+15:13:55 error integrations.oauth_revocation_failed OAuth grant could not be revoked at the provider
+15:13:55 warn integrations.oauth_revocation_pending OAuth grant revocation at the provider is pending
+15:13:55 info integrations.oauth_disconnected OAuth grant disconnected
+15:13:45 info integrations.oauth_connected OAuth grant connected
+## Vault unpaused 15:13:55
+## all grant rows for B after (Vault up again; dec.sh shows which key opens them)
+bbe498dc-d66c-42f5-a4e6-d9be152408bf deleted_at=null credentials=<383 chars>
+5f5536b2-e298-4b74-ab24-5f3acf8879ea deleted_at=15:13:55 credentials={}
+{"tenant_id":"b7a9c9ff-6088-40c9-a28c-9b5e03b60a61","vaultKeyExists":true,"credentials":{"stored":"ENVELOPE","opensWith":"vault","value":"(credentials blob)","ciphertextPrefix":"tefb9EoNV1ithSpe","innerOpensWith":"vault","innerFields":["clientId","clientSecret"]}}
+{"tenant_id":"b7a9c9ff-6088-40c9-a28c-9b5e03b60a61","vaultKeyExists":true,"deleted_at":{"stored":"PLAINTEXT_OR_NON_ENVELOPE","value":"2026-12-06 15:13:55.353+00"},"credentials":{"stored":"PLAINTEXT_OR_NON_ENVELOPE","value":"{}"}}
+bbe498dc-d66c-42f5-a4e6-d9be152408bf|test_oauth_grant|f|f
+5f5536b2-e298-4b74-ab24-5f3acf8879ea|test_oauth_grant__oauth_grant|f|t

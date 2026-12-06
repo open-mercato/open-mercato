@@ -1,0 +1,54 @@
+# P3-S11 per-user Gmail channel (fake Google), head 4344ca651a
+fake google pid 6987 on :58842
+up after 6s pid 7143
+## tenant-level Gmail OAuth client for B (fake client id/secret)
+HTTP 200 retry-after=none time=0.193650s  [PUT /api/integrations/channel_gmail/credentials as b at 15:18:30]
+{"ok":true}
+## OAuth connect as adminb: initiate -> (fake consent) -> callback with code
+   initiate -> authorizeUrl host: accounts.google.com, has state: 1
+   callback -> HTTP 302 redirect=http://localhost:5093/backend/profile?oauth=connected&provider=gmail&channelId=396cff08-be26-4191-bfc3-91824f83c001
+channel 396cff08-be26-4191-bfc3-91824f83c001 (user_id set: t, credentials_ref set: t)
+   poll interval set to 10s (DB)
+   per-user credentials row: channel_gmail user_scoped=true len=831
+{"tenant_id":"b7a9c9ff-6088-40c9-a28c-9b5e03b60a61","vaultKeyExists":true,"credentials":{"stored":"ENVELOPE","opensWith":"vault","ciphertextPrefix":"DOmDUed+tBsAvrPV","innerOpensWith":"vault","innerFields":["accessToken","refreshToken","expiresAt","scopes","email","userId"]}}
+## scheduler + workers (separate processes, preload in each)
+sched pid 7312
+tick pid 7318
+poll pid 7324
+## baseline (Vault up): fake mail gmail-base
+{"id":"gm-gmail-base-161823","historyId":1001}
+   [15:18:31] channel status=connected last_error=null last_polled_at=null cursor=1000  gmail msgs=0
+   [15:18:36] channel status=connected last_error=null last_polled_at=15:18:36 cursor=1001  gmail msgs=1
+
+## OUTAGE: restart tick+poll workers (tenant B cold), add gmail-outage mail, pause Vault
+tick (7318) stopped
+poll (7324) stopped
+tick pid 7588
+poll pid 7594
+{"id":"gm-gmail-outage-161823","historyId":1002}
+## Vault paused at 15:18:46
+   [15:18:46] channel status=connected last_error=null last_polled_at=15:18:36 cursor=1001  gmail msgs=1
+   [15:19:01] channel status=connected last_error=null last_polled_at=15:18:36 cursor=1001  gmail msgs=1
+   [15:19:16] channel status=connected last_error=null last_polled_at=15:18:36 cursor=1001  gmail msgs=1
+   [15:19:32] channel status=connected last_error=null last_polled_at=15:18:36 cursor=1001  gmail msgs=1
+   [15:19:47] channel status=connected last_error=credentials_unavailable last_polled_at=15:18:36 cursor=1001  gmail msgs=1
+   [15:20:02] channel status=connected last_error=credentials_unavailable last_polled_at=15:18:36 cursor=1001  gmail msgs=1
+   [15:20:17] channel status=connected last_error=credentials_unavailable last_polled_at=15:18:36 cursor=1001  gmail msgs=1
+   [15:20:32] channel status=connected last_error=credentials_unavailable last_polled_at=15:18:36 cursor=1001  gmail msgs=1
+## fake Google Gmail API calls during the outage (method path): 0
+## worker log lines during the outage (warn/error, distinct msg+reason)
+  worker-S11g-poll.log:
+   2     channel credentials unavailable; skipping poll | reason=no-dek | 396cff08-be26-4191-bfc3-91824f83c001
+   2     Vault read error | reason=VaultRequestTimeoutError | 
+  worker-S11g-poll-tick.log:
+
+## RECOVERY: Vault unpaused at 15:20:47; same scheduler/tick/poll pids 7312 7588 7594
+   [15:21:49] channel status=connected last_error=null last_polled_at=15:21:45 cursor=1002  gmail msgs=2
+## ingested messages:
+gmail-base-161823@qa.local|15:18:35
+gmail-outage-161823@qa.local|15:21:45
+## processes alive: 7312 7588 7594 
+sched (7312) stopped
+tick (7588) stopped
+poll (7594) stopped
+fake google stopped

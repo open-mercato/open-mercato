@@ -1,0 +1,91 @@
+=== sched start 2026-12-06T15:18:31Z profile=vault-fallback args=scheduler start
+{"level":40,"time":1796570315166,"pid":7336,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+◇ injected env (0) from .env // tip: ⌘ enable debugging { debug: true }
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running scheduler:start 
+Tenant data encryption: KMS mode vault+env-fallback
+Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+🚀 Starting scheduler (strategy: local)...
+
+{"level":40,"time":1796570315167,"pid":7336,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":30,"time":1796570315286,"pid":7336,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+{"level":30,"time":1796570315294,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","pollIntervalMs":5000,"msg":"Starting polling engine"}
+{"level":40,"time":1796570315294,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","msg":"Local scheduler strategy provides no cross-process protection: duplicate prevention is in-process only, so a second process polling the same database will execute the same due schedule. Run exactly one process with QUEUE_STRATEGY=local, or use the async strategy for distributed locking."}
+{"level":30,"time":1796570315327,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","count":8,"msg":"Found due schedules"}
+{"level":30,"time":1796570315330,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"d943df72-679e-e6bd-0b56-b5abf08ed55c","scheduleName":"Cart release-stale-locks sweep","msg":"Executing schedule"}
+{"level":30,"time":1796570315335,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"d943df72-679e-e6bd-0b56-b5abf08ed55c","targetQueue":"cart-release-stale-locks","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570315344,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"d943df72-679e-e6bd-0b56-b5abf08ed55c","scheduleName":"Cart release-stale-locks sweep","msg":"Schedule completed"}
+{"level":30,"time":1796570315346,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"24558719-0034-e05a-73c6-5bb27cade581","scheduleName":"AI pending-action cleanup","msg":"Executing schedule"}
+{"level":30,"time":1796570315347,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"24558719-0034-e05a-73c6-5bb27cade581","targetQueue":"ai-pending-action-cleanup","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570315352,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"24558719-0034-e05a-73c6-5bb27cade581","scheduleName":"AI pending-action cleanup","msg":"Schedule completed"}
+{"level":30,"time":1796570315354,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"e0eabfc6-5774-5ccf-a4b6-70f57a928edd","scheduleName":"Autopay payment status reconciliation","msg":"Executing schedule"}
+{"level":30,"time":1796570315357,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"e0eabfc6-5774-5ccf-a4b6-70f57a928edd","targetQueue":"gateway-autopay-status-poller","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570315363,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"e0eabfc6-5774-5ccf-a4b6-70f57a928edd","scheduleName":"Autopay payment status reconciliation","msg":"Schedule completed"}
+{"level":30,"time":1796570315364,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5e9ef5fc-1f4d-5b3d-8b58-8e1a5a4d1001","scheduleName":"Custom domain — DNS auto-verification","msg":"Executing schedule"}
+{"level":30,"time":1796570315366,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5e9ef5fc-1f4d-5b3d-8b58-8e1a5a4d1001","targetQueue":"domain-verification","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570315371,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5e9ef5fc-1f4d-5b3d-8b58-8e1a5a4d1001","scheduleName":"Custom domain — DNS auto-verification","msg":"Schedule completed"}
+{"level":30,"time":1796570315373,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"dd85e1d5-7dd0-01ca-1a14-4d829653444c","scheduleName":"Todo bulk-complete outbox dispatch","msg":"Executing schedule"}
+{"level":30,"time":1796570315374,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"dd85e1d5-7dd0-01ca-1a14-4d829653444c","targetQueue":"example-todos-bulk-dispatch","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570315378,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"dd85e1d5-7dd0-01ca-1a14-4d829653444c","scheduleName":"Todo bulk-complete outbox dispatch","msg":"Schedule completed"}
+{"level":30,"time":1796570315379,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5d11b9cd-7953-5f0d-a5e1-39a82af011a1","scheduleName":"CrudForm extension delivery sweep","msg":"Executing schedule"}
+{"level":30,"time":1796570315380,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5d11b9cd-7953-5f0d-a5e1-39a82af011a1","targetQueue":"crud-form-section-outbox-sweep","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570315384,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5d11b9cd-7953-5f0d-a5e1-39a82af011a1","scheduleName":"CrudForm extension delivery sweep","msg":"Schedule completed"}
+{"level":30,"time":1796570315386,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"af6746f5-cd75-207f-db9f-80befdafab9e","scheduleName":"Communication channels poll tick","msg":"Executing schedule"}
+{"level":30,"time":1796570315386,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"af6746f5-cd75-207f-db9f-80befdafab9e","targetQueue":"communication-channels-poll-tick","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570315391,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"af6746f5-cd75-207f-db9f-80befdafab9e","scheduleName":"Communication channels poll tick","msg":"Schedule completed"}
+{"level":30,"time":1796570315392,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7922c7cd-7748-4c67-94ca-2e9a285e7cba","scheduleName":"Communication channels poll tick","msg":"Executing schedule"}
+{"level":30,"time":1796570315394,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7922c7cd-7748-4c67-94ca-2e9a285e7cba","targetQueue":"communication-channels-poll-tick","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570315398,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7922c7cd-7748-4c67-94ca-2e9a285e7cba","scheduleName":"Communication channels poll tick","msg":"Schedule completed"}
+✓ Local scheduler started (polling every 5 seconds)
+Press Ctrl+C to stop.
+
+💡 Tip: For production, use QUEUE_STRATEGY=async with Redis.
+
+{"level":30,"time":1796570315399,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","msg":"Polling engine started"}
+{"level":30,"time":1796570340415,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","count":1,"msg":"Found due schedules"}
+{"level":30,"time":1796570340439,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"16fd7117-cdf5-3a0b-6828-d8e3e6a1a666","scheduleName":"Push delivery stuck-row reclaim","msg":"Executing schedule"}
+{"level":30,"time":1796570340451,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"16fd7117-cdf5-3a0b-6828-d8e3e6a1a666","targetQueue":"push-stuck-reclaim","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570340467,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"16fd7117-cdf5-3a0b-6828-d8e3e6a1a666","scheduleName":"Push delivery stuck-row reclaim","msg":"Schedule completed"}
+{"level":30,"time":1796570375427,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","count":3,"msg":"Found due schedules"}
+{"level":30,"time":1796570375450,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5d11b9cd-7953-5f0d-a5e1-39a82af011a1","scheduleName":"CrudForm extension delivery sweep","msg":"Executing schedule"}
+{"level":30,"time":1796570375464,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5d11b9cd-7953-5f0d-a5e1-39a82af011a1","targetQueue":"crud-form-section-outbox-sweep","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570375480,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5d11b9cd-7953-5f0d-a5e1-39a82af011a1","scheduleName":"CrudForm extension delivery sweep","msg":"Schedule completed"}
+{"level":30,"time":1796570375484,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"af6746f5-cd75-207f-db9f-80befdafab9e","scheduleName":"Communication channels poll tick","msg":"Executing schedule"}
+{"level":30,"time":1796570375492,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"af6746f5-cd75-207f-db9f-80befdafab9e","targetQueue":"communication-channels-poll-tick","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570375506,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"af6746f5-cd75-207f-db9f-80befdafab9e","scheduleName":"Communication channels poll tick","msg":"Schedule completed"}
+{"level":30,"time":1796570375512,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7922c7cd-7748-4c67-94ca-2e9a285e7cba","scheduleName":"Communication channels poll tick","msg":"Executing schedule"}
+{"level":30,"time":1796570375521,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7922c7cd-7748-4c67-94ca-2e9a285e7cba","targetQueue":"communication-channels-poll-tick","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570375534,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7922c7cd-7748-4c67-94ca-2e9a285e7cba","scheduleName":"Communication channels poll tick","msg":"Schedule completed"}
+{"level":30,"time":1796570440439,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","count":3,"msg":"Found due schedules"}
+{"level":30,"time":1796570440455,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5d11b9cd-7953-5f0d-a5e1-39a82af011a1","scheduleName":"CrudForm extension delivery sweep","msg":"Executing schedule"}
+{"level":30,"time":1796570440464,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5d11b9cd-7953-5f0d-a5e1-39a82af011a1","targetQueue":"crud-form-section-outbox-sweep","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570440481,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5d11b9cd-7953-5f0d-a5e1-39a82af011a1","scheduleName":"CrudForm extension delivery sweep","msg":"Schedule completed"}
+{"level":30,"time":1796570440485,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"af6746f5-cd75-207f-db9f-80befdafab9e","scheduleName":"Communication channels poll tick","msg":"Executing schedule"}
+{"level":30,"time":1796570440490,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"af6746f5-cd75-207f-db9f-80befdafab9e","targetQueue":"communication-channels-poll-tick","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570440499,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"af6746f5-cd75-207f-db9f-80befdafab9e","scheduleName":"Communication channels poll tick","msg":"Schedule completed"}
+{"level":30,"time":1796570440503,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7922c7cd-7748-4c67-94ca-2e9a285e7cba","scheduleName":"Communication channels poll tick","msg":"Executing schedule"}
+{"level":30,"time":1796570440514,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7922c7cd-7748-4c67-94ca-2e9a285e7cba","targetQueue":"communication-channels-poll-tick","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570440520,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7922c7cd-7748-4c67-94ca-2e9a285e7cba","scheduleName":"Communication channels poll tick","msg":"Schedule completed"}
+{"level":30,"time":1796570465438,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","count":1,"msg":"Found due schedules"}
+{"level":30,"time":1796570465456,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"16fd7117-cdf5-3a0b-6828-d8e3e6a1a666","scheduleName":"Push delivery stuck-row reclaim","msg":"Executing schedule"}
+{"level":30,"time":1796570465468,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"16fd7117-cdf5-3a0b-6828-d8e3e6a1a666","targetQueue":"push-stuck-reclaim","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570465480,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"16fd7117-cdf5-3a0b-6828-d8e3e6a1a666","scheduleName":"Push delivery stuck-row reclaim","msg":"Schedule completed"}
+{"level":30,"time":1796570505452,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","count":3,"msg":"Found due schedules"}
+{"level":30,"time":1796570505471,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5d11b9cd-7953-5f0d-a5e1-39a82af011a1","scheduleName":"CrudForm extension delivery sweep","msg":"Executing schedule"}
+{"level":30,"time":1796570505482,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5d11b9cd-7953-5f0d-a5e1-39a82af011a1","targetQueue":"crud-form-section-outbox-sweep","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570505496,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"5d11b9cd-7953-5f0d-a5e1-39a82af011a1","scheduleName":"CrudForm extension delivery sweep","msg":"Schedule completed"}
+{"level":30,"time":1796570505501,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"af6746f5-cd75-207f-db9f-80befdafab9e","scheduleName":"Communication channels poll tick","msg":"Executing schedule"}
+{"level":30,"time":1796570505509,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"af6746f5-cd75-207f-db9f-80befdafab9e","targetQueue":"communication-channels-poll-tick","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570505524,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"af6746f5-cd75-207f-db9f-80befdafab9e","scheduleName":"Communication channels poll tick","msg":"Schedule completed"}
+{"level":30,"time":1796570505530,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7922c7cd-7748-4c67-94ca-2e9a285e7cba","scheduleName":"Communication channels poll tick","msg":"Executing schedule"}
+{"level":30,"time":1796570505537,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7922c7cd-7748-4c67-94ca-2e9a285e7cba","targetQueue":"communication-channels-poll-tick","msg":"Enqueued job to target queue"}
+{"level":30,"time":1796570505545,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","scheduleId":"7922c7cd-7748-4c67-94ca-2e9a285e7cba","scheduleName":"Communication channels poll tick","msg":"Schedule completed"}
+
+📛 Shutting down...
+{"level":30,"time":1796570509388,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","msg":"Stopping polling engine"}
+✓ Stopped
+{"level":30,"time":1796570509389,"pid":7336,"hostname":"kromas.local","name":"scheduler","component":"local","msg":"Polling engine stopped"}

@@ -1,0 +1,49 @@
+# P3-S11 real IMAP poll path, head 4344ca651a, user channel (mailbox b-inbox@qa.local, route connect/credentials)
+up after 7s pid 95203
+## poll-tick schedule row for tenant B (copy of tenant A's module row; B was created by the auth setup CLI, which registered none)
+7922c7cd-7748-4c67-94ca-2e9a285e7cba|10s
+INSERT 0 1
+## connect IMAP channel for B (GreenMail auth disabled: any password)
+HTTP 201 retry-after=none time=0.386166s  [POST /api/communication_channels/channels/connect/credentials as b at 15:14:15]
+{"channelId":"fbcc7e72-6c93-4dcd-80bb-0ac01886be10","externalIdentifier":"b-inbox@qa.local"}
+   ciphertext-like tokens in body: 0
+channel fbcc7e72-6c93-4dcd-80bb-0ac01886be10
+## scheduler + workers (separate processes)
+sched pid 95383
+tick pid 95389
+poll pid 95395
+## baseline (Vault up): mail imap-base-1, no manual poll
+sent imap-base-user-161407
+   [15:14:16] channel status=connected last_error=null last_polled_at=null  imap msgs=0  dead_letters(B)=0
+   [15:14:21] channel status=connected last_error=null last_polled_at=15:14:20  imap msgs=1  dead_letters(B)=0
+
+## OUTAGE: restart both workers (tenant B cold in them), send imap-outage-2, pause Vault; no manual poll
+tick (95389) stopped
+poll (95395) stopped
+tick pid 95510
+poll pid 95516
+sent imap-outage-user-161407
+## Vault paused at 15:14:31
+   [15:14:31] channel status=connected last_error=null last_polled_at=15:14:20  imap msgs=1  dead_letters(B)=0
+   [15:14:46] channel status=connected last_error=null last_polled_at=15:14:20  imap msgs=1  dead_letters(B)=0
+   [15:15:02] channel status=connected last_error=null last_polled_at=15:14:20  imap msgs=1  dead_letters(B)=0
+   [15:15:17] channel status=connected last_error=null last_polled_at=15:14:20  imap msgs=1  dead_letters(B)=0
+   [15:15:32] channel status=connected last_error=credentials_unavailable last_polled_at=15:14:20  imap msgs=1  dead_letters(B)=0
+   [15:15:47] channel status=connected last_error=credentials_unavailable last_polled_at=15:14:20  imap msgs=1  dead_letters(B)=0
+   [15:16:02] channel status=connected last_error=credentials_unavailable last_polled_at=15:14:20  imap msgs=1  dead_letters(B)=0
+   [15:16:18] channel status=connected last_error=credentials_unavailable last_polled_at=15:14:20  imap msgs=1  dead_letters(B)=0
+## worker log lines during the outage (warn/error, distinct msg+reason)
+  worker-S11-poll.log:
+   2     channel credentials unavailable; skipping poll | reason=no-dek | fbcc7e72-6c93-4dcd-80bb-0ac01886be10
+   2     Vault read error | reason=VaultRequestTimeoutError | 
+  worker-S11-poll-tick.log:
+
+## RECOVERY: Vault unpaused at 15:16:33; same scheduler/tick/poll pids 95383 95510 95516; no manual poll
+   [15:17:34] channel status=connected last_error=null last_polled_at=15:17:30  imap msgs=2  dead_letters(B)=0
+## ingested messages:
+imap-base-user-161407@qa.local|15:14:20
+imap-outage-user-161407@qa.local|15:17:30
+## processes alive: 95383 95510 95516 
+sched (95383) stopped
+tick (95510) stopped
+poll (95516) stopped

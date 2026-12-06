@@ -1,0 +1,51 @@
+=== poll start 2026-12-06T15:18:31Z profile=vault-fallback args=queue worker communication-channels-poll
+{"level":40,"time":1796570315180,"pid":7338,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+◇ injected env (0) from .env // tip: ⌘ multiple files { path: ['.env.local', '.env'] }
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running queue:worker communication-channels-poll
+[worker] DB connection budget: 20 (pool max 20); requested Σconcurrency 10, effective 10
+[worker] Found 1 worker(s) for queue "communication-channels-poll"
+{"level":40,"time":1796570315181,"pid":7338,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":30,"time":1796570315185,"pid":7338,"hostname":"kromas.local","name":"queue","component":"worker","queueName":"communication-channels-poll","strategy":"local","msg":"Starting worker for queue"}
+{"level":30,"time":1796570315188,"pid":7338,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll","concurrency":10,"msg":"Worker started"}
+{"level":30,"time":1796570315188,"pid":7338,"hostname":"kromas.local","name":"queue","component":"worker","concurrency":10,"msg":"Worker running"}
+{"level":30,"time":1796570315188,"pid":7338,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Press Ctrl+C to stop"}
+Tenant data encryption: KMS mode vault+env-fallback
+Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+{"level":30,"time":1796570315688,"pid":7338,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+{"level":30,"time":1796570315856,"pid":7338,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll","jobId":"5a9cc4ef-fa2b-4776-a24e-89b4ae0f9746","msg":"Job completed"}
+{"level":30,"time":1796570316005,"pid":7338,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll","jobId":"c1628479-74be-49c7-9a7f-212c802c57e8","msg":"Job completed"}
+{"level":30,"time":1796570316471,"pid":7338,"hostname":"kromas.local","name":"queue","component":"worker","signal":"SIGTERM","msg":"Received signal, shutting down gracefully"}
+{"level":30,"time":1796570316471,"pid":7338,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Worker closed successfully"}
+=== poll start 2026-12-06T15:18:38Z profile=vault-fallback args=queue worker communication-channels-poll
+{"level":40,"time":1796570322472,"pid":7601,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+◇ injected env (0) from .env // tip: ◈ encrypted .env [www.dotenvx.com]
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running queue:worker communication-channels-poll
+[worker] DB connection budget: 20 (pool max 20); requested Σconcurrency 10, effective 10
+[worker] Found 1 worker(s) for queue "communication-channels-poll"
+{"level":40,"time":1796570322473,"pid":7601,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":30,"time":1796570322476,"pid":7601,"hostname":"kromas.local","name":"queue","component":"worker","queueName":"communication-channels-poll","strategy":"local","msg":"Starting worker for queue"}
+{"level":30,"time":1796570322480,"pid":7601,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll","concurrency":10,"msg":"Worker started"}
+{"level":30,"time":1796570322480,"pid":7601,"hostname":"kromas.local","name":"queue","component":"worker","concurrency":10,"msg":"Worker running"}
+{"level":30,"time":1796570322480,"pid":7601,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Press Ctrl+C to stop"}
+Tenant data encryption: KMS mode vault+env-fallback
+Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+{"level":30,"time":1796570375894,"pid":7601,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+{"level":40,"time":1796570376947,"pid":7601,"hostname":"kromas.local","name":"shared","component":"kms","path":"secret/data/tenant_key_b7a9c9ff-6088-40c9-a28c-9b5e03b60a61","err":{"type":"VaultRequestTimeoutError","message":"Vault request timed out after 1000ms","stack":"FetchTimeoutError: Vault request timed out after 1000ms","name":"FetchTimeoutError"},"timeoutMs":1000,"msg":"Vault read error"}
+{"level":40,"time":1796570377041,"pid":7601,"hostname":"kromas.local","name":"communication_channels","component":"poll-channel","channelId":"396cff08-be26-4191-bfc3-91824f83c001","reason":"no-dek","msg":"channel credentials unavailable; skipping poll"}
+{"level":30,"time":1796570377052,"pid":7601,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll","jobId":"bfe78e01-c21b-4874-91a7-fb98440ecbbb","msg":"Job completed"}
+{"level":40,"time":1796570441580,"pid":7601,"hostname":"kromas.local","name":"shared","component":"kms","path":"secret/data/tenant_key_b7a9c9ff-6088-40c9-a28c-9b5e03b60a61","err":{"type":"VaultRequestTimeoutError","message":"Vault request timed out after 1000ms","stack":"FetchTimeoutError: Vault request timed out after 1000ms","name":"FetchTimeoutError"},"timeoutMs":1000,"msg":"Vault read error"}
+{"level":40,"time":1796570441582,"pid":7601,"hostname":"kromas.local","name":"communication_channels","component":"poll-channel","channelId":"396cff08-be26-4191-bfc3-91824f83c001","reason":"no-dek","msg":"channel credentials unavailable; skipping poll"}
+{"level":30,"time":1796570441600,"pid":7601,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll","jobId":"e6412bc6-c48f-45dd-8fd6-dd363fdbceb5","msg":"Job completed"}
+{"level":30,"time":1796570505810,"pid":7601,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll","jobId":"f4aacca5-0b71-4246-85ee-8d03b35997c0","msg":"Job completed"}
+{"level":30,"time":1796570509398,"pid":7601,"hostname":"kromas.local","name":"queue","component":"worker","signal":"SIGTERM","msg":"Received signal, shutting down gracefully"}
+{"level":30,"time":1796570509399,"pid":7601,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Worker closed successfully"}
