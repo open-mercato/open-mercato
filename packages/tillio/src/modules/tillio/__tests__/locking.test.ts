@@ -14,18 +14,19 @@ function fakeEntityManager(order: string[]): { em: EntityManager; tx: FakeTransa
   const tx: FakeTransaction = {
     execute: jest.fn(async () => {
       order.push('lock')
-      return []
+      return [{ locked: true }]
     }),
     getConnection: jest.fn(() => ({ execute: connectionExecute })),
   }
-  const em = {
+  const lockEm = {
     transactional: jest.fn(async (callback: (transaction: FakeTransaction) => Promise<unknown>) => {
       order.push('begin')
       const result = await callback(tx)
       order.push('commit')
       return result
     }),
-  } as unknown as EntityManager
+  }
+  const em = { fork: () => lockEm } as unknown as EntityManager
   return { em, tx }
 }
 
@@ -41,9 +42,29 @@ describe('createTillioLock', () => {
     })
 
     expect(result).toBe('done')
-    expect(tx.execute).toHaveBeenCalledWith('select pg_advisory_xact_lock(hashtext(?::text))', ['tillio:pull:tn:org'])
+    expect(tx.execute).toHaveBeenCalledWith('select pg_try_advisory_xact_lock(hashtext(?::text)) as locked', ['tillio:pull:tn:org'])
     expect(tx.getConnection).not.toHaveBeenCalled()
     expect(order).toEqual(['begin', 'lock', 'run', 'commit'])
+  })
+
+  it('ends the failed probe transaction without running the callback when the wait expires', async () => {
+    const order: string[] = []
+    const { em, tx } = fakeEntityManager(order)
+    const callback = jest.fn()
+    const clock = jest.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValueOnce(15_000)
+    tx.execute.mockImplementationOnce(async () => {
+      order.push('lock')
+      return [{ locked: false }]
+    })
+
+    try {
+      await expect(createTillioLock(em, 'tillio:operators:tn:org')(callback))
+        .rejects.toThrow('[internal] Tillio advisory lock wait deadline exceeded')
+      expect(callback).not.toHaveBeenCalled()
+      expect(order).toEqual(['begin', 'lock', 'commit'])
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it('propagates a failure from the critical section so the transaction rolls back and releases the lock', async () => {
