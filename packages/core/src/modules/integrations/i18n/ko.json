@@ -4,7 +4,6 @@
   "integrations.bundle.sharedCredentials": "공유 자격 증명",
   "integrations.bundle.title": "번들",
   "integrations.credentials.errors.destinationChanged": "연결 대상을 변경한 후 저장된 비밀 정보를 다시 입력하세요.",
-  "integrations.credentials.errors.encryptionUnavailable": "통합 자격 증명 암호화를 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
   "integrations.credentials.errors.sealedWhileDisabled": "저장된 자격 증명은 암호화되어 있지만 현재 암호화가 꺼져 있습니다. 시스템 운영자에게 다시 켜 달라고 요청하세요. 다시 입력하면 암호화되지 않은 상태로 저장됩니다.",
   "integrations.credentials.errors.unavailable": "지금은 통합 자격 증명을 읽거나 저장할 수 없습니다. 나중에 다시 시도하세요.",
   "integrations.credentials.errors.undecryptable": "저장된 자격 증명을 사용 가능한 암호화 키로 더 이상 열 수 없습니다. 모든 비밀 정보를 다시 입력하고 전체를 저장하세요.",

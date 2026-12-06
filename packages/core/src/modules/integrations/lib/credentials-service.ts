@@ -170,6 +170,9 @@ type EncryptionMapCacheInvalidator = Pick<TenantDataEncryptionService, 'invalida
 /**
  * The encryption service a credentials service is given: the map invalidator and, optionally, the
  * write-key resolver. With `requireWriteDek` present the credentials write key comes from it (D55).
+ * The optional `getHeldCurrentDek` is `@internal`: when present, credential reads count the current
+ * key the process holds in the service's process-wide key maps as in hand (D55); a replacement may
+ * omit it.
  */
 export type CredentialsEncryptionService = EncryptionMapCacheInvalidator
   & Partial<Pick<TenantDataEncryptionService, 'requireWriteDek' | 'getHeldCurrentDek'>>
