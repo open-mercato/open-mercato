@@ -421,6 +421,47 @@ describe('strict write resolver, Vault only', () => {
   })
 })
 
+describe('a Vault key the process got through a read (QA F7, D55)', () => {
+  it.each([true, false])(
+    'reads and writes during an outage after one warming read, one KmsService per request (fallback key: %s)',
+    async (fallback) => {
+      configureVault({ fallback })
+      process.env.VAULT_RECOVERY_COOLDOWN_MS = '30'
+      const vault = installVault()
+      const tenantId = `tenant-warmed-by-read-${fallback}`
+      const key = Buffer.alloc(32, 21).toString('base64')
+      vault.seed(tenantId, key)
+      const row = { secret: encryptWithAesGcm('vault value', key).value }
+      expect((await requestService().decryptEntityPayload(ENTITY_ID, row, tenantId)).secret).toBe('vault value')
+      vault.setMode('down')
+      for (let request = 0; request < 2; request += 1) {
+        const service = requestService()
+        const readKeys = await service.getReadDeks(tenantId)
+        expect(readKeys.map((dek) => decryptWithAesGcm(row.secret, dek.key)).filter(Boolean)).toEqual(['vault value'])
+        expect((await service.decryptEntityPayload(ENTITY_ID, row, tenantId)).secret).toBe('vault value')
+        expect((await service.requireWriteDek(tenantId))?.key).toBe(key)
+        await new Promise((resolve) => setTimeout(resolve, 40))
+      }
+      expect(vault.writes()).toBe(0)
+    },
+  )
+
+  it('never gives a derived-only tenant a write key, however it was read (D57, D63)', async () => {
+    configureVault()
+    const vault = installVault()
+    const tenantId = 'tenant-derived-only-warmed'
+    const derived = await derivedKeyFor(tenantId)
+    const row = { secret: encryptWithAesGcm('derived value', derived).value }
+    expect((await requestService().decryptEntityPayload(ENTITY_ID, row, tenantId)).secret).toBe('derived value')
+    vault.setMode('down')
+    const service = requestService()
+    expect((await service.decryptEntityPayload(ENTITY_ID, row, tenantId)).secret).toBe('derived value')
+    expect(service.getHeldCurrentDek(tenantId)).toBeNull()
+    await expect(service.requireWriteDek(tenantId)).rejects.toMatchObject({ status: 503 })
+    expect(vault.writes()).toBe(0)
+  })
+})
+
 describe('VAULT_ADDR without VAULT_TOKEN (D64, D69)', () => {
   const addressSentinel = 'http://sentinel-vault-host.internal:8200'
   const tokenSentinel = 'sentinel-token-value'
