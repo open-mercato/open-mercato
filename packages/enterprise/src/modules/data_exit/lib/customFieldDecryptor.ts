@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
+import { selectVisibleDefinitionWinner } from '@open-mercato/core/modules/entities/lib/definition-scope'
 import { createVisibleDefinitionScopeClause } from '@open-mercato/core/modules/entities/lib/definition-scope-where'
 import { TenantDataEncryptionError } from '@open-mercato/shared/lib/encryption/aes'
 import {
@@ -16,12 +17,6 @@ const CUSTOM_FIELD_VALUE = 'entities:custom_field_value'
 const CUSTOM_ENTITY_STORAGE = 'entities:custom_entity_storage'
 const DEFINITION_CACHE_LIMIT = 128
 
-function definitionPrecedence(definition: CustomFieldDef): number {
-  return (definition.isActive && definition.deletedAt == null ? 4 : 0)
-    + (definition.organizationId ? 2 : 0)
-    + (definition.tenantId ? 1 : 0)
-}
-
 function hasEncryptedDocumentField(value: unknown): boolean {
   return Array.isArray(value) ? value.some(isCustomEntityDocumentCiphertext) : isCustomEntityDocumentCiphertext(value)
 }
@@ -37,16 +32,15 @@ export function createCustomFieldDecryptor(
     const cached = definitions.get(cacheKey)
     if (cached) return cached
     const scope = { tenantId, organizationId }
-    const rows = await findWithDecryption(em, CustomFieldDef, {
+    const rows = await findWithDecryption<CustomFieldDef>(em, CustomFieldDef, {
       entityId,
       ...createVisibleDefinitionScopeClause(scope),
     }, { orderBy: { updatedAt: 'desc', id: 'asc' }, disableIdentityMap: true }, scope)
     const candidates = new Map<string, CustomFieldDef>()
     for (const definition of rows) {
       const current = candidates.get(definition.key)
-      if (!current || definitionPrecedence(definition) > definitionPrecedence(current)) {
-        candidates.set(definition.key, definition)
-      }
+      const winner = current ? selectVisibleDefinitionWinner([current, definition]) : definition
+      if (winner) candidates.set(definition.key, winner)
     }
     const fields = new Map(Array.from(candidates, ([key, definition]) => [
       key,

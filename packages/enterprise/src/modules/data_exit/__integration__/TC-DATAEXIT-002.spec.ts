@@ -7,8 +7,6 @@ import { login } from '@open-mercato/core/helpers/integration/auth'
  * data_exit grants only superadmin by default.
  */
 test.describe('TC-DATAEXIT-002: data exit is superadmin-only by default', () => {
-  test.describe.configure({ timeout: 120_000 })
-
   test('admin gets 403 from the API and does not see the settings entry', async ({ page, request }) => {
     const token = await getAuthToken(request, 'admin')
     const list = await apiRequest(request, 'GET', '/api/data_exit/runs', { token })

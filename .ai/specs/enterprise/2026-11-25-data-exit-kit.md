@@ -156,7 +156,7 @@ last part additionally:
 
 ### Resume
 
-- Checkpoint = at part seal: `data_exit_parts` row (seq, storage key, size, sha256) + each item's `cursor` and counters as of the seal, written in one transaction after the upload is confirmed.
+- Checkpoint = at part seal: `data_exit_parts` row (seq, storage key, size, sha256) + each item's `cursor` and counters as of the seal, written in one transaction after the upload is confirmed. The executor flushes a strategy’s buffered records before switching output files so the persisted cursor cannot advance beyond entries in a sealed part.
 - On restart (`attempts` > 1, or `POST …/resume`): delete the unsealed local part, reload item cursors from the last sealed checkpoint, continue with part `seq + 1`. The file-dedupe set is not separate state: it is rebuilt from `data_exit_part_files` (attachment ids written per sealed part), so resume neither duplicates nor misses files. At most one part of work (≤ `partSizeBytes`) is redone after a crash. Strategy cursors must be deterministic (a strategy that cannot resume returns `cursor: null` and restarts its item; the manifest records `restartedItems`).
 - A run failing 3 times becomes `failed` with a resumable flag; operator resume is explicit.
 
@@ -303,7 +303,13 @@ Clickable prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index
 
 ### Phase 4 — API & UI
 1. Routes with zod/openApi/guards; download route with audit log.
-2. Pages (list, new with dry run, detail) + i18n; Playwright integration tests: TC-DATAEXIT-001 superadmin creates org-scope encrypted run and downloads part; TC-DATAEXIT-002 admin without feature gets 403 and no menu; TC-DATAEXIT-003 dry run shows per-module counts; TC-DATAEXIT-004 plain mode requires `export_plain`; TC-DATAEXIT-005 cancel and resume. Fixtures created via API, cleaned up in teardown.
+2. Pages (list, new with dry run, detail) and i18n. Playwright coverage uses independent organization fixtures and removes export runs and archive parts during teardown.
+   - TC-DATAEXIT-001 verifies scoped dictionary rows and attachments in the downloaded ZIP.
+   - TC-DATAEXIT-002 verifies API and menu access for a user without the export features.
+   - TC-DATAEXIT-003 verifies dry-run totals and organization selection after switching tenants.
+   - TC-DATAEXIT-004 verifies encrypted-only access for a scoped exporter and refusal of foreign run detail, download, resume, and cancel.
+   - TC-DATAEXIT-005 exercises cancellation and resume.
+   - TC-DATAEXIT-006 compares stored encrypted custom-field values with the values in plain exports.
 
 ### Phase 5 — Module strategies & docs
 1. `entities`, `sales`, `attachments`, `audit_logs`, `query_index` declarations with tests.
@@ -324,3 +330,7 @@ Clickable prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index
 ### 2026-11-25
 - Initial spec (autonomous, `om-auto-write-spec`).
 - Scope review: org-scope rules for unmapped/child tables, record-level access on run routes, dedupe state in checkpoints, 48 h plain retention, subject hooks moved to companion spec.
+
+## Changelog
+
+- 2026-12-06 — Clarified strategy cursor persistence across output files and expanded the integration coverage for export scope, tenant selection, and custom-field encryption.

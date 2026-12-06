@@ -1,60 +1,52 @@
 import { expect, test } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
-import { cancelIfActive, createRun, futureIso, getRunDetail, runAction, tokenOrganizationId } from './helpers/dataExit'
+import { attachRequestCost, cleanupRun, createRun, futureIso, getRunDetail, runAction, createExportOrganization, removeFixtures } from './helpers/dataExit'
 
-/**
- * TC-DATAEXIT-005: cancel and resume a data exit.
- */
-test.describe('TC-DATAEXIT-005: cancel and resume', () => {
-  test.describe.configure({ timeout: 120_000 })
+export const integrationMeta = { dependsOnModules: ['dictionaries'] }
 
-  test('a scheduled run is cancelled, resumed, refused while active and cancelled from the detail page', async ({ page, request }) => {
-    const token = await getAuthToken(request, 'superadmin')
-    const organizationId = tokenOrganizationId(token)
-    let runId: string | null = null
-    try {
-      const created = await createRun(request, token, {
-        organizationId,
-        includeFiles: false,
-        moduleIds: ['dictionaries'],
-        scheduledFor: futureIso(),
-      })
-      expect(created.status).toBe(202)
-      runId = created.body?.runId ?? null
-      expect(runId).toBeTruthy()
+test('TC-DATAEXIT-005: cancels a scheduled run in the detail page and resumes it through the API', async ({ page, request }, testInfo) => {
+  const token = await getAuthToken(request, 'superadmin')
+  const organization = await createExportOrganization(request, token)
+  const cleanup: Array<() => Promise<unknown>> = [organization.remove]
+  const input = {
+    organizationId: organization.id,
+    includeFiles: false,
+    moduleIds: ['dictionaries'],
+    scheduledFor: futureIso(),
+  }
+  try {
+    const created = await createRun(request, token, input)
+    const runId = created.body?.runId
+    if (runId) cleanup.unshift(() => cleanupRun(request, token, runId))
+    expect(created.status).toBe(202)
+    if (!runId) throw new Error('[internal] Expected a data exit run ID')
 
-      const duplicate = await createRun(request, token, { organizationId, scheduledFor: futureIso() })
-      expect(duplicate.status).toBe(409)
-      expect(duplicate.body?.code).toBe('run_limit')
+    const duplicate = await createRun(request, token, input)
+    const duplicateId = duplicate.body?.runId
+    if (duplicateId && duplicateId !== runId) cleanup.unshift(() => cleanupRun(request, token, duplicateId))
+    expect(duplicate.status).toBe(409)
+    expect(duplicate.body?.code).toBe('run_limit')
 
-      const cancelled = await runAction(request, token, runId as string, 'cancel')
-      expect(cancelled.status).toBe(200)
-      expect(cancelled.body?.status).toBe('cancelled')
-      expect((await getRunDetail(request, token, runId as string)).body?.run.resumable).toBe(true)
+    await login(page, 'superadmin')
+    await page.goto(`/backend/config/data-exit/${runId}`, { waitUntil: 'domcontentloaded' })
+    await page.getByTestId('data-exit-cancel').click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel data exit' }).click()
+    await expect.poll(async () => (await getRunDetail(request, token, runId)).body?.run)
+      .toMatchObject({ status: 'cancelled', resumable: true })
 
-      const cancelAgain = await runAction(request, token, runId as string, 'cancel')
-      expect(cancelAgain.status).toBe(200)
+    const cancelAgain = await runAction(request, token, runId, 'cancel')
+    expect(cancelAgain.status).toBe(200)
+    await attachRequestCost(testInfo, cancelAgain.response, 'cancel')
 
-      const resumed = await runAction(request, token, runId as string, 'resume')
-      expect(resumed.status).toBe(200)
-      expect(resumed.body?.status).toBe('queued')
+    const resumed = await runAction(request, token, runId, 'resume')
+    expect(resumed.status).toBe(200)
+    expect(resumed.body?.status).toBe('queued')
+    await attachRequestCost(testInfo, resumed.response, 'resume')
 
-      const resumeAgain = await runAction(request, token, runId as string, 'resume')
-      expect(resumeAgain.status).toBe(409)
-
-      await login(page, 'superadmin')
-      await page.goto(`/backend/config/data-exit/${runId}`, { waitUntil: 'domcontentloaded' })
-      const status = (await getRunDetail(request, token, runId as string)).body?.run.status
-      if (status === 'queued' || status === 'running') {
-        await page.getByTestId('data-exit-cancel').click()
-        await page.getByRole('button', { name: 'Cancel data exit' }).last().click()
-        await expect
-          .poll(async () => (await getRunDetail(request, token, runId as string)).body?.run.status, { timeout: 60_000 })
-          .toMatch(/^(cancelled|completed)$/)
-      }
-    } finally {
-      await cancelIfActive(request, token, runId)
-    }
-  })
+    const resumeAgain = await runAction(request, token, runId, 'resume')
+    expect(resumeAgain.status).toBe(409)
+  } finally {
+    await removeFixtures(cleanup)
+  }
 })
