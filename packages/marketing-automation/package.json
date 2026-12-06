@@ -63,9 +63,11 @@
     "./*/*/*/*/*/*.json": "./src/*/*/*/*/*/*.json"
   },
   "dependencies": {
+    "@dagrejs/dagre": "^3.0.0",
     "@open-mercato/events": "workspace:*",
     "@open-mercato/queue": "workspace:*",
-    "@open-mercato/telemetry": "workspace:*"
+    "@open-mercato/telemetry": "workspace:*",
+    "@xyflow/react": "^12.11.5"
   },
   "peerDependencies": {
     "@mikro-orm/core": "^7.1.14",
