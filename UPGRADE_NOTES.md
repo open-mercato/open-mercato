@@ -113,6 +113,21 @@ The audit-log services gain scoped read methods that require a branded `ReadScop
 - **Apps that replace the services in DI.** The three audit-log routes, the customers deal stage fallback and the warranty replacement-order undo check read through a bridge (`@open-mercato/core/modules/audit_logs/lib/readScopeBridge`). A registered `actionLogService` / `accessLogService` without `listScoped` keeps working: the bridge maps the scope onto the deprecated `list` (an empty page for `none`) and logs one warning per process. Add `listScoped` / `countScoped` before `list` is removed. Sales document history still calls the deprecated `list`.
 - **Apps that subclass the services.** A subclass that overrides `list` without overriding `listScoped` keeps its override: the bridge detects it, calls `list` and logs one warning per process. The same holds for an `ActionLogService` subclass that overrides only `count`: the deprecated `list` still takes its total from `this.count(...)`. `ActionLogService.listByCorrelationKeys` keeps calling `list` when `list` or `count` is overridden. Move that logic to `listScoped` / `countScoped` before the removal.
 
+## Outlook contacts import for Microsoft 365 (opt-in)
+
+`channel-ms365` can import selected Outlook contacts into the CRM (people, optionally linked to companies matched by email domain). It is off by default; with the switch off, the OAuth scopes requested on connect are unchanged.
+
+To enable it:
+
+1. Add the delegated Microsoft Graph permission `Contacts.Read` to the Entra app registration (grant admin consent again if user consent is blocked).
+2. Turn on **Enable Outlook contacts import** in **Integrations → Microsoft 365 → Credentials**.
+3. Run `yarn mercato auth sync-role-acls` so existing tenants' default roles receive `channel_ms365.contacts.import`.
+4. Users who connected a mailbox before the switch reconnect it once to grant `Contacts.Read`.
+
+The Phase 2 migration adds the tables `channel_ms365_contact_imports` and `channel_ms365_contact_import_links` and backfills the encryption map for `request_items`; run the normal `yarn db:migrate`. `channel_ms365` now requires the `progress` module and optionally uses `customers` and `scheduler`. The new queue `channel-ms365-contacts-import` takes `OM_CHANNEL_MS365_CONTACTS_IMPORT_CONCURRENCY` (default 4, read at `yarn generate` time). See the [Microsoft 365 guide](apps/docs/docs/user-guide/communication-channels-ms365.mdx).
+
+Before downgrading to a release without the contacts import, remove `contactsImportEnabled` from the Microsoft 365 credentials of every tenant that saved them on this release (a stored `false` counts too): older releases validate those credentials strictly and reject the unknown key. Send `PUT /api/integrations/channel_ms365/credentials` with the current config minus `contactsImportEnabled` and the secrets masked; the route stores the payload as sent, so the omitted key is dropped. The credentials form cannot do this, because it sends back every stored key.
+
 ## Message attachment participant access control (#11545)
 
 Attachments owned by or assigned to `messages:message` now enforce the `messages.message-attachments` owner access resolver across all attachment routes (`/api/attachments/file/:id`, `/api/attachments/image/:id/...`, `/api/attachments`, `/api/attachments/library`, `/api/attachments/library/:id`, `/api/attachments/transfer`, `/api/attachments/structure/:id`) and direct readers (`ai_assistant`, `messages` link helpers). Previously, any authenticated same-organization user with an attachment UUID could download or inspect another user's private internal message attachment.

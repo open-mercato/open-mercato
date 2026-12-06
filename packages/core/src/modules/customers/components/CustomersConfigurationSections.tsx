@@ -5,6 +5,7 @@ import { AddressFormatSettings } from './AddressFormatSettings'
 import PipelineSettings from './PipelineSettings'
 import DictionarySortSettings from './DictionarySortSettings'
 import DictionarySettings from './DictionarySettings'
+import { FreeMailDomainsSettings } from './FreeMailDomainsSettings'
 
 function SettingsSectionSkeleton() {
   return <section className="min-h-32 rounded-lg border bg-background p-4" aria-hidden="true" />
@@ -24,6 +25,7 @@ export default function CustomersConfigurationSections() {
         <SettingsSectionSkeleton />
         <SettingsSectionSkeleton />
         <SettingsSectionSkeleton />
+        <SettingsSectionSkeleton />
       </>
     )
   }
@@ -34,6 +36,7 @@ export default function CustomersConfigurationSections() {
       <PipelineSettings />
       <DictionarySortSettings />
       <DictionarySettings />
+      <FreeMailDomainsSettings />
     </>
   )
 }
