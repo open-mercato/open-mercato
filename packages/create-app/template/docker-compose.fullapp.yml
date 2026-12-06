@@ -7,6 +7,7 @@ x-tenant-encryption-environment: &tenant-encryption-environment
   TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
   TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-}
   TENANT_DATA_ENCRYPTION_KEY: ${TENANT_DATA_ENCRYPTION_KEY:-}
+  OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
   LOOKUP_HASH_PEPPER: ${LOOKUP_HASH_PEPPER:-}
   VAULT_ADDR: ${VAULT_ADDR:-}
   VAULT_TOKEN: ${VAULT_TOKEN:-}
@@ -15,6 +16,7 @@ x-tenant-encryption-environment: &tenant-encryption-environment
   VAULT_RECOVERY_COOLDOWN_MS: ${VAULT_RECOVERY_COOLDOWN_MS:-30000}
 
 # Before first run: cp .env.example .env && yarn install
+# Production never generates a tenant encryption key: set TENANT_DATA_ENCRYPTION_FALLBACK_KEY (or VAULT_ADDR and VAULT_TOKEN) in .env.
 services:
   encryption-preflight:
     image: open-mercato/app:${DEPLOY_ENV:-local}
@@ -79,7 +81,7 @@ services:
           exit 1
         fi
         sh /app/docker/scripts/init-or-migrate.sh
-        yarn start
+        exec sh ./scripts/start-production.sh
     working_dir: /app
     volumes:
       - init_marker:/tmp/init-marker

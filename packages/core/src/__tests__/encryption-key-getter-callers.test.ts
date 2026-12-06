@@ -15,8 +15,6 @@ const rawKmsGetterAllowlist = new Map<string, string>([
   ['packages/core/src/modules/integrations/lib/credentials-service.ts', 'credentials write key moves to resolveWriteDek in Phase 3'],
   ['packages/core/src/modules/integrations/lib/oauth/pin-tenant-dek.ts', 'pinned write key moves to resolveWriteDek in Phase 3'],
   ['packages/core/src/modules/api_keys/services/apiKeyService.ts', 'API key write key moves to resolveWriteDek in Phase 3'],
-  ['packages/core/src/modules/auth/lib/setup-app.ts', 'tenant DEK provisioning moves to resolveWriteDek in Phase 3'],
-  ['packages/core/src/modules/directory/commands/tenants.ts', 'tenant DEK provisioning moves to resolveWriteDek in Phase 3'],
   ['scripts/dev-encryption-preflight.mjs', 'standalone preflight script probes key existence without the shared helpers'],
   ['packages/starter/src/encryption-preflight.mjs', 'standalone preflight script probes key existence without the shared helpers'],
   ['packages/create-app/template/scripts/dev-encryption-preflight.mjs', 'standalone preflight script probes key existence without the shared helpers'],

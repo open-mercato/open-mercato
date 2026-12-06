@@ -27,6 +27,7 @@ skip decryption entirely, see [Declining decryption per query](#declining-decryp
 - `VAULT_ADDR`, `VAULT_TOKEN` – required for HashiCorp Vault KMS. Example: `https://vault.example.com`.
 - `VAULT_KV_PATH` – KV v2 mount for tenant keys (default `secret/data`).
 - Fallback (dev / when Vault is down): set `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (preferred) or legacy `TENANT_DATA_ENCRYPTION_KEY`. `AUTH_SECRET` and `NEXTAUTH_SECRET` are not used for data encryption. The built-in dev fallback is disabled unless `ALLOW_DERIVED_KMS_FALLBACK=true`; production without a dedicated fallback secret falls back to noop KMS.
+- `OM_ENCRYPTION_UNAVAILABLE_POLICY` – `reject|plaintext` (default `reject`; a blank or unknown value counts as `reject` and logs one warning). Decides what a write does when encryption is on but no tenant key is available. See [When no key is available](#when-no-key-is-available).
 
 Note: changing encryption maps or toggling the **Encrypted** flag on a custom field only applies to data written after the change; previously stored values stay as they were unless you re-save or migrate them.
 
@@ -38,6 +39,54 @@ In practice, reconstructing the original text from embeddings is difficult, but 
 
 - Avoid embedding raw PII/high-sensitivity text; redact or transform inputs in your module’s `buildSource`.
 - Limit database access to the vector store and rely on disk-level / managed database encryption-at-rest where possible.
+
+## When no key is available
+
+With encryption on, every write of an encrypted field needs a usable tenant key. When none is available (Vault unreachable, sealed or refusing the token; no key configured at all), `OM_ENCRYPTION_UNAVAILABLE_POLICY` decides:
+
+- **`reject` (default)** – the write is refused. CRUD routes answer HTTP 503 with `{ "error": "<translated message>", "code": "ENCRYPTION_UNAVAILABLE" }`. While Vault is configured but down they add `Retry-After` (the Vault recovery cooldown, 30 seconds by default); with no key configured at all the header is omitted, because retrying will not help. Nothing is written: no row, no custom field value, no audit entry, no event.
+- **`plaintext`** – the encrypted fields are stored unencrypted and a throttled warning is logged. This is the behaviour before this policy existed; use it only as a temporary bridge.
+
+What the rule covers:
+
+- **Commands.** A tenant-scoped command checks for the key before its handler runs and holds that key until it returns, so its custom fields, audit entry and index document are sealed with the same key even if Vault fails half-way.
+- **Logged reads.** List and detail reads that write an access-log entry check the key first and answer 503 instead of serving data they cannot log.
+- **Reads during an outage.** A tenant whose key is already cached keeps reading and writing normally. A tenant with no cached key gets 503 for reads that would otherwise return ciphertext, also under `plaintext` (the policy covers writes only); the runtime does not call Vault for every row while it is down. A value that no available key opens while the tenant's current key is in hand is still returned as stored.
+- **Signed-in staff sessions** keep working during an outage: the session and permission checks need no key, so each page loads, pages without encrypted data keep working, and a page shows its own 503 for the data it cannot read. If the session cannot be checked at all (for example a selected KMS driver that never started), the browser lands on the sign-in page with a "Service temporarily unavailable" notice and keeps its session cookies.
+- **Custom fields and web-search secrets** follow the policy: refused under `reject`, stored in plaintext under `plaintext`. Mapped secret fields in ordinary encryption maps follow it too.
+- **Clearing a value** (empty string, `{}` or `[]`) needs no key, so erasing credentials works during an outage.
+- **New tenants** get their key before anything is written; without a key under `reject`, tenant creation and first-tenant setup fail and leave no rows.
+- **Rows with no tenant** (system records written before a tenant exists) are not covered: they have no tenant key and stay as they are today.
+- **Public sign-in routes** keep their generic error during a key outage, so the answer never reveals whether an account exists: staff login, staff password reset, customer portal login and customer signup answer HTTP 500 with the generic sign-in message and no `code`; onboarding start answers its own generic error. The cause is logged and reported. Under a selected KMS driver one gap remains: when the tenant key is cold, staff login, portal login and staff reset answer the generic error for an existing account but their normal answer for an unknown address, and onboarding start does the same.
+- **Search** fails as a whole with 503 `ENCRYPTION_UNAVAILABLE` when any part of it needs a key it cannot get (a strategy, a visibility filter or the messages access check); it never returns partial results or ciphertext. Other search errors still degrade as before.
+- **API keys** of a user whose tenant key is unavailable get the retryable 503 `Service temporarily unavailable` (with `Retry-After`, no `code`) instead of 401.
+- **Custom API routes** that let the error escape answer 503 with the untranslated message key and without `Retry-After`; only CRUD routes and routes that build their own response forward the header.
+- **Background jobs** that hit the error fail like any other job error and follow the queue's normal retry rules; there is no dedicated back-off yet.
+
+A selected KMS driver (`OM_KMS_DRIVER`) ignores the policy: a driver outage always refuses with 503, for reads with no cached key too.
+
+### Startup message and `mercato init` check
+
+Every process prints one line at startup naming the KMS mode (`vault`, `env-key`, `none`, or `driver:<id>`) and, except under a driver, the policy.
+
+`mercato init` checks the key source before it migrates or, with `--reinstall`, before it drops anything:
+
+- Vault configured: it checks `sys/health` (a standby node counts as up), the token (`auth/token/lookup-self`) and the token's `read` and `create` capabilities on the tenant-key path (`sys/capabilities-self`). The token's policy therefore needs at least `read` and `create` on `<VAULT_KV_PATH>/tenant_key_*`.
+- A selected driver: it starts the driver.
+- Neither: it needs `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `TENANT_DATA_ENCRYPTION_KEY`, or (outside production) `ALLOW_DERIVED_KMS_FALLBACK=true`.
+
+A failed check exits with code 78 and names the failed check and the fix under `reject`, and only warns under `plaintext`. `init --skip-if-initialized` on an initialized database exits 0 without checking.
+
+### Fresh installs fill the key
+
+`.env.example` ships an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` line. When you copy it to `.env`, `mercato init`, `yarn setup` and `yarn dev` write a generated key into that line, but only when all of these hold: the key is empty in the file and the environment, `NODE_ENV` is not `production`, neither Vault nor `OM_KMS_DRIVER` is configured, `ALLOW_DERIVED_KMS_FALLBACK` is not on, and the database holds no tenant. No other line changes and nothing is appended; this is the only change these tools make to an existing `.env`. On a database that already has data no key is generated, because a new key would change the lookup hashes of the existing rows. Keep the generated key: data encrypted with it cannot be read without it.
+
+- A quoted empty value (`TENANT_DATA_ENCRYPTION_FALLBACK_KEY=""` or `''`) counts as no key line: nothing is written and `init` exits 78, asking for an unquoted empty line. A defined but blank `OM_KMS_DRIVER` is a configuration error: nothing is filled and `init` exits 78 with that error.
+- `yarn dev:greenfield` and standalone `yarn setup --reinstall` on a keyless database that already holds tenant data stop at the encryption preflight and write or drop nothing. Set the key the data was written with in the app `.env` and run the command again. `yarn reinstall` and `mercato init --reinstall` fill the key before they drop the tables.
+- After every `initialize` stage the launchers re-read the app `.env`, so a key filled by `init` reaches the server, workers and scheduler. A key already set in the environment is never replaced.
+- In the monorepo, `yarn initialize`, `yarn reinstall` and `yarn db:migrate` pass the encryption variables (`TENANT_DATA_ENCRYPTION*`, `VAULT_*`, `OM_KMS_*`, `OM_ENCRYPTION_*`, `ALLOW_DERIVED_KMS_FALLBACK`, `LOOKUP_HASH_PEPPER`) from your shell to `init`, so `init` uses the same key as the server.
+- `yarn dev:ephemeral` uses a generated in-memory key when your `apps/mercato/.env` has none and never writes that file.
+- The devcontainer keeps `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `TENANT_DATA_ENCRYPTION_KEY` and `LOOKUP_HASH_PEPPER` from the existing `apps/mercato/.env` when it regenerates the file on a rebuild. Set the key in `.env`, not in `.env.local`: an empty key line in `.env` hides a key set in `.env.local`.
 
 ## Vault setup (KMS)
 
@@ -339,8 +388,8 @@ Malformed ciphertext makes the command exit non-zero. When `--deactivate-maps` i
 
 - Turn on `TENANT_DATA_ENCRYPTION_DEBUG=yes` to see KMS cache hits/misses, Vault calls, and which fields were encrypted.
 - Debug logs also call out Vault health and the selected KMS path (Vault vs derived vs noop) so you can verify `VAULT_ADDR`, `VAULT_TOKEN`, and `VAULT_KV_PATH` without exposing the token value.
-- If Vault is unreachable, the runtime logs a warning and falls back to the derived-key KMS when a dedicated fallback secret is present; otherwise it becomes a noop KMS. Integration credentials and encrypted tenant custom-field writes reject when no usable key is available.
-- With tenant data encryption enabled, a non-null value in an encrypted tenant custom field requires a usable tenant key. If the key cannot be read or created, the CRUD API returns HTTP 503 with code `ENCRYPTION_UNAVAILABLE`. Restore tenant key access before retrying. Clearing a field still works without a key. Rejections are logged once per tenant, entity, and field until the tenant key recovers. The warning contains the field key and omits the submitted value.
+- If Vault is unreachable, the runtime logs a warning and falls back to the derived-key KMS when a dedicated fallback secret is present. Without one, writes of encrypted fields follow `OM_ENCRYPTION_UNAVAILABLE_POLICY` ([When no key is available](#when-no-key-is-available)).
+- An HTTP 503 with code `ENCRYPTION_UNAVAILABLE` means no usable tenant key was available for the request. Check the startup line for the KMS mode, then restore Vault or configure a key before retrying. Clearing an encrypted custom field still works without a key. Custom-field rejections are logged once per tenant, entity, and field until the tenant key recovers; the warning contains the field key and omits the submitted value.
 - Use **Configuration → System status** to confirm the active values of the encryption env vars in the running instance.
 
 ## Running without Vault

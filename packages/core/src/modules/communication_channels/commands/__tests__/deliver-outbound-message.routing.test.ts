@@ -216,7 +216,11 @@ function makeFixture(options: {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'channelAdapterRegistry') return { get: registryGet }
-        if (name === 'integrationCredentialsService') return { resolve: resolveCredentials }
+        if (name === 'integrationCredentialsService') return {
+          resolve: resolveCredentials,
+          resolveById: (_rowId: string, integrationId: string, credentialsScope: { userId?: string | null }) =>
+            resolveCredentials(integrationId, credentialsScope),
+        }
         if (name === 'integrationLogService') return { error: jest.fn() }
         throw new Error(`[internal] Unexpected dependency: ${name}`)
       },

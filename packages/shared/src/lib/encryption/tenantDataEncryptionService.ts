@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
@@ -8,8 +9,10 @@ import {
   hashForLookup,
   isEncryptedPayloadShape,
 } from './aes'
-import { createKmsService, resolveVaultRecoveryCooldownMs, type KmsService, type TenantDek } from './kms'
-import { isTenantDataEncryptionEnabled, isEncryptionDebugEnabled } from './toggles'
+import { createKmsService, resolveEncryptionRetryAfterSeconds, resolveVaultRecoveryCooldownMs, type KmsService, type TenantDek } from './kms'
+import { isTenantDataEncryptionEnabled, isEncryptionDebugEnabled, resolveEncryptionUnavailablePolicy } from './toggles'
+import { readSelectedKmsDriverId } from './kms-driver'
+import { EncryptionUnavailableError, isEncryptionUnavailableError } from './encryptionUnavailableError'
 import { createLogger } from '../logger'
 import { tryGetModules } from '../modules/registry'
 import { reportTelemetryError } from '../telemetry/runtime'
@@ -179,6 +182,11 @@ function assertNotSealedUnderAnotherKey(value: unknown, field: string): void {
   )
 }
 
+function isSealedField(payload: Record<string, unknown>, field: string): boolean {
+  const key = findKey(payload, field)
+  return key !== null && isEncryptedPayloadShape(payload[key])
+}
+
 function isUnopenedEnvelope(
   decrypted: Record<string, unknown>,
   original: Record<string, unknown>,
@@ -289,8 +297,165 @@ function getSqlExecutor(em: EntityManager): SqlConnection | null {
   return candidate as unknown as SqlConnection
 }
 
+export type RequireWriteDekOptions = {
+  /** `false` previews: never throws for a missing key and never provisions one. Persisting paths must not pass it. */
+  createIfMissing?: boolean
+  /** The value is an explicitly flagged secret: a missing key always rejects, whatever the policy. */
+  secret?: boolean
+  /**
+   * The key id is brand new (a tenant being created): while the KMS is healthy, provision the key
+   * before looking it up, so a KMS with a fallback key (Vault with the env fallback key) stores the
+   * tenant's own key instead of answering the derived fallback key. Ignored for a preview. Only for
+   * the paths that create a tenant; ordinary writes must not pass it.
+   */
+  provisionFirst?: boolean
+}
+
+export type WriteDecision = {
+  /** Encrypted field names of the row's map, resolved regardless of runtime KMS health. */
+  fields: string[]
+  keyId: string | null
+  /** The key the write seals under; `null` when no write key is available (or none is needed). */
+  writeDek: TenantDek | null
+}
+
+type WriteDekPin = { keyId: string; dek: TenantDek | null; revoked: boolean }
+type WriteDekPinScope = ReadonlyMap<string, WriteDekPin>
+
+const writeDekPinStorageKey = Symbol.for('open-mercato.encryption.write-dek-pins')
+const pinRegistry = globalThis as typeof globalThis & {
+  [writeDekPinStorageKey]?: AsyncLocalStorage<WriteDekPinScope>
+}
+const writeDekPins = (pinRegistry[writeDekPinStorageKey] ??= new AsyncLocalStorage<WriteDekPinScope>())
+
+function readActiveWriteDekPin(keyId: string): WriteDekPin | null {
+  const pin = writeDekPins.getStore()?.get(keyId)
+  return pin && !pin.revoked ? pin : null
+}
+
+type KeptSealedReads = { driverOutage: boolean }
+
+const keptSealedReadsStorageKey = Symbol.for('open-mercato.encryption.kept-sealed-reads')
+const keptSealedReadsRegistry = globalThis as typeof globalThis & {
+  [keptSealedReadsStorageKey]?: AsyncLocalStorage<KeptSealedReads>
+}
+const keptSealedReads = (keptSealedReadsRegistry[keptSealedReadsStorageKey] ??= new AsyncLocalStorage<KeptSealedReads>())
+
+/**
+ * Runs `fn` so that a read whose key is unavailable keeps the stored value instead of failing with
+ * `EncryptionUnavailableError`. Only for staff identity checks that never
+ * show an encrypted field's plaintext (they match the e-mail by its hash), so they keep working
+ * during a key outage while every other read of the same rows still fails closed.
+ *
+ * `driverOutage: true` also keeps the stored value when a selected KMS driver throws (D27, D32);
+ * the session check and the session refresh use it so a signed-in user keeps a working session.
+ * Without it a driver outage still fails the read, so staff login answers its generic error (D43).
+ */
+export function runWithSealedReadsKept<T>(fn: () => Promise<T>, options?: { driverOutage?: boolean }): Promise<T> {
+  const current = keptSealedReads.getStore()
+  const driverOutage = options?.driverOutage === true || current?.driverOutage === true
+  return keptSealedReads.run({ driverOutage }, fn)
+}
+
+/** True inside a `runWithSealedReadsKept` scope. */
+export function areSealedReadsKept(): boolean {
+  return keptSealedReads.getStore() !== undefined
+}
+
+/**
+ * True when an `EncryptionUnavailableError` thrown by a key lookup should leave the stored value in
+ * place: inside a `runWithSealedReadsKept` scope opened with `driverOutage: true`.
+ */
+export function isUnavailableKeyLookupKept(err: unknown): boolean {
+  return keptSealedReads.getStore()?.driverOutage === true && isEncryptionUnavailableError(err)
+}
+
+/** True when a `runWithPinnedWriteDek` scope for `keyId` is active in the current async context. */
+export function hasActiveWriteDekPin(keyId: string | null | undefined): boolean {
+  return Boolean(keyId && readActiveWriteDekPin(keyId))
+}
+
+function isUsableDek(dek: TenantDek | null | undefined): dek is TenantDek {
+  return Boolean(dek) && typeof dek!.key === 'string' && Buffer.from(dek!.key, 'base64').byteLength === 32
+}
+
+function isKmsDriverSelected(): boolean {
+  try {
+    return readSelectedKmsDriverId() !== null
+  } catch {
+    return true
+  }
+}
+
+function encryptionRetryAfterSeconds(): number | null {
+  return resolveEncryptionRetryAfterSeconds()
+}
+
+const PLAINTEXT_WRITE_WARN_CAP = 5000
+const plaintextWriteWarnings = new Set<string>()
+
+function warnPlaintextWrite(keyId: string): void {
+  if (plaintextWriteWarnings.has(keyId)) return
+  if (plaintextWriteWarnings.size >= PLAINTEXT_WRITE_WARN_CAP) {
+    const oldest = plaintextWriteWarnings.values().next().value
+    if (oldest !== undefined) plaintextWriteWarnings.delete(oldest)
+  }
+  plaintextWriteWarnings.add(keyId)
+  logger.warn('Tenant data is written as plaintext because no encryption key is available', {
+    keyId,
+    policy: 'plaintext',
+    hint: 'Restore access to the key store; OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext stores encrypted fields unencrypted while no key is available.',
+  })
+}
+
+/** Test seam for the process-global plaintext-write warning throttle. */
+export function resetPlaintextWriteWarningsForTests(): void {
+  plaintextWriteWarnings.clear()
+}
+
+/**
+ * @internal The answer of every write-key resolver when no usable key was found and the write is not a
+ * preview: throws `EncryptionUnavailableError` (cause kept) for a `secret` value, a strict provider, a
+ * selected KMS driver or under `reject`; otherwise logs the throttled plaintext warning and returns
+ * `null`. Shared by `requireWriteDek` and the replacement-service bridge in `serviceKeys.ts`.
+ */
+export function answerMissingWriteDek(
+  keyId: string,
+  options: RequireWriteDekOptions | undefined,
+  cause: unknown,
+  strict = false,
+): null {
+  if (options?.secret || strict || isKmsDriverSelected() || resolveEncryptionUnavailablePolicy() === 'reject') {
+    debug('⛔️ write.reject.no-dek', { keyId })
+    if (isEncryptionUnavailableError(cause)) throw cause
+    throw new EncryptionUnavailableError({ cause, retryAfterSeconds: encryptionRetryAfterSeconds() })
+  }
+  warnPlaintextWrite(keyId)
+  return null
+}
+
+/** @internal Clears the plaintext-write warning throttle for `keyId` once a write found a key again. */
+export function forgetPlaintextWriteWarning(keyId: string): void {
+  plaintextWriteWarnings.delete(keyId)
+}
+
+/** @internal A key a write may seal under: a base64 string that decodes to 32 bytes. */
+export function isUsableWriteDek(dek: TenantDek | null | undefined): dek is TenantDek {
+  return isUsableDek(dek)
+}
+
 type ReadDekList = { currentKey: string | null; deks: TenantDek[]; expiresAt: number }
 type PendingReadDekList = { currentKey: string | null; deks: Promise<TenantDek[] | null> }
+
+const EMPTY_SERIALIZED_VALUES = new Set(['', '{}', '[]'])
+
+function carriesContent(value: unknown): boolean {
+  if (value === null || value === undefined) return false
+  if (typeof value === 'string') return !EMPTY_SERIALIZED_VALUES.has(value.trim())
+  if (Array.isArray(value)) return value.length > 0
+  if (typeof value === 'object' && !(value instanceof Date) && !Buffer.isBuffer(value)) return Object.keys(value).length > 0
+  return true
+}
 
 export class TenantDataEncryptionService {
   private static globalDekCache = new Map<string, TenantDek>()
@@ -303,6 +468,7 @@ export class TenantDataEncryptionService {
   private readonly readDekLists: Map<string, ReadDekList>
   private readonly inflightReadDekLists: Map<string, PendingReadDekList>
   private readonly systemDefaultMaps: Map<string, ModuleEncryptionMap>
+  private readonly strictProvider: boolean
   private readonly keyedHashFields = new Map<string, Set<string>>()
 
   constructor(
@@ -313,10 +479,18 @@ export class TenantDataEncryptionService {
       kms?: KmsService
       /** Keep explicitly pinned providers separate from other process-local KMS caches. */
       isolatedKeyCache?: boolean
+      /**
+       * Set only by key rotation: KMS errors propagate unchanged (not wrapped as
+       * `EncryptionUnavailableError`) and a missing write key always rejects, whatever
+       * `OM_ENCRYPTION_UNAVAILABLE_POLICY` says, so the service never writes plaintext. Passing
+       * `kms` alone does not make a service strict.
+       */
+      strictProvider?: boolean
       defaultEncryptionMaps?: readonly ModuleEncryptionMap[]
     }
   ) {
     this.kms = opts?.kms ?? createKmsService()
+    this.strictProvider = opts?.strictProvider === true
     this.dekCache = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalDekCache
     this.inflightDeks = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalInflightDeks
     this.readDekLists = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalReadDekLists
@@ -337,6 +511,44 @@ export class TenantDataEncryptionService {
     return isTenantDataEncryptionEnabled() && this.kms.isHealthy()
   }
 
+  /**
+   * Whether a value of `keyId` that is still sealed after every read key was left sealed because
+   * the key is unavailable right now, rather than because no key ever opens it. True when the KMS
+   * is unhealthy and holds no key for `keyId`, or when the KMS can list several read keys (Vault with
+   * an env fallback key) and holds no cached key for `keyId` (with Vault down, a cold tenant gets only
+   * the derived key, which does not open Vault-sealed values). A healthy KMS of that kind that has no
+   * key for `keyId` answers true too, so a value it cannot open fails closed rather than being shown.
+   * A healthy KMS with a key cache and no listing (Vault alone) answers true when neither it nor this
+   * service holds a current key for `keyId` (the tenant key is deleted or destroyed, D73); a current
+   * key this service resolved counts as in hand (D32). A selected driver throws instead, and a
+   * `strictProvider` service never answers true. A KMS without `getCachedTenantDek` (a custom KMS,
+   * the env key alone) answers true only while unhealthy.
+   */
+  isReadKeyUnavailable(keyId: string | null | undefined): boolean {
+    if (!keyId || this.strictProvider || !isTenantDataEncryptionEnabled()) return false
+    if (this.kms.readKeyListingIsComplete === true) return false
+    const cached = this.kms.getCachedTenantDek?.(keyId) ?? null
+    if (cached) return false
+    if (!this.kms.isHealthy()) return true
+    if (typeof this.kms.getCachedTenantDek !== 'function') return false
+    if (typeof this.kms.getTenantReadDeks === 'function') return true
+    const resolved = this.dekCache.get(keyId)
+    return !resolved || this.isDekExpired(resolved)
+  }
+
+  /**
+   * The answer of a read that found an encrypted field still sealed: when the key is unavailable
+   * (`isReadKeyUnavailable`) it throws `EncryptionUnavailableError`, so the stored ciphertext is never
+   * handed out. `OM_ENCRYPTION_UNAVAILABLE_POLICY` covers writes only and does not change this. Inside
+   * `runWithSealedReadsKept`, and for a value no available key opens, the caller keeps the stored value.
+   */
+  assertSealedReadAllowed(keyId: string | null | undefined): void {
+    if (areSealedReadsKept()) return
+    if (!this.isReadKeyUnavailable(keyId)) return
+    debug('⛔️ read.reject.no-dek', { keyId })
+    throw new EncryptionUnavailableError({ retryAfterSeconds: encryptionRetryAfterSeconds() })
+  }
+
   private isDekExpired(dek: TenantDek): boolean {
     return Date.now() - dek.fetchedAt > DEK_CACHE_TTL_MS
   }
@@ -354,22 +566,135 @@ export class TenantDataEncryptionService {
 
   /**
    * The one key a write for `keyId` may seal under. Never provisions a key: a tenant without a DEK
-   * gets `null`. A throwing lookup propagates. Until the strict write resolver ships this is the
-   * legacy selection (Vault key, else the derived key) on the shared legacy cache, so a derived key
-   * may still be returned during a Vault outage.
+   * gets `null`. While the KMS is unhealthy it answers from the key caches only and never calls the
+   * KMS. A throwing lookup propagates as `EncryptionUnavailableError` (the original as `cause`).
+   * Until the strict write resolver ships this is the legacy selection (Vault key, else the derived
+   * key) on the shared legacy cache, so a derived key may still be returned during a Vault outage.
    */
   async getWriteDek(keyId: string | null | undefined): Promise<TenantDek | null> {
-    return this.getDek(keyId)
+    if (!keyId) return null
+    return this.lookupCurrentDek(keyId)
+  }
+
+  /**
+   * The only place that decides what a write does when no key is available. Returns the key the
+   * write seals under, or `null` when the value is stored as is: encryption off, no key id, a
+   * preview (`createIfMissing: false`) without a usable key, or no key under the `plaintext`
+   * policy. Without a key it throws `EncryptionUnavailableError` (503, `Retry-After`) under
+   * `reject`, for `secret` values, under a selected KMS driver and for a `strictProvider` service.
+   *
+   * It reads the key cache before the KMS health flag, so a tenant with a cached key keeps
+   * encrypting while the instance is unhealthy, and makes no KMS call on a miss while unhealthy.
+   * A lookup that throws counts as "no key available" and never provisions. Inside a
+   * `runWithPinnedWriteDek` scope for `keyId` it answers from the pin. With `provisionFirst` it
+   * provisions once, before the lookup, while the KMS is healthy; everything else is unchanged.
+   */
+  async requireWriteDek(
+    keyId: string | null | undefined,
+    options?: RequireWriteDekOptions,
+  ): Promise<TenantDek | null> {
+    if (!isTenantDataEncryptionEnabled() || !keyId) return null
+    const pin = this.strictProvider ? null : readActiveWriteDekPin(keyId)
+    if (pin && (pin.dek || !options?.secret)) return pin.dek
+    const preview = options?.createIfMissing === false
+    let cause: unknown
+    let dek: TenantDek | null = null
+    const provisionFirst = options?.provisionFirst === true && !preview && this.kms.isHealthy()
+    let provisionCause: unknown
+    if (provisionFirst) {
+      try {
+        await this.provisionDek(keyId)
+      } catch (err) {
+        if (this.strictProvider) throw err
+        provisionCause = err
+      }
+    }
+    try {
+      dek = await this.lookupCurrentDek(keyId)
+    } catch (err) {
+      if (this.strictProvider) throw err
+      cause = err
+    }
+    if (dek === null && cause === undefined) cause = provisionCause
+    const found = dek !== null
+    if (!isUsableDek(dek)) dek = null
+    if (!found && cause === undefined && !preview && !provisionFirst && this.kms.isHealthy()) {
+      try {
+        dek = await this.provisionDek(keyId)
+      } catch (err) {
+        if (this.strictProvider) throw err
+        cause = err
+      }
+      if (!isUsableDek(dek)) dek = null
+    }
+    if (dek) {
+      forgetPlaintextWriteWarning(keyId)
+      return dek
+    }
+    if (preview) return null
+    return answerMissingWriteDek(keyId, options, cause, this.strictProvider)
+  }
+
+  /**
+   * Runs `fn` with the write key of `keyId` pinned: `requireWriteDek` is answered once, before `fn`,
+   * and every `requireWriteDek(keyId)` inside `fn` (awaited work included) returns that answer
+   * without a cache or KMS lookup, even if the key becomes unavailable meanwhile. Under `reject`
+   * with no key it throws before `fn` runs; under `plaintext` the pin holds "no key".
+   *
+   * A call for a key id that already has an active pin in the current async context joins it and
+   * does not revoke it. The opener revokes the pin when `fn` settles, so work started inside `fn`
+   * and not awaited resolves its own key afterwards.
+   */
+  async runWithPinnedWriteDek<T>(keyId: string | null | undefined, fn: () => Promise<T> | T): Promise<T> {
+    if (!isTenantDataEncryptionEnabled() || !keyId || readActiveWriteDekPin(keyId)) return await fn()
+    const dek = await this.requireWriteDek(keyId)
+    const pin: WriteDekPin = { keyId, dek, revoked: false }
+    const scope = new Map(writeDekPins.getStore() ?? [])
+    scope.set(keyId, pin)
+    try {
+      return await writeDekPins.run(scope, fn)
+    } finally {
+      pin.revoked = true
+      pin.dek = null
+    }
+  }
+
+  private usesOverriddenGetDek(): boolean {
+    return this.getDek !== TenantDataEncryptionService.prototype.getDek
+  }
+
+  /**
+   * The current key for `keyId`, cache-only while the KMS is unhealthy: the service cache, then the
+   * KMS's own cache, never a live KMS call. A subclass that overrides `getDek` keeps applying. A
+   * throw is wrapped as `EncryptionUnavailableError` unless the service is a `strictProvider` service.
+   */
+  private async lookupCurrentDek(keyId: string): Promise<TenantDek | null> {
+    try {
+      if (this.usesOverriddenGetDek()) return await this.getDek(keyId)
+      const cached = this.dekCache.get(keyId)
+      if (cached && !this.isDekExpired(cached)) return cached
+      if (!this.kms.isHealthy()) {
+        const held = this.kms.getCachedTenantDek?.(keyId) ?? null
+        debug(held ? '✅ dek.cache-only.hit' : '🔎 dek.cache-only.miss', { tenantId: keyId })
+        return held
+      }
+      return await this.getLegacyDek(keyId)
+    } catch (err) {
+      if (this.strictProvider || isEncryptionUnavailableError(err)) throw err
+      throw new EncryptionUnavailableError({ cause: err, retryAfterSeconds: encryptionRetryAfterSeconds() })
+    }
   }
 
   /**
    * The current key (the one `getReadDeks(keyId)` lists first whenever the KMS has a current key),
    * without listing the other read keys; `null` when the KMS has no current key. Use it to
    * try the current key first and reach for `getReadDeks` only when a value does not open under it,
-   * so a read that the current key serves never asks the KMS for the other keys.
+   * so a read that the current key serves never asks the KMS for the other keys. Cache-only while
+   * the KMS is unhealthy; a throwing lookup surfaces as `EncryptionUnavailableError`.
    */
   async getCurrentReadDek(keyId: string | null | undefined): Promise<TenantDek | null> {
-    return this.getDek(keyId)
+    if (!keyId) return null
+    return this.lookupCurrentDek(keyId)
   }
 
   private async getLegacyDek(tenantId: string | null | undefined): Promise<TenantDek | null> {
@@ -388,25 +713,13 @@ export class TenantDataEncryptionService {
   }
 
   /**
-   * Resolves the DEK an encrypt call should seal under, provisioning one when the
-   * tenant has none yet.
-   *
-   * Provisioning writes real key material to the KMS/Vault backend, so it is a
-   * state change — not a cache fill. Callers whose intent is only to preview or
-   * check ("would this row be encrypted?") pass `createIfMissing: false` to get a
-   * `null` instead, leaving KMS untouched (issue #5950). The default stays `true`
-   * so every existing write path keeps provisioning on first use.
+   * Provisions a DEK for a tenant that has none yet. Provisioning writes real key material to the
+   * KMS/Vault backend, so it is a state change — not a cache fill; previews never reach it (#5950).
+   * Concurrent first-time creation within this process is deduplicated so two callers can't each
+   * generate a distinct DEK and overwrite one another (#2746).
    */
-  private async resolveDekForEncrypt(
-    tenantId: string | null,
-    options?: { createIfMissing?: boolean }
-  ): Promise<TenantDek | null> {
-    const existing = await this.getDek(tenantId)
-    if (existing || !tenantId) return existing ?? null
-    if (options?.createIfMissing === false) return null
-    if (typeof this.kms.createTenantDek !== 'function') return existing ?? null
-    // Dedupe concurrent first-time creation within this process so two callers
-    // can't each generate a distinct DEK and overwrite one another (#2746).
+  private async provisionDek(tenantId: string): Promise<TenantDek | null> {
+    if (typeof this.kms.createTenantDek !== 'function') return null
     const pending = this.inflightDeks.get(tenantId)
     if (pending) return pending
     const creation = (async () => {
@@ -437,10 +750,12 @@ export class TenantDataEncryptionService {
    * Every key a decrypt may try for `keyId`, the current key first. The others come from
    * `KmsService.getTenantReadDeks` — with Vault and an env fallback key, the derived key that
    * sealed values written during a Vault outage. Values are always written with the current key.
+   * While the KMS is unhealthy it answers from the key caches only and lists no other keys; a
+   * throwing lookup or listing surfaces as `EncryptionUnavailableError`.
    */
   async getReadDeks(keyId: string | null | undefined): Promise<TenantDek[]> {
     if (!keyId) return []
-    const current = await this.getDek(keyId)
+    const current = await this.lookupCurrentDek(keyId)
     const others = await this.getOtherReadDeks(keyId, current)
     return current ? [current, ...others] : others
   }
@@ -455,7 +770,7 @@ export class TenantDataEncryptionService {
    * can pick up a Vault key once it becomes available.
    */
   private async getOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[]> {
-    if (typeof this.kms.getTenantReadDeks !== 'function') return []
+    if (typeof this.kms.getTenantReadDeks !== 'function' || !this.kms.isHealthy()) return []
     const currentKey = current?.key ?? null
     const listed = this.readDekLists.get(keyId)
     if (listed && listed.currentKey === currentKey && Date.now() < listed.expiresAt) return listed.deks
@@ -485,7 +800,8 @@ export class TenantDataEncryptionService {
     try {
       return (await this.kms.getTenantReadDeks?.(keyId) ?? []).filter((dek) => dek.key !== current?.key)
     } catch (err) {
-      logger.warn('Could not list the other read keys for a tenant; decrypting with the current key only', {
+      if (this.strictProvider || isEncryptionUnavailableError(err)) throw err
+      logger.warn('Could not list the other read keys for a tenant', {
         tenantId: keyId,
         message: (err as Error)?.message ?? String(err),
       })
@@ -494,7 +810,7 @@ export class TenantDataEncryptionService {
         code: 'encryption.read_keys_lookup_failed',
         attributes: { tenantId: keyId },
       })
-      return null
+      throw new EncryptionUnavailableError({ cause: err, retryAfterSeconds: encryptionRetryAfterSeconds() })
     }
   }
 
@@ -836,14 +1152,14 @@ export class TenantDataEncryptionService {
   }
 
   /**
-   * Encrypts the fields an entity's encryption map covers.
+   * Encrypts the fields an entity's encryption map covers, with the key `requireWriteDek` returns:
+   * without a usable key it rejects under `reject` and stores the payload as is under `plaintext`.
    *
    * `options.createMissingDek` (default `true`) controls whether a tenant without
    * a DEK gets one provisioned as a side effect. Preview/check callers — most
    * notably `mercato entities rotate-encryption-key --dry-run` — pass `false` so a
    * read-only invocation cannot write key material to KMS (issue #5950). With
-   * `false` and no existing DEK the payload is returned unchanged, exactly as it
-   * is when the KMS declines to issue a key.
+   * `false` and no existing DEK the payload is returned unchanged and nothing throws.
    */
   async encryptEntityPayload(
     entityId: string,
@@ -852,7 +1168,7 @@ export class TenantDataEncryptionService {
     organizationId?: string | null,
     options?: { createMissingDek?: boolean; em?: EntityManager }
   ): Promise<Record<string, unknown>> {
-    if (!this.isEnabled()) {
+    if (!isTenantDataEncryptionEnabled()) {
       debug('⚪️ encrypt.skip.disabled', { entityId, tenantId })
       return payload
     }
@@ -865,12 +1181,76 @@ export class TenantDataEncryptionService {
       return payload
     }
     const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
-    const dek = await this.resolveDekForEncrypt(keyId, { createIfMissing: options?.createMissingDek !== false })
+    const dek = await this.requireWriteDek(keyId, { createIfMissing: options?.createMissingDek !== false })
     if (!dek) {
       debug('⚠️ encrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
       return payload
     }
-    debug('🔒 encrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
+    return this.sealFields(entityId, payload, fields, dek, keyId)
+  }
+
+  /**
+   * The write decision for one row (D15): the map's encrypted fields (regardless of runtime KMS
+   * health), the row's key id (a `system:` key for a system-scoped map) and the key the write may
+   * seal under. It probes with `requireWriteDek(keyId, { createIfMissing: false })`, which never
+   * provisions and makes no KMS call while unhealthy, and calls `requireWriteDek(keyId)` only when
+   * the change set holds a non-null encrypted field (the whole payload when no change set is given),
+   * so under `reject` such a write throws and under `plaintext` it gets `writeDek: null`.
+   * Encrypted fields are matched under their property and column names.
+   */
+  async resolveWriteDecision(
+    entityId: string,
+    payload: Record<string, unknown>,
+    scope: { tenantId?: string | null; organizationId?: string | null },
+    options?: { changeSet?: { payload?: Record<string, unknown> | null } | null; em?: EntityManager },
+  ): Promise<WriteDecision> {
+    if (!isTenantDataEncryptionEnabled()) return { fields: [], keyId: null, writeDek: null }
+    const { map, fields } = await this.resolvePolicy(
+      { entityId, tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
+      options?.em,
+    )
+    const names = fields.map((rule) => rule.field)
+    if (!fields.length) return { fields: names, keyId: null, writeDek: null }
+    const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, scope.tenantId)
+    const probe = await this.requireWriteDek(keyId, { createIfMissing: false })
+    if (probe) return { fields: names, keyId, writeDek: probe }
+    const changes = options?.changeSet?.payload ?? payload
+    const demandsKey = fields.some((rule) => {
+      const key = findKey(changes, rule.field)
+      return key !== null && carriesContent(changes[key])
+    })
+    if (!demandsKey) return { fields: names, keyId, writeDek: null }
+    return { fields: names, keyId, writeDek: await this.requireWriteDek(keyId) }
+  }
+
+  /**
+   * @internal Seals `payload` with the key of a decision `resolveWriteDecision` returned for the same
+   * row; returns the payload unchanged when the decision carries no key.
+   */
+  async sealWithWriteDecision(
+    entityId: string,
+    payload: Record<string, unknown>,
+    scope: { tenantId?: string | null; organizationId?: string | null },
+    decision: WriteDecision,
+    options?: { em?: EntityManager },
+  ): Promise<Record<string, unknown>> {
+    if (!decision.writeDek || !isTenantDataEncryptionEnabled()) return payload
+    const { fields } = await this.resolvePolicy(
+      { entityId, tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
+      options?.em,
+    )
+    if (!fields.length) return payload
+    return this.sealFields(entityId, payload, fields, decision.writeDek, decision.keyId)
+  }
+
+  private async sealFields(
+    entityId: string,
+    payload: Record<string, unknown>,
+    fields: EncryptedFieldRule[],
+    dek: TenantDek,
+    keyId: string | null,
+  ): Promise<Record<string, unknown>> {
+    debug('🔒 encrypt_entity', { entityId, fields: fields.length })
     const reopened = await this.reopenSealedUnderOtherReadKeys(payload, fields, dek, keyId)
     return this.encryptFields(reopened, fields, dek, this.keyedHashFields.get(entityId))
   }
@@ -915,25 +1295,41 @@ export class TenantDataEncryptionService {
       return payload
     }
     const status = options?.status
+    const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
+    const keepStored = () => {
+      if (status) status.readKeyAvailable = false
+      return payload
+    }
     const finish = (result: Record<string, unknown>) => {
-      if (status) {
-        const sealed = fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field))
-        status.readKeyAvailable = !sealed && status.readKeyAvailable !== false
-      }
+      const sealed = fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field))
+      if (status) status.readKeyAvailable = !sealed && status.readKeyAvailable !== false
+      if (sealed) this.assertSealedReadAllowed(keyId)
       return result
     }
-    const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
-    const dek = await this.getDek(keyId)
+    let dek: TenantDek | null
+    try {
+      dek = keyId ? await this.lookupCurrentDek(keyId) : null
+    } catch (err) {
+      if (isUnavailableKeyLookupKept(err)) return keepStored()
+      throw err
+    }
     if (!dek) {
       debug('⚠️ decrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
-      if (status) status.readKeyAvailable = false
+      keepStored()
+      if (fields.some((rule) => isSealedField(payload, rule.field))) this.assertSealedReadAllowed(keyId)
       return payload
     }
     debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
     const decrypted = this.decryptFields(payload, fields, [dek])
     const unopened = fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
     if (!unopened.length || !keyId) return finish(decrypted)
-    const otherDeks = await this.getOtherReadDeks(keyId, dek)
+    let otherDeks: TenantDek[]
+    try {
+      otherDeks = await this.getOtherReadDeks(keyId, dek)
+    } catch (err) {
+      if (isUnavailableKeyLookupKept(err)) return keepStored()
+      throw err
+    }
     if (!otherDeks.length) return finish(decrypted)
     debug('🔓 decrypt_entity.other_keys', { entityId, tenantId, fields: unopened.length })
     return finish(this.decryptFields(decrypted, unopened, otherDeks))
