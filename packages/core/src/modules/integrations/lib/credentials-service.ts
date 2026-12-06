@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   createKmsService,
@@ -511,15 +512,32 @@ export function createCredentialsService(
     return outcome.record
   }
 
-  return {
-    async getRaw(integrationId: string, scope: IntegrationScope): Promise<Record<string, unknown> | null> {
-      let row = await findOneWithDecryption(
+  /**
+   * Loads the credentials row for `filterScope`. The row load decrypts the row's encrypted columns,
+   * so a tenant key that is unavailable surfaces here as `EncryptionUnavailableError` (D49); it is
+   * reported as `CredentialsEncryptionUnavailableError` (`no-dek`), like an unavailable key for the
+   * blob inside, so callers answer an outage, not a credentials problem.
+   */
+  async function loadCredentialRow(integrationId: string, filterScope: IntegrationScope, scope: IntegrationScope) {
+    try {
+      return await findOneWithDecryption(
         em,
         IntegrationCredentials,
-        buildCredentialsFilter(integrationId, scope),
+        buildCredentialsFilter(integrationId, filterScope),
         { orderBy: CREDENTIAL_ROW_ORDER },
         scope,
       )
+    } catch (error) {
+      if (isEncryptionUnavailableError(error)) {
+        throw new CredentialsEncryptionUnavailableError(scope.tenantId, 'no-dek', { cause: error })
+      }
+      throw error
+    }
+  }
+
+  return {
+    async getRaw(integrationId: string, scope: IntegrationScope): Promise<Record<string, unknown> | null> {
+      let row = await loadCredentialRow(integrationId, scope, scope)
       // Spec 2026-05-21 (email-integration-foundation) "Hub credentials store":
       // per-user secrets resolve as `WHERE user_id = currentUser.id OR user_id IS NULL`.
       // A user-scoped read of a TENANT-WIDE integration (sync_excel, Stripe, Akeneo,
@@ -529,34 +547,16 @@ export function createCredentialsService(
       // strict (`save` uses the unmodified filter) so a per-user save never clobbers
       // the shared credential.
       if (!row && scope.userId) {
-        row = await findOneWithDecryption(
-          em,
-          IntegrationCredentials,
-          buildCredentialsFilter(integrationId, { ...scope, userId: null }),
-          { orderBy: CREDENTIAL_ROW_ORDER },
-          scope,
-        )
+        row = await loadCredentialRow(integrationId, { ...scope, userId: null }, scope)
       }
       if (!row) return null
       return decryptCredentialsBlob(row.credentials, scope)
     },
 
     async getRowUpdatedAt(integrationId: string, scope: IntegrationScope): Promise<Date | null> {
-      let row = await findOneWithDecryption(
-        em,
-        IntegrationCredentials,
-        buildCredentialsFilter(integrationId, scope),
-        { orderBy: CREDENTIAL_ROW_ORDER },
-        scope,
-      )
+      let row = await loadCredentialRow(integrationId, scope, scope)
       if (!row && scope.userId) {
-        row = await findOneWithDecryption(
-          em,
-          IntegrationCredentials,
-          buildCredentialsFilter(integrationId, { ...scope, userId: null }),
-          { orderBy: CREDENTIAL_ROW_ORDER },
-          scope,
-        )
+        row = await loadCredentialRow(integrationId, { ...scope, userId: null }, scope)
       }
       return row?.updatedAt ?? null
     },

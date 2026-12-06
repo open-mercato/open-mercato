@@ -348,6 +348,51 @@ describe('strict write resolver, Vault only', () => {
     expect(vault.keyRequests()).toBe(requestsAfterTrip)
     expect((await service.requireWriteDek('tenant-vault-only'))?.key).toBe(vault.keyFor('tenant-vault-only'))
   })
+
+  it.each(['down', '403', 'bad_route'] as const)(
+    'answers 503 for every cold read while Vault is %s, one KmsService per request, never the stored ciphertext (D49, QA F1)',
+    async (mode) => {
+      configureVault({ fallback: false })
+      const vault = installVault()
+      const tenantId = `tenant-cold-read-${mode}`
+      const key = Buffer.alloc(32, 7).toString('base64')
+      vault.seed(tenantId, key)
+      const row = { secret: encryptWithAesGcm('vault value', key).value }
+      vault.setMode(mode)
+      for (let read = 0; read < 3; read += 1) {
+        const rejected = await requestService().decryptEntityPayload(ENTITY_ID, row, tenantId).catch((err: unknown) => err)
+        expect(isEncryptionUnavailableError(rejected)).toBe(true)
+      }
+      expect(vault.keyRequests()).toBe(1)
+      expect(vault.writes()).toBe(0)
+    },
+  )
+
+  it('reads the key again once the cooldown after a failed cold read has passed', async () => {
+    configureVault({ fallback: false })
+    process.env.VAULT_RECOVERY_COOLDOWN_MS = '30'
+    const vault = installVault()
+    const tenantId = 'tenant-cold-read-recovery'
+    const key = Buffer.alloc(32, 8).toString('base64')
+    vault.seed(tenantId, key)
+    const row = { secret: encryptWithAesGcm('vault value', key).value }
+    vault.setMode('down')
+    await expect(requestService().decryptEntityPayload(ENTITY_ID, row, tenantId)).rejects.toMatchObject({ status: 503 })
+    vault.setMode('up')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect((await requestService().decryptEntityPayload(ENTITY_ID, row, tenantId)).secret).toBe('vault value')
+  })
+
+  it('keeps a value no key opens as stored for a tenant without a Vault key on a healthy Vault, with at most one request (D57)', async () => {
+    configureVault({ fallback: false })
+    const vault = installVault()
+    const tenantId = 'tenant-vault-only-no-key'
+    const foreign = encryptWithAesGcm('foreign', Buffer.alloc(32, 9).toString('base64')).value
+    for (let read = 0; read < 5; read += 1) {
+      expect((await requestService().decryptEntityPayload(ENTITY_ID, { secret: foreign }, tenantId)).secret).toBe(foreign)
+    }
+    expect(vault.keyRequests()).toBeLessThanOrEqual(1)
+  })
 })
 
 describe('VAULT_ADDR without VAULT_TOKEN (D64, D69)', () => {

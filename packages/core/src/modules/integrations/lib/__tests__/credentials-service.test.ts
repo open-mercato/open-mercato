@@ -8,6 +8,7 @@ import {
   type IntegrationScope,
 } from '@open-mercato/shared/modules/integrations/types'
 import { decryptWithAesGcm, encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { EncryptionUnavailableError, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -411,6 +412,39 @@ describe('getRaw per-user → tenant-wide fallback', () => {
 
     await expect(service.getRaw('sync_excel', scope)).resolves.toBeNull()
     expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('an unavailable key on the credentials row load (QA F3)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  const userScope: IntegrationScope = { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-a' }
+  const outage = () => new EncryptionUnavailableError({ retryAfterSeconds: 5 })
+
+  it.each([
+    ['getRaw', 'the strict row', (service: ReturnType<typeof createCredentialsService>) => service.getRaw('carrier_inpost', scope), [outage()]],
+    ['getRaw', 'the tenant-wide fallback row', (service: ReturnType<typeof createCredentialsService>) => service.getRaw('carrier_inpost', userScope), [null, outage()]],
+    ['getRowUpdatedAt', 'the strict row', (service: ReturnType<typeof createCredentialsService>) => service.getRowUpdatedAt('carrier_inpost', scope), [outage()]],
+    ['getRowUpdatedAt', 'the tenant-wide fallback row', (service: ReturnType<typeof createCredentialsService>) => service.getRowUpdatedAt('carrier_inpost', userScope), [null, outage()]],
+  ])('%s reports an EncryptionUnavailableError from loading %s as CredentialsEncryptionUnavailableError no-dek', async (_method, _row, call, outcomes) => {
+    for (const outcome of outcomes) {
+      if (outcome) mockFindOneWithDecryption.mockRejectedValueOnce(outcome)
+      else mockFindOneWithDecryption.mockResolvedValueOnce(null)
+    }
+    const { em } = createMockEntityManager()
+    const rejected = await call(createCredentialsService(em as never)).catch((error: unknown) => error)
+    expect(rejected).toBeInstanceOf(CredentialsEncryptionUnavailableError)
+    expect(rejected).toMatchObject({ code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE', reason: 'no-dek' })
+    expect(isEncryptionUnavailableError((rejected as Error).cause)).toBe(true)
+  })
+
+  it('lets any other row-load error through unchanged', async () => {
+    const failure = new Error('connection reset')
+    mockFindOneWithDecryption.mockRejectedValueOnce(failure)
+    const { em } = createMockEntityManager()
+    await expect(createCredentialsService(em as never).getRaw('carrier_inpost', scope)).rejects.toBe(failure)
   })
 })
 

@@ -458,6 +458,13 @@ type ReadDekList = {
   expiresAt: number
   /** The key the KMS held as current right after a listing made with no current key in hand. */
   held?: TenantDek
+  /**
+   * The listing was made with no current key in hand and left the KMS unhealthy: the key store
+   * failed rather than answering that the key is absent. Later reads in this process treat the
+   * current key as unavailable until the entry expires (one cooldown), whatever the health of their
+   * own per-request KMS (D49, D55).
+   */
+  unavailable?: true
 }
 type StrictWriteEntry = { dek: TenantDek } | { absentUntil: number }
 type PendingReadDekList = { currentKey: string | null; deks: Promise<TenantDek[] | null> }
@@ -541,13 +548,17 @@ export class TenantDataEncryptionService {
    * as held, like a cached one. A healthy KMS of that kind that has no
    * key for `keyId` answers true too, so a value it cannot open fails closed rather than being shown. A selected driver throws instead, and a
    * `strictProvider` service never answers true. A KMS without `getCachedTenantDek` (a custom KMS,
-   * the env key alone) answers true only while unhealthy.
+   * the env key alone) answers true only while unhealthy. Under the strict write resolver it also
+   * answers true while this process remembers a failed read-key listing for `keyId` (one cooldown),
+   * because a per-request KMS that served that remembered listing never contacted the key store
+   * and still reports healthy.
    */
   isReadKeyUnavailable(keyId: string | null | undefined): boolean {
     if (!keyId || this.strictProvider || !isTenantDataEncryptionEnabled()) return false
     if (this.kms.readKeyListingIsComplete === true) return false
     if (this.getHeldCurrentDek(keyId)) return false
     if (!this.kms.isHealthy()) return true
+    if (this.usesStrictWriteKeys() && this.remembersUnavailableListing(keyId)) return true
     return typeof this.kms.getTenantReadDeks === 'function' && typeof this.kms.getCachedTenantDek === 'function'
   }
 
@@ -954,6 +965,7 @@ export class TenantDataEncryptionService {
         const held = current ? null : this.listingHeldDek(keyId)
         const currentKeyExpiresAt = ((current ?? held)?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS
         const shortLived = resolved.length === 0 || (!current && !held)
+        const unavailable = !current && !held && this.usesStrictWriteKeys() && !this.kms.isHealthy()
         this.readDekLists.set(keyId, {
           currentKey,
           deks: resolved,
@@ -961,6 +973,7 @@ export class TenantDataEncryptionService {
             ? Math.min(currentKeyExpiresAt, Date.now() + resolveVaultRecoveryCooldownMs())
             : currentKeyExpiresAt,
           ...(held ? { held } : {}),
+          ...(unavailable ? { unavailable: true as const } : {}),
         })
       }
       return resolved ?? []
@@ -978,6 +991,11 @@ export class TenantDataEncryptionService {
     if (!this.usesStrictWriteKeys()) return null
     const held = this.kms.getCachedTenantDek?.(keyId) ?? null
     return isUsableDek(held) ? held : null
+  }
+
+  private remembersUnavailableListing(keyId: string): boolean {
+    const listed = this.readDekLists.get(keyId)
+    return Boolean(listed?.unavailable && Date.now() < listed.expiresAt)
   }
 
   private async listOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[] | null> {
