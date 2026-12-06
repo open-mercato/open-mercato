@@ -5,7 +5,7 @@ import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { IntegrationLog } from '../../../data/entities'
-import { createTestKms, startPgTestOrm, type PgTestOrm, type TestKms } from '../../../__tests__/support/pgTestOrm'
+import { createOutageKms, createTestKms, startPgTestOrm, type PgTestOrm, type TestKms } from '../../../__tests__/support/pgTestOrm'
 import { createCredentialsService, readCredentialRowLayered } from '../../credentials-service'
 import { exchangeAuthorizationCode } from '../authorization'
 import { OAuthGrantError, type OAuthGrantOwner, type OAuthProviderDescriptor } from '../descriptor'
@@ -614,9 +614,8 @@ describeWithPostgres('integrationOAuthGrantService.completeConnect against real 
         failure: 'field_ciphertext',
         prepare: async (owner) => {
           await connect(owner)
-          const grantKms = activeKms
           harness().setKms(createTestKms({ behavior: 'no_dek' }))
-          return { kms: grantKms }
+          return { kms: createOutageKms() }
         },
       },
       {
