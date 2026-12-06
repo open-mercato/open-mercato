@@ -1,4 +1,4 @@
-import { sql } from 'kysely'
+import { sql, type QueryExecutorProvider } from 'kysely'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 
 export type OrganizationScope = { ids: string[]; includeNull: boolean }
@@ -49,14 +49,16 @@ export type SearchTokenAvailability = {
    * (entity, tenant, organization scope)? Historically the `LIMIT 1` probe
    * could degenerate into a seq scan on a large table (#4723), so callers MUST
    * only ask when the query actually carries a like/ilike filter — use
-   * `hasSearchFilter` for the gate. Three layers keep it cheap for the end
+   * `hasSearchFilter` for the gate. Four layers keep it cheap for the end
    * user: index-usable predicates (no `IS NOT DISTINCT FROM`) served by the
    * dedicated `search_tokens_presence_idx (entity_type, tenant_id,
-   * organization_id)` prefix — which makes the MISS as cheap as the hit — a
-   * per-request instance memo, and a process-level TTL cache
-   * (`OM_SEARCH_TOKEN_PRESENCE_CACHE_MS`, default 30s) that amortizes the
-   * probe across requests. Probe errors log `search:has-tokens-error`,
-   * resolve to `false`, and are never TTL-cached.
+   * organization_id)` prefix — which makes the MISS as cheap as the hit —
+   * sequential scans disabled for the probe so the planner cannot skip that
+   * index on a large tenant (#11482), a per-request instance memo, and a
+   * process-level TTL cache (`OM_SEARCH_TOKEN_PRESENCE_CACHE_MS`, default 30s)
+   * that amortizes the probe across requests. Probe errors (including the
+   * probe's own 1 s statement timeout outside a caller transaction) log
+   * `search:has-tokens-error`, resolve to `false`, and are never TTL-cached.
    */
   hasTokens: (entity: string, tenantId: string | null, orgScope?: OrganizationScope | null) => Promise<boolean>
   /** First-hit sweep over token sources; logs `search:source-has-tokens` per probed source. */
@@ -126,6 +128,54 @@ export function clearSearchTokenPresenceCache(): void {
   presentTables.clear()
 }
 
+const SEARCH_TOKEN_PROBE_STATEMENT_TIMEOUT = '1000ms'
+
+type PlannerControlledProbeDb = SearchTokenProbeDb & QueryExecutorProvider & {
+  isTransaction: boolean
+  transaction: () => { execute: <T>(callback: (trx: PlannerControlledProbeDb) => Promise<T>) => Promise<T> }
+}
+
+function supportsPlannerSettings(db: SearchTokenProbeDb): db is PlannerControlledProbeDb {
+  const candidate = db as Partial<PlannerControlledProbeDb>
+  return typeof candidate.getExecutor === 'function'
+    && typeof candidate.isTransaction === 'boolean'
+    && typeof candidate.transaction === 'function'
+}
+
+/**
+ * Runs the presence probe with sequential scans disabled, because on a large
+ * `search_tokens` the planner prefers a `LIMIT 1` seq scan over
+ * `search_tokens_presence_idx` and reads tens of millions of rows (#11482).
+ * Outside a transaction the probe gets its own short one, so both settings
+ * (`enable_seqscan`, and a `statement_timeout` that turns a pathological probe
+ * into the error path) end with it and never stay on a pooled connection.
+ * Inside the caller's transaction the previous `enable_seqscan` is restored
+ * right after the probe; no timeout is set there, since a timeout would abort
+ * the caller's whole transaction. A db without these capabilities is probed as is.
+ */
+async function withSequentialScansDisabled<T>(
+  db: SearchTokenProbeDb,
+  probe: (target: SearchTokenProbeDb) => Promise<T>,
+): Promise<T> {
+  if (!supportsPlannerSettings(db)) return probe(db)
+  if (!db.isTransaction) {
+    return db.transaction().execute(async (trx) => {
+      await sql`select set_config('enable_seqscan', 'off', true), set_config('statement_timeout', ${SEARCH_TOKEN_PROBE_STATEMENT_TIMEOUT}, true)`.execute(trx)
+      return probe(trx)
+    })
+  }
+  const { rows } = await sql<{ previous: string }>`select current_setting('enable_seqscan') as previous`.execute(db)
+  const previous = rows[0]?.previous ?? 'on'
+  await sql`select set_config('enable_seqscan', 'off', true)`.execute(db)
+  const restore = () => sql`select set_config('enable_seqscan', ${previous}, true)`.execute(db)
+  const result = await probe(db).catch(async (error: unknown) => {
+    await restore().catch(() => undefined)
+    throw error
+  })
+  await restore()
+  return result
+}
+
 /**
  * One place that answers "is token search usable here?" for both query
  * engines, instead of each hand-assembling config + table-existence +
@@ -164,8 +214,8 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
     entity: string,
     tenantId: string | null,
     orgScope?: OrganizationScope | null,
-  ): Promise<boolean> => {
-    let query = deps.getDb()
+  ): Promise<boolean> => withSequentialScansDisabled(deps.getDb(), async (db) => {
+    let query = db
       .selectFrom('search_tokens')
       .select(sql<number>`1`.as('one'))
       .where('entity_type', '=', entity)
@@ -183,7 +233,7 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
     }
     const row = await query.limit(1).executeTakeFirst()
     return !!row
-  }
+  })
 
   const hasTokens = (
     entity: string,
