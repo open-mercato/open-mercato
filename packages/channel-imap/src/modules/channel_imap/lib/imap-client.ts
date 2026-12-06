@@ -37,6 +37,36 @@ export interface ImapFolderState {
   exists?: number
 }
 
+export interface ImapMailboxInfo {
+  path: string
+  name: string
+  delimiter?: string
+  specialUse?: string
+  flags: string[]
+}
+
+export type ImapMailboxStatus =
+  | { path: string; state: ImapFolderState }
+  | { path: string; error: { code: 'not_found' | 'unavailable'; message: string } }
+
+/**
+ * Thrown by `fetchUidRange` / `searchUidsByFromAndSince` when the caller passed
+ * `expectedUidValidity` and the mailbox it selected reports another UIDVALIDITY:
+ * the mailbox was rebuilt, so UIDs read under the expected epoch now name
+ * different messages.
+ */
+export class ImapUidValidityChangedError extends Error {
+  readonly code = 'uid_validity_changed'
+  constructor(
+    readonly mailbox: string,
+    readonly expected: number,
+    readonly actual: number,
+  ) {
+    super('[internal] mailbox UIDVALIDITY changed since its UIDs were read')
+    this.name = 'ImapUidValidityChangedError'
+  }
+}
+
 export interface ImapFetchedMessage {
   uid: number
   rawBody: Buffer
@@ -54,7 +84,7 @@ export interface ImapClient {
   fetchUidRange(
     options: ImapConnectionOptions,
     range: string,
-    opts?: { limit?: number },
+    opts?: { limit?: number; mailbox?: string; expectedUidValidity?: number },
   ): Promise<ImapFetchedMessage[]>
   /**
    * Run an IMAP `SEARCH` (with `UID` flag) and return matching UIDs.
@@ -68,8 +98,15 @@ export interface ImapClient {
    */
   searchUidsByFromAndSince(
     options: ImapConnectionOptions,
-    criteria: { fromAddresses?: string[]; sinceDate?: Date },
+    criteria: { fromAddresses?: string[]; sinceDate?: Date; mailbox?: string; expectedUidValidity?: number },
   ): Promise<number[]>
+  /** `LIST` every mailbox with its SPECIAL-USE attribute and flags. */
+  listMailboxes?(options: ImapConnectionOptions): Promise<ImapMailboxInfo[]>
+  /**
+   * `STATUS (UIDVALIDITY UIDNEXT MESSAGES)` for each path on one connection.
+   * A mailbox that cannot be read is reported per path instead of failing the call.
+   */
+  statusMailboxes?(options: ImapConnectionOptions, paths: string[]): Promise<ImapMailboxStatus[]>
   appendSent(
     options: ImapConnectionOptions,
     rawMessage: Buffer,
@@ -178,13 +215,14 @@ class ImapflowClient implements ImapClient {
   async fetchUidRange(
     options: ImapConnectionOptions,
     range: string,
-    opts: { limit?: number } = {},
+    opts: { limit?: number; mailbox?: string; expectedUidValidity?: number } = {},
   ): Promise<ImapFetchedMessage[]> {
     const client = await this.openConnection(options)
     const out: ImapFetchedMessage[] = []
     try {
-      const lock = await client.getMailboxLock('INBOX')
+      const lock = await client.getMailboxLock(opts.mailbox ?? 'INBOX')
       try {
+        assertSelectedUidValidity(client, opts.mailbox ?? 'INBOX', opts.expectedUidValidity)
         // `{ uid: true }` as the THIRD arg (FetchOptions) makes imapflow treat
         // `range` as a UID range. Without it the range is read as message-sequence
         // numbers, and a sequence range like "200:*" collapses to the single newest
@@ -218,12 +256,13 @@ class ImapflowClient implements ImapClient {
 
   async searchUidsByFromAndSince(
     options: ImapConnectionOptions,
-    criteria: { fromAddresses?: string[]; sinceDate?: Date },
+    criteria: { fromAddresses?: string[]; sinceDate?: Date; mailbox?: string; expectedUidValidity?: number },
   ): Promise<number[]> {
     const client = await this.openConnection(options)
     try {
-      const lock = await client.getMailboxLock('INBOX')
+      const lock = await client.getMailboxLock(criteria.mailbox ?? 'INBOX')
       try {
+        assertSelectedUidValidity(client, criteria.mailbox ?? 'INBOX', criteria.expectedUidValidity)
         // imapflow's search() takes a SearchQuery object. We construct one that
         // mirrors `SEARCH (OR FROM ... FROM ...) SINCE DD-Mon-YYYY` using its
         // documented shapes:
@@ -264,6 +303,50 @@ class ImapflowClient implements ImapClient {
     } finally {
       await client.logout().catch(() => undefined)
     }
+  }
+
+  async listMailboxes(options: ImapConnectionOptions): Promise<ImapMailboxInfo[]> {
+    const client = await this.openConnection(options)
+    try {
+      const mailboxes = typeof client.list === 'function' ? await client.list() : []
+      return mailboxes
+        .filter((mailbox): mailbox is ImapflowListEntry & { path: string } => typeof mailbox?.path === 'string' && mailbox.path.length > 0)
+        .map((mailbox) => ({
+          path: mailbox.path,
+          name: typeof mailbox.name === 'string' && mailbox.name.length > 0 ? mailbox.name : mailbox.path,
+          ...(typeof mailbox.delimiter === 'string' ? { delimiter: mailbox.delimiter } : {}),
+          ...(typeof mailbox.specialUse === 'string' ? { specialUse: mailbox.specialUse } : {}),
+          flags: mailbox.flags ? Array.from(mailbox.flags as Iterable<string>).map(String) : [],
+        }))
+    } finally {
+      await client.logout().catch(() => undefined)
+    }
+  }
+
+  async statusMailboxes(options: ImapConnectionOptions, paths: string[]): Promise<ImapMailboxStatus[]> {
+    const client = await this.openConnection(options)
+    const out: ImapMailboxStatus[] = []
+    try {
+      for (const path of paths) {
+        try {
+          if (typeof client.status !== 'function') throw new Error('[internal] IMAP client does not support STATUS')
+          const status = await client.status(path, { uidValidity: true, uidNext: true, messages: true })
+          out.push({
+            path,
+            state: {
+              uidValidity: toOptionalNumber(status?.uidValidity),
+              uidNext: toOptionalNumber(status?.uidNext),
+              exists: toOptionalNumber(status?.messages),
+            },
+          })
+        } catch (error) {
+          out.push({ path, error: classifyMailboxError(error) })
+        }
+      }
+    } finally {
+      await client.logout().catch(() => undefined)
+    }
+    return out
   }
 
   async appendSent(options: ImapConnectionOptions, rawMessage: Buffer): Promise<void> {
@@ -307,6 +390,33 @@ async function resolveSentMailbox(client: ImapflowConnection): Promise<string> {
   }
 }
 
+function assertSelectedUidValidity(client: ImapflowConnection, mailbox: string, expected: number | undefined): void {
+  if (expected === undefined) return
+  const selected = client.mailbox as { uidValidity?: number | bigint } | null
+  const actual = toOptionalNumber(selected?.uidValidity)
+  if (actual !== undefined && actual !== expected) throw new ImapUidValidityChangedError(mailbox, expected, actual)
+}
+
+function toOptionalNumber(value: unknown): number | undefined {
+  if (typeof value === 'bigint') return Number(value)
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  return undefined
+}
+
+const MISSING_MAILBOX_PATTERN = /nonexistent|does ?n[o']t exist|not exist|no such mailbox|unknown mailbox|mailbox not found/i
+
+/**
+ * `not_found` when the server says the mailbox does not exist (RFC 5530
+ * `NONEXISTENT`, or the usual response texts); anything else is `unavailable`.
+ */
+export function classifyMailboxError(error: unknown): { code: 'not_found' | 'unavailable'; message: string } {
+  const candidate = error as { serverResponseCode?: unknown; responseText?: unknown; message?: unknown } | null
+  const responseCode = typeof candidate?.serverResponseCode === 'string' ? candidate.serverResponseCode : ''
+  const text = [candidate?.responseText, candidate?.message].filter((part): part is string => typeof part === 'string').join(' ')
+  const notFound = responseCode.toUpperCase() === 'NONEXISTENT' || MISSING_MAILBOX_PATTERN.test(text)
+  return { code: notFound ? 'not_found' : 'unavailable', message: (text || 'Mailbox could not be read').slice(0, 200) }
+}
+
 function extractCapabilityKeys(client: ImapflowConnection): string[] {
   // imapflow's `client.capabilities` is a `Map<string, boolean | string>`
   // (see imapflow/lib/imap-flow.js — `this.capabilities = new Map()`). The
@@ -334,7 +444,19 @@ interface ImapflowConnection {
   getMailboxLock(name: string): Promise<{ release(): void }>
   fetch(range: string, query: Record<string, unknown>, options?: Record<string, unknown>): AsyncIterable<{ uid: number; source?: Buffer | string; internalDate?: Date | string; flags?: Iterable<string> }>
   append(mailbox: string, rawMessage: Buffer, flags?: string[]): Promise<void>
-  list?(): Promise<Array<{ path?: string; specialUse?: string }>>
+  list?(): Promise<ImapflowListEntry[]>
+  status?(
+    path: string,
+    query: { uidValidity?: boolean; uidNext?: boolean; messages?: boolean },
+  ): Promise<{ uidValidity?: number | bigint; uidNext?: number | bigint; messages?: number } | null>
+}
+
+interface ImapflowListEntry {
+  path?: string
+  name?: string
+  delimiter?: string
+  specialUse?: string
+  flags?: Iterable<string>
 }
 
 async function loadImapFlow(): Promise<{ ImapFlow: new (options: Record<string, unknown>) => ImapflowConnection }> {

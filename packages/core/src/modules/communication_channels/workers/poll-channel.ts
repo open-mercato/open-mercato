@@ -16,7 +16,13 @@ import { classifyOutboundError, computeBackoffMs, isReauthError } from '../lib/e
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { emitCommunicationChannelsEvent } from '../events'
 import type { ChannelAdapterRegistry } from '../lib/registry'
-import type { NormalizedInboundMessage } from '../lib/adapter'
+import type { InboundSourceIssue, NormalizedInboundMessage } from '../lib/adapter'
+import { formatInboundSourceIssuesError, readStoredInboundSources } from '../lib/inbound-sources'
+import {
+  assertInboundSourcesVersion,
+  isInboundSourcesChangedError,
+  withInboundSourcesFence,
+} from '../lib/inbound-sources-fence'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveChannelCredentials } from '../lib/channel-credentials'
@@ -143,7 +149,9 @@ export default async function handle(
     lastPolledAt: channel.lastPolledAt?.getTime() ?? null,
     status: channel.status,
     lastError: channel.lastError,
+    inboundSourcesUpdatedAt: channel.inboundSourcesUpdatedAt?.getTime() ?? null,
   }
+  const inboundSources = readStoredInboundSources(channel.inboundSources)
 
   // Credentials.
   let credentialsService: CredentialsServiceLike | null = null
@@ -199,6 +207,7 @@ export default async function handle(
   let normalized: NormalizedInboundMessage[] = []
   let nextCursor: string | undefined
   let hasMore = false
+  let sourceIssues: InboundSourceIssue[] = []
   const fetchHistory = adapter.fetchHistory.bind(adapter)
   const fetchPage = (withCredentials: Record<string, unknown>) =>
     fetchHistory({
@@ -215,6 +224,7 @@ export default async function handle(
       // tick after the first), adapters ignore this and just fetch new mail
       // since the persisted cursor.
       contactFilter: { addresses: [], sinceDays: 7 },
+      ...(inboundSources ? { inboundSources } : {}),
     })
   try {
     let result: Awaited<ReturnType<typeof fetchPage>>
@@ -242,6 +252,7 @@ export default async function handle(
     normalized = Array.isArray(result?.messages) ? result.messages : []
     nextCursor = result?.nextCursor
     hasMore = result?.hasMore === true
+    sourceIssues = Array.isArray(result?.sourceIssues) ? result.sourceIssues : []
   } catch (err) {
     await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
     return
@@ -267,43 +278,80 @@ export default async function handle(
   //     idempotency via the (channel_id, external_message_id) unique
   //     constraint means already-ingested messages no-op on the retry.
   let transientIngestAbort = false
-  for (const message of normalized) {
+  let staleInboundSources = false
+  let fenced: Awaited<ReturnType<typeof withInboundSourcesFence<void>>> = { current: true, value: undefined }
+  if (normalized.length > 0) {
     try {
-      const input: IngestInboundMessageInput = {
-        channelId: channel.id,
-        providerKey: channel.providerKey,
-        channelType: channel.channelType,
-        scope: {
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId ?? null,
-        },
-        message,
-      }
-      await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
-        input,
-        ctx: commandCtx as never,
+      fenced = await withInboundSourcesFence(em, channel, startingProgress.inboundSourcesUpdatedAt, async () => {
+        for (const message of normalized) {
+          try {
+            const input: IngestInboundMessageInput = {
+              channelId: channel.id,
+              providerKey: channel.providerKey,
+              channelType: channel.channelType,
+              scope: {
+                tenantId: scope.tenantId,
+                organizationId: scope.organizationId ?? null,
+              },
+              message,
+              expectedInboundSourcesVersion: startingProgress.inboundSourcesUpdatedAt,
+            }
+            await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
+              input,
+              ctx: commandCtx as never,
+            })
+          } catch (err) {
+            if (isInboundSourcesChangedError(err)) throw err
+            const classification = classifyOutboundError(err)
+            if (classification.transient) {
+              logger.warn('transient ingest failure; aborting page so cursor is not advanced', { channelId: channel.id, reason: classification.message })
+              transientIngestAbort = true
+              return
+            }
+            // Permanent — write to dead-letter so an operator can replay later.
+            // The dead-letter keeps the message content, so it runs the same
+            // version check as the ingest writes: a stale run stops the page, and
+            // a check that cannot run aborts the page like a transient failure
+            // (cursor kept). The insert itself is best-effort and idempotent on
+            // `(channelId, externalMessageId)`, so a replayed page that fails the
+            // same message again does not insert a duplicate row.
+            try {
+              await writeIngestDeadLetter({
+                em,
+                scope,
+                channel,
+                message,
+                err,
+                errorMessage: classification.message,
+                guard: (transaction) =>
+                  assertInboundSourcesVersion(transaction, channel, startingProgress.inboundSourcesUpdatedAt),
+              })
+            } catch (deadLetterErr) {
+              if (isInboundSourcesChangedError(deadLetterErr)) throw deadLetterErr
+              logger.warn('could not check the inbound sources before a dead-letter; aborting page so cursor is not advanced', { channelId: channel.id, err: deadLetterErr })
+              transientIngestAbort = true
+              return
+            }
+            logger.warn('permanent ingest failure; recorded in dead-letter and advancing cursor', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
+          }
+        }
       })
     } catch (err) {
-      const classification = classifyOutboundError(err)
-      if (classification.transient) {
-        logger.warn('transient ingest failure; aborting page so cursor is not advanced', { channelId: channel.id, reason: classification.message })
-        transientIngestAbort = true
-        break
-      }
-      // Permanent — write to dead-letter so an operator can replay later.
-      // The shared helper is best-effort (never throws) and idempotent on
-      // `(channelId, externalMessageId)`, so a replayed page that fails the
-      // same message again does not insert a duplicate row.
-      await writeIngestDeadLetter({
-        em,
-        scope,
-        channel,
-        message,
-        err,
-        errorMessage: classification.message,
-      })
-      logger.warn('permanent ingest failure; recorded in dead-letter and advancing cursor', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
+      // Reading the setting state failed (pool acquire timeout, statement
+      // timeout): keep the cursor and handle it like any other poll failure,
+      // with backoff and the channel's error state.
+      await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
+      return
     }
+  }
+  if (!fenced.current) staleInboundSources = true
+
+  // The inbound sources changed after this page was fetched: drop the rest of
+  // the page, keep the cursor and write no error, so the next tick refetches
+  // with the new sources.
+  if (staleInboundSources) {
+    logger.info('inbound sources changed during the poll; discarding the rest of the page', { channelId: channel.id })
+    return
   }
 
   // Transient abort: keep prior cursor + lastPolledAt so the next tick
@@ -321,9 +369,15 @@ export default async function handle(
   // state (next tick bootstraps from there).
   const decodedCursor =
     typeof nextCursor === 'string' && nextCursor.length > 0 ? decodeChannelStateCursor(nextCursor) : null
-  const committed = await commitPollProgress(em, channel, scope, startingProgress.cursor, decodedCursor)
+  let committed: boolean
+  try {
+    committed = await commitPollProgress(em, channel, scope, startingProgress, decodedCursor, sourceIssues)
+  } catch (err) {
+    await handlePollError(err, em, channel, scope, attempt, job.payload, startingProgress)
+    return
+  }
   if (!committed) {
-    logger.debug('poll progress not committed (sync cursor moved, or channel inactive or deleted); discarding this page', { channelId: channel.id })
+    logger.debug('poll progress not committed (sync cursor or inbound sources moved, or channel inactive or deleted); discarding this page', { channelId: channel.id })
     return
   }
 
@@ -442,16 +496,19 @@ async function commitPollProgress(
   em: EntityManager,
   channel: CommunicationChannel,
   scope: PollChannelJobPayload['scope'],
-  startingCursor: Record<string, unknown>,
+  startingProgress: PollProgress,
   decodedCursor: Record<string, unknown> | null,
+  sourceIssues: InboundSourceIssue[],
 ): Promise<boolean> {
   const committed = await withLockedChannel(em, { ...channel, ...scope }, async (locked) => {
     if (!locked.isActive) return false
-    if (!sameSyncState(startingCursor, locked.channelState)) return false
+    if (!sameSyncState(startingProgress.cursor, locked.channelState)) return false
+    if (!sameInboundSourcesVersion(startingProgress, locked)) return false
     locked.lastPolledAt = new Date()
     if (locked.status === 'connected' || locked.status === 'error') {
       locked.status = 'connected'
       if (locked.lastError) locked.lastError = null
+      if (sourceIssues.length > 0) locked.lastError = formatInboundSourceIssuesError(sourceIssues)
     }
     if (decodedCursor) locked.channelState = preservePushState(locked.channelState, decodedCursor)
     return true
@@ -502,6 +559,11 @@ type PollProgress = {
   lastPolledAt: number | null
   status: CommunicationChannel['status']
   lastError: CommunicationChannel['lastError']
+  inboundSourcesUpdatedAt: number | null
+}
+
+function sameInboundSourcesVersion(startingProgress: PollProgress, current: CommunicationChannel): boolean {
+  return (current.inboundSourcesUpdatedAt?.getTime() ?? null) === startingProgress.inboundSourcesUpdatedAt
 }
 
 async function writePollFailure(
@@ -515,7 +577,8 @@ async function writePollFailure(
     if (!current.isActive || current.status !== startingProgress.status ||
       current.lastError !== startingProgress.lastError ||
       (current.lastPolledAt?.getTime() ?? null) !== startingProgress.lastPolledAt ||
-      !sameSyncState(startingProgress.cursor, current.channelState)) return false
+      !sameSyncState(startingProgress.cursor, current.channelState) ||
+      !sameInboundSourcesVersion(startingProgress, current)) return false
     update(current)
     await transaction.flush()
     return true

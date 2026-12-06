@@ -17,7 +17,8 @@ Gmail email channel provider for the Communications Hub (`communication_channels
 | `lib/adapter.ts` | `GmailChannelAdapter` — implements the `ChannelAdapter` contract |
 | `lib/credentials.ts` | Zod schemas: OAuth client config + per-user tokens + channel sync state |
 | `lib/oauth.ts` | `GoogleOAuthClient` (authorize URL, code exchange, refresh, userinfo) |
-| `lib/gmail-client.ts` | `GmailApiClient` (history.list, messages.list/get/send, watch/stop) |
+| `lib/gmail-client.ts` | `GmailApiClient` (history.list, messages.list/get/send, labels.list, watch/stop) |
+| `lib/inbound-sources.ts` | Selected-label helpers: selectable labels, SENT/DRAFT rule, cursor rebase on change |
 | `lib/health.ts` | `channelGmailHealthCheck` liveness probe |
 | `lib/convert-outbound.ts` / `lib/normalize-inbound.ts` | RFC2822 outbound build / inbound MIME normalization |
 | `lib/capabilities.ts` | `ChannelCapabilities` (`realtimePush: false`, `deleteMessage: true`) |
@@ -29,7 +30,8 @@ Gmail email channel provider for the Communications Hub (`communication_channels
 - Tenant OAuth client config (`{ clientId, clientSecret, scopes? }`) lives on `IntegrationCredentials` for provider `gmail`; per-user tokens live on `CommunicationChannel.credentials`.
 - `fetchHistory` is cursor-driven via `channelState.historyId`. The terminal `historyId` MUST only advance over messages actually normalized; a transient (non-404/410) fetch failure pins the cursor and re-fetches next tick (see the L3 fix in `fetchAndNormalize`).
 - `importHistory` is the operator-triggered BACKLOG sweep and is independent of `fetchHistory`: it walks `users.messages.list?q=after:<epochSeconds>[ from:(… OR …)]` backwards and MUST NOT read or write `channelState.historyId`. Its cursor carries only Gmail's `nextPageToken`, the frozen query, the group index and the collected counter, so it stays compact for a multi-year mailbox. Senders are chunked into groups of 25 and walked sequentially across pages.
-- `importHistory` lists with `labelIds: ['INBOX']` (same scope as `fetchHistory` and the IMAP adapter), so archived mail and other messages outside the inbox are NOT swept — expect a long backfill to miss old mail the user archived. Widening the scope is a behavior change: update this note and `.ai/qa/scenarios/TC-CHANNEL-EMAIL-032-gmail-import-history.md` with it.
+- Inbound scope follows the channel's optional `inboundSources` (Gmail label ids, `.ai/specs/2026-11-29-channel-inbound-sources.md`). Without the setting every call is unchanged: `history.list` with `labelId=INBOX` + `historyTypes=messageAdded`, `messages.list` / `importHistory` with `labelIds: ['INBOX']`, `users.watch` with `labelIds: ['INBOX']` + `labelFilterAction`. So for a default channel archived mail outside the inbox is NOT swept by `importHistory`.
+- With selected labels: `history.list` runs without `labelId` and with `labelAdded`; candidates are kept only when `messages.get` labels intersect the set, and a message carrying `SENT` or `DRAFT` is skipped unless it is also in INBOX and INBOX is selected. The `messages.list` fallback and `importHistory` walk the labels one by one (`labelIds` is AND-ed); the fallback keeps `pendingMessagesLabelIndex`, the import cursor is version 2 with `labels` / `labelIndex`. `registerPush` watches the selected labels with `labelFilterBehavior`; `applyPushNotification` passes `inboundSources` to `fetchHistory`. Deleted labels are reported in `HistoryPage.sourceIssues`; the fallback drain skips a deleted label with its page token, and `importHistory` skips a label that `messages.list` rejects (400/404) once `labels.list` confirms it is gone. Changing the scope again: update this note and `.ai/qa/scenarios/TC-CHANNEL-EMAIL-032-gmail-import-history.md`.
 - The clients are swappable via `setGmailApiClient` / `setGoogleOAuthClient` (test-only hooks).
 
 ## Health Check

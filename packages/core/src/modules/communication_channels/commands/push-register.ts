@@ -10,8 +10,68 @@ import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
 import { emitCommunicationChannelsEvent } from '../events'
 import { sameSyncState, syncState, withLockedChannel } from '../lib/channel-state-write'
 import { PUSH_STATE_KEYS } from '../lib/push-state'
+import { readStoredInboundSources } from '../lib/inbound-sources'
+import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { PushRegistration } from '../lib/adapter'
 import { resolveChannelCredentials } from '../lib/channel-credentials'
+
+const logger = createLogger('communication_channels').child({ component: 'push-register' })
+
+const PUSH_REGISTER_MAX_SOURCE_ATTEMPTS = 3
+const WATCH_RECONCILE_DELAY_MS = 60_000
+
+/**
+ * The attempt budget ran out while saves kept landing: the channel is marked
+ * `pushReconcilePending` and the renewal worker re-registers it against the
+ * newest saved labels shortly after, keeping the sync cursor.
+ */
+function reportPushRegisterError(error: unknown, channelId: string, code: string): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'communication_channels', code, attributes: { channelId } })
+  } catch {
+    logger.warn('could not report a push registration failure', { channelId })
+  }
+}
+
+async function markReconcilePending(
+  em: EntityManager,
+  channel: Pick<CommunicationChannel, 'id' | 'tenantId' | 'organizationId'>,
+): Promise<void> {
+  try {
+    await withLockedChannel(em, channel, async (current, transaction) => {
+      current.channelState = { ...(current.channelState ?? {}), pushReconcilePending: true }
+      await transaction.flush()
+    })
+  } catch (error) {
+    logger.warn('could not mark the watch for reconciliation', { channelId: channel.id, err: error })
+    reportPushRegisterError(error, channel.id, 'communication_channels.watch_reconcile_mark_failed')
+  }
+}
+
+export async function scheduleWatchReconciliation(
+  channel: Pick<CommunicationChannel, 'id'>,
+  scope: { tenantId: string; organizationId: string },
+): Promise<void> {
+  try {
+    await getCommunicationChannelsQueue(COMMUNICATION_CHANNELS_QUEUES.gmailRenewWatch).enqueue(
+      { scope: { tenantId: scope.tenantId, organizationId: scope.organizationId }, channelId: channel.id },
+      { delayMs: WATCH_RECONCILE_DELAY_MS },
+    )
+  } catch (error) {
+    logger.warn('could not schedule watch reconciliation; the next renewal run picks it up', { channelId: channel.id, err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.watch_reconcile_schedule_failed',
+        attributes: { channelId: channel.id },
+      })
+    } catch {
+      logger.warn('could not report a watch reconciliation scheduling failure', { channelId: channel.id })
+    }
+  }
+}
 
 /**
  * Spec C § Phase C5 — Register provider push delivery for a channel.
@@ -56,10 +116,21 @@ type CredentialsServiceLike = {
   ) => Promise<void>
 }
 
+export interface PushRegisterOptions {
+  /**
+   * Apply only the push-delivery keys of the registration patch and leave the
+   * sync cursor (Gmail `historyId`) untouched, even when it did not move while
+   * the provider call ran. Used by the inbound-sources change, whose watch
+   * re-register must not step over history the channel has not synced yet.
+   */
+  preserveSyncCursor?: boolean
+}
+
 export async function pushRegister(params: {
   container: AwilixContainer
   scope: PushRegisterScope
   input: { channelId: string }
+  options?: PushRegisterOptions
 }): Promise<PushRegisterResult> {
   const input = pushRegisterSchema.parse(params.input)
   const { container, scope } = params
@@ -153,44 +224,124 @@ export async function pushRegister(params: {
     notificationUrl = '' // Gmail does not use a per-call URL; Pub/Sub subscription is preconfigured.
   }
 
-  const startingCursor = structuredClone(syncState(channel.channelState))
-  let registration: PushRegistration
-  try {
-    registration = await adapter.registerPush({
-      channelId: channel.id,
-      credentials,
-      scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
-      notificationUrl,
-      providerConfig,
+  // Gmail keeps one watch per mailbox, so the label set registered last wins.
+  // A save of the inbound sources (or a renewal) that read an older setting
+  // can finish after a newer save; when the setting moved during the provider
+  // call, register again with the newest one instead of persisting the stale
+  // watch (bounded; the last attempt is persisted as is).
+  let sources = readStoredInboundSources(channel.inboundSources)
+  let sourcesVersion = channel.inboundSourcesUpdatedAt?.getTime() ?? null
+  let startingCursor = structuredClone(syncState(channel.channelState))
+  let registration: PushRegistration | null = null
+  let persistedState: Record<string, unknown> | null | undefined
+  let abandoned = false
+  for (let attempt = 1; attempt <= PUSH_REGISTER_MAX_SOURCE_ATTEMPTS; attempt += 1) {
+    let attemptRegistration: PushRegistration
+    try {
+      attemptRegistration = await adapter.registerPush({
+        channelId: channel.id,
+        credentials,
+        scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
+        notificationUrl,
+        providerConfig,
+        ...(sources ? { inboundSources: sources } : {}),
+      })
+    } catch (err) {
+      // A retry runs because a newer save landed during the previous call, so
+      // Gmail may now hold the older labels: leave the channel marked for
+      // reconciliation instead of relying on the next renewal days later.
+      if (attempt > 1) {
+        await markReconcilePending(em, { ...channel, ...dscope })
+        await scheduleWatchReconciliation(channel, scope)
+      }
+      const message = err instanceof Error ? err.message : 'registerPush threw'
+      throw createCrudFormError(
+        'Push registration failed',
+        { channelId: message.slice(0, 500) },
+        { status: 502 },
+      )
+    }
+    registration = attemptRegistration
+    const isLastAttempt = attempt === PUSH_REGISTER_MAX_SOURCE_ATTEMPTS
+    const outcome = await withLockedChannel(em, { ...channel, ...dscope }, async (current, transaction) => {
+      const currentVersion = current.inboundSourcesUpdatedAt?.getTime() ?? null
+      if (currentVersion !== sourcesVersion && !isLastAttempt) {
+        return {
+          retry: {
+            sources: readStoredInboundSources(current.inboundSources),
+            version: currentVersion,
+            cursor: structuredClone(syncState(current.channelState)),
+          },
+        }
+      }
+      const pushStillWanted = (current.channelState as Record<string, unknown> | null)?.pushStatus === 'active'
+      if (params.options?.preserveSyncCursor === true && !pushStillWanted) {
+        return { abandoned: true as const, state: current.channelState ?? {} }
+      }
+      const patch = { ...attemptRegistration.channelStatePatch }
+      if (params.options?.preserveSyncCursor === true || !sameSyncState(startingCursor, current.channelState)) {
+        for (const key of Object.keys(patch)) {
+          if (!PUSH_STATE_KEYS.some((pushKey) => pushKey === key)) delete patch[key]
+        }
+      }
+      const reconcilePending = currentVersion !== sourcesVersion
+      const nextState: Record<string, unknown> = { ...(current.channelState ?? {}), ...patch }
+      if (reconcilePending) nextState.pushReconcilePending = true
+      else delete nextState.pushReconcilePending
+      current.channelState = nextState
+      if (attemptRegistration.status === 'active' && typeof attemptRegistration.recommendedPollIntervalSeconds === 'number') {
+        current.pollIntervalSeconds = attemptRegistration.recommendedPollIntervalSeconds
+      }
+      await transaction.flush()
+      return { state: current.channelState, reconcilePending }
     })
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'registerPush threw'
-    throw createCrudFormError(
-      'Push registration failed',
-      { channelId: message.slice(0, 500) },
-      { status: 502 },
-    )
+    if (!outcome) {
+      persistedState = undefined
+      break
+    }
+    if (outcome.abandoned) {
+      abandoned = true
+      persistedState = outcome.state
+      break
+    }
+    if (outcome.retry) {
+      sources = outcome.retry.sources
+      sourcesVersion = outcome.retry.version
+      startingCursor = outcome.retry.cursor
+      continue
+    }
+    persistedState = outcome.state
+    if (outcome.reconcilePending) await scheduleWatchReconciliation(channel, scope)
+    break
   }
 
-  // Persist results.
-  const persistedState = await withLockedChannel(em, { ...channel, ...dscope }, async (current, transaction) => {
-    const patch = { ...registration.channelStatePatch }
-    if (!sameSyncState(startingCursor, current.channelState)) {
-      for (const key of Object.keys(patch)) {
-        if (!PUSH_STATE_KEYS.some((pushKey) => pushKey === key)) delete patch[key]
-      }
-    }
-    current.channelState = { ...(current.channelState ?? {}), ...patch }
-    if (registration.status === 'active' && typeof registration.recommendedPollIntervalSeconds === 'number') {
-      current.pollIntervalSeconds = registration.recommendedPollIntervalSeconds
-    }
-    await transaction.flush()
-    return current.channelState
-  })
-
-  if (!persistedState) {
+  if (!persistedState || !registration) {
     const { translate } = await resolveTranslations()
     throw createCrudFormError(translate('communication_channels.detail.notFound'), undefined, { status: 404 })
+  }
+
+  // Push was turned off while an automatic re-register (after a save, or a
+  // reconciliation) was in flight: do not bring the watch back.
+  if (abandoned) {
+    if (typeof adapter.unregisterPush === 'function') {
+      try {
+        await adapter.unregisterPush({
+          channelId: channel.id,
+          credentials,
+          scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
+          channelState: persistedState,
+        })
+      } catch (error) {
+        logger.warn('could not stop the watch created after push was turned off', { channelId: channel.id, err: error })
+        reportPushRegisterError(error, channel.id, 'communication_channels.watch_stop_after_turn_off_failed')
+      }
+    }
+    return {
+      channelId: channel.id,
+      pushStatus: 'failed',
+      channelState: persistedState,
+      error: { code: 'push_inactive', message: '[internal] Push delivery was turned off while the watch was being re-registered' },
+    }
   }
 
   if (registration.status === 'active') {

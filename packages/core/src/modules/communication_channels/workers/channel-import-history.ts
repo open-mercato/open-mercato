@@ -8,6 +8,7 @@ import {
   COMMUNICATION_CHANNELS_HISTORY_IMPORT_ORIGIN,
   COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID,
   type IngestInboundMessageInput,
+  type IngestInboundMessageResult,
 } from '../commands/ingest-inbound-message'
 import { COMMUNICATION_CHANNELS_QUEUES } from '../lib/queue'
 import { refreshCredentialsIfNeeded } from '../lib/credential-refresh'
@@ -26,6 +27,68 @@ import type {
 } from '../../progress/lib/progressService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveChannelCredentials } from '../lib/channel-credentials'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import { defaultLocale, type Locale } from '@open-mercato/shared/lib/i18n/config'
+import { isSupportedLocale, normalizeLocaleCode } from '@open-mercato/shared/lib/i18n/locale-set'
+import { readStoredInboundSources } from '../lib/inbound-sources'
+import {
+  assertInboundSourcesVersion,
+  isInboundSourcesChangedError,
+  readInboundSourcesStaleReason,
+  withInboundSourcesFence,
+  type InboundSourcesStaleReason,
+} from '../lib/inbound-sources-fence'
+
+const CHANNEL_REMOVED_REASON = 'the channel was removed or deactivated during the import'
+const INBOUND_SOURCES_CHANGED_REASON =
+  'the channel inbound sources changed during the import; start it again to import from the new sources'
+
+type ImportStopReason = 'channel_removed' | 'sources_changed' | 'failed' | 'sources_unreadable' | 'sources_unreadable_unnamed'
+
+const FENCE_STOP_MESSAGES: Record<ImportStopReason, { key: string; fallback: string }> = {
+  channel_removed: {
+    key: 'communication_channels.importHistory.stopped.channelRemoved',
+    fallback: 'History import stopped because the channel was removed or deactivated during the import. Messages imported before the stop: {count}.',
+  },
+  failed: {
+    key: 'communication_channels.importHistory.stopped.failed',
+    fallback: 'History import failed. Messages imported before the failure: {count}.',
+  },
+  sources_changed: {
+    key: 'communication_channels.importHistory.stopped.sourcesChanged',
+    fallback:
+      'History import stopped because the channel inbound sources changed. Messages imported before the stop: {count}. Start it again to import from the new sources.',
+  },
+  sources_unreadable_unnamed: {
+    key: 'communication_channels.importHistory.stopped.sourcesUnreadableUnnamed',
+    fallback:
+      'History import finished, but some sources could not be read and were skipped. Messages imported: {count}. Start it again once the sources are available.',
+  },
+  sources_unreadable: {
+    key: 'communication_channels.importHistory.stopped.sourcesUnreadable',
+    fallback:
+      'History import finished, but these sources could not be read and were skipped: {sources}. Messages imported: {count}. Start it again once the sources are available.',
+  },
+}
+
+async function fenceStopMessage(
+  reason: ImportStopReason,
+  importedCount: number,
+  locale: string | undefined,
+  extra: Record<string, string> = {},
+): Promise<string> {
+  const { key, fallback } = FENCE_STOP_MESSAGES[reason]
+  const normalized = typeof locale === 'string' && locale.length > 0 ? normalizeLocaleCode(locale) : ''
+  const resolved = (normalized && isSupportedLocale(normalized) ? normalized : defaultLocale) as Locale
+  try {
+    return createFallbackTranslator(await loadDictionary(resolved))(key, fallback, { ...extra, count: importedCount })
+  } catch (error) {
+    logger.warn('could not load translations for a history import stop message', { locale: resolved, err: error })
+    return createFallbackTranslator({})(key, fallback, { ...extra, count: importedCount })
+  }
+}
 
 const logger = createLogger('communication_channels').child({ component: 'channel-import-history' })
 
@@ -82,6 +145,93 @@ export default async function handle(
   }
 
   const em = (ctx.resolve('em') as EntityManager).fork()
+  let readStaleReason: (() => Promise<InboundSourcesStaleReason | null>) | null = null
+  let failureGuard: ((transaction: EntityManager) => Promise<void>) | null = null
+  let importedCount = 0
+
+  /**
+   * Stores failure detail that depends on the setting the run started from
+   * (provider text, source names) only in a write whose transaction first
+   * passes `guard`. After a change it stores the stop message instead; when
+   * the check cannot run (including a progress service without
+   * `failJobGuarded`) it stores a generic failure without that detail.
+   */
+  const storeGuardedFailure = async (
+    guard: (transaction: EntityManager) => Promise<void>,
+    detail: { errorMessage: string; errorStack?: string },
+    failure: { errorName: string; code?: unknown },
+    options: { uncheckedReason?: ImportStopReason; reportError?: boolean } = {},
+  ): Promise<'stored' | 'stale' | 'unchecked'> => {
+    const uncheckedReason = options.uncheckedReason ?? 'failed'
+    let checkPassed = false
+    try {
+      if (typeof progressService.failJobGuarded !== 'function') {
+        throw new Error('[internal] the progress service cannot guard the failure write')
+      }
+      await progressService.failJobGuarded(progressJobId, detail, progressContext, async (transaction) => {
+        await guard(transaction)
+        checkPassed = true
+      })
+      return 'stored'
+    } catch (failErr) {
+      if (checkPassed) {
+        logger.error('failed to mark progress job as failed', { progressJobId, err: failErr })
+        // The check passed but the write may not have committed (the update
+        // or COMMIT failed): make sure the job does not stay running.
+        let stored: Awaited<ReturnType<typeof progressService.getJob>> = null
+        try {
+          stored = await progressService.getJob(progressJobId, progressContext)
+        } catch (readErr) {
+          logger.warn('could not re-read the progress job after a failed failure write', { progressJobId, err: readErr })
+        }
+        if (!stored || stored.status === 'running' || stored.status === 'pending') {
+          try {
+            await progressService.failJob(
+              progressJobId,
+              { errorMessage: await fenceStopMessage(uncheckedReason, importedCount, payload.locale) },
+              progressContext,
+            )
+          } catch (secondErr) {
+            logger.error('failed to mark progress job as failed', { progressJobId, err: secondErr })
+          }
+        }
+        return 'stored'
+      }
+      const stale = isInboundSourcesChangedError(failErr)
+      logger.warn(
+        stale
+          ? 'history import failed after its inbound sources changed; storing the stop message only'
+          : 'could not check the inbound sources before storing an import error; storing a generic failure',
+        { channelId, errorName: failure.errorName, code: failure.code },
+      )
+      if (options.reportError !== false) {
+        try {
+          const reported = Object.assign(new Error('[internal] history import failed; provider error withheld'), {
+            name: failure.errorName,
+            code: failure.code,
+          })
+          getTelemetryRuntime()?.reportError(reported, {
+            module: 'communication_channels',
+            code: stale ? 'communication_channels.import_history_failed_after_sources_change' : 'communication_channels.import_history_failure_unchecked',
+            attributes: { channelId },
+          })
+        } catch {
+          logger.warn('could not report an import history failure', { channelId })
+        }
+      }
+      const stop: ImportStopReason = stale ? (failErr.reason === 'missing' ? 'channel_removed' : 'sources_changed') : uncheckedReason
+      try {
+        await progressService.failJob(
+          progressJobId,
+          { errorMessage: await fenceStopMessage(stop, importedCount, payload.locale) },
+          progressContext,
+        )
+      } catch (secondErr) {
+        logger.error('failed to mark progress job as failed', { progressJobId, err: secondErr })
+      }
+      return stale ? 'stale' : 'unchecked'
+    }
+  }
   const adapterRegistry = ctx.resolve<ChannelAdapterRegistry>('channelAdapterRegistry')
 
   try {
@@ -167,6 +317,11 @@ export default async function handle(
       syncOrigin: COMMUNICATION_CHANNELS_HISTORY_IMPORT_ORIGIN,
     }
 
+    const inboundSources = readStoredInboundSources(channel.inboundSources)
+    const startingInboundSourcesVersion = channel.inboundSourcesUpdatedAt?.getTime() ?? null
+    readStaleReason = () => readInboundSourcesStaleReason(em, channel, startingInboundSourcesVersion)
+    const sourcesGuard = (transaction: EntityManager) => assertInboundSourcesVersion(transaction, channel, startingInboundSourcesVersion)
+    failureGuard = sourcesGuard
     let cursor: string | undefined
     let processedCount = 0
     let totalCount = maxMessages
@@ -180,12 +335,21 @@ export default async function handle(
     const maxPages = resolveImportHistoryPageBudget(maxMessages)
     let consecutiveEmptyPages = 0
     let truncationReason: string | null = null
+    let fenceStop: ImportStopReason | null = null
+    const unreadableSources = new Set<string>()
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
       if (await progressService.isCancellationRequested(progressJobId, scope.tenantId, scope.organizationId)) {
         await progressService.markCancelled(progressJobId, progressContext)
         return
       }
 
+      // A run whose setting moved reads no further page from the old sources.
+      const staleBeforePage = await readStaleReason()
+      if (staleBeforePage) {
+        fenceStop = staleBeforePage === 'missing' ? 'channel_removed' : 'sources_changed'
+        truncationReason = fenceStop === 'channel_removed' ? CHANNEL_REMOVED_REASON : INBOUND_SOURCES_CHANGED_REASON
+        break
+      }
       const requestedCursor = cursor
       const page = await adapter.importHistory!({
         credentials,
@@ -195,7 +359,12 @@ export default async function handle(
         contactEmails,
         maxMessages,
         cursor,
+        ...(inboundSources ? { inboundSources } : {}),
       })
+
+      for (const issue of page.sourceIssues ?? []) {
+        if (typeof issue?.source === 'string' && issue.source.length > 0) unreadableSources.add(issue.source)
+      }
 
       if (page.hasMore && page.nextCursor !== undefined && page.nextCursor === requestedCursor) {
         truncationReason = 'adapter repeated the same pagination cursor'
@@ -222,32 +391,45 @@ export default async function handle(
         firstPage = false
       }
 
-      for (const message of page.messages) {
-        if (processedCount >= maxMessages) break
-        try {
-          const input: IngestInboundMessageInput = {
-            channelId: channel.id,
-            providerKey: channel.providerKey,
-            channelType: channel.channelType,
-            scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
-            message,
+      if (page.messages.length > 0 && processedCount < maxMessages) {
+        const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesVersion, async () => {
+          for (const message of page.messages) {
+            if (processedCount >= maxMessages) break
+            try {
+              const input: IngestInboundMessageInput = {
+                channelId: channel.id,
+                providerKey: channel.providerKey,
+                channelType: channel.channelType,
+                scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
+                message,
+                expectedInboundSourcesVersion: startingInboundSourcesVersion,
+              }
+              const executed = await commandBus.execute<IngestInboundMessageInput, IngestInboundMessageResult>(
+                COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID,
+                { input, ctx: commandCtx as never },
+              )
+              if (executed?.result?.status === 'created') {
+                importedCount += 1
+              }
+            } catch (err) {
+              if (isInboundSourcesChangedError(err)) throw err
+              // Import-history is best-effort per-message. Same classification
+              // logic as poll-channel: a transient failure aborts the whole job
+              // (the operator can retry), permanent failures are logged and
+              // skipped (the bad message would loop forever otherwise).
+              const classification = classifyOutboundError(err)
+              if (classification.transient) {
+                throw err
+              }
+              logger.warn('permanent ingest failure; skipping message', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
+            }
+            processedCount += 1
           }
-          await commandBus.execute(COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID, {
-            input,
-            ctx: commandCtx as never,
-          })
-        } catch (err) {
-          // Import-history is best-effort per-message. Same classification
-          // logic as poll-channel: a transient failure aborts the whole job
-          // (the operator can retry), permanent failures are logged and
-          // skipped (the bad message would loop forever otherwise).
-          const classification = classifyOutboundError(err)
-          if (classification.transient) {
-            throw err
-          }
-          logger.warn('permanent ingest failure; skipping message', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
+        })
+        if (!fenced.current) {
+          fenceStop = fenced.reason === 'missing' ? 'channel_removed' : 'sources_changed'
+          truncationReason = fenceStop === 'channel_removed' ? CHANNEL_REMOVED_REASON : INBOUND_SOURCES_CHANGED_REASON
         }
-        processedCount += 1
       }
 
       await progressService.updateProgress(
@@ -256,11 +438,22 @@ export default async function handle(
         progressContext,
       )
 
+      if (truncationReason) break
       if (processedCount >= maxMessages) break
       if (!page.hasMore || !page.nextCursor) break
       cursor = page.nextCursor
       if (pageIndex === maxPages - 1) {
         truncationReason = `page budget of ${maxPages} exhausted while the adapter still reported more messages`
+      }
+    }
+
+    if (!fenceStop) {
+      // The last provider call may have overlapped a save; a run whose setting
+      // moved ends with the stop message, not a summary of the old sources.
+      const staleAtEnd = await readStaleReason()
+      if (staleAtEnd) {
+        fenceStop = staleAtEnd === 'missing' ? 'channel_removed' : 'sources_changed'
+        truncationReason = fenceStop === 'channel_removed' ? CHANNEL_REMOVED_REASON : INBOUND_SOURCES_CHANGED_REASON
       }
     }
 
@@ -271,21 +464,55 @@ export default async function handle(
       await progressService.failJob(
         progressJobId,
         {
-          errorMessage: `History import stopped early after ${processedCount} messages: ${truncationReason}`,
+          errorMessage: fenceStop
+            ? await fenceStopMessage(fenceStop, importedCount, payload.locale)
+            : `History import stopped early after ${processedCount} messages: ${truncationReason}`,
         },
         progressContext,
       )
       return
     }
 
+    if (unreadableSources.size > 0) {
+      // Skipped sources leave the backlog incomplete, so the operator sees a
+      // failed job naming them rather than a clean summary.
+      // The message names sources of the setting the run started from, so it
+      // is stored only under the same-transaction check (spec D7).
+      logger.warn('history import skipped unreadable sources', { channelId: channel.id, sourceCount: unreadableSources.size, processedCount })
+      await storeGuardedFailure(
+        sourcesGuard,
+        {
+          errorMessage: await fenceStopMessage('sources_unreadable', importedCount, payload.locale, {
+            sources: Array.from(unreadableSources).join(', '),
+          }),
+        },
+        { errorName: 'InboundSourcesUnreadable' },
+        { uncheckedReason: 'sources_unreadable_unnamed', reportError: false },
+      )
+      return
+    }
+
     await progressService.completeJob(
       progressJobId,
-      { resultSummary: { importedCount: processedCount, channelId } },
+      { resultSummary: { importedCount, processedCount, channelId } },
       progressContext,
     )
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Import history job failed'
     const stack = err instanceof Error ? err.stack : undefined
+    const errorName = err instanceof Error ? err.name : 'Error'
+    if (failureGuard) {
+      // The provider error is stored only together with a check, in the same
+      // transaction, that the setting is unchanged; otherwise the job keeps a
+      // message without provider text (spec D7).
+      const outcome = await storeGuardedFailure(
+        failureGuard,
+        { errorMessage: message.slice(0, 2000), errorStack: stack?.slice(0, 10000) },
+        { errorName, code: (err as { code?: unknown } | null)?.code },
+      )
+      if (outcome === 'stale') return
+      throw err
+    }
     try {
       await progressService.failJob(
         progressJobId,

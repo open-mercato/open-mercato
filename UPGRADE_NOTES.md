@@ -353,6 +353,16 @@ review [the analysis](packages/enterprise/tests/rls/pool40-analysis.md) before r
 
 Styling an admin changed before this release and that a later `seed:defaults` reverted is not restored; set it again in the status settings. No database migration, API or event change is involved.
 
+## Rolling back below the channel inbound sources release (#11160)
+
+Communication channels can be narrowed to selected IMAP folders or Gmail labels. A version without this feature reads INBOX again for every channel, so a channel narrowed to, say, `Offers` would silently start collecting the owner's other mail. Before deploying an older version (with or without running down migrations), follow the rollback procedure in the [inbound sources spec](.ai/specs/2026-11-29-channel-inbound-sources.md#rollback-procedure): it freezes source changes, backs up every selection, installs a database trigger that keeps narrowed channels paused across reconnects on any version, and restores and resumes them after a re-upgrade. Run it connected as the application's database role, or grant that role `SELECT` on the gate table it creates. The down migration refuses while any channel still has selected sources.
+
+## Guarded failure writes for progress jobs (#11160)
+
+`ProgressService` gains an optional method `failJobGuarded(jobId, input, ctx, transactionGuard)`. It marks a job failed like `failJob`, but runs `transactionGuard` first in the transaction of the write and writes nothing when the guard throws. The communication channels history import uses it so that a provider error is stored only while the channel's inbound sources are unchanged. `failJob` keeps its three-parameter signature.
+
+Action for replacement `ProgressService` implementations: nothing is required to keep compiling. A replacement without `failJobGuarded` gets a generic import failure message without provider text. A replacement built by spreading the default service and overriding only `failJob` inherits the default `failJobGuarded`, so guarded failures skip that override: provide your own `failJobGuarded` that runs the guard in the same transaction as your write, or leave the method out. No database migration or configuration change is required.
+
 ## Inbound ingest duplicates identify the stored message (#11164)
 
 `communication_channels.message.ingest_inbound` now fills `messageId` and `channelLinkId` on `status: 'duplicate'`, taken from the stored hub link (for the user's own sent copy, from the matched outbound link). Two optional fields are new, both set only on `duplicate`: `conversationId`, the `ExternalConversation` row id of the stored message, with the same meaning as in the `communication_channels.message.received` payload; and `existingDirection` (`'inbound' | 'outbound'`). The `created` result is unchanged. `externalConversationId` and `externalMessageId` keep their previous values in every branch. When the stored rows belong to another organization, the new ids are left out. A caller that took a present `messageId` to mean "created" must read `status` instead.

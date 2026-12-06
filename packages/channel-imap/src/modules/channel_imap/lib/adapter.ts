@@ -1,5 +1,11 @@
 import type {
+  ApplyInboundSourcesChangeInput,
   ChannelAdapter,
+  InboundSourceIssue,
+  InboundSourceOption,
+  InboundSourcesChangePlan,
+  ListInboundSourcesInput,
+  PrepareInboundSourcesChangeInput,
   ConvertOutboundInput,
   ChannelNativeContent,
   FetchHistoryInput,
@@ -23,7 +29,21 @@ import { imapCredentialsSchema, imapChannelStateSchema, type ImapCredentials, ty
 import {
   credentialsToConnection,
   getImapClient,
+  type ImapClient,
+  type ImapConnectionOptions,
+  ImapUidValidityChangedError,
+  type ImapFetchedMessage,
+  type ImapMailboxStatus,
 } from './imap-client'
+import {
+  IMAP_INBOX,
+  buildInboundSourceOptions,
+  configuredImapSources,
+  effectiveImapSources,
+  rebaseImapStateForSources,
+  readImapFolderCursors,
+  type ImapFolderCursor,
+} from './inbound-sources'
 import {
   credentialsToSmtpConnection,
   getSmtpClient,
@@ -191,7 +211,42 @@ class ImapChannelAdapter implements ChannelAdapter {
     return validateImapCredentials(input.credentials)
   }
 
+  async listInboundSources(input: ListInboundSourcesInput): Promise<InboundSourceOption[]> {
+    const credentials = parseCredentialsOrThrow(input.credentials)
+    const imap = getImapClient()
+    if (typeof imap.listMailboxes !== 'function') {
+      throw new Error('[internal] IMAP client cannot list mailboxes')
+    }
+    const mailboxes = await imap.listMailboxes(credentialsToConnection(credentials))
+    return buildInboundSourceOptions(mailboxes)
+  }
+
+  async prepareInboundSourcesChange(input: PrepareInboundSourcesChangeInput): Promise<InboundSourcesChangePlan> {
+    const previous = new Set(effectiveImapSources(input.previousSources))
+    const added = effectiveImapSources(input.nextSources).filter((path) => !previous.has(path))
+    if (added.length === 0) return {}
+    const credentials = parseCredentialsOrThrow(input.credentials)
+    const statuses = await statusOrThrow(getImapClient(), credentialsToConnection(credentials), added)
+    const starts: Record<string, ImapFolderCursor> = {}
+    const issues: InboundSourceIssue[] = []
+    for (const status of statuses) {
+      if ('error' in status) {
+        issues.push({ source: status.path, code: status.error.code, message: status.error.message })
+        continue
+      }
+      if (status.state.uidNext === undefined) continue
+      starts[status.path] = { uidValidity: status.state.uidValidity, uidNext: status.state.uidNext }
+    }
+    return { data: { starts }, ...(issues.length > 0 ? { issues } : {}) }
+  }
+
+  applyInboundSourcesChange(input: ApplyInboundSourcesChangeInput): Record<string, unknown> {
+    return rebaseImapStateForSources(input)
+  }
+
   async fetchHistory(input: FetchHistoryInput): Promise<HistoryPage> {
+    const configuredSources = configuredImapSources(input.inboundSources)
+    if (configuredSources) return this.fetchHistoryFromSources(input, configuredSources)
     const credentials = parseCredentialsOrThrow(input.credentials)
     const channelState = imapChannelStateSchema.parse(input.channelState ?? {}) satisfies ImapChannelState
     const imap = getImapClient()
@@ -317,7 +372,127 @@ class ImapChannelAdapter implements ChannelAdapter {
     return { messages, nextCursor, hasMore }
   }
 
+  /**
+   * Incremental poll over selected mailboxes. INBOX keeps the top-level
+   * `uidValidity` / `uidNext`; other mailboxes live in `folders`. One STATUS
+   * round trip finds the mailboxes with new mail; the per-poll cap applies to the
+   * whole tick and the starting mailbox rotates between ticks. A mailbox that
+   * cannot be read is reported in `sourceIssues` and keeps its cursor.
+   */
+  private async fetchHistoryFromSources(input: FetchHistoryInput, sources: string[]): Promise<HistoryPage> {
+    const credentials = parseCredentialsOrThrow(input.credentials)
+    const channelState = imapChannelStateSchema.parse(input.channelState ?? {}) satisfies ImapChannelState
+    const imap = getImapClient()
+    const connection = credentialsToConnection(credentials)
+    const hardCap = clampHardCap(input.limit)
+    const previousCursors = readImapFolderCursors(channelState)
+    const statuses = await statusOrThrow(imap, connection, sources)
+    const statusByPath = new Map(statuses.map((status) => [status.path, status]))
+    const rotation = Math.max(0, Math.trunc(toNumberOrUndefined(channelState.folderRotation) ?? 0)) % sources.length
+    const order = [...sources.slice(rotation), ...sources.slice(0, rotation)]
+
+    const nextCursors = new Map<string, ImapFolderCursor>()
+    const issues: InboundSourceIssue[] = []
+    const messages: NormalizedInboundMessage[] = []
+    const seenMessageIds = new Set<string>()
+    let remaining = hardCap
+    let hasMore = false
+
+    for (const path of order) {
+      const previous = previousCursors.get(path)
+      const status = statusByPath.get(path)
+      if (!status || 'error' in status) {
+        issues.push({
+          source: path,
+          code: status && 'error' in status ? status.error.code : 'unavailable',
+          ...(status && 'error' in status ? { message: status.error.message } : {}),
+        })
+        if (previous) nextCursors.set(path, previous)
+        continue
+      }
+      const serverUidValidity = status.state.uidValidity
+      const serverUidNext = status.state.uidNext
+      const validityChanged =
+        previous?.uidValidity !== undefined && serverUidValidity !== undefined && previous.uidValidity !== serverUidValidity
+      if (validityChanged) {
+        logger.warn('UIDVALIDITY changed for a selected mailbox, starting it from now', { mailbox: path })
+      }
+      if (!previous || previous.uidNext === undefined || validityChanged) {
+        if (serverUidNext !== undefined) nextCursors.set(path, { uidValidity: serverUidValidity, uidNext: serverUidNext })
+        continue
+      }
+      const uidValidity = serverUidValidity ?? previous.uidValidity
+      const fromUid = previous.uidNext
+      if (serverUidNext !== undefined && fromUid >= serverUidNext) {
+        nextCursors.set(path, { uidValidity, uidNext: fromUid })
+        continue
+      }
+      if (remaining <= 0) {
+        nextCursors.set(path, { uidValidity, uidNext: fromUid })
+        hasMore = true
+        continue
+      }
+      let fetched: ImapFetchedMessage[]
+      try {
+        fetched = await imap.fetchUidRange(connection, `${fromUid}:*`, {
+          limit: remaining + 1,
+          mailbox: path,
+          ...(uidValidity !== undefined ? { expectedUidValidity: uidValidity } : {}),
+        })
+      } catch (error) {
+        logger.warn('could not fetch a selected mailbox; keeping its cursor', { mailbox: path, err: error })
+        issues.push({ source: path, code: 'unavailable', message: error instanceof Error ? error.message.slice(0, 200) : undefined })
+        nextCursors.set(path, { uidValidity, uidNext: fromUid })
+        continue
+      }
+      const fresh = fetched.filter((item) => item.uid >= fromUid)
+      const taken = fresh.length > remaining ? fresh.slice(0, remaining) : fresh
+      if (fresh.length > remaining) hasMore = true
+      remaining -= taken.length
+      for (const item of taken) {
+        const normalized = await normalizeInboundImapMessage({
+          rawMessage: item.rawBody,
+          uid: item.uid,
+          accountIdentifier: credentials.fromAddress,
+          receivedAt: item.internalDate,
+          mailbox: path,
+          uidValidity,
+        })
+        if (seenMessageIds.has(normalized.externalMessageId)) continue
+        seenMessageIds.add(normalized.externalMessageId)
+        messages.push(normalized)
+      }
+      const highest = taken.reduce((max, item) => (item.uid > max ? item.uid : max), 0)
+      nextCursors.set(path, { uidValidity, uidNext: taken.length > 0 ? highest + 1 : fromUid })
+    }
+
+    const nextChannelState: ImapChannelState = {}
+    const inboxCursor = nextCursors.get(IMAP_INBOX)
+    if (sources.includes(IMAP_INBOX)) {
+      if (inboxCursor?.uidValidity !== undefined) nextChannelState.uidValidity = inboxCursor.uidValidity
+      if (inboxCursor?.uidNext !== undefined) nextChannelState.uidNext = inboxCursor.uidNext
+      nextChannelState.lastFolder = IMAP_INBOX
+    }
+    const folderEntries: Array<[string, ImapFolderCursor]> = []
+    for (const path of sources) {
+      if (path === IMAP_INBOX) continue
+      const cursor = nextCursors.get(path)
+      if (cursor?.uidNext !== undefined) folderEntries.push([path, cursor])
+    }
+    if (folderEntries.length > 0) nextChannelState.folders = Object.fromEntries(folderEntries)
+    if (sources.length > 1) nextChannelState.folderRotation = (rotation + 1) % sources.length
+
+    return {
+      messages,
+      nextCursor: encodeCursor(nextChannelState),
+      hasMore,
+      ...(issues.length > 0 ? { sourceIssues: issues } : {}),
+    }
+  }
+
   async importHistory(input: ImportHistoryInput): Promise<ImportHistoryPage> {
+    const configuredSources = configuredImapSources(input.inboundSources)
+    if (configuredSources) return this.importHistoryFromSources(input, configuredSources)
     const credentials = parseCredentialsOrThrow(input.credentials)
     const connection = credentialsToConnection(credentials)
     const imap = getImapClient()
@@ -407,9 +582,198 @@ class ImapChannelAdapter implements ChannelAdapter {
     return { messages, nextCursor, hasMore, totalCandidates }
   }
 
+  /**
+   * Backlog import over selected mailboxes: SEARCH each mailbox once (newest
+   * first within a mailbox, mailboxes in configured order, truncated to
+   * `maxMessages`), then fetch pages. The cursor keeps each mailbox's
+   * UIDVALIDITY so fallback message ids stay folder-qualified.
+   */
+  private async importHistoryFromSources(input: ImportHistoryInput, sources: string[]): Promise<ImportHistoryPage> {
+    const credentials = parseCredentialsOrThrow(input.credentials)
+    const connection = credentialsToConnection(credentials)
+    const imap = getImapClient()
+    const limits = getImportHistoryLimits(this.providerKey)
+    const pageSize = clampHardCap(undefined)
+
+    const issues: InboundSourceIssue[] = []
+    let cursor = decodeFolderImportCursor(input.cursor)
+    if (!cursor) {
+      const sinceDaysRaw = Number.isFinite(input.sinceDays) ? Math.trunc(input.sinceDays) : limits.defaultSinceDays
+      const sinceDays = Math.max(1, Math.min(limits.maxSinceDays, sinceDaysRaw))
+      const sinceDate = new Date(Date.now() - sinceDays * 24 * 60 * 60 * 1000)
+      const maxMessagesRaw = Number.isFinite(input.maxMessages) ? Math.trunc(input.maxMessages as number) : limits.defaultMaxMessages
+      const maxMessages = Math.max(1, Math.min(limits.maxMessages, maxMessagesRaw))
+      const senders = (input.contactEmails ?? []).filter((sender): sender is string => typeof sender === 'string' && sender.includes('@'))
+      const statuses = await statusOrThrow(imap, connection, sources)
+      const folders: FolderImportCursor['folders'] = []
+      const remaining: FolderImportCursor['remaining'] = []
+      let budget = maxMessages
+      for (const status of statuses) {
+        if (budget <= 0) break
+        if ('error' in status) {
+          logger.warn('skipping an unreadable mailbox during history import', { mailbox: status.path, code: status.error.code })
+          issues.push({ source: status.path, code: status.error.code })
+          continue
+        }
+        const uidSet = new Set<number>()
+        try {
+          const epoch = status.state.uidValidity !== undefined ? { expectedUidValidity: status.state.uidValidity } : {}
+          if (senders.length === 0) {
+            for (const uid of await imap.searchUidsByFromAndSince(connection, { sinceDate, mailbox: status.path, ...epoch })) uidSet.add(uid)
+          } else {
+            for (let index = 0; index < senders.length; index += IMPORT_SENDER_CHUNK_SIZE) {
+              const chunk = senders.slice(index, index + IMPORT_SENDER_CHUNK_SIZE)
+              for (const uid of await imap.searchUidsByFromAndSince(connection, { fromAddresses: chunk, sinceDate, mailbox: status.path, ...epoch })) {
+                uidSet.add(uid)
+              }
+            }
+          }
+        } catch (error) {
+          if (error instanceof ImapUidValidityChangedError) {
+            logger.warn('skipping a mailbox whose UIDVALIDITY changed while it was searched during history import', { mailbox: status.path })
+          } else {
+            logger.warn('skipping a mailbox whose search failed during history import', { mailbox: status.path, err: error })
+            issues.push({ source: status.path, code: 'unavailable' })
+          }
+          continue
+        }
+        const uids = Array.from(uidSet).sort((left, right) => right - left).slice(0, budget)
+        if (uids.length === 0) continue
+        budget -= uids.length
+        folders.push({ path: status.path, uidValidity: status.state.uidValidity })
+        remaining.push({ folder: folders.length - 1, uids })
+      }
+      const total = remaining.reduce((sum, group) => sum + group.uids.length, 0)
+      cursor = { v: FOLDER_IMPORT_CURSOR_VERSION, folders, remaining, collected: 0, total, maxMessages }
+    }
+
+    const totalCandidates = cursor.total
+    if (cursor.remaining.length === 0) {
+      return { messages: [], hasMore: false, totalCandidates, ...(issues.length > 0 ? { sourceIssues: issues } : {}) }
+    }
+
+    const batches: Array<{ folder: number; uids: number[] }> = []
+    const rest: FolderImportCursor['remaining'] = []
+    let room = pageSize
+    for (const group of cursor.remaining) {
+      if (room <= 0) {
+        rest.push(group)
+        continue
+      }
+      const take = group.uids.slice(0, room)
+      const leftover = group.uids.slice(room)
+      batches.push({ folder: group.folder, uids: take })
+      room -= take.length
+      if (leftover.length > 0) rest.push({ folder: group.folder, uids: leftover })
+    }
+
+    const batchPaths = Array.from(new Set(batches.map((batch) => cursor.folders[batch.folder]?.path).filter((path): path is string => Boolean(path))))
+    const currentValidity = new Map<string, number | undefined>()
+    for (const status of await statusOrThrow(imap, connection, batchPaths)) {
+      if (!('error' in status)) currentValidity.set(status.path, status.state.uidValidity)
+    }
+    const messages: NormalizedInboundMessage[] = []
+    const droppedFolders = new Set<number>()
+    for (const batch of batches) {
+      const folder = cursor.folders[batch.folder]
+      if (!folder) continue
+      // The UIDs were found under this UIDVALIDITY; a mailbox rebuilt (or
+      // removed) since then would map them to different messages, so skip it.
+      // The fetch re-checks the epoch on the mailbox it selects, which closes
+      // the window between this STATUS and the fetch.
+      if (!currentValidity.has(folder.path)) {
+        logger.warn('skipping an unreadable mailbox during history import', { mailbox: folder.path })
+        droppedFolders.add(batch.folder)
+        issues.push({ source: folder.path, code: 'unavailable' })
+        continue
+      }
+      const current = currentValidity.get(folder.path)
+      if (current !== undefined && current !== folder.uidValidity) {
+        logger.warn('skipping a mailbox whose UIDVALIDITY changed during history import', { mailbox: folder.path })
+        droppedFolders.add(batch.folder)
+        continue
+      }
+      let fetched: ImapFetchedMessage[]
+      try {
+        fetched = await imap.fetchUidRange(connection, batch.uids.join(','), {
+          limit: batch.uids.length,
+          mailbox: folder.path,
+          ...(folder.uidValidity !== undefined ? { expectedUidValidity: folder.uidValidity } : {}),
+        })
+      } catch (error) {
+        if (!(error instanceof ImapUidValidityChangedError)) throw error
+        logger.warn('skipping a mailbox whose UIDVALIDITY changed during history import', { mailbox: folder.path })
+        droppedFolders.add(batch.folder)
+        continue
+      }
+      for (const item of fetched) {
+        messages.push(
+          await normalizeInboundImapMessage({
+            rawMessage: item.rawBody,
+            uid: item.uid,
+            accountIdentifier: credentials.fromAddress,
+            receivedAt: item.internalDate,
+            mailbox: folder.path,
+            uidValidity: folder.uidValidity,
+          }),
+        )
+      }
+    }
+
+    const collected = cursor.collected + messages.length
+    const remainingGroups = droppedFolders.size > 0 ? rest.filter((group) => !droppedFolders.has(group.folder)) : rest
+    const hasMore = remainingGroups.length > 0 && collected < cursor.maxMessages
+    const nextCursor = hasMore ? encodeCursor({ ...cursor, remaining: remainingGroups, collected } satisfies FolderImportCursor) : undefined
+    return { messages, nextCursor, hasMore, totalCandidates, ...(issues.length > 0 ? { sourceIssues: issues } : {}) }
+  }
+
   async resolveContact(input: ResolveContactInput): Promise<ContactHint | null> {
     return emailResolveContact(input)
   }
+}
+
+const IMPORT_SENDER_CHUNK_SIZE = 30
+const FOLDER_IMPORT_CURSOR_VERSION = 2
+
+interface FolderImportCursor {
+  v: number
+  folders: Array<{ path: string; uidValidity?: number }>
+  remaining: Array<{ folder: number; uids: number[] }>
+  collected: number
+  total: number
+  maxMessages: number
+}
+
+function decodeFolderImportCursor(value: string | undefined): FolderImportCursor | null {
+  const parsed = decodeCursor(value)
+  if (!parsed || typeof parsed !== 'object') return null
+  const candidate = parsed as Partial<Record<keyof FolderImportCursor, unknown>>
+  if (candidate.v !== FOLDER_IMPORT_CURSOR_VERSION || !Array.isArray(candidate.folders) || !Array.isArray(candidate.remaining)) return null
+  const folders = candidate.folders
+    .filter((folder): folder is { path: string; uidValidity?: unknown } => typeof (folder as { path?: unknown })?.path === 'string')
+    .map((folder) => ({ path: folder.path, uidValidity: toNumberOrUndefined(folder.uidValidity) }))
+  const remaining = candidate.remaining
+    .map((group) => group as { folder?: unknown; uids?: unknown })
+    .filter((group) => typeof group.folder === 'number' && Array.isArray(group.uids))
+    .map((group) => ({
+      folder: group.folder as number,
+      uids: (group.uids as unknown[]).filter((uid): uid is number => typeof uid === 'number' && Number.isFinite(uid)),
+    }))
+  return {
+    v: FOLDER_IMPORT_CURSOR_VERSION,
+    folders,
+    remaining,
+    collected: typeof candidate.collected === 'number' ? candidate.collected : 0,
+    total: typeof candidate.total === 'number' ? candidate.total : 0,
+    maxMessages: typeof candidate.maxMessages === 'number' ? candidate.maxMessages : getImportHistoryLimits('imap').defaultMaxMessages,
+  }
+}
+
+async function statusOrThrow(imap: ImapClient, connection: ImapConnectionOptions, paths: string[]): Promise<ImapMailboxStatus[]> {
+  if (typeof imap.statusMailboxes !== 'function') {
+    throw new Error('[internal] IMAP client cannot read mailbox STATUS')
+  }
+  return imap.statusMailboxes(connection, paths)
 }
 
 function parseCredentialsOrThrow(value: unknown): ImapCredentials {
