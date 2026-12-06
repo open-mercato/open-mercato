@@ -48,6 +48,7 @@
   "catalog.audit.variants.create": "Create variant",
   "catalog.audit.variants.delete": "Delete variant",
   "catalog.audit.variants.update": "Update variant",
+  "catalog.bulk.errors.enqueueFailed": "The bulk operation could not be queued",
   "catalog.bulk.errors.progressUnavailable": "Bulk operations are unavailable because the progress module is not enabled.",
   "catalog.bulkDelete.confirm": "Delete",
   "catalog.bulkDelete.error": "Failed to delete products.",
