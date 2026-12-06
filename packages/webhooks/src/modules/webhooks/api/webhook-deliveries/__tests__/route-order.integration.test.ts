@@ -34,7 +34,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
-type ListBody = { items: Array<{ id: string }>; total: number; totalPages: number }
+type ListBody = { items: Array<{ id: string; targetUrl: string }>; total: number; totalPages: number }
 
 describeWithPostgres('webhook delivery list paging against PostgreSQL', () => {
   let postgres: StartedTestContainer | undefined
@@ -96,6 +96,7 @@ describeWithPostgres('webhook delivery list paging against PostgreSQL', () => {
       mockGetAuth.mockResolvedValue({ sub: randomUUID(), tenantId, orgId: organizationId, roles: ['admin'] })
       mockResolve.mockImplementation((key: string) => {
         if (key === 'em') return activeOrm.em.fork({ clear: true })
+        if (key === 'rbacService') return { userHasAllFeatures: async () => false }
         throw new Error(`[internal] unexpected resolve(${key})`)
       })
 
@@ -106,6 +107,7 @@ describeWithPostgres('webhook delivery list paging against PostgreSQL', () => {
         const body = (await response.json()) as ListBody
         expect(body.total).toBe(30)
         expect(body.totalPages).toBe(6)
+        expect(body.items.every((item) => item.targetUrl === 'about:blank')).toBe(true)
         walkedIds.push(...body.items.map((item) => item.id))
       }
 
