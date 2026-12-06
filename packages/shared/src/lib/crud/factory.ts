@@ -9,6 +9,8 @@ import { SortDir } from '@open-mercato/shared/lib/query/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveOrganizationScopeForRequest, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isRecord } from '../utils'
+import { readJsonSafe } from '../http/readJsonSafe'
+import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -1819,22 +1821,51 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     return auth
   }
 
-  async function withCtx(request: Request): Promise<CrudCtx> {
-    const container = await createRequestContainer()
-    const rawAuth = await ensureAuth(request)
-    let scope: OrganizationScope | null = null
-    let selectedOrganizationId: string | null = null
+  function bodyNamesOrganization(body: unknown): boolean {
+    if (!isRecord(body)) return false
+    const organization = ormCfg.orgField ? body[ormCfg.orgField] : undefined
+    return [organization, body.organizationId, body.organization_id]
+      .some((value) => typeof value === 'string' && value.trim().length > 0)
+  }
+
+  async function withHomeOrganization(
+    ctx: CrudCtx,
+    rawAuth: AuthContext,
+    request: Request,
+    body: unknown,
+    effectiveBody: unknown,
+  ): Promise<CrudCtx> {
+    const scope = ctx.organizationScope
+    if (!ormCfg.orgField || !rawAuth || !scope) return ctx
+    if (scope.selectedId || scope.filterIds !== null || scope.allowedIds !== null || scope.selectionRejected) return ctx
+    const cookiePrefix = `${SELECTED_ORG_COOKIE}=`
+    const selectedCookie = request.headers.get('cookie')?.split(';')
+      .map((entry) => entry.trim())
+      .find((entry) => entry.startsWith(cookiePrefix))
+    if (selectedCookie?.slice(cookiePrefix.length)) return ctx
+    const actorTenantId = rawAuth.actorTenantId === undefined ? rawAuth.tenantId : rawAuth.actorTenantId
+    if (typeof actorTenantId !== 'string' || !actorTenantId || actorTenantId !== scope.tenantId) return ctx
+    const homeOrganizationId = resolveActiveOrganizationId(rawAuth)
+    if (!homeOrganizationId || bodyNamesOrganization(body) || bodyNamesOrganization(effectiveBody)) return ctx
+    const homeScope = await resolveOrganizationScopeForRequest({
+      container: ctx.container,
+      auth: rawAuth,
+      request,
+      selectedId: homeOrganizationId,
+    })
+    if (homeScope.selectedId !== homeOrganizationId || homeScope.selectionRejected) return ctx
+    return buildCrudContext(ctx.container, rawAuth, homeScope, request)
+  }
+
+  function buildCrudContext(
+    container: CrudCtx['container'],
+    rawAuth: AuthContext,
+    scope: OrganizationScope | null,
+    request: Request,
+  ): CrudCtx {
     let organizationIds: string[] | null = null
-    if (rawAuth) {
-      try {
-        scope = await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request })
-      } catch {
-        scope = null
-      }
-    }
     const scopedTenantId = scope?.tenantId ?? rawAuth?.tenantId ?? null
     const scopedOrgId = scope ? (scope.selectedId ?? null) : (rawAuth?.orgId ?? null)
-    selectedOrganizationId = scopedOrgId
     const scopedAuth = rawAuth
       ? {
           ...rawAuth,
@@ -1873,7 +1904,25 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     } else {
       organizationIds = []
     }
-    return { container, auth: scopedAuth, organizationScope: scope, selectedOrganizationId, organizationIds, request }
+    return { container, auth: scopedAuth, organizationScope: scope, selectedOrganizationId: scopedOrgId, organizationIds, request }
+  }
+
+  async function resolveCrudContext(request: Request) {
+    const container = await createRequestContainer()
+    const rawAuth = await ensureAuth(request)
+    let scope: OrganizationScope | null = null
+    if (rawAuth) {
+      try {
+        scope = await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request })
+      } catch {
+        scope = null
+      }
+    }
+    return { rawAuth, ctx: buildCrudContext(container, rawAuth, scope, request) }
+  }
+
+  async function withCtx(request: Request): Promise<CrudCtx> {
+    return (await resolveCrudContext(request)).ctx
   }
 
   // The caller explicitly selected an organization (selected-org cookie) that no
@@ -2743,31 +2792,31 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     try {
       const useCommand = !!opts.actions?.create
       if (!opts.create && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
-      const ctx = await withCtx(request)
-      if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
-      const createSelectionRejected = rejectInvalidOrgSelection(ctx, 'create')
+      const { rawAuth, ctx: requestCtx } = await resolveCrudContext(request)
+      if (!requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
+      const createSelectionRejected = rejectInvalidOrgSelection(requestCtx, 'create')
       if (createSelectionRejected) return createSelectionRejected
-      if (ormCfg.orgField && ctx.organizationIds && ctx.organizationIds.length === 0) {
+      if (ormCfg.orgField && requestCtx.organizationIds && requestCtx.organizationIds.length === 0) {
         logForbidden({
           resourceKind,
           action: 'create',
           reason: 'organization_scope_empty',
-          userId: ctx.auth?.sub ?? null,
-          tenantId: ctx.auth?.tenantId ?? null,
-          organizationIds: ctx.organizationIds,
+          userId: requestCtx.auth?.sub ?? null,
+          tenantId: requestCtx.auth?.tenantId ?? null,
+          organizationIds: requestCtx.organizationIds,
         })
         return json({ error: 'Forbidden' }, { status: 403 })
       }
-      const body = await request.json().catch(() => ({}))
+      const body = await readJsonSafe<Record<string, unknown>>(request, {})
       let interceptorRequestPayload: InterceptorRequest | null = null
       let interceptorMetadata: Record<string, Record<string, unknown> | undefined> = {}
 
       if (useCommand) {
-        const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
+        const commandBus = (requestCtx.container.resolve('commandBus') as CommandBus)
         const action = opts.actions!.create!
         const parsed = action.schema ? action.schema.parse(body) : body
         const beforeInterceptors = await applyInterceptorsBefore({
-          ctx,
+          ctx: requestCtx,
           request,
           method: 'POST',
           body: parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : undefined,
@@ -2777,6 +2826,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         interceptorMetadata = beforeInterceptors.metadataByInterceptor
         const interceptedBody = interceptorRequestPayload.body ?? {}
         const reparsed = action.schema ? action.schema.parse(interceptedBody) : interceptedBody
+        const ctx = await withHomeOrganization(requestCtx, rawAuth, request, body, reparsed)
+        if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
         let input = action.mapInput ? await action.mapInput({ parsed: reparsed, raw: interceptedBody, ctx }) : reparsed
         const userMetadata = action.metadata ? await action.metadata({ input, parsed: reparsed, raw: interceptedBody, ctx }) : null
 
@@ -2853,7 +2904,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         let resolvedPayload = withCommandResponseReport(await Promise.resolve(payload), input)
         if (interceptorRequestPayload && resolvedPayload && typeof resolvedPayload === 'object' && !Array.isArray(resolvedPayload)) {
           const afterInterceptors = await applyInterceptorsAfter({
-            ctx,
+            ctx: requestCtx,
             request,
             method: 'POST',
             requestPayload: interceptorRequestPayload,
@@ -2905,7 +2956,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const createIgnoredFields = createGuard.ignoredFields
       let input = createConfig.schema.parse(createGuard.body)
       const beforeInterceptors = await applyInterceptorsBefore({
-        ctx,
+        ctx: requestCtx,
         request,
         method: 'POST',
         body: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined,
@@ -2919,6 +2970,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const rewritten = guardWriteBody(createConfig.schema, interceptorRequestPayload.body, writeGuard)
         input = createConfig.schema.parse(rewritten.body)
       }
+
+      const ctx = await withHomeOrganization(requestCtx, rawAuth, request, body, input)
+      if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
 
       // Sync before-event (*.creating)
       const createLifecycle = deriveLifecycleEventIds(opts.events as CrudEventsConfig | undefined, 'created')
@@ -2990,7 +3044,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         if (createConfig.customFields && (createConfig.customFields as any).enabled) {
           const cfc = createConfig.customFields as Exclude<CustomFieldsConfig, false>
           const values = cfc.map
-            ? cfc.map(body)
+            ? cfc.map(body ?? {})
             : (cfc.pickPrefixed ? extractCustomFieldValuesFromPayload(body as Record<string, unknown>) : {})
           if (values && Object.keys(values).length > 0) {
             const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -3050,7 +3104,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       if (interceptorRequestPayload && payload && typeof payload === 'object' && !Array.isArray(payload)) {
         const afterInterceptors = await applyInterceptorsAfter({
-          ctx,
+          ctx: requestCtx,
           request,
           method: 'POST',
           requestPayload: interceptorRequestPayload,
