@@ -21,12 +21,13 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { normalizeCustomFieldResponse, normalizeCustomFieldValues } from '@open-mercato/shared/lib/custom-fields/normalize'
 import { DictionaryEntrySelect, type DictionaryOption } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { parseAdjustmentAmount, parseAdjustmentNumber } from './parseAdjustmentNumber'
 import type { SalesAdjustmentKind } from '../../data/entities'
 import { E } from '#generated/entities.ids.generated'
 import { Settings } from 'lucide-react'
 import { extractCustomFieldValues, normalizeCustomFieldSubmitValue } from './customFieldHelpers'
-import { autoFillOppositeAmount, toExactAmount, type CurrencyPrecision } from './lineItemUtils'
+import { autoFillOppositeAmount, type CurrencyPrecision } from './lineItemUtils'
 import { useCurrencyDecimalPlaces } from './currencyDecimalPlaces'
 import { compareDecimals, decimalToNumber } from '@open-mercato/shared/lib/decimal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -113,14 +114,7 @@ type AdjustmentDialogProps = {
   onSubmit: (payload: AdjustmentSubmitPayload) => Promise<void>
 }
 
-const normalizeNumber = (value: unknown): number | null => {
-  if (typeof value === 'number' && Number.isFinite(value)) return value
-  if (typeof value === 'string' && value.trim().length) {
-    const parsed = Number(value)
-    if (!Number.isNaN(parsed)) return parsed
-  }
-  return null
-}
+const normalizeNumber = parseAdjustmentNumber
 
 const formatTaxRateLabel = (rate: TaxRateOption): string => {
   const extras: string[] = []
@@ -191,6 +185,7 @@ export function AdjustmentDialog({
   onSubmit,
 }: AdjustmentDialogProps) {
   const t = useT()
+  const locale = useLocale()
   const currencyDecimalPlaces = useCurrencyDecimalPlaces(currencyCode)
   const currencyPrecision = React.useMemo<CurrencyPrecision>(
     () => ({ code: currencyCode, decimalPlaces: currencyDecimalPlaces }),
@@ -316,7 +311,7 @@ export function AdjustmentDialog({
       }
       const rateValue = resolveTaxRateValue(values)
       if (!Number.isFinite(rateValue)) return
-      const exact = toExactAmount(rawValue)
+      const exact = parseAdjustmentAmount(rawValue, locale)
       if (exact === null) return
       if (!setFormValue) return
       if (source === 'net') {
@@ -325,7 +320,7 @@ export function AdjustmentDialog({
         setFormValue('amountNet', autoFillOppositeAmount('gross', exact, rateValue, currencyPrecision))
       }
     },
-    [currencyPrecision, mode, resolveTaxRateValue]
+    [currencyPrecision, locale, mode, resolveTaxRateValue]
   )
 
   React.useEffect(() => {
@@ -573,13 +568,13 @@ export function AdjustmentDialog({
             const lastChanged = lastAmountChangedRef.current
             if (mode !== 'amount') return
             if (lastChanged === 'gross') {
-              const gross = toExactAmount((values as any)?.amountGross)
+              const gross = parseAdjustmentAmount((values as any)?.amountGross, locale)
               if (gross !== null) {
                 setFormValue?.('amountNet', autoFillOppositeAmount('gross', gross, rateNumeric, currencyPrecision))
               }
               return
             }
-            const net = toExactAmount((values as any)?.amountNet)
+            const net = parseAdjustmentAmount((values as any)?.amountNet, locale)
             if (net !== null) {
               setFormValue?.('amountGross', autoFillOppositeAmount('net', net, rateNumeric, currencyPrecision))
             }
@@ -653,7 +648,7 @@ export function AdjustmentDialog({
         ),
       },
     ]
-  }, [applyOppositeAmount, currencyCode, currencyPrecision, loadKindOptions, mode, t, taxRates.length, taxRateMap])
+  }, [applyOppositeAmount, currencyCode, currencyPrecision, loadKindOptions, locale, mode, t, taxRates.length, taxRateMap])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => {
     return [
@@ -693,9 +688,9 @@ export function AdjustmentDialog({
           { label: t('sales.documents.adjustments.labelRequired', 'Label is required.') }
         )
       }
-      const percentageRate = normalizeNumber(values.rate)
-      const amountNet = toExactAmount(values.amountNet)
-      const amountGross = toExactAmount(values.amountGross)
+      const percentageRate = normalizeNumber(values.rate, locale)
+      const amountNet = parseAdjustmentAmount(values.amountNet, locale)
+      const amountGross = parseAdjustmentAmount(values.amountGross, locale)
       if (calculationMode === 'rate') {
         if (!Number.isFinite(percentageRate)) {
           throw createCrudFormError(
@@ -785,6 +780,7 @@ export function AdjustmentDialog({
       initialAdjustment?.metadata,
       onOpenChange,
       onSubmit,
+      locale,
       resolveFormMode,
       resolveTaxRateValue,
       t,

@@ -79,6 +79,19 @@ export function parseLocaleDecimal(input: string | null | undefined, locale?: st
   return decimalToString(normalized)
 }
 
+/**
+ * Same parsing rules as `parseLocaleNumber`, but returns the canonical dot-decimal STRING
+ * (`'1234.56'`, `'-110.70'`, `'1e3'`) instead of a JavaScript number, so callers that must keep
+ * exact decimal digits — money columns such as `numeric(16,2)` — can validate precision and
+ * forward the value without a lossy round-trip through floating point. Returns `null` for the
+ * same inputs `parseLocaleNumber` rejects.
+ */
+export function normalizeLocaleNumberInput(input: string | null | undefined, locale?: string): string | null {
+  const normalized = normalizeLocaleNumber(input, locale)
+  if (normalized === null) return null
+  return Number.isFinite(Number(normalized)) ? normalized : null
+}
+
 function normalizeLocaleNumber(input: string | null | undefined, locale?: string): string | null {
   if (input == null) return null
   const trimmed = input.trim()
