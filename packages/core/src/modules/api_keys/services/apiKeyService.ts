@@ -17,6 +17,7 @@ import {
   type TenantDek,
 } from '@open-mercato/shared/lib/encryption/kms'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { requireServiceWriteDek, type WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { withHeldCurrentDek } from '@open-mercato/shared/lib/encryption/heldKeyKms'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
@@ -51,8 +52,9 @@ const BCRYPT_COST = 12
  * out. A DEK that is merely unreachable is a different situation and still yields null: writing a
  * secret in the clear because Vault happens to be down is not a downgrade anyone asked for.
  *
- * The key comes from `encryptionService.requireWriteDek(tenantId, { secret: true })` when the
- * caller passes the DI `tenantEncryptionService`, whose key maps are process-wide, so a tenant whose
+ * The key comes from `requireServiceWriteDek(encryptionService, tenantId, { secret: true })` when the
+ * caller passes the DI `tenantEncryptionService` (a `getDek`/`createDek`-only replacement goes through
+ * the D42 bridge), whose key maps are process-wide, so a tenant whose
  * key the process holds keeps getting sessions during a KMS outage (D55). Without it (CLIs, tests)
  * the KMS resolves the key directly.
  */
@@ -80,12 +82,12 @@ function warnSessionSecretNotStored(tenantId: string, err?: unknown): void {
 }
 
 async function requireSessionSecretWriteDek(
-  encryptionService: Pick<TenantDataEncryptionService, 'requireWriteDek'>,
+  encryptionService: WriteKeyService,
   tenantId: string,
 ): Promise<TenantDek | 'disabled' | null> {
   if (!isTenantDataEncryptionEnabled()) return 'disabled'
   try {
-    const dek = await encryptionService.requireWriteDek(tenantId, { secret: true })
+    const dek = await requireServiceWriteDek(encryptionService, tenantId, { secret: true })
     if (dek?.key) return dek
   } catch (err) {
     warnSessionSecretNotStored(tenantId, err)
@@ -349,10 +351,11 @@ export type SessionSecretOptions = {
   /** The process KMS (DI `kmsService`); without it each call builds its own, losing its DEK cache. */
   kms?: KmsService
   /**
-   * The DI `tenantEncryptionService`: `createSessionApiKey` seals the session secret with its
-   * `requireWriteDek(tenantId, { secret: true })`. Without it the write key comes from `kms`.
+   * The DI `tenantEncryptionService`: `createSessionApiKey` seals the session secret with
+   * `requireServiceWriteDek(encryptionService, tenantId, { secret: true })`, so a `getDek`/`createDek`-only
+   * replacement still works (D42 bridge). Without it the write key comes from `kms`.
    */
-  encryptionService?: Pick<TenantDataEncryptionService, 'requireWriteDek'>
+  encryptionService?: WriteKeyService
     & Partial<Pick<TenantDataEncryptionService, 'getHeldCurrentDek'>>
   /**
    * Retry recovery through `createKmsService()` when the supplied provider cannot open a session.

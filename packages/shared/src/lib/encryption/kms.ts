@@ -109,6 +109,12 @@ export interface KmsService {
    * `driver:<id>` for an explicitly selected driver and `custom` for a KMS without it.
    */
   describeMode?(): KmsMode
+  /**
+   * `false` when the KMS lacks configuration it needs to reach its key store (Vault without
+   * `VAULT_TOKEN`). That is not an outage: `TenantDataEncryptionService` then remembers no `absent`
+   * answer for the tenant (spec 3c.2). Optional: a KMS without it counts as configured.
+   */
+  isConfigured?(): boolean
 }
 
 /**
@@ -208,6 +214,10 @@ class FallbackKmsService implements KmsService {
 
   describeMode(): KmsMode {
     return this.fallback ? 'vault+env-fallback' : 'vault'
+  }
+
+  isConfigured(): boolean {
+    return this.primary.isConfigured?.() !== false
   }
 
   private notifyFallback() {
@@ -686,11 +696,17 @@ export function createDerivedKeyKmsService(secret: string): KmsService {
 
 const MISSING_VAULT_TOKEN_WARNING_KEY = Symbol.for('@open-mercato/shared/kms-missing-vault-token-warning')
 
-function warnMissingVaultTokenOnce(): void {
+function warnMissingVaultTokenOnce(message: string): void {
   const state = globalThis as typeof globalThis & { [MISSING_VAULT_TOKEN_WARNING_KEY]?: boolean }
   if (state[MISSING_VAULT_TOKEN_WARNING_KEY]) return
   state[MISSING_VAULT_TOKEN_WARNING_KEY] = true
-  logger.warn('VAULT_ADDR is set but VAULT_TOKEN is empty: no tenant key can be written; the env fallback key is read-only')
+  logger.warn(message)
+}
+
+/** @internal Lets tests observe the once-per-process missing-token warning again. */
+export function resetMissingVaultTokenWarningForTests(): void {
+  const state = globalThis as typeof globalThis & { [MISSING_VAULT_TOKEN_WARNING_KEY]?: boolean }
+  delete state[MISSING_VAULT_TOKEN_WARNING_KEY]
 }
 
 const KMS_SERVICE_MEMO_KEY = Symbol.for('@open-mercato/shared/kms-service')
@@ -770,14 +786,16 @@ function buildImplicitKmsService(): ImplicitKmsService {
   if (isVaultAddressConfigured()) {
     if (fallback && derived) {
       const vault = primary.isConfigured() ? primary : null
-      if (!vault) warnMissingVaultTokenOnce()
+      if (!vault) {
+        warnMissingVaultTokenOnce('VAULT_ADDR is set but VAULT_TOKEN is empty: no tenant key can be written; the env fallback key is read-only')
+      }
       return {
         service: new FallbackKmsService(primary, fallback, () => logDerivedKeyFallbackBanner(derived, 'vault+env-fallback')),
         vault,
       }
     }
     if (primary.isConfigured()) return { service: primary, vault: primary }
-    logger.warn('VAULT_ADDR is set but VAULT_TOKEN is empty and no fallback secret is provided; falling back to noop KMS')
+    warnMissingVaultTokenOnce('VAULT_ADDR is set but VAULT_TOKEN is empty and no fallback secret is provided; falling back to noop KMS')
     return { service: new NoopKmsService(), vault: null }
   }
 

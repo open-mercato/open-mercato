@@ -547,7 +547,13 @@ export class TenantDataEncryptionService {
    * an env fallback key) and holds no cached key for `keyId` (with Vault down, a cold tenant gets only
    * the derived key, which does not open Vault-sealed values). A key in the strict write map counts
    * as held, like a cached one. A healthy KMS of that kind that has no
-   * key for `keyId` answers true too, so a value it cannot open fails closed rather than being shown. A selected driver throws instead, and a
+   * key for `keyId` answers true too, so a value it cannot open fails closed rather than being shown.
+   * A healthy KMS with a key cache and no listing (Vault alone) answers true when neither it nor this
+   * service holds a current key for `keyId` (the tenant key is deleted or destroyed, D73); a current
+   * key this service resolved counts as in hand (D32). The strict write resolver keeps that rule
+   * (D49): with no key in hand a value still sealed fails closed whether the tenant key is deleted
+   * or absent, on a healthy Vault too; plaintext values are unaffected. D57 only bounds how often a
+   * read asks Vault for a tenant without a key, not the read outcome. A selected driver throws instead, and a
    * `strictProvider` service never answers true. A KMS without `getCachedTenantDek` (a custom KMS,
    * the env key alone) answers true only while unhealthy. Under the strict write resolver it also
    * answers true while this process remembers a failed read-key listing for `keyId` (one cooldown),
@@ -560,7 +566,10 @@ export class TenantDataEncryptionService {
     if (this.getHeldCurrentDek(keyId)) return false
     if (!this.kms.isHealthy()) return true
     if (this.usesStrictWriteKeys() && this.remembersUnavailableListing(keyId)) return true
-    return typeof this.kms.getTenantReadDeks === 'function' && typeof this.kms.getCachedTenantDek === 'function'
+    if (typeof this.kms.getCachedTenantDek !== 'function') return false
+    if (typeof this.kms.getTenantReadDeks === 'function') return true
+    const resolved = this.dekCache.get(keyId)
+    return !resolved || this.isDekExpired(resolved)
   }
 
   /**
@@ -655,7 +664,8 @@ export class TenantDataEncryptionService {
    * the strict map is recorded there, because the KMS may live one request, D55), then the KMS's
    * `resolveTenantWriteDek`, which never yields the env-derived key and sends no request while its
    * breaker is open. A remembered `absent` answers `null` without a request unless `createIfMissing`
-   * is set (D66); a successful create replaces it. Concurrent lookups of one key id share one
+   * is set (D66); a KMS that reports it is not configured (Vault without its token) leaves no
+   * `absent` entry (3c.2); a successful create replaces it. Concurrent lookups of one key id share one
    * request. A throw is wrapped as `EncryptionUnavailableError` unless the service is a
    * `strictProvider` service.
    */
@@ -699,6 +709,10 @@ export class TenantDataEncryptionService {
     }
     const settled = this.readStrictWriteEntry(keyId)
     if (settled && 'dek' in settled) return settled.dek
+    if (this.kms.isConfigured?.() === false) {
+      debug('🔎 dek.strict.not-configured', { tenantId: keyId })
+      return null
+    }
     debug('🔎 dek.strict.absent', { tenantId: keyId })
     this.strictWriteDeks.set(keyId, { absentUntil: Date.now() + resolveVaultRecoveryCooldownMs() })
     return null

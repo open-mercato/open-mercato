@@ -8,6 +8,7 @@ import {
   describeKmsMode,
   resetKmsServiceForTests,
   resetLegacyDerivedKeyWarningForTests,
+  resetMissingVaultTokenWarningForTests,
   type KmsService,
 } from '../kms'
 import { withHeldCurrentDek } from '../heldKeyKms'
@@ -116,6 +117,7 @@ beforeEach(() => {
   resetPlaintextWriteWarningsForTests()
   resetLegacyDerivedKeyWarningForTests()
   resetKmsServiceForTests()
+  resetMissingVaultTokenWarningForTests()
   loggerMock.warn.mockClear()
 })
 
@@ -416,13 +418,23 @@ describe('strict write resolver, Vault only', () => {
     expect((await requestService().decryptEntityPayload(ENTITY_ID, row, tenantId)).secret).toBe('vault value')
   })
 
-  it('keeps a value no key opens as stored for a tenant without a Vault key on a healthy Vault, with at most one request (D57)', async () => {
+  it('fails closed for a sealed value of a tenant without a Vault key on a healthy Vault, with at most one request (D49, D57)', async () => {
     configureVault({ fallback: false })
     const vault = installVault()
     const tenantId = 'tenant-vault-only-no-key'
     const foreign = encryptWithAesGcm('foreign', Buffer.alloc(32, 9).toString('base64')).value
     for (let read = 0; read < 5; read += 1) {
-      expect((await requestService().decryptEntityPayload(ENTITY_ID, { secret: foreign }, tenantId)).secret).toBe(foreign)
+      await expect(requestService().decryptEntityPayload(ENTITY_ID, { secret: foreign }, tenantId)).rejects.toMatchObject({ status: 503 })
+    }
+    expect(vault.keyRequests()).toBeLessThanOrEqual(1)
+  })
+
+  it('returns a plaintext value of a tenant without a Vault key on a healthy Vault (D49)', async () => {
+    configureVault({ fallback: false })
+    const vault = installVault()
+    const tenantId = 'tenant-vault-only-no-key-plain'
+    for (let read = 0; read < 3; read += 1) {
+      expect((await requestService().decryptEntityPayload(ENTITY_ID, { secret: 'plain value' }, tenantId)).secret).toBe('plain value')
     }
     expect(vault.keyRequests()).toBeLessThanOrEqual(1)
   })
@@ -491,11 +503,43 @@ describe('VAULT_ADDR without VAULT_TOKEN (D64, D69)', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
+  it('remembers no absent key for a tenant looked up while the token is missing (3c.2)', async () => {
+    configureVault()
+    delete process.env.VAULT_TOKEN
+    const tenantId = 'tenant-no-token-no-negative-entry'
+    const fetchSpy = jest.fn()
+    globalThis.fetch = fetchSpy as unknown as typeof fetch
+    const unconfigured = createKmsService()
+    expect(unconfigured.isConfigured?.()).toBe(false)
+    expect(await requestService({ kms: unconfigured }).requireWriteDek(tenantId, { createIfMissing: false })).toBeNull()
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    process.env.VAULT_TOKEN = 'token'
+    const vault = installVault()
+    const key = Buffer.alloc(32, 31).toString('base64')
+    vault.seed(tenantId, key)
+    const configured = createKmsService()
+    expect(configured.isConfigured?.()).toBe(true)
+    expect((await requestService({ kms: configured }).requireWriteDek(tenantId, { createIfMissing: false }))?.key).toBe(key)
+    expect(vault.keyRequests()).toBe(1)
+  })
+
   it('keeps NoopKmsService without a fallback key', () => {
     configureVault({ fallback: false })
     process.env.VAULT_ADDR = addressSentinel
     delete process.env.VAULT_TOKEN
     expect(describeKmsMode(createKmsService())).toBe('none')
+  })
+
+  it('warns once per process, not once per KMS, when VAULT_TOKEN is empty and there is no fallback key', () => {
+    configureVault({ fallback: false })
+    process.env.VAULT_ADDR = addressSentinel
+    delete process.env.VAULT_TOKEN
+    for (let request = 0; request < 3; request += 1) createKmsService()
+    const warnings = loggerMock.warn.mock.calls.filter(([message]) => String(message).includes('VAULT_TOKEN is empty'))
+    expect(warnings).toHaveLength(1)
+    expect(String(warnings[0][0])).toContain('falling back to noop KMS')
+    expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain(addressSentinel)
   })
 
   it('names the missing token in the banner and never prints the address or the token value', () => {
