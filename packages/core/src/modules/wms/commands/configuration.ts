@@ -662,6 +662,38 @@ async function assertWarehouseHasNoStock(em: EntityManager, ctx: CommandRuntimeC
   })
 }
 
+async function assertLocationHasNoStockOutsideWarehouse(
+  em: EntityManager,
+  location: Pick<WarehouseLocation, 'id' | 'tenantId' | 'organizationId'>,
+  warehouseId: string,
+): Promise<void> {
+  const scope = { tenantId: location.tenantId, organizationId: location.organizationId }
+  const stockedBalance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      location: location.id,
+      warehouse: { $ne: warehouseId },
+      ...scope,
+      deletedAt: null,
+      $or: [
+        { quantityOnHand: { $ne: '0' } },
+        { quantityReserved: { $ne: '0' } },
+        { quantityAllocated: { $ne: '0' } },
+      ],
+    },
+    undefined,
+    scope,
+  )
+  if (!stockedBalance) return
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'wms.validation.location.moveHasStock',
+    'This location still holds inventory. Release its reservations and allocations, then move or adjust its stock to zero before moving the location to another warehouse.',
+  )
+  throw new CrudHttpError(409, { error: message, code: 'location_has_stock', fieldErrors: { warehouseId: message } })
+}
+
 const WMS_WAREHOUSE_PRIMARY_UNIQUE_CONSTRAINT = 'wms_warehouses_org_primary_unique_idx'
 
 /**
@@ -1456,6 +1488,10 @@ async function restoreLocationFromSnapshot(em: EntityManager, before: WarehouseL
     })
     em.persist(record)
   } else {
+    const currentWarehouseId = typeof record.warehouse === 'string' ? record.warehouse : record.warehouse.id
+    if (currentWarehouseId !== before.warehouseId) {
+      await assertLocationHasNoStockOutsideWarehouse(em, record, before.warehouseId)
+    }
     record.warehouse = warehouseRef
     record.parent = parentRef
     record.code = before.code
@@ -1547,6 +1583,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
     const warehouse = parsed.warehouseId !== undefined ? await loadWarehouse(em, ctx, parsed.warehouseId) : null
     const warehouseId = warehouse ? warehouse.id : currentWarehouseId
     const warehouseChanged = warehouseId !== currentWarehouseId
+    if (warehouseChanged) await assertLocationHasNoStockOutsideWarehouse(em, location, warehouseId)
     let parent = location.parent ?? null
     if (parsed.parentId !== undefined) {
       parent = await resolveParentLocation(em, ctx, warehouseId, parsed.parentId)
