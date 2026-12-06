@@ -18,6 +18,10 @@ describe('runInitEncryptionPreflight', () => {
     [{ ok: false, code: 'unavailable', check: 'sealed', status: 503 } as const, 'sealed', 'vault operator unseal'],
     [{ ok: false, code: 'denied', check: 'token', status: 403 } as const, 'rejected VAULT_TOKEN', 'valid, unexpired VAULT_TOKEN'],
     [{ ok: false, code: 'denied', check: 'capabilities', missingCapabilities: ['create'] } as const, 'missing: create', 'secret/data/tenant_key_*'],
+    [{ ok: false, code: 'unavailable', check: 'token' } as const, 'did not answer the token check (auth/token/lookup-self, no response in time)', 'reachable at VAULT_ADDR'],
+    [{ ok: false, code: 'unavailable', check: 'token', status: 500 } as const, 'did not answer the token check (auth/token/lookup-self, HTTP 500)', 'reachable at VAULT_ADDR'],
+    [{ ok: false, code: 'unavailable', check: 'capabilities' } as const, 'did not answer the capabilities check (sys/capabilities-self, no response in time)', 'reachable at VAULT_ADDR'],
+    [{ ok: false, code: 'unavailable', check: 'capabilities', status: 502 } as const, 'did not answer the capabilities check (sys/capabilities-self, HTTP 502)', 'reachable at VAULT_ADDR'],
   ])('exits 78 for the %o check with its own message and remedy', async (failure, problem, remedy) => {
     const result = await runInitEncryptionPreflight({ env: VAULT_ENV, policy: 'reject', prepareDriver: noDriver, createVaultClient: vault(failure) })
     expect(result.status).toBe('abort')
@@ -26,6 +30,16 @@ describe('runInitEncryptionPreflight', () => {
     const text = result.lines.join('\n')
     expect(text).toContain(problem)
     expect(text).toContain(remedy)
+  })
+
+  it('does not blame the token policy when Vault did not answer the token or capabilities check', async () => {
+    for (const check of ['token', 'capabilities'] as const) {
+      const result = await runInitEncryptionPreflight({ env: VAULT_ENV, policy: 'reject', prepareDriver: noDriver, createVaultClient: vault({ ok: false, code: 'unavailable', check }) })
+      expect(result.status).toBe('abort')
+      const text = result.lines.join('\n')
+      expect(text).not.toContain('rejected VAULT_TOKEN')
+      expect(text).not.toContain('may not manage tenant keys')
+    }
   })
 
   it('warns instead of aborting under the plaintext policy', async () => {
