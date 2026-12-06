@@ -1,0 +1,71 @@
+# Execution plan for recurring Sales QA (adopted from PR #10141)
+
+Adopted on 2026-11-23 from PR #10141 by @pkarw against `main`.
+
+## Goal
+
+Resolve the remaining reproducible QA findings in the Sales flows exercised by the recurring quotes and orders pull request.
+
+## Scope
+
+Verify the recurring dialog keyboard behavior on the current code. Correct the saved-line editor’s Polish decimal display and verify an unchanged save preserves quantity, price, and totals.
+
+## Non-goals
+
+Personal Sales QA approval is a reviewer action. Broader shared Select and Dialog behavior remains tracked in #9810.
+
+## Evidence
+
+| Conclusion | Evidence |
+| --- | --- |
+| Phase 1 covers the recurrence schedule on quotes and orders. | [Recurring sales spec](../specs/2026-10-21-sales-recurring-orders.md) |
+| Initial focus and Escape behavior were repaired in the schedule dialog. | [Current source review and TC-SALES-052 result](https://github.com/open-mercato/open-mercato/pull/10141#issuecomment-7072399691) |
+| Saved prices and quantities reopened with dot decimals in Polish. | [QA report, case 18](https://github.com/open-mercato/open-mercato/pull/10141#issuecomment-7055444480) and [#10297](https://github.com/open-mercato/open-mercato/issues/10297) |
+| Personal Sales QA was requested on the final head. | [Maintainer request](https://github.com/open-mercato/open-mercato/pull/10141#issuecomment-7100273369) |
+
+## Assumptions
+
+The request to fix the failing QA includes case 18, the open Sales line editor finding from the QA run. Keep the fix in the Sales editor and reuse the shared decimal formatter.
+
+## Risks
+
+Prices can contain more digits than JavaScript numbers preserve. Verify that reopening and saving an unchanged line retains the existing exact-price write path.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Already landed on this PR
+
+- [x] 1.1 Implement recurring quotes and orders and address the recurrence dialog keyboard failures — 85b7944a93
+
+### Phase 2: Final Sales QA repairs
+
+- [x] 2.1 Redisplay saved Sales line prices and quantities in the selected locale and cover round-trip precision — 5c54fdd147
+- [x] 2.2 Verify the recurring Sales flows and review the final head — 21c404ab7a
+
+### Phase 3: Address @Kapsik89 QA findings (#10468–#10473), merge main, review & browser QA
+
+- [x] 3.1 Implement fixes for QA findings #10468, #10469, #10470, #10471, #10472, and #10473 — 7d75e36b91
+- [x] 3.2 Merge `origin/main` into branch and keep `packages/enterprise/` diff empty for Enterprise Contribution Guard — b018d76f49
+- [x] 3.3 Decouple `#10472` recurrence conflict formatting in `packages/core` (`audit_logs` + `sales`) with PL/EN tests — fcb86ab6b2
+- [x] 3.4 Restore `nativeUpdate` mock in `documents.tag-sync.test.ts` after merging `origin/main` — 8613b7ef20
+- [x] 3.5 Fix Round 1 code-review findings (Radix Dialog / ConfirmDialog dismissal guard for `#10471`, submit-label state, `deletedAt: null` quote-line count, status normalization for `#10468`, message preview period label for `#10470`) — 6fff713a65
+
+### Phase 4: Merge `origin/main` and resolve conflicts
+
+- [x] 4.1 Merge `origin/main` and resolve conflict in `quotes.acceptance.test.ts` — 4e37c9792b
+- [x] 4.2 Rebase PR #10141 cleanly onto `origin/main` (`87ba99dc7c`, preserving `@WojciechSoczynskiTHEY` authorship on recurring sales code without historical merge commits) and register `sales_order_recurrences`, `sales_quote_recurrences`, and `sales_recurring_periods` as `deferred` in `packages/enterprise/src/lib/rls/runtime/tableInventory.generated.ts` so both `Enterprise Contribution Guard` and `ephemeral-integration (15/15)` `TC-RLS-*` pass.
+
+## Verification
+
+- **Phase 2:** Local validation passed all eight configured commands on Node 24 and Yarn 4.17.1; isolated production app passed 32 recurring Sales integration cases; Chromium verified Polish decimal round-trip ([Browser evidence](https://github.com/open-mercato/open-mercato/pull/10141#issuecomment-7101242412)).
+- **Phase 3:**
+  - Full 8-command `validation.commands` gate + `yarn check:module-coupling --fail` + `yarn test:repo-wide-guards` + `yarn template:sync` + DS ESLint passed on the final head.
+  - Independent code review Round 1 caught 1 blocker + 4 minors + 1 nit (all fixed in `6fff713a65`); fresh independent Round 2 returned **APPROVED** with 0 actionable findings.
+  - Isolated production app with enterprise `record_locks` enabled passed **35 / 35** Playwright integration tests (`TC-SALES-045`, `046`, `048`, `052`, `053`, `054`, `055`) with 0 failures and 0 skips.
+  - Live Playwright browser QA verified all 6 QA issues (`#10468`–`#10473`) plus 390px mobile responsiveness (7/7 PASS) with crisp screenshots attached inline on PR #10141.
+- **Phase 4 (local mode, Node v26.12.1, Yarn 4.18.1):**
+  - Resolved the single merge conflict in `packages/core/src/modules/sales/api/__tests__/quotes.acceptance.test.ts` (retained both `SalesQuoteRecurrence` and `SalesSettings` imports) and rebased onto `origin/main` (`87ba99dc7c`) as two clean commits: recurring sales implementation authored by `@WojciechSoczynskiTHEY` (zero `packages/enterprise/` files) followed by the `@pkarw`-authored RLS table inventory classification (`sales_order_recurrences`, `sales_quote_recurrences`, `sales_recurring_periods` as `deferred`).
+  - Verified full workspace `yarn build:packages` (74/74), `yarn generate`, `yarn i18n:check-sync`, `yarn i18n:check-usage`, `yarn check:module-coupling --fail`, `yarn typecheck`, `yarn build:app`, `@open-mercato/enterprise` RLS unit tests, `@open-mercato/core` `sales` + `audit_logs` unit tests, `@open-mercato/ui` `switch.test.tsx`, `yarn test:repo-wide-guards`, and `yarn template:sync`.
+- Human Sales QA (`needs-human-qa`) and independent GitHub approval still gate merge.
