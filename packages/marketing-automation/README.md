@@ -10,9 +10,10 @@ changing how any existing module behaves.
 
 ## Enabling it
 
-Off by default, on purpose: it migrates 23 tables and serves six public unauthenticated routes
-(open/click tracking, unsubscribe, the survey answer page and inbound hooks), which a shop should
-switch on deliberately rather than inherit.
+Off by default, on purpose: it migrates 23 tables and, once the phase that adds them lands, will serve
+public unauthenticated routes (open/click tracking, unsubscribe, the survey answer page and inbound
+hooks) — this phase ships none of those routes yet (see the scope table below), which is why a shop
+should switch the module on deliberately rather than inherit it.
 
 Generate a signing secret first — a `.env` file is not a shell, so the command belongs in your
 terminal and its OUTPUT belongs in the file:
@@ -98,7 +99,7 @@ recorded as suppressed, never deferred, because deferring it only sends it later
 | tagging | the `customers.tags.assign` command. **No new tag storage** |
 | email | `sendEmail` from `@open-mercato/shared`; transports come from `communication_channels` |
 | triggers | the platform event bus, through convention subscribers |
-| canvas | `@xyflow/react`, already a dependency |
+| canvas | `@xyflow/react` and `@dagrejs/dagre`, already dependencies |
 | background work | `@open-mercato/queue`; `@open-mercato/scheduler` as an **optional** peer |
 | CRUD, tables, forms | `makeCrudRoute`, `DataTable`, `CrudForm` |
 

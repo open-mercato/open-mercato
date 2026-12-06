@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { ensureRoles } from '@open-mercato/core/modules/auth/lib/setup-app'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { FeatureToggle } from '@open-mercato/core/modules/feature_toggles/data/entities'
+import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import features from '../acl'
 import setup from '../setup'
 import {
@@ -103,6 +104,24 @@ describe('wms setup seedDefaults without the feature_toggles module (#9216)', ()
     expect(em.create.mock.calls.every(([entity]) => entity === FeatureToggle)).toBe(true)
     expect(em.flush).toHaveBeenCalledTimes(1)
     expect(mockEnsureRoles).toHaveBeenCalledTimes(1)
+  })
+
+  it('follows the enabled-modules registry over ORM metadata once it is bootstrapped', async () => {
+    jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+    const isModuleEnabled = jest.spyOn(enabledModulesRegistry, 'isModuleEnabled').mockReturnValue(false)
+    try {
+      const em = createEm()
+      const tenantId = 'tenant-registry'
+
+      await setup.seedDefaults?.({ em: em as unknown as EntityManager, tenantId, organizationId: 'org-1', container: {} as never })
+
+      expect(isModuleEnabled).toHaveBeenCalledWith('feature_toggles')
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      expect(em.create).not.toHaveBeenCalled()
+      expect(mockEnsureRoles).toHaveBeenCalledWith(em, { tenantId, roleNames: ['operator', 'supervisor'] })
+    } finally {
+      jest.restoreAllMocks()
+    }
   })
 })
 

@@ -61,7 +61,6 @@ function attachmentsFromMeta(value: unknown): ResendAttachment[] | undefined {
   return attachments.length ? attachments : undefined
 }
 
-
 class ResendChannelAdapter implements ChannelAdapter {
   readonly providerKey = 'resend'
   readonly channelType = 'email'

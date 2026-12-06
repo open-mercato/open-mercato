@@ -691,6 +691,8 @@ The step-level test IDs above were planned before implementation. The suite ship
 
 ## Changelog
 
+- **2026-11-29** — The Support Inbox uses `useLiveRefetch` for activity and assignment events, including a single refetch after event-bridge reconnection to recover missed broadcasts. Unit regressions cover reconnect, domain-event filtering and unmount cleanup; `TC-STAFF-SUP-015` waits for browser bridge readiness and captures the refreshed inbox.
+
 - **2026-10-06** — Initial draft. Gate answers recorded (Q1–Q8). Revised after an architectural review:
   - the support events are no longer client-broadcast;
   - the customer's request is snapshotted, so the portal never reads staff-editable task text;
