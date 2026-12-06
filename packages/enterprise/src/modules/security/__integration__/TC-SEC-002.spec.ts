@@ -46,6 +46,15 @@ test.describe('TC-SEC-002: TOTP enrollment, login, and recovery codes', () => {
     expect(providerResponse.status).toBe(200)
     expect(providerResponse.body.providers.map((provider) => provider.type)).toContain('totp')
 
+    const beforeEnrollment = await fetchJson<{ recoveryCodes?: string[] }>(
+      request,
+      'POST',
+      '/api/security/mfa/recovery-codes/regenerate',
+      { token: userToken, data: {} },
+    )
+    expect(beforeEnrollment.status).toBe(400)
+    expect(beforeEnrollment.body.recoveryCodes).toBeUndefined()
+
     const enrollment = await enrollTotp(request, userToken)
 
     await setAuthCookie(page, userToken)

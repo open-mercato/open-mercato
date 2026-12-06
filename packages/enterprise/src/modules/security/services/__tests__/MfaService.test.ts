@@ -170,7 +170,9 @@ function createServiceContext(
       if ('isUsed' in query) {
         return recoveryCodes.filter((item) => item.userId === query.userId && item.isUsed === query.isUsed).length
       }
-      return methods.filter((item) => item.userId === query.userId && item.isActive === query.isActive && item.deletedAt === query.deletedAt).length
+      return methods.filter((item) => item.userId === query.userId
+        && (query.tenantId === undefined || item.tenantId === query.tenantId)
+        && item.isActive === query.isActive && item.deletedAt === query.deletedAt).length
     }),
   }
 
@@ -192,6 +194,11 @@ function createServiceContext(
 
   const service = new MfaService(em as unknown as EntityManager, registry, securityConfig)
   return { service, em, registry, provider, methods, recoveryCodes, enforcementPolicies }
+}
+
+async function enrollRecoveryCodeTestMethod(service: MfaService): Promise<void> {
+  const { setupId } = await service.setupMethod('user-1', 'totp', {})
+  await service.confirmMethod('user-1', setupId, { code: '123456' })
 }
 
 const mockedFindOneWithDecryption = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
@@ -428,8 +435,28 @@ describe('MfaService', () => {
     expect(generateSpy).not.toHaveBeenCalled()
   })
 
+  test('generateRecoveryCodes rejects users without an active method and leaves prior rows untouched', async () => {
+    const { service, em, methods, recoveryCodes } = createServiceContext()
+    await service.setupMethod('user-1', 'totp', {})
+    const method = methods[0]
+    methods.push(
+      { ...method, id: 'deleted-method', isActive: true, deletedAt: new Date() },
+      { ...method, id: 'other-tenant-method', tenantId: 'tenant-2', isActive: true },
+    )
+    const existingCode = { userId: 'user-1', codeHash: 'old-hash', isUsed: false, createdAt: new Date() }
+    recoveryCodes.push(existingCode)
+    em.flush.mockClear()
+
+    await expect(service.generateRecoveryCodes('user-1')).rejects.toMatchObject({ statusCode: 400 })
+
+    expect(recoveryCodes).toEqual([{ ...existingCode, isUsed: false }])
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
+  })
+
   test('generateRecoveryCodes rotates previous codes and returns new plaintext set', async () => {
     const { service, recoveryCodes } = createServiceContext()
+    await enrollRecoveryCodeTestMethod(service)
     recoveryCodes.push({
       userId: 'user-1',
       codeHash: 'old-hash',
@@ -457,6 +484,7 @@ describe('MfaService', () => {
         count: 3,
       },
     })
+    await enrollRecoveryCodeTestMethod(service)
 
     const plaintextCodes = await service.generateRecoveryCodes('user-1')
 
@@ -466,6 +494,7 @@ describe('MfaService', () => {
 
   test('verifyRecoveryCode accepts normalized lowercase and hyphenated input', async () => {
     const { service, recoveryCodes } = createServiceContext()
+    await enrollRecoveryCodeTestMethod(service)
     const [firstCode] = await service.generateRecoveryCodes('user-1')
     expect(firstCode).toBeTruthy()
 
@@ -482,6 +511,7 @@ describe('MfaService', () => {
 
   test('verifyRecoveryCode rejects a code consumed after the bcrypt comparison', async () => {
     const { service, em } = createServiceContext()
+    await enrollRecoveryCodeTestMethod(service)
     const [code] = await service.generateRecoveryCodes('user-1')
     mockedEmitSecurityEvent.mockClear()
     em.execute.mockResolvedValueOnce([])
