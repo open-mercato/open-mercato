@@ -54,6 +54,7 @@ The probe runs through `em.getKysely()`, which is the pool outside a transaction
 - [x] 1.1 Wrap probeTokens with planner settings — 7fc8b1a853
 - [x] 1.2 Unit tests for the probe paths — 7f7403c322
 - [x] 1.3 Postgres-backed probe test — d961cbb2b4
+- [x] Self-review fix: serialize probes sharing a caller transaction (concurrent probes could leave seq scans off) — df1412732e
 
 ### Phase 2: Help text and docs
 
