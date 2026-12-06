@@ -3,11 +3,11 @@ import { expect, test } from '@playwright/test'
 import { asValue, createContainer } from 'awilix'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { resolveIntegrationDatabaseUrl, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { DataExitPart, DataExitRun } from '../data/entities'
-import { resolveDataExitConfig, retentionExpiry } from '../lib/config'
-import { requestCancel, requestResume } from '../lib/runStore'
-import { createExpirePorts } from '../lib/sweepService'
-import { expireRuns } from '../lib/sweeps'
+import { DataExitPart, DataExitRun } from '@open-mercato/enterprise/modules/data_exit/data/entities'
+import { resolveDataExitConfig, retentionExpiry } from '@open-mercato/enterprise/modules/data_exit/lib/config'
+import { requestCancel, requestResume } from '@open-mercato/enterprise/modules/data_exit/lib/runStore'
+import { createExpirePorts } from '@open-mercato/enterprise/modules/data_exit/lib/sweepService'
+import { expireRuns } from '@open-mercato/enterprise/modules/data_exit/lib/sweeps'
 
 test('TC-DATAEXIT-011: expiry respects a resumed run and queued cancellation restores plain retention', async () => {
   const schema = `data_exit_expiry_${randomUUID().replaceAll('-', '')}`
