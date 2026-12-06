@@ -2,11 +2,12 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { findCurrentTimesheetStaffMember } from '../../../../lib/staffMemberResolver'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { withExactAmounts, type WithExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { emitCrudSideEffects, flushCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
@@ -14,7 +15,7 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { StaffTimeEntry, StaffTeamMember, StaffTimeProject, StaffTimeTask } from '../../../../data/entities'
+import { StaffTimeEntry, StaffTimeProject, StaffTimeTask } from '../../../../data/entities'
 import {
   staffTimeEntryBulkSaveSchema,
   type StaffTimeEntryBulkSaveInput,
@@ -154,13 +155,7 @@ export async function POST(req: Request) {
     const em = (container.resolve('em') as EntityManager).fork()
     const scopeCtx = { tenantId, organizationId }
 
-    const staffMember = await findOneWithDecryption(
-      em,
-      StaffTeamMember,
-      { userId: auth.sub, tenantId, organizationId, deletedAt: null },
-      {},
-      scopeCtx,
-    )
+    const staffMember = await findCurrentTimesheetStaffMember(em, auth, scopeCtx)
     if (!staffMember) {
       throw new CrudHttpError(403, { error: translate('staff.timesheets.errors.noStaffMember', 'No staff member linked to your account.') })
     }

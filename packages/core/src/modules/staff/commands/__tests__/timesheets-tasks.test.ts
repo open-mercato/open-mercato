@@ -314,6 +314,19 @@ describe('staff.timesheets.tasks.create', () => {
     })
   })
 
+  it.each([USER_ID, undefined])('records the API key audit user when present without assigning their staff profile (%s)', async (userId) => {
+    const command = await loadCommand('staff.timesheets.tasks.create')
+    const { em, created } = makeHarness()
+    const context = ctxFor(em)
+
+    await command.execute(baseCreateInput, {
+      ...context,
+      auth: { ...context.auth, sub: 'api_key:organization-key', isApiKey: true, userId },
+    })
+
+    expect(created[0]).toMatchObject({ createdByUserId: userId ?? null, assigneeStaffMemberId: null })
+  })
+
   it('numbers the next task from the highest the project ever handed out', async () => {
     const command = await loadCommand('staff.timesheets.tasks.create')
     const { em, created } = makeHarness({
