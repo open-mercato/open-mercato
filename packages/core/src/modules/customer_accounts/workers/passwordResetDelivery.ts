@@ -50,7 +50,7 @@ export default async function handle(
     throw error
   }
 
-  void import('@open-mercato/core/modules/customer_accounts/events').then(({ emitCustomerAccountsEvent }) =>
+  await import('@open-mercato/core/modules/customer_accounts/events').then(({ emitCustomerAccountsEvent }) =>
     emitCustomerAccountsEvent('customer_accounts.password_reset.requested', {
       userId: user.id,
       tenantId,

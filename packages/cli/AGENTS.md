@@ -38,6 +38,8 @@ packages/cli/src/
 └── __tests__/    # Tests for generator output
 ```
 
+`mercato module list` and `mercato module doctor` inspect app source without bootstrapping. See the [module dependency guide](../../apps/docs/docs/architecture/module-dependencies.mdx).
+
 ## Generator System
 
 The CLI auto-discovers module files across all packages and `apps/mercato/src/modules/`. It scans for:
