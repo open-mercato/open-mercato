@@ -173,7 +173,7 @@ async function readCredentials(
 }
 
 test.describe('TC-INT-013: credential destination editor refusal and recovery (#9621)', () => {
-  test.describe.configure({ mode: 'serial', timeout: 90_000 })
+  test.describe.configure({ mode: 'serial' })
 
   let adminToken = ''
   let organizationId = ''
@@ -253,7 +253,7 @@ test.describe('TC-INT-013: credential destination editor refusal and recovery (#
     })
   }
 
-  test('channel_smtp: an explicit replacement clears the refusal, a same-click double submit is not duplicated, and a reload retains the saved data', async ({ page, request }) => {
+  test('channel_smtp: an explicit replacement clears the refusal, two same-turn submits are not duplicated, and a reload retains the saved data', async ({ page, request }) => {
     const probe = await apiRequest(request, 'GET', '/api/integrations/channel_smtp/credentials', { token: managerA!.token })
     test.skip(probe.status() === 404, 'channel_smtp is not enabled in this build')
 
@@ -286,13 +286,25 @@ test.describe('TC-INT-013: credential destination editor refusal and recovery (#
       if (req.method() === 'PUT' && req.url().includes('/api/integrations/channel_smtp/credentials')) saveRequestCount += 1
     })
 
-    // Fire a rapid double submit (click + Ctrl+Enter) without waiting between them.
-    await saveButton.click()
-    await fieldInput(page, 'password').press('Control+Enter').catch(() => {})
+    const submitEventCount = await saveButton.evaluate((element) => {
+      const form = (element as HTMLButtonElement).form
+      if (!form) throw new Error('[internal] Credential save button is not attached to a form')
+      let submitCount = 0
+      const countSubmit = () => { submitCount += 1 }
+      form.addEventListener('submit', countSubmit)
+      try {
+        form.requestSubmit()
+        form.requestSubmit()
+        return submitCount
+      } finally {
+        form.removeEventListener('submit', countSubmit)
+      }
+    })
+    expect(submitEventCount, 'both submit events must reach the form in the same browser turn').toBe(2)
 
     await expect(page.getByText(SAVED_FLASH.en, { exact: false }).first()).toBeVisible({ timeout: 10_000 })
     await expect(page.getByText(DESTINATION_CHANGED_MESSAGE.en, { exact: false })).toHaveCount(0)
-    await expect.poll(() => saveRequestCount, 'the in-flight-submit guard must not let a double trigger reach the server twice').toBe(1)
+    expect(saveRequestCount, 'the in-flight-submit guard must not let a double trigger reach the server twice').toBe(1)
 
     const afterReplacement = await readCredentials(request, managerA!.token, 'channel_smtp')
     expect(afterReplacement.credentials.host).toBe('recovery-smtp-retarget.example.com')
