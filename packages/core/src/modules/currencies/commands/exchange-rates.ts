@@ -19,7 +19,7 @@ import {
 } from '../data/validators'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { buildCurrencyCommandWhere, ensureCurrencyCommandScope } from './scope'
+import { buildCurrencyCommandWhere, ensureCurrencyCommandScope, lockCurrencyWriteScope } from './scope'
 import { isDecimalInput, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { NBP_AVERAGE_PROVIDER_SOURCE } from '../services/providers/nbpAverage'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -183,50 +183,53 @@ const createExchangeRateCommand: CommandHandler<ExchangeRateCreateInput, { excha
     ensureCurrencyCommandScope(ctx, parsed)
     const source = parsed.source === NBP_AVERAGE_PROVIDER_SOURCE ? 'manual' : parsed.source
 
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const record = await withExchangeRateWrite(ctx, async (em) => {
+      await lockCurrencyWriteScope(em, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
 
-    // Validate currencies exist
-    await validateCurrenciesExist(em, parsed.fromCurrencyCode, parsed.toCurrencyCode, parsed.organizationId, parsed.tenantId)
+      // Validate currencies exist
+      await validateCurrenciesExist(em, parsed.fromCurrencyCode, parsed.toCurrencyCode, parsed.organizationId, parsed.tenantId)
 
-    // Check for duplicate rate (same pair + date + source)
-    const existing = await em.findOne(ExchangeRate, {
-      fromCurrencyCode: parsed.fromCurrencyCode,
-      toCurrencyCode: parsed.toCurrencyCode,
-      date: parsed.date,
-      source,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      deletedAt: null,
-    })
-    if (existing) {
-      throw conflict('Exchange rate for this currency pair, date, and source already exists')
-    }
-
-    const now = new Date()
-    const record = em.create(ExchangeRate, {
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      fromCurrencyCode: parsed.fromCurrencyCode,
-      toCurrencyCode: parsed.toCurrencyCode,
-      rate: parsed.rate,
-      date: parsed.date,
-      source,
-      type: parsed.type ?? null,
-      externalReference: null,
-      metadata: parsed.metadata ?? null,
-      isActive: parsed.isActive !== false,
-      createdAt: now,
-      updatedAt: now,
-    })
-    em.persist(record)
-    try {
-      await em.flush()
-    } catch (err) {
-      if (isUniqueViolation(err, 'exchange_rates_pair_datetime_source_unique')) {
+      // Check for duplicate rate (same pair + date + source)
+      const existing = await em.findOne(ExchangeRate, {
+        fromCurrencyCode: parsed.fromCurrencyCode,
+        toCurrencyCode: parsed.toCurrencyCode,
+        date: parsed.date,
+        source,
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+        deletedAt: null,
+      })
+      if (existing) {
         throw conflict('Exchange rate for this currency pair, date, and source already exists')
       }
-      throw err
-    }
+
+      const now = new Date()
+      const row = em.create(ExchangeRate, {
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+        fromCurrencyCode: parsed.fromCurrencyCode,
+        toCurrencyCode: parsed.toCurrencyCode,
+        rate: parsed.rate,
+        date: parsed.date,
+        source,
+        type: parsed.type ?? null,
+        externalReference: null,
+        metadata: parsed.metadata ?? null,
+        isActive: parsed.isActive !== false,
+        createdAt: now,
+        updatedAt: now,
+      })
+      em.persist(row)
+      try {
+        await em.flush()
+      } catch (err) {
+        if (isUniqueViolation(err, 'exchange_rates_pair_datetime_source_unique')) {
+          throw conflict('Exchange rate for this currency pair, date, and source already exists')
+        }
+        throw err
+      }
+      return row
+    })
 
     const de = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -312,7 +315,8 @@ const updateExchangeRateCommand: CommandHandler<ExchangeRateUpdateInput, Exchang
       const detachPublication = record.externalReference != null && factsChanged
       const reservesProviderSource = parsed.source === NBP_AVERAGE_PROVIDER_SOURCE && parsed.source !== record.source
       const source = detachPublication || reservesProviderSource ? 'manual' : parsed.source ?? record.source
-      if (parsed.fromCurrencyCode || parsed.toCurrencyCode) {
+      const reactivating = parsed.isActive === true && record.isActive !== true
+      if (parsed.fromCurrencyCode || parsed.toCurrencyCode || reactivating) {
         await validateCurrenciesExist(transactionEm, fromCode, toCode, record.organizationId, record.tenantId)
       }
 
@@ -440,6 +444,9 @@ const updateExchangeRateCommand: CommandHandler<ExchangeRateUpdateInput, Exchang
           id: { $ne: current.id },
         }, undefined, { tenantId: current.tenantId, organizationId: current.organizationId })
         if (occupied) throw conflict(occupiedMessage)
+        if (before.isActive) {
+          await validateCurrenciesExist(transactionEm, before.fromCurrencyCode, before.toCurrencyCode, current.organizationId, current.tenantId)
+        }
         Object.assign(current, {
           fromCurrencyCode: before.fromCurrencyCode,
           toCurrencyCode: before.toCurrencyCode,
@@ -541,6 +548,9 @@ const deleteExchangeRateCommand: CommandHandler<ExchangeRateDeleteInput, { excha
       if (deletedVersion && (!record.deletedAt || record.updatedAt.toISOString() !== deletedVersion)) {
         const { translate } = await resolveTranslations()
         throw conflict(translate('currencies.errors.undoRateChanged', 'This change cannot be undone because the exchange rate has changed since this edit.'))
+      }
+      if (before.isActive) {
+        await validateCurrenciesExist(transactionEm, before.fromCurrencyCode, before.toCurrencyCode, record.organizationId, record.tenantId)
       }
       record.deletedAt = null
       record.isActive = before.isActive
