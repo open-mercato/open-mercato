@@ -6,6 +6,7 @@ import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantA
 import {
   assertActorOwnsTenantScope,
   mapSecurityUsersError,
+  resolveActorAllowedOrganizationIds,
   resolveSecurityUsersContext,
 } from '../../_shared'
 import type { MfaAdminAuthScope } from '../../../../services/MfaAdminService'
@@ -53,6 +54,7 @@ export async function GET(req: Request) {
       tenantId: (context.auth.tenantId as string | null | undefined) ?? null,
       organizationId: (context.auth.orgId as string | null | undefined) ?? null,
       isSuperAdmin,
+      allowedOrganizationIds: await resolveActorAllowedOrganizationIds(context, isSuperAdmin),
     }
     const items = await context.mfaAdminService.bulkComplianceCheck(tenantId, scope)
     return NextResponse.json({ items })

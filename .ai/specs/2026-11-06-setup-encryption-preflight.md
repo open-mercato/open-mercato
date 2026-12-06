@@ -20,6 +20,8 @@ Foreign tables, row-level-security tables, denied reads, unknown populated binar
 
 No schema, HTTP API, module discovery or existing CLI flag changes. Internal script helpers are shared byte-for-byte between starter, monorepo and standalone template. Existing encryption configuration is never replaced or filled with a new higher-priority fallback. Only fresh environments with neither env file nor configured KMS/key receive a unique fallback, shared consistently by root and app files. Routine best-effort dev migrations warn and skip their write on compatibility refusal; explicit setup/container mutations still fail closed, and remote-target acknowledgement errors retain their blocking behavior. Non-encryption environment convergence remains existing setup behavior. Effective configuration is frozen into mutation children after successful verification. Setup service selection and remote/session guards are preserved.
 
+The full-app Compose app command exits with the setup script's status when setup fails. The compatibility subprocess reports fixed messages for timeouts and sample-budget failures. Scalar-only stores can filter on the required ciphertext marker before converting a row to JSON. Stores with nested, binary, or unfamiliar types use the general scanner. Tenant scope discovery and authenticated decryption still apply.
+
 ## Empty and Plaintext Policy
 
 An absent database (PostgreSQL 3D000), zero tables or entirely empty tables has no historical data to decrypt and can proceed through the existing new-database path. A complete scan of populated tables without recognized ciphertext reports plaintext-only, never keys-compatible. With tenant encryption disabled, existing tenant/system ciphertext still rejects. Forms encryption is independent and is verified through its own configured adapter. For populated application tables with encryption enabled, every discovered tenant/system scope must resolve an existing key via getTenantDek, including scopes with plaintext only. Plaintext-only stores without tenant/system scopes may proceed without cryptographic proof; every discovered scope must resolve its existing key. No plaintext-only result is presented as verified historical ciphertext compatibility. Migration-bookkeeping-only databases are treated as new/empty so initialization can create the first tenant normally. No KMS health flag substitutes for a key read; no historical compatibility is claimed without ciphertext.
@@ -45,6 +47,10 @@ Implementation and revised local verification complete for #8913. All eight conf
 
 ## Changelog
 
+- 2026-12-01 — Project the whole selected row even when the table has a `source` column. PostgreSQL coverage checks both encrypted `source` values and encrypted sibling fields (#11423).
+
+- 2026-12-01 — Require successful database setup before full-app Compose starts. Reduce candidate scan work on scalar-only tables and distinguish redacted budget failures (#11367).
+
 - 2026-11-06: Defined read-only fail-closed preflight and operator recovery policy for follow-up #8908.
 
 - 2026-11-06: Refreshed follow-up onto merged setup baseline as #8913 without force-push or base merge; revalidating with corrected temporary-directory environment.
@@ -58,3 +64,5 @@ Implementation and revised local verification complete for #8913. All eight conf
 ### 2026-11-12 resume
 
 Merged current main and updated the upstream credential-display fixture to stub only the encryption proof; real rejection coverage remains intact. Disposable PostgreSQL QA exposed helper entrypoint detection comparing a symlinked argv path with a canonical module URL. The helper now compares real filesystem paths, so symlinked workspaces and installed-script layouts execute the proof and guarded command instead of silently exiting successfully. Unit regressions exercise both CLI modes through symlinked directories in all three mirrored helpers; the live PostgreSQL positive-boot fixture also uses a symlinked installed-script directory. No public signature or configuration format changes.
+
+- 2026-11-12: CI stabilization preserves supplied primary/Vault configuration when creating a missing app environment, without generating a higher-priority fallback; fallback values also use the shared dotenv serializer and have special-character round-trip regressions.

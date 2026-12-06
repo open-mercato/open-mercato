@@ -3,7 +3,9 @@
 import * as React from 'react'
 import { createAiAgentTransport } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-transport'
 import { apiFetch } from '../backend/utils/api'
+import { AI_CITATIONS_COMPONENT_ID } from './citations/registry'
 import type { LoopTracePanelTrace } from './LoopTracePanel'
+import { readRunIdFromLoopTrace } from './run-trace-link'
 import {
   createAiServerConversation,
   importAiLocalConversation,
@@ -87,6 +89,12 @@ export interface AiChatMessage {
    * Not persisted in any chat storage payload.
    */
   taskPlan?: AiAgentTaskSnapshot[]
+  /**
+   * Run identifier (`ai_agent_runs.id`) the assistant turn was recorded
+   * under. Read from the `loop-finish` SSE event (`trace.runId`) while
+   * streaming and from the persisted message `metadata.runId` on reload.
+   */
+  runId?: string
 }
 
 export interface UseAiChatInput {
@@ -610,8 +618,24 @@ function displayToolName(toolName: unknown): string | undefined {
   return toolName.replace(/__/g, '.')
 }
 
-function isInternalTaskPlanTool(toolName: unknown): boolean {
-  return displayToolName(toolName) === 'meta.update_task_plan'
+const INTERNAL_TOOL_NAMES = new Set(['meta.update_task_plan', 'meta.cite_sources'])
+
+const TURN_CITATIONS_PART_KEY = 'turn-citations'
+
+function isInternalTool(toolName: unknown): boolean {
+  const name = displayToolName(toolName)
+  return name !== undefined && INTERNAL_TOOL_NAMES.has(name)
+}
+
+function applyTurnCitationsChunk(state: AssistantBuilderState, data: unknown): AssistantBuilderState {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return state
+  const part: AiChatMessageUiPart = {
+    componentId: AI_CITATIONS_COMPONENT_ID,
+    payload: data,
+    key: TURN_CITATIONS_PART_KEY,
+  }
+  const uiParts = state.uiParts.filter((entry) => entry.key !== TURN_CITATIONS_PART_KEY)
+  return { ...state, uiParts: [...uiParts, part] }
 }
 
 function markInternalToolCall(state: AssistantBuilderState, toolCallId: unknown): AssistantBuilderState {
@@ -647,13 +671,13 @@ function applyChunk(
     case 'reasoning-end':
       return { ...state, reasoningStreaming: false }
     case 'tool-input-start':
-      if (isInternalTaskPlanTool(chunk.toolName)) return markInternalToolCall(state, chunk.toolCallId)
+      if (isInternalTool(chunk.toolName)) return markInternalToolCall(state, chunk.toolCallId)
       return updateToolCall(state, String(chunk.toolCallId ?? ''), {
         toolName: displayToolName(chunk.toolName),
         state: 'pending',
       })
     case 'tool-input-available':
-      if (isInternalTaskPlanTool(chunk.toolName)) return markInternalToolCall(state, chunk.toolCallId)
+      if (isInternalTool(chunk.toolName)) return markInternalToolCall(state, chunk.toolCallId)
       return updateToolCall(state, String(chunk.toolCallId ?? ''), {
         toolName: displayToolName(chunk.toolName),
         input: chunk.input,
@@ -692,7 +716,7 @@ function applyChunk(
           typeof chunk.errorText === 'string' ? chunk.errorText : 'Tool error',
       })
     case 'tool-input-error':
-      if (isInternalTaskPlanTool(chunk.toolName)) return markInternalToolCall(state, chunk.toolCallId)
+      if (isInternalTool(chunk.toolName)) return markInternalToolCall(state, chunk.toolCallId)
       return updateToolCall(state, String(chunk.toolCallId ?? ''), {
         toolName: displayToolName(chunk.toolName),
         input: chunk.input,
@@ -714,6 +738,8 @@ function applyChunk(
         { ...state, taskPlan: coerced },
       )
     }
+    case 'data-ai-citations':
+      return applyTurnCitationsChunk(state, chunk.data)
     case 'data-agent-task-update': {
       const incoming = coerceTaskSnapshot(chunk.task)
       if (!incoming) return state
@@ -937,6 +963,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
   )
 
   React.useEffect(() => {
+    if (!persistKey && persisted?.conversationId !== effectiveConversationId) return
     let cancelled = false
     const localCandidate = readPersistedSession(agent, persistKey)
 
@@ -1002,7 +1029,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
     return () => {
       cancelled = true
     }
-  }, [agent, effectiveConversationId, persistKey, persistSnapshot, updateMessages])
+  }, [agent, effectiveConversationId, persistKey, persisted, persistSnapshot, updateMessages])
 
   const setStatus = React.useCallback((next: 'idle' | 'submitting' | 'streaming') => {
     if (mountedRef.current) {
@@ -1252,13 +1279,14 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
         }
         builder = { ...builder, reasoningStreaming: false }
         const finalSnapshot = builder
+        const turnRunId = readRunIdFromLoopTrace(pendingLoopTrace)
         updateMessages(
           (current) =>
-            current.map((entry) =>
-              entry.id === assistantId
-                ? mergeAssistantMessage(entry, finalSnapshot)
-                : entry,
-            ),
+            current.map((entry) => {
+              if (entry.id !== assistantId) return entry
+              const merged = mergeAssistantMessage(entry, finalSnapshot)
+              return turnRunId ? { ...merged, runId: turnRunId } : merged
+            }),
           { persistWhenUnmounted: true },
         )
         if (mountedRef.current) {

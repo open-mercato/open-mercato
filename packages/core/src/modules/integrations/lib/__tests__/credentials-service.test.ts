@@ -8,7 +8,7 @@ import {
   type IntegrationScope,
 } from '@open-mercato/shared/modules/integrations/types'
 import { decryptWithAesGcm, encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { IntegrationCredentials } from '../../data/entities'
 import {
@@ -24,6 +24,7 @@ import {
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
+  findWithDecryption: jest.fn().mockResolvedValue([]),
 }))
 
 // `resolveEncryptionMode` stays real: it is the function under test on the disabled/unavailable
@@ -34,6 +35,7 @@ jest.mock('@open-mercato/shared/lib/encryption/kms', () => ({
 }))
 
 const mockFindOneWithDecryption = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
+const mockFindWithDecryption = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
 const mockCreateKmsService = createKmsService as jest.MockedFunction<typeof createKmsService>
 
 const scope = { organizationId: 'org-1', tenantId: 'tenant-1' }
@@ -57,6 +59,7 @@ function createMockEntityManager() {
     }),
     flush: jest.fn(async () => undefined),
     execute: jest.fn(async () => [{ id: 'map-1', updated_at: new Date() }]),
+    isInTransaction: () => true,
   }
   return { em, persisted }
 }
@@ -78,6 +81,7 @@ describe('buildCredentialsFilter (per-user / tenant isolation)', () => {
       organizationId: 'o1',
       tenantId: 't1',
       deletedAt: null,
+      credentialKey: null,
       userId: null,
     })
   })
@@ -120,10 +124,6 @@ describe('integration credentials service encryption', () => {
   it('encrypts credentials only with a DEK resolved from KMS', async () => {
     const dek = generateDek()
     mockKms(dek)
-    mockFindOneWithDecryption.mockImplementation(async (_em, entity) => {
-      if (entity === IntegrationCredentials) return null
-      return null
-    })
     const { em, persisted } = createMockEntityManager()
     const service = createCredentialsService(em as never)
 
@@ -151,7 +151,7 @@ describe('integration credentials service encryption', () => {
       .rejects
       .toBeInstanceOf(CredentialsEncryptionUnavailableError)
 
-    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
     expect(persisted).toEqual([])
     expect(em.flush).not.toHaveBeenCalled()
   })
@@ -512,10 +512,12 @@ describe('eraseIntegrationCredentials', () => {
 
   function createEraseEntityManager(found: { id: string } | null) {
     const managed = { id: found?.id, credentials: { apiKey: 'sk_test_secret' } as Record<string, unknown>, deletedAt: null as Date | null }
+    mockFindWithDecryption.mockResolvedValueOnce(found ? [found] as IntegrationCredentials[] : [])
     const em = {
-      findOne: jest.fn(async () => found),
       getReference: jest.fn(() => managed),
       flush: jest.fn(async () => undefined),
+      execute: jest.fn(),
+      isInTransaction: () => true,
     }
     return { em, managed }
   }
@@ -525,10 +527,12 @@ describe('eraseIntegrationCredentials', () => {
 
     await expect(eraseIntegrationCredentials(em as never, 'gateway_test', scope)).resolves.toBe(true)
 
-    expect(em.findOne).toHaveBeenCalledWith(
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em,
       IntegrationCredentials,
       buildCredentialsFilter('gateway_test', scope),
       { fields: ['id', 'tenantId', 'organizationId'] },
+      scope,
     )
     expect(em.getReference).toHaveBeenCalledWith(IntegrationCredentials, 'row-1')
     expect(managed.credentials).toEqual({})
@@ -551,8 +555,13 @@ describe('eraseIntegrationCredentials', () => {
 
     await eraseIntegrationCredentials(em as never, 'gateway_test', userScope)
 
-    expect(em.findOne).toHaveBeenCalledTimes(1)
-    expect((em.findOne.mock.calls[0] as unknown as [unknown, { userId?: unknown }])[1].userId).toBe('user-a')
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em,
+      IntegrationCredentials,
+      buildCredentialsFilter('gateway_test', userScope),
+      expect.anything(),
+      userScope,
+    )
   })
 })
 
@@ -600,13 +609,28 @@ describe('readCredentialRowLayered', () => {
     expect((mockFindOneWithDecryption.mock.calls[0][2] as { userId?: unknown }).userId).toBe('user-a')
   })
 
-  it('returns field_ciphertext when the field-level layer stayed sealed', async () => {
+  it('returns field_ciphertext when the field-level layer stayed sealed and no read key is available', async () => {
     storedRow(encryptWithAesGcm(JSON.stringify({ apiKey: 'x' }), generateDek()).value)
-    const kms = readKms(generateDek())
+    const kms = readKms(null)
 
     await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms, validate }))
       .resolves.toEqual({ kind: 'field_ciphertext', rowId: 'row-1' })
-    expect(kms.getTenantDek).not.toHaveBeenCalled()
+    expect(kms.createTenantDek).not.toHaveBeenCalled()
+  })
+
+  it('returns envelope_undecryptable when the field-level layer stayed sealed under another key while the current key was in hand', async () => {
+    storedRow(encryptWithAesGcm(JSON.stringify({ apiKey: 'x' }), generateDek()).value)
+
+    await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms: readKms(generateDek()), validate }))
+      .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'row-1' })
+  })
+
+  it('opens a field-level layer the ORM left sealed when a read key opens it', async () => {
+    const dek = generateDek()
+    storedRow(encryptWithAesGcm(JSON.stringify(sealed({ apiKey: 'outer' }, dek)), dek).value)
+
+    await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms: readKms(dek), validate }))
+      .resolves.toEqual({ kind: 'ok', rowId: 'row-1', value: { apiKey: 'outer' } })
   })
 
   it('returns no_dek when the KMS has no key, and sealed-while-disabled with encryption off', async () => {
@@ -629,13 +653,17 @@ describe('readCredentialRowLayered', () => {
       .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'row-1' })
   })
 
-  it('returns invalid parse for a non-object blob and invalid schema when validate rejects it', async () => {
+  it('treats an envelope that decrypts but does not parse like one that does not open, and returns invalid for a bad row or schema', async () => {
     const dek = generateDek()
     storedRow({ [encryptedBlobKey]: encryptWithAesGcm('not-json', dek).value })
     await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms: readKms(dek), validate }))
-      .resolves.toEqual({ kind: 'invalid', rowId: 'row-1', cause: 'parse' })
+      .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'row-1' })
 
     storedRow(sealed([1, 2], dek))
+    await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms: readKms(dek), validate }))
+      .resolves.toEqual({ kind: 'envelope_undecryptable', rowId: 'row-1' })
+
+    storedRow('not-json')
     await expect(readCredentialRowLayered({} as never, 'gateway_test', scope, { kms: readKms(dek), validate }))
       .resolves.toEqual({ kind: 'invalid', rowId: 'row-1', cause: 'parse' })
 
@@ -769,5 +797,68 @@ describe('isReservedOAuthGrantId', () => {
     expect(isReservedOAuthGrantId('__oauth_grant')).toBe(true)
     expect(isReservedOAuthGrantId('x__oauth_grant_v2')).toBe(false)
     expect(isReservedOAuthGrantId('test_oauth_grant')).toBe(false)
+  })
+})
+
+describe('integration credentials instance rows', () => {
+  const userScope = { organizationId: 'org-1', tenantId: 'tenant-1', userId: 'user-1' }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockKms(generateDek())
+  })
+
+  it('creates a keyed row for a new instance and returns its id', async () => {
+    mockFindOneWithDecryption.mockResolvedValue(null)
+    const { em, persisted } = createMockEntityManager()
+
+    const rowId = await createCredentialsService(em as never)
+      .saveInstance('channel_imap', 'channel-b', { imapUser: 'b' }, userScope)
+
+    expect(mockFindOneWithDecryption.mock.calls[0][2]).toMatchObject({ credentialKey: 'channel-b', userId: 'user-1' })
+    expect(persisted).toContainEqual(expect.objectContaining({ id: rowId, credentialKey: 'channel-b', userId: 'user-1' }))
+  })
+
+  it('overwrites only the row of the same instance', async () => {
+    const current = { id: 'row-a', credentials: {} }
+    mockFindOneWithDecryption.mockResolvedValue(current as never)
+    const { em, persisted } = createMockEntityManager()
+
+    await expect(
+      createCredentialsService(em as never).saveInstance('channel_imap', 'channel-a', { imapUser: 'a' }, userScope),
+    ).resolves.toBe('row-a')
+
+    expect(current.credentials).toHaveProperty(encryptedBlobKey)
+    expect(persisted).toEqual([])
+  })
+
+  it('reads one row by id inside the scope, with no tenant-wide fallback', async () => {
+    mockFindOneWithDecryption.mockResolvedValue(null)
+    const { em } = createMockEntityManager()
+
+    await expect(
+      createCredentialsService(em as never).resolveById('row-a', 'channel_imap', userScope),
+    ).resolves.toBeNull()
+
+    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindOneWithDecryption.mock.calls[0][2]).toEqual({
+      id: 'row-a',
+      integrationId: 'channel_imap',
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+      deletedAt: null,
+    })
+  })
+
+  it('does not create a row when saveById finds none in the scope', async () => {
+    mockFindOneWithDecryption.mockResolvedValue(null)
+    const { em, persisted } = createMockEntityManager()
+
+    await expect(
+      createCredentialsService(em as never).saveById('row-a', 'channel_imap', { imapUser: 'a' }, userScope),
+    ).resolves.toBe(false)
+
+    expect(persisted).toEqual([])
   })
 })
