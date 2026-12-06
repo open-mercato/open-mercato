@@ -1,3 +1,4 @@
+import { getDefaultEncryptionMaps } from '../../../modules/registry'
 import {
   TenantDataEncryptionError,
   TenantDataEncryptionErrorCode,
@@ -442,6 +443,88 @@ function makePolicyEm(readTable: () => readonly PolicyRow[]) {
   const execute = jest.fn(async (_sql: string, params: readonly unknown[] = []) => selectPolicyRows(readTable(), params))
   return { em: { execute }, execute }
 }
+
+describe('module-declared keyed lookup hashes', () => {
+  const entityId = 'example:contact'
+  const tenantId = 'tenant-keyed-hash'
+  const originalEnv = process.env
+  const alternateReadKey = Buffer.alloc(32, 4).toString('base64')
+
+  beforeEach(() => {
+    process.env = { ...originalEnv, TENANT_DATA_ENCRYPTION: 'true' }
+    delete process.env.LOOKUP_HASH_PEPPER
+    delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    delete process.env.TENANT_DATA_ENCRYPTION_KEY
+  })
+
+  afterEach(() => { process.env = originalEnv })
+
+  function service(addressRule: { field: string; hashField?: string } = { field: 'address', hashField: 'addressHash' }) {
+    const { em } = makePolicyEm(() => [{
+      entity_id: entityId,
+      tenant_id: tenantId,
+      organization_id: null,
+      fields_json: [addressRule, { field: 'name', hashField: 'name_hash' }],
+    }])
+    return new TenantDataEncryptionService(em as never, {
+      kms: {
+        isHealthy: () => true,
+        getTenantDek: async () => ({ tenantId, key: fixedKey, fetchedAt: Date.now() }),
+        getTenantReadDeks: async () => [{ tenantId, key: alternateReadKey, fetchedAt: Date.now() }],
+        createTenantDek: async () => null,
+      },
+      isolatedKeyCache: true,
+      defaultEncryptionMaps: getDefaultEncryptionMaps([{
+        id: 'example',
+        defaultEncryptionMaps: [{ entityId, fields: [{ field: 'address', hashField: 'address_hash', requireKeyedHash: true }] }],
+      }]),
+    })
+  }
+
+  it('clears the opted-in digest without a pepper and preserves legacy hash rules', async () => {
+    const result = await service().encryptEntityPayload(entityId, {
+      address: 'mail@example.com', addressHash: 'stale', name: 'Example',
+    }, tenantId)
+    expect(result.addressHash).toBeNull()
+    expect(result.name_hash).toBe(hashForLookup('Example'))
+    expect(decryptWithAesGcm(result.address as string, fixedKey)).toBe('mail@example.com')
+  })
+
+  it('waits for the scoped map to activate a declared hash', async () => {
+    process.env.LOOKUP_HASH_PEPPER = 'example-lookup-pepper'
+    const written = await service({ field: 'address' }).encryptEntityPayload(entityId, { address: 'example.com' }, tenantId)
+    expect(written).not.toHaveProperty('addressHash')
+    expect(written).not.toHaveProperty('address_hash')
+    expect(decryptWithAesGcm(written.address as string, fixedKey)).toBe('example.com')
+  })
+
+  it('writes keyed digests, clears explicit nulls, and respects omitted fields', async () => {
+    process.env.LOOKUP_HASH_PEPPER = 'example-lookup-pepper'
+    const encryption = service()
+    const written = await encryption.encryptEntityPayload(entityId, { address: 'mail@example.com' }, tenantId)
+    expect(written.addressHash).toBe(hashForLookup('mail@example.com'))
+    expect(written.addressHash).toMatch(/^v2:/)
+    await expect(encryption.encryptEntityPayload(entityId, { address: null, addressHash: 'stale' }, tenantId))
+      .resolves.toEqual({ address: null, addressHash: null })
+    await expect(encryption.encryptEntityPayload(entityId, { metadata: 'untouched' }, tenantId))
+      .resolves.toEqual({ metadata: 'untouched' })
+  })
+
+  it('applies the keyed-only policy when resealing a value under the current key', async () => {
+    const address = 'mail@example.com'
+    const stored = { address: encryptWithAesGcm(address, alternateReadKey).value, addressHash: 'stale' }
+    const encryption = service()
+
+    const missingPepper = await encryption.encryptEntityPayload(entityId, stored, tenantId)
+    expect(decryptWithAesGcm(missingPepper.address as string, fixedKey)).toBe(address)
+    expect(missingPepper.addressHash).toBeNull()
+
+    process.env.LOOKUP_HASH_PEPPER = 'example-lookup-pepper'
+    const withPepper = await encryption.encryptEntityPayload(entityId, stored, tenantId)
+    expect(decryptWithAesGcm(withPepper.address as string, fixedKey)).toBe(address)
+    expect(withPepper.addressHash).toBe(hashForLookup(address))
+  })
+})
 
 describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
   it('preserves canonical tenant, organization, duplicate and system-default policy decisions in one statement', async () => {

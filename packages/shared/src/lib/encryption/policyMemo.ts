@@ -90,8 +90,8 @@ function rememberUntilRejected<T>(entries: Map<string, T>, key: string, entry: T
  *    request shares one read per scope for at most `OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS`;
  * 3. otherwise the per-EntityManager memo, or no memo when no EntityManager was handed in.
  *
- * Map writers and every flush drop both memos (`forgetEncryptionPolicyMemo`), and an in-process
- * map invalidation retires all of them (`invalidateEncryptionPolicyMemos`).
+ * Map writers and flushes that write encryption maps drop both memos (`forgetEncryptionPolicyMemo`),
+ * and an in-process map invalidation retires all of them (`invalidateEncryptionPolicyMemos`).
  */
 export function resolveMemoizedEncryptionPolicy(
   key: string,

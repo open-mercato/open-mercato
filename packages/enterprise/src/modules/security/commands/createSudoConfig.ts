@@ -5,7 +5,7 @@ import { sudoConfigSchema } from '../data/validators'
 import { SudoChallengeConfig } from '../data/entities'
 import type { SudoChallengeService } from '../services/SudoChallengeService'
 import {
-  buildSudoAuthScopeFromAuth,
+  resolveSudoWriteScope,
   buildSudoConfigAuditLog,
   captureSudoConfigSnapshot,
   denySudoConfigReplay,
@@ -26,7 +26,7 @@ registerCommand({
     if (!actor) throw new CrudHttpError(401, { error: 'Unauthorized' })
 
     const input = parseSudoConfigCommandInput(sudoConfigSchema, rawInput)
-    const scope = buildSudoAuthScopeFromAuth(ctx.auth)
+    const scope = await resolveSudoWriteScope(ctx)
     const { id } = await ctx.container.resolve<SudoChallengeService>('sudoChallengeService')
       .createConfig(input, actor, scope)
     return { id }

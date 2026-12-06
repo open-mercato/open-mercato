@@ -189,6 +189,7 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
   it('re-reads a request policy after a real flush writes its map, and only then (#8990)', async () => {
     if (!postgres) throw new Error('[internal] PostgreSQL container was not started')
     const flushEntityId = `test:flush_${randomUUID().replaceAll('-', '')}`
+    const diagnosticId = randomUUID()
     const flushOrm = await MikroORM.init({
       host: postgres.getHost(),
       port: postgres.getMappedPort(5432),
@@ -241,7 +242,7 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
           await expect(readPolicy()).resolves.toEqual(['before'])
           expect(mapReads()).toBe(1)
 
-          em.create('FlushDiagnosticRecord', { id: randomUUID() })
+          em.create('FlushDiagnosticRecord', { id: diagnosticId })
           await em.flush()
           await expect(readPolicy()).resolves.toEqual(['before'])
           expect(mapReads()).toBe(1)
@@ -262,8 +263,8 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
       })
     } finally {
       await flushOrm.em.getConnection().execute('delete from encryption_maps where entity_id = ?', [flushEntityId])
-      await flushOrm.em.getConnection().execute('delete from diagnostic_records')
+      await flushOrm.em.getConnection().execute('delete from diagnostic_records where id = ?', [diagnosticId])
       await flushOrm.close(true)
     }
-  }, 30_000)
+  })
 })

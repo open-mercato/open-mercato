@@ -71,6 +71,22 @@ Every value cited at `cites` must have been returned by a successful call to one
 
 Turns signals from the run into a structured outcome instead of a failure. `notApplicable` and `needsReview` each list `when` signals (`output_empty`, `tool_returned_empty`, `retrieval_empty`, `confidence_below`, `violations_at_least`, `output_flag`, `integrity_dropped_all`) and the fields to `set` in the output. `needsReview` with `route: 'flag'` holds auto-approval; `route: 'review'` also emits `agent_orchestrator.run.review_requested`, which notifies a human for non-proposal runs. It must be the last integrity rule.
 
+Not applicable is quiet by default: the run passes, nobody is notified, and it is not listed under **Needs review** in Traces. Reviewers can browse these runs under the Traces **Not applicable** tab. To be notified as well, add `route: 'review'` to `notApplicable`; the run is still recorded as `not_applicable`, not as needs review.
+
+```ts
+{
+  id: 'abstain',
+  kind: 'abstain_or_review',
+  notApplicable: { when: [{ signal: 'retrieval_empty' }], set: { 'data.overall': 'not_applicable' }, route: 'review' },
+}
+```
+
+A failure is never "not applicable". When `tool_returned_empty` fires because a call of the tool failed, or `retrieval_empty` fires because the context could not be assembled, the rule records the failure (`tool_failed`, `retrieval_failed`). If that signal is under `notApplicable`, the run becomes needs review instead: it uses your `needsReview` `set`, `reasonsPath` and `route` when declared, otherwise route `flag`. Every failure also emits `agent_orchestrator.run.failure_detected`, whatever the route (never in shadow mode or when the run is blocked).
+
+A failure escalated by a rule with only `notApplicable` leaves the output unchanged. The run is flagged for review without applying the abstention's `set` values.
+
+For non-proposal runs, three in-app notification types reach reviewers: **needs review** (`agent_orchestrator.run.review_requested`), **not applicable** (`agent_orchestrator.run.not_applicable`, only with `route: 'review'`) and **failure** (`agent_orchestrator.run.failure_detected`). A failed run that also asks for review can produce both alerts when the recipient enables both types. Each user can turn each type off in their notification preferences. The person who started the run gets them when they can open traces; otherwise they go to users of the run's organization who hold both `agent_orchestrator.guardrail.manage` and `agent_orchestrator.trace.view`.
+
 ### `custom`
 
 A domain rule written in code, for checks the built-in kinds cannot express. The rule names a checker by id; your module registers the function under that id with `registerIntegrityChecker`.
