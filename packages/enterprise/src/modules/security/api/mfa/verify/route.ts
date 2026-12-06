@@ -1,14 +1,11 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { mfaChallengeIdSchema, mfaVerifySchema } from '../../../data/validators'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { securityApiError } from '../../i18n'
 import { issueVerifiedMfaToken, mapMfaError, readJsonRecord, readString, resolveMfaRequestContext, setAuthCookie } from '../_shared'
 
-const requestSchema = z.object({
-  challengeId: z.string().min(1),
-  methodType: z.string().min(1),
-  payload: z.record(z.string(), z.unknown()).default({}),
-})
+const requestSchema = mfaVerifySchema.extend({ challengeId: mfaChallengeIdSchema })
 
 const responseSchema = z.object({
   ok: z.literal(true),
@@ -34,6 +31,9 @@ export async function POST(req: Request) {
   const payload = body.payload && typeof body.payload === 'object' ? body.payload : {}
   if (!challengeId || !methodType) {
     return securityApiError(400, 'challengeId and methodType are required.')
+  }
+  if (!mfaChallengeIdSchema.safeParse(challengeId).success) {
+    return securityApiError(400, 'Invalid payload')
   }
 
   try {
