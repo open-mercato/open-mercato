@@ -19,7 +19,6 @@ import {
   createAttachmentReader,
   createRowDecryptor,
   createStrategyContextFactory,
-  describeEncryptionMaps,
   loadDataExitPlan,
 } from './lib/runtime'
 
@@ -155,7 +154,7 @@ const exportCommand: ModuleCli = {
           decrypt,
           strategyContext,
           readAttachment: createAttachmentReader(container),
-          encryptionMaps: async () => describeEncryptionMaps(scope),
+          encryptionMaps: async () => runtime.encryptionMaps,
           batchDelayMs: config.batchDelayMs,
           onSeal: async (part) => {
             await moveIntoOutputDir(part.filePath, outputDir, part.fileName)

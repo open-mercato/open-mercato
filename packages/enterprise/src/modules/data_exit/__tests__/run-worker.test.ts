@@ -25,7 +25,7 @@ type Harness = {
   finals: Array<{ status: FinalStatus; errorCode?: string | null; resumable?: boolean }>
   retrying: string[]
   ports: RunWorkerPorts
-  storage: PartStorage
+  storage: Pick<PartStorage, 'upload' | 'open' | 'remove'>
   failSeal: (seq: number) => boolean
   cancelAfterBeats: number | null
   freeBytes: number
@@ -95,7 +95,10 @@ function makeHarness(runOverrides: Partial<DataExitRun> = {}): Harness {
     async claim() {
       const run = harness.run
       if (run.status !== 'queued' && run.status !== 'running') return { kind: 'skip', reason: 'not_runnable' }
-      if (run.cancelRequested) return { kind: 'skip', reason: 'cancelled' }
+      if (run.cancelRequested) {
+        run.status = 'cancelled'
+        return { kind: 'cancelled', run }
+      }
       run.status = 'running'
       run.attempt += 1
       run.startedAt = run.startedAt ?? new Date('2026-12-02T10:01:00Z')
@@ -116,7 +119,8 @@ function makeHarness(runOverrides: Partial<DataExitRun> = {}): Harness {
     async loadCheckpoint() {
       return harness.checkpoint ? JSON.parse(JSON.stringify(harness.checkpoint)) : null
     },
-    async persistSeal(_runId, part, storageKey, checkpoint) {
+    async storeSeal(run, part, checkpoint) {
+      const storageKey = await harness.storage.upload(run.id, { tenantId: run.tenantId, organizationId: run.organizationId ?? null }, part)
       if (harness.failSeal(part.seq)) throw new Error('worker killed')
       harness.parts.push({ seq: part.seq, storageKey, sha256: part.sha256, sizeBytes: part.sizeBytes })
       harness.checkpoint = JSON.parse(JSON.stringify(checkpoint))
@@ -148,7 +152,6 @@ function makeHarness(runOverrides: Partial<DataExitRun> = {}): Harness {
 function deps(harness: Harness) {
   return {
     ports: harness.ports,
-    partStorage: harness.storage,
     config: { ...resolveDataExitConfig({}), workspaceDir: path.join(root, 'workspace') },
     heartbeatIntervalMs: 0,
   }
@@ -233,7 +236,7 @@ describe('processDataExitRun', () => {
 
   it('does not retry or fail a run when a seal write is fenced by a newer lease', async () => {
     const harness = makeHarness()
-    harness.ports.persistSeal = async () => {
+    harness.ports.storeSeal = async () => {
       throw new DataExitError('lease_lost')
     }
     const outcome = await processDataExitRun(harness.run.id, deps(harness))
@@ -262,7 +265,8 @@ describe('processDataExitRun', () => {
   it('finalizes a run cancelled before it started and skips runs that are not runnable', async () => {
     const cancelled = makeHarness({ cancelRequested: true })
     expect(await processDataExitRun(cancelled.run.id, deps(cancelled))).toEqual({ outcome: 'skipped', reason: 'cancelled' })
-    expect(cancelled.finals).toEqual([{ status: 'cancelled', errorCode: undefined, resumable: true }])
+    expect(cancelled.run.status).toBe('cancelled')
+    expect(cancelled.finals).toEqual([])
     const done = makeHarness({ status: 'completed' })
     expect(await processDataExitRun(done.run.id, deps(done))).toEqual({ outcome: 'skipped', reason: 'not_runnable' })
     expect(done.finals).toEqual([])

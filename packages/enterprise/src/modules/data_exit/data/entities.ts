@@ -12,6 +12,7 @@ export type DataExitRunTotals = {
 export type DataExitRunCheckpointState = {
   failedFiles: Array<{ attachmentId: string; reason: string }>
   pendingAttachmentIds?: string[]
+  pendingPartUploads?: string[]
 }
 
 export type DataExitEstimateSnapshot = {

@@ -3,13 +3,13 @@ import { expect, test } from '@playwright/test'
 import { asValue, createContainer } from 'awilix'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { resolveIntegrationDatabaseUrl, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { DataExitPart, DataExitRun } from '@open-mercato/enterprise/modules/data_exit/data/entities'
+import { DataExitPart, DataExitRun, DataExitRunItem } from '@open-mercato/enterprise/modules/data_exit/data/entities'
 import { resolveDataExitConfig, retentionExpiry } from '@open-mercato/enterprise/modules/data_exit/lib/config'
-import { requestCancel, requestResume } from '@open-mercato/enterprise/modules/data_exit/lib/runStore'
+import { claimRun, deletePendingPartUpload, persistSeal, registerPartUpload, requestCancel, requestResume } from '@open-mercato/enterprise/modules/data_exit/lib/runStore'
 import { createExpirePorts } from '@open-mercato/enterprise/modules/data_exit/lib/sweepService'
 import { expireRuns } from '@open-mercato/enterprise/modules/data_exit/lib/sweeps'
 
-test('TC-DATAEXIT-011: expiry respects a resumed run and queued cancellation restores plain retention', async () => {
+test('TC-DATAEXIT-011: expiry and upload recovery respect cancellation, retention, and resume', async () => {
   const schema = `data_exit_expiry_${randomUUID().replaceAll('-', '')}`
   const now = new Date()
   const runId = randomUUID()
@@ -23,7 +23,7 @@ test('TC-DATAEXIT-011: expiry respects a resumed run and queued cancellation res
       clientUrl: resolveIntegrationDatabaseUrl(),
       schema,
       driverOptions: { options: `-c search_path=${schema},pg_catalog` },
-      entities: [DataExitRun, DataExitPart],
+      entities: [DataExitRun, DataExitPart, DataExitRunItem],
     })
   }
 
@@ -32,6 +32,7 @@ test('TC-DATAEXIT-011: expiry respects a resumed run and queued cancellation res
     await withClient(async (client) => {
       await client.query(`create table "${schema}".data_exit_runs (like public.data_exit_runs including all)`)
       await client.query(`create table "${schema}".data_exit_parts (like public.data_exit_parts including all)`)
+      await client.query(`create table "${schema}".data_exit_run_items (like public.data_exit_run_items including all)`)
     })
     const expiryConnection = await openConnection()
     connections.push(expiryConnection)
@@ -93,6 +94,99 @@ test('TC-DATAEXIT-011: expiry respects a resumed run and queued cancellation res
     expect(await expireRuns({ ...ports, removeStored }, expiresAt)).toEqual({ expired: 0, partsDeleted: 0, failed: 0 })
     expect(storedParts.size).toBe(0)
     expect((await expiry.fork().findOneOrFail(DataExitPart, partId)).deletedAt).toEqual(expiresAt)
+    const staleRunId = randomUUID()
+    const oldLeaseId = randomUUID()
+    const orphanKey = 'interrupted-upload.zip'
+    const fencedKey = 'fenced-upload.zip'
+    const staleHeartbeat = new Date(now.getTime() - 120_000)
+    expiry.create(DataExitRun, {
+      id: staleRunId, tenantId: randomUUID(), status: 'running', mode: 'plain', partSizeBytes: '65536',
+      leaseId: oldLeaseId, lastHeartbeatAt: staleHeartbeat, cancelRequested: true,
+    })
+    expiry.create(DataExitPart, {
+      id: randomUUID(), runId: staleRunId, seq: 1, storageKey: 'earlier-plain-part.zip',
+      sizeBytes: '64', sha256: '0'.repeat(64), sealedAt: staleHeartbeat,
+    })
+    await expiry.flush()
+    await registerPartUpload(expiry, staleRunId, orphanKey, oldLeaseId)
+    await registerPartUpload(expiry, staleRunId, fencedKey, oldLeaseId)
+    storedParts.add(orphanKey)
+    const beginUpload = Promise.withResolvers<void>()
+    const finishUpload = Promise.withResolvers<void>()
+    const before = await expiry.fork().findOneOrFail(DataExitRun, staleRunId)
+    const sealedPart = {
+      seq: 2, filePath: '', fileName: 'part-0002.zip', sizeBytes: 64, sha256: '0'.repeat(64),
+      oversize: false, entries: 0, attachmentIds: [],
+    }
+    const checkpoint = {
+      partSeq: 2, items: [], parts: [], writtenAttachmentIds: [], pendingAttachmentIds: [],
+      failedFiles: [], startedAt: now.toISOString(),
+    }
+    const upload = persistSeal(expiry, staleRunId, sealedPart, fencedKey, checkpoint, oldLeaseId, async () => {
+      storedParts.add(fencedKey)
+      beginUpload.resolve()
+      await finishUpload.promise
+    })
+    const fenced = expect(upload).rejects.toMatchObject({ code: 'lease_lost' })
+    try {
+      await Promise.race([beginUpload.promise, upload])
+      const config = resolveDataExitConfig()
+      const cancelled = await claimRun(resume, staleRunId, { maxParallelRuns: 1, config, now })
+      expect(cancelled).toMatchObject({
+        kind: 'cancelled',
+        run: { status: 'cancelled', resumable: true, leaseId: null, retentionExpiresAt: retentionExpiry(before, config, now) },
+      })
+      expect(await requestResume(resume, before, now)).toMatchObject({ ok: true, enqueue: true })
+    } finally {
+      finishUpload.resolve()
+      await fenced
+    }
+    await expect(deletePendingPartUpload(resume, staleRunId, fencedKey, async () => {
+      storedParts.delete(fencedKey)
+    })).resolves.toBe(true)
+    const successor = await resume.fork().findOneOrFail(DataExitRun, staleRunId)
+    expect(successor).toMatchObject({ status: 'queued', retentionExpiresAt: null, leaseId: null })
+    expect(await expiry.fork().count(DataExitPart, { runId: staleRunId })).toBe(1)
+
+    const successorExpiry = retentionExpiry(successor, resolveDataExitConfig(), now)
+    await requestCancel(resume, successor, now)
+    storedParts.add('earlier-plain-part.zip')
+    await expect(expireRuns({
+      ...ports,
+      removeStored: async (_scope, key) => { storedParts.delete(key) },
+      async removePendingUploads(candidate) {
+        const run = await expiry.fork().findOneOrFail(DataExitRun, { id: candidate.id, status: 'expired' })
+        for (const key of run.checkpoint?.pendingPartUploads ?? []) {
+          await deletePendingPartUpload(expiry, run.id, key, async () => { storedParts.delete(key) })
+        }
+      },
+    }, successorExpiry)).resolves.toEqual({ expired: 1, partsDeleted: 1, failed: 0 })
+    expect(storedParts.size).toBe(0)
+    const adoptedRunId = randomUUID()
+    const adoptedLeaseId = randomUUID()
+    const adoptedKey = 'adopted-upload.zip'
+    const duplicateKey = 'failed-checkpoint.zip'
+    expiry.create(DataExitRun, {
+      id: adoptedRunId, tenantId: randomUUID(), status: 'running', mode: 'plain', partSizeBytes: '65536',
+      leaseId: adoptedLeaseId, lastHeartbeatAt: now,
+    })
+    await expiry.flush()
+    await registerPartUpload(expiry, adoptedRunId, adoptedKey, adoptedLeaseId)
+    await persistSeal(expiry, adoptedRunId, sealedPart, adoptedKey, checkpoint, adoptedLeaseId, async () => {
+      storedParts.add(adoptedKey)
+    })
+    const removeAdopted = async () => { storedParts.delete(adoptedKey) }
+    await expect(deletePendingPartUpload(resume, adoptedRunId, adoptedKey, removeAdopted)).resolves.toBe(false)
+
+    await registerPartUpload(expiry, adoptedRunId, duplicateKey, adoptedLeaseId)
+    await expect(persistSeal(expiry, adoptedRunId, sealedPart, duplicateKey, checkpoint, adoptedLeaseId, async () => {
+      storedParts.add(duplicateKey)
+    })).rejects.toThrow()
+    await expect(deletePendingPartUpload(resume, adoptedRunId, duplicateKey, async () => {
+      storedParts.delete(duplicateKey)
+    })).resolves.toBe(true)
+    expect([...storedParts]).toEqual([adoptedKey])
+
   } finally {
     try {
       await Promise.all(connections.map((connection) => connection.close(true)))

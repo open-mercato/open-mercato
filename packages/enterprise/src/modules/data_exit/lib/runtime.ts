@@ -18,19 +18,80 @@ import { readTableBatch, type RowDecryptor, type SqlExecutor, type TableExportPl
 import { DATA_EXIT_BATCH_SIZE } from './constants'
 import { createCustomFieldDecryptor } from './customFieldDecryptor'
 
+type EncryptionMapDescription = {
+  entityId: string
+  organizationId: string | null
+  keyScope: string
+  fields: string[]
+}
+
 export type DataExitRuntime = {
   em: EntityManager
   exec: SqlExecutor
   plan: DataExitPlan
+  encryptionMaps: ReturnType<typeof describeEncryptionMaps>
 }
 
-export function hashFieldsByEntity(): Record<string, string[]> {
-  const result: Record<string, string[]> = {}
-  for (const map of getDefaultEncryptionMaps(getModules())) {
-    const hashFields = map.fields.map((field) => field.hashField).filter((field): field is string => Boolean(field))
-    if (hashFields.length > 0) result[map.entityId] = hashFields.map(toSnakeCase)
+function addHashFields(result: Record<string, string[]>, entityId: string, fields: readonly { hashField?: string | null }[]) {
+  const columns = fields.flatMap(({ hashField }) => hashField ? [toSnakeCase(hashField)] : [])
+  if (columns.length) result[entityId] = [...new Set([...(result[entityId] ?? []), ...columns])]
+}
+
+async function resolveScopedEncryptionMaps(
+  container: AwilixContainer,
+  em: EntityManager,
+  scope: DataExitScope,
+  entityIds: readonly string[],
+) {
+  const defaults = getDefaultEncryptionMaps(getModules())
+  const defaultsByEntity = new Map(defaults.map((map) => [map.entityId, map]))
+  const hashFieldsByEntity: Record<string, string[]> = Object.create(null)
+  for (const map of defaults) addHashFields(hashFieldsByEntity, map.entityId, map.fields)
+
+  const service = tryResolve<TenantDataEncryptionService>(container, 'tenantEncryptionService')
+  const rows = await em.execute<Array<{ entityId: string; organizationId: string | null }>>(
+    `select distinct entity_id as "entityId", organization_id as "organizationId"
+       from encryption_maps
+      where is_active = true and deleted_at is null
+        and ((tenant_id is null and organization_id is null)
+             or (tenant_id = ? and (cast(? as uuid) is null or organization_id is null or organization_id = ?)))
+      order by 1, 2`,
+    [scope.tenantId, scope.organizationId, scope.organizationId],
+  )
+  const mappedEntities = new Set(entityIds)
+  const scopesByEntity = new Map<string, Set<string | null>>()
+  for (const { entityId, organizationId } of rows) {
+    if (!mappedEntities.has(entityId)) continue
+    const scopes = scopesByEntity.get(entityId) ?? new Set([scope.organizationId])
+    if (scope.organizationId === null) scopes.add(organizationId)
+    scopesByEntity.set(entityId, scopes)
   }
-  return result
+  const maps: EncryptionMapDescription[] = defaults
+    .filter(({ entityId }) => mappedEntities.has(entityId) && !scopesByEntity.has(entityId))
+    .map((map) => ({
+      entityId: map.entityId,
+      organizationId: scope.organizationId,
+      keyScope: map.keyScope ?? 'tenant',
+      fields: map.fields.map(({ field }) => field),
+    }))
+  if (!service) {
+    if (scopesByEntity.size) throw new Error('[internal] Data Exit requires encryption policy resolution for persisted maps')
+    return { hashFieldsByEntity, encryptionMaps: describeEncryptionMaps(scope, maps) }
+  }
+  for (const [entityId, organizations] of scopesByEntity) {
+    const declared = defaultsByEntity.get(entityId)
+    for (const organizationId of organizations) {
+      const fields = await service.describeFieldPolicy(entityId, scope.tenantId, organizationId, em)
+      addHashFields(hashFieldsByEntity, entityId, fields)
+      if (fields.length) maps.push({
+        entityId,
+        organizationId,
+        keyScope: declared?.keyScope ?? 'tenant',
+        fields: fields.map(({ field }) => field),
+      })
+    }
+  }
+  return { hashFieldsByEntity, encryptionMaps: describeEncryptionMaps(scope, maps) }
 }
 
 function toSnakeCase(value: string): string {
@@ -47,14 +108,17 @@ export async function loadDataExitPlan(
   const schema = await getCachedPhysicalSchema(em.getConnection(), JSON.stringify(declared), exec)
   const mapped = reconcileWithPhysicalSchema(declared, schema)
   const unmapped = listUnmappedTenantTables(schema, new Set(declared.map((table) => table.tableName)))
+  const { hashFieldsByEntity, encryptionMaps } = await resolveScopedEncryptionMaps(
+    container, em, input.scope, declared.flatMap(({ entityId }) => entityId ? [entityId] : []),
+  )
   const plan = buildDataExitPlan({
     tables: [...mapped, ...unmapped],
     declarations: getDataExitDeclarations(getModules()),
     scope: input.scope,
     moduleIds: input.moduleIds ?? null,
-    hashFieldsByEntity: hashFieldsByEntity(),
+    hashFieldsByEntity,
   })
-  return { em, exec, plan }
+  return { em, exec, plan, encryptionMaps }
 }
 
 export function createRowDecryptor(container: AwilixContainer, em: EntityManager): RowDecryptor {
@@ -110,14 +174,13 @@ export function createStrategyContextFactory(input: {
   })
 }
 
-export function describeEncryptionMaps(scope: DataExitScope): unknown {
+function describeEncryptionMaps(
+  scope: DataExitScope,
+  maps: EncryptionMapDescription[],
+) {
   return {
-    note: 'Encrypted fields per entity. Values are exported exactly as stored. No key material is included.',
+    note: 'Encrypted fields per entity and policy scope. Values are exported exactly as stored. No key material is included.',
     tenantId: scope.tenantId,
-    maps: getDefaultEncryptionMaps(getModules()).map((map) => ({
-      entityId: map.entityId,
-      keyScope: map.keyScope ?? 'tenant',
-      fields: map.fields.map((field) => field.field),
-    })),
+    maps,
   }
 }

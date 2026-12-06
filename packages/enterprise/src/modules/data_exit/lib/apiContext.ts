@@ -8,7 +8,6 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { DataExitRun } from '../data/entities'
 import {
-  canAccessRunScope,
   resolveTargetTenantId,
   type DataExitAccessContext,
 } from './access'
@@ -132,16 +131,10 @@ export async function resolveDataExitScopeAccess(
     ctx.rbac.resolveFeatureOrganizationAccess(ctx.auth.sub, features, { tenantId }),
   ])
   const organizationIds = organizations.map(({ id }) => id)
-  const allowedIds = ctx.access.isSuperAdmin || ctx.access.allowedOrganizationIds === null
-    ? null
-    : new Set(ctx.access.allowedOrganizationIds)
-  const visibleOrganizationIds = new Set(featureAccess.filterOrganizationIds(organizations).filter(
-    (organizationId) => allowedIds === null || allowedIds.has(organizationId),
-  ))
-  const coversInventory = organizationIds.length > 0
+  const visibleOrganizationIds = new Set(featureAccess.filterOrganizationIds(organizations))
+  const tenantWide = organizationIds.length > 0
     ? organizationIds.every((id) => visibleOrganizationIds.has(id))
-    : featureAccess.unrestricted && ctx.access.allowedOrganizationIds === null
-  const tenantWide = coversInventory && canAccessRunScope({ tenantId }, ctx.access, organizationIds)
+    : featureAccess.unrestricted
   return { organizationIds, visibleOrganizationIds, tenantWide }
 }
 

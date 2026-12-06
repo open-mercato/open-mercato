@@ -197,17 +197,64 @@ async function loadLeasedRun(tx: EntityManager, runId: string, leaseId: string |
   return run
 }
 
+function pendingUploads(run: DataExitRun): string[] {
+  return run.checkpoint?.pendingPartUploads ?? []
+}
+
+async function lockPartUpload(tx: EntityManager, storageKey: string): Promise<void> {
+  await tx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [`data_exit:part:${storageKey}`])
+}
+
+export async function registerPartUpload(em: EntityManager, runId: string, storageKey: string, leaseId: string): Promise<void> {
+  await em.fork().transactional(async (tx) => {
+    const run = await loadLeasedRun(tx, runId, leaseId)
+    if (run.status !== 'running') throw new DataExitError(DATA_EXIT_LEASE_LOST)
+    run.checkpoint = {
+      failedFiles: [],
+      ...run.checkpoint,
+      pendingPartUploads: [...pendingUploads(run), storageKey],
+    }
+    await tx.flush()
+  })
+}
+
+export async function deletePendingPartUpload(
+  em: EntityManager,
+  runId: string,
+  storageKey: string,
+  remove: () => Promise<void>,
+): Promise<boolean> {
+  return em.fork().transactional(async (tx) => {
+    await lockPartUpload(tx, storageKey)
+    const run = await tx.findOneOrFail(DataExitRun, { id: runId }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+    if (!pendingUploads(run).includes(storageKey)) return false
+    await tx.execute('set local idle_in_transaction_session_timeout = 0')
+    await remove()
+    run.checkpoint = { failedFiles: [], ...run.checkpoint, pendingPartUploads: pendingUploads(run).filter((key) => key !== storageKey) }
+    await tx.flush()
+    return true
+  })
+}
+
 export async function persistSeal(
   em: EntityManager,
   runId: string,
   sealed: SealedPart,
   storageKey: string,
   checkpoint: ExecutorCheckpoint,
-  leaseId?: string | null,
-  now: Date = new Date(),
+  leaseId: string,
+  upload: () => Promise<void>,
 ): Promise<void> {
   await em.fork().transactional(async (tx) => {
-    const run = await loadLeasedRun(tx, runId, leaseId)
+    await lockPartUpload(tx, storageKey)
+    const registered = await tx.findOneOrFail(DataExitRun, { id: runId })
+    if (registered.status !== 'running' || registered.leaseId !== leaseId || !pendingUploads(registered).includes(storageKey)) {
+      throw new DataExitError(DATA_EXIT_LEASE_LOST)
+    }
+    await tx.execute('set local idle_in_transaction_session_timeout = 0')
+    await upload()
+    const run = await tx.findOneOrFail(DataExitRun, { id: runId }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    if (run.status !== 'running' || run.leaseId !== leaseId) throw new DataExitError(DATA_EXIT_LEASE_LOST)
     tx.persist(
       tx.create(DataExitPart, {
         runId,
@@ -217,16 +264,20 @@ export async function persistSeal(
         sha256: sealed.sha256,
         entries: sealed.entries,
         oversize: sealed.oversize,
-        sealedAt: now,
+        sealedAt: new Date(),
       }),
     )
     for (const attachmentId of sealed.attachmentIds) {
       tx.persist(tx.create(DataExitPartFile, { runId, partSeq: sealed.seq, attachmentId }))
     }
     await writeItemStates(tx, runId, checkpoint.items)
-    run.checkpoint = { failedFiles: checkpoint.failedFiles, pendingAttachmentIds: checkpoint.pendingAttachmentIds }
+    run.checkpoint = {
+      failedFiles: checkpoint.failedFiles,
+      pendingAttachmentIds: checkpoint.pendingAttachmentIds,
+      pendingPartUploads: pendingUploads(run).filter((key) => key !== storageKey),
+    }
     run.totals = totalsOf(checkpoint.items, checkpoint.parts.length)
-    run.lastHeartbeatAt = now
+    run.lastHeartbeatAt = new Date()
     await tx.flush()
   })
 }
@@ -277,8 +328,8 @@ export async function finalizeAbandonedRun(
     const run = await tx.findOne(DataExitRun, { id: runId, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE })
     if (!run || run.attempt !== expectedAttempt || !isAbandonedRun(run, now)) return null
     return applyRunFinalization(tx, run, {
-      status: 'failed',
-      errorCode: 'worker_lost',
+      status: run.cancelRequested ? 'cancelled' : 'failed',
+      errorCode: run.cancelRequested ? null : 'worker_lost',
       resumable: true,
       retentionExpiresAt: retentionExpiresAt(run, now),
       now,
@@ -291,12 +342,13 @@ export const DATA_EXIT_STALE_HEARTBEAT_MS = 60_000
 export type ClaimResult =
   | { kind: 'claimed'; run: DataExitRun }
   | { kind: 'busy' }
-  | { kind: 'skip'; reason: 'missing' | 'not_runnable' | 'already_running' | 'cancelled' }
+  | { kind: 'cancelled'; run: DataExitRun }
+  | { kind: 'skip'; reason: 'missing' | 'not_runnable' | 'already_running' }
 
 export async function claimRun(
   em: EntityManager,
   runId: string,
-  input: { maxParallelRuns: number; now?: Date },
+  input: { maxParallelRuns: number; now?: Date; config?: ReturnType<typeof resolveDataExitConfig> },
 ): Promise<ClaimResult> {
   const now = input.now ?? new Date()
   const staleBefore = new Date(now.getTime() - DATA_EXIT_STALE_HEARTBEAT_MS)
@@ -305,10 +357,18 @@ export async function claimRun(
     const run = await tx.findOne(DataExitRun, { id: runId, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE })
     if (!run) return { kind: 'skip', reason: 'missing' }
     if (run.status !== 'queued' && run.status !== 'running') return { kind: 'skip', reason: 'not_runnable' }
-    if (run.status === 'running' && run.lastHeartbeatAt && run.lastHeartbeatAt > staleBefore) {
+    if (run.status === 'running' && !isAbandonedRun(run, now)) {
       return { kind: 'skip', reason: 'already_running' }
     }
-    if (run.cancelRequested) return { kind: 'skip', reason: 'cancelled' }
+    if (run.cancelRequested) {
+      await applyRunFinalization(tx, run, {
+        status: 'cancelled',
+        resumable: true,
+        retentionExpiresAt: retentionExpiry(run, input.config ?? resolveDataExitConfig(), now),
+        now,
+      })
+      return { kind: 'cancelled', run }
+    }
     const running = await tx.count(DataExitRun, {
       id: { $ne: run.id },
       status: 'running',

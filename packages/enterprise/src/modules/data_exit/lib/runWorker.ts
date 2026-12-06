@@ -4,7 +4,6 @@ import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import type { DataExitRun } from '../data/entities'
 import { retentionExpiry, type DataExitRuntimeConfig } from './config'
 import { DATA_EXIT_HEARTBEAT_INTERVAL_MS, DATA_EXIT_MAX_ATTEMPTS } from './constants'
-import type { PartStorage } from './partStorage'
 import type { DataExitPlan } from './planner'
 import {
   executeDataExit,
@@ -35,7 +34,7 @@ export type RunWorkerPorts = {
   loadRuntime(run: DataExitRun): Promise<RunRuntime>
   ensureItems(run: DataExitRun, plan: DataExitPlan): Promise<void>
   loadCheckpoint(run: DataExitRun): Promise<ExecutorCheckpoint | null>
-  persistSeal(runId: string, part: SealedPart, storageKey: string, checkpoint: ExecutorCheckpoint, leaseId?: string | null): Promise<void>
+  storeSeal(run: DataExitRun, part: SealedPart, checkpoint: ExecutorCheckpoint): Promise<void>
   heartbeat(
     runId: string,
     totals: { records: number; files: number; bytes: number; parts: number },
@@ -72,7 +71,6 @@ export type RunWorkerOutcome =
 
 export type RunWorkerDeps = {
   ports: RunWorkerPorts
-  partStorage: PartStorage
   config: DataExitRuntimeConfig
   hooks?: RunWorkerHooks
   now?: () => Date
@@ -99,19 +97,17 @@ function reportRunError(error: unknown, runId: string, code: string): void {
 }
 
 export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Promise<RunWorkerOutcome> {
-  const { ports, partStorage, config, hooks } = deps
+  const { ports, config, hooks } = deps
   const now = deps.now ?? (() => new Date())
   const heartbeatIntervalMs = deps.heartbeatIntervalMs ?? DATA_EXIT_HEARTBEAT_INTERVAL_MS
   const maxAttempts = deps.maxAttempts ?? DATA_EXIT_MAX_ATTEMPTS
 
   const claim = await ports.claim(runId)
   if (claim.kind === 'busy') return { outcome: 'deferred' }
-  if (claim.kind === 'skip') {
-    if (claim.reason === 'cancelled') {
-      const cancelled = await ports.finalize(runId, { status: 'cancelled', resumable: true, retentionExpiresAt: null })
-      await hooks?.onFinished?.(cancelled, 'cancelled', null)
-    }
-    return { outcome: 'skipped', reason: claim.reason }
+  if (claim.kind === 'skip') return { outcome: 'skipped', reason: claim.reason }
+  if (claim.kind === 'cancelled') {
+    await hooks?.onFinished?.(claim.run, 'cancelled', null)
+    return { outcome: 'skipped', reason: 'cancelled' }
   }
 
   const run = claim.run
@@ -194,8 +190,7 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
         ...runtimeDeps,
         now,
         onSeal: async (part, checkpoint) => {
-          const storageKey = await partStorage.upload(run.id, scope, part)
-          await ports.persistSeal(run.id, part, storageKey, checkpoint, leaseId)
+          await ports.storeSeal(run, part, checkpoint)
           await fs.rm(part.filePath, { force: true })
         },
         onProgress: async (progress) => {

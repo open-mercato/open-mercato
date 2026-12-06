@@ -27,6 +27,7 @@ const TENANT = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT = '99999999-9999-4999-8999-999999999999'
 const ORG_A = '22222222-2222-4222-8222-222222222222'
 const ORG_B = '33333333-3333-4333-8333-333333333333'
+const ORG_C = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const USER = '44444444-4444-4444-8444-444444444444'
 const RUN_ID = '55555555-5555-4555-8555-555555555555'
 
@@ -35,12 +36,16 @@ let acl: Acl
 let storedRun: Record<string, unknown> | null
 let archivedOrganizationIds: string[]
 let organizationFeatures: Record<string, string[]>
+let parentGrant: boolean
+let includeUnrelated: boolean
 
 const em = {
   fork: () => em,
   getConnection: () => ({
     execute: async (_sql: string, params: unknown[]) => params[0] === TENANT
-      ? [ORG_A, ORG_B].map((id) => ({ id, archived: archivedOrganizationIds.includes(id) }))
+      ? (includeUnrelated ? [ORG_A, ORG_B, ORG_C] : [ORG_A, ORG_B]).map((id) => ({
+          id, ancestorIds: id === ORG_B ? [ORG_A] : [], archived: archivedOrganizationIds.includes(id),
+        }))
       : [],
   }),
   findOne: jest.fn(async () => storedRun),
@@ -54,8 +59,11 @@ const rbacService = {
   userHasAllFeatures: async (_user: string, required: string[]) =>
     acl.isSuperAdmin || required.every((feature) => acl.features.includes(feature) || acl.features.includes('data_exit.*')),
   resolveFeatureOrganizationAccess: async (_user: string, required: readonly string[]) => ({
-    unrestricted: acl.isSuperAdmin,
-    filterOrganizationIds: (candidates: readonly { id: string }[]) => candidates.filter(({ id }) => {
+    unrestricted: acl.isSuperAdmin || (acl.organizations === null && required.every((feature) => acl.features.includes(feature))),
+    filterOrganizationIds: (candidates: readonly { id: string; ancestorIds: string[] }[]) => candidates.filter(({ id, ancestorIds }) => {
+      const allowed = acl.organizations
+      if (!acl.isSuperAdmin && allowed !== null && !allowed.includes(id)
+        && !(parentGrant && ancestorIds.some((ancestorId) => allowed.includes(ancestorId)))) return false
       const features = organizationFeatures[id] ?? acl.features
       return acl.isSuperAdmin || required.every((feature) => features.includes(feature) || features.includes('data_exit.*'))
     }).map(({ id }) => id),
@@ -104,6 +112,8 @@ beforeEach(() => {
   storedRun = null
   archivedOrganizationIds = []
   organizationFeatures = {}
+  parentGrant = false
+  includeUnrelated = false
   mockGuards.length = 0
   mockCreateRunRecord.mockReset()
   mockEnqueue.mockClear()
@@ -166,6 +176,20 @@ describe('POST /api/data_exit/runs', () => {
     acl = { isSuperAdmin: false, features: ['data_exit.*'], organizations: [ORG_A] }
     const response = await createRun(postRequest('http://x/api/data_exit/runs', {}))
     expect(response.status).toBe(403)
+  })
+
+  it('honors inherited grants with the caller still authenticated in the parent', async () => {
+    acl = { isSuperAdmin: false, features: ['data_exit.*'], organizations: [ORG_A] }
+    parentGrant = true
+    mockCreateRunRecord.mockResolvedValue(makeRun({ organizationId: ORG_B }))
+    expect((await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_B }))).status).toBe(202)
+    expect((await createRun(postRequest('http://x/api/data_exit/runs', {}))).status).toBe(202)
+
+    includeUnrelated = true
+    expect((await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_C }))).status).toBe(403)
+    expect((await createRun(postRequest('http://x/api/data_exit/runs', {}))).status).toBe(403)
+    acl.organizations = []
+    expect((await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_B }))).status).toBe(403)
   })
 
   it('refuses an organization outside the caller access', async () => {

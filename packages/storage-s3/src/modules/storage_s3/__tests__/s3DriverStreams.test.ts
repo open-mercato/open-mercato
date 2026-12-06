@@ -14,6 +14,7 @@ jest.mock('@aws-sdk/client-s3', () => {
     CreateMultipartUploadCommand: command('CreateMultipartUpload'),
     UploadPartCommand: command('UploadPart'),
     CompleteMultipartUploadCommand: command('CompleteMultipartUpload'),
+    ListMultipartUploadsCommand: command('ListMultipartUploads'),
     AbortMultipartUploadCommand: command('AbortMultipartUpload'),
   }
 })
@@ -41,6 +42,18 @@ beforeEach(() => {
 })
 
 describe('S3StorageDriver streaming', () => {
+  it('aborts incomplete uploads for the reserved key before deleting its object', async () => {
+    mockSend.mockResolvedValueOnce({
+      Uploads: [{ Key: KEY, UploadId: 'stale' }, { Key: `${KEY}.other`, UploadId: 'unrelated' }],
+    })
+    await new S3StorageDriver(CONFIG).deletePendingUpload('exports', KEY)
+    expect(sent()).toEqual([
+      expect.objectContaining({ _type: 'ListMultipartUploads', Prefix: KEY }),
+      expect.objectContaining({ _type: 'AbortMultipartUpload', Key: KEY, UploadId: 'stale' }),
+      expect.objectContaining({ _type: 'DeleteObject', Key: KEY }),
+    ])
+  })
+
   it('uploads a stream as fixed-size multipart parts without overwriting', async () => {
     const driver = new S3StorageDriver(CONFIG)
     const total = S3_MULTIPART_CHUNK_BYTES * 2 + 123

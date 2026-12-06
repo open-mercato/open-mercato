@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
 import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
@@ -14,6 +15,8 @@ import { DATA_EXIT_RUN_QUEUE, DATA_EXIT_STORAGE_PARTITION } from './constants'
 import { createPartStorage, type PartStorage, type PartStorageDriver } from './partStorage'
 import {
   claimRun,
+  DATA_EXIT_LEASE_LOST,
+  deletePendingPartUpload,
   ensureRunItems,
   finalizeRun,
   isCancelRequested,
@@ -21,6 +24,7 @@ import {
   markRetrying,
   persistSeal,
   recordHeartbeat,
+  registerPartUpload,
 } from './runStore'
 import type { RunRuntime, RunWorkerDeps, RunWorkerHooks, RunWorkerPorts } from './runWorker'
 import { runScope } from './runWorker'
@@ -28,7 +32,6 @@ import {
   createAttachmentReader,
   createRowDecryptor,
   createStrategyContextFactory,
-  describeEncryptionMaps,
   loadDataExitPlan,
 } from './runtime'
 import { DataExitError } from './tableJsonExporter'
@@ -105,7 +108,7 @@ export async function loadRunRuntime(container: AwilixContainer, run: DataExitRu
       decrypt,
     }),
     readAttachment: run.includeFiles ? createAttachmentReader(container) : undefined,
-    encryptionMaps: run.mode === 'encrypted' ? async () => describeEncryptionMaps(scope) : undefined,
+    encryptionMaps: run.mode === 'encrypted' ? async () => runtime.encryptionMaps : undefined,
     batchDelayMs: config.batchDelayMs,
   }
 }
@@ -117,12 +120,29 @@ export async function freeWorkspaceBytes(dir: string): Promise<number> {
 
 export function createDbRunPorts(container: AwilixContainer, config: DataExitRuntimeConfig): RunWorkerPorts {
   const em = container.resolve('em') as EntityManager
+  const storage = createContainerPartStorage(container)
   return {
-    claim: (runId) => claimRun(em, runId, { maxParallelRuns: config.maxParallelRuns }),
+    claim: (runId) => claimRun(em, runId, { maxParallelRuns: config.maxParallelRuns, config }),
     loadRuntime: (run) => loadRunRuntime(container, run, config),
     ensureItems: (run, plan) => ensureRunItems(em.fork(), run, plan),
     loadCheckpoint: (run) => loadCheckpoint(em.fork(), run),
-    persistSeal: (runId, part, storageKey, checkpoint, leaseId) => persistSeal(em, runId, part, storageKey, checkpoint, leaseId),
+    async storeSeal(run, part, checkpoint) {
+      if (!run.leaseId) throw new DataExitError(DATA_EXIT_LEASE_LOST)
+      const scope = runScope(run)
+      const { storageKey, upload } = await storage.prepareUpload(run.id, scope, part, run.leaseId)
+      await registerPartUpload(em, run.id, storageKey, run.leaseId)
+      try {
+        await persistSeal(em, run.id, part, storageKey, checkpoint, run.leaseId, upload)
+      } catch (error) {
+        try {
+          await deletePendingPartUpload(em, run.id, storageKey, () => storage.removePending(scope, storageKey))
+        } catch (cleanupError) {
+          logger.warn('Data Exit part removal deferred to expiry', { err: cleanupError, runId: run.id })
+          getTelemetryRuntime()?.reportError(cleanupError, { module: 'data_exit', code: 'data_exit.part_cleanup_failed' })
+        }
+        throw error
+      }
+    },
     heartbeat: (runId, totals, leaseId) => recordHeartbeat(em, runId, totals, leaseId),
     isCancelRequested: (runId) => isCancelRequested(em, runId),
     markRetrying: (runId, errorCode, leaseId) => markRetrying(em, runId, errorCode, leaseId),
@@ -153,7 +173,6 @@ export function createRunWorkerDeps(container: AwilixContainer, hooks?: RunWorke
   const config = resolveDataExitConfig()
   return {
     ports: createDbRunPorts(container, config),
-    partStorage: createContainerPartStorage(container),
     config,
     hooks,
   }

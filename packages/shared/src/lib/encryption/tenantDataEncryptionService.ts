@@ -1051,6 +1051,16 @@ export class TenantDataEncryptionService {
     })))
   }
 
+  async describeFieldPolicy(
+    entityId: string,
+    tenantId: string,
+    organizationId: string | null,
+    em?: EntityManager,
+  ): Promise<Array<{ field: string; hashField?: string }>> {
+    const { fields } = await this.resolvePolicy({ entityId, tenantId, organizationId }, em)
+    return fields.map(({ field, hashField }) => hashField ? { field, hashField } : { field })
+  }
+
   async getLookupHashRules(
     entityId: string,
     tenantId: string | null,

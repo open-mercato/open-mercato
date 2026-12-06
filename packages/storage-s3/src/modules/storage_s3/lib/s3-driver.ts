@@ -12,6 +12,7 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   DeleteObjectCommand,
+  ListMultipartUploadsCommand,
   ListObjectsV2Command,
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
@@ -306,6 +307,38 @@ export class S3StorageDriver implements StorageDriver {
     this.assertKeyAddressable(storagePath)
     await this.assertEndpointSafe()
     await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: storagePath }))
+  }
+
+  async deletePendingUpload(partitionCode: string, storagePath: string): Promise<void> {
+    this.assertPartitionScoped(partitionCode, storagePath)
+    this.assertKeyAddressable(storagePath)
+    await this.assertEndpointSafe()
+
+    let keyMarker: string | undefined
+    let uploadIdMarker: string | undefined
+    do {
+      const page = await this.client.send(new ListMultipartUploadsCommand({
+        Bucket: this.bucket,
+        Prefix: storagePath,
+        KeyMarker: keyMarker,
+        UploadIdMarker: uploadIdMarker,
+      }))
+      for (const upload of page.Uploads ?? []) {
+        if (upload.Key !== storagePath || !upload.UploadId) continue
+        try {
+          await this.client.send(new AbortMultipartUploadCommand({
+            Bucket: this.bucket, Key: storagePath, UploadId: upload.UploadId,
+          }))
+        } catch (error) {
+          if (!(error instanceof Error) || error.name !== 'NoSuchUpload') throw error
+        }
+      }
+      if (!page.IsTruncated || !page.NextKeyMarker) break
+      keyMarker = page.NextKeyMarker
+      uploadIdMarker = page.NextUploadIdMarker
+    } while (keyMarker)
+
+    await this.deleteStrict(partitionCode, storagePath)
   }
 
   async toLocalPath(

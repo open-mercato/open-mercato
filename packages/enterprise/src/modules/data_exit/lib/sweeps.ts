@@ -56,6 +56,7 @@ export type ExpirePorts = {
   listLiveParts(runId: string): Promise<ExpirablePart[]>
   removeStored(scope: DataExitScope, storageKey: string): Promise<void>
   markPartDeleted(partId: string, now: Date): Promise<void>
+  removePendingUploads?(run: SweepRun): Promise<void>
   claimExpiration(run: SweepRun, now: Date): Promise<boolean>
   onError?(error: unknown, runId: string): void
 }
@@ -77,6 +78,12 @@ export async function expireRuns(ports: ExpirePorts, now: Date = new Date()): Pr
         complete = false
         ports.onError?.(error, run.id)
       }
+    }
+    try {
+      await ports.removePendingUploads?.(run)
+    } catch (error) {
+      complete = false
+      ports.onError?.(error, run.id)
     }
     if (complete) {
       result.expired += 1

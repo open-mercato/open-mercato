@@ -7,7 +7,7 @@ import { resolveDataExitConfig, retentionExpiry } from './config'
 import { DATA_EXIT_MAX_ATTEMPTS } from './constants'
 import { createRunLifecycleHooks, emitRunEvent } from './runHooks'
 import { createContainerPartStorage, enqueueDataExitRun } from './runService'
-import { DATA_EXIT_STALE_HEARTBEAT_MS, finalizeAbandonedRun } from './runStore'
+import { DATA_EXIT_STALE_HEARTBEAT_MS, deletePendingPartUpload, finalizeAbandonedRun } from './runStore'
 import { dispatchDueRuns, expireRuns, type DispatchPorts, type ExpirePorts, type SweepRun } from './sweeps'
 
 const logger = createLogger('data_exit').child({ component: 'sweeps' })
@@ -64,7 +64,10 @@ export function createDispatchPorts(container: AwilixContainer): DispatchPorts {
       }),
     async failAbandoned(run) {
       const failed = await finalizeAbandonedRun(em, run.id, run.attempt, (current, now) => retentionExpiry(current, config, now))
-      if (failed) await createRunLifecycleHooks(container).onFinished?.(failed, 'failed', 'worker_lost')
+      if (failed) {
+        const status = failed.status === 'cancelled' ? 'cancelled' : 'failed'
+        await createRunLifecycleHooks(container).onFinished?.(failed, status, failed.errorCode ?? null)
+      }
       return Boolean(failed)
     },
   }
@@ -82,8 +85,9 @@ export function createExpirePorts(container: AwilixContainer): ExpirePorts {
         where run.deleted_at is null and run.retention_expires_at <= ?
           and (
             run.status in (?, ?, ?, ?)
-            or (run.status = 'expired' and exists (
-              select 1 from data_exit_parts as part where part.run_id = run.id and part.deleted_at is null
+            or (run.status = 'expired' and (
+              exists (select 1 from data_exit_parts as part where part.run_id = run.id and part.deleted_at is null)
+              or jsonb_array_length(coalesce(run.checkpoint->'pendingPartUploads', '[]'::jsonb)) > 0
             ))
           )
         order by run.retention_expires_at asc
@@ -102,6 +106,13 @@ export function createExpirePorts(container: AwilixContainer): ExpirePorts {
       part.deletedAt = now
       await fork.flush()
     },
+    async removePendingUploads(candidate) {
+      const run = await em.fork().findOneOrFail(DataExitRun, { id: candidate.id, status: 'expired' })
+      const scope = { tenantId: run.tenantId, organizationId: run.organizationId ?? null }
+      for (const storageKey of run.checkpoint?.pendingPartUploads ?? []) {
+        await deletePendingPartUpload(em, run.id, storageKey, () => storage.removePending(scope, storageKey))
+      }
+    },
     async claimExpiration(candidate, now) {
       return em.fork().transactional(async (tx) => {
         const run = await tx.findOne(DataExitRun, {
@@ -114,7 +125,8 @@ export function createExpirePorts(container: AwilixContainer): ExpirePorts {
         }, { lockMode: LockMode.PESSIMISTIC_WRITE })
         if (!run) return false
         if (run.status === 'expired') {
-          return Boolean(await tx.count(DataExitPart, { runId: run.id, deletedAt: null }))
+          return Boolean(run.checkpoint?.pendingPartUploads?.length)
+            || Boolean(await tx.count(DataExitPart, { runId: run.id, deletedAt: null }))
         }
         run.status = 'expired'
         run.resumable = false

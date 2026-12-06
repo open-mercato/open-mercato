@@ -125,7 +125,7 @@ Zod schemas validate ids (`<moduleId>.<snake>`), that a strategy only claims ent
 - Scope: rows with `tenant_id = :tenant`; organization scope adds `organization_id = :org` (tenant-shared `organization_id IS NULL` rows excluded unless the owning module opts in, and listed as `excludedTenantShared` counts). Child tables without scope columns are reached through their parent FK (same parent rules the DSR engine's tenant purge inventory defines). A unit test fails when a snapshot table resolves to no tenant rule, and when an exported table resolves to no **organization** rule (organization column, parent rule, or explicit tenant-only skip).
 - Paging: keyset on primary key (`id > :last ORDER BY id LIMIT 1000`), one read-only repeatable-read transaction **per batch** (not per run — long snapshots would bloat vacuum on 100 GB databases); the manifest declares `consistency: 'per-batch'` and the run's `startedAt/finishedAt` window.
 - Values: database column names; `plain` mode decrypts via `tenantEncryptionService.decryptEntityPayload(entityId, row, tenantId, orgId)` (`tenantDataEncryptionService.ts:642`), custom-field values via `decryptCustomFieldValue`, custom-entity documents via `decryptCustomEntityDocument`. `encrypted` mode reads raw rows and never calls the decryptor.
-- Always denied (both modes, cannot be overridden by a declaration): password/secret/token hashes and encryption-map `hashField` lookup hashes, whole credential tables (`api_keys`, `integration_credentials`, sessions, password resets, email verifications, `user_mfa_methods`, `mfa_recovery_codes`, `sudo_sessions`, `scim_tokens`), plus every module's `denyFields`. The denylist lives in `lib/secretsDenylist.ts`; omitted column **names** (never values) are listed in the manifest.
+- Always denied (both modes, cannot be overridden by a declaration): password/secret/token hashes and encryption-map `hashField` lookup hashes, whole credential tables (`api_keys`, `integration_credentials`, sessions, password resets, email verifications, `user_mfa_methods`, `mfa_recovery_codes`, `sudo_sessions`, `scim_tokens`), plus every module's `denyFields`. The denylist lives in `lib/secretsDenylist.ts`; omitted column **names** (never values) are listed in the manifest. The export unions module hash denials with the effective persisted maps for the target scope, including each organization policy for a tenant-wide export.
 
 ### Archive format
 
@@ -156,6 +156,7 @@ last part additionally:
 
 ### Resume
 
+- Before uploading a sealed ZIP, the worker commits its lease-specific storage key as an upload intent on the run. The checkpoint transaction adopts that key and removes the intent atomically. Cleanup serializes with adoption and deletes an object only while its intent is still pending. Interrupted uploads remain eligible for expiry cleanup. S3-backed archive storage requires scoped multipart listing and abort permissions for this cleanup.
 - Checkpoint = at part seal: `data_exit_parts` row (seq, storage key, size, sha256) + each item's `cursor` and counters as of the seal, written in one transaction after the upload is confirmed. The executor flushes a strategy’s buffered records before switching output files so the persisted cursor cannot advance beyond entries in a sealed part.
 - On restart (`attempts` > 1, or `POST …/resume`): delete the unsealed local part, reload item cursors from the last sealed checkpoint, continue with part `seq + 1`. The file-dedupe set is not separate state: it is rebuilt from `data_exit_part_files` (attachment ids written per sealed part), so resume neither duplicates nor misses files. At most one part of work (≤ `partSizeBytes`) is redone after a crash. Strategy cursors must be deterministic (a strategy that cannot resume returns `cursor: null` and restarts its item; the manifest records `restartedItems`).
 - A run failing 3 times becomes `failed` with a resumable flag; operator resume is explicit.
@@ -167,7 +168,7 @@ last part additionally:
 
 ### Expiry
 
-Completed/failed/cancelled runs get `retentionExpiresAt = finishedAt + OM_DATA_EXIT_RETENTION_DAYS` (default 7; **plain-mode runs use `OM_DATA_EXIT_PLAIN_RETENTION_HOURS`, default 48**). Worker `data_exit:expire` (daily) locks and marks the eligible run `expired` before deleting parts from storage. Resume and expiry serialize on the same row. The next sweep retries any remaining parts, and the run stays for audit.
+Completed/failed/cancelled runs get `retentionExpiresAt = finishedAt + OM_DATA_EXIT_RETENTION_DAYS` (default 7; **plain-mode runs use `OM_DATA_EXIT_PLAIN_RETENTION_HOURS`, default 48**). Worker `data_exit:expire` (daily) locks and marks the eligible run `expired` before deleting parts from storage. Resume, recovery of stale cancellations, and expiry serialize on the same row. The next sweep retries any remaining parts and unadopted uploads, and the run stays for audit.
 
 ### Access control (`acl.ts`)
 
@@ -339,3 +340,5 @@ Clickable prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index
 - 2026-12-06 — Clarified strategy cursor persistence across output files and expanded the integration coverage for export scope, tenant selection, and custom-field encryption.
 - 2026-12-06 — Accounted for ZIP control metadata in the part cap and serialized manual run transitions with worker lease updates.
 - 2026-12-06 — Bound export permissions to target scope, serialized expiry with resume, preserved buffered rows on cancellation, restored queued-cancellation retention, and corrected notification scope, progress translations, and CLI output validation.
+
+- 2026-12-06 — Enabled Data Exit in integration builds, honored inherited RBAC grants, applied scoped encryption-map denials, and fenced stale cancellation and part upload recovery.
