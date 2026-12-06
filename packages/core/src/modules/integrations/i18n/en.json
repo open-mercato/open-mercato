@@ -4,7 +4,6 @@
   "integrations.bundle.sharedCredentials": "Shared Credentials",
   "integrations.bundle.title": "Bundle",
   "integrations.credentials.errors.destinationChanged": "Re-enter stored secrets after changing the connection destination.",
-  "integrations.credentials.errors.encryptionUnavailable": "Integration credentials encryption is unavailable. Please try again in a moment.",
   "integrations.credentials.errors.sealedWhileDisabled": "Stored credentials were saved with encryption, which is now turned off. Ask your system operator to turn it back on. Entering them again stores them unencrypted.",
   "integrations.credentials.errors.unavailable": "Integration credentials cannot be read or saved right now. Try again later.",
   "integrations.credentials.errors.undecryptable": "The stored credentials can no longer be opened with any available encryption key. Enter every secret again and save the full set.",

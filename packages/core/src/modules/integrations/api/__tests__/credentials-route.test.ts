@@ -415,7 +415,7 @@ describe('integrations credentials route — key outage answer (QA N2)', () => {
     expect(response.status).toBe(503)
     expect(response.headers.get('Retry-After')).toBe('5')
     expect(await response.json()).toEqual({
-      error: 'integrations.credentials.errors.encryptionUnavailable',
+      error: 'integrations.credentials.errors.unavailable',
       code: 'ENCRYPTION_UNAVAILABLE',
     })
   }
@@ -723,7 +723,7 @@ describe('integrations credentials route — full replacement, unreadable flag a
 
     expect(response.status).toBe(503)
     await expect(response.json()).resolves.toEqual({
-      error: 'integrations.credentials.errors.encryptionUnavailable',
+      error: 'integrations.credentials.errors.unavailable',
       code: 'ENCRYPTION_UNAVAILABLE',
     })
   })
