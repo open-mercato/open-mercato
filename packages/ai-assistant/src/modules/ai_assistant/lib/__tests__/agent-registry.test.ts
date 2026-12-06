@@ -301,17 +301,23 @@ describe('agent-registry', () => {
   })
 
   it('loadAgentRegistry is idempotent — repeat calls do not duplicate entries', async () => {
-    const errorSpy = testLogger.error
-    errorSpy.mockClear()
+    const fixtureAgent = makeAgent({ id: 'customers.idempotency', moduleId: 'customers' })
+    jest.doMock('@/.mercato/generated/ai-agents.generated', () => ({ allAiAgents: [fixtureAgent] }), { virtual: true })
 
-    await loadAgentRegistry()
-    const firstIds = listAgents().map((agent) => agent.id)
-    await loadAgentRegistry()
-    await loadAgentRegistry()
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const registry = await import('../agent-registry')
+        await registry.loadAgentRegistry()
+        expect(registry.listAgents().map((agent) => agent.id)).toEqual([fixtureAgent.id])
 
-    expect(listAgents().map((agent) => agent.id)).toEqual(firstIds)
-    expect(errorSpy).toHaveBeenCalledTimes(firstIds.length === 0 ? 1 : 0)
-    errorSpy.mockRestore()
+        await registry.loadAgentRegistry()
+        await registry.loadAgentRegistry()
+
+        expect(registry.listAgents().map((agent) => agent.id)).toEqual([fixtureAgent.id])
+      })
+    } finally {
+      jest.dontMock('@/.mercato/generated/ai-agents.generated')
+    }
   })
 
   describe('registerRuntimeAiAgents', () => {
