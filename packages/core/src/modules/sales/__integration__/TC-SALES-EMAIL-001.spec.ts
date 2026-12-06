@@ -1,3 +1,4 @@
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { expect, test } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -86,7 +87,7 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
       expect(beforeSend.status()).toBe(200)
       const beforeBody = await readJsonSafe<{ items: Array<{ updatedAt: string }> }>(beforeSend)
       expect(beforeBody?.items[0]?.updatedAt).toBeTruthy()
-      if (process.env.ENABLE_CRUD_API_CACHE === 'true') {
+      if (parseBooleanToken(process.env.ENABLE_CRUD_API_CACHE) === true) {
         const warmed = await apiRequest(request, 'GET', detailUrl, { token })
         expect(warmed.headers()['x-om-cache']).toBe('hit')
       }

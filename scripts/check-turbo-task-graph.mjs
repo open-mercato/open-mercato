@@ -8,14 +8,13 @@
  * defines a `lint` script, leaving 23 `<NONEXISTENT>` commands and a green job.
  *
  * This guard asks turbo for the dry-run graph and fails when the task resolves
- * to zero executable commands.
+ * to zero executable commands or root lint omits a required workspace.
  *
  * Usage:
  *   node scripts/check-turbo-task-graph.mjs lint
  *   node scripts/check-turbo-task-graph.mjs test --filter=./packages/*
  *
- * Exit code: 0 when at least one workspace runs a real command, 1 otherwise
- * (or when turbo itself fails).
+ * Exit code: 0 on a valid task graph, 1 on a missing task or Turbo failure.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -44,6 +43,11 @@ export function collectExecutableTasks(dryRun) {
     const command = typeof task?.command === 'string' ? task.command.trim() : ''
     return command !== '' && command !== NONEXISTENT_COMMAND
   })
+}
+
+export function missingRequiredLintWorkspaces(executableTasks) {
+  const required = ['@open-mercato/app', '@open-mercato/ui', '@open-mercato/core']
+  return required.filter((name) => !executableTasks.some((entry) => entry.package === name))
 }
 
 function runTurboDryRun(turboArgs) {
@@ -97,6 +101,14 @@ function main() {
     )
     console.error(`Add a \`${task}\` script to the packages that should run it, or fix the turbo filters.`)
     process.exit(1)
+  }
+
+  if (task === 'lint' && passthroughArgs.length === 0) {
+    const missing = missingRequiredLintWorkspaces(executableTasks)
+    if (missing.length) {
+      console.error(`Missing required lint tasks: ${missing.join(', ')}`)
+      process.exit(1)
+    }
   }
 
   const taskIds = executableTasks.map((entry) => entry.taskId ?? `${entry.package}#${entry.task}`)

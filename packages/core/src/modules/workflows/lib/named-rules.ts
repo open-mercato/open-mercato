@@ -43,11 +43,11 @@ export function createNamedWorkflowRuleScope(container: WorkflowRuleContainer | 
 
 export async function withNamedWorkflowRuleRunner<Result>(
   container: WorkflowRuleContainer | null | undefined,
-  useRunner: (runner: NamedWorkflowRuleRunner | undefined) => Promise<Result>,
+  runWithRules: (runner: NamedWorkflowRuleRunner | undefined) => Promise<Result>,
 ): Promise<Result> {
   const scope = createNamedWorkflowRuleScope(container)
   try {
-    return await useRunner(await scope.resolve())
+    return await runWithRules(await scope.resolve())
   } finally {
     await scope.dispose()
   }
