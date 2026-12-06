@@ -117,14 +117,15 @@ async function readTaskIds(request: APIRequestContext, token: string, endpoint: 
 test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', () => {
   for (const status of ['canceled', 'in_progress', 'waiting']) {
     test(`preserves a native ${status} task through a compatibility-mode title edit`, async ({ page }, testInfo) => {
-      await login(page, 'superadmin')
+      const setupToken = await withCredentialIsolatedRequest((loginRequest) => getAuthToken(loginRequest, 'superadmin'))
+      await login(page, 'admin')
       const request = page.request
-      const token = await getAuthToken(request, 'superadmin')
+      const token = await getAuthToken(request, 'admin')
       let personId: string | null = null
       let taskId: string | null = null
       let restoreMode: (() => Promise<void>) | null = null
       try {
-        restoreMode = await useInteractionMode(request, token, false)
+        restoreMode = await useInteractionMode(request, setupToken, false)
         personId = await createPersonFixture(request, token, {
           firstName: 'Native', lastName: `status ${status} ${Date.now()}`, displayName: `Native ${status} fixture`,
         })
@@ -178,9 +179,10 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
     const mode = unified ? 'unified' : 'compatibility'
 
     test(`keeps native tasks visible after navigation and reload in ${mode} mode`, async ({ page }, testInfo) => {
-      await login(page, 'superadmin')
+      const setupToken = await withCredentialIsolatedRequest((loginRequest) => getAuthToken(loginRequest, 'superadmin'))
+      await login(page, 'admin')
       const request = page.request
-      const token = await getAuthToken(request, 'superadmin')
+      const token = await getAuthToken(request, 'admin')
       const stamp = `${Date.now()}-${testInfo.retry}`
       const personName = `Task navigation ${stamp}`
       const taskTitles = [`Native null ${stamp}`, `Native other ${stamp}`, `Unrelated task ${stamp}`]
@@ -189,7 +191,7 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
       let restoreMode: (() => Promise<void>) | null = null
 
       try {
-        restoreMode = await useInteractionMode(request, token, unified)
+        restoreMode = await useInteractionMode(request, setupToken, unified)
         personIds.push(await createPersonFixture(request, token, {
           firstName: 'Task', lastName: `navigation ${stamp}`, displayName: personName,
         }))

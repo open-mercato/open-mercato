@@ -487,8 +487,9 @@ export function ScheduleActivityDialog({
       const isNote = presentationType === 'note'
       const preservesNoteDetails = isSaveEdit && isNote && interactionType === editData?.interactionType
       const hiddenFieldValue = isSaveEdit && (keepsCustomType || preservesNoteDetails) ? undefined : null
-      const preservesSchedule = isSaveEdit && (keepsCustomType || preservesNoteDetails) && !visibleFields.has('date')
-      const preservesNoteVisibility = preservesNoteDetails && !editedNullableFields.current.has('visibility')
+      const preservesSchedule = isSaveEdit && !visibleFields.has('date')
+        && (keepsCustomType || interactionType === editData?.interactionType)
+      const preservesVisibility = isSaveEdit && !editedNullableFields.current.has('visibility')
         && state.visibility === (editData?.visibility ?? 'team')
       const preserveNullableField = (field: 'allDay' | 'reminderMinutes' | 'visibility') =>
         isSaveEdit && editData?.[field] === null && !editedNullableFields.current.has(field)
@@ -534,7 +535,7 @@ export function ScheduleActivityDialog({
         guestPermissions: visibleFields.has('participants') ? (state.participants.length > 0 ? state.guestPermissions : null) : hiddenFieldValue,
         linkedEntities: preservesNoteLinks ? undefined : linkedEntities.length > 0 ? linkedEntities : null,
         reminderMinutes: preserveNullableField('reminderMinutes') ? undefined : visibleFields.has('reminder') ? state.reminderMinutes : hiddenFieldValue,
-        visibility: preservesNoteVisibility || preserveNullableField('visibility') ? undefined : visibleFields.has('visibility') ? state.visibility : hiddenFieldValue,
+        visibility: preservesVisibility || preserveNullableField('visibility') ? undefined : visibleFields.has('visibility') ? state.visibility : hiddenFieldValue,
         ...(Object.keys(customValues).length > 0 ? { customValues } : {}),
       }
       await runGuardedMutation(
