@@ -34,6 +34,7 @@ The operator runbook covers a rolling deployment with both read candidates avail
 
 ## Changelog
 
+- 2026-12-06: Filter only known stock map entries outside tenant rotation coverage, preserving errors for unsupported custom maps. Rotate the mapped integration credential envelope with the same tenant-scoped compare-and-swap used for other fields, and verify both layers on the protected path. Report the entity and vector reindex commands without writing projections during rotation (#11662). PostgreSQL fixtures cover persisted stock maps, mixed credential keys, an inner-only envelope, exact JSON, dry run and tenant isolation.
 - 2026-11-27: Accept authenticated empty plaintext in strict AES decryption and both structural envelope checks; add negative crypto cases and maintenance batch coverage (#10849).
 
 - 2026-11-21: Add lookup-pepper transition reads and tenant-scoped rehashing with an explicit tenantless sweep (#10177).

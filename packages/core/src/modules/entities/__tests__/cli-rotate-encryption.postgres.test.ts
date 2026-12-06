@@ -4,6 +4,7 @@ import { Pool, type PoolClient } from 'pg'
 import { decryptWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { EncryptionMap } from '../data/entities'
+import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '../../integrations/lib/credentials-envelope'
 
 const databaseUrl = process.env.OM_ENCRYPTION_MAINTENANCE_TEST_DATABASE_URL
 const describePostgres = process.env.OM_PG_INTEGRATION === '1' && databaseUrl ? describe : describe.skip
@@ -33,7 +34,12 @@ jest.mock('../lib/install-from-ce', () => ({
   getAggregatedCustomEntityConfigs: () => [],
 }))
 
-registerEntityIds({ audit_logs: { access_log: 'audit_logs:access_log' } })
+registerEntityIds({
+  audit_logs: { access_log: 'audit_logs:access_log' },
+  integrations: { integration_credentials: 'integrations:integration_credentials' },
+  sales: { sales_order: 'sales:sales_order', sales_quote: 'sales:sales_quote' },
+  customer_accounts: { customer_user_session: 'customer_accounts:customer_user_session' },
+})
 
 describePostgres('encryption maintenance compares original PostgreSQL JSON values', () => {
   const schema = 'rotation_' + randomUUID().replaceAll('-', '')
@@ -42,6 +48,7 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
   const scope = ['--tenant', tenantId, '--org', organizationId]
   let pool: Pool
   let connection: PoolClient
+  let stockMaps: EncryptionMap[]
   let afterRowRead: (() => Promise<void>) | undefined
 
   beforeAll(async () => {
@@ -71,16 +78,33 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
       }
       return result.rows
     }
+    const credentialsMeta = {
+      ...metadata, className: 'IntegrationCredentials', name: 'IntegrationCredentials', tableName: 'integration_credentials',
+      properties: { credentials: { name: 'credentials', fieldNames: ['credentials'], columnTypes: ['json'] } },
+    }
+    const salesMeta = {
+      ...metadata,
+      properties: { comments: { name: 'comments', fieldNames: ['comments'], columnTypes: ['text'] } },
+    }
+    const sessionMeta = {
+      ...metadata, className: 'CustomerUserSession', name: 'CustomerUserSession', tableName: 'customer_user_sessions',
+      properties: { ipAddress: { name: 'ipAddress', fieldNames: ['ip_address'], columnTypes: ['text'] } },
+    }
     mockManager = {
       execute,
-      find: async (entity: unknown) => entity === EncryptionMap ? [map] : [],
-      getMetadata: () => ({ getAll: () => [metadata] }),
+      find: async (entity: unknown) => entity === EncryptionMap ? [map, ...stockMaps] : [],
+      getMetadata: () => ({ getAll: () => [
+        metadata, credentialsMeta, sessionMeta,
+        { ...salesMeta, className: 'SalesOrder', name: 'SalesOrder', tableName: 'sales_orders' },
+        { ...salesMeta, className: 'SalesQuote', name: 'SalesQuote', tableName: 'sales_quotes' },
+      ] }),
       getConnection: () => ({ execute }),
     }
   })
 
   beforeEach(async () => {
     afterRowRead = undefined
+    stockMaps = []
     await pool.query('DELETE FROM access_logs')
   })
 
@@ -96,6 +120,78 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     const commands = (await import('../cli')).default
     await commands.find((candidate) => candidate.command === command)!.run([...scope, ...flags])
   }
+
+  test('repairs persisted stock maps and rotates every supported credential envelope layout', async () => {
+    for (const [entityId, fields] of [
+      ['sales:sales_order', ['comments', 'catalog_snapshot']],
+      ['sales:sales_quote', ['comments', 'catalog_snapshot']],
+      ['customer_accounts:customer_user_session', ['ip_address', 'user_agent']],
+      ['vector:vector_search', ['payload', 'links']],
+      ['integrations:integration_credentials', ['credentials']],
+    ] as const) {
+      stockMaps.push(Object.assign(new EncryptionMap(), {
+        id: entityId, entityId, tenantId, organizationId, fieldsJson: fields.map(field => ({ field })),
+      }))
+      await pool.query('INSERT INTO encryption_maps VALUES ($1, $1, $2, $3, $4, true, NULL, now())', [
+        entityId, tenantId, organizationId, JSON.stringify(fields.map(field => ({ field }))),
+      ])
+    }
+    await pool.query(`
+      CREATE TABLE sales_orders(id text PRIMARY KEY, tenant_id text, organization_id text, comments text);
+      CREATE TABLE sales_quotes (LIKE sales_orders INCLUDING ALL);
+      CREATE TABLE customer_user_sessions(id text PRIMARY KEY, ip_address text, user_agent text);
+      CREATE TABLE integration_credentials(id text PRIMARY KEY, tenant_id text, organization_id text, credentials json);
+    `)
+    const previousKey = pbkdf2Sync(createHash('sha256').update(oldRoot).digest(), tenantId, 310_000, 32, 'sha512').toString('base64')
+    const plaintext = '{"synthetic":9007199254740993}'
+    const inner = encryptWithAesGcm(plaintext, previousKey).value
+    const wrapper = JSON.stringify({ [ENCRYPTED_CREDENTIALS_BLOB_KEY]: inner })
+    const oldOuter = encryptWithAesGcm(wrapper, previousKey).value
+    const newOuter = encryptWithAesGcm(wrapper, mockKey).value
+    const readRows = async () => (await pool.query('SELECT id, credentials FROM integration_credentials ORDER BY id')).rows
+    for (const [id, rowTenantId, credentials] of [
+      ['both-old', tenantId, JSON.stringify(oldOuter)],
+      ['inner-old', tenantId, JSON.stringify(newOuter)],
+      ['inner-only', tenantId, wrapper],
+      ['other-tenant', 'different-tenant', JSON.stringify(oldOuter)],
+    ]) {
+      await pool.query('INSERT INTO integration_credentials VALUES ($1, $2, $3, $4)', [id, rowTenantId, organizationId, credentials])
+    }
+    const oldComment = encryptWithAesGcm('sales comment', previousKey).value
+    await pool.query('INSERT INTO sales_orders VALUES ($1, $2, $3, $4)', ['order', tenantId, organizationId, oldComment])
+
+    const flags = ['--acknowledge-unprotected-key-rotation', '--allow-unsafe-old-key', '--old-key', oldRoot]
+    const initial = await readRows()
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined)
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await run('rotate-encryption-key', [...flags, '--dry-run'])
+      expect(await readRows()).toEqual(initial)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('[dry-run] Encrypted 3 record(s) for integrations:integration_credentials'))
+      expect(warn.mock.calls.flat().join(' ')).toContain('query_index reindex')
+      await run('rotate-encryption-key', flags)
+
+      const after = await readRows()
+      for (const { id, credentials } of after) {
+        if (id === 'other-tenant') {
+          expect(credentials).toBe(oldOuter)
+          continue
+        }
+        const outer = decryptWithAesGcm(credentials, mockKey)
+        const targetEnvelope = JSON.parse(outer!)[ENCRYPTED_CREDENTIALS_BLOB_KEY]
+        expect(decryptWithAesGcm(targetEnvelope, mockKey)).toBe(plaintext)
+        expect(decryptWithAesGcm(targetEnvelope, previousKey)).toBeNull()
+      }
+      const sales = (await pool.query('SELECT comments FROM sales_orders')).rows[0]
+      expect(decryptWithAesGcm(sales.comments, mockKey)).toBe('sales comment')
+      await run('rotate-encryption-key', flags)
+      expect(await readRows()).toEqual(after)
+    } finally {
+      log.mockRestore()
+      warn.mockRestore()
+      await pool.query('DELETE FROM encryption_maps WHERE id <> $1', ['test-map'])
+    }
+  })
 
   test('rotates JSONB and legacy JSON ciphertext strings and decrypts their values', async () => {
     const oldKey = pbkdf2Sync(createHash('sha256').update(oldRoot).digest(), tenantId, 310_000, 32, 'sha512').toString('base64')

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { EntityMetadata } from '@mikro-orm/core'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { isStaleSalesRotationField, rotationMapExclusion } from '@open-mercato/core/modules/entities/lib/rotation-stock-maps'
+import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/core/modules/integrations/lib/credentials-envelope'
 import { getDefaultEncryptionMaps } from '@open-mercato/shared/modules/registry'
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
@@ -30,7 +32,7 @@ export type PostgresRotationOptions = {
   progress?: ProgressSink
   runId?: string
 }
-type Rule = { tenantId: string | null; organizationId: string | null; column: string; hashColumn: string | null; active: boolean }
+type Rule = { tenantId: string | null; organizationId: string | null; column: string; hashColumn: string | null; active: boolean; credentialsEnvelope?: true }
 type Column = { name: string; type: string }
 type Table = { name: string; columns: Column[]; primaryKeys: string[]; rules: Rule[]; custom: boolean }
 type SqlRow = Record<string, string | null>
@@ -86,11 +88,14 @@ function databaseEnvelope(value: string, type: string): string {
 }
 
 function propertyColumn(meta: EntityMetadata, name: string): string {
-  const property = Object.values(meta.properties).find((entry) => entry.name === name || entry.fieldNames?.includes(name))
+  const property = findProperty(meta, name)
   if (!property?.fieldNames || property.fieldNames.length !== 1) throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
   return property.fieldNames[0]!
 }
 
+function findProperty(meta: EntityMetadata | undefined, name: string) {
+  return meta && Object.values(meta.properties).find((entry) => entry.name === name || entry.fieldNames?.includes(name))
+}
 
 export async function assertPostgresRotationAdmission(context: RotationProtectionContext, signal?: AbortSignal): Promise<void> {
   const connection = context.entityManager.getConnection()
@@ -155,16 +160,39 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
     if (!map.fieldsJson?.length) { emptyMaps.push(map.entityId); continue }
     if (context.organizationId && map.organizationId && map.organizationId !== context.organizationId) continue
     const meta = metas.get(map.entityId)
+    if (rotationMapExclusion(map.entityId, map.fieldsJson, meta?.tableName, Boolean(findProperty(meta, 'tenant_id')))) {
+      emptyMaps.push(map.entityId)
+      continue
+    }
     if (!meta?.tableName || !meta.primaryKeys.length) throw new UnmappedRotationEntityError(map.id)
+    const fields = map.fieldsJson.filter((rule) => !isStaleSalesRotationField(map.entityId, rule) || findProperty(meta, rule.field))
+    if (!fields.length) { emptyMaps.push(map.entityId); continue }
+    const rules = fields.map((field): Rule => {
+      const property = findProperty(meta, field.field)
+      const hashProperty = field.hashField ? findProperty(meta, field.hashField) : null
+      if (property?.fieldNames?.length !== 1 || (field.hashField && hashProperty?.fieldNames?.length !== 1)) {
+        throw new UnmappedRotationEntityError(map.id)
+      }
+      const column = property.fieldNames[0]!
+      const hashColumn = hashProperty?.fieldNames[0] ?? null
+      return {
+        tenantId: map.tenantId ?? null,
+        organizationId: map.organizationId ?? null,
+        column,
+        hashColumn,
+        active: map.isActive && !map.deletedAt,
+        ...(map.entityId === 'integrations:integration_credentials' && column === 'credentials' && !hashColumn
+          ? { credentialsEnvelope: true as const }
+          : {}),
+      }
+    })
     const name = `${meta.schema ?? 'public'}.${meta.tableName}`
     let table = tables.get(name)
     if (!table) {
       table = { name, columns: [], primaryKeys: meta.primaryKeys.map((name) => propertyColumn(meta, name)), rules: [], custom: false }
       tables.set(name, table)
     }
-    for (const field of map.fieldsJson) {
-      table.rules.push({ tenantId: map.tenantId ?? null, organizationId: map.organizationId ?? null, column: propertyColumn(meta, field.field), hashColumn: field.hashField ? propertyColumn(meta, field.hashField) : null, active: map.isActive && !map.deletedAt })
-    }
+    table.rules.push(...rules)
   }
   const custom = await query<{ present: string | null }>('SELECT to_regclass(?)::text AS present', ['public.custom_entities_storage'])
   if (custom[0]?.present) {
@@ -366,11 +394,27 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
             if (value == null) continue
             if (rule.tenantId === null && !rules.some((entry) => entry.active && entry.tenantId === tenantId && entry.column === rule.column && (!rule.hashColumn || entry.hashColumn === rule.hashColumn))) throw new Error('[internal] ROTATION_GLOBAL_FALLBACK_UNSUPPORTED')
             const columnType = table.columns.find((entry) => entry.name === rule.column)!.type
-            const envelope = databaseEnvelope(value, columnType)
-            if (!isRotationCiphertextShape(envelope)) throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
             if (!rule.active && !rules.some((entry) => entry.active && entry.column === rule.column)) throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
-            const plaintext = await decode(envelope, tenantId, phase)
-            const parsed = logical(parseRotationFieldValue(plaintext, source => new ExactJsonNumber(source)))
+            const innerOnly = phase === 'before' && rule.credentialsEnvelope
+              && (columnType === 'json' || columnType === 'jsonb') && value.trimStart().startsWith('{')
+            const envelope = innerOnly ? null : databaseEnvelope(value, columnType)
+            if (envelope !== null && !isRotationCiphertextShape(envelope)) throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
+            const plaintext = envelope === null ? value : await decode(envelope, tenantId, phase)
+            let parsed = logical(parseRotationFieldValue(rule.credentialsEnvelope ? plaintext.trimStart() : plaintext, source => new ExactJsonNumber(source)))
+            if (rule.credentialsEnvelope && parsed && typeof parsed === 'object'
+              && !Array.isArray(parsed) && !(parsed instanceof ExactJsonNumber)
+              && Object.hasOwn(parsed, ENCRYPTED_CREDENTIALS_BLOB_KEY)) {
+              const inner = parsed[ENCRYPTED_CREDENTIALS_BLOB_KEY]
+              if (typeof inner !== 'string' || !isRotationCiphertextShape(inner)) throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
+              const opened = await decode(inner, tenantId, phase)
+              const credentials = logical(parseRotationFieldValue(opened.trimStart(), source => new ExactJsonNumber(source)))
+              if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials) || credentials instanceof ExactJsonNumber) {
+                throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
+              }
+              parsed = { ...parsed, [ENCRYPTED_CREDENTIALS_BLOB_KEY]: credentials }
+            } else if (innerOnly) {
+              throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
+            }
             values.set(rule.column, parsed)
             if (rule.hashColumn) {
               const lookupValue = parseDecryptedFieldValue(plaintext)

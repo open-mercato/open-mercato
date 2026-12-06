@@ -14,6 +14,7 @@ import { createConfiguredRotationProtection } from '../runtime'
 import { generateX25519Identity, identityToRecipient } from '../../engine/crypto'
 import { encryptWithAesGcm, decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/core/modules/integrations/lib/credentials-envelope'
 import * as moduleRegistry from '@open-mercato/shared/modules/registry'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { canonicalRotationTimestamp, createPostgresRotationDataset, UnmappedRotationEntityError } from '../postgres-dataset'
@@ -53,7 +54,11 @@ native('native PostgreSQL persisted verification', () => {
     }
     await client.query('INSERT INTO encryption_maps VALUES($1,$2,$3,NULL,$4,true,NULL)', [randomUUID(), 'test:record', tenantId, JSON.stringify([{ field: 'secret' }])])
     directory = await mkdtemp(join(tmpdir(), 'native-rotation-'))
-    registerEntityIds({ fixture: { FixtureRecord: 'test:record' } })
+    registerEntityIds({
+      fixture: { FixtureRecord: 'test:record' },
+      integrations: { integration_credentials: 'integrations:integration_credentials' },
+      customer_accounts: { customer_user_session: 'customer_accounts:customer_user_session' },
+    })
   })
   afterEach(async () => {
     await client?.end()
@@ -80,7 +85,11 @@ native('native PostgreSQL persisted verification', () => {
         return (await connection.query(query.replace(/\?/g, () => `$${++parameter}`), parameters)).rows
       },
       find: async (entity: { name: string }) => entity.name === 'EncryptionMap' ? maps : (await connection.query('SELECT id,entity_id AS "entityId",tenant_id AS "tenantId",organization_id AS "organizationId",key,kind,config_json AS "configJson",is_active AS "isActive",updated_at AS "updatedAt",deleted_at AS "deletedAt" FROM custom_field_defs ORDER BY id')).rows,
-      getMetadata: () => ({ getAll: () => [{ className: 'FixtureRecord', tableName: 'fixture_records', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, secret: { name: 'secret', fieldNames: ['secret'] } } }] }),
+      getMetadata: () => ({ getAll: () => [
+        { className: 'FixtureRecord', tableName: 'fixture_records', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, secret: { name: 'secret', fieldNames: ['secret'] } } },
+        { className: 'IntegrationCredentials', tableName: 'integration_credentials', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, credentials: { name: 'credentials', fieldNames: ['credentials'] } } },
+        { className: 'CustomerUserSession', tableName: 'customer_user_sessions', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, ipAddress: { name: 'ipAddress', fieldNames: ['ip_address'] }, userAgent: { name: 'userAgent', fieldNames: ['user_agent'] } } },
+      ] }),
       getConnection: () => ({ close: async () => { await connection.end() }, execute: async (query: string, parameters: unknown[]) => {
         let parameter = 0
         return (await connection.query(query.replace(/\?/g, () => `$${++parameter}`), parameters)).rows
@@ -100,6 +109,41 @@ native('native PostgreSQL persisted verification', () => {
   const store = () => new RotationArtifactStore(join(directory, 'baseline'), {
     seal: async (bytes) => Buffer.from(encryptWithAesGcm(Buffer.from(bytes).toString('base64'), encryption).raw),
     open: async (bytes) => Buffer.from(decryptWithAesGcm(Buffer.from(bytes).toString(), encryption)!, 'base64'),
+  })
+  test('excludes stock non-ORM coverage and requires the target key for the inner credential blob', async () => {
+    await client.query('CREATE TABLE integration_credentials(id uuid PRIMARY KEY, tenant_id uuid, organization_id uuid, credentials json)')
+    await client.query('CREATE TABLE customer_user_sessions(id uuid PRIMARY KEY, ip_address text, user_agent text)')
+    for (const [entityId, fields, deletedAt] of [
+      ['integrations:integration_credentials', ['credentials'], null],
+      ['vector:vector_search', ['payload', 'links'], new Date()],
+      ['customer_accounts:customer_user_session', ['ip_address', 'user_agent'], null],
+    ] as const) {
+      await client.query('INSERT INTO encryption_maps VALUES($1,$2,$3,NULL,$4,true,$5)', [
+        randomUUID(), entityId, tenantId, JSON.stringify(fields.map(field => ({ field }))), deletedAt,
+      ])
+    }
+
+    const plaintext = '{"synthetic":9007199254740993}'
+    const wrapper = (innerKey: string) => JSON.stringify({
+      [ENCRYPTED_CREDENTIALS_BLOB_KEY]: encryptWithAesGcm(plaintext, innerKey).value,
+    })
+    const oldWrapper = wrapper(source)
+    await client.query('INSERT INTO integration_credentials VALUES ($1,$2,NULL,$3),($4,$2,NULL,$5)', [
+      randomUUID(), tenantId, oldWrapper, randomUUID(), JSON.stringify(encryptWithAesGcm(oldWrapper, target).value),
+    ])
+    const data = await dataset()
+    const artifacts = store()
+    const prepared = await prepareRotationVerification(data, artifacts)
+    await rotate()
+    await client.query('UPDATE integration_credentials SET credentials=$1', [
+      JSON.stringify(encryptWithAesGcm(oldWrapper, target).value),
+    ])
+    await expect(verifyRotationData(prepared, data, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
+
+    await client.query('UPDATE integration_credentials SET credentials=$1', [
+      JSON.stringify(encryptWithAesGcm(wrapper(target), target).value),
+    ])
+    await expect(verifyRotationData(prepared, data, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '21' })
   })
   test('refuses lossy float output before the protected mutation callback', async () => {
     await client.query('SET extra_float_digits=0')
