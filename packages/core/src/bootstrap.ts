@@ -14,7 +14,7 @@ import {
 } from '@open-mercato/cache/provider'
 import { runDeferredOAuthStateCacheWarningCheck } from './modules/communication_channels/lib/oauth-state-cache-warning'
 import { createKmsService, writeKmsBootBanner, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
-import { closeKmsDriver, getSelectedKmsDriverService, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
+import { closeKmsDriver, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from '@open-mercato/shared/lib/encryption/toggles'
@@ -330,7 +330,6 @@ export async function bootstrap(container: AwilixContainer) {
   }
 }
 
-const KMS_GLOBAL_KEY = Symbol.for('@open-mercato/core/process-kms')
 const processEventSetupBuses = new WeakMap<AwilixContainer, EventBus>()
 
 /** @internal Completes generation-local setup after module and app registration. */
@@ -367,21 +366,13 @@ async function prepareSelectedKmsDriver(): Promise<void> {
   }
 }
 
-function getProcessKmsService(): KmsService {
-  const selected = getSelectedKmsDriverService()
-  if (selected) return selected
-  const state = globalThis as typeof globalThis & { [KMS_GLOBAL_KEY]?: KmsService }
-  if (!state[KMS_GLOBAL_KEY]) state[KMS_GLOBAL_KEY] = createKmsService()
-  return state[KMS_GLOBAL_KEY]
-}
-
 export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() => void> {
   await prepareCacheProviderSelection()
   runDeferredOAuthStateCacheWarningCheck()
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
   await prepareSelectedKmsDriver()
-  const kmsService = getProcessKmsService()
+  const kmsService = createKmsService()
   writeKmsBootBanner(kmsService)
   const rateLimiterService = getCachedRateLimiterService()
   const searchModuleConfigs = getSearchModuleConfigs()
