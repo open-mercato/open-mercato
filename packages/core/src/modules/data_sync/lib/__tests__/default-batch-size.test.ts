@@ -1,12 +1,23 @@
 /** @jest-environment node */
 
 import type { DataSyncAdapter } from '../adapter'
+
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 import {
   DATA_SYNC_DEFAULT_BATCH_SIZE,
   declaredDefaultBatchSize,
   defaultBatchSizeFor,
   resolveDefaultBatchSizeMap,
 } from '../default-batch-size'
+
+beforeEach(() => {
+  mockReportError.mockReset()
+})
 
 function buildAdapter(overrides: Partial<DataSyncAdapter> = {}): DataSyncAdapter {
   return {
@@ -131,6 +142,32 @@ describe('defaultBatchSizeFor', () => {
     })
 
     expect(defaultBatchSizeFor(adapter, 'orders.backfill')).toBe(DATA_SYNC_DEFAULT_BATCH_SIZE)
+  })
+
+  it('reports the hook failure with a stable code while retaining the default', () => {
+    const failure = new Error('[internal] default batch size hook failed')
+    const adapter = buildAdapter({
+      defaultBatchSize: () => { throw failure },
+    })
+
+    expect(defaultBatchSizeFor(adapter, 'orders.backfill')).toBe(DATA_SYNC_DEFAULT_BATCH_SIZE)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      module: 'data_sync',
+      code: 'data_sync.default_batch_size_failed',
+      attributes: { providerKey: 'mixed-provider', entityType: 'orders.backfill' },
+    })
+  })
+
+  it('retains the default when reporting the hook failure also throws', () => {
+    mockReportError.mockImplementationOnce(() => {
+      throw new Error('[internal] telemetry unavailable')
+    })
+    const adapter = buildAdapter({
+      defaultBatchSize: () => { throw new Error('[internal] default batch size hook failed') },
+    })
+
+    expect(defaultBatchSizeFor(adapter, 'orders.backfill')).toBe(DATA_SYNC_DEFAULT_BATCH_SIZE)
+    expect(mockReportError).toHaveBeenCalledTimes(1)
   })
 })
 

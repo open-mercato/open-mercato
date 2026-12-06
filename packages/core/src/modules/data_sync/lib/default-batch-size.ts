@@ -1,4 +1,8 @@
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { DataSyncAdapter } from './adapter'
+
+const logger = createLogger('data_sync').child({ component: 'default-batch-size' })
 
 /**
  * The page size a run gets when neither the caller nor the adapter names one.
@@ -43,7 +47,21 @@ function normalize(declared: unknown): number | null {
 function declaredFor(adapter: DataSyncAdapter, entityType: string): number | null {
   try {
     return normalize(adapter.defaultBatchSize?.(entityType))
-  } catch {
+  } catch (error) {
+    const attributes = { providerKey: adapter.providerKey, entityType }
+    logger.warn('Data sync adapter failed to declare its default batch size; using the default', {
+      ...attributes,
+      err: error,
+    })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'data_sync',
+        code: 'data_sync.default_batch_size_failed',
+        attributes,
+      })
+    } catch (telemetryError) {
+      logger.warn('Failed to report a data sync error to telemetry', { err: telemetryError })
+    }
     return null
   }
 }
