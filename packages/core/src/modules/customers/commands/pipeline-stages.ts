@@ -60,10 +60,21 @@ const createPipelineStageCommand: CommandHandler<PipelineStageCreateInput, { sta
     // outside that range (negative, way past the end) collapses to "append" so we never
     // create stages that hop the visible board boundary.
     const requestedOrder = parsed.order
-    const insertOrder =
+    const insertIndex =
       requestedOrder === undefined
         ? existingStages.length
         : Math.max(0, Math.min(requestedOrder, existingStages.length))
+    // The position is an index into the sorted list, but stored `order` values can have
+    // gaps (deleting a stage does not renumber the rest). Take the stored value of the
+    // stage currently at that index, or one past the last stage when appending, so the
+    // new stage lands at the requested position either way.
+    const stageAtIndex = existingStages[insertIndex]
+    const lastStage = existingStages[existingStages.length - 1]
+    const insertOrder = stageAtIndex
+      ? stageAtIndex.order
+      : lastStage
+        ? lastStage.order + 1
+        : 0
 
     const stage = em.create(CustomerPipelineStage, {
       organizationId: parsed.organizationId,
