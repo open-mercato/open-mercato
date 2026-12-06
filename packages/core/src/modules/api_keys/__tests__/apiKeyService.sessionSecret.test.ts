@@ -346,6 +346,22 @@ describe('session secret through the encryption service (D55)', () => {
     expect(aes.decryptWithAesGcm(String(created[0].sessionSecretEncrypted), dek)).toBe(secret)
   })
 
+  it('seals through the D42 bridge for a getDek/createDek-only replacement service', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const dek = generateDek()
+    const getDek = jest.fn(async () => null)
+    const createDek = jest.fn(async (tenantId: string) => ({ tenantId, key: dek, fetchedAt: Date.now() }))
+    const { em, created } = buildEm()
+
+    const { secret } = await createSessionApiKey(em as never, sessionInput, { encryptionService: { getDek, createDek } })
+
+    expect(getDek).toHaveBeenCalledWith(TENANT)
+    expect(createDek).toHaveBeenCalledWith(TENANT)
+    expect(mockCreateKmsService).not.toHaveBeenCalled()
+    expect(created[0].sessionSecretEncrypted).not.toBeNull()
+    expect(aes.decryptWithAesGcm(String(created[0].sessionSecretEncrypted), dek)).toBe(secret)
+  })
+
   it('stores no secret instead of failing the create when the service has no key', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     const requireWriteDek = jest.fn(async () => {
