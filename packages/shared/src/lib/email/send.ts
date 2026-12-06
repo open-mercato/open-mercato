@@ -15,6 +15,8 @@ export type EmailAttachment = {
   contentType?: string
 }
 
+export type EmailDeliveryMode = 'sync' | 'queued'
+
 export type SendEmailOptions = {
   to: string
   subject: string
@@ -38,6 +40,8 @@ export type SendEmailOptions = {
   headers?: Record<string, string>
   tenantId?: string
   organizationId?: string | null
+  /** Overrides the instance-wide `OM_SYSTEM_EMAIL_DELIVERY` mode for this send. */
+  delivery?: EmailDeliveryMode
 }
 
 export type ResolvedEmailPayload = {
@@ -60,6 +64,7 @@ export type ResolvedEmailPayload = {
   headers?: Record<string, string>
   tenantId?: string
   organizationId?: string | null
+  delivery?: EmailDeliveryMode
 }
 
 type CapturedEmail = {
@@ -162,5 +167,6 @@ export async function sendEmail(options: SendEmailOptions): Promise<void> {
     headers: options.headers,
     tenantId: options.tenantId,
     organizationId: options.organizationId,
+    delivery: options.delivery,
   })
 }

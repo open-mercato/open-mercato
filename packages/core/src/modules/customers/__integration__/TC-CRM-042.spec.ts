@@ -7,6 +7,8 @@ import {
   deleteEntityIfExists,
 } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-CRM-042: Deal-linked note appears in deal changelog
  * Spec: .ai/specs/2026-04-23-crm-post-upgrade-bug-fixes.md Phase 2 (Q2=d)

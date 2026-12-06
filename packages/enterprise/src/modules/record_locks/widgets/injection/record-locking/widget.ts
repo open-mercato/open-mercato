@@ -1,7 +1,14 @@
 import type { InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
-import RecordLockingWidget, { resolveLockAfterValidate, validateBeforeSave } from './widget.client'
-import { getRecordLockFormState, setRecordLockFormState, type RecordLockFormState } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
+import RecordLockingWidget, {
+  RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE,
+  resolveLockAfterValidate,
+  resolveValidationUnavailableMessage,
+  translateRecordLockMessage,
+  validateBeforeSave,
+} from './widget.client'
+import { forgetLockedOperation, getRecordLockFormState, rememberLockedOperation, setRecordLockFormState, type RecordLockFormState } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 function isUuid(value: string | null | undefined): value is string {
   if (typeof value !== 'string') return false
@@ -20,6 +27,7 @@ type CrudInjectionContext = {
   query?: string
   kind?: string
   operation?: 'create' | 'update' | 'delete'
+  mutationSurface?: 'customer_portal'
   personId?: string
   companyId?: string
   dealId?: string
@@ -62,12 +70,14 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
   Widget: RecordLockingWidget,
   eventHandlers: {
     async onBeforeSave(data, context) {
+      if (context.mutationSurface === 'customer_portal') return { ok: true }
       if (context.formId) {
+        rememberLockedOperation(context.formId, context.retryLastMutation)
         const currentState = getRecordLockFormState(context.formId)
         if (currentState?.recordDeleted) {
           return {
             ok: false,
-            message: 'Record was deleted by another user',
+            message: translateRecordLockMessage('record_locks.conflict.record_deleted_title', 'Record was deleted by another user'),
             details: {
               code: 'record_deleted',
               resourceKind: currentState.resourceKind ?? null,
@@ -83,7 +93,7 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         if (currentState?.conflict && !hasSelectedConflictResolution) {
           return {
             ok: false,
-            message: 'Record conflict detected',
+            message: translateRecordLockMessage('record_locks.conflict.title', 'Record conflict detected'),
             details: {
               code: 'record_lock_conflict',
               lock: currentState.lock ?? null,
@@ -94,11 +104,18 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         }
       }
       const validation = await validateBeforeSave(data ?? {}, context)
+      if (!validation.ok && validation.code === RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE) {
+        return {
+          ok: false,
+          message: resolveValidationUnavailableMessage(),
+          details: { code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE },
+        }
+      }
       if (!context.formId) {
         if (!validation.ok) {
           return {
             ok: false,
-            message: 'Record conflict detected',
+            message: translateRecordLockMessage('record_locks.conflict.title', 'Record conflict detected'),
             details: {
               code: 'record_lock_conflict',
               lock: validation.lock ?? null,
@@ -132,7 +149,7 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         })
         return {
           ok: false,
-          message: 'Record conflict detected',
+          message: translateRecordLockMessage('record_locks.conflict.title', 'Record conflict detected'),
           details: {
             code: 'record_lock_conflict',
             lock: validation.lock ?? null,
@@ -152,6 +169,14 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         ? (state.pendingConflictId ?? state.conflict?.id ?? undefined)
         : undefined
       const conflictIdHeader = isUuid(rawConflictId) ? rawConflictId : undefined
+      const reviewedUpdatedAt = shouldSendResolution
+        && state.pendingResolution === 'accept_mine'
+        && state.conflict
+        && state.conflict.id === conflictIdHeader
+        && state.conflict.resourceKind === state.resourceKind
+        && state.conflict.resourceId === state.resourceId
+        ? state.conflict.reviewedUpdatedAt
+        : undefined
       if (shouldSendResolution) {
         setRecordLockFormState(context.formId, {
           pendingResolution: 'normal',
@@ -168,12 +193,14 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
           ...(shouldSendResolution
             ? { 'x-om-record-lock-resolution': state.pendingResolution }
             : {}),
+          ...(reviewedUpdatedAt ? { [OPTIMISTIC_LOCK_HEADER_NAME]: reviewedUpdatedAt } : {}),
           ...(conflictIdHeader ? { 'x-om-record-lock-conflict-id': conflictIdHeader } : {}),
         },
       }
     },
     async onAfterSave(_data, context) {
-      if (!context.formId) return
+      if (context.mutationSurface === 'customer_portal' || !context.formId) return
+      forgetLockedOperation(context.formId)
       const state = getRecordLockFormState(context.formId)
       if (!state?.resourceKind || !state.resourceId) {
         clearSavedRecordLockState(context.formId)

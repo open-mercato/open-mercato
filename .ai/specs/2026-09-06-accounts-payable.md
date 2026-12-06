@@ -865,7 +865,7 @@ async seedDefaults({ em, tenantId, organizationId }) {
   `currencyId` (controller, e-mail of 2026-10-23: one settlement account per
   contractor, kept in the base currency); setting a currency on one would
   reject every line in another currency.
-  
+
 - `cancelVendorInvoice` — `DRAFT`/`REJECTED` → `CANCELLED` (soft
   delete via `deletedAt`). Blocked for `PENDING_APPROVAL`/`APPROVED`/
   `POSTED`.

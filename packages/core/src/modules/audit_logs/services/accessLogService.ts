@@ -6,7 +6,14 @@ import {
   accessLogListSchema,
   type AccessLogCreateInput,
   type AccessLogListQuery,
+  type AccessLogScopedFilters,
 } from '@open-mercato/core/modules/audit_logs/data/validators'
+import {
+  isNoneScope,
+  normalizeReadScopeData,
+  readScopeToMikroFilter,
+  type ReadScope,
+} from '@open-mercato/shared/lib/auth/readScope'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { E } from '#generated/entities.ids.generated'
@@ -46,15 +53,34 @@ function toNonNegativeNumber(value: string | undefined, fallback: number): numbe
   return parsed
 }
 
-const CORE_RESOURCE_KINDS = resolveCoreResourceKinds(process.env)
-const CORE_RETENTION_DAYS = toPositiveNumber(process.env.AUDIT_LOGS_CORE_RETENTION_DAYS, 7)
-const NON_CORE_RETENTION_HOURS = toPositiveNumber(process.env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS, 8)
+export interface AccessLogRetentionConfig {
+  coreResourceKinds: string[]
+  coreRetentionDays: number
+  nonCoreRetentionHours: number
+  rotateIntervalMs: number
+}
+
+export function resolveAccessLogRetentionConfig(
+  env: Record<string, string | undefined> = process.env,
+): AccessLogRetentionConfig {
+  return {
+    coreResourceKinds: Array.from(resolveCoreResourceKinds(env)),
+    coreRetentionDays: toPositiveNumber(env.AUDIT_LOGS_CORE_RETENTION_DAYS, 7),
+    nonCoreRetentionHours: toPositiveNumber(env.AUDIT_LOGS_NON_CORE_RETENTION_HOURS, 8),
+    rotateIntervalMs: toNonNegativeNumber(env.AUDIT_LOGS_ROTATE_INTERVAL_MS, 60_000),
+  }
+}
+
+const INITIAL_RETENTION_CONFIG = resolveAccessLogRetentionConfig(process.env)
+const CORE_RESOURCE_KINDS = new Set(INITIAL_RETENTION_CONFIG.coreResourceKinds)
+const CORE_RETENTION_DAYS = INITIAL_RETENTION_CONFIG.coreRetentionDays
+const NON_CORE_RETENTION_HOURS = INITIAL_RETENTION_CONFIG.nonCoreRetentionHours
 const CORE_RETENTION_MS = CORE_RETENTION_DAYS * 24 * 60 * 60 * 1000
 const NON_CORE_RETENTION_MS = NON_CORE_RETENTION_HOURS * 60 * 60 * 1000
 // Rotation runs after every successful write; without a gate that means two
 // DELETE statements per CRUD GET. Amortize to one rotation per interval per
 // process — `0` opts back into rotate-on-every-write (test harnesses).
-const ROTATE_INTERVAL_MS = toNonNegativeNumber(process.env.AUDIT_LOGS_ROTATE_INTERVAL_MS, 60_000)
+const ROTATE_INTERVAL_MS = INITIAL_RETENTION_CONFIG.rotateIntervalMs
 
 const UUID_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/
 // Postgres has a hard limit of 65k bind parameters per statement. Each access
@@ -409,6 +435,32 @@ export class AccessLogService {
     }
   }
 
+  /**
+   * Lists access-log entries inside `scope`. `none` returns an empty page before any query
+   * is built. Scope ids are parsed with the list schema, so a non-UUID id fails with the
+   * same `ZodError` paths (`tenantId` / `organizationId`) as the deprecated `list`.
+   */
+  async listScoped(scope: ReadScope, filters: AccessLogScopedFilters = {}) {
+    const data = normalizeReadScopeData(scope)
+    const tenantId = data.kind === 'tenant' ? data.tenantId : undefined
+    const organizationIds = data.kind !== 'none' && data.organizations.kind === 'some' ? data.organizations.ids : []
+    const parsed = accessLogListSchema.parse({
+      ...filters,
+      tenantId,
+      organizationId: organizationIds.length === 1 ? organizationIds[0] : undefined,
+      organizationIds: organizationIds.length > 1 ? [...organizationIds] : undefined,
+    })
+    const pageSize = parsed.pageSize ?? parsed.limit ?? 50
+    const page = parsed.page ?? 1
+    if (isNoneScope(data)) return { items: [] as AccessLog[], total: 0, page, pageSize, totalPages: 1 }
+    const scopeFilter = readScopeToMikroFilter(data, { tenantField: 'tenantId', organizationField: 'organizationId' })
+    return this.findPage(scopeFilter, parsed, page, pageSize)
+  }
+
+  /**
+   * @deprecated Use `listScoped(scope, filters)`. Optional `tenantId` / `organizationId` /
+   * `organizationIds` read as "no restriction". Removed no earlier than 0.13.0.
+   */
   async list(query: Partial<AccessLogListQuery>) {
     const parsed = accessLogListSchema.parse({
       ...query,
@@ -417,14 +469,19 @@ export class AccessLogService {
     const pageSize = parsed.pageSize ?? parsed.limit ?? 50
     const page = parsed.page ?? 1
 
-    const where: FilterQuery<AccessLog> = { deletedAt: null }
-    if (parsed.tenantId) where.tenantId = parsed.tenantId
+    const scopeFilter: Record<string, unknown> = {}
+    if (parsed.tenantId) scopeFilter.tenantId = parsed.tenantId
     if (parsed.organizationId) {
-      where.organizationId = parsed.organizationId
+      scopeFilter.organizationId = parsed.organizationId
     } else if (parsed.organizationIds) {
       if (parsed.organizationIds.length === 0) return { items: [], total: 0, page, pageSize, totalPages: 1 }
-      where.organizationId = { $in: Array.from(new Set(parsed.organizationIds)) }
+      scopeFilter.organizationId = { $in: Array.from(new Set(parsed.organizationIds)) }
     }
+    return this.findPage(scopeFilter, parsed, page, pageSize)
+  }
+
+  private async findPage(scopeFilter: Record<string, unknown>, parsed: AccessLogListQuery, page: number, pageSize: number) {
+    const where: FilterQuery<AccessLog> = { ...scopeFilter, deletedAt: null }
     if (parsed.actorUserId) where.actorUserId = parsed.actorUserId
     if (parsed.resourceKind) where.resourceKind = parsed.resourceKind
     if (parsed.accessType) where.accessType = parsed.accessType

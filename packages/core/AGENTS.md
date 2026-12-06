@@ -8,8 +8,8 @@
 - Export `openApi` from every API route file.
 - Use `makeCrudRoute` with `indexer: { entityType }` for CRUD routes that should participate in query indexing.
 - Wire custom write routes through the mutation guard contract.
-- Use declarative feature guards and add new `acl.ts` features to `setup.ts` `defaultRoleFeatures`.
-- Use `findWithDecryption` / `findOneWithDecryption` for encrypted entities.
+- Use declarative feature guards (`requireFeatures`) and grant new `acl.ts` features per § ACL Grant Sync.
+- Use `findWithDecryption` / `findOneWithDecryption` with `tenantId` and `organizationId` for encrypted entities.
 - Implement domain writes through commands so audit, undo, cache, events, and indexing stay consistent.
 - Run `yarn generate` after changing module files discovered by the generator.
 
@@ -40,28 +40,7 @@ yarn workspace @open-mercato/core test
 
 ## Core Modules
 
-| Module | Path | Description |
-|--------|------|-------------|
-| `api_docs` | `src/modules/api_docs/` | API documentation generation |
-| `api_keys` | `src/modules/api_keys/` | API key management |
-| `attachments` | `src/modules/attachments/` | File attachments and uploads |
-| `audit_logs` | `src/modules/audit_logs/` | Activity and change logging |
-| `auth` | `src/modules/auth/` | Authentication and authorization |
-| `business_rules` | `src/modules/business_rules/` | Business rule engine |
-| `catalog` | `src/modules/catalog/` | Product catalog and pricing |
-| `configs` | `src/modules/configs/` | System configuration |
-| `currencies` | `src/modules/currencies/` | Multi-currency support |
-| `customers` | `src/modules/customers/` | Customer management (people, companies, deals) |
-| `dashboards` | `src/modules/dashboards/` | Dashboard widgets |
-| `dictionaries` | `src/modules/dictionaries/` | Lookup tables and enumerations |
-| `directory` | `src/modules/directory/` | Organizational directory |
-| `entities` | `src/modules/entities/` | Custom entities and fields (EAV) |
-| `feature_toggles` | `src/modules/feature_toggles/` | Feature flag management |
-| `perspectives` | `src/modules/perspectives/` | Data perspectives and views |
-| `query_index` | `src/modules/query_index/` | Query indexing for fast lookups |
-| `sales` | `src/modules/sales/` | Sales orders, quotes, invoices |
-| `widgets` | `src/modules/widgets/` | Widget infrastructure |
-| `workflows` | `src/modules/workflows/` | Workflow automation |
+Each module lives in `src/modules/<module>/`; many have their own `AGENTS.md` there (`customers` is the CRUD reference). List `src/modules/` for the current set.
 
 ## Extensibility Contract
 
@@ -114,9 +93,9 @@ All API route files MUST export an `openApi` object for automatic API documentat
 
 For custom write routes that do not use `makeCrudRoute` (`POST`/`PUT`/`PATCH`/`DELETE`), MUST wire the mutation guard registry:
 - map the route to the closest registry operation (`create`, `update`, or `delete`; state-changing action endpoints usually use `update`)
-- collect registered guards with `getAllMutationGuardInstances()` and append `bridgeLegacyGuard(container)` when present
-- call `runMutationGuards(...)` from `@open-mercato/shared/lib/crud/mutation-guard-registry` before mutation logic, passing the caller's granted features as `{ userFeatures }`
-- return `guardResult.errorBody` / `guardResult.errorStatus` when blocked, merge `guardResult.modifiedPayload` back into validated input when present, and run each returned `afterSuccessCallbacks` item after a successful mutation, catching/logging callback failures so committed writes still return successfully
+- call `runRouteMutationGuards({ container, req, auth, input: { resourceKind, resourceId, operation, mutationPayload } })` from `@open-mercato/shared/lib/crud/route-mutation-guard` before mutation logic; it runs every registry guard plus the bridged legacy guard and resolves the caller's features when `auth.userFeatures` is omitted
+- when `!result.ok` return `result.response`; otherwise merge `result.modifiedPayload` into validated input when present and `await result.runAfterSuccess(id)` after the mutation commits (it catches/logs callback failures)
+- low-level primitives (`getAllMutationGuardInstances`, `bridgeLegacyGuard`, `runMutationGuards`) are for framework code only
 
 ### CRUD Routes
 
@@ -235,9 +214,8 @@ export default setup
 
 1. Never hardcode module-specific logic in `setup-app.ts`
 2. Never directly import another module's seed functions
-3. Access entity IDs with optional chaining: `(E as any).catalog?.catalog_product`
-4. Use `getEntityIds()` at runtime (not import-time) for cross-module lookups
-5. Integration provider packages that need bootstrap credentials or mappings SHOULD preconfigure themselves from env inside the provider module via `setup.ts` and provider-local helpers/CLI. Do not add provider-specific env bootstrapping to core setup orchestration.
+3. Resolve cross-module entity IDs at runtime (not import-time) with optional chaining: `getEntityIds(false).catalog?.catalog_product` (`@open-mercato/shared/lib/encryption/entityIds`)
+4. Integration provider packages that need bootstrap credentials or mappings SHOULD preconfigure themselves from env inside the provider module via `setup.ts` and provider-local helpers/CLI. Do not add provider-specific env bootstrapping to core setup orchestration.
 
 ### Cross-Module Coupling
 
@@ -247,9 +225,9 @@ When one module needs another, pick the sanctioned mechanism by use-case:
 - **Widget injection + response enrichers** for read/UI — render another module's data without importing it. See § Widget Injection, § Response Enrichers.
 - **FK-id + snapshot** for data — reference by UUID and denormalize a snapshot so reads survive the source module being absent or changed. See § Database Entities, § Extensions.
 
-Optional integration (e.g. CRM deals optionally adjusting WMS stock): the **optional consumer** owns the glue (subscriber / enricher / widget) and resolves the peer's service inside a `try/catch` — a per-module local `tryResolve` helper that wraps `container.resolve()` and returns `undefined` when the peer is absent (see `inbox_ops/subscribers/extractionWorker.ts`, `shipping_carriers/api/webhook/[provider]/route.ts`) — then no-ops or degrades gracefully. Never declare a hard `requires` on an optional peer and never call an unconditional `container.resolve(...)` for it. The upstream/depended-on module MUST NOT import, resolve, or hard-require the consumer — inverting that direction breaks the upstream module's isomorphism.
+Optional integration (e.g. CRM deals optionally adjusting WMS stock): the **optional consumer** owns the glue (subscriber / enricher / widget) and resolves the peer's service with `tryResolve` from `@open-mercato/shared/lib/di/tryResolve` (`undefined` only when the peer is unregistered; construction errors propagate; never add a local copy) — then no-ops or degrades gracefully. Never declare a hard `requires` on an optional peer and never call an unconditional `container.resolve(...)` for it. The upstream/depended-on module MUST NOT import, resolve, or hard-require the consumer — inverting that direction breaks the upstream module's isomorphism.
 
-The cross-module ORM-relation and direct-business-logic-import bans already live at line 24 and root `AGENTS.md` § Architecture — do not restate them. Verify absent-module behavior with `packages/core/src/__tests__/module-decoupling.test.ts` (§ Testing with Disabled Modules).
+Modules that rotate/expire data MAY register a read-only `databaseUsageRetentionProviderKey(moduleId)` provider in `di.ts`; see `packages/enterprise/src/modules/database_usage/AGENTS.md`. ORM-relation/import bans: § Never + root § Architecture. Verify absent-module behavior with `packages/core/src/__tests__/module-decoupling.test.ts` (§ Testing with Disabled Modules).
 
 ### ACL Grant Sync
 
@@ -404,6 +382,11 @@ Hosts expose consistent spot ids:
 - `admin.page:<path>:before|after` — admin pages
 - `menu:sidebar:main` — main sidebar items/groups
 - `menu:sidebar:settings` — settings sidebar
+- `menu:sidebar:profile` — profile sidebar
+- `menu:topbar:profile-dropdown` — user/profile dropdown
+- `menu:topbar:actions` — header action area
+
+Widgets can opt into grouped cards or tabs via `placement.kind`.
 
 DataTable deep-extension surfaces:
 - `data-table:<tableId>:columns`
@@ -432,11 +415,6 @@ Define route interceptors in `api/interceptors.ts` and export `interceptors`.
 Define component overrides in `widgets/components.ts` and export `componentOverrides`.
 - Prefer handle-based targets (`page:*`, `data-table:*`, `crud-form:*`, `section:*`) for deterministic replacement.
 - Use wrapper/props-transform modes when possible; replacement mode should preserve props compatibility.
-- `menu:sidebar:profile` — profile sidebar
-- `menu:topbar:profile-dropdown` — user/profile dropdown
-- `menu:topbar:actions` — header action area
-
-Widgets can opt into grouped cards or tabs via `placement.kind`.
 
 ### Menu Injection
 
@@ -499,7 +477,7 @@ When extending another module's data, add a separate extension entity — never 
 
 ## Access Control (RBAC)
 
-- Prefer declarative guards in metadata: `requireAuth`, `requireRoles`, `requireFeatures`
+- Prefer declarative guards in metadata: `requireAuth`, `requireFeatures` (not `requireRoles` — role names are mutable)
 - RBAC is two-layered: Role ACLs and User ACLs per tenant
 - Features declared per module in `acl.ts`, naming: `<module>.<action>`
 - Server-side check: `rbacService.userHasAllFeatures(userId, features, { tenantId, organizationId })`
@@ -517,13 +495,11 @@ export const features = [
 ]
 ```
 
-When adding features to `acl.ts`, also add them to `setup.ts` `defaultRoleFeatures`.
+Grant new features per § ACL Grant Sync.
 
 ## Encryption
 
 - Only encrypt/decrypt when tenant data encryption is enabled
-- Use `findWithDecryption`/`findOneWithDecryption` (never `em.find`/`em.findOne`) with `tenantId` and `organizationId`
-- Never hand-roll AES/KMS; use `TenantDataEncryptionService`
 - Query index: keep `entity_indexes.doc` encrypted at rest; use `decryptIndexDocCustomFields`, `decryptIndexDocForSearch`
 - Vector search: `result_title`/`result_subtitle`/`result_icon` encrypted at rest
 - GDPR fields: declare in `encryption.ts` `defaultEncryptionMaps`; a deployed module also needs a `buildEncryptionMapBackfillSql` migration (empty `down()`), else existing tenants stay plaintext
@@ -638,7 +614,7 @@ Reference migration: `customers.deals.update` in `packages/core/src/modules/cust
 
 ## Generated Files
 
-Output to `apps/mercato/.mercato/generated/`. Never edit manually. Never import from packages — only the app bootstrap should import and register them.
+Output to `apps/mercato/.mercato/generated/`. Never edit manually. Never import from packages — only the app bootstrap should import and register them (exception: ai-assistant's runtime registry loaders, `lib/agent-registry.ts` / `lib/tool-loader.ts`).
 
 | File | Content |
 |------|---------|
@@ -719,7 +695,7 @@ When the opt-in CRUD list cache (`ENABLE_CRUD_API_CACHE`) is enabled, the factor
 
 ## Upgrade Actions
 
-Declare once per version in `src/modules/configs/lib/upgrade-actions.ts`. Keep them idempotent, reuse module helpers. Access guarded by `configs.manage`.
+Declare in the owning module's `upgrades.ts`, one file per action in `upgrades/`; never in `configs`. Keep idempotent. See UPGRADE_NOTES.md.
 
 ## Module Config (tenant scope)
 

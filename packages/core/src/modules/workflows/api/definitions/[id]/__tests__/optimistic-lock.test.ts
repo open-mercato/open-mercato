@@ -2,6 +2,7 @@
 
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { createOptimisticLockGuardService } from '@open-mercato/shared/lib/crud/optimistic-lock'
+import { CommandBus } from '@open-mercato/shared/lib/commands'
 import { PUT } from '../route'
 
 const TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
@@ -30,6 +31,8 @@ const definitionRecord = {
 }
 
 const mockEm = {
+  fork: () => mockEm,
+  transactional: (write: (em: unknown) => Promise<unknown>) => write(mockEm),
   findOne: jest.fn(async () => definitionRecord),
   flush: jest.fn(async () => undefined),
 }
@@ -50,9 +53,13 @@ const crudMutationGuardService = {
   afterMutationSuccess: jest.fn(async () => undefined),
 }
 
+const commandBus = new CommandBus()
+const dataEngine = { markOrmEntityChange: jest.fn(), flushOrmEntityChanges: jest.fn() }
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
+    if (token === 'commandBus') return commandBus
+    if (token === 'dataEngine') return dataEngine
     if (token === 'rbacService') return mockRbacService
     if (token === 'crudMutationGuardService') return crudMutationGuardService
     if (token === 'eventBus') return null
