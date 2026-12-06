@@ -2227,7 +2227,7 @@ async function loadInvoiceSnapshot(
       organizationId: invoice.organizationId,
       tenantId: invoice.tenantId,
       invoiceNumber: invoice.invoiceNumber,
-      orderId: invoice.orderId ?? null,
+      orderId: invoice.order?.id ?? null,
       statusEntryId: invoice.statusEntryId ?? null,
       status: invoice.status ?? null,
       issueDate: invoice.issueDate ?? null,
@@ -10600,7 +10600,7 @@ const createInvoiceCommand: CommandHandler<
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
       invoiceNumber: ensuredInvoiceNumber,
-      orderId: parsed.orderId ?? null,
+      order: parsed.orderId ? em.getReference(SalesOrder, parsed.orderId) : null,
       statusEntryId: parsed.statusEntryId ?? null,
       status,
       issueDate: parsed.issueDate ?? new Date(),
@@ -10949,7 +10949,9 @@ const updateInvoiceCommand: CommandHandler<
     ensureOrganizationScope(ctx, invoice.organizationId);
     ensureTenantScope(ctx, invoice.tenantId);
     invoice.invoiceNumber = before.invoice.invoiceNumber;
-    invoice.orderId = before.invoice.orderId;
+    invoice.order = before.invoice.orderId
+      ? em.getReference(SalesOrder, before.invoice.orderId)
+      : null;
     invoice.statusEntryId = before.invoice.statusEntryId;
     invoice.status = before.invoice.status;
     invoice.issueDate = before.invoice.issueDate ? new Date(before.invoice.issueDate as string) : null;
@@ -11066,63 +11068,27 @@ const deleteInvoiceCommand: CommandHandler<
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     ensureOrganizationScope(ctx, before.invoice.organizationId);
     ensureTenantScope(ctx, before.invoice.tenantId);
-    const restored = em.create(SalesInvoice, {
+    const identifiers = {
       id: before.invoice.id,
       organizationId: before.invoice.organizationId,
       tenantId: before.invoice.tenantId,
-      invoiceNumber: before.invoice.invoiceNumber,
-      orderId: before.invoice.orderId,
-      statusEntryId: before.invoice.statusEntryId,
-      status: before.invoice.status,
-      issueDate: before.invoice.issueDate ? new Date(before.invoice.issueDate as string) : new Date(),
-      dueDate: before.invoice.dueDate ? new Date(before.invoice.dueDate as string) : null,
-      currencyCode: before.invoice.currencyCode,
-      subtotalNetAmount: before.invoice.subtotalNetAmount,
-      subtotalGrossAmount: before.invoice.subtotalGrossAmount,
-      discountTotalAmount: before.invoice.discountTotalAmount,
-      taxTotalAmount: before.invoice.taxTotalAmount,
-      grandTotalNetAmount: before.invoice.grandTotalNetAmount,
-      grandTotalGrossAmount: before.invoice.grandTotalGrossAmount,
-      paidTotalAmount: before.invoice.paidTotalAmount,
-      outstandingAmount: before.invoice.outstandingAmount,
-      metadata: before.invoice.metadata,
-      customFieldSetId: before.invoice.customFieldSetId,
-      deletedAt: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+    };
+    // Delete leaves the invoice graph in place; restore visibility without reinserting its rows.
+    const restored = await em.findOneOrFail(SalesInvoice, {
+      ...identifiers,
+      deletedAt: { $ne: null },
     });
-    em.persist(restored);
-    for (const line of before.lines) {
-      em.persist(em.create(SalesInvoiceLine, {
-        id: line.id,
-        invoice: restored,
-        orderLineId: line.orderLineId,
-        organizationId: before.invoice.organizationId,
-        tenantId: before.invoice.tenantId,
-        lineNumber: line.lineNumber,
-        kind: line.kind ?? "product",
-        serviceId: line.serviceId ?? null,
-        name: line.name,
-        sku: line.sku,
-        description: line.description,
-        quantity: line.quantity,
-        quantityUnit: line.quantityUnit,
-        normalizedQuantity: line.normalizedQuantity,
-        normalizedUnit: line.normalizedUnit,
-        uomSnapshot: line.uomSnapshot,
-        currencyCode: line.currencyCode,
-        unitPriceNet: line.unitPriceNet,
-        unitPriceGross: line.unitPriceGross,
-        discountAmount: line.discountAmount,
-        discountPercent: line.discountPercent,
-        taxRate: line.taxRate,
-        taxAmount: line.taxAmount,
-        totalNetAmount: deriveExactLineNetFromGross(line.totalNetAmount, line.totalGrossAmount, line.taxRate),
-        totalGrossAmount: line.totalGrossAmount,
-        metadata: line.metadata,
-      }));
-    }
+    restored.deletedAt = null;
+    restored.updatedAt = new Date();
     await em.flush();
+
+    await emitCrudUndoSideEffects({
+      dataEngine: ctx.container.resolve("dataEngine") as DataEngine,
+      action: "updated",
+      entity: restored,
+      identifiers,
+      indexer: { entityType: E.sales.sales_invoice },
+    });
   },
 };
 

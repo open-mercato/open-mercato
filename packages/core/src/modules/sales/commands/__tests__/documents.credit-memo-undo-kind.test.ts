@@ -1,10 +1,9 @@
 /** @jest-environment node */
 
 /**
- * Undo logs written before credit memo lines carried `kind`/`serviceId` (and
- * invoice lines carried `serviceId`) still restore: the re-created lines fall
- * back to a product line without a service instead of writing NULL into the
- * NOT NULL `kind` column.
+ * Legacy credit memo snapshots restore product lines without a service.
+ * Invoice delete undo restores the retained graph even when its historical
+ * snapshot lacks line service IDs.
  */
 
 import { asValue, createContainer, InjectionMode } from 'awilix'
@@ -47,7 +46,7 @@ function buildCtx() {
   }
   em.fork = jest.fn(() => em)
   const container = createContainer({ injectionMode: InjectionMode.PROXY })
-  container.register({ em: asValue(em) })
+  container.register({ em: asValue(em), dataEngine: asValue({ markOrmEntityChange: jest.fn() }) })
   const ctx: CommandRuntimeContext = {
     container,
     auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID } as CommandRuntimeContext['auth'],
@@ -55,7 +54,7 @@ function buildCtx() {
     selectedOrganizationId: ORG_ID,
     organizationIds: [ORG_ID],
   }
-  return { ctx, created }
+  return { ctx, created, em }
 }
 
 const legacyLine = {
@@ -132,10 +131,10 @@ describe('credit memo and invoice delete undo with legacy line snapshots', () =>
     expect(lines[0]).toMatchObject({ id: legacyLine.id, kind: 'product', serviceId: null })
   })
 
-  it('restores invoice lines without serviceId with a null service reference', async () => {
+  it('restores the retained invoice when its snapshot omits line service IDs', async () => {
     const handler = commandRegistry.get('sales.invoices.delete')
     expect(handler?.undo).toBeTruthy()
-    const { ctx, created } = buildCtx()
+    const { ctx, created, em } = buildCtx()
     const before = {
       invoice: {
         ...documentTotals,
@@ -149,14 +148,24 @@ describe('credit memo and invoice delete undo with legacy line snapshots', () =>
       lines: [{ ...legacyLine, kind: 'product' }],
     }
 
+    const retained = { ...before.invoice, deletedAt: new Date(), lines: [{ ...legacyLine, serviceId: null }] }
+    em.findOneOrFail = jest.fn().mockResolvedValue(retained)
+
     await handler!.undo!({
       input: { id: before.invoice.id, organizationId: ORG_ID, tenantId: TENANT_ID },
       ctx,
       logEntry: { commandPayload: { undo: { before } } },
     })
 
-    const lines = created.filter((entry) => entry.entity === 'SalesInvoiceLine').map((entry) => entry.data)
-    expect(lines).toHaveLength(1)
-    expect(lines[0]).toMatchObject({ id: legacyLine.id, kind: 'product', serviceId: null })
+    expect(em.findOneOrFail).toHaveBeenCalledWith(expect.anything(), {
+      id: before.invoice.id,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      deletedAt: { $ne: null },
+    })
+    expect(retained.deletedAt).toBeNull()
+    expect(retained.lines).toEqual([{ ...legacyLine, serviceId: null }])
+    expect(created).toHaveLength(0)
+    expect(em.flush).toHaveBeenCalled()
   })
 })
