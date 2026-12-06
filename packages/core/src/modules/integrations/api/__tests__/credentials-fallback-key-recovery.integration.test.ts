@@ -2,9 +2,11 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { decryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   clearRegisteredIntegrations,
   registerIntegrations,
@@ -55,6 +57,7 @@ const VAULT_ENV_NAMES = ['VAULT_ADDR', 'VAULT_TOKEN', 'VAULT_REQUEST_TIMEOUT_MS'
 const BEFORE_OUTAGE_ID = 'zz_recovery_before_outage'
 const DURING_OUTAGE_ID = 'zz_recovery_during_outage'
 const OTHER_KEY_ID = 'zz_recovery_other_key'
+const PROCESS_KEY_ID = 'zz_recovery_process_key'
 
 const credentialsSchema: IntegrationDefinition['credentials'] = {
   fields: [
@@ -160,19 +163,38 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
     if (!derived) throw new Error('[internal] derived key fixture missing')
     derivedKey = derived.key
     clearRegisteredIntegrations()
-    registerIntegrations([BEFORE_OUTAGE_ID, DURING_OUTAGE_ID, OTHER_KEY_ID].map((id) => ({
+    registerIntegrations([BEFORE_OUTAGE_ID, DURING_OUTAGE_ID, OTHER_KEY_ID, PROCESS_KEY_ID].map((id) => ({
       id,
       title: id,
       credentials: credentialsSchema,
     })))
     mockGetAuthFromRequest.mockResolvedValue({ sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId } as never)
-    mockCreateRequestContainer.mockImplementation(async () => ({
+    mockCreateRequestContainer.mockImplementation(appProcessContainer)
+  }, 120_000)
+
+  async function appProcessContainer() {
+    return {
       resolve: (key: string) => {
         if (key === 'integrationCredentialsService') return createCredentialsService(fork(), harness().encryption)
         throw new Error(`[internal] unexpected resolve(${key})`)
       },
-    }) as never)
-  }, 120_000)
+    } as never
+  }
+
+  /** The default runtime: `bootstrap()` per request builds a new `KmsService` and a new encryption service. */
+  async function perRequestKmsContainer() {
+    const requestEm = fork()
+    const requestService = new TenantDataEncryptionService(requestEm, {
+      kms: actualKms.createKmsService(),
+      defaultEncryptionMaps: [],
+    })
+    return {
+      resolve: (key: string) => {
+        if (key === 'integrationCredentialsService') return createCredentialsService(requestEm, requestService)
+        throw new Error(`[internal] unexpected resolve(${key})`)
+      },
+    } as never
+  }
 
   afterAll(async () => {
     clearRegisteredIntegrations()
@@ -196,8 +218,7 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
     expect(await storedSealing(DURING_OUTAGE_ID)).toEqual({ outer: 'derived', envelope: 'derived' })
 
     const vaultSealedBefore = await readStoredColumn(BEFORE_OUTAGE_ID)
-    const outageRead = await getCredentials(BEFORE_OUTAGE_ID)
-    expect(outageRead.status).toBe(503)
+    await expect(getCredentials(BEFORE_OUTAGE_ID)).rejects.toBeInstanceOf(EncryptionUnavailableError)
     expect(await readStoredColumn(BEFORE_OUTAGE_ID)).toBe(vaultSealedBefore)
 
     fakeVault().setMode('up')
@@ -223,7 +244,8 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
   it('with the Vault key in hand, loads the form empty for a blob no key opens, refuses a masked merge and saves a full replacement', async () => {
     startAppProcess()
     const otherKeyKms = createTestKms({ deks: new Map([[scope.tenantId, generateDek()]]) })
-    await createCredentialsService(fork(), harness().encryption, { kms: otherKeyKms })
+    const mapInvalidatorOnly = { invalidateMap: harness().encryption.invalidateMap.bind(harness().encryption) }
+    await createCredentialsService(fork(), mapInvalidatorOnly, { kms: otherKeyKms })
       .save(OTHER_KEY_ID, { apiUrl: 'https://other.example', apiKey: 'other-secret' }, scope)
     expect((await storedSealing(OTHER_KEY_ID)).envelope).toBe('other')
     const unreadable = await readStoredColumn(OTHER_KEY_ID)
@@ -244,5 +266,28 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
     expect(await storedSealing(OTHER_KEY_ID)).toEqual({ outer: 'vault', envelope: 'vault' })
     await expect(createCredentialsService(fork(), harness().encryption).getRaw(OTHER_KEY_ID, scope))
       .resolves.toEqual({ apiUrl: 'https://other.example', apiKey: 'retyped-secret' })
+  }, CASE_TIMEOUT_MS)
+
+  it('saves during a Vault outage with the Vault key the process already holds, with a new KmsService per request (D55)', async () => {
+    startAppProcess()
+    mockCreateRequestContainer.mockImplementation(perRequestKmsContainer)
+    try {
+      expect((await putCredentials(PROCESS_KEY_ID, { apiUrl: 'https://warm.example', apiKey: 'warm-secret' })).status).toBe(200)
+      expect((await storedSealing(PROCESS_KEY_ID)).envelope).toBe('vault')
+
+      fakeVault().setMode('hang')
+      const vaultRequestsBeforeSave = fakeVault().requestCount()
+      const outageRequest = await createRequestContainer()
+      const outageService = outageRequest.resolve('integrationCredentialsService') as ReturnType<typeof createCredentialsService>
+      await outageService.save(PROCESS_KEY_ID, { apiUrl: 'https://outage.example', apiKey: 'outage-secret' }, scope)
+
+      expect(fakeVault().requestCount()).toBe(vaultRequestsBeforeSave)
+      expect((await storedSealing(PROCESS_KEY_ID)).envelope).toBe('vault')
+    } finally {
+      fakeVault().setMode('up')
+      mockCreateRequestContainer.mockImplementation(appProcessContainer)
+    }
+    await expect(createCredentialsService(fork(), harness().encryption).getRaw(PROCESS_KEY_ID, scope))
+      .resolves.toEqual({ apiUrl: 'https://outage.example', apiKey: 'outage-secret' })
   }, CASE_TIMEOUT_MS)
 })

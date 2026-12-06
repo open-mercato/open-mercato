@@ -115,7 +115,7 @@ Ship `@open-mercato/channel-ms365` as a provider package that:
 | D3 | **Raw MIME in both directions** | `GET /messages/{id}/$value` and draft-from-MIME let the provider reuse `normalizeMimeInbound`, `assembleRfc2822`, `mailparser`, header sanitisation, and the contact-resolution path shared with Gmail and IMAP. No Graph-JSON-to-hub mapping layer to maintain. |
 | D4 | **Draft-from-MIME + `/send` instead of `/me/sendMail`** | `sendMail` returns `202` with no body, so the `internetMessageId` Exchange actually stamps is unknown and may differ from the one we generate. Creating the draft first returns the authoritative `internetMessageId` and `conversationId`, which become `externalMessageId` / `conversationId` on the send result. One extra request per send is acceptable for a CRM send volume. |
 | D5 | **Immutable IDs** | Every Graph call sends `Prefer: IdType="ImmutableId"`. Default Graph message ids change when a message moves folders, which would break `deleteMessage` and metadata lookups. |
-| D6 | **`receivedDateTime` watermark next to the delta link** | The persisted watermark is the floor for a bootstrap or a re-sync after `410`, so mail received while a delta token was dead is not lost. It is not an ingest filter: incremental pages have no client-side cutoff, because mail moved into the Inbox keeps its original `receivedDateTime` and would be lost for good. Two different dates are in play: the Graph baseline filter (`receivedDateTime ge {floor}`), fixed when the delta starts and applied by Graph to every page, and the watermark, the latest `receivedDateTime` seen, which is only used when the next delta starts. Delta also reports flag updates on existing mail, so each costs one `$value` fetch before the hub dedups it. |
+| D6 | **`receivedDateTime` watermark next to the delta link** | The watermark is seeded at connect (2 minutes before it) and is the floor for a bootstrap or a re-sync after `410`, so mail received before a late first poll or mail received while a delta token was dead is not lost. It is not an ingest filter: incremental pages have no client-side cutoff, because mail moved into the Inbox keeps its original `receivedDateTime` and would be lost for good. Two different dates are in play: the Graph baseline filter (`receivedDateTime ge {floor}`), fixed when the delta starts and applied by Graph to every page, and the watermark, the latest `receivedDateTime` seen, which is only used when the next delta starts. Delta also reports flag updates on existing mail, so each costs one `$value` fetch before the hub dedups it. |
 | D7 | **Confidential client with client secret, plus PKCE** | Matches the Gmail pattern (secret stored encrypted at tenant scope). PKCE is cheap, supported by Entra, and hardens the code exchange. Certificates are out of scope. |
 | D8 | **`tenantId` field defaults to `organizations`** | Personal Microsoft accounts (Outlook.com, Hotmail) are **not** accepted by default: `organizations` restricts consent to work/school accounts in any Entra directory. Admins pin a directory (tenant) GUID to allow only their own directory, or set `common` to also accept personal accounts (Outlook.com uses the same Graph mail API, so the adapter works unchanged). The value is only used to build the authority URL. |
 | D9 | **Phase 1 polling only** | Push (Graph change notifications) requires a provider-owned webhook route with the validation-token handshake, subscription renewal (≤ 3 days lifetime), and generalising three `provider === 'gmail'` hardcodes in the hub. Kept in phase 2 to keep phase 1 core-change-free. |
@@ -201,17 +201,20 @@ All Graph requests carry `Authorization: Bearer`, `Prefer: IdType="ImmutableId"`
 ```
                        channelState
   ┌──────────────────────────────────────────────────────────────────────┐
-  │ (empty)            → BOOTSTRAP                                        │
+  │ no link            → BOOTSTRAP                                        │
   │ nextLink           → CONTINUE (mid-drain page)                        │
   │ deltaLink          → INCREMENTAL                                      │
   └──────────────────────────────────────────────────────────────────────┘
 
-BOOTSTRAP
-  floor := now - 2 min                                // BOOTSTRAP_OVERLAP_MS
+CONNECT (exchangeOAuthCode)
+  initialChannelState := { receivedWatermark: now - 2 min }   // BOOTSTRAP_OVERLAP_MS
+  the hub stores it only when the channel has no channelState
+
+BOOTSTRAP (no deltaLink and no nextLink)
+  floor := receivedWatermark ?? now - 2 min
   GET /me/mailFolders/inbox/messages/delta
       ?$select=id,internetMessageId,receivedDateTime,isDraft,conversationId
-      &$filter=receivedDateTime ge {floor}
-  state := { receivedWatermark: floor }
+  state := { deltaFloor: floor, receivedWatermark: floor }
   the first page is ingested like any other page (INCREMENTAL / CONTINUE below);
   further initial pages resume through nextLink on the following ticks
 
@@ -220,6 +223,11 @@ BOOTSTRAP
   change page (it never changes again). Filtering from `now - 2 min` and
   ingesting those pages closes the race; the price is importing at most two
   minutes of already-present mail on connect (the hub dedups by message id).
+  The floor is fixed at connect, so a first poll that runs late or fails and
+  retries still picks up everything received since the connect.
+  The delta query omits $filter to avoid Graph’s 5,000-message cap. The adapter
+  applies the fixed floor before downloading MIME on every page. Bootstrap and
+  token recovery can traverse the full Inbox metadata over multiple polls.
   Beyond that window there is deliberately no back-fill on connect (Gmail
   parity); operators use Import history.
 
@@ -227,16 +235,14 @@ INCREMENTAL / CONTINUE
   GET {deltaLink | nextLink}
   for each item:
      skip if "@removed" | isDraft
-     (only the first BOOTSTRAP / re-sync page also skips receivedDateTime < floor;
-      incremental pages get no client-side cutoff — Graph already applies the
-      baseline's `receivedDateTime ge` filter, and a cutoff would drop mail moved
-      into the Inbox later with its original timestamp)
+     skip when receivedDateTime is known and predates deltaFloor
+     (legacy links already carry their original filter in the Graph token)
      GET /me/messages/{id}/$value  → raw MIME
      normalize → NormalizedInboundMessage (channelMetadata: graphMessageId, conversationId)
   on page success:
      if @odata.nextLink  → state := { ...state, nextLink, deltaLink,
                                       pendingWatermark: max(pending, seen) }   ; hasMore: true
-     if @odata.deltaLink → state := { deltaLink, nextLink: undefined,
+     if @odata.deltaLink → state := { deltaLink, deltaFloor, nextLink: undefined,
                                       receivedWatermark: max(prev, pending, seen) }
   on transient $value failure (hardFailed):
      state pinned (same link re-read on the next scheduled poll), hasMore: false
@@ -245,12 +251,12 @@ INCREMENTAL / CONTINUE
 Invariants (carried over from the Gmail L3 rule in the reliability spec):
 
 - The stored link only advances **after every message of the page was normalized**. A transient
-  failure mid-page throws; the hub keeps the previous `channelState` and re-fetches the same page
-  next tick. Hub-level dedup on `(channel_id, external_message_id)` makes the replay idempotent.
+  failure mid-page keeps the current cursor and returns the already normalized messages.
+  The next poll re-fetches the same page. Hub-level dedup on `(channel_id, external_message_id)` makes the replay idempotent.
 - A `$value` fetch that returns `404` (message deleted between delta and fetch) is skipped, not
   fatal.
 - `410 Gone` (`syncStateNotFound`, `resyncRequired`, `syncStateInvalid`) ⇒ re-bootstrap with
-  `$filter=receivedDateTime ge {receivedWatermark}` (same ingest path as the first connect) so
+  a new unfiltered delta sequence with `deltaFloor = receivedWatermark` so
   mail received while the token was dead is still picked up. The watermark is never moved
   backwards.
 - **Retry policy**: only `GET`/`DELETE` are retried (429/5xx/timeouts, bounded, `Retry-After`
@@ -267,7 +273,7 @@ Invariants (carried over from the Gmail L3 rule in the reliability spec):
 
 Known limitation (documented in the user guide): a message *moved* into the Inbox whose
 `receivedDateTime` predates the current delta's baseline filter (connect time, or the floor of the
-last re-sync) is not reported by Graph, so polling does not ingest it. `importHistory` covers it.
+last re-sync) is skipped before MIME download. `importHistory` covers it.
 A message moved in that is older than the watermark but newer than the baseline filter is ingested.
 
 ### Historical import (`importHistory`)
@@ -441,7 +447,9 @@ export const ms365ChannelStateSchema = z.object({
   deltaLink: z.string().optional(),
   /** Opaque Graph next link — present only while a multi-page drain is in progress. */
   nextLink: z.string().optional(),
-  /** ISO receivedDateTime; floor for the next bootstrap / re-sync after 410, not an ingest filter. */
+  /** Fixed lower timestamp bound for the current unfiltered delta sequence. */
+  deltaFloor: z.string().datetime().optional(),
+  /** ISO receivedDateTime; floor for the next bootstrap / re-sync after 410. */
   receivedWatermark: z.string().datetime().optional(),
   /** Highest receivedDateTime seen mid-drain; promoted to receivedWatermark at the deltaLink. */
   pendingWatermark: z.string().datetime().optional(),
@@ -616,7 +624,11 @@ Unit coverage at implementation time: 7 suites, 76 tests, all green (`yarn works
 
 ---
 
-## Backward compatibility
+## Migration & Backward Compatibility
+
+- The optional `deltaFloor` is written when bootstrapping a new Graph cursor. Existing
+  delta and continuation links remain readable and retain their original Graph filter
+  until token recovery starts a new sequence. No database migration is needed.
 
 - **Additive only.** New package, new provider key `ms365`, new module id, new ACL features, new DI
   keys, new widget id, new i18n keys, optional new env vars. No existing event ids, API routes, DB
@@ -693,6 +705,16 @@ None block implementation; defaults apply unless the maintainer objects in revie
 ---
 
 ## Changelog
+
+### 2026-12-05 — Connect-time watermark (#11718)
+
+- `exchangeOAuthCode` returns `initialChannelState.receivedWatermark`, so a first poll that runs
+  late no longer skips mail received after the connect. `ExchangeOAuthCodeResult` gains the optional
+  `initialChannelState` field. Channels connected before this change and never polled keep no seed.
+- Bootstrap and recovery drain unfiltered Graph delta pages and apply a fixed local cutoff before MIME
+  fetch. Existing cursors retain their original Graph filter until re-bootstrap. Adapter coverage
+  exercises continuation and MIME retry. The PostgreSQL callback test exercises the hub's persisted
+  watermark, delayed poll, retry, and reconnect with a fake provider.
 
 ### 2026-09-04 — Initial draft
 

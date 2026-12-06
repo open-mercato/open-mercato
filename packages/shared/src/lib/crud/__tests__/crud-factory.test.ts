@@ -1695,6 +1695,17 @@ describe('CRUD Factory', () => {
     expect(mockDataEngine.emitOrmEntityEvent).not.toHaveBeenCalled()
   })
 
+  it('returns a retryable 503 when the pg pool times out acquiring a connection', async () => {
+    setRecordCustomFields.mockImplementationOnce(async () => {
+      throw new Error('timeout exceeded when trying to connect')
+    })
+    const res = await route.POST(new Request('http://x/api/example/todos', { method: 'POST', body: JSON.stringify({ title: 'Pool timeout', is_done: true, cf_priority: 3 }), headers: { 'content-type': 'application/json' } }))
+    expect(res.status).toBe(503)
+    expect(res.headers.get('Retry-After')).toBe('2')
+    const body = await res.json()
+    expect(body.code).toBe('DATABASE_UNAVAILABLE')
+  })
+
   it('echoes an inbound x-request-id on the 503 transient-DB response', async () => {
     setRecordCustomFields.mockImplementationOnce(async () => {
       throw Object.assign(new Error('sorry, too many clients already'), { code: '53300' })
@@ -2345,6 +2356,20 @@ describe('CRUD Factory', () => {
       error: 'A conflicting record already exists.',
       conflictingId: 'todo-9',
     })
+  })
+
+  it('POST command route forwards CrudHttpError headers such as Retry-After on a 503', async () => {
+    commandBus.execute.mockRejectedValue(
+      new CrudHttpError(503, { error: 'api.errors.serviceUnavailable', code: 'ENCRYPTION_UNAVAILABLE' }, {
+        headers: { 'Retry-After': '30' },
+      }),
+    )
+
+    const res = await postInterceptorErrorRequest(interceptorErrorRoute())
+
+    expect(res.status).toBe(503)
+    expect(res.headers.get('Retry-After')).toBe('30')
+    await expect(res.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
   })
 
   // `translateZodIssues` (factory.ts) is the opt-in mechanism that routes a `.refine()`/

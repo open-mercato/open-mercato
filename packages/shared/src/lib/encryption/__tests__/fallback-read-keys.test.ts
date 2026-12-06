@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionErrorCode } from '../aes'
 import { decryptCustomEntityDocument, encryptCustomEntityDocument, type CustomEntityDocumentField } from '../customEntityDoc'
 import { decryptCustomFieldValue } from '../customFieldValues'
+import { EncryptionUnavailableError } from '../encryptionUnavailableError'
 import { createLogger } from '../../logger'
 import { registerTelemetryErrorReporter } from '../../telemetry/runtime'
 import { registerEntityIds } from '../entityIds'
@@ -212,7 +213,7 @@ describe('reads of values sealed with the env fallback key while Vault is config
     expect((await service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).secret).toBe(foreign)
   })
 
-  it('warns and reports without key material, keeping the stored value, when listing the other read keys fails', async () => {
+  it('answers EncryptionUnavailableError, warning and reporting without key material, when listing the other read keys fails (D32)', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     const tenantId = 'fallback-read-list-failure'
     const lookupError = new Error('vault unreachable')
@@ -230,7 +231,8 @@ describe('reads of values sealed with the env fallback key while Vault is config
     const foreign = encryptWithAesGcm('other key', unrelatedKey).value
 
     try {
-      expect((await service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).secret).toBe(foreign)
+      await expect(service.decryptEntityPayload(entityId, { secret: foreign }, tenantId))
+        .rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' }, cause: lookupError })
     } finally {
       unregister()
     }
@@ -319,12 +321,14 @@ describe('read keys while Vault hangs, across services that each build their own
 
     for (let request = 0; request < 3; request += 1) {
       const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
-      const values = await Promise.all(
+      const values = await Promise.allSettled(
         Array.from({ length: 5 }, () => decryptCustomFieldValue(vaultSealed, tenantId, service, undefined, { kind: 'text' })),
       )
-      expect(values).toEqual(Array(5).fill(vaultSealed))
-      const entity = await service.decryptEntityPayload(entityId, { secret: vaultSealed, note: outageSealed }, tenantId)
-      expect(entity).toEqual({ secret: vaultSealed, note: 'sealed during the outage' })
+      expect(values.every((value) => value.status === 'rejected' && value.reason instanceof EncryptionUnavailableError)).toBe(true)
+      await expect(service.decryptEntityPayload(entityId, { secret: vaultSealed, note: outageSealed }, tenantId))
+        .rejects.toBeInstanceOf(EncryptionUnavailableError)
+      const entity = await service.decryptEntityPayload(entityId, { note: outageSealed }, tenantId)
+      expect(entity).toEqual({ note: 'sealed during the outage' })
     }
 
     expect(fetchMock.mock.calls.length - probesAfterKeyLookup).toBeLessThanOrEqual(1)
@@ -341,7 +345,8 @@ describe('read keys while Vault hangs, across services that each build their own
     const outageSealed = encryptWithAesGcm('sealed during the outage', derived).value
 
     const duringOutage = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
-    expect(await duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId)).toEqual({ secret: vaultSealed })
+    await expect(duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
 
     paused = false
     duringOutage.invalidateDek(tenantId)
@@ -363,7 +368,8 @@ describe('read keys while Vault hangs, across services that each build their own
     const outageSealed = encryptWithAesGcm('sealed during the outage', derived).value
 
     const duringOutage = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
-    expect(await duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId)).toEqual({ secret: vaultSealed })
+    await expect(duringOutage.decryptEntityPayload(entityId, { secret: vaultSealed }, tenantId))
+      .rejects.toBeInstanceOf(EncryptionUnavailableError)
     expect((await duringOutage.getDek(tenantId))?.key).toBe(derived)
 
     paused = false
@@ -449,7 +455,7 @@ describe('read keys of pinned providers and reads during a Vault-only outage (Ph
     expect((await rotation.getReadDeks(tenantId)).map((dek) => dek.key)).toEqual([unrelatedKey])
   })
 
-  it('leaves an ORM load as stored on an unhealthy Vault-only instance, also for a tenant with a cached key', async () => {
+  it('decrypts an ORM load for a tenant with a cached key on an unhealthy Vault-only instance (Step 13)', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     process.env.VAULT_ADDR = 'http://vault.test'
     process.env.VAULT_TOKEN = 'token'
@@ -479,6 +485,6 @@ describe('read keys of pinned providers and reads during a Vault-only outage (Ph
 
     await subscriber.onLoad({ entity, meta, em } as never)
 
-    expect(entity.secret).toBe(sealed)
+    expect(entity.secret).toBe('stored while healthy')
   })
 })

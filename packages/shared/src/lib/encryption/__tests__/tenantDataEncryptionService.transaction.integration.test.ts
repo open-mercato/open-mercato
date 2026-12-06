@@ -85,7 +85,7 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
     }
   })
 
-  it('batches diagnostic policies in one real scoped statement while the KMS is unhealthy', async () => {
+  it.each(['scope', 'batch'] as const)('isolates diagnostic policies in one real %s query while the KMS is unhealthy', async (queryKind) => {
     if (!orm) throw new Error('[internal] PostgreSQL ORM was not initialized')
     const primaryEntity = `test:batch_${randomUUID().replaceAll('-', '')}`
     const secondEntity = `test:batch_${randomUUID().replaceAll('-', '')}`
@@ -109,15 +109,19 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
           [randomUUID(), entity, tenant, organization, JSON.stringify([{ field }])],
         )
       }
+      const options = { ignoreRuntimeHealth: true, em: queryKind === 'scope' ? em : undefined }
       const execute = jest.spyOn(em, 'execute')
       try {
-        const fields = await diagnosticService.getEncryptedFieldNamesBatch([primaryEntity, secondEntity], tenantId, null, { ignoreRuntimeHealth: true })
+        const fields = await diagnosticService.getEncryptedFieldNamesBatch([primaryEntity, secondEntity], tenantId, null, options)
         expect(fields.get(primaryEntity)).toEqual(expect.arrayContaining(['tenant', 'organization', 'other_organization']))
         expect(fields.get(primaryEntity)).toHaveLength(3)
         expect(fields.get(secondEntity)).toEqual(['second_global'])
         expect(execute).toHaveBeenCalledTimes(1)
+        const sql = String(execute.mock.calls[0][0])
+        if (queryKind === 'scope') expect(sql).toMatch(/limit 1001/i)
+        else expect(sql).toMatch(/where entity_id in/i)
         execute.mockClear()
-        const scoped = await diagnosticService.getEncryptedFieldNamesBatch([primaryEntity, secondEntity], tenantId, organizationId, { ignoreRuntimeHealth: true })
+        const scoped = await diagnosticService.getEncryptedFieldNamesBatch([primaryEntity, secondEntity], tenantId, organizationId, options)
         expect(scoped.get(primaryEntity)).toEqual(['organization'])
         expect(scoped.get(secondEntity)).toEqual(['second_global'])
         expect(execute).toHaveBeenCalledTimes(1)

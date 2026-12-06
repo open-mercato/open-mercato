@@ -11,7 +11,7 @@ import {
   TenantDataEncryptionService,
   parseDecryptedFieldValue,
 } from '../tenantDataEncryptionService'
-import { forgetEncryptionPolicyMemo } from '../policyMemo'
+import { forgetEncryptionPolicyMemo, getEncryptionPolicyMemo } from '../policyMemo'
 import { runInOwnedRequestScope } from '../../di/request-scope'
 import { createEncryptionMapsExecutor, parseEncryptionMapRead, selectEncryptionMapRows } from './fixtures/encryptionMapsTable'
 
@@ -538,7 +538,7 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
     expect(fields.get('test:first')).toEqual(['tenant', 'duplicate', 'org_a', 'org_b'])
     expect(fields.get('test:second')).toEqual(['second_global'])
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(parseEncryptionMapRead(execute.mock.calls[0][0], execute.mock.calls[0][1])).toMatchObject({ kind: 'scope', tenantId: 'batch-tenant', allOrganizations: true })
+    expect(parseEncryptionMapRead(execute.mock.calls[0][0], execute.mock.calls[0][1])).toMatchObject({ kind: 'batch', tenantId: 'batch-tenant', allOrganizations: true })
     for (const [entityId, expected] of fields) {
       expect(await service.getEncryptedFieldNames(entityId, 'batch-tenant', null, options)).toEqual(expected)
     }
@@ -547,7 +547,7 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
     expect(scoped.get('test:first')).toEqual(['org_a'])
     expect(scoped.get('test:second')).toEqual(['second_global'])
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(parseEncryptionMapRead(execute.mock.calls[0][0], execute.mock.calls[0][1])).toMatchObject({ kind: 'scope', tenantId: 'batch-tenant', organizationId: 'org-a' })
+    expect(parseEncryptionMapRead(execute.mock.calls[0][0], execute.mock.calls[0][1])).toMatchObject({ kind: 'batch', tenantId: 'batch-tenant', organizationId: 'org-a' })
     expect(kms.getTenantDek).not.toHaveBeenCalled()
     expect(kms.createTenantDek).not.toHaveBeenCalled()
   })
@@ -754,7 +754,7 @@ describe('TenantDataEncryptionService.getEncryptedFieldNames', () => {
     expect(execute).toHaveBeenCalledTimes(1)
     expect(execute).toHaveBeenCalledWith(
       expect.stringContaining('tenant_id is null and organization_id is null'),
-      ['tenant-all'],
+      [entityId, 'tenant-all'],
     )
   })
 
@@ -775,7 +775,7 @@ describe('TenantDataEncryptionService.getEncryptedFieldNames', () => {
     table = table.filter((row) => row.tenant_id !== 'tenant-1')
     await expect(service.getEncryptedFieldNames(entityId, 'tenant-1', 'org-1')).resolves.toEqual(['global'])
     expect(execute).toHaveBeenCalledTimes(3)
-    for (const [, params] of execute.mock.calls) expect(params).toEqual(['tenant-1', 'org-1'])
+    for (const [, params] of execute.mock.calls) expect(params).toEqual([entityId, 'tenant-1', 'org-1'])
   })
 
   it('fails closed when the EntityManager cannot execute SQL', async () => {
@@ -911,6 +911,16 @@ describe('TenantDataEncryptionService per-unit-of-work policy memo', () => {
       [tenantId, organizationId],
       [tenantId],
     ])
+  })
+
+  it('exposes only resolved policies in the public unit-of-work memo', async () => {
+    const entityId = 'test:public_memo'
+    const { service, execute } = makeService(entityId, { rows: [] })
+    const em = makeUnitOfWork(execute)
+    await service.getEncryptedFieldNames(entityId, tenantId, organizationId, { em })
+    const policies = await Promise.all(getEncryptionPolicyMemo(em).values())
+    expect(policies).toHaveLength(1)
+    expect(policies[0].fields).toEqual([expect.objectContaining({ field: 'secret' })])
   })
 
   it('keeps memos of different EntityManagers and transactions independent', async () => {
@@ -1426,6 +1436,27 @@ describe('TenantDataEncryptionService request-scoped policy memo (#8990)', () =>
     expect(execute).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['canonical', 'batch'] as const)('expires a late %s lookup with the original scope snapshot', async (lookup) => {
+    process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = '1000'
+    const entityId = 'test:late_entity'
+    const { service, execute, table } = makeService(entityId)
+    let now = 1_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+
+    await runInOwnedRequestScope(async () => {
+      await service.getEncryptedFieldNames('test:first_entity', tenantId, organizationId)
+      now += 999
+      const fields = lookup === 'canonical'
+        ? await service.getEncryptedFieldNames(entityId, tenantId, organizationId)
+        : (await service.getEncryptedFieldNamesBatch([entityId], tenantId, organizationId)).get(entityId)
+      expect(fields).toEqual(['secret'])
+      table.rows[0].fields_json = [{ field: 'rotated' }]
+      now += 2
+      await expect(service.getEncryptedFieldNames(entityId, tenantId, organizationId)).resolves.toEqual(['rotated'])
+      expect(execute).toHaveBeenCalledTimes(2)
+    })
+  })
+
   it('keeps per-EntityManager behaviour when OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS=0', async () => {
     process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = '0'
     const entityId = 'test:request_memo_disabled'
@@ -1515,7 +1546,8 @@ describe('TenantDataEncryptionService reads each map scope once per request', ()
     for (const entityId of ['test:first', 'test:second', 'test:third']) {
       for (const scope of [organizationId, null]) {
         const perEntity = setup(rows)
-        expected.set(`${entityId}:${scope}`, await perEntity.service.getEncryptedFieldNames(entityId, tenantId, scope, { em: perEntity.em }))
+        expected.set(`${entityId}:${scope}`, await perEntity.service.getEncryptedFieldNames(entityId, tenantId, scope))
+        expect(perEntity.reads().map((read) => read.kind)).toEqual(['entity'])
       }
     }
 

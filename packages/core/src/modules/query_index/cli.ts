@@ -5,8 +5,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import { decryptIndexDocForSearch, encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
-import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { createTokenDocDecryptor } from './lib/decrypt-for-tokens'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 
 type ProgressBarHandle = {
@@ -24,7 +24,6 @@ import {
   type AnyRow,
 } from './lib/batch'
 import { createSearchTokenGateQueryEngine } from './lib/search-entity-policy'
-import { resolveCiphertextGuard } from './lib/search-tokens'
 import { reindexEntity, isTenantlessReindexTarget, DEFAULT_REINDEX_PARTITIONS } from './lib/reindexer'
 import type { ReindexJobResult } from './lib/reindexer'
 
@@ -172,6 +171,11 @@ type RebuildExecutionOptions = {
 type RebuildResult = {
   processed: number
   matched: number
+  keyUnavailable: number
+}
+
+function describeKeyUnavailable(count: number): string {
+  return count > 0 ? `; ${count} record(s) indexed without search tokens because the encryption key was unavailable (rerun after the KMS recovers)` : ''
 }
 async function rebuildEntityIndexes(options: RebuildExecutionOptions): Promise<RebuildResult> {
   const {
@@ -213,28 +217,7 @@ async function rebuildEntityIndexes(options: RebuildExecutionOptions): Promise<R
     )
   }
 
-  let decryptStatus: DecryptStatus | undefined
-  const decryptDoc = async (
-    targetEntity: string,
-    doc: Record<string, unknown>,
-    scope: { organizationId: string | null; tenantId: string | null },
-  ) => {
-    const tenantId = scope.tenantId ?? null
-    if (dekKeyCache.get(tenantId) === null) dekKeyCache.delete(tenantId)
-    const status: DecryptStatus = {}
-    decryptStatus = status
-    return await decryptIndexDocForSearch(
-      targetEntity,
-      doc,
-      { tenantId, organizationId: scope.organizationId ?? null },
-      encryption,
-      dekKeyCache,
-      undefined,
-      status,
-    )
-  }
-
-  const ciphertextGuard = () => resolveCiphertextGuard(encryption, decryptStatus)
+  const { decryptDoc, ciphertextGuard, keyUnavailableCount } = createTokenDocDecryptor(encryption, dekKeyCache)
 
   const applyFilters = <QB extends { where: (...args: any[]) => QB }>(q: QB): QB => {
     let chain = q
@@ -258,13 +241,13 @@ async function rebuildEntityIndexes(options: RebuildExecutionOptions): Promise<R
     )
       .where('id' as any, '=', recordId)
       .executeTakeFirst() as AnyRow | undefined
-    if (!row) return { processed: 0, matched: 0 }
+    if (!row) return { processed: 0, matched: 0, keyUnavailable: 0 }
     const bar = createProgressBar(progressLabel ?? `Rebuilding ${entityType}`, 1)
     const singleResult = await upsertIndexBatch(db, entityType, [row], { orgId: orgOverride, tenantId: tenantOverride }, { encryptDoc, decryptDoc, searchTokenGateQueryEngine, ciphertextGuard })
     bar.update(singleResult.written)
     bar.complete()
     assertIndexBatchWritesLanded(entityType, singleResult)
-    return { processed: singleResult.written, matched: 1 }
+    return { processed: singleResult.written, matched: 1, keyUnavailable: keyUnavailableCount() }
   }
 
   const countRow = await applyFilters(
@@ -277,7 +260,7 @@ async function rebuildEntityIndexes(options: RebuildExecutionOptions): Promise<R
   const limitValue = toPositiveInt(limit)
   const intended = limitValue !== undefined ? Math.min(matchedWithoutLimit, limitValue) : matchedWithoutLimit
   if (!Number.isFinite(intended) || intended <= 0) {
-    return { processed: 0, matched: 0 }
+    return { processed: 0, matched: 0, keyUnavailable: 0 }
   }
 
   const bar = createProgressBar(progressLabel ?? `Rebuilding ${entityType}`, intended)
@@ -319,7 +302,7 @@ async function rebuildEntityIndexes(options: RebuildExecutionOptions): Promise<R
   bar.complete()
   // After bar.complete() so the terminal is left in a sane state before we throw.
   assertIndexBatchWritesLanded(entityType, writeTotals)
-  return { processed, matched: intended }
+  return { processed, matched: intended, keyUnavailable: keyUnavailableCount() }
 }
 
 async function getColumnSet(db: Kysely<any>, tableName: string): Promise<Set<string>> {
@@ -583,7 +566,7 @@ const rebuild: ModuleCli = {
         if (result.processed === 0) {
           console.log(`No matching row found for ${entity} with id ${recordId}`)
         } else {
-          console.log(`Rebuilt index for ${entity} record ${recordId}`)
+          console.log(`Rebuilt index for ${entity} record ${recordId}${describeKeyUnavailable(result.keyUnavailable)}`)
         }
         return
       }
@@ -603,7 +586,7 @@ const rebuild: ModuleCli = {
         return
       }
 
-      console.log(`Rebuilt ${result.processed} row(s) for ${entity}${scopeLabel}`)
+      console.log(`Rebuilt ${result.processed} row(s) for ${entity}${scopeLabel}${describeKeyUnavailable(result.keyUnavailable)}`)
     } catch (error) {
       await recordIndexerError(
         { em },
@@ -658,6 +641,7 @@ const rebuildAll: ModuleCli = {
       }
 
       let totalProcessed = 0
+      let totalKeyUnavailable = 0
       for (let idx = 0; idx < entityIds.length; idx += 1) {
         const entity = entityIds[idx]!
         const tableName = resolveEntityTableName(em, entity)
@@ -704,14 +688,15 @@ const rebuildAll: ModuleCli = {
           supportsDeletedFilter: supportsDeleted,
         })
         totalProcessed += result.processed
+        totalKeyUnavailable += result.keyUnavailable
         if (result.matched === 0) {
           console.log('  -> no rows matched filters')
         } else {
-          console.log(`  -> processed ${result.processed} row(s)`)
+          console.log(`  -> processed ${result.processed} row(s)${describeKeyUnavailable(result.keyUnavailable)}`)
         }
       }
 
-      console.log(`Finished rebuilding all query indexes (processed ${totalProcessed} row(s))`)
+      console.log(`Finished rebuilding all query indexes (processed ${totalProcessed} row(s))${describeKeyUnavailable(totalKeyUnavailable)}`)
     } catch (error) {
       await recordIndexerError(
         { em },
@@ -798,7 +783,11 @@ const reindex: ModuleCli = {
             },
           },
         ).catch(() => undefined)
-        if (!skipPurge) {
+        // Stale rows are swept by `reindexEntity` after the rewrite, sparing every record it
+        // failed to rewrite. Deleting the scope up front would lose those for good: under the
+        // `reject` policy a record whose tenant key is unavailable is never rewritten (D37).
+        // Only a scope the sweep refuses has nothing to rebuild, so it is still purged here.
+        if (!skipPurge && tenantId != null && await isTenantlessReindexTarget(baseEm, entity)) {
           console.log(`Purging existing index rows for ${entity}...`)
           await purgeIndexScope(baseEm, { entityType: entity, organizationId: orgId, tenantId })
         }
@@ -946,11 +935,11 @@ const reindex: ModuleCli = {
             },
           },
         ).catch(() => undefined)
-        if (!skipPurge) {
-          console.log(`[${idx + 1}/${entityIds.length}] Purging existing index rows for ${id}...`)
-          await purgeIndexScope(baseEm, { entityType: id, organizationId: orgId, tenantId })
-        }
         if (tenantId != null && await isTenantlessReindexTarget(baseEm, id)) {
+          if (!skipPurge) {
+            console.log(`[${idx + 1}/${entityIds.length}] Purging existing index rows for ${id}...`)
+            await purgeIndexScope(baseEm, { entityType: id, organizationId: orgId, tenantId })
+          }
           console.log(`[${idx + 1}/${entityIds.length}] Skipping ${id}: its table has no tenant_id column, so it is not tenant-scoped`)
           await recordIndexerLog(
             { em: baseEm },

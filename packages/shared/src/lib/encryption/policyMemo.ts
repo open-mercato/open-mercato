@@ -9,25 +9,28 @@ export type ResolvedEncryptionPolicy = {
   organizationFields?: EncryptedFieldRule[]
 }
 
-type PolicyMemo = {
+export type EncryptionMapRows = Record<string, unknown>[]
+
+type PolicyMemo<T> = {
   generation: number
-  entries: Map<string, Promise<unknown>>
+  entries: Map<string, Promise<T>>
 }
 
-type RequestPolicyEntry = {
-  loadedAt: number
-  policy: Promise<unknown>
+type RequestPolicyGroup = {
+  openedAt: number
+  entries: Map<string, Promise<unknown>>
 }
 
 type RequestPolicyMemo = {
   generation: number
-  entries: Map<string, RequestPolicyEntry>
+  groups: Map<string, RequestPolicyGroup>
 }
 
-const policyMemos = new WeakMap<object, PolicyMemo>()
+const policyMemos = new WeakMap<object, PolicyMemo<ResolvedEncryptionPolicy>>()
+const scopeMemos = new WeakMap<object, PolicyMemo<EncryptionMapRows | null>>()
 let policyMemoGeneration = 0
 
-const REQUEST_POLICY_MEMO_SLOT = Symbol.for('open-mercato.encryption.requestPolicyMemo')
+const REQUEST_POLICY_MEMO_SLOT = Symbol.for('open-mercato.encryption.requestPolicyGroups')
 const DEFAULT_REQUEST_POLICY_MEMO_MS = 5_000
 
 function readOpenTransaction(em: EntityManager): object | null {
@@ -43,23 +46,18 @@ function resolvePolicyMemoOwners(em: EntityManager): object[] {
   return transaction ? [transaction, em] : [em]
 }
 
-function getUnitOfWorkMemo(em: EntityManager): Map<string, Promise<unknown>> {
+function getUnitOfWorkMemo<T>(em: EntityManager, memos: WeakMap<object, PolicyMemo<T>>): Map<string, Promise<T>> {
   const [owner] = resolvePolicyMemoOwners(em)
-  const existing = policyMemos.get(owner)
+  const existing = memos.get(owner)
   if (existing && existing.generation === policyMemoGeneration) return existing.entries
-  const memo: PolicyMemo = { generation: policyMemoGeneration, entries: new Map() }
-  policyMemos.set(owner, memo)
+  const memo: PolicyMemo<T> = { generation: policyMemoGeneration, entries: new Map() }
+  memos.set(owner, memo)
   return memo.entries
 }
 
-/**
- * The encryption-policy reads of one unit of work: keyed by the EntityManager's open transaction
- * when it has one, otherwise by the EntityManager itself, so the memo can never outlive either.
- * Policy entries use `encmap:` keys; the same memo also holds the per-scope map rows they are
- * resolved from, under `encmap-scope:` keys.
- */
+/** The resolved policies of an EntityManager or its open transaction. */
 export function getEncryptionPolicyMemo(em: EntityManager): Map<string, Promise<ResolvedEncryptionPolicy>> {
-  return getUnitOfWorkMemo(em) as Map<string, Promise<ResolvedEncryptionPolicy>>
+  return getUnitOfWorkMemo(em, policyMemos)
 }
 
 /** Maximum age of a request-scoped policy read; `0` turns the request memo off. */
@@ -70,17 +68,18 @@ export function resolveRequestPolicyMemoMaxAgeMs(env: NodeJS.ProcessEnv = proces
 function currentRequestPolicyMemo(): RequestPolicyMemo | null {
   const memo = getRequestScopeSlot<RequestPolicyMemo>(REQUEST_POLICY_MEMO_SLOT, () => ({
     generation: policyMemoGeneration,
-    entries: new Map(),
+    groups: new Map(),
   }))
   if (!memo) return null
   if (memo.generation !== policyMemoGeneration) {
-    memo.entries = new Map()
+    memo.groups = new Map()
     memo.generation = policyMemoGeneration
   }
   return memo
 }
 
 export type MemoizedEncryptionReadOptions = {
+  requestScopeKey?: string
   memoizeNonTransactionalEntityManager?: boolean
   /** Publish the read only once it succeeds, so concurrent callers never share a failing read. */
   cacheOnlyOnSuccess?: boolean
@@ -106,10 +105,11 @@ function rememberUntilRejected<T>(entries: Map<string, T>, key: string, entry: T
  * Map writers and every flush drop both memos (`forgetEncryptionPolicyMemo`), and an in-process
  * map invalidation retires all of them (`invalidateEncryptionPolicyMemos`).
  */
-export function resolveMemoizedEncryptionRead<T>(
+function resolveMemoizedRead<T>(
   key: string,
   em: EntityManager | undefined,
-  load: () => Promise<T>,
+  load: (memoized: boolean) => Promise<T>,
+  getMemo: (em: EntityManager) => Map<string, Promise<T>>,
   options?: MemoizedEncryptionReadOptions,
 ): Promise<T> {
   const inTransaction = em ? readOpenTransaction(em) !== null : false
@@ -117,30 +117,33 @@ export function resolveMemoizedEncryptionRead<T>(
   const requestMemo = maxAgeMs > 0 ? currentRequestPolicyMemo() : null
   if (requestMemo) {
     const now = Date.now()
-    const entries = requestMemo.entries
-    const generation = requestMemo.generation
+    const groupKey = options?.requestScopeKey ?? key
+    let group = requestMemo.groups.get(groupKey)
+    if (!group || now - group.openedAt > maxAgeMs) {
+      group = { openedAt: now, entries: new Map() }
+      requestMemo.groups.set(groupKey, group)
+    }
+    const entries = group.entries
     const cached = entries.get(key)
-    if (cached && now - cached.loadedAt <= maxAgeMs) return cached.policy as Promise<T>
-    const policy = load()
+    if (cached) return cached as Promise<T>
+    const policy = load(true)
     if (options?.cacheOnlyOnSuccess) {
       return policy.then((value) => {
-        if (requestMemo.entries === entries && generation === policyMemoGeneration && entries.get(key) === cached) {
-          entries.set(key, { loadedAt: now, policy: Promise.resolve(value) })
-        }
+        if (!entries.has(key)) entries.set(key, Promise.resolve(value))
         return value
       })
     }
-    rememberUntilRejected(entries, key, { loadedAt: now, policy }, policy)
+    rememberUntilRejected(entries, key, policy, policy)
     return policy
   }
-  if (!em || options?.memoizeNonTransactionalEntityManager === false) return load()
-  const memo = getUnitOfWorkMemo(em)
+  if (!em || options?.memoizeNonTransactionalEntityManager === false) return load(false)
+  const memo = getMemo(em)
   const pending = memo.get(key)
-  if (pending) return pending as Promise<T>
-  const policy = load()
+  if (pending) return pending
+  const policy = load(true)
   if (options?.cacheOnlyOnSuccess) {
     return policy.then((value) => {
-      if (getUnitOfWorkMemo(em) === memo && !memo.has(key)) memo.set(key, Promise.resolve(value))
+      if (getMemo(em) === memo && !memo.has(key)) memo.set(key, Promise.resolve(value))
       return value
     })
   }
@@ -148,13 +151,22 @@ export function resolveMemoizedEncryptionRead<T>(
   return policy
 }
 
+export function resolveMemoizedEncryptionScopeRows(
+  key: string,
+  em: EntityManager | undefined,
+  load: () => Promise<EncryptionMapRows | null>,
+  options?: MemoizedEncryptionReadOptions,
+): Promise<EncryptionMapRows | null> {
+  return resolveMemoizedRead(key, em, load, (owner) => getUnitOfWorkMemo(owner, scopeMemos), options)
+}
+
 export function resolveMemoizedEncryptionPolicy(
   key: string,
   em: EntityManager | undefined,
-  load: () => Promise<ResolvedEncryptionPolicy>,
+  load: (memoized: boolean) => Promise<ResolvedEncryptionPolicy>,
   options?: MemoizedEncryptionReadOptions,
 ): Promise<ResolvedEncryptionPolicy> {
-  return resolveMemoizedEncryptionRead(key, em, load, options)
+  return resolveMemoizedRead(key, em, load, getEncryptionPolicyMemo, options)
 }
 
 /** Retire every policy memo of this process; called after an encryption map is invalidated. */
@@ -170,7 +182,10 @@ export function invalidateEncryptionPolicyMemos(): void {
  */
 export function forgetEncryptionPolicyMemo(em: EntityManager | null | undefined): void {
   const requestMemo = currentRequestPolicyMemo()
-  if (requestMemo) requestMemo.entries = new Map()
+  if (requestMemo) requestMemo.groups.clear()
   if (!em) return
-  for (const owner of resolvePolicyMemoOwners(em)) policyMemos.delete(owner)
+  for (const owner of resolvePolicyMemoOwners(em)) {
+    policyMemos.delete(owner)
+    scopeMemos.delete(owner)
+  }
 }
