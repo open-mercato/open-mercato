@@ -156,6 +156,7 @@ type FakeStrategyOptions = {
   ignoreTenant?: boolean
   fail?: boolean
   partialMatch?: boolean
+  partialIds?: string[]
 }
 
 function fakeStrategy(options: FakeStrategyOptions): SearchStrategy {
@@ -189,7 +190,7 @@ function fakeStrategy(options: FakeStrategyOptions): SearchStrategy {
           recordId: product.id,
           score: product.score,
           source: options.id,
-          ...(options.partialMatch ? { partialMatch: true } : {}),
+          ...(options.partialMatch || options.partialIds?.includes(product.id) ? { partialMatch: true } : {}),
         }))
     },
   }
@@ -604,6 +605,23 @@ describe('suggestStorefrontSearch — buyer visibility', () => {
     ]
     const response = await suggest(makeContainer(), makeContext(), 'boot')
     expect(response.products.map((product) => product.id)).toEqual(['p-1'])
+  })
+
+  it('decides full or partial after hiding sold-out products, so a hidden full match keeps the partial ones (#11484)', async () => {
+    products = [
+      { id: 'p-1', title: 'Boot sold out', sku: 'B-1', categoryIds: [], score: 2, hideWhenOutOfStock: true },
+      { id: 'p-2', title: 'Boot', sku: 'B-2', categoryIds: [], score: 1 },
+      { id: 'p-3', title: 'Boots', sku: 'B-3', categoryIds: [], score: 1 },
+    ]
+    const hiddenFull = fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true, partialIds: ['p-2', 'p-3'] })
+    const partialOnly = await suggest(makeContainer(searchRegistry({ strategies: [hiddenFull] })), makeContext(), 'boot')
+    expect(partialOnly.products.map((product) => product.id).sort()).toEqual(['p-2', 'p-3'])
+    expect(partialOnly.partialMatch).toBe(true)
+
+    const visibleFull = fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true, partialIds: ['p-3'] })
+    const fullOnly = await suggest(makeContainer(searchRegistry({ strategies: [visibleFull] })), makeContext(), 'boot')
+    expect(fullOnly.products.map((product) => product.id)).toEqual(['p-2'])
+    expect(fullOnly.partialMatch).toBe(false)
   })
 
   it('never returns another tenant\'s product, even when a backend ranks it', async () => {

@@ -62,18 +62,21 @@ describe('TokenSearchStrategy query hashes (#11484)', () => {
     expect(havings).toEqual([])
   })
 
-  it('returns only the records holding every word when any exist', async () => {
+  it('returns full matches unflagged and flags the partial ones after them, leaving the choice to the caller', async () => {
     const { db, wheres } = createMockDb([row('both-1', 2), row('both-2', 2), row('elar-only', 1)])
 
     const results = await new TokenSearchStrategy(db as never).search('Elar Dell', { tenantId: 'tenant-1' })
 
     expect(hashPredicate(wheres)).toEqual([hashToken('elar', config), hashToken('dell', config)])
-    expect(results.map((result) => result.recordId)).toEqual(['both-1', 'both-2'])
-    expect(results.every((result) => result.partialMatch === undefined)).toBe(true)
-    expect(results.map((result) => result.score)).toEqual([1, 1])
+    expect(results.map((result) => [result.recordId, result.partialMatch === true])).toEqual([
+      ['both-1', false],
+      ['both-2', false],
+      ['elar-only', true],
+    ])
+    expect(results.map((result) => result.score)).toEqual([1, 1, 0.5])
   })
 
-  it('falls back to partial matches, flagged, when no record holds every word', async () => {
+  it('flags every row when no record holds every word', async () => {
     const { db } = createMockDb([row('elar-1', 1), row('elar-2', 1)])
 
     const results = await new TokenSearchStrategy(db as never).search('Elar Dlel', { tenantId: 'tenant-1' })
@@ -114,8 +117,10 @@ describe('TokenSearchStrategy query hashes (#11484)', () => {
 
     const results = await new TokenSearchStrategy(db as never, { minMatchRatio: 0.5 }).search('alpha beta gamma', { tenantId: 'tenant-1' })
 
-    expect(results.map((result) => result.recordId)).toEqual(['two-of-three'])
-    expect(results[0].partialMatch).toBeUndefined()
+    expect(results.map((result) => [result.recordId, result.partialMatch === true])).toEqual([
+      ['two-of-three', false],
+      ['one-of-three', true],
+    ])
   })
 
   it(`looks up at most ${DEFAULT_SEARCH_MAX_QUERY_TERMS} words by default`, async () => {

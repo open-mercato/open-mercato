@@ -5,6 +5,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { sanitizeSearchTerm } from '@open-mercato/shared/lib/query/sanitizeSearchTerm'
 import { SortDir, type QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
 import { tokenizeQuery } from '@open-mercato/shared/lib/search/tokenize'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { SearchStrategy } from '@open-mercato/shared/modules/search'
@@ -116,7 +117,7 @@ type Runtime = {
   date: Date
 }
 
-type RankedProduct = { id: string; score: number }
+type RankedProduct = { id: string; score: number; partialMatch?: boolean }
 
 type ProductRecord = {
   id: string
@@ -195,14 +196,12 @@ function compareOrdered(left: OrderedProduct, right: OrderedProduct): number {
   )
 }
 
-type RankedProducts = { ranked: RankedProduct[]; partialMatch: boolean }
-
 async function rankWithStrategy(
   runtime: Runtime,
   strategy: SearchStrategy,
   term: string,
   limit: number,
-): Promise<RankedProducts> {
+): Promise<RankedProduct[]> {
   const { ctx } = runtime
   const results = await strategy.search(term, {
     tenantId: ctx.tenantId,
@@ -213,14 +212,16 @@ async function rankWithStrategy(
   })
   const seen = new Set<string>()
   const ranked: RankedProduct[] = []
-  let partialMatch = false
   for (const result of results) {
     if (result.entityId !== E.catalog.catalog_product || seen.has(result.recordId)) continue
     seen.add(result.recordId)
-    if (result.partialMatch === true) partialMatch = true
-    ranked.push({ id: result.recordId, score: Number.isFinite(result.score) ? result.score : 0 })
+    ranked.push({
+      id: result.recordId,
+      score: Number.isFinite(result.score) ? result.score : 0,
+      ...(result.partialMatch === true ? { partialMatch: true } : {}),
+    })
   }
-  return { ranked: ranked.slice(0, limit), partialMatch: partialMatch && ranked.length > 0 }
+  return ranked.slice(0, limit)
 }
 
 async function rankWithIlike(runtime: Runtime, term: string, limit: number): Promise<RankedProduct[]> {
@@ -254,8 +255,8 @@ async function rankProducts(
   selection: StorefrontSearchBackendSelection,
   term: string,
   limit: number,
-): Promise<RankedProducts> {
-  if (selection.backend === 'ilike') return { ranked: await rankWithIlike(runtime, term, limit), partialMatch: false }
+): Promise<RankedProduct[]> {
+  if (selection.backend === 'ilike') return rankWithIlike(runtime, term, limit)
   try {
     return await rankWithStrategy(runtime, selection.strategy, term, limit)
   } catch (err) {
@@ -270,7 +271,7 @@ async function rankProducts(
       code: 'ecommerce.storefront_search_backend_failed',
       attributes: { backend: selection.backend },
     })
-    return { ranked: await rankWithIlike(runtime, term, limit), partialMatch: false }
+    return rankWithIlike(runtime, term, limit)
   }
 }
 
@@ -402,7 +403,7 @@ export async function suggestStorefrontSearch(
     date: options.date ?? new Date(),
   }
   const selection = await selectStorefrontSearchBackend(container, term, options.backendPreference)
-  const [{ ranked, partialMatch }, categories] = await Promise.all([
+  const [ranked, categories] = await Promise.all([
     rankProducts(runtime, selection, term, query.limit),
     loadStorefrontVisibleCategories(runtime),
   ])
@@ -416,7 +417,13 @@ export async function suggestStorefrontSearch(
     loadPricing(runtime, rankedIds),
     loadHiddenProductIds(runtime, rankedIds),
   ])
-  const visibleRecords = records.filter((record) => !hidden.has(record.id))
+  const partialIds = new Set(ranked.filter((entry) => entry.partialMatch === true).map((entry) => entry.id))
+  const visibleRecords = preferFullMatches(
+    records
+      .filter((record) => !hidden.has(record.id))
+      .map((record) => ({ record, partialMatch: partialIds.has(record.id) })),
+  ).map((entry) => entry.record)
+  const partialMatch = visibleRecords.length > 0 && visibleRecords.every((record) => partialIds.has(record.id))
   const mediaUrls = await resolvePublicDefaultMediaUrls(
     em,
     ctx,
@@ -456,6 +463,6 @@ export async function suggestStorefrontSearch(
     ),
     suggestions: [],
     effectiveLocale: ctx.effectiveLocale,
-    partialMatch: partialMatch && products.length > 0,
+    partialMatch,
   }
 }

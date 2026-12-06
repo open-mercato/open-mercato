@@ -11,6 +11,7 @@ import type {
 } from './types'
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { mergeAndRankResults } from './lib/merger'
+import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
 import { searchError } from './lib/debug'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
@@ -235,7 +236,7 @@ export class SearchService {
         return [{ ...result, organizationId: null }]
       })
     const merged = mergeAndRankResults(scoped, this.mergeConfig)
-    const visible = await this.filterResultsByVisibility(merged, options)
+    const visible = preferFullMatches(await this.filterResultsByVisibility(merged, options))
 
     // Enrich results missing presenter or navigation metadata
     return this.enrichResultsWithPresenter(visible, options.tenantId, options.organizationId)
