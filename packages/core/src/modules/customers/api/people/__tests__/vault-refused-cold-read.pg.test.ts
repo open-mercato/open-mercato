@@ -158,6 +158,85 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
     return { orm, kms }
   }
 
+  /**
+   * The default runtime: a new `KmsService` and encryption service per request, with the request's
+   * EntityManager forked with a fresh event manager and subscribed to that service, as
+   * `createRequestContainer` does (D55, `OM_PROCESS_CONTAINER_ROOT` off). The next
+   * request's KMS never contacted Vault and reports healthy (QA F1).
+   */
+  async function startPerRequestKmsProcess() {
+    const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
+    processes.push(orm)
+    registerTenantEncryptionSubscriber(orm.em, new TenantDataEncryptionService(orm.em, { kms: createKmsService() }))
+    const commandBus = new CommandBus()
+    mockRequestContainer = () => {
+      const em = orm.em.fork({ clear: true, freshEventManager: true, useContext: true })
+      const encryption = new TenantDataEncryptionService(em, { kms: createKmsService() })
+      registerTenantEncryptionSubscriber(em, encryption)
+      const queryEngine = new BasicQueryEngine(em, () => em.getKysely(), () => encryption)
+      const container: RequestContainer = {
+        resolve: (name: string) => {
+          switch (name) {
+            case 'em': return em
+            case 'dataEngine': return dataEngine
+            case 'tenantEncryptionService': return encryption
+            case 'eventBus': return { emitEvent: async () => undefined }
+            case 'crudMutationGuardService': return null
+            case 'rbacService': return { userHasAllFeatures: async () => true, getGrantedFeatures: async () => ['customers.*'] }
+            case 'featureTogglesService': return null
+            case 'cache': return null
+            case 'commandBus': return commandBus
+            case 'queryEngine': return queryEngine
+            default: throw new Error(`[internal] unexpected resolve(${name})`)
+          }
+        },
+      }
+      const dataEngine = new DefaultDataEngine(em, container as unknown as AwilixContainer)
+      return container
+    }
+    return { orm }
+  }
+
+  it.each<FakeVaultMode>(['hang', '5xx', '403-key-path', 'bad_route'])(
+    'Vault %s, a new KmsService per request: every cold detail GET answers 503, never ciphertext, with one Vault read per cooldown (QA F1)',
+    async (mode) => {
+      TenantDataEncryptionService.resetProcessKeyCachesForTests()
+      vault?.setMode('up')
+      const seeded = await startAppProcess()
+      await seeded.kms.createTenantDek(scope.tenantId)
+      const displayName = `Cole Cold ${mode}`
+      const created = await POST(new Request('http://localhost/api/customers/people', {
+        method: 'POST',
+        body: JSON.stringify({ firstName: 'Cole', lastName: 'Cold', displayName }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(created.status).toBe(201)
+      const { id } = (await created.json()) as { id: string }
+      const [stored] = await seeded.orm.em.getConnection().execute('select display_name from customer_entities where id = ?', [id])
+      const ciphertext = String(stored.display_name)
+
+      TenantDataEncryptionService.resetProcessKeyCachesForTests()
+      vault?.setMode(mode)
+      await startPerRequestKmsProcess()
+      const keyRequestsBefore = vault?.keyRequestCount() ?? 0
+      for (let request = 0; request < 3; request += 1) {
+        const detail = await answerLikeTheDispatcher(() => GET_DETAIL(
+          new Request(`http://localhost/api/customers/people/${id}`),
+          { params: { id } },
+        ))
+        const body = JSON.stringify(await detail.json())
+        expect(detail.status).toBe(503)
+        expect(detail.headers.get('Retry-After')).toBeTruthy()
+        expect(body).toContain('ENCRYPTION_UNAVAILABLE')
+        expect(body).not.toContain(ciphertext)
+        expect(body).not.toContain(':v1')
+      }
+      expect((vault?.keyRequestCount() ?? 0) - keyRequestsBefore).toBe(1)
+      vault?.setMode('up')
+    },
+    60_000,
+  )
+
   it.each<FakeVaultMode>(['403-key-path', '401', 'bad_route', '429'])(
     'Vault answers %s on the key path: a cold detail and list GET answer 503 ENCRYPTION_UNAVAILABLE, never ciphertext',
     async (mode) => {
