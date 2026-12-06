@@ -113,7 +113,11 @@ describe('entities CLI system-scope guards', () => {
 
     await loadCommand('rotate-encryption-key').run(['--acknowledge-unprotected-key-rotation', '--old-key', 'old-secret', '--allow-unsafe-old-key', '--tenant', 'tenant-1'])
 
-    expect(execute).not.toHaveBeenCalled()
+    expect(execute.mock.calls).toEqual([
+      ['SELECT to_regclass(?)::text AS relation', ['public.custom_field_values']],
+      ['SELECT to_regclass(?)::text AS relation', ['public.api_keys']],
+      ['SELECT to_regclass(?)::text AS relation', ['public.module_configs']],
+    ])
     expect(warnSpy.mock.calls.flat().join('\n')).toContain('Skipping onboarding:onboarding_request: system-scoped entity')
     expect(logSpy.mock.calls.flat().join('\n')).toContain('No encryption maps found for the selected scope.')
   })
@@ -122,7 +126,10 @@ describe('entities CLI system-scope guards', () => {
     protectionService = { protect: jest.fn(async (_context, operation) => operation({ kms: {}, previousKms: null })) }
     find.mockImplementation(async (entity: unknown) => entity === EncryptionMap ? [{ entityId: 'onboarding:onboarding_request', tenantId: 'tenant-1', organizationId: null, fieldsJson: [{ field: 'email' }], isActive: true, deletedAt: null }] : [])
     await loadCommand('rotate-encryption-key').run(['--old-key', 'old-secret', '--allow-unsafe-old-key', '--tenant', 'tenant-1'])
-    expect(protectionService.protect.mock.calls[0]![0].systemScopedEntityIds).toEqual(['onboarding:onboarding_request'])
+    expect(protectionService.protect.mock.calls[0]![0]).toMatchObject({
+      systemScopedEntityIds: ['onboarding:onboarding_request'],
+      systemRotationMaps: [],
+    })
     expect(execute).not.toHaveBeenCalled()
     expect(warnSpy.mock.calls.flat().join('\n')).toContain('Skipping onboarding:onboarding_request: system-scoped entity')
   })

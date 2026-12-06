@@ -749,7 +749,7 @@ const rotateEncryptionKey: ModuleCli = {
     const maps = allMaps.filter((map: EncryptionMap) => {
       if (!systemScopedEntityIds.has(String(map.entityId))) return true
       rotationNotice(
-        `Skipping tenant map ${map.entityId}: system-scoped records use the declared system key.`,
+        `Skipping ${map.entityId}: system-scoped entity. System records use the declared system key.`,
       )
       return false
     })
