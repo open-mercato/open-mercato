@@ -15,9 +15,9 @@ import { buildIndexDocFilterExists } from '../lib/index-doc-filter'
 export type TokenStrategyConfig = {
   /**
    * Share of query words a record must match (0-1 ratio, default 1 = every word). Each word is
-   * looked up as one full-word hash, which also matches longer indexed words it prefixes. When no
-   * record reaches that share, the records matching fewer words are returned instead, flagged
-   * `partialMatch`.
+   * looked up as one full-word hash, which also matches longer indexed words it prefixes. Records
+   * below that share are returned too, after the full matches and flagged `partialMatch`; callers
+   * keep them only when no full match survives their own filters (`preferFullMatches`).
    */
   minMatchRatio?: number
   /** Default limit for search results */
@@ -227,24 +227,20 @@ export class TokenSearchStrategy implements SearchStrategy {
       match_count: string | number
     }>
 
-    const counted = rows.map((row) => ({
-      row,
-      matchCount: typeof row.match_count === 'string' ? parseInt(row.match_count, 10) : row.match_count,
-    }))
-    // Rows arrive best-first, so the full matches, when any exist, are a prefix of the page and the
-    // partial ones only fill it when there are none. Both sets come from the same posting reads.
-    const fullMatches = counted.filter((entry) => entry.matchCount >= minMatches)
-    const partialMatch = fullMatches.length === 0
-    const selected = partialMatch ? counted : fullMatches
-
-    return selected.map(({ row, matchCount }) => ({
-      entityId: row.entity_type as EntityId,
-      recordId: row.entity_id,
-      score: matchCount / hashes.length,
-      source: this.id,
-      organizationId: row.organization_id ?? null,
-      ...(partialMatch ? { partialMatch: true } : {}),
-    }))
+    // Rows arrive best-first, so the full matches are a prefix of the page. The partial ones are
+    // flagged, not dropped: whether any full match is left can only be decided after the per-record
+    // visibility filters that run downstream (`preferFullMatches`).
+    return rows.map((row) => {
+      const matchCount = typeof row.match_count === 'string' ? parseInt(row.match_count, 10) : row.match_count
+      return {
+        entityId: row.entity_type as EntityId,
+        recordId: row.entity_id,
+        score: matchCount / hashes.length,
+        source: this.id,
+        organizationId: row.organization_id ?? null,
+        ...(matchCount < minMatches ? { partialMatch: true } : {}),
+      }
+    })
   }
 
   async index(record: IndexableRecord): Promise<void> {
