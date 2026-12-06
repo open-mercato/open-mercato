@@ -76,6 +76,7 @@ export type VaultPreflightResult =
 
 const PREFLIGHT_PROBE_TENANT_ID = '00000000-0000-0000-0000-000000000000'
 const PREFLIGHT_REQUIRED_CAPABILITIES = ['read', 'create'] as const
+const PREFLIGHT_REQUEST_COUNT = 3
 
 type VaultHealthBody = { initialized?: boolean; sealed?: boolean }
 
@@ -605,9 +606,18 @@ export class VaultKmsClient {
   async preflight(signal?: AbortSignal): Promise<VaultPreflightResult> {
     const unusable = this.ensureUsable()
     if (unusable) return { ok: false, code: unusable.code, check: 'health' }
-    const health = await this.preflightRequest('sys/health?standbyok=true&perfstandbyok=true', { method: 'GET' }, signal)
+    const overallTimeoutMs = this.requestTimeoutMs * PREFLIGHT_REQUEST_COUNT
+    return withRequestDeadline(overallTimeoutMs, (overallSignal) => this.runPreflight(overallSignal), signal)
+      .catch((err) => {
+        this.logger.warn('Vault preflight was aborted before it finished', this.logContext({ err, timeoutMs: overallTimeoutMs }, 'VAULT_REQUEST_ERROR'))
+        return { ok: false, code: 'unavailable', check: 'health' } satisfies VaultPreflightResult
+      })
+  }
+
+  private async runPreflight(signal: AbortSignal): Promise<VaultPreflightResult> {
+    const health = await this.preflightRequest('sys/health?standbyok=true&perfstandbyok=true', { method: 'GET' }, signal, true)
     if (!health.response) return { ok: false, code: 'unavailable', check: 'health' }
-    const healthBody = await health.response.json().catch(() => null) as VaultHealthBody | null
+    const healthBody = health.body as VaultHealthBody | null
     if (health.response.status === 503 || healthBody?.sealed === true) {
       return { ok: false, code: 'unavailable', check: 'sealed', status: health.response.status }
     }
@@ -620,10 +630,10 @@ export class VaultKmsClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ paths: [path] }),
-    }, signal)
+    }, signal, true)
     if (!capabilities.response) return { ok: false, code: 'unavailable', check: 'capabilities' }
     if (!capabilities.response.ok) return this.preflightFailure('capabilities', capabilities.response.status)
-    const body = await capabilities.response.json().catch(() => null) as VaultCapabilitiesBody | null
+    const body = capabilities.body as VaultCapabilitiesBody | null
     const granted = readCapabilityList(body?.[path])
       ?? readCapabilityList(body?.data?.[path])
       ?? readCapabilityList(body?.capabilities)
@@ -644,19 +654,23 @@ export class VaultKmsClient {
   private async preflightRequest(
     path: string,
     init: { method: 'GET' | 'POST'; headers?: Record<string, string>; body?: string },
-    signal?: AbortSignal,
-  ): Promise<{ response: Response | null }> {
+    signal: AbortSignal,
+    readBody = false,
+  ): Promise<{ response: Response | null; body: unknown }> {
     try {
-      const response = await withRequestDeadline(this.requestTimeoutMs, (requestSignal) => fetch(`${this.vaultAddr}/v1/${path}`, {
-        method: init.method,
-        headers: { 'X-Vault-Token': this.vaultToken, ...init.headers },
-        body: init.body,
-        signal: requestSignal,
-      }), signal)
-      return { response }
+      return await withRequestDeadline(this.requestTimeoutMs, async (requestSignal) => {
+        const response = await fetch(`${this.vaultAddr}/v1/${path}`, {
+          method: init.method,
+          headers: { 'X-Vault-Token': this.vaultToken, ...init.headers },
+          body: init.body,
+          signal: requestSignal,
+        })
+        const body = readBody ? await readJsonBody(response, requestSignal) : await discardBody(response)
+        return { response, body }
+      }, signal)
     } catch (err) {
       this.logger.warn('Vault preflight request error', this.logContext({ path, err, timeoutMs: this.requestTimeoutMs }, 'VAULT_REQUEST_ERROR'))
-      return { response: null }
+      return { response: null, body: null }
     }
   }
 

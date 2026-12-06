@@ -2,7 +2,7 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { VaultKmsClient } from '../client'
 
-type VaultStubMode = 'healthy' | 'sealed' | 'standby' | 'bad-token' | 'no-capabilities' | 'read-only' | 'root' | 'down'
+type VaultStubMode = 'healthy' | 'sealed' | 'standby' | 'bad-token' | 'no-capabilities' | 'read-only' | 'root' | 'down' | 'stall-health-body' | 'stall-token-body' | 'stall-capabilities-body'
 
 type VaultStub = {
   url: string
@@ -29,6 +29,12 @@ async function startVaultStub(): Promise<VaultStub> {
       const url = new URL(req.url ?? '/', 'http://vault.local')
       requests.push({ method: req.method ?? 'GET', path: `${url.pathname}${url.search}`, body })
       if (mode === 'down') { res.destroy(); return }
+      const stalledPath = mode === 'stall-health-body' ? '/v1/sys/health' : mode === 'stall-token-body' ? '/v1/auth/token/lookup-self' : mode === 'stall-capabilities-body' ? '/v1/sys/capabilities-self' : null
+      if (url.pathname === stalledPath) {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.write('{"initialized":')
+        return
+      }
       if (url.pathname === '/v1/sys/health') {
         if (mode === 'sealed') return send(res, 503, { initialized: true, sealed: true })
         if (mode === 'standby') {
@@ -123,6 +129,35 @@ describe('VaultKmsClient.preflight', () => {
   it('accepts a root token', async () => {
     vault.setMode('root')
     await expect(client().preflight()).resolves.toEqual({ ok: true })
+  })
+
+  it.each([
+    ['stall-health-body', 'health'],
+    ['stall-token-body', 'token'],
+    ['stall-capabilities-body', 'capabilities'],
+  ] as const)('reads each response body inside the request deadline: a Vault that stalls the body in %s fails that check in time (D68 R6)', async (mode, check) => {
+    vault.setMode(mode)
+    const subject = new VaultKmsClient({ vaultAddr: vault.url, vaultToken: TOKEN, requestTimeoutMs: 100 })
+    const startedAt = Date.now()
+    const result = await subject.preflight()
+    const elapsedMs = Date.now() - startedAt
+    if (mode === 'stall-token-body') {
+      expect(result).toEqual({ ok: true })
+    } else {
+      expect(result).toMatchObject({ ok: false, code: 'unavailable', check })
+    }
+    expect(elapsedMs).toBeLessThan(300 + 200)
+    expect(subject.isHealthy()).toBe(true)
+  })
+
+  it('stops at the caller signal and never waits past it', async () => {
+    vault.setMode('stall-health-body')
+    const controller = new AbortController()
+    const subject = new VaultKmsClient({ vaultAddr: vault.url, vaultToken: TOKEN, requestTimeoutMs: 10_000 })
+    setTimeout(() => controller.abort(new Error('caller gave up')), 50)
+    const startedAt = Date.now()
+    await expect(subject.preflight(controller.signal)).resolves.toMatchObject({ ok: false, code: 'unavailable', check: 'health' })
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
   })
 
   it('leaves the circuit breaker untouched', async () => {

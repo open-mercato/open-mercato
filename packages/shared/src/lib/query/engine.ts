@@ -576,42 +576,13 @@ export class BasicQueryEngine implements QueryEngine {
       searchActive &&
       searchFilters.some((filter) => !String(filter.field).startsWith('cf:'))
     ) {
-      try {
-        const service = this.getEncryptionService()
-        const readEncryptedFieldNames = service?.getEncryptedFieldNames?.bind(service)
-        if (readEncryptedFieldNames) {
-          knownEncryptedLikeFields = await resolveEncryptedLikeFieldSet(
-            () => readEncryptedFieldNames(
-              String(entity),
-              opts.tenantId ?? null,
-              null,
-              { ignoreRuntimeHealth: true },
-            ),
-            String(entity),
-            opts.tenantId ?? null,
-          )
-        } else if (isTenantDataEncryptionEnabled()) {
-          // Encryption is on but the service is unreachable (a swallowed DI failure looks
-          // exactly like "no service"): treat the map as UNKNOWN and keep the token rewrite,
-          // rather than guessing "plaintext" and running ILIKE against ciphertext.
-          knownEncryptedLikeFields = null
-        } else {
-          // Encryption disabled: nothing is ciphertext at rest, exact ILIKE is always right.
-          knownEncryptedLikeFields = new Set()
-        }
-      } catch (err) {
-        // The fallback is safe (the old rewrite-everything behavior), but taking it silently
-        // would hide that the gate has stopped working.
-        logger.warn('search: encrypted-field map unavailable; keeping the token rewrite for all columns', {
-          entity: String(entity),
-          error: err instanceof Error ? err.message : String(err),
-        })
-        knownEncryptedLikeFields = null
-      }
+      knownEncryptedLikeFields = await this.resolveKnownEncryptedLikeFields(String(entity), opts.tenantId ?? null)
     }
     const encryptedLikeFields: Set<string> | null = searchConfig.useIlikeForNonEncryptedFields === true
       ? knownEncryptedLikeFields
       : null
+    const isKnownEncryptedLikeField = (fieldName: string): boolean =>
+      knownEncryptedLikeFields !== null && isEncryptedLikeField(knownEncryptedLikeFields, fieldName)
     const resolvePlaintextNarrowingPatterns = (fieldName: string, value: string): string[] => {
       if (searchConfig.useIlikeForNonEncryptedFields === true) return []
       if (knownEncryptedLikeFields === null || isEncryptedLikeField(knownEncryptedLikeFields, fieldName)) return []
@@ -738,6 +709,9 @@ export class BasicQueryEngine implements QueryEngine {
             field: fieldName,
             value,
           })
+          // A term too short to tokenize on a column the map KNOWS is encrypted: the ILIKE below
+          // would run against ciphertext, so match nothing instead of dropping the filter (#11748).
+          if (isKnownEncryptedLikeField(fieldName)) return builder.where(sql<boolean>`false`)
         }
       }
       // A PLAINTEXT base column the gate above kept off the token path: apply the declared
@@ -778,7 +752,14 @@ export class BasicQueryEngine implements QueryEngine {
       if (!searchAvailable) return { applied: false, builder }
 
       const tokens = tokenizeText(String(filter.value), searchConfig)
-      if (!tokens.hashes.length) return { applied: false, builder }
+      if (!tokens.hashes.length) {
+        // Same rule as the base columns: a joined column the joined entity's map KNOWS is
+        // encrypted cannot answer the ILIKE fallback, so the term matches nothing (#11748).
+        const joinedEncrypted = await this.resolveKnownEncryptedLikeFields(join.entityId, opts.tenantId ?? null)
+        return joinedEncrypted !== null && isEncryptedLikeField(joinedEncrypted, filter.column)
+          ? { applied: true, builder: builder.where(sql<boolean>`false`) }
+          : { applied: false, builder }
+      }
 
       const result = this.applySearchTokens(builder, {
         entity: join.entityId,
@@ -928,6 +909,7 @@ export class BasicQueryEngine implements QueryEngine {
               withDeleted: opts.withDeleted === true,
               searchActive,
               searchConfig,
+              knownEncrypted: isKnownEncryptedLikeField(fieldName),
             })
             continue
           }
@@ -2049,6 +2031,43 @@ export class BasicQueryEngine implements QueryEngine {
     return present
   }
 
+  // The entity's encrypted-field map, resolved whether or not OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
+  // is on. `null` = unknown (service unreachable or failing); an empty set = encryption disabled.
+  private async resolveKnownEncryptedLikeFields(entity: string, tenantId: string | null): Promise<Set<string> | null> {
+    try {
+      const service = this.getEncryptionService()
+      const readEncryptedFieldNames = service?.getEncryptedFieldNames?.bind(service)
+      if (readEncryptedFieldNames) {
+        return await resolveEncryptedLikeFieldSet(
+          () => readEncryptedFieldNames(
+            entity,
+            tenantId,
+            null,
+            { ignoreRuntimeHealth: true },
+          ),
+          entity,
+          tenantId,
+        )
+      } else if (isTenantDataEncryptionEnabled()) {
+        // Encryption is on but the service is unreachable (a swallowed DI failure looks
+        // exactly like "no service"): treat the map as UNKNOWN and keep the token rewrite,
+        // rather than guessing "plaintext" and running ILIKE against ciphertext.
+        return null
+      } else {
+        // Encryption disabled: nothing is ciphertext at rest, exact ILIKE is always right.
+        return new Set()
+      }
+    } catch (err) {
+      // The fallback is safe (the old rewrite-everything behavior), but taking it silently
+      // would hide that the gate has stopped working.
+      logger.warn('search: encrypted-field map unavailable; keeping the token rewrite for all columns', {
+        entity,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return null
+    }
+  }
+
   private applySearchTokens(
     q: AnyBuilder,
     opts: {
@@ -2126,6 +2145,7 @@ export class BasicQueryEngine implements QueryEngine {
       withDeleted: boolean
       searchActive: boolean
       searchConfig: ReturnType<typeof resolveSearchConfig>
+      knownEncrypted?: boolean
     }
   ): AnyBuilder {
     if ((opts.op === 'like' || opts.op === 'ilike') && opts.searchActive && typeof opts.value === 'string') {
@@ -2157,6 +2177,7 @@ export class BasicQueryEngine implements QueryEngine {
           field: opts.field,
           value: opts.value,
         })
+        if (opts.knownEncrypted) return q.where(sql<boolean>`false`)
       }
       return q
     }
