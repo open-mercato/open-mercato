@@ -146,6 +146,19 @@ describe('fetchAssignableStaffMembersPage', () => {
     expect(requestedUrl).not.toContain('scopeToActiveOrganization')
   })
 
+  it.each([403, 404, 500])('keeps an enabled staff lookup in place and surfaces HTTP %i', async (status) => {
+    readApiResultOrThrowMock.mockRejectedValueOnce(httpError(status))
+    const signal = new AbortController().signal
+
+    await expect(fetchAssignableStaffMembers('Ada', { staffOnly: true, signal })).rejects.toMatchObject({ status })
+
+    expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
+      '/api/staff/team-members/assignable?page=1&pageSize=24&search=Ada',
+      { signal, headers: { 'x-om-forbidden-redirect': '0' } },
+    )
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
+
   it('returns an empty page when staff is missing and auth users returns 403', async () => {
     readApiResultOrThrowMock.mockRejectedValueOnce(httpError(404))
     apiCallMock.mockResolvedValueOnce({
@@ -210,6 +223,12 @@ describe('fetchAssignableStaffMembers', () => {
   beforeEach(() => {
     readApiResultOrThrowMock.mockReset()
     apiCallMock.mockReset()
+  })
+
+  it('returns an empty staff-only roster without requesting auth users when staff is disabled', async () => {
+    await expect(fetchAssignableStaffMembers('', { staffEnabled: false, staffOnly: true })).resolves.toEqual([])
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalled()
+    expect(apiCallMock).not.toHaveBeenCalled()
   })
 
   it('returns auth users when the staff endpoint is missing (404)', async () => {
