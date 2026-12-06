@@ -62,6 +62,8 @@ function createEm(opts: { transactional?: boolean } = {}) {
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     fork: jest.fn(),
     execute: jest.fn(async () => [{ acquired: true }]),
+    getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    getTransactionContext: jest.fn(() => undefined),
   } as Record<string, unknown>
   em.fork = jest.fn(() => em)
   if (opts.transactional !== false) {

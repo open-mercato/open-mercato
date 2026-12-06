@@ -10,6 +10,7 @@ import {
   Warehouse,
   WarehouseLocation,
 } from '../../data/entities'
+import { WmsReservationService } from '../../lib/wmsReservationService'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -70,6 +71,8 @@ function makeBalance(overrides: Record<string, unknown> = {}) {
   }
 }
 
+const wmsReservationService = new WmsReservationService()
+
 function createEm() {
   const execute = jest.fn(async () => [{ product_id: PRODUCT_ID }])
   const em = {
@@ -90,6 +93,7 @@ function createEm() {
         if (name === 'em') return em
         if (name === 'dataEngine') return {}
         if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+        if (name === 'wmsReservationService') return wmsReservationService
         throw new Error(`Unexpected resolve: ${name}`)
       },
     },
