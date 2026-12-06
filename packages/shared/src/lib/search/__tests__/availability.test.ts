@@ -1,9 +1,20 @@
 import {
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  type CompiledQuery,
+  type DatabaseConnection,
+  type Driver,
+  type QueryResult,
+} from 'kysely'
+import {
   clearSearchTokenPresenceCache,
   createSearchTokenAvailability,
   hasSearchFilter,
   isSearchFilterOp,
   type OrganizationScope,
+  type SearchTokenProbeDb,
   type SearchTokenProbeQueryBuilder,
 } from '../availability'
 
@@ -76,6 +87,29 @@ describe('createSearchTokenAvailability', () => {
     await expect(availability.staticEnabled()).resolves.toBe(true)
     await expect(availability.staticEnabled()).resolves.toBe(true)
     expect(countProbes(probes, 'information_schema.tables')).toBe(1)
+  })
+
+  test('staticEnabled stops probing for a table once any request of the process found it (#8991)', async () => {
+    const first = buildAvailability({ rowsByTable: { 'information_schema.tables': { one: 1 } } })
+    await expect(first.availability.staticEnabled()).resolves.toBe(true)
+    expect(countProbes(first.probes, 'information_schema.tables')).toBe(1)
+
+    const nextRequest = buildAvailability({ rowsByTable: { 'information_schema.tables': { one: 1 } } })
+    await expect(nextRequest.availability.staticEnabled()).resolves.toBe(true)
+    expect(countProbes(nextRequest.probes, 'information_schema.tables')).toBe(0)
+  })
+
+  test('staticEnabled probes a missing table again on the next request, so a migration that creates it applies without a restart', async () => {
+    const missing = buildAvailability({ rowsByTable: {} })
+    await expect(missing.availability.staticEnabled()).resolves.toBe(false)
+
+    const afterMigration = buildAvailability({ rowsByTable: { 'information_schema.tables': { one: 1 } } })
+    await expect(afterMigration.availability.staticEnabled()).resolves.toBe(true)
+    expect(countProbes(afterMigration.probes, 'information_schema.tables')).toBe(1)
+
+    const later = buildAvailability({ rowsByTable: {} })
+    await expect(later.availability.staticEnabled()).resolves.toBe(true)
+    expect(countProbes(later.probes, 'information_schema.tables')).toBe(0)
   })
 
   test('staticEnabled short-circuits on disabled config without probing', async () => {
@@ -207,5 +241,139 @@ describe('createSearchTokenAvailability', () => {
 
     await expect(availability.hasTokens('example:todo', 't1', null)).resolves.toBe(false)
     expect(countProbes(probes, 'search_tokens')).toBe(2)
+  })
+})
+
+type RecordedStatement = { sql: string; parameters: readonly unknown[] }
+
+function createRecordingKysely(options: {
+  respond?: (statement: RecordedStatement) => Record<string, unknown>[]
+}) {
+  const statements: RecordedStatement[] = []
+  const connection: DatabaseConnection = {
+    async executeQuery<R>(compiled: CompiledQuery): Promise<QueryResult<R>> {
+      const statement = { sql: compiled.sql, parameters: compiled.parameters }
+      statements.push(statement)
+      return { rows: (options.respond?.(statement) ?? []) as R[] }
+    },
+    async *streamQuery() {
+      throw new Error('[internal] streaming is not used by the probe')
+    },
+  }
+  const driver: Driver = {
+    init: async () => undefined,
+    acquireConnection: async () => connection,
+    beginTransaction: async () => { statements.push({ sql: 'begin', parameters: [] }) },
+    commitTransaction: async () => { statements.push({ sql: 'commit', parameters: [] }) },
+    rollbackTransaction: async () => { statements.push({ sql: 'rollback', parameters: [] }) },
+    releaseConnection: async () => undefined,
+    destroy: async () => undefined,
+  }
+  const db = new Kysely<Record<string, Record<string, unknown>>>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => driver,
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    },
+  })
+  return { db, statements }
+}
+
+function availabilityOver(db: object) {
+  return createSearchTokenAvailability({
+    getDb: () => db as SearchTokenProbeDb,
+    getConfig: () => ({ enabled: true }),
+    applyOrganizationScope: (query, column, scope) => query.where(column, 'in', scope.ids),
+    logDebug: jest.fn(),
+  })
+}
+
+const isProbe = (statement: RecordedStatement) => statement.sql.includes('from "search_tokens"')
+
+describe('presence probe planner settings (#11482)', () => {
+  test('outside a transaction the probe runs in its own transaction with seq scans off and a statement timeout', async () => {
+    const { db, statements } = createRecordingKysely({
+      respond: (statement) => (isProbe(statement) ? [{ one: 1 }] : []),
+    })
+    await expect(availabilityOver(db).hasTokens('example:todo', 't1', { ids: ['o1'], includeNull: false })).resolves.toBe(true)
+
+    expect(statements.map((statement) => statement.sql)).toEqual([
+      'begin',
+      `select set_config('enable_seqscan', 'off', true), set_config('statement_timeout', $1, true)`,
+      expect.stringContaining('from "search_tokens"'),
+      'commit',
+    ])
+    expect(statements[1].parameters).toEqual(['1000ms'])
+    expect(statements[2].parameters).toEqual(['example:todo', 't1', 'o1', 1])
+  })
+
+  test('a failing probe outside a transaction rolls back its own transaction and resolves false', async () => {
+    const { db, statements } = createRecordingKysely({
+      respond: (statement) => {
+        if (isProbe(statement)) throw new Error('canceling statement due to statement timeout')
+        return []
+      },
+    })
+    await expect(availabilityOver(db).hasTokens('example:todo', 't1', null)).resolves.toBe(false)
+    expect(statements.at(-1)?.sql).toBe('rollback')
+  })
+
+  test('inside a caller transaction the previous enable_seqscan is restored and no timeout is set', async () => {
+    const { db, statements } = createRecordingKysely({
+      respond: (statement) => {
+        if (statement.sql.includes('current_setting')) return [{ previous: 'on' }]
+        return []
+      },
+    })
+    const found = await db.transaction().execute((trx) => availabilityOver(trx).hasTokens('example:todo', null, null))
+
+    expect(found).toBe(false)
+    expect(statements.map((statement) => statement.sql)).toEqual([
+      'begin',
+      `select current_setting('enable_seqscan') as previous`,
+      `select set_config('enable_seqscan', 'off', true)`,
+      expect.stringContaining('from "search_tokens"'),
+      `select set_config('enable_seqscan', $1, true)`,
+      'commit',
+    ])
+    expect(statements[4].parameters).toEqual(['on'])
+    expect(statements.some((statement) => statement.sql.includes('statement_timeout'))).toBe(false)
+  })
+
+  test('concurrent probes inside one caller transaction never leave seq scans disabled', async () => {
+    let enableSeqscan = 'on'
+    const { db } = createRecordingKysely({
+      respond: (statement) => {
+        if (statement.sql.includes('current_setting')) return [{ previous: enableSeqscan }]
+        if (statement.sql === `select set_config('enable_seqscan', 'off', true)`) enableSeqscan = 'off'
+        if (statement.sql === `select set_config('enable_seqscan', $1, true)`) enableSeqscan = String(statement.parameters[0])
+        return []
+      },
+    })
+    await db.transaction().execute(async (trx) => {
+      const availability = availabilityOver(trx)
+      await Promise.all([
+        availability.hasTokens('example:first', 't1', null),
+        availability.hasTokens('example:second', 't1', null),
+        availability.hasTokens('example:third', 't1', null),
+      ])
+    })
+    expect(enableSeqscan).toBe('on')
+  })
+
+  test('inside a caller transaction a failing probe still attempts the restore and resolves false', async () => {
+    const { db, statements } = createRecordingKysely({
+      respond: (statement) => {
+        if (statement.sql.includes('current_setting')) return [{ previous: 'off' }]
+        if (isProbe(statement)) throw new Error('probe failed')
+        return []
+      },
+    })
+    const found = await db.transaction().execute((trx) => availabilityOver(trx).hasTokens('example:todo', 't1', null))
+
+    expect(found).toBe(false)
+    const restore = statements.find((statement) => statement.sql === `select set_config('enable_seqscan', $1, true)`)
+    expect(restore?.parameters).toEqual(['off'])
   })
 })

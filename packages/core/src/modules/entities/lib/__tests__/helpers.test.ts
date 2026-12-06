@@ -4,6 +4,7 @@ import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encry
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { CustomFieldDef, CustomFieldValue } from '../../data/entities'
 import { setRecordCustomFields } from '../helpers'
+import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
 
 type StoredDefinition = Record<string, unknown>
 
@@ -45,11 +46,12 @@ function createScopedEm(definitions: StoredDefinition[], encryptionService?: Ten
 const TEST_DEK = Buffer.alloc(32, 7).toString('base64')
 
 function createEnabledEncryptionService(): TenantDataEncryptionService {
-  return {
+  return withRequireWriteDek({
     isEnabled: () => true,
-    getDek: async () => ({ key: TEST_DEK }),
+    getWriteDek: async () => ({ key: TEST_DEK }),
+    getCurrentReadDek: async () => ({ key: TEST_DEK }), getReadDeks: async () => [{ key: TEST_DEK }],
     createDek: async () => ({ key: TEST_DEK }),
-  } as unknown as TenantDataEncryptionService
+  }) as unknown as TenantDataEncryptionService
 }
 
 describe('setRecordCustomFields', () => {
@@ -92,11 +94,13 @@ describe('setRecordCustomFields', () => {
       process.env.TENANT_DATA_ENCRYPTION = 'yes'
       try {
         const { em, emMock } = createValueStore(true)
-        const encryptionService = {
+        const encryptionService = withRequireWriteDek({
           isEnabled: () => true,
-          getDek: async () => null,
+          getWriteDek: async () => null,
+          getCurrentReadDek: async () => null,
+          getReadDeks: async () => [],
           createDek: async () => null,
-        } as unknown as TenantDataEncryptionService
+        }) as unknown as TenantDataEncryptionService
         const onChanged = jest.fn()
 
         await expect(setRecordCustomFields(em, {
@@ -119,15 +123,44 @@ describe('setRecordCustomFields', () => {
       }
     })
 
+    it('stores the replacement as is under the plaintext policy when the encrypted field has no key', async () => {
+      const previousEncryptionToggle = process.env.TENANT_DATA_ENCRYPTION
+      const previousPolicy = process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+      process.env.TENANT_DATA_ENCRYPTION = 'yes'
+      process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+      try {
+        const { em, emMock, rows } = createValueStore(true)
+        const encryptionService = withRequireWriteDek({
+          isEnabled: () => true,
+          getWriteDek: async () => null,
+          getCurrentReadDek: async () => null,
+          getReadDeks: async () => [],
+          createDek: async () => null,
+        }) as unknown as TenantDataEncryptionService
+
+        await setRecordCustomFields(em, { ...scope, encryptionService, values: { labels: ['replacement'] } })
+
+        expect(emMock.commit).toHaveBeenCalledTimes(1)
+        expect(rows.map((row) => row.valueText)).toEqual(['replacement'])
+      } finally {
+        if (previousEncryptionToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+        else process.env.TENANT_DATA_ENCRYPTION = previousEncryptionToggle
+        if (previousPolicy === undefined) delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+        else process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = previousPolicy
+      }
+    })
+
     it('rejects scalar reconciliation when the existing encrypted value cannot obtain its key', async () => {
       const { rows, em, emMock } = createValueStore(true)
       rows.push({ ...scope, id: 'existing', fieldKey: 'protected', valueText: 'existing value' })
       const before = structuredClone(rows)
       const cause = new Error('[internal] test key provider failure')
-      const encryptionService = {
+      const encryptionService = withRequireWriteDek({
         isEnabled: () => true,
-        getDek: async () => { throw cause },
-      } as unknown as TenantDataEncryptionService
+        getWriteDek: async () => { throw cause },
+        getCurrentReadDek: async () => { throw cause },
+        getReadDeks: async () => { throw cause },
+      }) as unknown as TenantDataEncryptionService
 
       await expect(setRecordCustomFields(em, {
         ...scope,
@@ -147,7 +180,7 @@ describe('setRecordCustomFields', () => {
         const { rows, em, emMock } = createValueStore(true)
         rows.push({ ...scope, id: 'existing', fieldKey: 'protected', valueText: 'existing value' })
         const getDek = jest.fn(async () => { throw new Error('[internal] test key provider failure') })
-        const encryptionService = { isEnabled: () => true, getDek } as unknown as TenantDataEncryptionService
+        const encryptionService = withRequireWriteDek({ isEnabled: () => true, getWriteDek: getDek, getCurrentReadDek: getDek, getReadDeks: getDek }) as unknown as TenantDataEncryptionService
 
         await setRecordCustomFields(em, { ...scope, encryptionService, values: { protected: values } })
 
