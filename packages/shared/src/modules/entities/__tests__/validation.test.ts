@@ -9,6 +9,34 @@ import {
 } from '../validation'
 
 describe('validateValuesAgainstDefs', () => {
+  const staticSelect = {
+    key: 'status',
+    kind: 'select',
+    configJson: { options: ['open', { value: 'closed', label: 'Closed' }, 5] },
+  }
+
+  it('rejects values outside a static select even without configured validation rules', () => {
+    expect(validateValuesAgainstDefs({ status: 'Closed' }, [staticSelect])).toEqual({
+      ok: false,
+      fieldErrors: { cf_status: 'entities.customFields.validation.invalidOption' },
+    })
+  })
+
+  it('checks every supplied selection while accepting stored values and numeric options', () => {
+    const multiSelect = { ...staticSelect, configJson: { ...staticSelect.configJson, multi: true } }
+    expect(validateValuesAgainstDefs({ status: ['open', 'unknown'] }, [multiSelect]).ok).toBe(false)
+    expect(validateValuesAgainstDefs({ status: ['open', 'closed', 5, '5'] }, [multiSelect]).ok).toBe(true)
+    expect(validateValuesAgainstDefs({ status: ['open', 'closed'] }, [staticSelect]).ok).toBe(true)
+  })
+
+  it('preserves empty selections and remotely supplied options', () => {
+    const remoteSelect = { ...staticSelect, configJson: { ...staticSelect.configJson, optionsUrl: '/api/options' } }
+    expect(validateValuesAgainstDefs({ status: 'remote-choice' }, [remoteSelect]).ok).toBe(true)
+    expect(validateValuesAgainstDefs({}, [staticSelect]).ok).toBe(true)
+    expect(validateValuesAgainstDefs({ status: null }, [staticSelect]).ok).toBe(true)
+    expect(validateValuesAgainstDefs({ status: [] }, [staticSelect]).ok).toBe(true)
+  })
+
   it('validates required and integer/float comparisons', () => {
     const defs = [
       { key: 'a', kind: 'integer', configJson: { validation: [ { rule: 'required', message: 'a required' }, { rule: 'integer', message: 'a int' }, { rule: 'gte', param: 1, message: 'a >= 1' } ] } },
