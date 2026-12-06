@@ -18,6 +18,10 @@ const execute = jest.fn()
 const find = jest.fn()
 const getAllMetadata = jest.fn()
 
+jest.mock('../lib/rotate-unmapped-stores', () => ({
+  rotateUnmappedStores: jest.fn(async () => 0),
+}))
+
 jest.mock('@open-mercato/core/modules/entities/lib/install-from-ce', () => ({
   installCustomEntitiesFromModules: jest.fn(async () => ({ processed: 0, synchronized: 0, fieldChanges: 0, skipped: 0 })),
   getAggregatedCustomEntityConfigs: jest.fn(() => []),
