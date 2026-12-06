@@ -609,6 +609,6 @@ STABLE credentials service throws for a blob no key opens, not `{}`; a bridge wo
 
 STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
 
-## 2026-11-26 — Message-supplied action links (#3487)
+## #3487 (2026-11-26)
 
-STABLE Messages API (§7) and action validator (§1): compose and draft updates require relative destinations for message-supplied actions. Execution also checks the resolved destination for stored actions. Module-declared message-type and object-type actions keep their existing link policy. A compatibility bridge that accepts off-origin message-supplied redirects would keep the unsafe behavior available. Named maintainer approval of the Emergency Security Exception is pending. See [upgrade instructions](UPGRADE_NOTES.md#message-supplied-action-links-3487) and the [compatibility spec](.ai/specs/2026-11-26-message-action-link-policy.md).
+STABLE Messages action hrefs: a bridge allowing off-origin links keeps the redirect flaw. [Migration][up].
