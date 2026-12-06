@@ -27,8 +27,8 @@ type ColdTenantFixture = {
   returnPath: string
 }
 
+/** Only the Playwright worker switches KMS driver selection; the web app keeps its explicit driver. */
 async function createTenantKeyOutsideTheApp(tenantId: string): Promise<string> {
-  // Only the Playwright worker switches selection. The web app keeps its explicit driver.
   const selector = process.env.OM_KMS_DRIVER
   expect(selector).toBe('open-mercato/vault')
   delete process.env.OM_KMS_DRIVER

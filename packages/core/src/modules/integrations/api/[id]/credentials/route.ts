@@ -108,10 +108,6 @@ function hasEnteredFieldValue(field: IntegrationCredentialField, value: unknown)
   switch (field.type) {
     case 'boolean':
       return typeof value === 'boolean'
-    case 'oauth':
-    case 'ssh_keypair':
-      if (typeof value === 'string') return value.trim() !== ''
-      return typeof value === 'object' && value !== null && Object.keys(value).length > 0
     default:
       return typeof value === 'string' && value.trim() !== ''
   }
@@ -127,8 +123,8 @@ function isCredentialFieldShown(
 /**
  * A full replacement carries the whole credential set again: no masked or "unchanged" secret, at
  * least one entered value, and a value for every required field the form shows. A value counts as
- * entered only when it fits the field type: a non-blank string for text, secret, url and select, a
- * boolean for boolean, and a non-empty object or string for oauth and ssh_keypair. Keys the schema does
+ * entered only when it fits the field type: a boolean for boolean fields, a non-blank string for
+ * every other field. Keys the schema does
  * not declare never count. A schema with no required field but with a visible secret field also needs
  * at least one such secret. An empty or partial payload is not a full replacement, so it cannot stand
  * in for the secrets the unreadable blob still holds.
@@ -201,7 +197,7 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 409,
           description:
-            'Either the record changed since it was loaded (optimistic lock), or code CREDENTIALS_UNDECRYPTABLE: no available encryption key opens the stored credentials and the payload is not a full replacement (a masked or unchanged secret, no entered value for a declared field, a missing required field, or, when no field is required, no visible secret). The stored credentials are left unchanged; send every credential again.',
+            'Either the record changed since it was loaded (optimistic lock), or code CREDENTIALS_UNDECRYPTABLE: no available encryption key opens the stored credentials and the payload is not a full replacement (a masked or unchanged secret, no entered value for a declared field, a missing required field, a value of the wrong type for its field, or, when no field is required, no visible secret). The stored credentials are left unchanged; send every credential again.',
           schema: errorResponseSchema,
         },
         { status: 422, description: 'Invalid credentials payload', schema: errorResponseSchema },

@@ -158,15 +158,22 @@ test.describe('TC-INT-013: credentials no available key opens', () => {
       expect(afterRecovery[0].credentials).not.toContain(replacementSecret)
     } finally {
       await withClient(async (client) => {
-        await client.query(
-          'delete from integration_credentials where integration_id = $1 and organization_id = $2 and tenant_id = $3',
-          [INTEGRATION_ID, scope.organizationId, scope.tenantId],
-        )
-        if (originalRows.length > 0) {
+        await client.query('begin')
+        try {
           await client.query(
-            'insert into integration_credentials select * from jsonb_populate_recordset(null::integration_credentials, $1::jsonb)',
-            [JSON.stringify(originalRows)],
+            'delete from integration_credentials where integration_id = $1 and organization_id = $2 and tenant_id = $3',
+            [INTEGRATION_ID, scope.organizationId, scope.tenantId],
           )
+          if (originalRows.length > 0) {
+            await client.query(
+              'insert into integration_credentials select * from jsonb_populate_recordset(null::integration_credentials, $1::jsonb)',
+              [JSON.stringify(originalRows)],
+            )
+          }
+          await client.query('commit')
+        } catch (error) {
+          await client.query('rollback')
+          throw error
         }
       })
     }
