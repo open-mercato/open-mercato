@@ -1028,3 +1028,63 @@ describe('result visibility filter', () => {
     expect(recordIds(results)).toEqual(['gated-1', 'gated-2', 'open-1'])
   })
 })
+
+describe('tokens partial matches (#11484)', () => {
+  const viewerOptions = { tenantId: 'tenant-123', viewer: { auth: { sub: 'user-1' }, container: {} } } as never
+  const person = (recordId: string, source: string, partialMatch?: boolean): SearchResult => createMockResult({
+    entityId: 'customers:customer_person_profile',
+    recordId,
+    source,
+    ...(partialMatch ? { partialMatch: true } : {}),
+  })
+  const searchWith = (strategies: SearchStrategy[], resolveResultFilter?: ConstructorParameters<typeof SearchService>[0]['resolveResultFilter']) =>
+    new SearchService({ strategies, defaultStrategies: strategies.map((strategy) => strategy.id), resolveResultFilter })
+  const ids = (results: SearchResult[]) => results.map((result) => result.recordId).sort()
+
+  it('keeps the partial matches a viewer may see when the only full match is hidden from them', async () => {
+    const hiddenMessage = createMockResult({ entityId: 'messages:message', recordId: 'message-1', source: 'tokens' })
+    const tokens = createMockStrategy({
+      id: 'tokens',
+      search: jest.fn().mockResolvedValue([hiddenMessage, person('person-1', 'tokens', true), person('person-2', 'tokens', true)]),
+    })
+    const hideMessages = ({ results }: { results: SearchResult[] }) => results.filter((entry) => entry.entityId !== 'messages:message')
+
+    const results = await searchWith([tokens], (entityId) => (entityId === 'messages:message' ? hideMessages : undefined))
+      .search('acme invoice', viewerOptions)
+
+    expect(ids(results)).toEqual(['person-1', 'person-2'])
+    expect(results.every((result) => result.partialMatch === true)).toBe(true)
+  })
+
+  it('drops the partial matches when a visible full token match survives', async () => {
+    const tokens = createMockStrategy({
+      id: 'tokens',
+      search: jest.fn().mockResolvedValue([person('person-full', 'tokens'), person('person-partial', 'tokens', true)]),
+    })
+
+    expect(ids(await searchWith([tokens]).search('acme invoice', viewerOptions))).toEqual(['person-full'])
+  })
+
+  it('does not let another engine\'s hits suppress or confirm the tokens fallback', async () => {
+    const tokens = createMockStrategy({
+      id: 'tokens',
+      search: jest.fn().mockResolvedValue([person('elar-1', 'tokens', true), person('elar-2', 'tokens', true)]),
+    })
+    const vector = createMockStrategy({ id: 'vector', search: jest.fn().mockResolvedValue([person('semantic-1', 'vector')]) })
+
+    const results = await searchWith([tokens, vector]).search('Elar Dlel', viewerOptions)
+
+    expect(ids(results)).toEqual(['elar-1', 'elar-2', 'semantic-1'])
+    expect(results.filter((result) => result.partialMatch === true).map((result) => result.recordId).sort()).toEqual(['elar-1', 'elar-2'])
+  })
+
+  it('clears the flag on a record another engine also found', async () => {
+    const tokens = createMockStrategy({ id: 'tokens', search: jest.fn().mockResolvedValue([person('elar-1', 'tokens', true)]) })
+    const vector = createMockStrategy({ id: 'vector', search: jest.fn().mockResolvedValue([person('elar-1', 'vector')]) })
+
+    const [result] = await searchWith([tokens, vector]).search('Elar Dlel', viewerOptions)
+
+    expect(result.recordId).toBe('elar-1')
+    expect(result.partialMatch).toBeUndefined()
+  })
+})
