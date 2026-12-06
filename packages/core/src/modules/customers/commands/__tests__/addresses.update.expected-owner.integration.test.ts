@@ -77,6 +77,7 @@ describeWithPostgres('customers.addresses.update with an expected owner on real 
       container: { resolve: (name: string) => {
         if (name === 'em') return orm.em.fork()
         if (name === 'dataEngine') return {}
+        if (name === 'tenantEncryptionService') return undefined
         throw new Error(`[internal] Unexpected service ${name}`)
       } },
     } as unknown as CommandRuntimeContext
