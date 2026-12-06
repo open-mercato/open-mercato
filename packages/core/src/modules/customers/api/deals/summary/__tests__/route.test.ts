@@ -331,6 +331,63 @@ describe('customers deals summary route', () => {
     expect(inflowValues).toContain('2025-10-01T00:00:00.000Z')
   })
 
+  it('does not require a rate for a currency whose deals fall outside both windows (#11534)', async () => {
+    executeMock
+      .mockResolvedValueOnce([
+        { organization_id: organizationId, stage: 'qualified', currency: 'USD', total: '500', count: '1', owner_user_id: ownerA },
+      ])
+      .mockResolvedValueOnce([
+        { organization_id: organizationId, currency: 'USD', current_total: '500', current_count: '1', previous_total: '0', previous_count: '0' },
+        { organization_id: organizationId, currency: 'CHF', current_total: '0', current_count: '0', previous_total: '0', previous_count: '0' },
+      ])
+      .mockResolvedValueOnce([
+        { organization_id: organizationId, currency: 'USD', current_total: '300', current_count: '1', previous_total: '0', previous_count: '0' },
+        { organization_id: organizationId, currency: 'CHF', current_total: '0', current_count: '0', previous_total: '0', previous_count: '0' },
+      ])
+      .mockResolvedValueOnce([{ current_won: '1', current_lost: '0', previous_won: '0', previous_lost: '0' }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary?range=6m'))
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as {
+      baseCurrencyCode: string | null
+      convertedAll: boolean
+      missingRateCurrencies: string[]
+      pipelineValue: { value: number }
+      wonThisQuarter: { value: number; dealsClosed: number }
+    }
+    expect(body.baseCurrencyCode).toBe('USD')
+    expect(body.convertedAll).toBe(true)
+    expect(body.missingRateCurrencies).toEqual([])
+    expect(body.pipelineValue.value).toBe(500)
+    expect(body.wonThisQuarter).toEqual(expect.objectContaining({ value: 300, dealsClosed: 1 }))
+    expect(storedRatesMock).not.toHaveBeenCalled()
+  })
+
+  it('still discloses a missing rate for a currency with deals in the previous window only', async () => {
+    executeMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { organization_id: organizationId, currency: 'USD', current_total: '300', current_count: '1', previous_total: '0', previous_count: '0' },
+        { organization_id: organizationId, currency: 'CHF', current_total: '0', current_count: '0', previous_total: '1000', previous_count: '1' },
+      ])
+      .mockResolvedValueOnce([{ current_won: '1', current_lost: '0', previous_won: '1', previous_lost: '0' }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { convertedAll: boolean; missingRateCurrencies: string[] }
+    expect(body.convertedAll).toBe(false)
+    expect(body.missingRateCurrencies).toEqual(['CHF'])
+  })
+
   it('falls back to the dominant currency total when no base currency is configured', async () => {
     resolveBaseCurrencyMock.mockResolvedValueOnce({ status: 'missing' })
     executeMock

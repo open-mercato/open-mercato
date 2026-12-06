@@ -157,6 +157,10 @@ function toNumber(value: string | number | null | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
+function hasWindowActivity(row: { current_count: string | number; previous_count: string | number }): boolean {
+  return toNumber(row.current_count) > 0 || toNumber(row.previous_count) > 0
+}
+
 function winRate(won: number, lost: number): number {
   const denom = won + lost
   if (denom <= 0) return 0
@@ -242,7 +246,7 @@ export async function GET(req: Request) {
     orgFilterIds,
   )
 
-  const { openRows, inflowRows, wonRows, winLossRows, seriesRows, inflowSeriesRows, wonSeriesRows, overdueRows, openStuckIds } =
+  const { openRows, inflowRows: allInflowRows, wonRows: allWonRows, winLossRows, seriesRows, inflowSeriesRows, wonSeriesRows, overdueRows, openStuckIds } =
     await loadDealsSummaryQueryRows({
       em,
       tenantId: effectiveTenantId,
@@ -251,6 +255,9 @@ export async function GET(req: Request) {
       previousQuarter,
       seriesStart,
     })
+
+  const inflowRows = allInflowRows.filter(hasWindowActivity)
+  const wonRows = allWonRows.filter(hasWindowActivity)
 
   const attentionIds = new Set<string>()
   for (const row of overdueRows) attentionIds.add(row.id)
