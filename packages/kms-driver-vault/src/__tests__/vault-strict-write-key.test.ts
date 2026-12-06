@@ -103,3 +103,76 @@ describe('VaultKmsClient.resolveTenantWriteDek (D72)', () => {
     expect(await errorCode(client().resolveTenantWriteDek(TENANT_ID, { createIfMissing: true }))).toBe('not_provisioned')
   })
 })
+
+describe('VaultKmsClient remembers an absent or deleted key for one cooldown (QA F8)', () => {
+  const originalFetch = globalThis.fetch
+  const COOLDOWN = 60_000
+  let now = 1_000_000
+  beforeEach(() => {
+    now = 1_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+  })
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    jest.restoreAllMocks()
+  })
+
+  const reads = (calls: FetchCall[], tenantId: string) =>
+    calls.filter((call) => call.method === 'GET' && call.url.endsWith(`tenant_key_${tenantId}`)).length
+
+  it.each(['softDeleted', 'destroyed'] as const)(
+    'sends one read per tenant within a cooldown for a %s key, keeps the breaker closed, and reads once after it',
+    async (fixture) => {
+      const calls = installFetch(() => recorded(vault222Responses[fixture]))
+      const vault = client({ strict: true, recoveryCooldownMs: COOLDOWN })
+      for (const tenantId of ['tenant-a', 'tenant-b']) {
+        for (let lookup = 0; lookup < 5; lookup += 1) {
+          expect(await errorCode(vault.getTenantDek(tenantId))).toBe('key_deleted')
+          expect(await errorCode(vault.resolveTenantWriteDek(tenantId))).toBe('key_deleted')
+        }
+        expect(reads(calls, tenantId)).toBe(1)
+      }
+      expect(vault.isHealthy()).toBe(true)
+      now += COOLDOWN
+      expect(await errorCode(vault.getTenantDek('tenant-a'))).toBe('key_deleted')
+      expect(await errorCode(vault.getTenantDek('tenant-a'))).toBe('key_deleted')
+      expect(reads(calls, 'tenant-a')).toBe(2)
+      expect(calls.filter((call) => call.method === 'POST')).toHaveLength(0)
+    },
+  )
+
+  it('lets a create read a deleted key again (one read per write, D66) and never creates over it', async () => {
+    const calls = installFetch(() => recorded(vault222Responses.softDeleted))
+    const vault = client({ strict: true, recoveryCooldownMs: COOLDOWN })
+    expect(await errorCode(vault.getTenantDek(TENANT_ID))).toBe('key_deleted')
+    expect(await errorCode(vault.resolveTenantWriteDek(TENANT_ID, { createIfMissing: true }))).toBe('key_deleted')
+    expect(reads(calls, TENANT_ID)).toBe(2)
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(0)
+  })
+
+  it('remembers absent for lookups, a create bypasses it, and the created key replaces it', async () => {
+    const calls = installFetch(() => recorded(vault222Responses.absent))
+    const vault = client({ strict: true, recoveryCooldownMs: COOLDOWN })
+    for (let lookup = 0; lookup < 5; lookup += 1) {
+      expect(await vault.getTenantDek(TENANT_ID)).toBeNull()
+      expect(await vault.resolveTenantWriteDek(TENANT_ID)).toBeNull()
+    }
+    expect(reads(calls, TENANT_ID)).toBe(1)
+    const created = await vault.resolveTenantWriteDek(TENANT_ID, { createIfMissing: true })
+    expect(created?.key).toEqual(expect.any(String))
+    expect(reads(calls, TENANT_ID)).toBe(2)
+    expect((await vault.getTenantDek(TENANT_ID))?.key).toBe(created?.key)
+    vault.invalidateDek(TENANT_ID)
+    expect(await vault.getTenantDek(TENANT_ID)).toBeNull()
+    expect(reads(calls, TENANT_ID)).toBe(3)
+  })
+
+  it('does not remember a failure that is not about the key (the breaker handles those)', async () => {
+    const calls = installFetch(() => recorded(vault222Responses.permissionDenied))
+    const vault = client({ strict: true, recoveryCooldownMs: COOLDOWN })
+    expect(await errorCode(vault.getTenantDek(TENANT_ID))).toBe('denied')
+    now += COOLDOWN
+    expect(await errorCode(vault.getTenantDek(TENANT_ID))).toBe('denied')
+    expect(reads(calls, TENANT_ID)).toBe(2)
+  })
+})
