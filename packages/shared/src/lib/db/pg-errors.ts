@@ -195,8 +195,8 @@ const TRANSIENT_LOCK_MESSAGE_PATTERNS = [
  * `isTransientDbError` matches (including the pg-pool acquire timeout), plus
  * lock, statement and idle-in-transaction timeouts and node-postgres's
  * "not queryable" error. Checks every layer of the driver-error wrapper chain (`cause` /
- * `previous`, see `pgErrorCandidates`). `isTransientDbError` keeps its narrower
- * scope because its callers answer 503 "service unavailable".
+ * `previous`, see `pgErrorCandidates`). `isTransientDbError` stays limited to
+ * connection availability because its callers answer 503 "service unavailable".
  */
 export function isTransientLockDbError(err: unknown): boolean {
   return pgErrorCandidates(err).some((candidate) => {
