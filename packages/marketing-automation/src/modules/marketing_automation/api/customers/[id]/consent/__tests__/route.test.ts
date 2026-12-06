@@ -100,4 +100,14 @@ describe('marketing_automation operator consent route', () => {
     expect(runMutationGuardsMock).not.toHaveBeenCalled()
     expect(recordConsentMock).not.toHaveBeenCalled()
   })
+
+  it('answers 404 for a customer id outside this organization, never writing a consent row', async () => {
+    findOneMock.mockResolvedValue(null)
+
+    const response = await put({ channel: 'email', state: 'unsubscribed', reason: 'asked on the phone' })
+
+    expect(response.status).toBe(404)
+    expect(runMutationGuardsMock).not.toHaveBeenCalled()
+    expect(recordConsentMock).not.toHaveBeenCalled()
+  })
 })

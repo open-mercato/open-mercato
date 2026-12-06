@@ -77,6 +77,17 @@ describe('marketing_automation portal preferences route', () => {
     expect(loadConsentStateMock).not.toHaveBeenCalled()
   })
 
+  it('refuses an account with no linked person record', async () => {
+    getCustomerAuthFromRequestMock.mockResolvedValue({ personEntityId: null, tenantId, orgId: organizationId })
+
+    const response = await get()
+
+    expect(response.status).toBe(403)
+    const payload = await response.json()
+    expect(payload.code).toBe('marketing_automation.errors.portalNotLinked')
+    expect(loadConsentStateMock).not.toHaveBeenCalled()
+  })
+
   it('saves the frequency and pause preference for the session subject', async () => {
     const response = await put({ maxPerWeek: 3, pauseDays: 7 })
 

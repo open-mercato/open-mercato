@@ -112,4 +112,17 @@ describe('a real marketing send', () => {
       process.env.OM_MARKETING_TRACKING_SECRET = 'test-tracking-secret'
     }
   })
+
+  it('skips rather than retries when the tenant has no email channel configured', async () => {
+    // Same configuration-fault path as a missing unsubscribe URL: no amount of retrying supplies a
+    // channel nobody set up, and a retry storm here also trips the deliverability breaker for a
+    // reason that was never the transport's fault.
+    sendEmail.mockRejectedValueOnce(new Error('email transport rejected the send: SYSTEM_EMAIL_CHANNEL_NOT_CONFIGURED'))
+
+    const outcome = await sendEmailStep.execute(ctx(), params, deps)
+
+    expect(outcome.status).toBe('skipped')
+    expect(outcome.detail).toMatch(/no email channel/)
+    expect(reportError).not.toHaveBeenCalled()
+  })
 })
