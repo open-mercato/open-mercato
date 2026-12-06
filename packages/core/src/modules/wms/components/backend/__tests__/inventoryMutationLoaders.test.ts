@@ -268,7 +268,10 @@ describe('loadPutawayTargetLocationOptions', () => {
           { id: 'loc-dock', code: 'DOCK-01', type: 'dock' },
         ],
       },
-    } as any)
+      status: 200,
+      response: new Response(),
+      cacheStatus: null,
+    })
 
     const options = await loadPutawayTargetLocationOptions('wh-1', 'R2')
 
@@ -288,11 +291,25 @@ describe('loadPutawayTargetLocationOptions', () => {
     expect(mockApiCall).not.toHaveBeenCalled()
   })
 
-  it('returns no options when the API call fails', async () => {
-    mockApiCall.mockResolvedValue({ ok: false } as any)
+  it('rejects when the API call fails', async () => {
+    mockApiCall.mockResolvedValue({ ok: false, status: 500, result: null, response: new Response(), cacheStatus: null })
 
-    const options = await loadPutawayTargetLocationOptions('wh-1', 'R2')
+    await expect(loadPutawayTargetLocationOptions('wh-1', 'R2')).rejects.toBeInstanceOf(BalanceLookupError)
+  })
 
-    expect(options).toEqual([])
+  it('propagates transport failures rather than returning an empty warehouse', async () => {
+    const failure = new Error('network unavailable')
+    mockApiCall.mockRejectedValue(failure)
+    await expect(loadPutawayTargetLocationOptions('wh-1')).rejects.toBe(failure)
+  })
+
+  it('keeps a successful empty result distinct from a failed lookup', async () => {
+    mockApiCall.mockResolvedValue({ ok: true, status: 200, result: { items: [] }, response: new Response(), cacheStatus: null })
+    await expect(loadPutawayTargetLocationOptions('wh-1')).resolves.toEqual([])
+  })
+
+  it('rejects a malformed successful response instead of reporting an empty warehouse', async () => {
+    mockApiCall.mockResolvedValue({ ok: true, status: 200, result: null, response: new Response(), cacheStatus: null })
+    await expect(loadPutawayTargetLocationOptions('wh-1')).rejects.toBeInstanceOf(BalanceLookupError)
   })
 })

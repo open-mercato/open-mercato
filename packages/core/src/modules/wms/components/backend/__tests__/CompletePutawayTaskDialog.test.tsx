@@ -2,13 +2,18 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CompletePutawayTaskDialog } from '../CompletePutawayTaskDialog'
 
 const mockApiCall = jest.fn()
 const mockRunMutation = jest.fn()
 const mockInvalidateQueries = jest.fn()
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (key: string, fallback?: string) => fallback ?? key,
@@ -63,7 +68,7 @@ jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
   },
 }))
 
-const mockLoadPutawayTargetLocationOptions = jest.fn(async () => [
+const mockLoadPutawayTargetLocationOptions = jest.fn(async (_warehouseId: string, _query?: string) => [
   { value: 'loc-1', label: 'BIN-1' },
   { value: 'loc-2', label: 'R2' },
 ])
@@ -299,11 +304,55 @@ describe('CompletePutawayTaskDialog', () => {
     const loadSuggestions = capturedLoadSuggestions['Select destination location']
     expect(loadSuggestions).toBeTruthy()
 
-    const options = await loadSuggestions!('R2')
+    let options: unknown
+    await act(async () => { options = await loadSuggestions!('R2') })
     expect(mockLoadPutawayTargetLocationOptions).toHaveBeenCalledWith(task.warehouseId, 'R2')
     expect(options).toEqual([
       { value: 'loc-1', label: 'BIN-1' },
       { value: 'loc-2', label: 'R2' },
     ])
+  })
+
+  it('shows a lookup failure and retries without resetting the form', async () => {
+    mockLoadPutawayTargetLocationOptions.mockRejectedValueOnce(new Error('private response'))
+    render(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />)
+    fireEvent.change(screen.getByTestId('complete-putaway-qty'), { target: { value: '3' } })
+    const failedLoader = capturedLoadSuggestions['Select destination location']!
+    await act(async () => { await failedLoader('R2') })
+    expect(screen.getByRole('alert').textContent).toContain('wms.backend.putaway.complete.errors.locationsLoad')
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '[internal] Putaway location lookup failed' }),
+      { module: 'wms', code: 'wms.putaway_location_lookup_failed' },
+    )
+    expect(screen.queryByText('private response')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'wms.backend.putaway.complete.retryLocations' }))
+    const retryLoader = capturedLoadSuggestions['Select destination location']!
+    expect(retryLoader).not.toBe(failedLoader)
+    await act(async () => { await retryLoader('R2') })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect((screen.getByTestId('complete-putaway-qty') as HTMLInputElement).value).toBe('3')
+    expect((screen.getByPlaceholderText('Select destination location') as HTMLInputElement).value).toBe(task.targetLocationId)
+  })
+
+  it('ignores a failed lookup from the previous warehouse', async () => {
+    let rejectOldRequest: (error: Error) => void = () => {}
+    mockLoadPutawayTargetLocationOptions.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      rejectOldRequest = reject
+    }))
+    const { rerender } = render(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />)
+    const pending = capturedLoadSuggestions['Select destination location']!('R2')
+    rerender(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={{ ...task, warehouseId: 'other-warehouse' }} />)
+    await act(async () => { rejectOldRequest(new Error('old warehouse failed')); await pending })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  it('keeps retry available when error reporting throws', async () => {
+    mockLoadPutawayTargetLocationOptions.mockRejectedValueOnce(new Error('lookup failed'))
+    mockReportError.mockImplementationOnce(() => { throw new Error('reporter failed') })
+    render(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />)
+    await act(async () => { await capturedLoadSuggestions['Select destination location']!('R2') })
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'wms.backend.putaway.complete.retryLocations' })).toBeTruthy()
   })
 })
