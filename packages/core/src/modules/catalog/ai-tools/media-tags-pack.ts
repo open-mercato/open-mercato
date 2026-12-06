@@ -6,21 +6,12 @@
  * attachment bridge, not this enumeration. Tags tool mirrors the existing
  * `/api/catalog/tags` GET surface (feature-gated the same way).
  */
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { E } from '#generated/entities.ids.generated'
-import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { CatalogProductTag, CatalogProductTagAssignment } from '../data/entities'
-import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
-
-function resolveEm(ctx: CatalogToolContext): EntityManager {
-  return ctx.container.resolve<EntityManager>('em')
-}
-
-function buildScope(ctx: CatalogToolContext, tenantId: string) {
-  return { tenantId, organizationId: ctx.organizationId }
-}
+import type { CatalogAiToolDefinition } from './types'
+import { listProductMediaForAiTool, resolveEm } from './_shared'
 
 const listProductMediaInput = z
   .object({
@@ -39,30 +30,13 @@ const listProductMediaTool: CatalogAiToolDefinition = {
   requiredFeatures: ['catalog.products.view'],
   tags: ['read', 'catalog'],
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listProductMediaInput.parse(rawInput)
-    const em = resolveEm(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
-    const where: Record<string, unknown> = {
-      tenantId,
-      entityId: E.catalog.catalog_product,
-      recordId: input.productId,
-    }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
-    const [rows, total] = await Promise.all([
-      findWithDecryption<Attachment>(
-        em,
-        Attachment,
-        where as any,
-        { limit, offset, orderBy: { createdAt: 'asc' } as any } as any,
-        buildScope(ctx, tenantId),
-      ),
-      em.count(Attachment, where as any),
-    ])
-    const filtered = rows.filter((row) => (row.tenantId ?? null) === tenantId)
+    const { items, total } = await listProductMediaForAiTool(ctx, scope, input.productId, limit, offset)
     return {
-      items: filtered.map((row) => ({
+      items: items.map((row) => ({
         id: row.id,
         fileName: row.fileName,
         mimeType: row.mimeType,
@@ -98,22 +72,21 @@ const listProductTagsTool: CatalogAiToolDefinition = {
   requiredFeatures: ['catalog.products.view'],
   tags: ['read', 'catalog'],
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listProductTagsInput.parse(rawInput)
     const em = resolveEm(ctx)
-    const where: Record<string, unknown> = { tenantId, product: input.productId }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
+    const where: Record<string, unknown> = { ...scope.where, product: input.productId }
     const assignments = await findWithDecryption<CatalogProductTagAssignment>(
       em,
       CatalogProductTagAssignment,
       where as any,
       { populate: ['tag'] as any } as any,
-      buildScope(ctx, tenantId),
+      scope,
     )
-    const filtered = assignments.filter((assignment) => assignment.tenantId === tenantId)
+    const filtered = assignments.filter((assignment) => isInAiToolScope(assignment, scope))
     const items = filtered
       .map((assignment) => {
-        const tag = (assignment as any).tag as CatalogProductTag | string | null
+        const tag: CatalogProductTag | string | null = assignment.tag
         if (!tag || typeof tag === 'string') return null
         return { id: tag.id, label: tag.label, slug: tag.slug }
       })

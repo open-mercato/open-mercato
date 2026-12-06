@@ -1,9 +1,10 @@
+import { salesAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EventBus } from '@open-mercato/events'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
+import { createGenericOptimisticLockReader, type OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { DefaultSalesCalculationService } from './services/salesCalculationService'
 import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
@@ -45,6 +46,7 @@ type AppCradle = AppContainer['cradle'] & {
 }
 
 const RESOURCE_KIND_ORDER = 'sales.order'
+const RESOURCE_KIND_QUOTE = 'sales.quote'
 const RESOURCE_KIND_PAYMENT = 'sales.payment'
 const RESOURCE_KIND_SHIPMENT = 'sales.shipment'
 
@@ -127,6 +129,7 @@ const readShipmentParentOrderUpdatedAt: OptimisticLockCurrentReader = async (
 // `OM_OPTIMISTIC_LOCK=off`.
 registerOptimisticLockReaders({
   [RESOURCE_KIND_ORDER]: readSalesOrderUpdatedAt,
+  [RESOURCE_KIND_QUOTE]: createGenericOptimisticLockReader({ entity: SalesQuote }),
   [RESOURCE_KIND_PAYMENT]: readPaymentParentOrderUpdatedAt,
   [RESOURCE_KIND_SHIPMENT]: readShipmentParentOrderUpdatedAt,
 })
@@ -164,6 +167,7 @@ export function register(container: AppContainer) {
     })
       .scoped()
       .proxy(),
+    'attachmentAssignmentLinks.sales': asValue(salesAttachmentAssignmentLinks),
     SalesOrder: asValue(SalesOrder),
     SalesOrderLine: asValue(SalesOrderLine),
     SalesOrderAdjustment: asValue(SalesOrderAdjustment),

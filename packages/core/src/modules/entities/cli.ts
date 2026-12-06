@@ -18,9 +18,10 @@ import readline from 'node:readline/promises'
 import { stdin as input, stdout as output } from 'node:process'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { ENTER_MAINTENANCE_FLAG, EXIT_MAINTENANCE_FLAG, runEncryptionMaintenance } from '@open-mercato/shared/lib/maintenance/cli'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
-import { createKmsService, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, resolveReadDeks, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import {
   decryptWithAesGcm,
   decryptWithAesGcmStrict,
@@ -52,6 +53,7 @@ function parseArgs(rest: string[]) {
 }
 
 const seedDefs: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'install',
   async run(rest) {
     const args = parseArgs(rest)
@@ -94,6 +96,7 @@ const seedDefs: ModuleCli = {
 
 // Reinstall: remove existing definitions for target scope and re-seed from modules
 const reinstallDefs: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'reinstall',
   async run(rest) {
     const args = parseArgs(rest)
@@ -172,6 +175,7 @@ const reinstallDefs: ModuleCli = {
 
 // Interactive: add a single custom field definition
 const addField: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'add-field',
   async run(rest) {
     const args = parseArgs(rest)
@@ -299,6 +303,7 @@ async function getSystemScopedEntityIds(): Promise<Set<string>> {
 }
 
 const seedEncryptionMaps: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'seed-encryption',
   async run(rest) {
     const args = parseArgs(rest)
@@ -394,6 +399,19 @@ class DerivedKeyKmsService implements KmsService {
   async createTenantDek(tenantId: string): Promise<TenantDek | null> {
     return this.getTenantDek(tenantId)
   }
+}
+
+function decryptStrictWithReadDeks(payload: string, deks: readonly TenantDek[]): string {
+  let lastError: unknown = null
+  for (const dek of deks) {
+    try {
+      return decryptWithAesGcmStrict(payload, dek.key)
+    } catch (error: unknown) {
+      if (!(error instanceof TenantDataEncryptionError) || error.code !== TenantDataEncryptionErrorCode.AUTH_FAILED) throw error
+      lastError = error
+    }
+  }
+  throw lastError ?? new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] No read key available')
 }
 
 function decryptWithOldKey(
@@ -604,6 +622,7 @@ async function updateEncryptionColumns(
 }
 
 const rotateEncryptionKey: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'rotate-encryption-key',
   async run(rest) {
     const args = parseArgs(rest)
@@ -641,11 +660,20 @@ const rotateEncryptionKey: ModuleCli = {
       failCli('TENANT_DATA_ENCRYPTION is disabled; aborting.')
     }
 
-    const { resolve } = await createRequestContainer()
+    const container = await createRequestContainer()
+    const { resolve } = container
     const em = resolve('em') as any
     const protection = resolve<RotationProtectionService | undefined>('rotationProtectionService', { allowUnregistered: true })
     const protectedSystemEntities = protection ? await getSystemScopedEntityIds() : undefined
-    return protectKeyRotation(
+    return runEncryptionMaintenance(
+      container,
+      {
+        operation: 'encryption.entities.rotate-encryption-key',
+        dryRun,
+        enterMaintenance: parseBooleanToken(String(args[ENTER_MAINTENANCE_FLAG] ?? '')) === true,
+        exitMaintenance: parseBooleanToken(String(args[EXIT_MAINTENANCE_FLAG] ?? '')) === true,
+      },
+      async (maintenance) => protectKeyRotation(
       { tenantId: tenantIdArg, organizationId: organizationIdArg, dryRun, entityManager: em, previousKey: oldKey, ...(protectedSystemEntities ? { systemScopedEntityIds: [...protectedSystemEntities] } : {}) },
       args[UNPROTECTED_ROTATION_ACKNOWLEDGMENT],
       protection,
@@ -659,7 +687,13 @@ const rotateEncryptionKey: ModuleCli = {
       failCli('Unable to access raw connection; aborting.')
     }
 
-    const encryptionService = new TenantDataEncryptionService(em as any, { kms: providers?.kms ?? createKmsService(), isolatedKeyCache: Boolean(providers) })
+    const tenantMaps = getDefaultEncryptionMaps(await resolveEncryptionMapModules()).filter((map) => map.keyScope !== 'system')
+    const encryptionService = new TenantDataEncryptionService(em, {
+      kms: providers?.kms ?? createKmsService(),
+      isolatedKeyCache: Boolean(providers),
+      strictProvider: true,
+      defaultEncryptionMaps: tenantMaps,
+    })
     const oldKms = providers ? providers.previousKms : rotate && oldKey ? new DerivedKeyKmsService(oldKey) : null
     if (!encryptionService.isEnabled()) {
       failCli('Encryption service is not enabled (KMS unhealthy or no DEK). Aborting.')
@@ -690,7 +724,9 @@ const rotateEncryptionKey: ModuleCli = {
       return false
     })
     const resolvedMaps = resolveMapsOrFail(maps, metaByEntityId, rotationNotice)
+    await maintenance.assertLive()
     const customDocuments = await rotateCustomEntityDocuments(em, {
+      beforeBatch: () => maintenance.assertLive(),
       encryptionService,
       oldKms,
       resumeCursor: providers?.resumeCursor,
@@ -734,13 +770,13 @@ const rotateEncryptionKey: ModuleCli = {
     // once per tenant instead, and report what a real run would rewrite.
     //
     // The tenant id IS the key id here: this command skips every system-scoped
-    // entity above, and its service is built without `defaultEncryptionMaps`, so
+    // entity above, and its service receives only tenant-scoped module declarations, so
     // no map it sees can resolve to a `system:<entityId>` key.
     const dekAvailability = new Map<string, boolean>()
     const hasExistingDek = async (tenantId: string): Promise<boolean> => {
       const cached = dekAvailability.get(tenantId)
       if (cached !== undefined) return cached
-      const available = Boolean(await encryptionService.getDek(tenantId))
+      const available = Boolean(await encryptionService.getWriteDek(tenantId))
       dekAvailability.set(tenantId, available)
       if (!available) {
         rotationNotice(
@@ -772,7 +808,7 @@ const rotateEncryptionKey: ModuleCli = {
       const committedWrites: Array<{ row: Record<string, unknown>; updates: Record<string, unknown> }> = []
       const dekAvailable = dryRun ? await hasExistingDek(scope.tenantId) : true
       // The scope pins one tenant, so the current DEK is the same for every row here.
-      const currentDek = rotate && oldKms ? await encryptionService.getDek(scope.tenantId) : null
+      const currentDek = rotate && oldKms ? await encryptionService.getWriteDek(scope.tenantId) : null
       for (const originalRow of batch) {
         providers?.signal?.throwIfAborted()
         const row = decodeEncryptionRow(originalRow, columns)
@@ -792,7 +828,9 @@ const rotateEncryptionKey: ModuleCli = {
           if (isCiphertext(rawValue) ? !rotate : rotate) {
             continue
           }
-          payload[rule.field] = rawValue
+          const originalValue = originalRow[col]
+          const isStructuredJson = Boolean(columns.get(col)) && rawValue !== null && typeof rawValue === 'object'
+          payload[rule.field] = isStructuredJson && typeof originalValue === 'string' ? originalValue.trim() : rawValue
           if (rule.hashField) {
             const resolvedHash = resolveProperty(meta, rule.hashField)
             const hashCol = resolvedHash?.columnName
@@ -869,7 +907,8 @@ const rotateEncryptionKey: ModuleCli = {
           if (rule.hashField) {
             const resolvedHash = resolveProperty(meta, rule.hashField)
             const hashCol = resolvedHash?.columnName
-            const hashValue = lookupOverrides.get(rule.hashField) ?? (encrypted as any)[rule.hashField]
+            const policyHash = encrypted[rule.hashField]
+            const hashValue = policyHash === null ? null : lookupOverrides.get(rule.hashField) ?? policyHash
             if (hashCol && hashValue !== undefined && hashValue !== row[hashCol]) {
               updates[hashCol] = formatValueForColumn(resolvedHash?.prop, hashValue)
             }
@@ -893,6 +932,7 @@ const rotateEncryptionKey: ModuleCli = {
       const { entityId, meta, fields, tenantId } = mapMeta
       const scopes = await resolveScopes(tenantId, map.organizationId ? String(map.organizationId) : null)
       for (const scope of scopes) {
+        await maintenance.assertLive()
         const operationId = JSON.stringify(['mapped-v1', String(map.id), meta.schema ?? 'public', meta.tableName, scope.tenantId, scope.organizationId])
         const updated = await processScope(operationId, entityId, meta, fields, scope)
         if (updated > 0) {
@@ -927,11 +967,12 @@ const rotateEncryptionKey: ModuleCli = {
       )
     }
       },
-    )
+    ))
   },
 }
 
 const decryptDatabase: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'decrypt-database',
   async run(rest) {
     const args = parseArgs(rest)
@@ -963,7 +1004,8 @@ const decryptDatabase: ModuleCli = {
       failCli('--deactivate-maps requires all application and worker writers stopped. Confirm offline maintenance with --confirm-offline-maintenance <tenantUuid>; restart every replica before resuming writes.')
     }
 
-    const { resolve } = await createRequestContainer()
+    const container = await createRequestContainer()
+    const { resolve } = container
     const em = resolve('em') as any
     const conn: any = em?.getConnection?.()
     if (!conn || typeof conn.execute !== 'function') {
@@ -974,6 +1016,15 @@ const decryptDatabase: ModuleCli = {
       failCli('TENANT_DATA_ENCRYPTION is disabled; aborting. Data may already be decrypted.')
     }
 
+    await runEncryptionMaintenance(
+      container,
+      {
+        operation: 'encryption.entities.decrypt-database',
+        dryRun,
+        enterMaintenance: parseBooleanToken(String(args[ENTER_MAINTENANCE_FLAG] ?? '')) === true,
+        exitMaintenance: parseBooleanToken(String(args[EXIT_MAINTENANCE_FLAG] ?? '')) === true,
+      },
+      async (maintenance) => {
     const metaByEntityId = buildEntityMetaRegistry(em)
 
     const mapWhere: any = { tenantId: tenantIdArg, deletedAt: null, isActive: true }
@@ -1031,12 +1082,13 @@ const decryptDatabase: ModuleCli = {
 
 
     const kms = createKmsService()
-    const dekCache = new Map<string, TenantDek | null>()
-    const getDek = async (tenantId: string): Promise<TenantDek | null> => {
-      if (dekCache.has(tenantId)) return dekCache.get(tenantId) ?? null
-      const dek = await kms.getTenantDek(tenantId)
-      dekCache.set(tenantId, dek)
-      return dek
+    const readDekCache = new Map<string, TenantDek[]>()
+    const getReadDeks = async (tenantId: string): Promise<TenantDek[]> => {
+      const cached = readDekCache.get(tenantId)
+      if (cached) return cached
+      const deks = await resolveReadDeks(kms, tenantId)
+      readDekCache.set(tenantId, deks)
+      return deks
     }
 
     if (checkMode) {
@@ -1052,8 +1104,8 @@ const decryptDatabase: ModuleCli = {
       const failedSampleScopes: string[] = []
       for (const { mapMeta, scope } of processingMaps) {
         const { entityId, meta, fields, tenantId } = mapMeta
-        const dek = await getDek(tenantId).catch(() => null)
-        if (!dek) {
+        const deks = await getReadDeks(tenantId).catch((): TenantDek[] => [])
+        if (!deks.length) {
           console.warn(`⚠ No DEK available for tenant ${tenantId}; cannot inspect ${entityId}.`)
           uninspectableEntityIds.push(entityId)
           continue
@@ -1091,7 +1143,7 @@ const decryptDatabase: ModuleCli = {
               const rawValue = row[col]
               if (rawValue === null || rawValue === undefined) continue
               try {
-                decryptWithAesGcmStrict(String(rawValue), dek.key)
+                decryptStrictWithReadDeks(String(rawValue), deks)
                 rowHasEncrypted = true
               } catch (error: unknown) {
                 if (isEncryptedPayloadShape(rawValue)) throw error
@@ -1134,19 +1186,19 @@ const decryptDatabase: ModuleCli = {
     const malformedByLocation = new Map<string, number>()
     let totalEntitiesProcessed = 0
 
-    const deksByTenantId = new Map<string, TenantDek>()
+    const deksByTenantId = new Map<string, TenantDek[]>()
     for (const { mapMeta } of resolvedMaps) {
       if (deksByTenantId.has(mapMeta.tenantId)) continue
-      const dek = await getDek(mapMeta.tenantId)
-      if (!dek) {
+      const deks = await getReadDeks(mapMeta.tenantId)
+      if (!deks.length) {
         failCli(`No DEK available for tenant ${mapMeta.tenantId}. No rows were changed.`)
       }
-      deksByTenantId.set(mapMeta.tenantId, dek)
+      deksByTenantId.set(mapMeta.tenantId, deks)
     }
 
     for (const { mapMeta, scope } of processingMaps) {
       const { entityId, meta, fields, tenantId } = mapMeta
-      const dek = deksByTenantId.get(tenantId)!
+      const deks = deksByTenantId.get(tenantId)!
       const pk = Array.isArray(meta?.primaryKeys) && meta.primaryKeys.length ? meta.primaryKeys[0] : 'id'
       const tableName = meta.tableName
       const schema = meta?.schema
@@ -1162,6 +1214,7 @@ const decryptDatabase: ModuleCli = {
         let scopeMalformedCount = 0
 
         while (true) {
+          await maintenance.assertLive()
           let selectSql = `SELECT ${selectList} FROM ${qualifiedTable} WHERE tenant_id = ? AND organization_id IS NOT DISTINCT FROM ?`
           const selectParams: unknown[] = [scope.tenantId, scope.organizationId]
           if (lastId !== null) {
@@ -1194,7 +1247,7 @@ const decryptDatabase: ModuleCli = {
                 const rawValue = row[col]
                 if (rawValue === null || rawValue === undefined) continue
                 try {
-                  const decrypted = decryptWithAesGcmStrict(String(rawValue), dek.key)
+                  const decrypted = decryptStrictWithReadDeks(String(rawValue), deks)
                   updates[col] = formatDecryptedValueForColumn(decrypted, Boolean(columns.get(col)))
                   rowDecrypted = true
                 } catch (error: unknown) {
@@ -1300,6 +1353,7 @@ const decryptDatabase: ModuleCli = {
       if (retiring.length) {
         const policySignature = (policies: EncryptionMap[]) => JSON.stringify(policies.map((map) => [map.id, map.entityId, map.tenantId, map.organizationId, map.fieldsJson]).sort((left, right) => String(left[0]).localeCompare(String(right[0]))))
         const selectedPolicySignature = policySignature(allMaps)
+        await maintenance.hold?.setReopenBarrier?.(null)
         await (em as EntityManager).transactional(async (transaction) => {
           const executeProtected = (query: string, parameters: unknown[] = []) =>
             transaction.getConnection().execute(query, parameters, 'all', transaction.getTransactionContext())
@@ -1344,6 +1398,7 @@ const decryptDatabase: ModuleCli = {
           if (ids.some((id) => typeof id !== 'string' || !id)) failCli('[internal] Cannot retire an encryption map without its identifier.')
           await executeProtected(`UPDATE encryption_maps SET is_active = false, deleted_at = now() WHERE tenant_id = ? AND id IN (${ids.map(() => '?').join(', ')}) AND deleted_at IS NULL`, [tenantIdArg, ...ids])
         })
+        await maintenance.hold?.setReopenBarrier?.(new Date().toISOString())
         console.warn('⚠ Restart all application replicas before resuming writes — in-process map caches may still be active.')
       }
       if (organizationIdArg && resolvedMaps.some(({ map }) => !map.organizationId)) {
@@ -1366,6 +1421,8 @@ const decryptDatabase: ModuleCli = {
       console.log(`   4. Run: mercato entities decrypt-database --tenant ${tenantIdArg} --check  to confirm no encrypted values remain`)
       console.log(`   NOTE: if the run was long and concurrent inserts occurred, run again before step 4 — it is idempotent.`)
     }
+      },
+    )
   },
 }
 
@@ -1386,6 +1443,7 @@ const decryptDatabase: ModuleCli = {
  * `encryptEntityPayload`, so a partial run can simply be repeated.
  */
 const backfillSystemEncryption: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
   command: 'backfill-system-encryption',
   async run(rest) {
     const args = parseArgs(rest)
@@ -1411,7 +1469,8 @@ const backfillSystemEncryption: ModuleCli = {
       return
     }
 
-    const { resolve } = await createRequestContainer()
+    const container = await createRequestContainer()
+    const { resolve } = container
     const em = resolve('em') as any
     const conn: any = em?.getConnection?.()
     if (!conn || typeof conn.execute !== 'function') {
@@ -1428,6 +1487,15 @@ const backfillSystemEncryption: ModuleCli = {
       return
     }
 
+    await runEncryptionMaintenance(
+      container,
+      {
+        operation: 'encryption.entities.backfill-system-encryption',
+        dryRun,
+        enterMaintenance: parseBooleanToken(String(args[ENTER_MAINTENANCE_FLAG] ?? '')) === true,
+        exitMaintenance: parseBooleanToken(String(args[EXIT_MAINTENANCE_FLAG] ?? '')) === true,
+      },
+      async (maintenance) => {
     const metaByEntityId = buildEntityMetaRegistry(em)
     const prefix = dryRun ? '[dry-run] ' : ''
     let totalRowsScanned = 0
@@ -1466,7 +1534,7 @@ const backfillSystemEncryption: ModuleCli = {
       // Same dry-run guarantee as rotate-encryption-key: previewing must not make
       // the KMS provision this entity's system DEK as a side effect (#5950).
       const systemDekAvailable = dryRun
-        ? Boolean(await encryptionService.getDek(resolveEncryptionKeyId(entityId, 'system', null)))
+        ? Boolean(await encryptionService.getWriteDek(resolveEncryptionKeyId(entityId, 'system', null)))
         : true
       if (!systemDekAvailable) {
         console.warn(
@@ -1480,6 +1548,7 @@ const backfillSystemEncryption: ModuleCli = {
       let entityRowsUnchanged = 0
 
       for (;;) {
+        await maintenance.assertLive()
         const selectSql = cursor === null
           ? `select ${selectList} from ${qualifiedTable} order by "${pkColumn}" asc limit ?`
           : `select ${selectList} from ${qualifiedTable} where "${pkColumn}" > ? order by "${pkColumn}" asc limit ?`
@@ -1575,6 +1644,8 @@ const backfillSystemEncryption: ModuleCli = {
     if (!dryRun && totalRowsUpdated > 0) {
       console.log('\n✅ Backfill complete. Re-run with --dry-run to confirm no plaintext rows remain.')
     }
+      },
+    )
   },
 }
 

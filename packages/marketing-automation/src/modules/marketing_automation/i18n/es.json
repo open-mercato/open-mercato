@@ -1,4 +1,6 @@
 {
+  "entities.customFieldText.customers:customer_person_profile.marketing_birth_date.description": "Se usa en campañas de cumpleaños. Solo se comparan el mes y el día. Si no se conoce el año, se puede indicar uno aproximado.",
+  "entities.customFieldText.customers:customer_person_profile.marketing_birth_date.label": "Fecha de nacimiento",
   "marketing_automation.action.addStep": "Añadir paso",
   "marketing_automation.action.addToVariant": "Añadir pasos aquí",
   "marketing_automation.action.addTrigger": "Añadir disparador",
@@ -308,6 +310,9 @@
   "marketing_automation.nps.band.detractor": "Detractor",
   "marketing_automation.nps.band.passive": "Pasivo",
   "marketing_automation.nps.band.promoter": "Promotor",
+  "marketing_automation.optionalRequires.catalog": "Audiencias de productos y categorías (previstas)",
+  "marketing_automation.optionalRequires.sales": "Disparadores de ventas y audiencias de compras (previstos)",
+  "marketing_automation.optionalRequires.scheduler": "Programación periódica de campañas y recuperación (prevista)",
   "marketing_automation.params.tagsUnavailable": "No se pudo cargar la lista de etiquetas. Recarga la página para volver a intentarlo.",
   "marketing_automation.picker.change": "Cambiar",
   "marketing_automation.picker.noMatches": "No coincide nadie.",
@@ -758,5 +763,6 @@
   "marketing_automation.widgets.overview.orders": "{count} pedidos",
   "marketing_automation.widgets.overview.revenue": "Ingresos atribuidos",
   "marketing_automation.widgets.overview.sent": "Mensajes enviados",
-  "marketing_automation.widgets.overview.window": "Periodo"
+  "marketing_automation.widgets.overview.window": "Periodo",
+  "notifications.categories.marketing": "Marketing"
 }

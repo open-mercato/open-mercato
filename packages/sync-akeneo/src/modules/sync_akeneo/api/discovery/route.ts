@@ -6,6 +6,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { CatalogPriceKind } from '@open-mercato/core/modules/catalog/data/entities'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
+import { areSalesChannelsAvailable } from '../../lib/salesChannelsAvailability'
 import { createAkeneoClient } from '../../lib/client'
 import { akeneoDiscoveryQuerySchema, akeneoDiscoveryResponseSchema } from '../../data/validators'
 
@@ -40,7 +41,7 @@ export async function GET(req: Request) {
   // encryption map at all. This is a discovery endpoint with no pagination,
   // so the #3278 two-phase encrypted-sort does not apply. Covered by
   // __tests__/discovery-route.test.ts.
-  const salesChannelsAvailable = em.getMetadata().has(SalesChannel)
+  const salesChannelsAvailable = areSalesChannelsAvailable(em)
   const [localChannels, priceKinds] = await Promise.all([
     salesChannelsAvailable
       ? findWithDecryption(em, SalesChannel, {
