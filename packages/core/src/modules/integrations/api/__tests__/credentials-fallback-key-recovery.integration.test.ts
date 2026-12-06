@@ -243,7 +243,10 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
     })
 
     const vaultSealedBefore = await readStoredColumn(BEFORE_OUTAGE_ID)
-    await expect(getCredentials(BEFORE_OUTAGE_ID)).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    const outageRead = await getCredentials(BEFORE_OUTAGE_ID)
+    expect(outageRead.status).toBe(503)
+    expect(outageRead.headers.get('Retry-After')).toBeTruthy()
+    expect(await outageRead.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
     expect(await readStoredColumn(BEFORE_OUTAGE_ID)).toBe(vaultSealedBefore)
 
     fakeVault().setMode('up')
