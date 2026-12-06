@@ -326,9 +326,15 @@ Message action history and CSV exports now apply Messages visibility to saved sn
 
 If your resolver checks records that have per-user access rules, evaluate them for `scope.principal` and return `not_found`, with no version, for a record the principal cannot read. Otherwise the rule can tell an agent that a restricted record exists, and its version. When `principal` is absent, treat the lookup as a service call with no user. The shipped `attachments.document_section` resolver now does this: it applies the same attachment read check as the document-structure read path. No database migration or configuration change is required.
 
+## Encryption policies are read once per scope per request (#8990)
+
+`TenantDataEncryptionService` now loads all encryption-map rows of a scope (tenant plus organization, tenant-wide, or global) in one statement and resolves every entity's policy from them in memory, instead of one statement per entity and scope. The company list goes from 20–21 `encryption_maps` reads per request to 3, and a company update from 38–39 to 8. Policies, precedence, duplicate handling and invalidation are unchanged. A scope with more than 1,000 live map rows (a tenant-wide read on a tenant with very many organizations) falls back to one statement per entity.
+
+Tests that fake `encryption_maps` reads by position must handle the new statement: it has no `entity_id` filter, and its parameters are `[tenantId]` for a tenant-wide scope or `[tenantId, organizationId]`. Scope rows are shared only within an owned request while its policy memo is enabled. Transactions and calls outside that request memo keep their per-entity or batched lookup. Derived request policies expire with their scope rows. No database migration or configuration change is required.
+
 ## Encryption policies stay cached across unrelated writes in a request (#8990)
 
-The encryption subscriber no longer drops the request's encryption-policy cache after every flush, only after a flush that writes an `encryption_maps` row. A request that writes records now reads each encryption policy once instead of once per flush; a company update makes about 12 fewer queries.
+An owned request can reuse its bounded encryption-policy cache across unrelated flushes. A flush that changes an `encryption_maps` row, or lacks identifiable change sets, clears that cache. EntityManager and transaction caches still expire at each flush. Committing an explicit transaction also clears the request cache so a concurrent reader that saw the pre-commit policy cannot keep using it.
 
 Map writes through `upsertCanonicalEncryptionMap`, the encryption-map API, or `tenantEncryptionService.invalidateMap` behave as before. Custom code that changes `encryption_maps` with raw SQL and then encrypts or decrypts in the same request must call `forgetEncryptionPolicyMemo(em)` from `@open-mercato/shared/lib/encryption/policyMemo` (or `invalidateMap`) after the write, as the built-in writers do. No database migration or configuration change is required.
 

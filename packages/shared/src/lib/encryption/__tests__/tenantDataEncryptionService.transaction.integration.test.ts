@@ -86,7 +86,7 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
     }
   })
 
-  it('batches diagnostic policies in one real scoped statement while the KMS is unhealthy', async () => {
+  it.each(['scope', 'batch'] as const)('isolates diagnostic policies in one real %s query while the KMS is unhealthy', async (queryKind) => {
     if (!orm) throw new Error('[internal] PostgreSQL ORM was not initialized')
     const primaryEntity = `test:batch_${randomUUID().replaceAll('-', '')}`
     const secondEntity = `test:batch_${randomUUID().replaceAll('-', '')}`
@@ -110,15 +110,22 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
           [randomUUID(), entity, tenant, organization, JSON.stringify([{ field }])],
         )
       }
+      const readFields = (organization: string | null) => {
+        const read = () => diagnosticService.getEncryptedFieldNamesBatch([primaryEntity, secondEntity], tenantId, organization, { ignoreRuntimeHealth: true, em })
+        return queryKind === 'scope' ? runInOwnedRequestScope(read) : read()
+      }
       const execute = jest.spyOn(em, 'execute')
       try {
-        const fields = await diagnosticService.getEncryptedFieldNamesBatch([primaryEntity, secondEntity], tenantId, null, { ignoreRuntimeHealth: true })
+        const fields = await readFields(null)
         expect(fields.get(primaryEntity)).toEqual(expect.arrayContaining(['tenant', 'organization', 'other_organization']))
         expect(fields.get(primaryEntity)).toHaveLength(3)
         expect(fields.get(secondEntity)).toEqual(['second_global'])
         expect(execute).toHaveBeenCalledTimes(1)
+        const sql = String(execute.mock.calls[0][0])
+        if (queryKind === 'scope') expect(sql).toMatch(/limit 1001/i)
+        else expect(sql).toMatch(/where entity_id in/i)
         execute.mockClear()
-        const scoped = await diagnosticService.getEncryptedFieldNamesBatch([primaryEntity, secondEntity], tenantId, organizationId, { ignoreRuntimeHealth: true })
+        const scoped = await readFields(organizationId)
         expect(scoped.get(primaryEntity)).toEqual(['organization'])
         expect(scoped.get(secondEntity)).toEqual(['second_global'])
         expect(execute).toHaveBeenCalledTimes(1)
@@ -156,6 +163,7 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
   it('keeps an uncommitted policy inside its transaction and exposes it after commit', async () => {
     if (!orm) throw new Error('[internal] PostgreSQL ORM was not initialized')
     const rootEm = orm.em.fork({ clear: true, disableContextResolution: true })
+    registerTenantEncryptionSubscriber(rootEm, service(rootEm))
     const pendingFields = JSON.stringify([{ field: 'uncommitted' }])
 
     await runInOwnedRequestScope(async () => {
@@ -177,11 +185,9 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
         await transactionEm.execute('update encryption_maps set fields_json = ?::jsonb where entity_id = ?', [pendingFields, entityId])
         await expect(service(transactionEm).getEncryptedFieldNames(entityId, tenantId, organizationId))
           .resolves.toEqual(['uncommitted'])
+        await transactionEm.flush()
         await expect(readFields(rootEm)).resolves.toEqual(['committed'])
       })
-    })
-
-    await runInOwnedRequestScope(async () => {
       await expect(readFields(rootEm)).resolves.toEqual(['uncommitted'])
     })
   }, 30_000)
@@ -237,7 +243,8 @@ describePostgres('encryption policy request memo with PostgreSQL transactions (#
         const readPolicy = () => requestService.getEncryptedFieldNames(flushEntityId, tenantId, organizationId)
         const execute = jest.spyOn(em, 'execute')
         const mapReads = () => execute.mock.calls.filter(([query, parameters]) =>
-          typeof query === 'string' && query.includes('from encryption_maps') && Array.isArray(parameters) && parameters.includes(flushEntityId)).length
+          typeof query === 'string' && query.includes('from encryption_maps') && Array.isArray(parameters)
+          && parameters.includes(tenantId) && parameters.includes(organizationId)).length
         try {
           await expect(readPolicy()).resolves.toEqual(['before'])
           expect(mapReads()).toBe(1)
