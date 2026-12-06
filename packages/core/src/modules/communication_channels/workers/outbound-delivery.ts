@@ -11,7 +11,6 @@ import {
   type DeliverOutboundMessageResult,
 } from '../commands/deliver-outbound-message'
 import { Message } from '../../messages/data/entities'
-import { isCredentialsEncryptionUnavailableError } from '../../integrations/lib/credentials-service'
 import { MessageChannelLink } from '../data/entities'
 import {
   AcceptedOutboundPersistenceError,
@@ -19,7 +18,7 @@ import {
   reportAcceptedOutboundFailure,
   type AcceptedOutboundDelivery,
 } from '../lib/accepted-outbound-delivery'
-import { classifyOutboundError, computeBackoffMs } from '../lib/error-classification'
+import { classifyOutboundError, computeBackoffMs, isCredentialsKeyUnavailableError } from '../lib/error-classification'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -157,7 +156,7 @@ export default async function handle(
     outcome = result
   } catch (err) {
     const encryptionUnavailable = isEncryptionUnavailableError(err)
-    if (encryptionUnavailable || (isCredentialsEncryptionUnavailableError(err) && err.reason === 'no-dek')) {
+    if (encryptionUnavailable || isCredentialsKeyUnavailableError(err)) {
       const now = Date.now()
       const keyOutageRetryUntil = payload.keyOutageRetryUntil ?? now + KEY_OUTAGE_RETRY_WINDOW_MS
       const retryAfterSeconds = encryptionUnavailable ? Number(new Headers(err.headers).get('Retry-After')) : 0
