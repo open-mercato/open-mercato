@@ -168,9 +168,8 @@ async function withSequentialScansDisabled<T>(
       return probe(trx)
     })
   }
-  const queued = (callerTransactionProbes.get(db) ?? Promise.resolve())
-    .catch(() => undefined)
-    .then(() => probeInCallerTransaction(db, probe))
+  const runProbe = () => probeInCallerTransaction(db, probe)
+  const queued = (callerTransactionProbes.get(db) ?? Promise.resolve()).then(runProbe, runProbe)
   callerTransactionProbes.set(db, queued)
   return queued
 }
