@@ -46,6 +46,7 @@ function successfulApiCall<T>(result: T) {
 }
 
 const dict = {
+  'api.errors.serviceUnavailable': 'Service temporarily unavailable. Please try again in a moment.',
   'dashboard.loadError': 'Failed to load dashboard',
   'dashboard.widget.loadError': 'Unable to load widget.',
   'dashboard.empty.noWidgets.title': 'No dashboard widgets yet',
@@ -139,6 +140,18 @@ describe('DashboardScreen', () => {
     // Wait for the layout to load first
     expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
     // Then wait for the widget module to load
+    expect(await screen.findByText('Widget body')).toBeInTheDocument()
+  })
+
+  it('shows a translated notice alongside readable widgets when part of the layout is unavailable', async () => {
+    jest.mocked(apiCall).mockResolvedValue(successfulApiCall({
+      ...widgetResponse,
+      meta: { degraded: true },
+    }))
+
+    renderWithProviders(<DashboardScreen />, { dict })
+
+    expect(await screen.findByText(dict['api.errors.serviceUnavailable'])).toBeInTheDocument()
     expect(await screen.findByText('Widget body')).toBeInTheDocument()
   })
 
