@@ -1,0 +1,186 @@
+{
+  "admin@acme.com | Elar Dlel": {
+    "status": 200,
+    "enabled": [
+      "fulltext",
+      "tokens"
+    ],
+    "used": [
+      "fulltext"
+    ],
+    "allPartial": false,
+    "rows": [
+      "Elar Dell [fulltext+tokens]",
+      "Elar Kowalski [fulltext+tokens]"
+    ]
+  },
+  "admin@acme.com | Elar Dell": {
+    "status": 200,
+    "enabled": [
+      "fulltext",
+      "tokens"
+    ],
+    "used": [
+      "fulltext"
+    ],
+    "allPartial": false,
+    "rows": [
+      "Elar Dell [fulltext+tokens]",
+      "Elar Kowalski [fulltext]"
+    ]
+  },
+  "admin@acme.com | Qqzzx Elar": {
+    "status": 200,
+    "enabled": [
+      "fulltext",
+      "tokens"
+    ],
+    "used": [
+      "tokens"
+    ],
+    "allPartial": true,
+    "rows": [
+      "Elar Dell [tokens] PARTIAL",
+      "Elar Kowalski [tokens] PARTIAL"
+    ]
+  },
+  "admin@acme.com | Dlel Elar": {
+    "status": 200,
+    "enabled": [
+      "fulltext",
+      "tokens"
+    ],
+    "used": [
+      "fulltext",
+      "tokens"
+    ],
+    "allPartial": false,
+    "rows": [
+      "Elar Dell [fulltext+tokens]",
+      "Mike Dell [fulltext]",
+      "Elar Kowalski [tokens] PARTIAL"
+    ]
+  },
+  "admin@acme.com | Brask Tolmen": {
+    "status": 200,
+    "enabled": [
+      "fulltext",
+      "tokens"
+    ],
+    "used": [
+      "fulltext",
+      "tokens"
+    ],
+    "allPartial": false,
+    "rows": [
+      "Brask Tolmen memo 2 [fulltext+tokens]",
+      "Brask Tolmen memo 5 [fulltext+tokens]",
+      "Brask Tolmen memo 4 [fulltext+tokens]",
+      "Brask Tolmen memo 7 [fulltext+tokens]",
+      "Brask Tolmen memo 9 [fulltext+tokens]",
+      "Brask Tolmen memo 6 [fulltext+tokens]",
+      "Brask Tolmen memo 8 [fulltext+tokens]",
+      "Brask Tolmen memo 10 [fulltext+tokens]",
+      "Brask Tolmen memo 1 [fulltext]",
+      "Brask Tolmen memo 3 [fulltext]",
+      "Brask Tolmen memo 11 [tokens]",
+      "Brask Tolmen memo 12 [tokens]"
+    ]
+  },
+  "qa.viewer.11794@acme.com | Elar Dlel": {
+    "status": 200,
+    "enabled": [
+      "fulltext",
+      "tokens"
+    ],
+    "used": [
+      "fulltext"
+    ],
+    "allPartial": false,
+    "rows": [
+      "Elar Dell [fulltext+tokens]",
+      "Elar Kowalski [fulltext+tokens]"
+    ]
+  },
+  "qa.viewer.11794@acme.com | Elar Dell": {
+    "status": 200,
+    "enabled": [
+      "fulltext",
+      "tokens"
+    ],
+    "used": [
+      "fulltext"
+    ],
+    "allPartial": false,
+    "rows": [
+      "Elar Dell [fulltext+tokens]",
+      "Elar Kowalski [fulltext]"
+    ]
+  },
+  "qa.viewer.11794@acme.com | Qqzzx Elar": {
+    "status": 200,
+    "enabled": [
+      "fulltext",
+      "tokens"
+    ],
+    "used": [
+      "tokens"
+    ],
+    "allPartial": true,
+    "rows": [
+      "Elar Dell [tokens] PARTIAL",
+      "Elar Kowalski [tokens] PARTIAL"
+    ]
+  },
+  "qa.viewer.11794@acme.com | Dlel Elar": {
+    "status": 200,
+    "enabled": [
+      "fulltext",
+      "tokens"
+    ],
+    "used": [
+      "fulltext",
+      "tokens"
+    ],
+    "allPartial": false,
+    "rows": [
+      "Elar Dell [fulltext+tokens]",
+      "Mike Dell [fulltext]",
+      "Elar Kowalski [tokens] PARTIAL"
+    ]
+  },
+  "qa.viewer.11794@acme.com | Brask Tolmen": {
+    "status": 200,
+    "enabled": [
+      "fulltext",
+      "tokens"
+    ],
+    "used": [],
+    "allPartial": false,
+    "rows": []
+  },
+  "hybrid tokens only": [
+    {
+      "title": "Elar Dell",
+      "source": "tokens",
+      "partialMatch": true
+    },
+    {
+      "title": "Elar Kowalski",
+      "source": "tokens",
+      "partialMatch": true
+    }
+  ],
+  "hybrid fulltext only": [
+    {
+      "title": "Elar Dell",
+      "source": "fulltext",
+      "partialMatch": false
+    },
+    {
+      "title": "Elar Kowalski",
+      "source": "fulltext",
+      "partialMatch": false
+    }
+  ]
+}
