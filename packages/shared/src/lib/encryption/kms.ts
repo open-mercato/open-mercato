@@ -574,6 +574,23 @@ type VaultCapabilityCheckClient = {
 export type VaultCapabilityCheckOptions = {
   logger?: VaultCapabilityCheckLogger
   createClient?: () => VaultCapabilityCheckClient
+  /**
+   * Waits this long before the first Vault request. The web server passes a delay so the check
+   * does not run while Next.js is still loading the server bundle: that work blocks the event loop
+   * past `VAULT_REQUEST_TIMEOUT_MS`, and every request would then time out on a healthy Vault.
+   */
+  startDelayMs?: number
+}
+
+/** Delay the web server's `instrumentation.ts` passes to {@link startVaultCapabilityCheck}. */
+export const VAULT_CAPABILITY_CHECK_START_DELAY_MS = 5_000
+
+function waitBeforeCapabilityCheck(delayMs: number | undefined): Promise<void> {
+  if (!delayMs || delayMs <= 0) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, delayMs)
+    timer.unref?.()
+  })
 }
 
 /**
@@ -629,6 +646,7 @@ export function startVaultCapabilityCheck(options: VaultCapabilityCheckOptions =
   state[VAULT_CAPABILITY_CHECK_KEY] = true
   const log = options.logger ?? logger
   const run = async () => {
+    await waitBeforeCapabilityCheck(options.startDelayMs)
     const client = options.createClient ? options.createClient() : new HashicorpVaultKmsService()
     try {
       logVaultCapabilityCheckResult(await client.preflight(), log)

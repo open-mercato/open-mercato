@@ -11,7 +11,7 @@ describe('Vault capability check startup (D68 R1, T7)', () => {
     delete process.env.OM_REQUEST_CONTAINER_MEMO
     delete process.env.TELEMETRY_BACKEND
     jest.doMock('@open-mercato/shared/lib/auth/jwt', () => ({ assertJwtSecretPolicy: jest.fn() }))
-    jest.doMock('@open-mercato/shared/lib/encryption/kms', () => ({ startVaultCapabilityCheck }))
+    jest.doMock('@open-mercato/shared/lib/encryption/kms', () => ({ startVaultCapabilityCheck, VAULT_CAPABILITY_CHECK_START_DELAY_MS: 5_000 }))
   })
 
   afterEach(() => {
@@ -25,7 +25,7 @@ describe('Vault capability check startup (D68 R1, T7)', () => {
     const { register } = await import('../instrumentation')
     await expect(register()).resolves.toBeUndefined()
     expect(startVaultCapabilityCheck).toHaveBeenCalledTimes(1)
-    expect(startVaultCapabilityCheck).toHaveBeenCalledWith()
+    expect(startVaultCapabilityCheck).toHaveBeenCalledWith({ startDelayMs: 5_000 })
   })
 
   it.each([

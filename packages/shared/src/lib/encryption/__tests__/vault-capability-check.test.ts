@@ -197,6 +197,26 @@ describe('Vault capability check (D58, D68)', () => {
     expect(startVaultCapabilityCheck({ createClient, logger: recordingLogger() })).toBeNull()
   })
 
+  it('F2: waits startDelayMs before the first Vault request, so a blocked boot cannot time it out', async () => {
+    jest.useFakeTimers()
+    try {
+      const close = jest.fn()
+      const preflight = jest.fn(async () => ({ ok: true }) as const)
+      const createClient = jest.fn(() => ({ preflight, close }))
+      const running = startVaultCapabilityCheck({ createClient, logger: recordingLogger(), startDelayMs: 5_000 })
+      expect(running).not.toBeNull()
+      await jest.advanceTimersByTimeAsync(4_999)
+      expect(createClient).not.toHaveBeenCalled()
+      expect(preflight).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(1)
+      await running
+      expect(preflight).toHaveBeenCalledTimes(1)
+      expect(close).toHaveBeenCalledTimes(1)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('R4: closes its own Vault client after the check', async () => {
     const close = jest.fn()
     const preflight = jest.fn(async () => ({ ok: true }) as const)
