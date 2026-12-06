@@ -208,6 +208,33 @@ describe('strict write resolver, Vault with the env fallback key', () => {
     expect(vault.keyRequests()).toBe(requestsAfterCreate)
   })
 
+  it('keeps a key a concurrent create stored when a lookup that saw no key settles after it', async () => {
+    configureVault()
+    const vault = installVault()
+    const tenantId = 'tenant-lookup-create-race'
+    const vaultFetch = globalThis.fetch
+    let releaseLookup: () => void = () => {}
+    const lookupHeld = new Promise<void>((resolve) => { releaseLookup = resolve })
+    let firstRead = true
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      const response = await vaultFetch(input, init)
+      if (firstRead && (init?.method ?? 'GET') === 'GET') {
+        firstRead = false
+        await lookupHeld
+      }
+      return response
+    }) as typeof fetch
+
+    const lookup = requestService().getWriteDek(tenantId)
+    const created = await requestService().requireWriteDek(tenantId)
+    releaseLookup()
+    expect(await lookup).toEqual(created)
+    expect(created?.key).toBe(vault.keyFor(tenantId))
+
+    vault.setMode('down')
+    expect((await requestService().getWriteDek(tenantId))?.key).toBe(created?.key)
+  })
+
   it('writes during an outage when the Vault key is in the process-wide strict map, with a new KmsService per request (D55)', async () => {
     configureVault()
     const vault = installVault()

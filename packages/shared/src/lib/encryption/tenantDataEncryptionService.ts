@@ -685,6 +685,8 @@ export class TenantDataEncryptionService {
       this.strictWriteDeks.set(keyId, { dek })
       return dek
     }
+    const settled = this.readStrictWriteEntry(keyId)
+    if (settled && 'dek' in settled) return settled.dek
     debug('🔎 dek.strict.absent', { tenantId: keyId })
     this.strictWriteDeks.set(keyId, { absentUntil: Date.now() + resolveVaultRecoveryCooldownMs() })
     return null
@@ -832,7 +834,9 @@ export class TenantDataEncryptionService {
    * without listing the other read keys; `null` when the KMS has no current key. Use it to
    * try the current key first and reach for `getReadDeks` only when a value does not open under it,
    * so a read that the current key serves never asks the KMS for the other keys. Cache-only while
-   * the KMS is unhealthy; a throwing lookup surfaces as `EncryptionUnavailableError`.
+   * the KMS is unhealthy; a throwing lookup surfaces as `EncryptionUnavailableError`. Under the
+   * strict write resolver it is the first of `getReadDeks(keyId)`: the held current key, or with
+   * none in hand the first listed read key, which may be the env-derived key (D71).
    */
   async getCurrentReadDek(keyId: string | null | undefined): Promise<TenantDek | null> {
     if (!keyId) return null
