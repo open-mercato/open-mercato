@@ -1,0 +1,195 @@
+/** @jest-environment node */
+import { MikroORM, type EntityManager, type PostgreSqlDriver } from '@mikro-orm/postgresql'
+import type { StartedTestContainer } from 'testcontainers'
+import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { createDerivedKeyKmsService, createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import type { Module } from '@open-mercato/shared/modules/registry'
+import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { setupInitialTenant } from '@open-mercato/core/modules/auth/lib/setup-app'
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
+import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { defaultEncryptionMaps } from '../../encryption'
+import { startFakeVault, type FakeVault } from '../../../../__tests__/support/fake-vault'
+
+const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
+
+describeWithPostgres('setupInitialTenant provisions the key before its first transaction and pins it (D14)', () => {
+  let postgres: StartedTestContainer | undefined
+  let vault: FakeVault | undefined
+  let orm: MikroORM<PostgreSqlDriver> | undefined
+  let run = 0
+
+  beforeAll(async () => {
+    vault = await startFakeVault()
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      TENANT_DATA_ENCRYPTION: 'yes',
+      VAULT_ADDR: vault.url,
+      VAULT_TOKEN: vault.token,
+      VAULT_REQUEST_TIMEOUT_MS: '200',
+      VAULT_RECOVERY_COOLDOWN_MS: '0',
+    }
+    delete env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    delete env.TENANT_DATA_ENCRYPTION_KEY
+    delete env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    delete env.OM_KMS_DRIVER
+    delete env.SELF_SERVICE_ONBOARDING_ENABLED
+    jest.replaceProperty(process, 'env', env)
+    registerEntityIds({ auth: { user: 'auth:user' } } as never)
+    const { GenericContainer, Wait } = await import('testcontainers')
+    postgres = await new GenericContainer('postgres:16-alpine')
+      .withEnvironment({ POSTGRES_DB: 'setup_outage_test', POSTGRES_USER: 'setup_outage_test', POSTGRES_PASSWORD: 'setup_outage_test' })
+      .withExposedPorts(5432)
+      .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
+      .start()
+    orm = await MikroORM.init({
+      entities: [User, Role, UserRole, UserAcl, RoleAcl, Tenant, Organization, EncryptionMap],
+      host: postgres.getHost(),
+      port: postgres.getMappedPort(5432),
+      dbName: 'setup_outage_test',
+      user: 'setup_outage_test',
+      password: 'setup_outage_test',
+    })
+    await orm.schema.create()
+  }, 120_000)
+
+  afterEach(() => {
+    vault?.setMode('up')
+    delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+  })
+
+  afterAll(async () => {
+    try {
+      await orm?.close(true)
+      await vault?.close()
+    } finally {
+      await postgres?.stop()
+      jest.restoreAllMocks()
+    }
+  })
+
+  const authModule = { id: 'auth', defaultEncryptionMaps } as unknown as Module
+
+  function options(modules: Module[] = [authModule]) {
+    run += 1
+    return {
+      orgName: `Setup outage ${run}`,
+      primaryUser: { email: `owner-${run}@example.test`, password: 'Owner#Setup1' },
+      includeDerivedUsers: false,
+      modules,
+    }
+  }
+
+  async function counts() {
+    const connection = orm!.em.getConnection()
+    const read = async (table: string) => Number((await connection.execute(`select count(*)::int as count from ${table}`))[0].count)
+    return { tenants: await read('tenants'), organizations: await read('organizations'), roles: await read('roles'), users: await read('users') }
+  }
+
+  it('throws under reject while Vault is down and leaves no tenant, organization, role or user row', async () => {
+    vault?.setMode('5xx')
+    const before = await counts()
+
+    await expect(setupInitialTenant(orm!.em.fork() as EntityManager, options())).rejects.toMatchObject({
+      status: 503,
+      body: { code: 'ENCRYPTION_UNAVAILABLE' },
+    })
+
+    expect(await counts()).toEqual(before)
+  }, 60_000)
+
+  it('creates the tenant under plaintext while Vault is down', async () => {
+    vault?.setMode('5xx')
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    const setup = options()
+
+    const result = await setupInitialTenant(orm!.em.fork() as EntityManager, setup)
+
+    const [tenant] = await orm!.em.getConnection().execute('select id from tenants where id = ?', [result.tenantId])
+    expect(tenant?.id).toBe(result.tenantId)
+    expect(vault?.keyFor(result.tenantId)).toBeNull()
+  }, 60_000)
+
+  it('provisions the key under the generated tenant id and seals the owner e-mail with it', async () => {
+    const setup = options()
+
+    const result = await setupInitialTenant(orm!.em.fork() as EntityManager, setup)
+
+    const key = vault?.keyFor(result.tenantId)
+    expect(key).toEqual(expect.any(String))
+    const [row] = await orm!.em.getConnection().execute('select email from users where tenant_id = ?', [result.tenantId])
+    expect(row.email).not.toBe(setup.primaryUser.email)
+  }, 60_000)
+
+  it('with the env fallback key and Vault healthy, stores the key in Vault and seals the owner e-mail with it', async () => {
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'setup-fallback-secret'
+    const setup = options()
+
+    const result = await setupInitialTenant(orm!.em.fork() as EntityManager, setup)
+
+    const key = vault?.keyFor(result.tenantId)
+    expect(key).toEqual(expect.any(String))
+    const derived = await createDerivedKeyKmsService('setup-fallback-secret').getTenantDek(result.tenantId)
+    expect(key).not.toBe(derived?.key)
+    const [row] = await orm!.em.getConnection().execute('select email from users where tenant_id = ?', [result.tenantId])
+    expect(decryptWithAesGcm(String(row.email), key!)).toBe(setup.primaryUser.email)
+  }, 60_000)
+
+  it('with the env fallback key and Vault down, seals the owner e-mail with the derived key', async () => {
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'setup-fallback-secret'
+    vault?.setMode('5xx')
+    const setup = options()
+
+    const result = await setupInitialTenant(orm!.em.fork() as EntityManager, setup)
+
+    expect(vault?.keyFor(result.tenantId)).toBeNull()
+    const derived = await createDerivedKeyKmsService('setup-fallback-secret').getTenantDek(result.tenantId)
+    const [row] = await orm!.em.getConnection().execute('select email from users where tenant_id = ?', [result.tenantId])
+    expect(decryptWithAesGcm(String(row.email), derived!.key)).toBe(setup.primaryUser.email)
+  }, 60_000)
+
+  it('runs onTenantCreated inside the pin, so a hook still gets the key after Vault goes down', async () => {
+    const seen: Array<string | null> = []
+    const hookModule = {
+      id: 'setup_outage_hooks',
+      setup: {
+        onTenantCreated: async ({ tenantId }: { tenantId: string }) => {
+          vault?.setMode('5xx')
+          const coldService = new TenantDataEncryptionService(orm!.em.fork(), { kms: createKmsService(), isolatedKeyCache: true })
+          const dek = await coldService.requireWriteDek(tenantId)
+          seen.push(dek?.key ?? null)
+        },
+      },
+    } as unknown as Module
+
+    const result = await setupInitialTenant(orm!.em.fork() as EntityManager, options([authModule, hookModule]))
+
+    expect(seen).toEqual([vault?.keyFor(result.tenantId)])
+    expect(seen[0]).toEqual(expect.any(String))
+  }, 60_000)
+
+  it('leaves no row and only an unused key when the first transaction fails after the key step', async () => {
+    const em = orm!.em.fork() as EntityManager
+    const transactional = em.transactional.bind(em)
+    const spy = jest.spyOn(em, 'transactional')
+    spy.mockImplementationOnce((callback) => transactional(callback))
+    spy.mockImplementationOnce((callback) => transactional(async (tem) => {
+      await callback(tem)
+      throw new Error('[internal] simulated failure after the tenant insert')
+    }))
+    const before = await counts()
+    const keysBefore = new Set(vault?.keyIds() ?? [])
+
+    await expect(setupInitialTenant(em, options())).rejects.toThrow('simulated failure')
+    spy.mockRestore()
+
+    expect(await counts()).toEqual(before)
+    const newKeys = (vault?.keyIds() ?? []).filter((id) => !keysBefore.has(id))
+    expect(newKeys).toHaveLength(1)
+    const [tenant] = await orm!.em.getConnection().execute('select id from tenants where id = ?', [newKeys[0]])
+    expect(tenant).toBeUndefined()
+  }, 60_000)
+})

@@ -5,6 +5,13 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  ENCRYPTION_UNAVAILABLE_CODE,
+  ENCRYPTION_UNAVAILABLE_ERROR_KEY,
+  isEncryptionUnavailableError,
+} from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   describeOptionsSchema,
   instantiateAdapter,
@@ -21,8 +28,9 @@ import {
   storedSettingsSchema,
 } from '../../../lib/webSearch/policy'
 import { invalidateWebSearchHealthCache } from '../../../lib/webSearch/healthCache'
-import { adapterSecretFields, canEncryptSecrets, encryptAdapterSecrets } from '../../../lib/webSearch/secretStorage'
+import { adapterSecretFields, canEncryptSecrets, describeSecretsWithoutKey, encryptAdapterSecrets } from '../../../lib/webSearch/secretStorage'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { hostCapabilitiesFor } from '../../../lib/webSearch/registry'
 import { agentOrchestratorTag } from '../../openapi'
 
@@ -57,7 +65,47 @@ type ModuleConfigServiceLike = {
     moduleId: string,
     name: string,
     scope?: { tenantId?: string | null },
-  ): Promise<{ value: unknown } | null>
+  ): Promise<{ value: unknown; source?: string; updatedAt?: string } | null>
+  invalidate?(moduleId: string, name?: string, scope?: { tenantId?: string | null }): Promise<void>
+}
+
+/**
+ * With a per-process cache another instance's save never reaches this one, so a
+ * cached row can carry an old version (letting a stale save through) and old
+ * values (which a partial save would write back).
+ */
+async function dropCachedSettings(service: ModuleConfigServiceLike, tenantId: string): Promise<void> {
+  await service.invalidate?.(WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME, { tenantId })
+}
+
+/**
+ * Optimistic-lock version of the tenant's own row, `null` while it has none.
+ * An inherited instance row is not a version of the tenant's settings. Read
+ * errors propagate, so a failed read can never pass for "nothing saved yet".
+ */
+async function readTenantVersion(service: ModuleConfigServiceLike, tenantId: string): Promise<string | null> {
+  await dropCachedSettings(service, tenantId)
+  const record = await service.getRecord?.(WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME, { tenantId })
+  return record?.source === 'tenant' ? (record.updatedAt ?? null) : null
+}
+
+/**
+ * A failed read answers `null`, which the page turns into the not-yet-saved
+ * version: a later save conflicts if a row does exist, so nothing is overwritten.
+ */
+async function readVersionForResponse(container: AwilixContainer, tenantId: string | null): Promise<string | null> {
+  if (!tenantId) return null
+  try {
+    const service = container.resolve('moduleConfigService') as ModuleConfigServiceLike
+    return await readTenantVersion(service, tenantId)
+  } catch (err) {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.web_search_settings_version_read_failed',
+    })
+    logger.warn('Could not read the web-search settings version', { tenantId, err })
+    return null
+  }
 }
 
 /**
@@ -139,6 +187,9 @@ export async function GET(req: Request) {
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const container = await createRequestContainer()
+  // Read before the settings, so a save landing in between yields a conflict
+  // rather than a fresh version paired with stale values.
+  const updatedAt = await readVersionForResponse(container, auth.tenantId ?? null)
   const settings = await resolveWebSearchSettings(container, auth.tenantId ?? null)
   const { installed, rejected } = catalogue(container, settings.adapterOptions)
 
@@ -150,6 +201,8 @@ export async function GET(req: Request) {
     rejected,
     // Answered before the operator pastes a key, not after it is on disk.
     secretsEncrypted: await canEncryptSecrets(container, auth.tenantId ?? null),
+    secretsWithoutKey: describeSecretsWithoutKey(),
+    updatedAt,
   })
 }
 
@@ -178,6 +231,21 @@ export async function PUT(req: Request) {
     service = container.resolve('moduleConfigService') as ModuleConfigServiceLike
   } catch {
     return NextResponse.json({ error: 'Module configuration store is unavailable' }, { status: 503 })
+  }
+
+  const lockTarget = {
+    resourceKind: 'agent_orchestrator.web_search_settings',
+    resourceId: auth.tenantId,
+    request: req,
+  }
+  try {
+    await enforceCommandOptimisticLockWithGuards(container, {
+      ...lockTarget,
+      current: await readTenantVersion(service, auth.tenantId),
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
   }
 
   // Secrets are never sent to the browser, so the client echoes a placeholder
@@ -214,13 +282,31 @@ export async function PUT(req: Request) {
   // only the row is ciphertext. `encrypted: false` means no DEK was available —
   // it is reported to the operator rather than swallowed, because an API key
   // they believe is protected and is not is worse than one they know is bare.
-  const { adapterOptions: storedAdapterOptions, encrypted, unreadableStoredSecret } = await encryptAdapterSecrets(
-    container,
-    auth.tenantId,
-    adapterOptions,
-    adapterSecretFields(container),
-    current.adapterOptions,
-  )
+  let sealed: Awaited<ReturnType<typeof encryptAdapterSecrets>>
+  try {
+    sealed = await encryptAdapterSecrets(
+      container,
+      auth.tenantId,
+      adapterOptions,
+      adapterSecretFields(container),
+      current.adapterOptions,
+    )
+  } catch (err) {
+    if (!isEncryptionUnavailableError(err)) throw err
+    logger.warn('Web-search settings were not saved because the tenant encryption key is unavailable', {
+      tenantId: auth.tenantId,
+      err,
+    })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        error: translate(ENCRYPTION_UNAVAILABLE_ERROR_KEY, 'Service temporarily unavailable. Please try again in a moment.'),
+        code: ENCRYPTION_UNAVAILABLE_CODE,
+      },
+      { status: err.status, headers: err.headers },
+    )
+  }
+  const { adapterOptions: storedAdapterOptions, encrypted, unreadableStoredSecret } = sealed
   if (unreadableStoredSecret) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(
@@ -240,7 +326,17 @@ export async function PUT(req: Request) {
     )
   }
 
-  await service.setValue(
+  try {
+    await enforceCommandOptimisticLockWithGuards(container, {
+      ...lockTarget,
+      current: await readTenantVersion(service, auth.tenantId),
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
+  }
+
+  const saved = (await service.setValue(
     WEB_SEARCH_CONFIG_MODULE,
     WEB_SEARCH_CONFIG_NAME,
     {
@@ -253,7 +349,7 @@ export async function PUT(req: Request) {
       adapterOptions: storedAdapterOptions,
     },
     { tenantId: auth.tenantId },
-  )
+  )) as { updatedAt?: string } | null | undefined
 
   // A saved key, base URL or enabled flag can change what a probe would answer,
   // so the cached health rows this tenant is serving stop being true the moment
@@ -267,7 +363,9 @@ export async function PUT(req: Request) {
     guardrails: settings.guardrails,
     source: settings.source,
     installed,
-    secretsEncrypted: encrypted,
+    secretsEncrypted: encrypted && (await canEncryptSecrets(container, auth.tenantId ?? null)),
+    secretsWithoutKey: describeSecretsWithoutKey(),
+    updatedAt: saved?.updatedAt ?? null,
   })
 }
 
@@ -291,6 +389,9 @@ const settingsResponseSchema = z.object({
   rejected: z
     .array(z.object({ id: z.string().nullable(), packageName: z.string(), reason: z.string() }))
     .optional(),
+  secretsEncrypted: z.boolean().optional(),
+  secretsWithoutKey: z.enum(['plaintext', 'refused']).optional(),
+  updatedAt: z.string().nullable().optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {
@@ -310,13 +411,14 @@ export const openApi: OpenApiRouteDoc = {
     PUT: {
       summary: 'Save the tenant web-search policy',
       description:
-        'Writes the tenant-scoped policy row. Validated against the engine policy schema; unknown adapters are accepted so a policy can be written before its package is installed.',
+        'Writes the tenant-scoped policy row. Validated against the engine policy schema; unknown adapters are accepted so a policy can be written before its package is installed. Send the loaded `updatedAt` in the x-om-ext-optimistic-lock-expected-updated-at header to reject a stale save; while `updatedAt` is null, send 1970-01-01T00:00:00.000Z.',
       responses: [{ status: 200, description: 'Saved settings', schema: settingsResponseSchema }],
       errors: [
         { status: 400, description: 'Invalid settings or missing tenant', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Missing agent_orchestrator.agents.manage', schema: z.object({ error: z.string() }) },
-        { status: 503, description: 'Config store unavailable, or a retained credential is sealed under a key that is no longer readable', schema: z.object({ error: z.string() }) },
+        { status: 409, description: 'The settings changed since the version sent in the optimistic-lock header', schema: z.object({ error: z.string(), code: z.literal('optimistic_lock_conflict'), currentUpdatedAt: z.string(), expectedUpdatedAt: z.string() }) },
+        { status: 503, description: 'Config store unavailable, the tenant encryption key is unavailable for a secret value (code ENCRYPTION_UNAVAILABLE), or a retained credential is sealed under a key that is no longer readable', schema: z.object({ error: z.string(), code: z.string().optional() }) },
       ],
     },
   },
