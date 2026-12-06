@@ -1,5 +1,19 @@
 # Upgrade Notes
 
+## Integration credentials that cannot be read: status fields, error code and replacement rule (#11585)
+
+No database migration.
+
+- `GET /api/integrations` and `GET /api/integrations/:id` add an optional `credentialsStatus`: `unreadable` (stored credentials that no key opens, or sealed while encryption is now off) or `unavailable` (the key is temporarily unavailable). `healthStatus` values are unchanged and stay `unconfigured` in both cases.
+- `GET /api/integrations/:id/credentials` adds an optional `storedCredentialsUnreadableReason`: `undecryptable` or `sealed-while-disabled`.
+- The `503` answers of the credentials routes, the integration health check and the S3 signed upload now carry `code: ENCRYPTION_UNAVAILABLE`. The English `error` text changed and is translated; match on `code`.
+- **Behaviour change.** `PUT /storage-providers/s3/signed-upload/:token` answers `409` (`CREDENTIALS_UNDECRYPTABLE` or `CREDENTIALS_SEALED_WHILE_DISABLED`) instead of `400` "not configured" when the stored credentials cannot be opened.
+- **Behaviour change.** `POST /api/integrations/:id/health` answers `409` with `code: CREDENTIALS_SEALED_WHILE_DISABLED` instead of `503` when the credentials were saved with encryption that is now turned off. Retrying does not help; the operator has to turn encryption back on.
+- **Behaviour change.** Replacing unreadable credentials: keys the integration's schema does not declare no longer count, and an integration with no required field but with a secret field (for example Expo) needs at least one secret.
+- `credentialsStatus: unavailable` and the matching banners need the credentials row itself to load. When the key store is down and nothing is cached, the integration list, detail and credentials requests answer the general `503 ENCRYPTION_UNAVAILABLE` and the admin pages show a load error.
+- Credentials already sealed with a Vault key cannot be replaced while that key is unavailable, even with a full set; the save answers `503`. To rotate a leaked secret, revoke it at the provider and save the new one after the key store recovers.
+- Autopay payer returns during a key outage, including one where the payment rows themselves cannot be read, show their own "temporarily unavailable" page (`503` with `Retry-After`). Unreadable credentials are reported to telemetry as `gateway_autopay.return_credentials_unavailable`, once per tenant and reason per process.
+
 ## One credentials row per mailbox channel (#11702)
 
 Run `yarn db:migrate`. A user-owned channel (`communication_channels.user_id` set) now stores its credentials in its own `integration_credentials` row (new nullable column `credential_key`, the channel id) and reads and refreshes them only through `communication_channels.credentials_ref`. Before, all mailboxes of one user and provider shared one row, so connecting a second mailbox overwrote the first. Spec: `.ai/specs/2026-12-05-per-channel-mailbox-credentials.md`.
