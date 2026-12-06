@@ -61,6 +61,25 @@ function isCacheSingletonEnabled(): boolean {
   return !(normalized === '0' || normalized === 'off' || normalized === 'false' || normalized === 'no')
 }
 
+const kmsServicesWarnedUnhealthy = new WeakSet<KmsService>()
+
+/**
+ * `bootstrap()` runs per request under default settings and the KMS is one instance per process
+ * (#11821), so the unhealthy warning is logged once per outage of an instance, not per request.
+ */
+function warnUnhealthyKmsOnce(kmsService: KmsService): void {
+  if (kmsService.isHealthy()) {
+    kmsServicesWarnedUnhealthy.delete(kmsService)
+    return
+  }
+  if (kmsServicesWarnedUnhealthy.has(kmsService)) return
+  kmsServicesWarnedUnhealthy.add(kmsService)
+  logger.warn(
+    'Vault/KMS unhealthy at boot - tenants with a cached key keep encrypting; other encrypted writes follow OM_ENCRYPTION_UNAVAILABLE_POLICY until it recovers',
+    { component: 'encryption', policy: resolveEncryptionUnavailablePolicy() },
+  )
+}
+
 /**
  * Process-wide cache service singleton, mirroring getCachedRateLimiterService.
  *
@@ -275,12 +294,7 @@ export async function bootstrap(container: AwilixContainer) {
       } catch (err) {
         logger.warn('Failed to register MikroORM encryption subscriber', { component: 'encryption', err })
       }
-      if (!kmsService.isHealthy()) {
-        logger.warn(
-          'Vault/KMS unhealthy at boot - tenants with a cached key keep encrypting; other encrypted writes follow OM_ENCRYPTION_UNAVAILABLE_POLICY until it recovers',
-          { component: 'encryption', policy: resolveEncryptionUnavailablePolicy() },
-        )
-      }
+      warnUnhealthyKmsOnce(kmsService)
     }
   } catch (err) {
     logger.warn('Failed to initialize tenant encryption service', { component: 'encryption', err })
