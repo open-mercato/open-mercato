@@ -1,0 +1,7 @@
+c5_list_elar_dell total=1 ["Elar Dell"]
+c5_list_elar_dlel total=0 []
+c5_list_elar total=2 ["Elar Dell","Elar Kowalski"]
+c5_list_dell total=2 ["Elar Dell","Mike Dell"]
+c5_list_smi total=2 ["Nora Smith","Zorvex Smith"]
+c5_list_12words total=0 []
+c5_list_10words total=1 ["Alpha Bravo Charlie Delta Echo Foxtrot Golfy Hotel India Juliet"]
