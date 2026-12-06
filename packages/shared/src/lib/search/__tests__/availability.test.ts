@@ -341,6 +341,27 @@ describe('presence probe planner settings (#11482)', () => {
     expect(statements.some((statement) => statement.sql.includes('statement_timeout'))).toBe(false)
   })
 
+  test('concurrent probes inside one caller transaction never leave seq scans disabled', async () => {
+    let enableSeqscan = 'on'
+    const { db } = createRecordingKysely({
+      respond: (statement) => {
+        if (statement.sql.includes('current_setting')) return [{ previous: enableSeqscan }]
+        if (statement.sql === `select set_config('enable_seqscan', 'off', true)`) enableSeqscan = 'off'
+        if (statement.sql === `select set_config('enable_seqscan', $1, true)`) enableSeqscan = String(statement.parameters[0])
+        return []
+      },
+    })
+    await db.transaction().execute(async (trx) => {
+      const availability = availabilityOver(trx)
+      await Promise.all([
+        availability.hasTokens('example:first', 't1', null),
+        availability.hasTokens('example:second', 't1', null),
+        availability.hasTokens('example:third', 't1', null),
+      ])
+    })
+    expect(enableSeqscan).toBe('on')
+  })
+
   test('inside a caller transaction a failing probe still attempts the restore and resolves false', async () => {
     const { db, statements } = createRecordingKysely({
       respond: (statement) => {

@@ -130,6 +130,8 @@ export function clearSearchTokenPresenceCache(): void {
 
 const SEARCH_TOKEN_PROBE_STATEMENT_TIMEOUT = '1000ms'
 
+const callerTransactionProbes = new WeakMap<object, Promise<unknown>>()
+
 type PlannerControlledProbeDb = SearchTokenProbeDb & QueryExecutorProvider & {
   isTransaction: boolean
   transaction: () => { execute: <T>(callback: (trx: PlannerControlledProbeDb) => Promise<T>) => Promise<T> }
@@ -151,7 +153,9 @@ function supportsPlannerSettings(db: SearchTokenProbeDb): db is PlannerControlle
  * into the error path) end with it and never stay on a pooled connection.
  * Inside the caller's transaction the previous `enable_seqscan` is restored
  * right after the probe; no timeout is set there, since a timeout would abort
- * the caller's whole transaction. A db without these capabilities is probed as is.
+ * the caller's whole transaction. Probes sharing one caller transaction run one
+ * at a time, so a concurrent probe never saves another probe's `off` as the
+ * value to restore. A db without these capabilities is probed as is.
  */
 async function withSequentialScansDisabled<T>(
   db: SearchTokenProbeDb,
@@ -164,6 +168,17 @@ async function withSequentialScansDisabled<T>(
       return probe(trx)
     })
   }
+  const queued = (callerTransactionProbes.get(db) ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(() => probeInCallerTransaction(db, probe))
+  callerTransactionProbes.set(db, queued)
+  return queued
+}
+
+async function probeInCallerTransaction<T>(
+  db: PlannerControlledProbeDb,
+  probe: (target: SearchTokenProbeDb) => Promise<T>,
+): Promise<T> {
   const { rows } = await sql<{ previous: string }>`select current_setting('enable_seqscan') as previous`.execute(db)
   const previous = rows[0]?.previous ?? 'on'
   await sql`select set_config('enable_seqscan', 'off', true)`.execute(db)
