@@ -1,0 +1,103 @@
+{
+  "anonymous \"M N\" (full match exists)": {
+    "status": 200,
+    "query": "<M> <N>",
+    "partialMatch": false,
+    "products": [
+      "out",
+      "out",
+      "out"
+    ],
+    "keys": [
+      "categories",
+      "effectiveLocale",
+      "partialMatch",
+      "products",
+      "suggestions"
+    ]
+  },
+  "restricted buyer \"M N\" (full matches only out of assortment)": {
+    "status": 200,
+    "query": "<M> <N>",
+    "partialMatch": true,
+    "products": [
+      "in",
+      "in",
+      "in"
+    ],
+    "keys": [
+      "categories",
+      "effectiveLocale",
+      "partialMatch",
+      "products",
+      "suggestions"
+    ]
+  },
+  "restricted buyer \"M\" (one word, full matches in scope)": {
+    "status": 200,
+    "query": "<M>",
+    "partialMatch": false,
+    "products": [
+      "in",
+      "in",
+      "in"
+    ],
+    "keys": [
+      "categories",
+      "effectiveLocale",
+      "partialMatch",
+      "products",
+      "suggestions"
+    ]
+  },
+  "anonymous \"M S\" (only full match is sold out and hidden)": {
+    "status": 200,
+    "query": "<M> <S>",
+    "partialMatch": true,
+    "products": [
+      "in",
+      "in",
+      "in",
+      "out",
+      "out",
+      "out"
+    ],
+    "keys": [
+      "categories",
+      "effectiveLocale",
+      "partialMatch",
+      "products",
+      "suggestions"
+    ]
+  },
+  "restricted buyer \"M S\" (only full match is sold out and hidden)": {
+    "status": 200,
+    "query": "<M> <S>",
+    "partialMatch": true,
+    "products": [
+      "in",
+      "in",
+      "in"
+    ],
+    "keys": [
+      "categories",
+      "effectiveLocale",
+      "partialMatch",
+      "products",
+      "suggestions"
+    ]
+  },
+  "anonymous \"S\" (sold-out product alone, hidden)": {
+    "status": 200,
+    "query": "<S>",
+    "partialMatch": false,
+    "products": [],
+    "keys": [
+      "categories",
+      "effectiveLocale",
+      "partialMatch",
+      "products",
+      "suggestions"
+    ]
+  }
+}
