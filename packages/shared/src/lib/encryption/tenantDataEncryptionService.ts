@@ -550,7 +550,9 @@ export class TenantDataEncryptionService {
    * key for `keyId` answers true too, so a value it cannot open fails closed rather than being shown.
    * A healthy KMS with a key cache and no listing (Vault alone) answers true when neither it nor this
    * service holds a current key for `keyId` (the tenant key is deleted or destroyed, D73); a current
-   * key this service resolved counts as in hand (D32). A selected driver throws instead, and a
+   * key this service resolved counts as in hand (D32). Under the strict write resolver that case is
+   * decided by the remembered read-key lookup instead: a deleted key leaves it `unavailable`, an
+   * absent key keeps the value as stored (D57). A selected driver throws instead, and a
    * `strictProvider` service never answers true. A KMS without `getCachedTenantDek` (a custom KMS,
    * the env key alone) answers true only while unhealthy. Under the strict write resolver it also
    * answers true while this process remembers a failed read-key listing for `keyId` (one cooldown),
@@ -565,6 +567,7 @@ export class TenantDataEncryptionService {
     if (this.usesStrictWriteKeys() && this.remembersUnavailableListing(keyId)) return true
     if (typeof this.kms.getCachedTenantDek !== 'function') return false
     if (typeof this.kms.getTenantReadDeks === 'function') return true
+    if (this.usesStrictWriteKeys()) return false
     const resolved = this.dekCache.get(keyId)
     return !resolved || this.isDekExpired(resolved)
   }

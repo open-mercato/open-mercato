@@ -123,6 +123,10 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
     }
   })
 
+  async function settleStrayRowDecrypts() {
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+
   async function startAppProcess() {
     const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
     processes.push(orm)
@@ -334,6 +338,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
 
   it('a value no key opens while the Vault key is in hand is returned as stored on a cold and a warm read (D32)', async () => {
     vault?.setMode('up')
+    TenantDataEncryptionService.resetProcessKeyCachesForTests()
     const seeded = await startAppProcess()
     await seeded.kms.createTenantDek(scope.tenantId)
     const created = await POST(new Request('http://localhost/api/customers/people', {
@@ -347,6 +352,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
     const foreign = String(encryptWithAesGcm('Fay Elsewhere', foreignKey).value)
     await seeded.orm.em.getConnection().execute('update customer_entities set display_name = ? where id = ?', [foreign, id])
 
+    TenantDataEncryptionService.resetProcessKeyCachesForTests()
     await startAppProcess()
     for (const attempt of ['cold', 'warm']) {
       const detail = await answerLikeTheDispatcher(() => GET_DETAIL(
@@ -360,6 +366,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
 
   it.each([false, true])('a deleted tenant key (destroyed: %s), Vault-only, cold: a detail and list GET answer 503 ENCRYPTION_UNAVAILABLE, never ciphertext, and reads come back after a restore', async (destroyed) => {
     vault?.setMode('up')
+    TenantDataEncryptionService.resetProcessKeyCachesForTests()
     const seeded = await startAppProcess()
     await seeded.kms.createTenantDek(scope.tenantId)
     const displayName = `Kim Keyless ${destroyed}`
@@ -376,6 +383,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
 
     vault?.deleteKey(scope.tenantId, { destroyed })
     try {
+      TenantDataEncryptionService.resetProcessKeyCachesForTests()
       const refused = await startAppProcess()
       const keyWritesBefore = vault?.keyWriteCount() ?? 0
 
@@ -402,6 +410,8 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
       vault?.restoreKey(scope.tenantId)
     }
 
+    await settleStrayRowDecrypts()
+    TenantDataEncryptionService.resetProcessKeyCachesForTests()
     await startAppProcess()
     const restored = await answerLikeTheDispatcher(() => GET_DETAIL(
       new Request(`http://localhost/api/customers/people/${id}`),
