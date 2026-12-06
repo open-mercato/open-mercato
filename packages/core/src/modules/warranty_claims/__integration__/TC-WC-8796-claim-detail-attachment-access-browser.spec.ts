@@ -10,7 +10,8 @@ import {
   deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
-import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { uploadAttachmentFixture } from '@open-mercato/core/helpers/integration/attachmentsFixtures'
 import { cleanupDraftClaimWithLines, createClaimFixture, uniqueLabel } from './helpers'
 
@@ -517,7 +518,7 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
         buffer: Buffer.from('qa browser attachment content'),
       })
       const uploaded = await uploadResponse
-      const uploadedBody = await readJsonSafe<{ item?: { id?: string } }>(uploaded)
+      const uploadedBody = await readJsonSafe<{ item?: { id?: string } }>(await uploaded.text())
       uploadedAttachmentId = typeof uploadedBody?.item?.id === 'string' ? uploadedBody.item.id : null
       expect(uploadedAttachmentId, 'UI upload should return an attachment ID for independent teardown').toBeTruthy()
       if (uploadedAttachmentId) uiAttachmentIds.add(uploadedAttachmentId)
@@ -669,7 +670,7 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
         buffer: Buffer.from('qa browser keyboard-only attachment content'),
       })
       const uploaded = await uploadResponse
-      const uploadedBody = await readJsonSafe<{ item?: { id?: string } }>(uploaded)
+      const uploadedBody = await readJsonSafe<{ item?: { id?: string } }>(await uploaded.text())
       uploadedAttachmentId = typeof uploadedBody?.item?.id === 'string' ? uploadedBody.item.id : null
       expect(uploadedAttachmentId, 'UI upload should return an attachment ID for independent teardown').toBeTruthy()
       if (uploadedAttachmentId) uiAttachmentIds.add(uploadedAttachmentId)
