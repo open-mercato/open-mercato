@@ -14,6 +14,38 @@ No database migration.
 - Credentials already sealed with a Vault key cannot be replaced while that key is unavailable, even with a full set; the save answers `503`. To rotate a leaked secret, revoke it at the provider and save the new one after the key store recovers.
 - Autopay payer returns during a key outage, including one where the payment rows themselves cannot be read, show their own "temporarily unavailable" page (`503` with `Retry-After`). Unreadable credentials are reported to telemetry as `gateway_autopay.return_credentials_unavailable`, once per tenant and reason per process.
 
+## One credentials row per mailbox channel (#11702)
+
+Run `yarn db:migrate`. A user-owned channel (`communication_channels.user_id` set) now stores its credentials in its own `integration_credentials` row (new nullable column `credential_key`, the channel id) and reads and refreshes them only through `communication_channels.credentials_ref`. Before, all mailboxes of one user and provider shared one row, so connecting a second mailbox overwrote the first. Spec: `.ai/specs/2026-12-05-per-channel-mailbox-credentials.md`.
+
+**Users.** The migration clears missing or out-of-scope credential references. It also clears the references of channels belonging to a user who ever connected two distinct mailboxes for the same provider, including a mailbox that was later disconnected or deleted. Affected channels become inactive with status `requires_reauth` and `last_error = credentials_shared_reconnect_required`. Reconnect each affected mailbox. For channels without a mailbox address, such as Discord, distinct channel IDs count as distinct mailboxes. Undoing a disconnect requires reconnect if the saved credentials cannot be verified as belonging to that channel.
+
+**Operators.** Stop every web, worker and scheduler process of the previous version **before** `yarn db:migrate`; do not run a rolling upgrade. Previous code treats the new rows as duplicates of the user's shared row: a connect or token refresh there can write one mailbox's secrets into another mailbox's row and blank the rest.
+
+**Rollback.** Do not revert the code alone: previous code reads by user scope, so a channel with its own row would silently use another mailbox's shared secrets. With all processes stopped, first run the following (there is no CLI command for down migrations), then deploy the previous version and reconnect these mailboxes:
+
+```sql
+update communication_channels set status = 'requires_reauth', is_active = false, credentials_ref = null
+  where credentials_ref in (select id from integration_credentials where credential_key is not null);
+drop index integration_credentials_key_uq;
+drop index integration_credentials_user_lookup_idx;
+update integration_credentials set deleted_at = coalesce(deleted_at, now()), credentials = '{}' where credential_key is not null;
+create unique index integration_credentials_user_lookup_idx on integration_credentials (integration_id, organization_id, tenant_id, user_id) where user_id is not null and deleted_at is null;
+alter table integration_credentials drop column credential_key;
+delete from mikro_orm_migrations_integrations where name = 'Migration20261205120000_integrations';
+delete from mikro_orm_migrations_communication_channels where name = 'Migration20261205120100_communication_channels';
+```
+
+**Known limits.** If a second mailbox was rejected as already connected through another provider, its secrets may still have overwritten the shared row; the migration cannot detect this, so reconnect that channel if it reads the wrong mailbox.
+
+**Module authors.**
+- Channel providers that read a user-owned channel's credentials themselves must use `resolveChannelCredentials` (`communication_channels/lib/channel-credentials`).
+- `integrationCredentialsService.resolve/getRaw/save` no longer see instance rows, so they no longer return the credentials of a mailbox connected or reconnected after the upgrade. Read them with `resolveById(channel.credentialsRef, 'channel_<provider>', { tenantId, organizationId, userId })`.
+- DI replacements of `integrationCredentialsService` need `resolveById`, `saveById`, and `saveInstance` for user-owned channels, and `hasInstance` to verify saved credentials when undoing a disconnect.
+- Pass the new optional `credentialsRef` to `refreshCredentialsIfNeeded` for user-owned channels; without it refreshed tokens are not stored.
+- `buildCredentialsFilter` now also filters on `credentialKey: null`.
+- Tenant-wide channels (`user_id` null) are unchanged.
+
 ## Optimistic locking: reserved version zero for records created on first save (#11705)
 
 Spec: `.ai/specs/2026-12-05-optimistic-lock-not-yet-saved-version.md`. No migration.
@@ -694,6 +726,7 @@ These changes close row-level leaks and wrong results in the shared CRUD factory
 - **List cache partitions (#7579, #7529).** With `ENABLE_CRUD_API_CACHE=true`, the list cache key now includes the resolved translation-overlay locale (or a `none` sentinel), a before-interceptor query rewrite, and an optional route-owned scope. Translation writes and undos drop cached localized lists of the entity. New additive `list.cacheScope(query, ctx)` option on `makeCrudRoute`: return a string to partition the cache, `null` to bypass it for the request, `undefined` for the default key. Staff time-projects uses it to partition by the caller's resolved project access. Existing cache entries simply miss once after the upgrade.
 - **Customers write commands load targets in scope (#7598).** Update/delete commands for people, companies, deals, addresses, comments, tags, pipelines, interactions and todo links look up the target inside the caller's tenant and allowed organizations. An out-of-scope id now answers 404 instead of 403.
 - **WMS commands check features in-command (#7673).** Every WMS write command requires the same feature its HTTP route requires, so notification actions, workflows and AI tools dispatching through the command bus cannot bypass it. `wms.inventory.adjust` accepts `wms.adjust_inventory` or `wms.import`; `wms.putaway-tasks.complete` also requires `wms.adjust_inventory`, as its routes do. Actor-less server dispatches (`auth: null`) are unaffected. **Action:** custom roles that dispatch WMS commands outside the HTTP routes need the matching feature. Catalog product and variant writes with a recognized WMS profile intent require `wms.manage_inventory` before either record changes (#10486). Without the feature, the API returns 403. Catalog-only clients should omit the WMS profile intent header.
+- **WMS reservations stay in the caller's organization (#10020).** `wms.inventory.reserve` looks up the warehouse and its balances in the input organization only. A reserve sent with a parent organization selected and a warehouse of a child organization now returns `404 Warehouse not found`; before, it succeeded and stored the reservation under the parent while charging the child's stock. Reservations already stored that way can still be released or allocated by a user whose organization scope covers the child organization, and the child's reserved quantity is decremented. A user without access to the child organization gets `409 invalid_tracking_state` and nothing changes. **Action:** select the organization that owns the warehouse before reserving.
 - **Sortable columns (#9548).** List routes whose `sortFieldMap` lacked keys the backend tables send (WMS, deals, staff, resources, planner, catalog products, company/person pickers) map them now, so those columns sort on the server again under the sort-map boundary (#3827).
 - **Security exceptions.** See the [sort-map specification](.ai/specs/2026-11-07-crud-sort-map-boundary.md), [deleted-row access](#explicit-deleted-row-list-access-9154), and [relation labels and global query scope](#issue-9106) for the affected clients and migration steps.
 - **Empty `in` / `not in` (#7637).** Join-column, custom-field and index-doc filters with an empty list compile to never-match / match-all instead of invalid SQL.

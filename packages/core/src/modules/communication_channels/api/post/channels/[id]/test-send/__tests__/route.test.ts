@@ -21,7 +21,7 @@ class ChannelAccessDeniedErrorMock extends Error {}
 
 const em = { fork: () => em }
 
-let credentialsService: { resolve: jest.Mock } | null = null
+let credentialsService: { resolve: jest.Mock; resolveById?: jest.Mock } | null = null
 
 const container = {
   resolve: jest.fn((name: string) => {
@@ -234,7 +234,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
 
   beforeEach(() => {
     jest.clearAllMocks()
-    credentialsService = { resolve: jest.fn(async () => SMTP_CREDENTIALS) }
+    credentialsService = { resolve: jest.fn(async () => SMTP_CREDENTIALS), resolveById: jest.fn(async () => SMTP_CREDENTIALS) }
     getAuthFromRequestMock.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID })
     loadAclMock.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
     assertCanManageChannelMock.mockImplementation(() => {})
@@ -292,6 +292,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
     await invoke('qa@example.com')
 
     expect(credentialsService?.resolve).not.toHaveBeenCalled()
+    expect(credentialsService?.resolveById).not.toHaveBeenCalled()
     expect(adapter.sendMessage.mock.calls[0][0].credentials).toEqual({})
   })
 
@@ -301,7 +302,8 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
 
     await invoke('qa@example.com')
 
-    expect(credentialsService?.resolve).toHaveBeenCalledWith('channel_gmail', {
+    expect(credentialsService?.resolve).not.toHaveBeenCalled()
+    expect(credentialsService?.resolveById).toHaveBeenCalledWith('cred-1', 'channel_gmail', {
       tenantId: TENANT_ID,
       organizationId: ORGANIZATION_ID,
       userId: USER_ID,
