@@ -11,7 +11,11 @@ export async function parseDefinitionMutation<Input extends { definition?: Workf
 ): Promise<Input> {
   const parsed = schema.safeParse(value)
   if (!parsed.success) {
-    throw new CrudHttpError(400, { error: 'Validation failed', details: normalizeDefinitionValidationIssues(parsed.error) })
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(400, {
+      error: 'Validation failed',
+      details: normalizeDefinitionValidationIssues(parsed.error, translate),
+    })
   }
 
   if (parsed.data.definition) {
