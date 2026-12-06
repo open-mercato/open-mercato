@@ -29,6 +29,7 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext'
 import { urlForCustomerOrg } from '@open-mercato/core/modules/customer_accounts/lib/customerUrl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
 import { pendingSignup, signupExpiryCutoff } from '../lib/pendingSignup'
 import { runWithContainerWritePin } from '@open-mercato/shared/lib/encryption/writeKeyPin'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -106,6 +107,7 @@ export async function POST(req: Request) {
   }
 
   const bootstrapContainer = await createRequestContainer()
+  await requireCustomerPortalEnabled(bootstrapContainer, tenantId)
   const bootstrapEm = bootstrapContainer.resolve('em') as import('@mikro-orm/postgresql').EntityManager
   const orgRow = await findOrganizationInTenant(bootstrapEm, organizationId, tenantId)
   if (!orgRow) {
@@ -265,6 +267,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 202, description: 'Signup accepted', schema: signupAcceptedSchema },
   ],
   errors: [
+    { status: 403, description: 'Customer portal is disabled', schema: errorSchema },
     { status: 400, description: 'Validation failed or invalid request origin', schema: errorSchema },
     { status: 429, description: 'Too many signup attempts', schema: rateLimitErrorSchema },
     { status: 500, description: 'Signup email origin is not configured, or the tenant encryption key is unavailable', schema: errorSchema },

@@ -6,6 +6,7 @@ import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/run
  * from cookies — analogous to `getAuthFromCookies()` for staff auth.
  */
 
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { cookies } from 'next/headers'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { verifyAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
@@ -106,6 +107,7 @@ async function readCustomerAuthFromCookies(
             isPortalAdmin: userState.isPortalAdmin,
           }
         } catch (error) {
+          if (isCrudHttpError(error) && error.status === 403) return null
           throw new CustomerAuthUnavailableError(error)
         }
       },

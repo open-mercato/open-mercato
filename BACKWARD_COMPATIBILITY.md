@@ -503,6 +503,10 @@ history and rotate factors: [migration](UPGRADE_NOTES.md#mfa-removal-audit-histo
 
 STABLE SSO/SCIM APIs and `SsoConfigService`/`ScimTokenService` reject configs/tokens without a live authorized author (403). A bridge permits escalation. Pass `actorUserId` in direct calls, re-save configs, and reissue tokens. [Piotr Karwatka (@pkarw) waived steps 1–3 on 2026-11-20](https://github.com/open-mercato/open-mercato/pull/10070#issuecomment-7042761315). [Upgrade](UPGRADE_NOTES.md#sso-configuration-and-scim-authority-9014); [Spec](.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md).
 
+## Portal APIs (2026-11-15, #9162)
+
+STABLE HTTP. Disabled portals return 403. A bridge keeps the bypass. [Migration](UPGRADE_NOTES.md#9162).
+
 ## 2026-11-22 — Attachment assignment label authorization (#10336)
 
 STABLE attachment API/helper shapes stay. Optional labels/links need tenant/org scope to prevent disclosure. Pass verified auth or use assignment metadata. [Upgrade](UPGRADE_NOTES.md#attachment-assignment-label-authorization-10336) and [spec](.ai/specs/2026-07-05-attachment-metadata-assignment-layout.md#security-follow-up-10336).
