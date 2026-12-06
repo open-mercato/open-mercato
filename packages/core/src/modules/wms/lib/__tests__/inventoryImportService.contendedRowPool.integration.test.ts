@@ -103,6 +103,12 @@ describeWithPostgres('applyInventoryImport row lock under a pool sized to the co
           if (name === 'em') return em
           if (name === 'commandBus') return commandBus
           if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+          // CommandBus.execute's write-key pin soft-resolves this through tryResolve,
+          // which only treats a genuine AwilixResolutionError as "not registered" - a
+          // plain throw here would wrongly look like a broken peer instead of an absent
+          // one, so this mirrors "no tenant encryption service registered" by returning
+          // undefined instead.
+          if (name === 'tenantEncryptionService') return undefined
           throw new Error(`Unexpected resolve: ${name}`)
         },
       },
