@@ -43,7 +43,15 @@ export type VaultKmsClientOptions = {
   strict?: boolean
 }
 
-export type VaultKmsErrorCode = 'misconfigured' | 'unavailable' | 'denied' | 'invalid_response' | 'not_provisioned' | 'closed'
+export type VaultKmsErrorCode =
+  | 'misconfigured'
+  | 'unavailable'
+  | 'denied'
+  | 'invalid_response'
+  | 'not_provisioned'
+  | 'closed'
+  | 'bad_route'
+  | 'key_deleted'
 
 /** Sanitized failure: the message never contains the Vault address, token, path or response body. */
 export class VaultKmsError extends Error {
@@ -59,6 +67,26 @@ export class VaultKmsError extends Error {
   }
 }
 
+/** Which `preflight()` step failed: reachability, seal state, token, or the tenant-key capabilities. */
+export type VaultPreflightCheck = 'health' | 'sealed' | 'token' | 'capabilities'
+
+export type VaultPreflightResult =
+  | { ok: true }
+  | { ok: false; code: VaultKmsErrorCode; check: VaultPreflightCheck; status?: number; missingCapabilities?: string[] }
+
+const PREFLIGHT_PROBE_TENANT_ID = '00000000-0000-0000-0000-000000000000'
+const PREFLIGHT_REQUIRED_CAPABILITIES = ['read', 'create'] as const
+const PREFLIGHT_REQUEST_COUNT = 3
+
+type VaultHealthBody = { initialized?: boolean; sealed?: boolean }
+
+type VaultCapabilitiesBody = { capabilities?: unknown; data?: Record<string, unknown> } & Record<string, unknown>
+
+function readCapabilityList(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null
+  return value.filter((entry): entry is string => typeof entry === 'string')
+}
+
 type VaultReadResponse = {
   data?: { data?: { key?: string; version?: number }; metadata?: Record<string, unknown> }
 }
@@ -69,6 +97,46 @@ type VaultReadOutcome =
   | { status: 'failed'; error: VaultKmsError }
 
 type VaultWriteOutcome = 'ok' | 'conflict' | 'error'
+
+type VaultNotFoundKind = 'absent' | 'bad_route' | 'soft_deleted' | 'destroyed'
+
+const NO_HANDLER_FOR_ROUTE = 'no handler for route'
+const KV_V2_INVALID_PATH_WARNING = 'Invalid path for a versioned K/V secrets engine'
+
+function containsText(list: unknown, needle: string): boolean {
+  return Array.isArray(list) && list.some((entry) => typeof entry === 'string' && entry.includes(needle))
+}
+
+/**
+ * Vault KV v2 answers 404 for a missing secret, a missing route, a request outside the versioned
+ * API and a deleted or destroyed latest version; only the body tells them apart.
+ */
+function classifyNotFoundBody(body: unknown): VaultNotFoundKind {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return 'bad_route'
+  const record = body as { errors?: unknown; warnings?: unknown; data?: unknown }
+  const data = record.data as { metadata?: unknown } | null | undefined
+  const metadata = typeof data === 'object' && data !== null ? data.metadata : undefined
+  if (typeof metadata === 'object' && metadata !== null) {
+    return (metadata as { destroyed?: unknown }).destroyed === true ? 'destroyed' : 'soft_deleted'
+  }
+  if (containsText(record.errors, NO_HANDLER_FOR_ROUTE)) return 'bad_route'
+  if (containsText(record.warnings, KV_V2_INVALID_PATH_WARNING)) return 'bad_route'
+  return Array.isArray(record.errors) && record.errors.length === 0 ? 'absent' : 'bad_route'
+}
+
+async function readJsonBody(res: Response, signal: AbortSignal): Promise<unknown> {
+  try {
+    return await res.json()
+  } catch (err) {
+    if (signal.aborted) throw err
+    return null
+  }
+}
+
+async function discardBody(res: Response): Promise<null> {
+  await res.body?.cancel().catch(() => undefined)
+  return null
+}
 
 const NOOP_LOGGER: VaultKmsLogger = { info: () => undefined, warn: () => undefined }
 
@@ -242,12 +310,8 @@ export class VaultKmsClient {
           signal: requestSignal,
         })
         if (!res.ok) {
-          if (res.status >= 500) this.markTransientFailure()
-          else this.markHealthy()
-          this.logger.warn('Vault read failed', this.logContext({ path, status: res.status }, 'VAULT_REQUEST_FAILED'))
-          if (res.status === 404) return { status: 'not_found' }
-          const code: VaultKmsErrorCode = res.status === 401 || res.status === 403 ? 'denied' : 'unavailable'
-          return { status: 'failed', error: new VaultKmsError(code, `Vault rejected the key read (HTTP ${res.status}).`) }
+          const body = res.status === 404 ? await readJsonBody(res, requestSignal) : await discardBody(res)
+          return this.classifyFailedRead(path, res.status, body)
         }
         const body = await res.json() as VaultReadResponse
         this.markHealthy()
@@ -261,6 +325,50 @@ export class VaultKmsClient {
       this.logger.warn('Vault read error', this.logContext({ path, err, timeoutMs: this.requestTimeoutMs }, 'VAULT_REQUEST_ERROR'))
       return { status: 'failed', error: new VaultKmsError('unavailable', 'Vault could not be reached for the key read.', err) }
     }
+  }
+
+  private classifyFailedRead(path: string, status: number, body: unknown): VaultReadOutcome {
+    if (status === 404) {
+      const kind = classifyNotFoundBody(body)
+      if (kind === 'absent') {
+        this.markHealthy()
+        return { status: 'not_found' }
+      }
+      if (kind === 'soft_deleted' || kind === 'destroyed') return this.keyDeleted(path, kind)
+      this.markTransientFailure()
+      this.logger.warn(
+        'Vault has no KV v2 route for the tenant key path; check VAULT_KV_PATH and the secrets engine mount (no key is created)',
+        this.logContext({ path, status }, 'VAULT_READ_BAD_ROUTE'),
+      )
+      return { status: 'failed', error: new VaultKmsError('bad_route', 'Vault has no KV v2 route for the tenant key path.') }
+    }
+    this.markTransientFailure()
+    if (status === 401 || status === 403) {
+      this.logger.warn(
+        'Vault denied the tenant key read; check that VAULT_TOKEN is valid and its policy allows the tenant key path',
+        this.logContext({ path, status }, 'VAULT_READ_DENIED'),
+      )
+      return { status: 'failed', error: new VaultKmsError('denied', `Vault rejected the key read (HTTP ${status}).`) }
+    }
+    const reason = status === 429 ? 'rate limited' : status >= 500 ? 'server error' : 'unexpected status'
+    this.logger.warn(`Vault read failed (${reason})`, this.logContext({ path, status }, 'VAULT_REQUEST_FAILED'))
+    return { status: 'failed', error: new VaultKmsError('unavailable', `Vault rejected the key read (HTTP ${status}).`) }
+  }
+
+  private keyDeleted(path: string, kind: 'soft_deleted' | 'destroyed'): VaultReadOutcome {
+    this.markHealthy()
+    if (kind === 'destroyed') {
+      this.logger.warn(
+        'The tenant key version was permanently destroyed in Vault; no new key is created. Data sealed with it is readable only with the original key restored from an approved backup, if one exists',
+        this.logContext({ path, destroyed: true }, 'VAULT_KEY_DESTROYED'),
+      )
+    } else {
+      this.logger.warn(
+        'The tenant key version is deleted in Vault; no new key is created. Restore it with `vault kv undelete` to make data sealed with it readable again',
+        this.logContext({ path, destroyed: false }, 'VAULT_KEY_DELETED'),
+      )
+    }
+    return { status: 'failed', error: new VaultKmsError('key_deleted', 'The tenant key is deleted or destroyed in Vault.') }
   }
 
   private async writeVault(path: string, key: string, opts?: { cas?: number }): Promise<VaultWriteOutcome> {
@@ -338,7 +446,7 @@ export class VaultKmsClient {
     if (existingKey) {
       return this.remember({ tenantId, key: existingKey, fetchedAt: this.now() })
     }
-    if (!this.healthy) return null
+    if (existing.status !== 'not_found') return null
     const key = generateVaultDek()
     const outcome = await this.writeVault(path, key, { cas: 0 })
     if (outcome === 'ok') {
@@ -389,6 +497,89 @@ export class VaultKmsClient {
       res.status === 401 || res.status === 403 ? 'denied' : 'unavailable',
       `Vault rejected the readiness check (HTTP ${res.status}).`,
     )
+  }
+
+  /** True when both the Vault address and token are set and the client is not closed. */
+  isConfigured(): boolean {
+    return !this.closed && Boolean(this.vaultAddr) && Boolean(this.vaultToken)
+  }
+
+  /**
+   * Setup-time check for `mercato init`: Vault is reachable, initialised and unsealed
+   * (`sys/health`, standby nodes count as up), the token is accepted (`auth/token/lookup-self`),
+   * and the token may `read` and `create` the concrete tenant-key path
+   * (`sys/capabilities-self`). Never reads or writes a key and leaves the circuit breaker as is.
+   * Unlike {@link probe}, which is the driver's readiness check, this reports which check failed.
+   */
+  async preflight(signal?: AbortSignal): Promise<VaultPreflightResult> {
+    const unusable = this.ensureUsable()
+    if (unusable) return { ok: false, code: unusable.code, check: 'health' }
+    const overallTimeoutMs = this.requestTimeoutMs * PREFLIGHT_REQUEST_COUNT
+    return withRequestDeadline(overallTimeoutMs, (overallSignal) => this.runPreflight(overallSignal), signal)
+      .catch((err) => {
+        this.logger.warn('Vault preflight was aborted before it finished', this.logContext({ err, timeoutMs: overallTimeoutMs }, 'VAULT_REQUEST_ERROR'))
+        return { ok: false, code: 'unavailable', check: 'health' } satisfies VaultPreflightResult
+      })
+  }
+
+  private async runPreflight(signal: AbortSignal): Promise<VaultPreflightResult> {
+    const health = await this.preflightRequest('sys/health?standbyok=true&perfstandbyok=true', { method: 'GET' }, signal, true)
+    if (!health.response) return { ok: false, code: 'unavailable', check: 'health' }
+    const healthBody = health.body as VaultHealthBody | null
+    if (health.response.status === 503 || healthBody?.sealed === true) {
+      return { ok: false, code: 'unavailable', check: 'sealed', status: health.response.status }
+    }
+    if (!health.response.ok) return { ok: false, code: 'unavailable', check: 'health', status: health.response.status }
+    const token = await this.preflightRequest('auth/token/lookup-self', { method: 'GET' }, signal)
+    if (!token.response) return { ok: false, code: 'unavailable', check: 'token' }
+    if (!token.response.ok) return this.preflightFailure('token', token.response.status)
+    const path = this.buildKeyPath(PREFLIGHT_PROBE_TENANT_ID)
+    const capabilities = await this.preflightRequest('sys/capabilities-self', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths: [path] }),
+    }, signal, true)
+    if (!capabilities.response) return { ok: false, code: 'unavailable', check: 'capabilities' }
+    if (!capabilities.response.ok) return this.preflightFailure('capabilities', capabilities.response.status)
+    const body = capabilities.body as VaultCapabilitiesBody | null
+    const granted = readCapabilityList(body?.[path])
+      ?? readCapabilityList(body?.data?.[path])
+      ?? readCapabilityList(body?.capabilities)
+      ?? []
+    if (granted.includes('root')) return { ok: true }
+    const missing = PREFLIGHT_REQUIRED_CAPABILITIES.filter((capability) => !granted.includes(capability))
+    if (missing.length > 0) {
+      return { ok: false, code: 'denied', check: 'capabilities', status: capabilities.response.status, missingCapabilities: [...missing] }
+    }
+    return { ok: true }
+  }
+
+  private preflightFailure(check: VaultPreflightCheck, status: number): VaultPreflightResult {
+    const code: VaultKmsErrorCode = status === 401 || status === 403 ? 'denied' : 'unavailable'
+    return { ok: false, code, check, status }
+  }
+
+  private async preflightRequest(
+    path: string,
+    init: { method: 'GET' | 'POST'; headers?: Record<string, string>; body?: string },
+    signal: AbortSignal,
+    readBody = false,
+  ): Promise<{ response: Response | null; body: unknown }> {
+    try {
+      return await withRequestDeadline(this.requestTimeoutMs, async (requestSignal) => {
+        const response = await fetch(`${this.vaultAddr}/v1/${path}`, {
+          method: init.method,
+          headers: { 'X-Vault-Token': this.vaultToken, ...init.headers },
+          body: init.body,
+          signal: requestSignal,
+        })
+        const body = readBody ? await readJsonBody(response, requestSignal) : await discardBody(response)
+        return { response, body }
+      }, signal)
+    } catch (err) {
+      this.logger.warn('Vault preflight request error', this.logContext({ path, err, timeoutMs: this.requestTimeoutMs }, 'VAULT_REQUEST_ERROR'))
+      return { response: null, body: null }
+    }
   }
 
   close(): void {

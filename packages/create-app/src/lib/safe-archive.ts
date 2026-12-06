@@ -1,9 +1,10 @@
-import { createReadStream, createWriteStream, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { closeSync, createReadStream, createWriteStream, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
-import { Readable } from 'node:stream'
+import { Readable, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
+import { createGunzip } from 'node:zlib'
 import * as tar from 'tar'
 
 const MIB = 1024 * 1024
@@ -169,6 +170,17 @@ export interface ArchiveSummary {
   unpackedBytes: number
 }
 
+function hasGzipMagic(filePath: string): boolean {
+  const fd = openSync(filePath, 'r')
+  try {
+    const header = Buffer.alloc(2)
+    const bytesRead = readSync(fd, header, 0, 2, 0)
+    return bytesRead === 2 && header[0] === 0x1f && header[1] === 0x8b
+  } finally {
+    closeSync(fd)
+  }
+}
+
 /**
  * Pass 1: reads the whole archive without writing anything and fails on the first entry that breaks a rule:
  * a type other than file or directory, an absolute path, a `..` segment, or the entry and unpacked size limits.
@@ -177,65 +189,85 @@ export async function inspectArchive(
   archivePath: string,
   limits: Pick<ArchiveLimits, 'maxEntries' | 'maxUnpackedBytes'> = ARCHIVE_LIMITS,
 ): Promise<ArchiveSummary> {
-  return new Promise<ArchiveSummary>((resolvePromise, rejectPromise) => {
-    const input = createReadStream(archivePath)
-    const parser = new tar.Parser({ strict: true })
-    let entries = 0
-    let unpackedBytes = 0
-    let settled = false
+  const parser = new tar.Parser({ strict: true })
+  let entries = 0
+  let unpackedBytes = 0
 
-    const fail = (error: unknown) => {
-      if (settled) return
-      settled = true
-      input.destroy()
-      rejectPromise(error)
+  const check = (entry: tar.EntryData): UnsafeArchiveError | null => {
+    const isFile = FILE_TYPES.has(entry.type)
+    if (!isFile && !DIRECTORY_TYPES.has(entry.type)) return entryTypeError(entry.path, entry.type)
+
+    const pathRule = unsafePathRule(entry.path)
+    if (pathRule) {
+      return new UnsafeArchiveError(pathRule.rule, `Archive rejected: "${shownPath(entry.path)}" ${pathRule.reason}.`, entry.path)
     }
 
-    const check = (entry: tar.ReadEntry): UnsafeArchiveError | null => {
-      const isFile = FILE_TYPES.has(entry.type)
-      if (!isFile && !DIRECTORY_TYPES.has(entry.type)) return entryTypeError(entry.path, entry.type)
-
-      const pathRule = unsafePathRule(entry.path)
-      if (pathRule) {
-        return new UnsafeArchiveError(pathRule.rule, `Archive rejected: "${shownPath(entry.path)}" ${pathRule.reason}.`, entry.path)
-      }
-
-      entries += 1
-      if (entries > limits.maxEntries) {
-        return new UnsafeArchiveError(
-          'entry-count',
-          `Archive rejected: it has more than ${limits.maxEntries} entries (files and directories), the limit for imported apps.`,
-        )
-      }
-
-      if (isFile) unpackedBytes += entry.size ?? 0
-      if (unpackedBytes > limits.maxUnpackedBytes) {
-        return new UnsafeArchiveError(
-          'unpacked-size',
-          `Archive rejected: its files unpack to more than ${formatBytes(limits.maxUnpackedBytes)}, the limit for imported apps.`,
-        )
-      }
-      return null
+    entries += 1
+    if (entries > limits.maxEntries) {
+      return new UnsafeArchiveError(
+        'entry-count',
+        `Archive rejected: it has more than ${limits.maxEntries} entries (files and directories), the limit for imported apps.`,
+      )
     }
 
-    parser.on('entry', (entry: tar.ReadEntry) => {
-      const problem = settled ? null : check(entry)
-      if (problem) fail(problem)
-      entry.resume()
-    })
-    // The parser skips unknown entry types (and oversized metadata) instead of emitting them; an unknown type is unsafe.
-    parser.on('ignoredEntry', (entry: tar.ReadEntry) => {
-      if (!entry.meta) fail(entryTypeError(entry.path, entry.type))
-    })
-    parser.on('error', (error: Error) => fail(new Error(`Archive rejected: it is not a valid tar archive (${error.message}).`)))
-    parser.on('end', () => {
-      if (settled) return
-      settled = true
-      resolvePromise({ entries, unpackedBytes })
-    })
-    input.on('error', fail)
-    input.pipe(parser)
+    if (isFile) unpackedBytes += entry.size ?? 0
+    if (unpackedBytes > limits.maxUnpackedBytes) {
+      return new UnsafeArchiveError(
+        'unpacked-size',
+        `Archive rejected: its files unpack to more than ${formatBytes(limits.maxUnpackedBytes)}, the limit for imported apps.`,
+      )
+    }
+    return null
+  }
+
+  const drainParser = () => {
+    for (;;) {
+      const event = parser.next()
+      if (!event) return
+      if (event.type === 'entry') {
+        const problem = check(event.entry)
+        if (problem) throw problem
+      } else if (event.type === 'end') {
+        return
+      }
+    }
+  }
+
+  const sink = new Writable({
+    write(chunk, _encoding, callback) {
+      try {
+        parser.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array))
+        drainParser()
+        callback()
+      } catch (err) {
+        callback(err instanceof Error ? err : new Error(String(err)))
+      }
+    },
+    final(callback) {
+      try {
+        parser.end()
+        drainParser()
+        callback()
+      } catch (err) {
+        callback(err instanceof Error ? err : new Error(String(err)))
+      }
+    },
   })
+
+  try {
+    const isGzip = hasGzipMagic(archivePath)
+    const input = createReadStream(archivePath)
+    if (isGzip) {
+      await pipeline(input, createGunzip(), sink)
+    } else {
+      await pipeline(input, sink)
+    }
+    return { entries, unpackedBytes }
+  } catch (error) {
+    if (error instanceof UnsafeArchiveError) throw error
+    const message = error instanceof Error ? error.message : String(error)
+    throw new Error(`Archive rejected: it is not a valid tar archive (${message}).`)
+  }
 }
 
 /**
