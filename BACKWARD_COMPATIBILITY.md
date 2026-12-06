@@ -601,6 +601,10 @@ Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull
 
 STABLE: message attachments require participant access. A bridge leaks private files. [Migration][up]. Named waiver pending.
 
+## 2026-11-25 — #9140
+
+STABLE portal URLs/lookup: unique slugs. Fix links/cache. Rollback keeps renames. Named waiver due. [Guide][up].
+
 ## 2026-12-03 — #11582
 
 STABLE credentials service throws for a blob no key opens, not `{}`; a bridge would keep callers overwriting unreadable secrets. Steps 1–3 [waived by @kmrosiek (PR author)](https://github.com/open-mercato/open-mercato/pull/11582#issuecomment-7384840166). Not covered by the waiver: a replacement `tenantEncryptionService` with only `getDek` keeps working through a bridge. [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).
