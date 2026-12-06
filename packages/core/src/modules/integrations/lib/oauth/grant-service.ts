@@ -10,6 +10,7 @@ import { isTransientLockDbError } from '@open-mercato/shared/lib/db/pg-errors'
 import { isCrudHttpError, type CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { createKmsService, resolveWriteDek, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -1256,9 +1257,16 @@ export function createIntegrationOAuthGrantService(deps: IntegrationOAuthGrantSe
   async function disconnectUnderLock(txEm: EntityManager, input: DisconnectInput): Promise<DisconnectOutcome> {
     const rowId = oauthGrantRowId(input.owner.integrationId)
     let captured: OAuthGrantRecord | null = null
-    const read = await readCredentialRowLayered(txEm, rowId, input.scope, { kms: input.pin, validate: parseOAuthGrantBlob })
-    if (read.kind === 'none') return { kind: 'not_connected' }
-    if (read.kind === 'ok') {
+    let read: LayeredCredentialRead<OAuthGrantRecord> | null = null
+    try {
+      read = await readCredentialRowLayered(txEm, rowId, input.scope, { kms: input.pin, validate: parseOAuthGrantBlob })
+    } catch (error) {
+      if (!isEncryptionUnavailableError(error)) throw error
+      if (!input.force) throw tokensUnreadableError(input.owner, error)
+      reportGrantError(error, REPORT_CODES.platformUnavailable, input.owner)
+    }
+    if (read?.kind === 'none') return { kind: 'not_connected' }
+    if (read?.kind === 'ok') {
       const conflict = findRevisionConflict(read.value, input.owner, input.expectedRevisedAt)
       if (conflict) return { kind: 'conflict', error: conflict }
       captured = read.value

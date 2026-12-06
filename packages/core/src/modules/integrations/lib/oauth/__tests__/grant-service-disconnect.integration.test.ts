@@ -3,6 +3,7 @@ import type { EventSubscriber } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isCrudHttpError, type CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { AdvisoryLockUnavailableError, withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -657,6 +658,23 @@ describeWithPostgres('integrationOAuthGrantService disconnect against real Postg
       ])
       expect(revokeRequests()).toEqual([])
       expect(reportedCodes()).toEqual([REVOCATION_FAILED])
+    }, CASE_TIMEOUT_MS)
+
+    it('erases only with force when loading the outer encrypted field fails', async () => {
+      const owner = createOwner()
+      await connectOwner(owner)
+      const before = await readRawRows(owner)
+      mockReadCredentialRowLayered.mockRejectedValueOnce(new EncryptionUnavailableError())
+
+      await expectGrantError(disconnect(owner), 'disconnect_tokens_unreadable')
+      expect(await readRawRows(owner)).toEqual(before)
+
+      mockReadCredentialRowLayered.mockRejectedValueOnce(new EncryptionUnavailableError())
+      const result = expectErased(await disconnect(owner, { options: { force: true } }))
+
+      expect(result).toMatchObject({ revocation: 'failed', failureReason: 'undecryptable' })
+      expect(await readTombstoneCredentials(owner)).toEqual({})
+      expect(revokeRequests()).toEqual([])
     }, CASE_TIMEOUT_MS)
 
     it('erases with force and no DEK through an id-only lookup after one read that creates no key (D56)', async () => {
