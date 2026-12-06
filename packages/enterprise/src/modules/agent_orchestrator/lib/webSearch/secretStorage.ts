@@ -133,18 +133,35 @@ export async function encryptAdapterSecrets(
 /**
  * Decrypt every declared-secret option value.
  *
+<<<<<<< HEAD
  * A value that does not decrypt is passed through unchanged: it is either a
  * plaintext key written before this shipped, or one written while encryption was
  * off. Dropping it would break a working adapter to prove a point.
+=======
+ * Every key the tenant still accepts for reads is tried, current first, so a
+ * credential sealed before a key rotation stays usable. Keep unreadable sealed
+ * values for masking and save validation. Provider callers use the unreadable
+ * adapter IDs to exclude those values from adapter construction, including when
+ * the key service reports a temporary outage.
+>>>>>>> b52ceaba6d (fix(web-search): report unavailable adapter credentials (#11699) (#11819))
  */
 export async function decryptAdapterSecrets(
   container: AwilixContainer,
   tenantId: string | null,
   adapterOptions: Record<string, unknown>,
   fieldsByAdapter: AdapterSecretFields,
+  onUnreadable?: (adapterId: string) => void,
 ): Promise<Record<string, unknown>> {
+<<<<<<< HEAD
   const dek = await resolveDek(container, tenantId)
   if (!dek) return adapterOptions
+=======
+  const readKeys = await resolveReadDeks(container, tenantId).catch((error: unknown) => {
+    if (!onUnreadable || !isEncryptionUnavailableError(error)) throw error
+    return []
+  })
+  if (readKeys.length === 0 && !onUnreadable) return adapterOptions
+>>>>>>> b52ceaba6d (fix(web-search): report unavailable adapter credentials (#11699) (#11819))
 
   const next: Record<string, unknown> = { ...adapterOptions }
   for (const [adapterId, rawOptions] of Object.entries(adapterOptions)) {
@@ -158,6 +175,7 @@ export async function decryptAdapterSecrets(
       if (typeof value !== 'string' || value.length === 0) continue
       const plain = decryptWithAesGcm(value, dek)
       if (plain !== null) options[name] = plain
+      else if (onUnreadable && isEncryptedPayloadShape(value)) onUnreadable(adapterId)
     }
     next[adapterId] = options
   }

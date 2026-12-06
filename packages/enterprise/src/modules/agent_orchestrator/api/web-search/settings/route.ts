@@ -7,7 +7,6 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   describeOptionsSchema,
-  instantiateAdapter,
   maskSecrets,
   resolveAdapterModules,
   unmaskSecrets,
@@ -19,11 +18,17 @@ import {
   WEB_SEARCH_CONFIG_NAME,
   resolveWebSearchSettings,
   storedSettingsSchema,
+  type WebSearchSettings,
 } from '../../../lib/webSearch/policy'
 import { invalidateWebSearchHealthCache } from '../../../lib/webSearch/healthCache'
 import { adapterSecretFields, canEncryptSecrets, encryptAdapterSecrets } from '../../../lib/webSearch/secretStorage'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+<<<<<<< HEAD
 import { hostCapabilitiesFor } from '../../../lib/webSearch/registry'
+=======
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { buildWebSearchAdapter } from '../../../lib/webSearch/registry'
+>>>>>>> b52ceaba6d (fix(web-search): report unavailable adapter credentials (#11699) (#11819))
 import { agentOrchestratorTag } from '../../openapi'
 
 /**
@@ -96,19 +101,13 @@ function loadRegistry(container: AwilixContainer) {
  * operator sees after installing an adapter that still needs a key — the same
  * check the engine uses at request time, so the two can never disagree.
  */
-function catalogue(container: AwilixContainer, adapterOptions: Readonly<Record<string, unknown>>) {
+function catalogue(container: AwilixContainer, settings: WebSearchSettings) {
   const registry = loadRegistry(container)
   return {
     installed: registry.loaded.map((entry) => {
       const fields = describeOptionsSchema(entry.module)
-      const stored = (adapterOptions[entry.module.id] as Record<string, unknown> | undefined) ?? {}
-      // Must mirror what the engine injects, or an adapter whose requirement is a
-      // host capability rather than stored config (model-native needs a model
-      // resolver) reports "not configured" here while working fine at runtime.
-      const built = instantiateAdapter(entry, {
-        ...stored,
-        ...hostCapabilitiesFor(entry.module.id, container),
-      })
+      const stored = (settings.adapterOptions[entry.module.id] as Record<string, unknown> | undefined) ?? {}
+      const built = buildWebSearchAdapter(entry, settings, container)
       const readiness = built.adapter.readiness()
       return {
         id: entry.module.id,
@@ -140,7 +139,7 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const settings = await resolveWebSearchSettings(container, auth.tenantId ?? null)
-  const { installed, rejected } = catalogue(container, settings.adapterOptions)
+  const { installed, rejected } = catalogue(container, settings)
 
   return NextResponse.json({
     policy: settings.policy,
@@ -252,7 +251,7 @@ export async function PUT(req: Request) {
   await invalidateWebSearchHealthCache(container, auth.tenantId)
 
   const settings = await resolveWebSearchSettings(container, auth.tenantId)
-  const { installed } = catalogue(container, settings.adapterOptions)
+  const { installed } = catalogue(container, settings)
   return NextResponse.json({
     policy: settings.policy,
     guardrails: settings.guardrails,
