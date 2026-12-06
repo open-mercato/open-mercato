@@ -61,6 +61,7 @@ Record the owner and evidence for each item. Do not paste secret values into tic
    - [ ] Put stateful services on private networking or firewall them to only the processes and operator paths that need access. Require TLS and least-privilege service identities when those services are external.
    - [ ] Set connection-pool, acquisition, idle, request, CPU, memory, disk, and timeout budgets, and leave headroom for builds, migrations, background jobs, and backups.
    - [ ] For multi-process deployments, use shared Redis-backed cache coordination, events, and asynchronous queues rather than process-local or SQLite state.
+   - [ ] Load-test the web tier with your own data volume and plan [per-process capacity and scaling](#per-process-capacity-and-scaling) before launch.
    - [ ] Define who applies schema migrations, ensure only one migration run occurs for a release, and verify the target database supports the required extensions.
 
 5. **Protect data and prove backups can be restored.**
@@ -136,6 +137,27 @@ Record the owner and evidence for each item. Do not paste secret values into tic
     - [ ] Classify database changes as backward-compatible or restore-requiring; do not assume an application rollback also reverses a migration.
     - [ ] Define how workers, scheduled jobs, and inbound traffic are paused when rolling back incompatible data or job formats.
     - [ ] Test rollback or restore in a non-production environment, then document the decision, timing, validation, and follow-up after any real rollback.
+
+## Per-process capacity and scaling
+
+One application process (`yarn start`) serves every request on a single Node.js event loop. Each request also spends a fixed amount of that loop on ORM hydration, decryption, telemetry, and request-container setup. A single process therefore reaches a ceiling well before the host runs out of CPU. How many concurrent users that ceiling allows depends on your data volume, enabled modules, encryption, and usage mix, so measure it with a load test that matches your deployment instead of relying on a fixed number.
+
+**Recognize a saturated process**
+
+- Event-loop utilization stays close to 100% while the process uses only about one CPU core, even though the host has idle cores and PostgreSQL is not busy.
+- Latency grows with load while throughput stops rising, and cheap requests that every page makes (feature checks, notification counts) occasionally take seconds.
+- When stalls get long enough, the database pool starts timing out and the logs show `timeout exceeded when trying to connect`. CRUD API requests that cannot get a connection answer `503` with a `Retry-After` hint.
+
+Track event-loop utilization or delay in production, not only during a load test, for example with your APM agent or Node.js `performance.eventLoopUtilization()` exported alongside your [telemetry](../framework/runtime/telemetry).
+
+**Scale past one process**
+
+- [ ] Run several application processes or replicas of the same release behind a reverse proxy or load balancer that sends each request to the least busy process (for example nginx `least_conn` or Caddy `lb_policy least_conn`). Add processes while host CPU and memory have headroom; memory usually runs out before CPU.
+- [ ] Share state between processes: `CACHE_STRATEGY=redis`, a Redis events transport (`REDIS_URL` or `EVENTS_REDIS_URL`), the Redis-backed async queue, and `RATE_LIMIT_STRATEGY=redis` ([rate limiting](../framework/security/rate-limiting)). Process-local memory or SQLite state diverges between processes, and process-local rate limits multiply by the number of processes.
+- [ ] Keep background work out of the web processes: run dedicated [worker and scheduler processes](../framework/events/queue-workers) and disable in-app worker auto-spawn.
+- [ ] Budget database connections: each process has its own pool (`DB_POOL_MAX`, default 20), so the sum over all web, worker, and scheduler processes, plus migration and administration headroom, must stay below PostgreSQL `max_connections`. A larger pool does not fix a saturated event loop; add processes instead.
+- [ ] Optionally set `OM_PROCESS_CONTAINER_ROOT=on` to build audited module registrations once per process instead of on every request, which lowers the fixed cost per request. Review the [process DI root](../framework/runtime/request-lifecycle#optional-process-di-root) prerequisites first; custom registrars that are not audited keep the per-request builder.
+- [ ] Repeat the load test after every scaling change and record the measured per-process ceiling, the process count, and the signal that triggers adding capacity.
 
 ## Readiness scanner
 
