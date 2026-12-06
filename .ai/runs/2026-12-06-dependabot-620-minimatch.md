@@ -23,6 +23,10 @@ Update the existing root minimatch resolution from 11.0.9 to 11.0.10 and regener
 
 Minimatch is shared by globbing, linting and test tooling. The patch retains the existing major version and dependency constraints. Use the full validation gate and verify glob and minimatch behavior through installed consumers.
 
+## Validation
+
+All eight configured commands passed on the local runner. The first unit run hit a runner temporary path limit in two bootstrap tests. The targeted retry and the complete ordered rerun passed with short task-local temporary paths. A clean production app build passed before the rerun. The PR requests full integration coverage through `ci-full`.
+
 ## Progress
 PR: #11812
 
@@ -31,7 +35,7 @@ PR: #11812
 ### Phase 1: Resolve and verify minimatch
 
 - [x] 1.1 Bump minimatch and verify dependency resolution and compatibility — 94e0be0f2c
-- [ ] 1.2 Run the ordered local gate and request full CI
+- [x] 1.2 Run the ordered local gate and request full CI — 48718d5f8f
 
 ### Phase 2: Review and hand off
 
