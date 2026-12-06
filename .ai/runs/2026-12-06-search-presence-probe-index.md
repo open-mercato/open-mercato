@@ -51,11 +51,11 @@ The probe runs through `em.getKysely()`, which is the pool outside a transaction
 
 ### Phase 1: Force the index in the probe
 
-- [ ] 1.1 Wrap probeTokens with planner settings
-- [ ] 1.2 Unit tests for the probe paths
-- [ ] 1.3 Postgres-backed probe test
+- [x] 1.1 Wrap probeTokens with planner settings — 7fc8b1a853
+- [x] 1.2 Unit tests for the probe paths — 7f7403c322
+- [x] 1.3 Postgres-backed probe test — d961cbb2b4
 
 ### Phase 2: Help text and docs
 
-- [ ] 2.1 Correct search reindex help text
-- [ ] 2.2 Spec changelog note
+- [x] 2.1 Correct search reindex help text — bf446f7630
+- [x] 2.2 Spec changelog note — 0a069e146e
