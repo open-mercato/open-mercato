@@ -43,7 +43,7 @@ Unlike a backup (whole database, one cluster snapshot, restorable), a data exit 
 
 ### Capability: data-exit-run
 - **ADDED** WHEN a user with `data_exit.export_tenant` submits a tenant-scope export THEN a `data_exit_runs` row is created in `queued` (or `scheduled` when `scheduledFor` is in the future) and a background job is enqueued; the API returns `202 { runId, progressJobId }`.
-- **ADDED** WHEN a run executes THEN every included module produces entries under `modules/<moduleId>/…` in ZIP parts no larger than `partSizeBytes` (except a single file larger than the cap, which gets a dedicated oversize part flagged in the manifest), and the last part carries `manifest.json`.
+- **ADDED** WHEN a run executes THEN every included module produces entries under `modules/<moduleId>/…` in ZIP parts within `partSizeBytes`, including ZIP headers and the central directory. The last part carries `manifest.json`. A file or final control metadata that exceeds the cap on its own gets a dedicated part flagged as oversize.
 - **ADDED** WHEN `mode = 'encrypted'` THEN encrypted columns are exported exactly as stored and `encryption/maps.json` lists the active encryption maps; no key material is ever written.
 - **ADDED** WHEN `mode = 'plain'` THEN rows are read through the decryption helpers and the caller must hold `data_exit.export_plain`.
 - **ADDED** WHEN the worker dies mid-run THEN re-enqueueing resumes from the last sealed part's checkpoint; already uploaded parts are kept.
@@ -142,7 +142,7 @@ last part additionally:
 ```
 
 - **Part cap:** `partSizeBytes`, default `1073741824` (1 GiB), allowed 64 MiB – 50 GiB. The writer tracks compressed bytes written; before adding an entry it estimates (rows: flush at 8 MiB uncompressed per chunk; files: known `file_size`) and seals early when the next entry would exceed the cap. A JSONL file is chunked at batch boundaries so it can continue in the next part.
-- **Oversize file:** a single stored file larger than the cap is written alone into its own part (`oversize: true` in `index.json`). Splitting a file across ZIPs would make parts non-standalone.
+- **Oversize parts:** a stored file that cannot fit gets its own part. If the manifest, index, and encryption maps cannot fit in the current part, roll them into a dedicated final part. Mark that part as oversize if its control files and ZIP overhead still exceed the cap on their own. The manifest and index record these flags.
 - **Compression:** DEFLATE for JSONL, STORE for already-compressed MIME types (images, PDFs, zip).
 - **Archive-level encryption:** none in v1 — see Resolved assumptions Q4. Parts sit in private storage, are downloadable only through the ACL-gated route, and expire.
 
@@ -156,7 +156,7 @@ last part additionally:
 
 ### Resume
 
-- Checkpoint = at part seal: `data_exit_parts` row (seq, storage key, size, sha256) + each item's `cursor` and counters as of the seal, written in one transaction after the upload is confirmed.
+- Checkpoint = at part seal: `data_exit_parts` row (seq, storage key, size, sha256) + each item's `cursor` and counters as of the seal, written in one transaction after the upload is confirmed. The executor flushes a strategy’s buffered records before switching output files so the persisted cursor cannot advance beyond entries in a sealed part.
 - On restart (`attempts` > 1, or `POST …/resume`): delete the unsealed local part, reload item cursors from the last sealed checkpoint, continue with part `seq + 1`. The file-dedupe set is not separate state: it is rebuilt from `data_exit_part_files` (attachment ids written per sealed part), so resume neither duplicates nor misses files. At most one part of work (≤ `partSizeBytes`) is redone after a crash. Strategy cursors must be deterministic (a strategy that cannot resume returns `cursor: null` and restarts its item; the manifest records `restartedItems`).
 - A run failing 3 times becomes `failed` with a resumable flag; operator resume is explicit.
 
@@ -167,7 +167,7 @@ last part additionally:
 
 ### Expiry
 
-Completed/failed/cancelled runs get `retentionExpiresAt = finishedAt + OM_DATA_EXIT_RETENTION_DAYS` (default 7; **plain-mode runs use `OM_DATA_EXIT_PLAIN_RETENTION_HOURS`, default 48**). Worker `data_exit:expire` (daily) deletes parts from storage and marks the run `expired`; the row (no data) stays for audit.
+Completed/failed/cancelled runs get `retentionExpiresAt = finishedAt + OM_DATA_EXIT_RETENTION_DAYS` (default 7; **plain-mode runs use `OM_DATA_EXIT_PLAIN_RETENTION_HOURS`, default 48**). Worker `data_exit:expire` (daily) locks and marks the eligible run `expired` before deleting parts from storage. Resume and expiry serialize on the same row. The next sweep retries any remaining parts, and the run stays for audit.
 
 ### Access control (`acl.ts`)
 
@@ -198,7 +198,7 @@ Sensitive data: parts in `plain` mode contain decrypted PII. They are stored in 
 
 ## 📝 API Contracts
 
-All under `/api/data-exit`, `requireAuth`, per-method `requireFeatures`, zod-validated, `openApi` exported, writes through `runMutationGuards`. Tenant comes from the auth context except for superadmin-provided `tenantId`. **Record access:** every route that reads or acts on an existing run (list, detail, cancel, resume, download) filters by `run.tenant_id = auth.tenantId` and, for organization-scope runs, `run.organization_id ∈ caller's organization access`; tenant-scope runs additionally require access to all organizations. Only superadmin bypasses this filter. A run outside the caller's access returns 404.
+All under `/api/data-exit`, `requireAuth`, per-method `requireFeatures`, zod-validated, `openApi` exported, writes through `runMutationGuards`. Tenant comes from the auth context except for superadmin-provided `tenantId`. **Record access:** every route that reads or acts on an existing run (list, detail, cancel, resume, download) filters by `run.tenant_id = auth.tenantId` and, for organization-scope runs, `run.organization_id ∈ caller's organization access`; tenant-scope runs additionally require access to all organizations, including archived organizations that can have retained data. Features are evaluated in the target organization, and tenant-wide operations require the feature for every organization in that scope. A tenant with no organizations requires a tenant-wide grant. Only superadmin bypasses this filter. A run outside the caller's access returns 404.
 
 | Method & path | Feature | Request → Response |
 |---|---|---|
@@ -303,7 +303,16 @@ Clickable prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index
 
 ### Phase 4 — API & UI
 1. Routes with zod/openApi/guards; download route with audit log.
-2. Pages (list, new with dry run, detail) + i18n; Playwright integration tests: TC-DATAEXIT-001 superadmin creates org-scope encrypted run and downloads part; TC-DATAEXIT-002 admin without feature gets 403 and no menu; TC-DATAEXIT-003 dry run shows per-module counts; TC-DATAEXIT-004 plain mode requires `export_plain`; TC-DATAEXIT-005 cancel and resume. Fixtures created via API, cleaned up in teardown.
+2. Pages (list, new with dry run, detail) and i18n. Playwright coverage uses independent organization fixtures and removes export runs and archive parts during teardown.
+   - TC-DATAEXIT-001 verifies scoped dictionary rows and attachments in the downloaded ZIP.
+   - TC-DATAEXIT-002 verifies API and menu access for a user without the export features.
+   - TC-DATAEXIT-003 verifies dry-run totals and organization selection after switching tenants.
+   - TC-DATAEXIT-004 verifies encrypted-only access for a scoped exporter, checks that grants stay with their organization, and denies tenant archives to a caller without access to archived organizations.
+   - TC-DATAEXIT-005 exercises cancellation and resume.
+   - TC-DATAEXIT-006 compares stored encrypted custom-field values with the values in plain exports.
+   - TC-DATAEXIT-007 verifies a manual resume preserves a worker lease refreshed by a concurrent PostgreSQL transaction.
+   - TC-DATAEXIT-010 verifies completion notices use the requester’s notification scope for both cross-organization and cross-tenant targets.
+   - TC-DATAEXIT-011 verifies a resumed run survives stale expiry selection and retains the plain-mode deadline when cancelled while queued.
 
 ### Phase 5 — Module strategies & docs
 1. `entities`, `sales`, `attachments`, `audit_logs`, `query_index` declarations with tests.
@@ -324,3 +333,9 @@ Clickable prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index
 ### 2026-11-25
 - Initial spec (autonomous, `om-auto-write-spec`).
 - Scope review: org-scope rules for unmapped/child tables, record-level access on run routes, dedupe state in checkpoints, 48 h plain retention, subject hooks moved to companion spec.
+
+## Changelog
+
+- 2026-12-06 — Clarified strategy cursor persistence across output files and expanded the integration coverage for export scope, tenant selection, and custom-field encryption.
+- 2026-12-06 — Accounted for ZIP control metadata in the part cap and serialized manual run transitions with worker lease updates.
+- 2026-12-06 — Bound export permissions to target scope, serialized expiry with resume, preserved buffered rows on cancellation, restored queued-cancellation retention, and corrected notification scope, progress translations, and CLI output validation.
