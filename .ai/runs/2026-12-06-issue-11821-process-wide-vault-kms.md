@@ -65,6 +65,7 @@ Unchanged paths: an unavailable key answers 503 (`EncryptionUnavailableError`) o
 
 - Tests that simulate separate requests or processes with one env now share an instance: they call `resetKmsServiceForTests()` where they mean "new process".
 - An out-of-tree caller that casts the shared instance and calls `close()` would close it for the process. No in-repo caller does; `HashicorpVaultKmsService` stays constructible for callers that need their own client.
+- `retryWithFreshKms` (MCP session lookup) used to bypass an open breaker with a second client; it now retries through the same process KMS, so it sends no Vault read while it cools down (what the issue's acceptance asks for; a selected driver already behaved this way). Recorded in D75 and the compatibility record.
 
 ## Progress
 
@@ -72,17 +73,17 @@ Unchanged paths: an unavailable key answers 503 (`EncryptionUnavailableError`) o
 
 ### Phase 1: Process-wide implicit KMS
 
-- [ ] 1.1 Memoize createKmsService per configuration with a reset seam
-- [ ] 1.2 Process root uses the same memo
-- [ ] 1.3 Tests for the memo and cross-request breaker; fix tests that need a cold instance
+- [x] 1.1 Memoize createKmsService per configuration with a reset seam — dc19cea5fb
+- [x] 1.2 Process root uses the same memo — dc19cea5fb
+- [x] 1.3 Tests for the memo and cross-request breaker; fix tests that need a cold instance — dc19cea5fb
 
 ### Phase 2: Single-flight Vault key reads
 
-- [ ] 2.1 Coalesce non-creating key reads in VaultKmsClient
-- [ ] 2.2 Single-flight tests
+- [x] 2.1 Coalesce non-creating key reads in VaultKmsClient — 25b17ec43c
+- [x] 2.2 Single-flight tests — 25b17ec43c
 
 ### Phase 3: Spec and verification
 
-- [ ] 3.1 Spec D55 follow-up, Risks, changelog
+- [x] 3.1 Spec D55 follow-up, Risks, changelog — 95ff08c674
 - [ ] 3.2 Validation gate
 - [ ] 3.3 Live QA P3-S2, P3-S3, P3-S8 with Vault audit counts
