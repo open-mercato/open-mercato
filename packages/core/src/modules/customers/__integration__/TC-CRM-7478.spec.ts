@@ -72,8 +72,8 @@ test.describe('TC-CRM-7478: schedule activities on the selected local day', () =
         await openActivityTab(page, section)
 
         const [firstDay, secondDay] = await selectedDays(page)
-        await expect(page.getByRole('heading', { name: 'Log activity', exact: true })).toBeVisible()
-        const composer = page.getByRole('heading', { name: 'Log activity', exact: true }).locator('../..')
+        await expect(page.getByRole('heading', { name: 'Add activity', exact: true })).toBeVisible()
+        const composer = page.getByRole('heading', { name: 'Add activity', exact: true }).locator('../..')
         for (const width of [390, 1440]) {
           await page.setViewportSize({ width, height: 900 })
           await openActivityTab(page, section)

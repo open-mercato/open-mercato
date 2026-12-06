@@ -1,5 +1,8 @@
 {
   "storage_s3.errors.activeContentBlocked": "Przesyłanie treści aktywnych nie jest dozwolone.",
+  "storage_s3.errors.credentialsSealedWhileDisabled": "Zapisane dane dostępowe S3 zostały zaszyfrowane, a szyfrowanie jest teraz wyłączone. Poproś operatora systemu o jego ponowne włączenie. Ponowne wpisanie danych zapisze je bez szyfrowania.",
+  "storage_s3.errors.credentialsUnavailable": "Zapisanych poświadczeń S3 nie można teraz odczytać. Spróbuj ponownie za chwilę.",
+  "storage_s3.errors.credentialsUndecryptable": "Zapisanych poświadczeń S3 nie można otworzyć. Wprowadź je ponownie w ustawieniach integracji.",
   "storage_s3.errors.dangerousExecutable": "Pliki wykonywalne nie są dozwolone jako załączniki.",
   "storage_s3.errors.fileNotFound": "Nie znaleziono pliku",
   "storage_s3.errors.fileRequired": "Pole file jest wymagane",
