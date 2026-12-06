@@ -58,4 +58,24 @@ describe('search CLI container lifecycle (#11851)', () => {
     expect(container.dispose).toHaveBeenCalledTimes(1)
     expect(closeConnection).not.toHaveBeenCalled()
   })
+
+  it('disposes the container and keeps the original error when the command fails', async () => {
+    const { container, closeConnection } = buildContainer()
+    const searchService = container.resolve('searchService') as { search: jest.Mock }
+    searchService.search.mockRejectedValueOnce(new Error('search backend down'))
+
+    await expect(runCommand('query', ['--query', 'acme', '--tenant', tenantId])).rejects.toThrow('search backend down')
+
+    expect(container.dispose).toHaveBeenCalledTimes(1)
+    expect(closeConnection).not.toHaveBeenCalled()
+  })
+
+  it('does not fail a finished command when disposing its container fails', async () => {
+    const { container } = buildContainer()
+    container.dispose.mockRejectedValueOnce(new Error('queue close failed'))
+
+    await expect(runCommand('status', [])).resolves.toBeUndefined()
+
+    expect(container.dispose).toHaveBeenCalledTimes(1)
+  })
 })
