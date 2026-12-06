@@ -4,13 +4,16 @@ When working on search functionality, use this guide. It covers indexing, queryi
 
 ## Always
 
-1. **MUST** create a `search.ts` file for every module with searchable entities.
-2. **MUST** define `fieldPolicy.excluded` for any sensitive fields (passwords, tokens, SSNs, bank accounts) -- never allow them into any index.
-3. **MUST** define `formatResult` for every entity that uses the tokens strategy -- without it, users see raw UUIDs instead of names.
-4. **MUST** include `checksumSource` in every `buildSource` return value so the indexer can detect changes and skip redundant re-embedding.
-5. **MUST** use the `entityId` format `module:entity_name` and ensure it matches the entity registry exactly.
-6. **MUST** use `fieldPolicy.hashOnly` for PII fields (email, phone, tax_id) that need exact-match filtering but not fuzzy search.
-7. **MUST** declare `aclFeatures` on every entity, naming the owning module's view feature(s) — the same gate that entity's own list/read route enforces. `search.global` only authorizes *using* search; `aclFeatures` is what authorizes *reading the records*. Global search, the hybrid `GET /api/search/search` endpoint and the AI tools all fail closed, so an entity without it silently vanishes from results for every non-superadmin.
+1. **MUST** resolve `SearchIndexer` from DI; direct `SearchIndexer` or `VectorIndexService` constructors pass `encryptedCustomFieldKeysResolver` and fail closed without it.
+2. **MUST** create a `search.ts` file for every module with searchable entities.
+3. **MUST** define `fieldPolicy.excluded` for any sensitive fields (passwords, tokens, SSNs, bank accounts) -- never allow them into any index.
+4. **MUST** define `formatResult` for every entity that uses the tokens strategy -- without it, users see raw UUIDs instead of names.
+5. **MUST** include `checksumSource` in every `buildSource` return value so the indexer can detect changes and skip redundant re-embedding.
+6. **MUST** use the `entityId` format `module:entity_name` and ensure it matches the entity registry exactly.
+7. **MUST** use `fieldPolicy.hashOnly` for PII fields (email, phone, tax_id) that need exact-match filtering but not fuzzy search.
+8. **MUST** declare `aclFeatures` on every entity, naming the owning module's view feature(s) — the same gate that entity's own list/read route enforces. `search.global` only authorizes *using* search; `aclFeatures` is what authorizes *reading the records*. Global search, the hybrid `GET /api/search/search` endpoint and the AI tools all fail closed, so an entity without it silently vanishes from results for every non-superadmin.
+9. **MUST** use the optional `shouldIndex(ctx)` hook when only some records of an entity may be searchable (per-record opt-in). `SearchIndexer` evaluates it on every index/reindex path; `false` or a throw deletes the record from all strategies (fail closed), and the query index evaluates the same hook per record before writing `search_tokens` (tokens on `true`, deleted on `false`/throw), so tokens work without fulltext/vector providers and every token writer honors the gate.
+10. **MUST** use the optional `filterResults(ctx)` hook when indexed records need a per-record read check beyond `aclFeatures` (e.g. the record's own open rule, message participant scope, or polymorphic sales document kinds). `SearchService.search()` runs it per entity after merging and before presenter enrichment, with `SearchOptions.viewer` (`{ auth, container }`); no viewer or a throw drops all of that entity's results (fail closed), and results can come back shorter than `limit`. Callers that should return such entities MUST pass `viewer` (the `/api/search/search` and global search routes do, and so do the `search_query`, `search_get`, `search_aggregate`, `search.hybrid_search` and `search.get_record_context` AI tools — as the user, or as `api_key:<id>` with no user for API-key callers). Callers with no principal (agent context retrieval, the `search query` CLI) pass none, so such entities stay hidden there. Polymorphic entities whose per-row read feature varies by record context may set `aclFeaturesMode: 'any'` alongside all candidate read features in `aclFeatures`, which MUST be paired with `filterResults` (`canReadSearchEntity` and CI drift guards fail closed otherwise).
 
 ## Ask First
 
@@ -60,11 +63,15 @@ Set global search dialog strategies per-tenant via **Settings > Search** or the 
 ```typescript
 // Get current config
 GET /api/search/settings/global-search
-// Response: { "enabledStrategies": ["fulltext", "vector", "tokens"], "source": "tenant" }
+// Response: { "enabledStrategies": ["fulltext", "vector", "tokens"], "source": "tenant", "updatedAt": "2026-12-01T10:00:00.000Z" }
 
 // Update config (writes only this tenant's row)
 POST /api/search/settings/global-search
+// Header (optional): x-om-ext-optimistic-lock-expected-updated-at: <updatedAt from GET>
 // Body: { "enabledStrategies": ["fulltext", "tokens"] }
+// A stale header answers 409 optimistic_lock_conflict; no header keeps last-write-wins.
+// Before the tenant has a stored row, the page sends OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION (epoch, via
+// buildUpsertOptimisticLockHeader) so a save from a page loaded before another admin's first save also answers 409.
 ```
 
 Provider availability is verified by an active, cached, fail-closed probe

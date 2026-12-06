@@ -15,13 +15,23 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { handleSectionMutationError } from './optimisticLock'
+import { salesDocumentMutationVersion } from './optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { E } from '#generated/entities.ids.generated'
-import { emitSalesDocumentTotalsRefresh } from '@open-mercato/core/modules/sales/lib/frontend/documentTotalsEvents'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
-import { formatMoney, normalizeNumber } from './lineItemUtils'
+import { formatMoney, roundAutoFilledAmount, toExactAmount, type CurrencyPrecision } from './lineItemUtils'
+import { loadCurrencyDecimalPlaces } from './currencyDecimalPlaces'
+import {
+  compareDecimals,
+  decimalToString,
+  divideDecimals,
+  maxDecimal,
+  minDecimal,
+  multiplyDecimals,
+  sumDecimals,
+  DEFAULT_AMOUNT_DECIMAL_PLACES,
+} from '@open-mercato/shared/lib/decimal'
 import type { OrderLine, ShipmentRow } from './shipmentTypes'
 import { formatAddressString, type AddressFormatStrategy, type AddressValue } from '@open-mercato/core/modules/customers/utils/addressFormat'
 import { normalizeCustomFieldSubmitValue, extractCustomFieldValues } from './customFieldHelpers'
@@ -34,10 +44,10 @@ type ShippingMethodOption = {
   name: string
   code: string
   currencyCode: string | null
-  baseRateNet: number | null
-  baseRateGross: number | null
-  minPrice: number | null
-  avgPrice: number | null
+  baseRateNet: string | null
+  baseRateGross: string | null
+  minPrice: string | null
+  avgPrice: string | null
 }
 
 type ShipmentDialogProps = {
@@ -54,6 +64,7 @@ type ShipmentDialogProps = {
   shippingAddressSnapshot?: NormalizedAddressSnapshot | Record<string, unknown> | null
   onClose: () => void
   onSaved: () => Promise<void>
+  onDocumentChanged?: () => Promise<void>
   onAddComment?: (body: string) => Promise<void>
 }
 
@@ -131,14 +142,22 @@ const parseTrackingNumbers = (value: string | null | undefined): string[] =>
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0)
 
-const normalizePrice = (value: unknown): number | null => {
-  const parsed = normalizeNumber(value, NaN)
-  if (!Number.isFinite(parsed)) return null
-  if (parsed <= 0) return null
+const normalizePrice = (value: unknown): string | null => {
+  const parsed = toExactAmount(value)
+  if (parsed === null) return null
+  if (compareDecimals(parsed, 0) <= 0) return null
   return parsed
 }
 
-const roundAmount = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100
+const resolveShippingAmount = (
+  unitAmount: string | null,
+  quantity: number,
+  currency: CurrencyPrecision,
+): string | null => {
+  if (unitAmount === null || !(quantity > 0)) return null
+  const amount = maxDecimal(multiplyDecimals(unitAmount, quantity), 0)
+  return roundAutoFilledAmount(amount, currency, unitAmount)
+}
 
 const readStringField = (input: Record<string, unknown>, keys: string[]): string | null => {
   for (const key of keys) {
@@ -287,6 +306,7 @@ export function ShipmentDialog({
   shippingAddressSnapshot,
   onClose,
   onSaved,
+  onDocumentChanged,
   onAddComment,
 }: ShipmentDialogProps) {
   const t = useT()
@@ -566,9 +586,11 @@ export function ShipmentDialog({
       if (!id || !name) return null
       const baseRateNet = normalizePrice((item as any).baseRateNet ?? (item as any).base_rate_net)
       const baseRateGross = normalizePrice((item as any).baseRateGross ?? (item as any).base_rate_gross)
-      const prices = [baseRateNet, baseRateGross].filter((value): value is number => Number.isFinite(value))
-      const minPrice = prices.length ? Math.min(...prices) : null
-      const avgPrice = prices.length ? prices.reduce((acc, value) => acc + value, 0) / prices.length : null
+      const prices = [baseRateNet, baseRateGross].filter((value): value is string => value !== null)
+      const minPrice = prices.length ? decimalToString(minDecimal(...prices)) : null
+      const avgPrice = prices.length
+        ? decimalToString(divideDecimals(sumDecimals(prices), prices.length, DEFAULT_AMOUNT_DECIMAL_PLACES))
+        : null
       return {
         id,
         name,
@@ -1117,27 +1139,14 @@ export function ShipmentDialog({
       }
 
       const action = shipment?.id ? updateCrud : createCrud
-      let result
-      try {
-        result = await withScopedApiRequestHeaders(
-          // The server guards the PARENT order's aggregate version (Gap B) for
-          // both create and update, so send the order's `updated_at`.
-          buildOptimisticLockHeader(documentUpdatedAt ?? undefined),
-          () =>
-            action(
-              'sales/shipments',
-              shipment?.id ? { id: shipment.id, ...payload } : payload,
-              {
-                errorMessage: t('sales.documents.shipments.errorSave', 'Failed to save shipment.'),
-              },
-            ),
-        )
-      } catch (err) {
-        if (handleSectionMutationError(err, t, () => void onSaved())) {
-          return
-        }
-        throw err
-      }
+      const result = await withScopedApiRequestHeaders(
+        buildOptimisticLockHeader(salesDocumentMutationVersion({ kind: 'order', id: orderId, updatedAt: documentUpdatedAt }, t)),
+        () => action(
+          'sales/shipments',
+          shipment?.id ? { id: shipment.id, ...payload } : payload,
+          { errorMessage: t('sales.documents.shipments.errorSave', 'Failed to save shipment.') },
+        ),
+      )
       if (result.ok) {
         const shipmentId = ((result.result as any)?.id as string | undefined) ?? shipment?.id ?? null
         const shouldAddShippingAdjustment =
@@ -1153,20 +1162,18 @@ export function ShipmentDialog({
             method?.minPrice ??
             (method?.baseRateNet ?? null)
           const unitNet = method?.baseRateNet ?? null
-          const amountGross =
-            typeof unitGross === 'number' && Number.isFinite(unitGross) && totalQuantity > 0
-              ? roundAmount(Math.max(unitGross * totalQuantity, 0))
-              : null
-          const amountNet =
-            typeof unitNet === 'number' && Number.isFinite(unitNet) && totalQuantity > 0
-              ? roundAmount(Math.max(unitNet * totalQuantity, 0))
-              : null
           const currency =
             typeof method?.currencyCode === 'string' && method.currencyCode.trim().length
               ? method.currencyCode.trim().toUpperCase()
             : typeof currencyCode === 'string' && currencyCode.trim().length
                 ? currencyCode.trim().toUpperCase()
                 : null
+          const currencyPrecision: CurrencyPrecision = {
+            code: currency,
+            decimalPlaces: await loadCurrencyDecimalPlaces(currency),
+          }
+          const amountGross = resolveShippingAmount(unitGross, totalQuantity, currencyPrecision)
+          const amountNet = resolveShippingAmount(unitNet, totalQuantity, currencyPrecision)
 
           if (amountGross !== null || amountNet !== null) {
             try {
@@ -1199,7 +1206,6 @@ export function ShipmentDialog({
                   ),
                 },
               )
-              emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
             } catch (err) {
               logger.warn('sales.shipments.adjustment.create', { err })
               flash(
@@ -1247,7 +1253,6 @@ export function ShipmentDialog({
             logger.warn('sales.shipments.comment', { err })
           }
         }
-        await onSaved()
       }
     },
     [
@@ -1256,7 +1261,6 @@ export function ShipmentDialog({
       lines,
       mode,
       onAddComment,
-      onSaved,
       orderId,
       organizationId,
       shipment?.id,
@@ -1697,6 +1701,9 @@ export function ShipmentDialog({
         </DialogHeader>
         <CrudForm
           key={formResetKey}
+          formId={`record-lock:sales.order:${orderId}`}
+          resourceKind="sales.order"
+          resourceId={orderId}
           embedded
           entityId={E.sales.sales_shipment}
           fields={fields}
@@ -1704,6 +1711,10 @@ export function ShipmentDialog({
           initialValues={initialValues}
           submitLabel={t('sales.documents.shipments.saveShortcut', 'Save (⌘/Ctrl+Enter)')}
           onSubmit={handleSubmit}
+          onSubmitSuccess={async () => {
+            if (onDocumentChanged) await onDocumentChanged()
+            await onSaved()
+          }}
           loadingMessage={t('sales.documents.shipments.loading', 'Loading shipments…')}
           customFieldsLoadingMessage={t('ui.forms.loading', 'Loading data...')}
           isLoading={shippingMethodLoading || addressLoading}

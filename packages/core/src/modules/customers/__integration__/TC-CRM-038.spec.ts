@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 
+export const integrationMeta = { dependsOnModules: ['staff'] }
+
 function decodeJwtSub(token: string): string {
   const [, payload = ''] = token.split('.')
   const decoded = Buffer.from(payload, 'base64url').toString('utf8')

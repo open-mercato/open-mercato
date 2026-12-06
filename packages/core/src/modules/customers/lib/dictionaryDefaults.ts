@@ -24,6 +24,13 @@ export const PIPELINE_STAGE_DEFAULTS: DictionaryDefault[] = [
   { value: 'stalled', label: 'Stalled', color: '#6b7280', icon: 'lucide:alert-circle' },
 ]
 
+export function findDefaultPipelineStage(stage: string): DictionaryDefault | undefined {
+  const normalized = stage.trim().toLowerCase()
+  return PIPELINE_STAGE_DEFAULTS.find(({ value, label }) =>
+    value === normalized || label.toLowerCase() === normalized,
+  )
+}
+
 export const ENTITY_STATUS_DEFAULTS: DictionaryDefault[] = [
   { value: 'active', label: 'Active', color: '#22c55e', icon: 'lucide:user-check' },
   { value: 'inactive', label: 'Inactive', color: '#94a3b8', icon: 'lucide:pause-circle' },
@@ -66,7 +73,7 @@ export const ACTIVITY_TYPE_DEFAULTS: DictionaryDefault[] = [
   { value: 'call', label: 'Call', color: '#2563eb', icon: 'lucide:phone-call' },
   { value: 'email', label: 'Email', color: '#16a34a', icon: 'lucide:mail' },
   { value: 'event', label: 'Event', color: '#6366f1', icon: 'lucide:calendar' },
-  { value: 'meeting', label: 'Meeting', color: '#f59e0b', icon: 'lucide:users' },
+  { value: 'meeting', label: 'Meeting', color: '#0f766e', icon: 'lucide:users' },
   { value: 'note', label: 'Note', color: '#a855f7', icon: 'lucide:notebook' },
   { value: 'task', label: 'Task', color: '#ef4444', icon: 'lucide:check-square' },
 ]

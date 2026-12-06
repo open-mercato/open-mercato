@@ -29,6 +29,7 @@ import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/u
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import {
@@ -55,8 +56,15 @@ import {
 import {
   buildCredentialEditValues,
   buildIntegrationCredentialSavePayload,
+  resolveS3AuthMode,
   type SecretFieldsConfigured,
 } from '../credential-secret-fields'
+import {
+  CredentialsReadStateBanner,
+  resolveCredentialsReadState,
+  type CredentialsReadState,
+} from '../../../components/CredentialsReadStateBanner'
+import { translateCredentialFields } from '../credential-translations'
 import { isValidCredentialUrl } from '../../../lib/credentials-field-validation'
 import { useIntegrationCredentialsFeatureAccess } from '../useIntegrationCredentialsFeatureAccess'
 import { OAuthGrantReauthBanner, resolveOAuthGrantReconnectHref } from '../../../components/OAuthGrantReauthBanner'
@@ -298,12 +306,15 @@ function buildCredentialFields(
   t: ReturnType<typeof useT>,
 ): CrudField[] {
   return credFields.map((field) => {
+    const helpText = field.helpTextKey
+      ? t(field.helpTextKey, field.helpText ?? '')
+      : field.helpText
     const baseDescription = field.helpDetails ? (
       <div className="space-y-1">
-        {field.helpText ? <div>{field.helpText}</div> : null}
+        {helpText ? <div>{helpText}</div> : null}
         <WebhookSetupGuide guide={field.helpDetails} />
       </div>
-    ) : field.helpText
+    ) : helpText
     const description = field.type === 'secret' && secretFieldsConfigured[field.key] ? (
       <div className="space-y-1">
         {baseDescription ? <div>{baseDescription}</div> : null}
@@ -314,9 +325,11 @@ function buildCredentialFields(
     ) : baseDescription
     const shared = {
       id: field.key,
-      label: field.label,
+      label: field.labelKey ? t(field.labelKey, field.label) : field.label,
       description,
-      placeholder: field.placeholder,
+      placeholder: field.placeholderKey
+        ? t(field.placeholderKey, field.placeholder ?? '')
+        : field.placeholder,
       required: field.required && !(field.type === 'secret' && secretFieldsConfigured[field.key]),
       visibleWhen: field.visibleWhen,
     }
@@ -342,7 +355,10 @@ function buildCredentialFields(
       return {
         ...shared,
         type: 'select' as const,
-        options: field.options,
+        options: field.options.map((option) => ({
+          ...option,
+          label: option.labelKey ? t(option.labelKey, option.label) : option.label,
+        })),
       }
     }
 
@@ -433,6 +449,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const router = useRouter()
   const searchParams = useSearchParams()
   const integrationId = params?.id
+  const dataSyncEnabled = useModuleEnabled('data_sync') !== false
   const t = useT()
 
   const [detail, setDetail] = React.useState<IntegrationDetail | null>(null)
@@ -444,6 +461,8 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const [secretFieldsConfigured, setSecretFieldsConfigured] = React.useState<SecretFieldsConfigured>({})
   const [credentialsUpdatedAt, setCredentialsUpdatedAt] = React.useState<string | null>(null)
   const [credentialsFormKey, setCredentialsFormKey] = React.useState(0)
+  const [credentialsReadState, setCredentialsReadState] = React.useState<CredentialsReadState | null>(null)
+  const [loadedCredentialsId, setLoadedCredentialsId] = React.useState<string | null>(null)
   const [isSavingCredentials, setIsSavingCredentials] = React.useState(false)
 
   const [logs, setLogs] = React.useState<LogEntry[]>([])
@@ -505,11 +524,15 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
       credentials: Record<string, unknown>
       secretFieldsConfigured?: SecretFieldsConfigured
       updatedAt?: string | null
+      storedCredentialsUnreadable?: boolean
+      storedCredentialsUnreadableReason?: 'undecryptable' | 'sealed-while-disabled'
     }>(
       `/api/integrations/${encodeURIComponent(integrationId)}/credentials`,
       { headers: credentialsRequestHeaders },
       { fallback: null },
     )
+    if (call.ok || call.status === 503) setCredentialsReadState(resolveCredentialsReadState(call))
+    if (call.ok) setLoadedCredentialsId(integrationId)
     if (call.ok && call.result) {
       setCredentialsUpdatedAt(call.result.updatedAt ?? null)
       setSecretFieldsConfigured(call.result.secretFieldsConfigured ?? {})
@@ -517,11 +540,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     if (call.ok && call.result?.credentials) {
       const next = { ...call.result.credentials }
       if (integrationId === 'storage_s3') {
-        const authMode = next.authMode
-        if (authMode !== 'access_keys' && authMode !== 'ambient') {
-          const hasKeys = Boolean(next.accessKeyId || next.secretAccessKey)
-          next.authMode = hasKeys ? 'access_keys' : 'ambient'
-        }
+        next.authMode = resolveS3AuthMode(next, Boolean(call.result.storedCredentialsUnreadable))
       }
       setCredValues(next)
       setCredentialsFormKey((current) => current + 1)
@@ -567,7 +586,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   }, [loadDetail])
   const runIdFromUrl = searchParams?.get('runId') ?? null
   const refreshRunActivity = React.useCallback(async (options?: { showLoading?: boolean }) => {
-    if (!runIdFromUrl) {
+    if (!dataSyncEnabled || !runIdFromUrl) {
       setActiveRunDetail(null)
       setActiveRunRefreshedAt(null)
       return null
@@ -591,7 +610,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     } finally {
       if (options?.showLoading) setIsRefreshingRunActivity(false)
     }
-  }, [loadDetail, loadLogs, runIdFromUrl])
+  }, [dataSyncEnabled, loadDetail, loadLogs, runIdFromUrl])
   const injectionContext = React.useMemo(
     () => ({
       formId: mutationContextId,
@@ -648,7 +667,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     ),
     [detailWidgets, t],
   )
-  const hasDataSyncScheduleTab = Boolean(
+  const hasDataSyncScheduleTab = dataSyncEnabled && Boolean(
     detail?.integration.hub === 'data_sync'
       && detail?.integration.providerKey
       && detail.integration.providerKey.trim().length > 0,
@@ -840,8 +859,12 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const integration = detail?.integration ?? null
   const state = detail?.state ?? null
   const editableCredentialFields = React.useMemo(
-    () => (detail?.integration.credentials?.fields ?? detail?.bundle?.credentials?.fields ?? []).filter(isEditableCredentialField),
-    [detail?.bundle?.credentials?.fields, detail?.integration.credentials?.fields],
+    () => translateCredentialFields(
+      (detail?.integration.credentials?.fields ?? detail?.bundle?.credentials?.fields ?? []).filter(isEditableCredentialField),
+      detail?.integration.credentials?.fields ? detail.integration.id : detail?.bundle?.id ?? '',
+      t,
+    ),
+    [detail?.bundle, detail?.integration.credentials?.fields, detail?.integration.id, t],
   )
   const credentialFormFields = React.useMemo(
     () => buildCredentialFields(editableCredentialFields, secretFieldsConfigured, t),
@@ -861,6 +884,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
           if (targetValue !== field.visibleWhen.equals) return
         }
         const value = values[field.key]
+        const fieldLabel = field.labelKey ? t(field.labelKey, field.label) : field.label
 
         if (field.type === 'boolean') {
           if (value !== undefined && value !== null && typeof value !== 'boolean') {
@@ -874,7 +898,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
             ctx.addIssue({
               code: z.ZodIssueCode.custom,
               path: [field.key],
-              message: t('integrations.detail.credentials.validation.required', '{field} is required.', { field: field.label }),
+              message: t('integrations.detail.credentials.validation.required', '{field} is required.', { field: fieldLabel }),
             })
           }
           return
@@ -899,7 +923,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             path: [field.key],
-            message: t('integrations.detail.credentials.validation.required', '{field} is required.', { field: field.label }),
+            message: t('integrations.detail.credentials.validation.required', '{field} is required.', { field: fieldLabel }),
           })
         }
 
@@ -919,7 +943,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             path: [field.key],
-            message: t('integrations.detail.credentials.validation.url', '{field} must be a valid http(s) URL.', { field: field.label }),
+            message: t('integrations.detail.credentials.validation.url', '{field} must be a valid http(s) URL.', { field: fieldLabel }),
           })
         }
 
@@ -1030,6 +1054,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     && activeTab === 'credentials'
     && credentialFormFields.length > 0
     && canManageCredentials
+    && credentialsReadState !== 'unavailable'
 
   React.useEffect(() => {
     setActiveTab(resolveRequestedIntegrationDetailTab(searchParams?.get('tab'), visibleTabIds))
@@ -1126,13 +1151,13 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
 
         <div className="space-y-2">
           {resolvedIntegration.description ? (
-            <p className="text-sm text-muted-foreground">{resolvedIntegration.description}</p>
+            <p className="text-sm text-muted-foreground">{t(`${resolvedIntegration.id}.description`, resolvedIntegration.description)}</p>
           ) : null}
           <div className="flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
             {resolvedIntegration.category ? (
               <div className="flex items-center gap-2">
                 {CategoryIcon ? <CategoryIcon className="h-4 w-4" /> : null}
-                <span>{formatTypeLabel(resolvedIntegration.category)}</span>
+                <span>{t(`integrations.marketplace.categories.${resolvedIntegration.category}`, formatTypeLabel(resolvedIntegration.category))}</span>
               </div>
             ) : null}
             {resolvedIntegration.hub ? (
@@ -1140,7 +1165,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                 <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground/80">
                   {t('integrations.detail.hub.label', 'Hub')}
                 </span>
-                <span>{formatTypeLabel(resolvedIntegration.hub)}</span>
+                <span>{t(`integrations.hubs.${resolvedIntegration.hub}`, formatTypeLabel(resolvedIntegration.hub))}</span>
               </div>
             ) : null}
           </div>
@@ -1293,18 +1318,23 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                     icon={<Key className="h-8 w-8" aria-hidden="true" />}
                     title={t('integrations.detail.credentials.noPermission', 'You do not have permission to manage credentials for this integration.')}
                   />
+                ) : credentialsReadState === 'unavailable' && loadedCredentialsId !== integrationId ? (
+                  <CredentialsReadStateBanner state={credentialsReadState} />
                 ) : (
-                  <CrudForm<Record<string, unknown>>
-                    key={`${resolvedIntegration.id}:${credentialsFormKey}`}
-                    formId={credentialsFormId}
-                    entityId="integrations.integration"
-                    schema={credentialSchema}
-                    fields={credentialFormFields}
-                    initialValues={credentialFormValues}
-                    onSubmit={handleSaveCredentials}
-                    embedded
-                    hideFooterActions
-                  />
+                  <>
+                    <CredentialsReadStateBanner state={credentialsReadState} />
+                    <CrudForm<Record<string, unknown>>
+                      key={`${resolvedIntegration.id}:${credentialsFormKey}`}
+                      formId={credentialsFormId}
+                      entityId="integrations.integration"
+                      schema={credentialSchema}
+                      fields={credentialFormFields}
+                      initialValues={credentialFormValues}
+                      onSubmit={handleSaveCredentials}
+                      embedded
+                      hideFooterActions
+                    />
+                  </>
                 )}
               </section>
             </TabsContent>
