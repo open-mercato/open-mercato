@@ -95,6 +95,7 @@ export type ScopedAttachmentUploadInput = {
    * by this tenant and organization, whether or not the flag is set.
    */
   requirePrivatePartition?: boolean
+  requireConfiguredDriver?: boolean
   /**
    * Persists a module-owned link row inside the same transaction as the
    * Attachment, so a link failure cannot leave a committed orphan attachment.
@@ -146,6 +147,9 @@ export class ScopedAttachmentUploadService {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
     })
+    if (input.requireConfiguredDriver && driver.key !== (partition.storageDriver || 'local')) {
+      throw new ScopedAttachmentUploadError('partition_unavailable', 503)
+    }
     const preparedStoragePath = driver.prepareStoragePath?.({
       partitionCode: partition.code,
       orgId: input.organizationId,
