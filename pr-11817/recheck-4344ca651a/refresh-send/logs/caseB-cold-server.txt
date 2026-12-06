@@ -1,0 +1,183 @@
+# case B (cold-server): outbound during the outage, IMAP channel 6f185317-85e2-4222-b552-cbb4688d6b82, MS365 channel 7e0b1cae-685d-4d46-a113-6d289a0582dd, 2026-12-06T16:18:23Z
+## before
+   [16:18:23] channel 6f185317 status=connected last_error=null last_polled_at=16:17:26 cursor=2 msgs=3
+   [16:18:23] channel 7e0b1cae status=connected last_error=null last_polled_at=16:17:26 cursor=qa-4 msgs=6
+   [16:18:23] creds_row updated_at=15:54:51.984 md5=162bf4d4b2 deleted=false {"outer":"vault","inner":"vault","expiresAt":null,"at":null,"rt":null}
+   [16:18:24] creds_row updated_at=16:15:16.791 md5=8eeb0c8169 deleted=false {"outer":"vault","inner":"vault","expiresAt":"2026-12-06T17:15:16.787Z","at":"ab2f15c269","rt":"f323d09029"}
+   GreenMail alice.sender@qa.local INBOX: 2 msgs
+     imap-send-base-165558 | from=b-inbox@qa.local | Sun, 06 Dec 2026 15:57:55 +0000
+     imap-send-after-warm-server-171330 | from=b-inbox@qa.local | Sun, 06 Dec 2026 16:17:16 +0000
+   fake MS sent so far: ["ms-send-base-165558","ms-send-after-warm-server-171330"]
+
+## OUTAGE
+## Vault PAUSED at 16:18:24 (paused)
+   events (46554) stopped
+   outbound (46560) stopped
+events pid 51892
+outbound pid 51898
+   events group 51892 node pid 51892: ms-preload=1 QA_FAKE_MS=http://127.0.0.1:58862
+   events group 51892 node pid 51901: ms-preload=1 QA_FAKE_MS=http://127.0.0.1:58862
+   outbound group 51898 node pid 51898: ms-preload=1 QA_FAKE_MS=http://127.0.0.1:58862
+   outbound group 51898 node pid 51902: ms-preload=1 QA_FAKE_MS=http://127.0.0.1:58862
+## restart the server while Vault is paused
+stopped
+up after 5s pid 52277
+   server group 52277: node pids with ms-preload: 52277 52302 
+login b HTTP 200
+## send-as-user during the outage
+HTTP 503 retry-after=none time=1.066378s  [POST /api/communication_channels/send-as-user as b at 16:18:43]
+{"error":"api.errors.serviceUnavailable"}
+   ciphertext-like tokens in body: 0
+HTTP 503 retry-after=none time=1.028597s  [POST /api/communication_channels/send-as-user as b at 16:18:44]
+{"error":"api.errors.serviceUnavailable"}
+   ciphertext-like tokens in body: 0
+## test-send during the outage (synchronous diagnostic send)
+HTTP 502 retry-after=none time=0.028003s  [POST /api/communication_channels/channels/6f185317-85e2-4222-b552-cbb4688d6b82/test-send as b at 16:18:44]
+{"status":"failed","error":"Email outbound conversion requires at least one recipient (channelMetadata.to)"}
+   ciphertext-like tokens in body: 0
+HTTP 502 retry-after=none time=0.022539s  [POST /api/communication_channels/channels/7e0b1cae-685d-4d46-a113-6d289a0582dd/test-send as b at 16:18:44]
+{"status":"failed","error":"Invalid Microsoft 365 credentials: Access token required"}
+   ciphertext-like tokens in body: 0
+   -- 16:18:59
+   msg b83c405d subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg ede30087 subj_len=93 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 7b028f9b subj_len=93 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   msg d7920cc8 subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg a480b8ee subj_len=89 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 32a2c0c3 subj_len=89 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   [16:18:59] channel 6f185317 status=connected last_error=null last_polled_at=16:18:28 cursor=2 msgs=3
+   [16:18:59] channel 7e0b1cae status=connected last_error=null last_polled_at=16:18:27 cursor=qa-4 msgs=6
+   -- 16:19:14
+   msg b83c405d subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg ede30087 subj_len=93 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 7b028f9b subj_len=93 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   msg d7920cc8 subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg a480b8ee subj_len=89 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 32a2c0c3 subj_len=89 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   [16:19:15] channel 6f185317 status=connected last_error=null last_polled_at=16:18:28 cursor=2 msgs=3
+   [16:19:15] channel 7e0b1cae status=connected last_error=null last_polled_at=16:18:27 cursor=qa-4 msgs=6
+   -- 16:19:30
+   msg b83c405d subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg ede30087 subj_len=93 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 7b028f9b subj_len=93 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   msg d7920cc8 subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg a480b8ee subj_len=89 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 32a2c0c3 subj_len=89 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   [16:19:30] channel 6f185317 status=connected last_error=null last_polled_at=16:19:29 cursor=2 msgs=3
+   [16:19:30] channel 7e0b1cae status=connected last_error=null last_polled_at=16:19:27 cursor=qa-4 msgs=6
+   -- 16:19:45
+   msg b83c405d subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg ede30087 subj_len=93 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 7b028f9b subj_len=93 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   msg d7920cc8 subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg a480b8ee subj_len=89 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 32a2c0c3 subj_len=89 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   [16:19:45] channel 6f185317 status=connected last_error=null last_polled_at=16:19:29 cursor=2 msgs=3
+   [16:19:45] channel 7e0b1cae status=connected last_error=null last_polled_at=16:19:27 cursor=qa-4 msgs=6
+   -- 16:20:01
+   msg b83c405d subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg ede30087 subj_len=93 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 7b028f9b subj_len=93 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   msg d7920cc8 subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg a480b8ee subj_len=89 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 32a2c0c3 subj_len=89 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   [16:20:01] channel 6f185317 status=connected last_error=null last_polled_at=16:19:29 cursor=2 msgs=3
+   [16:20:01] channel 7e0b1cae status=connected last_error=null last_polled_at=16:19:27 cursor=qa-4 msgs=6
+   -- 16:20:16
+   msg b83c405d subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg ede30087 subj_len=93 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 7b028f9b subj_len=93 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   msg d7920cc8 subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg a480b8ee subj_len=89 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 32a2c0c3 subj_len=89 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   [16:20:16] channel 6f185317 status=connected last_error=null last_polled_at=16:19:29 cursor=2 msgs=3
+   [16:20:16] channel 7e0b1cae status=connected last_error=null last_polled_at=16:19:27 cursor=qa-4 msgs=6
+## credentials rows unchanged: IMAP YES MS365 YES
+## GreenMail during outage:
+   GreenMail alice.sender@qa.local INBOX: 2 msgs
+     imap-send-base-165558 | from=b-inbox@qa.local | Sun, 06 Dec 2026 15:57:55 +0000
+     imap-send-after-warm-server-171330 | from=b-inbox@qa.local | Sun, 06 Dec 2026 16:17:16 +0000
+## fake MS calls during outage: 2
+     2026-12-06T16:18:27.847Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+     2026-12-06T16:18:27.847Z    delta from=4 returned=0
+     2026-12-06T16:19:27.939Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+     2026-12-06T16:19:27.941Z    delta from=4 returned=0
+## logs during outage
+  -- worker-outbound.log (+17 lines; warn/error distinct):
+  -- worker-events.log (+17 lines; warn/error distinct):
+  -- server.log (+35 lines; warn/error distinct):
+   1       Vault capability check skipped: Vault unreachable. Run the manual token capability check from UPGRADE_NOTES.md (vault token capabilities). | reason= | 
+   1       Vault preflight request error | reason=VaultRequestTimeoutError | 
+   3       Vault read error | reason=VaultRequestTimeoutError | 
+
+## Vault UNPAUSED at 16:20:17 (running)
+## watch 2 min after unpause (does a retry deliver the outage sends?)
+   -- 16:20:47
+   msg b83c405d subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg ede30087 subj_len=93 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 7b028f9b subj_len=93 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   msg d7920cc8 subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg a480b8ee subj_len=89 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 32a2c0c3 subj_len=89 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   -- 16:21:17
+   msg b83c405d subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg ede30087 subj_len=93 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 7b028f9b subj_len=93 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   msg d7920cc8 subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg a480b8ee subj_len=89 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 32a2c0c3 subj_len=89 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   -- 16:21:47
+   msg b83c405d subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg ede30087 subj_len=93 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 7b028f9b subj_len=93 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   msg d7920cc8 subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg a480b8ee subj_len=89 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 32a2c0c3 subj_len=89 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   -- 16:22:17
+   msg b83c405d subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg ede30087 subj_len=93 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 7b028f9b subj_len=93 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   msg d7920cc8 subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg a480b8ee subj_len=89 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 32a2c0c3 subj_len=89 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   [16:22:17] channel 6f185317 status=connected last_error=null last_polled_at=16:21:36 cursor=2 msgs=3
+   [16:22:17] channel 7e0b1cae status=connected last_error=null last_polled_at=16:21:36 cursor=qa-4 msgs=6
+## send again after unpause
+HTTP 202 retry-after=none time=0.113542s  [POST /api/communication_channels/send-as-user as b at 16:22:17]
+{"messageId":"c381e143-b613-4255-87e9-3dcd40e3d3c8","threadId":"c381e143-b613-4255-87e9-3dcd40e3d3c8","channelId":"6f185317-85e2-4222-b552-cbb4688d6b82","providerKey":"imap","enqueuedForDelivery":true}
+   ciphertext-like tokens in body: 0
+HTTP 202 retry-after=none time=0.070114s  [POST /api/communication_channels/send-as-user as b at 16:22:18]
+{"messageId":"6a3a702c-2443-407f-af30-529dda5b17aa","threadId":"6a3a702c-2443-407f-af30-529dda5b17aa","channelId":"7e0b1cae-685d-4d46-a113-6d289a0582dd","providerKey":"ms365","enqueuedForDelivery":true}
+   ciphertext-like tokens in body: 0
+   msg b83c405d subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg ede30087 subj_len=93 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 7b028f9b subj_len=93 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   msg c381e143 subj_len=93 link=sent lastError=- transient=- requiresReauth=- created=16:22:17
+   msg d7920cc8 subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg a480b8ee subj_len=89 link=pending lastError=- transient=- requiresReauth=- created=16:13:42
+   msg 32a2c0c3 subj_len=89 link=sent lastError=- transient=- requiresReauth=- created=16:17:15
+   msg 6a3a702c subj_len=89 link=sent lastError=- transient=- requiresReauth=- created=16:22:18
+   [16:22:43] channel 6f185317 status=connected last_error=null last_polled_at=16:22:41 cursor=2 msgs=4
+   [16:22:43] channel 7e0b1cae status=connected last_error=null last_polled_at=16:22:41 cursor=qa-4 msgs=7
+## GreenMail after:
+   GreenMail alice.sender@qa.local INBOX: 3 msgs
+     imap-send-base-165558 | from=b-inbox@qa.local | Sun, 06 Dec 2026 15:57:55 +0000
+     imap-send-after-warm-server-171330 | from=b-inbox@qa.local | Sun, 06 Dec 2026 16:17:16 +0000
+     imap-send-after-cold-server-171823 | from=b-inbox@qa.local | Sun, 06 Dec 2026 16:22:18 +0000
+## fake MS after unpause:
+     2026-12-06T16:20:31.978Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+     2026-12-06T16:20:31.979Z    delta from=4 returned=0
+     2026-12-06T16:21:36.892Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+     2026-12-06T16:21:36.892Z    delta from=4 returned=0
+     2026-12-06T16:22:18.375Z POST graph.microsoft.com/v1.0/me/messages auth=ok
+     2026-12-06T16:22:18.376Z    draft created id=AAMk-draft-f83f95d0-0558-41cb-b7f1-e88bad04dbac subject=ms-send-after-cold-server-171823 to=alice.sender@qa.local from="B Outlook" <b-outlook@qa.local>
+     2026-12-06T16:22:18.377Z POST graph.microsoft.com/v1.0/me/messages/AAMk-draft-f83f95d0-0558-41cb-b7f1-e88bad04dbac/send auth=ok
+     2026-12-06T16:22:18.377Z    SENT draft=AAMk-draft-f83f95d0-0558-41cb-b7f1-e88bad04dbac subject=ms-send-after-cold-server-171823 to=alice.sender@qa.local
+     2026-12-06T16:22:41.904Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+     2026-12-06T16:22:41.904Z    delta from=4 returned=0
+## logs after unpause
+  -- worker-outbound.log (+11 lines; warn/error distinct):
+   1       failed to append outbound message to Sent folder | reason=Error | 
+   2       thread token unavailable, proceeding without it | reason=Error | 
+  -- worker-events.log (+8 lines; warn/error distinct):
+  -- server.log (+0 lines; warn/error distinct):

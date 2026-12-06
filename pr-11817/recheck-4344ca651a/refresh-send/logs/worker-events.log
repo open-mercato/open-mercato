@@ -1,0 +1,157 @@
+=== events start 2026-12-06T15:55:41Z profile=vault-fallback args=queue worker events
+{"level":40,"time":1796572546053,"pid":11979,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+◇ injected env (0) from .env // tip: ⌁ auth for agents [www.vestauth.com]
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running queue:worker events
+[worker] DB connection budget: 20 (pool max 20); requested Σconcurrency 1, effective 1
+[worker] Found 1 worker(s) for queue "events"
+{"level":40,"time":1796572546054,"pid":11979,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":30,"time":1796572546058,"pid":11979,"hostname":"kromas.local","name":"queue","component":"worker","queueName":"events","strategy":"local","msg":"Starting worker for queue"}
+Tenant data encryption: KMS mode vault+env-fallback
+Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+{"level":30,"time":1796572546184,"pid":11979,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+{"level":30,"time":1796572546289,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"29d4448f-9a56-4044-91bf-d45fedb1d9a0","msg":"Job completed"}
+{"level":30,"time":1796572546342,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"0ec800e0-9596-4eb9-ace6-1f7b42e9fa0c","msg":"Job completed"}
+{"level":30,"time":1796572546440,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"3d673dd6-967e-4804-9e54-69977bc943a0","msg":"Job completed"}
+{"level":30,"time":1796572546467,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"182e37fb-4598-4143-b23c-659c2cf37c22","msg":"Job completed"}
+{"level":30,"time":1796572546491,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"a90a5457-5494-489f-bff8-477348b523c9","msg":"Job completed"}
+{"level":30,"time":1796572546573,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"fd487267-bde0-428b-aa8d-c578e0b1aaa2","msg":"Job completed"}
+{"level":30,"time":1796572546613,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"0e362bde-3a88-43e6-9872-e01ca614f3ee","msg":"Job completed"}
+{"level":30,"time":1796572546630,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"68513d69-6c31-464d-9f66-d384dec4fb22","msg":"Job completed"}
+{"level":30,"time":1796572546649,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"914d50ea-e7a8-4022-b79b-5883fe87b3c9","msg":"Job completed"}
+{"level":30,"time":1796572546654,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"7d4d926d-1de2-4db7-8f91-17e2471098d1","msg":"Job completed"}
+{"level":30,"time":1796572546658,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"d73e48c4-1909-4297-98ec-0d3a31a34237","msg":"Job completed"}
+{"level":30,"time":1796572546661,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"cdcda39d-56a9-473e-b1e4-61fa22bc546a","msg":"Job completed"}
+{"level":30,"time":1796572546664,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"ca1181c0-e0d6-4574-9c88-f6c414cf7eba","msg":"Job completed"}
+{"level":30,"time":1796572546668,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"348e9f63-a17b-4c99-bf9a-03d2bae177ff","msg":"Job completed"}
+{"level":30,"time":1796572546671,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"b20bea5d-df64-4e12-8676-218587c66f68","msg":"Job completed"}
+{"level":30,"time":1796572546674,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"2760fcb5-9dc6-43ee-87d3-a47e0f164bdd","msg":"Job completed"}
+{"level":30,"time":1796572546677,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"951bdc59-2723-4b3c-a7a0-6f045b27df37","msg":"Job completed"}
+{"level":30,"time":1796572546680,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"6830b2c2-9293-4258-8897-4dc45b7e1aa8","msg":"Job completed"}
+{"level":30,"time":1796572546683,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"299a51bf-a04c-45a0-a25b-54cb6ec02b3f","msg":"Job completed"}
+{"level":30,"time":1796572546686,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"a54e6042-4558-4507-b510-6b198756faa3","msg":"Job completed"}
+{"level":30,"time":1796572546690,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"c8e7a2ae-fa15-43f2-b0b2-e3771fff9223","msg":"Job completed"}
+{"level":30,"time":1796572546693,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"9cf7f761-b2b0-4dbf-8130-962f3917a137","msg":"Job completed"}
+{"level":30,"time":1796572546696,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"be30f154-1fa4-479a-bbf1-d1afb44b5fad","msg":"Job completed"}
+{"level":30,"time":1796572546699,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"92ee8f9d-b386-4ced-80ee-de7fee237536","msg":"Job completed"}
+{"level":30,"time":1796572546701,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"34a4c846-3282-470a-8702-171ee5415b21","msg":"Job completed"}
+{"level":30,"time":1796572546704,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"04220f65-d96a-427c-aa23-c844d3e6963f","msg":"Job completed"}
+{"level":30,"time":1796572546707,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"c92191b0-5e0d-4288-8d27-d99616451eba","msg":"Job completed"}
+{"level":30,"time":1796572546710,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"9972fe19-c9dc-4082-aa87-077ec89be105","msg":"Job completed"}
+{"level":30,"time":1796572546713,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"67c8652b-a1bc-4975-9636-461fe7528ac2","msg":"Job completed"}
+{"level":30,"time":1796572546715,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"f5be2ad0-895d-4627-bd13-b948d0ac2b69","msg":"Job completed"}
+{"level":30,"time":1796572546718,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"d9c250f2-e517-4698-83ad-47ff61c14a4d","msg":"Job completed"}
+{"level":30,"time":1796572546721,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"96760f2e-817b-4c44-8fae-ca1f4eba211e","msg":"Job completed"}
+{"level":30,"time":1796572546723,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"aa2fc043-35fa-4816-a502-a1b48d72c890","msg":"Job completed"}
+{"level":30,"time":1796572546726,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"2decebce-95f4-4cfd-87a8-aefa2e54ae07","msg":"Job completed"}
+{"level":30,"time":1796572546728,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"54e5f764-08c1-4303-a03e-fd1e11eb6888","msg":"Job completed"}
+{"level":30,"time":1796572546731,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"56e09b72-5e4e-47ab-a53d-f15225caf253","msg":"Job completed"}
+{"level":30,"time":1796572546735,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"cb1e6a22-83d0-4e61-8f5d-133bc17697bf","msg":"Job completed"}
+{"level":30,"time":1796572546738,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"e8e7c8a1-11be-408e-b8ce-798ceed4723b","msg":"Job completed"}
+{"level":30,"time":1796572546741,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"abad3c94-50f2-4865-b957-bdcde5faa502","msg":"Job completed"}
+{"level":30,"time":1796572546744,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"40ff6a2e-b9c0-41ad-8ff6-1171938d5f03","msg":"Job completed"}
+{"level":30,"time":1796572546746,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"29d5f9cb-6511-45d2-a29d-fd2b61d339e5","msg":"Job completed"}
+{"level":30,"time":1796572546749,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"e9bf8319-b46a-4a6d-86da-3ec5118ee93a","msg":"Job completed"}
+{"level":30,"time":1796572546751,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"e36275ea-d9b0-495e-bde7-ea1b66f77ee7","msg":"Job completed"}
+{"level":30,"time":1796572546754,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"fce77c45-def9-407f-a3ff-fbac889c24c1","msg":"Job completed"}
+{"level":30,"time":1796572546756,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"5f3ffe15-797f-46f6-92d8-1723b8b63668","msg":"Job completed"}
+{"level":30,"time":1796572546758,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"6bdca2f7-0ef4-4069-817a-eb33f04c6444","msg":"Job completed"}
+{"level":30,"time":1796572546766,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"950638f7-6e79-4268-bb79-53b780bfb8c7","msg":"Job completed"}
+{"level":30,"time":1796572546769,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"6f8ca535-50fb-42cc-a097-77f9dbc4d136","msg":"Job completed"}
+{"level":30,"time":1796572546772,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"a12514b9-9603-4cf3-a601-78227c494eac","msg":"Job completed"}
+{"level":30,"time":1796572546775,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"8cc110fb-01b8-48d0-af16-26d48835a5e2","msg":"Job completed"}
+{"level":30,"time":1796572546778,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"95602ed8-9839-440d-96d3-537a06aede33","msg":"Job completed"}
+{"level":30,"time":1796572546780,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"5770ab97-b3c5-4e79-81b3-ad4763361bb8","msg":"Job completed"}
+{"level":30,"time":1796572546785,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"9fbf3685-cd63-4271-8f9e-303985809626","msg":"Job completed"}
+{"level":30,"time":1796572546785,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"f87ff16b-0c97-401b-ae6e-49689e47245e","msg":"Job completed"}
+{"level":30,"time":1796572546789,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","concurrency":1,"msg":"Worker started"}
+{"level":30,"time":1796572546789,"pid":11979,"hostname":"kromas.local","name":"queue","component":"worker","concurrency":1,"msg":"Worker running"}
+{"level":30,"time":1796572546789,"pid":11979,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Press Ctrl+C to stop"}
+{"level":40,"time":1796572671573,"pid":11979,"hostname":"kromas.local","name":"notifications","component":"delivery-gate","typeId":"messages.new","msg":"Delivery gate evaluated an unregistered notification type; its code-declared nonOptOut/eligibility cannot be enforced and it is subject to user opt-out"}
+{"level":50,"time":1796572671611,"pid":11979,"hostname":"kromas.local","name":"notifications","error":{},"msg":"email delivery failed"}
+{"level":30,"time":1796572671618,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"031717d7-cf5c-498e-951d-e9f3a350b164","msg":"Job completed"}
+{"level":30,"time":1796572671622,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"f99e3eaf-64e9-4f03-994f-4299d17794ac","msg":"Job completed"}
+{"level":30,"time":1796572671624,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"8339224c-b4e0-45ea-ad9f-1104d852b470","msg":"Job completed"}
+{"level":30,"time":1796572671659,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"95e086d3-4a1b-4c92-a935-c242b5b03b6a","msg":"Job completed"}
+{"level":50,"time":1796572671858,"pid":11979,"hostname":"kromas.local","name":"notifications","error":{},"msg":"email delivery failed"}
+{"level":30,"time":1796572671859,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"c78d723a-f9b1-4aba-b8de-34b79e1ad48f","msg":"Job completed"}
+{"level":30,"time":1796572671860,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"79810f8c-2155-4073-b22e-b0b6e23ab6eb","msg":"Job completed"}
+{"level":30,"time":1796572671861,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"9f610a40-5c3b-4eb8-84fd-c7012bd20856","msg":"Job completed"}
+{"level":30,"time":1796572671879,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"978ebde9-1ae7-4236-9dc3-fca210a2b8d1","msg":"Job completed"}
+{"level":30,"time":1796572675668,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"16e19a6f-0df3-44f1-9efd-12e9a1d76558","msg":"Job completed"}
+{"level":30,"time":1796572675786,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"c67088b0-589f-4604-ab44-fb7b309dbdf6","msg":"Job completed"}
+{"level":30,"time":1796572676102,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"216e0e3a-3863-4d28-9598-7a7e7896eced","msg":"Job completed"}
+{"level":30,"time":1796572676119,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"e90f63b6-905c-46a2-9040-9a0731e7af3d","msg":"Job completed"}
+{"level":50,"time":1796573161834,"pid":11979,"hostname":"kromas.local","name":"notifications","error":{},"msg":"email delivery failed"}
+{"level":30,"time":1796573161840,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"86ea4b68-e3f3-494d-9d8a-ccac1ba59a2f","msg":"Job completed"}
+{"level":30,"time":1796573161844,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"3bf0e73b-f96b-46db-9b21-811e7c25190c","msg":"Job completed"}
+{"level":30,"time":1796573161846,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"a941b138-9b45-4f7e-a53a-f6686b951670","msg":"Job completed"}
+{"level":30,"time":1796573161866,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"30243347-3984-4a9c-93b2-32e07623388a","msg":"Job completed"}
+{"level":50,"time":1796573348695,"pid":11979,"hostname":"kromas.local","name":"notifications","error":{},"msg":"email delivery failed"}
+{"level":30,"time":1796573348700,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"6c02d626-a374-4d15-af36-81fa8798e46f","msg":"Job completed"}
+{"level":30,"time":1796573348704,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"445abf30-73c4-443a-abec-77e714dd5c7f","msg":"Job completed"}
+{"level":30,"time":1796573348705,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"6fba9229-c1b4-49f7-b6fa-62ce173517bb","msg":"Job completed"}
+{"level":30,"time":1796573348718,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"e49536b7-bf58-4260-b178-7cef3b795bd4","msg":"Job completed"}
+{"level":50,"time":1796573531934,"pid":11979,"hostname":"kromas.local","name":"notifications","error":{},"msg":"email delivery failed"}
+{"level":30,"time":1796573531939,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"10e42e95-1a19-48aa-8fe9-e83fb72135dc","msg":"Job completed"}
+{"level":30,"time":1796573531943,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"dac55103-1ac8-4bd9-aff5-1e2a52c25c58","msg":"Job completed"}
+{"level":30,"time":1796573531944,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"63cc9c0a-2082-461f-a6bd-d6cbcf4109c0","msg":"Job completed"}
+{"level":30,"time":1796573531961,"pid":11979,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"f5b4ed3f-8472-414b-83f1-fcecf160f96b","msg":"Job completed"}
+{"level":30,"time":1796573611840,"pid":11979,"hostname":"kromas.local","name":"queue","component":"worker","signal":"SIGTERM","msg":"Received signal, shutting down gracefully"}
+{"level":30,"time":1796573611840,"pid":11979,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Worker closed successfully"}
+=== events start 2026-12-06T16:13:33Z profile=vault-fallback args=queue worker events
+{"level":40,"time":1796573617990,"pid":46563,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+◇ injected env (0) from .env // tip: ◈ encrypted .env [www.dotenvx.com]
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running queue:worker events
+[worker] DB connection budget: 20 (pool max 20); requested Σconcurrency 1, effective 1
+[worker] Found 1 worker(s) for queue "events"
+{"level":40,"time":1796573617992,"pid":46563,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":30,"time":1796573617995,"pid":46563,"hostname":"kromas.local","name":"queue","component":"worker","queueName":"events","strategy":"local","msg":"Starting worker for queue"}
+{"level":30,"time":1796573618001,"pid":46563,"hostname":"kromas.local","name":"queue","queue":"events","concurrency":1,"msg":"Worker started"}
+{"level":30,"time":1796573618001,"pid":46563,"hostname":"kromas.local","name":"queue","component":"worker","concurrency":1,"msg":"Worker running"}
+{"level":30,"time":1796573618001,"pid":46563,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Press Ctrl+C to stop"}
+Tenant data encryption: KMS mode vault+env-fallback
+Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+{"level":30,"time":1796573622318,"pid":46563,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+{"level":30,"time":1796573622327,"pid":46563,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"49d0a5be-0855-47ee-b3ce-b4a7845182d6","msg":"Job completed"}
+{"level":30,"time":1796573622343,"pid":46563,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"db5f004a-5fb5-418f-bb8a-a5c61398d7e6","msg":"Job completed"}
+{"level":30,"time":1796573835893,"pid":46563,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"a9f35537-f253-4a5f-8c5e-080cc7495d41","msg":"Job completed"}
+{"level":30,"time":1796573836004,"pid":46563,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"f9db4766-061d-4945-830f-7cde6e928ff6","msg":"Job completed"}
+{"level":30,"time":1796573836215,"pid":46563,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"20dd425b-a1ff-466c-aa91-72437e8f190a","msg":"Job completed"}
+{"level":30,"time":1796573836231,"pid":46563,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"b303fe2e-d531-44f0-b29a-10af189ae31a","msg":"Job completed"}
+{"level":30,"time":1796573904449,"pid":46563,"hostname":"kromas.local","name":"queue","component":"worker","signal":"SIGTERM","msg":"Received signal, shutting down gracefully"}
+{"level":30,"time":1796573904449,"pid":46563,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Worker closed successfully"}
+=== events start 2026-12-06T16:18:26Z profile=vault-fallback args=queue worker events
+{"level":40,"time":1796573910627,"pid":51901,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+◇ injected env (0) from .env // tip: ⌘ override existing { override: true }
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running queue:worker events
+[worker] DB connection budget: 20 (pool max 20); requested Σconcurrency 1, effective 1
+[worker] Found 1 worker(s) for queue "events"
+{"level":40,"time":1796573910628,"pid":51901,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":30,"time":1796573910631,"pid":51901,"hostname":"kromas.local","name":"queue","component":"worker","queueName":"events","strategy":"local","msg":"Starting worker for queue"}
+{"level":30,"time":1796573910638,"pid":51901,"hostname":"kromas.local","name":"queue","queue":"events","concurrency":1,"msg":"Worker started"}
+{"level":30,"time":1796573910638,"pid":51901,"hostname":"kromas.local","name":"queue","component":"worker","concurrency":1,"msg":"Worker running"}
+{"level":30,"time":1796573910638,"pid":51901,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Press Ctrl+C to stop"}
+Tenant data encryption: KMS mode vault+env-fallback
+Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+{"level":30,"time":1796574138101,"pid":51901,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+{"level":30,"time":1796574138110,"pid":51901,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"2a4a7f95-7738-4c68-a6a4-d5dfedc9fbfa","msg":"Job completed"}
+{"level":30,"time":1796574138130,"pid":51901,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"0ea8f20c-19ce-4da9-852f-5d3c46e23465","msg":"Job completed"}
+{"level":30,"time":1796574138487,"pid":51901,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"cb065a40-0906-4221-8de9-9ba9d615a59f","msg":"Job completed"}
+{"level":30,"time":1796574138510,"pid":51901,"hostname":"kromas.local","name":"queue","queue":"events","jobId":"aeae47a5-2125-471f-8b00-bf5a1fd113d6","msg":"Job completed"}
+{"level":30,"time":1796574223550,"pid":51901,"hostname":"kromas.local","name":"queue","component":"worker","signal":"SIGTERM","msg":"Received signal, shutting down gracefully"}
+{"level":30,"time":1796574223550,"pid":51901,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Worker closed successfully"}

@@ -1,0 +1,23 @@
+# setup channels, head 4344ca651a, 2026-12-06T15:54:37Z
+fake microsoft pid 10998 on :58862
+up after 10s pid 11039
+   server group 11039: node pids with ms-preload: 11039 11045 
+login b HTTP 200
+## CRM person for the sender/recipient alice.sender@qa.local
+HTTP 201 retry-after=none time=0.177128s  [POST /api/customers/people as b at 15:54:50]
+## poll-tick schedule row for tenant B (copy of tenant A's module row, 10s)
+ba4b4032-25f5-4373-9fe7-f8b00c618c48|10s|communication-channels-poll-tick
+INSERT 0 1
+## tenant-level MS365 OAuth client for B (fake id/secret)
+HTTP 200 retry-after=none time=0.029955s  [PUT /api/integrations/channel_ms365/credentials as b at 15:54:50]
+## MS365 OAuth connect as adminb
+   authorizeUrl: login.microsoftonline.com/organizations/oauth2/v2.0/authorize state=1 S256=1
+   callback -> HTTP 302 redirect=http://localhost:5095/backend/profile?oauth=connected&provider=ms365&channelId=7e0b1cae-685d-4d46-a113-6d289a0582dd
+   MS365 channel 7e0b1cae-685d-4d46-a113-6d289a0582dd user_id set=t ref set=t ext=b-outlook@qa.local
+   [15:54:51] creds_row updated_at=15:54:51.091 md5=0d4c6bf321 deleted=false {"outer":"vault","inner":"vault","expiresAt":"2026-12-06T16:54:51.082Z","at":"120cf82694","rt":"0575bfd2d5"}
+## IMAP/SMTP per-user channel (GreenMail, auth disabled)
+HTTP 201 retry-after=none time=0.202418s  [POST /api/communication_channels/channels/connect/credentials as b at 15:54:51]
+{"channelId":"6f185317-85e2-4222-b552-cbb4688d6b82","externalIdentifier":"b-inbox@qa.local"}
+   ciphertext-like tokens in body: 0
+   IMAP channel 6f185317-85e2-4222-b552-cbb4688d6b82
+   [15:54:52] creds_row updated_at=15:54:51.984 md5=162bf4d4b2 deleted=false {"outer":"vault","inner":"vault","expiresAt":null,"at":null,"rt":null}

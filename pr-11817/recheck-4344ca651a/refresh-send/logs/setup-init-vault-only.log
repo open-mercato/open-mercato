@@ -1,0 +1,1328 @@
+◇ injected env (109) from .env // tip: ⌁ auth for agents [www.vestauth.com]
+🚀 Initializing Open Mercato app...
+
+🔄 Reinstall mode: disabled
+🎨 Example content: enabled
+👤 Demo accounts (admin@/employee@): enabled
+🏋️ Stress test dataset: disabled
+🔐 Vault preflight passed (health, token, tenant-key capabilities).
+🔧 Preparing modules (registry, entities, DI)...
+✅ Modules prepared
+
+📊 Applying database migrations...
+    ai_assistant: [....................] 0/13    ai_assistant: [==..................] 1/13    ai_assistant: [===.................] 2/13    ai_assistant: [=====...............] 3/13    ai_assistant: [======..............] 4/13    ai_assistant: [========............] 5/13    ai_assistant: [=========...........] 6/13    ai_assistant: [===========.........] 7/13    ai_assistant: [============........] 8/13    ai_assistant: [==============......] 9/13    ai_assistant: [===============.....] 10/13    ai_assistant: [=================...] 11/13    ai_assistant: [==================..] 12/13    ai_assistant: [====================] 13/13
+    api_keys: [....................] 0/5    api_keys: [====................] 1/5    api_keys: [========............] 2/5    api_keys: [============........] 3/5    api_keys: [================....] 4/5    api_keys: [====================] 5/5
+    assisted_selling: [....................] 0/1    assisted_selling: [====================] 1/1
+    attachments: [....................] 0/11    attachments: [==..................] 1/11    attachments: [====................] 2/11    attachments: [=====...............] 3/11    attachments: [=======.............] 4/11    attachments: [=========...........] 5/11    attachments: [===========.........] 6/11    attachments: [=============.......] 7/11    attachments: [===============.....] 8/11    attachments: [================....] 9/11    attachments: [==================..] 10/11    attachments: [====================] 11/11
+    audit_logs: [....................] 0/7    audit_logs: [===.................] 1/7    audit_logs: [======..............] 2/7    audit_logs: [=========...........] 3/7    audit_logs: [===========.........] 4/7    audit_logs: [==============......] 5/7    audit_logs: [=================...] 6/7    audit_logs: [====================] 7/7
+    auth: [....................] 0/17    auth: [=...................] 1/17    auth: [==..................] 2/17    auth: [====................] 3/17    auth: [=====...............] 4/17    auth: [======..............] 5/17    auth: [=======.............] 6/17    auth: [========............] 7/17    auth: [=========...........] 8/17    auth: [===========.........] 9/17    auth: [============........] 10/17    auth: [=============.......] 11/17    auth: [==============......] 12/17    auth: [===============.....] 13/17    auth: [================....] 14/17    auth: [==================..] 15/17    auth: [===================.] 16/17    auth: [====================] 17/17
+    availability: [....................] 0/2    availability: [==========..........] 1/2    availability: [====================] 2/2
+    business_rules: [....................] 0/5    business_rules: [====................] 1/5    business_rules: [========............] 2/5    business_rules: [============........] 3/5    business_rules: [================....] 4/5    business_rules: [====================] 5/5
+    cart: [....................] 0/2    cart: [==========..........] 1/2    cart: [====================] 2/2
+    catalog: [....................] 0/33    catalog: [=...................] 1/33    catalog: [=...................] 2/33    catalog: [==..................] 3/33    catalog: [==..................] 4/33    catalog: [===.................] 5/33    catalog: [====................] 6/33    catalog: [====................] 7/33    catalog: [=====...............] 8/33    catalog: [=====...............] 9/33    catalog: [======..............] 10/33    catalog: [=======.............] 11/33    catalog: [=======.............] 12/33    catalog: [========............] 13/33    catalog: [========............] 14/33    catalog: [=========...........] 15/33    catalog: [==========..........] 16/33    catalog: [==========..........] 17/33    catalog: [===========.........] 18/33    catalog: [============........] 19/33    catalog: [============........] 20/33    catalog: [=============.......] 21/33    catalog: [=============.......] 22/33    catalog: [==============......] 23/33    catalog: [===============.....] 24/33    catalog: [===============.....] 25/33    catalog: [================....] 26/33    catalog: [================....] 27/33    catalog: [=================...] 28/33    catalog: [==================..] 29/33    catalog: [==================..] 30/33    catalog: [===================.] 31/33    catalog: [===================.] 32/33    catalog: [====================] 33/33
+    checkout: [....................] 0/6    checkout: [===.................] 1/6    checkout: [=======.............] 2/6    checkout: [==========..........] 3/6    checkout: [=============.......] 4/6    checkout: [=================...] 5/6    checkout: [====================] 6/6
+    communication_channels: [....................] 0/10    communication_channels: [==..................] 1/10    communication_channels: [====................] 2/10    communication_channels: [======..............] 3/10    communication_channels: [========............] 4/10    communication_channels: [==========..........] 5/10    communication_channels: [============........] 6/10    communication_channels: [==============......] 7/10    communication_channels: [================....] 8/10    communication_channels: [==================..] 9/10    communication_channels: [====================] 10/10
+    configs: [....................] 0/3    configs: [=======.............] 1/3    configs: [=============.......] 2/3    configs: [====================] 3/3
+    currencies: [....................] 0/10    currencies: [==..................] 1/10    currencies: [====................] 2/10    currencies: [======..............] 3/10    currencies: [========............] 4/10    currencies: [==========..........] 5/10    currencies: [============........] 6/10    currencies: [==============......] 7/10    currencies: [================....] 8/10    currencies: [==================..] 9/10    currencies: [====================] 10/10
+    customer_accounts: [....................] 0/7    customer_accounts: [===.................] 1/7    customer_accounts: [======..............] 2/7    customer_accounts: [=========...........] 3/7    customer_accounts: [===========.........] 4/7    customer_accounts: [==============......] 5/7    customer_accounts: [=================...] 6/7    customer_accounts: [====================] 7/7
+    customer_groups: [....................] 0/7    customer_groups: [===.................] 1/7    customer_groups: [======..............] 2/7    customer_groups: [=========...........] 3/7    customer_groups: [===========.........] 4/7    customer_groups: [==============......] 5/7    customer_groups: [=================...] 6/7    customer_groups: [====================] 7/7
+    customers: [....................] 0/43    customers: [....................] 1/43    customers: [=...................] 2/43    customers: [=...................] 3/43    customers: [==..................] 4/43    customers: [==..................] 5/43    customers: [===.................] 6/43    customers: [===.................] 7/43    customers: [====................] 8/43    customers: [====................] 9/43    customers: [=====...............] 10/43    customers: [=====...............] 11/43    customers: [======..............] 12/43    customers: [======..............] 13/43    customers: [=======.............] 14/43    customers: [=======.............] 15/43    customers: [=======.............] 16/43    customers: [========............] 17/43    customers: [========............] 18/43    customers: [=========...........] 19/43    customers: [=========...........] 20/43    customers: [==========..........] 21/43    customers: [==========..........] 22/43    customers: [===========.........] 23/43    customers: [===========.........] 24/43    customers: [============........] 25/43    customers: [============........] 26/43    customers: [=============.......] 27/43    customers: [=============.......] 28/43    customers: [=============.......] 29/43    customers: [==============......] 30/43    customers: [==============......] 31/43    customers: [===============.....] 32/43    customers: [===============.....] 33/43    customers: [================....] 34/43    customers: [================....] 35/43    customers: [=================...] 36/43    customers: [=================...] 37/43    customers: [==================..] 38/43    customers: [==================..] 39/43    customers: [===================.] 40/43    customers: [===================.] 41/43    customers: [====================] 42/43    customers: [====================] 43/43
+    dashboards: [....................] 0/1    dashboards: [====================] 1/1
+    data_sync: [....................] 0/2    data_sync: [==========..........] 1/2    data_sync: [====================] 2/2
+    devices: [....................] 0/4    devices: [=====...............] 1/4    devices: [==========..........] 2/4    devices: [===============.....] 3/4    devices: [====================] 4/4
+    dictionaries: [....................] 0/4    dictionaries: [=====...............] 1/4    dictionaries: [==========..........] 2/4    dictionaries: [===============.....] 3/4    dictionaries: [====================] 4/4
+    directory: [....................] 0/4    directory: [=====...............] 1/4    directory: [==========..........] 2/4    directory: [===============.....] 3/4    directory: [====================] 4/4
+    documents: [....................] 0/8    documents: [===.................] 1/8    documents: [=====...............] 2/8    documents: [========............] 3/8    documents: [==========..........] 4/8    documents: [=============.......] 5/8    documents: [===============.....] 6/8    documents: [==================..] 7/8    documents: [====================] 8/8
+    ecommerce: [....................] 0/2    ecommerce: [==========..........] 1/2    ecommerce: [====================] 2/2
+    entities: [....................] 0/8    entities: [===.................] 1/8    entities: [=====...............] 2/8    entities: [========............] 3/8    entities: [==========..........] 4/8    entities: [=============.......] 5/8    entities: [===============.....] 6/8    entities: [==================..] 7/8    entities: [====================] 8/8
+    eudr: [....................] 0/3    eudr: [=======.............] 1/3    eudr: [=============.......] 2/3    eudr: [====================] 3/3
+    example: [....................] 0/5    example: [====................] 1/5    example: [========............] 2/5    example: [============........] 3/5    example: [================....] 4/5    example: [====================] 5/5
+    example_customers_sync: [....................] 0/2    example_customers_sync: [==========..........] 1/2    example_customers_sync: [====================] 2/2
+    feature_toggles: [....................] 0/3    feature_toggles: [=======.............] 1/3    feature_toggles: [=============.......] 2/3    feature_toggles: [====================] 3/3
+    forms: [....................] 0/6    forms: [===.................] 1/6    forms: [=======.............] 2/6    forms: [==========..........] 3/6    forms: [=============.......] 4/6    forms: [=================...] 5/6    forms: [====================] 6/6
+    inbox_ops: [....................] 0/5    inbox_ops: [====................] 1/5    inbox_ops: [========............] 2/5    inbox_ops: [============........] 3/5    inbox_ops: [================....] 4/5    inbox_ops: [====================] 5/5
+    integrations: [....................] 0/5    integrations: [====................] 1/5    integrations: [========............] 2/5    integrations: [============........] 3/5    integrations: [================....] 4/5    integrations: [====================] 5/5
+    ledger: [....................] 0/5    ledger: [====................] 1/5    ledger: [========............] 2/5    ledger: [============........] 3/5    ledger: [================....] 4/5    ledger: [====================] 5/5
+    messages: [....................] 0/7    messages: [===.................] 1/7    messages: [======..............] 2/7    messages: [=========...........] 3/7    messages: [===========.........] 4/7    messages: [==============......] 5/7    messages: [=================...] 6/7    messages: [====================] 7/7
+    notifications: [....................] 0/9    notifications: [==..................] 1/9    notifications: [====................] 2/9    notifications: [=======.............] 3/9    notifications: [=========...........] 4/9    notifications: [===========.........] 5/9    notifications: [=============.......] 6/9    notifications: [================....] 7/9    notifications: [==================..] 8/9    notifications: [====================] 9/9
+    onboarding: [....................] 0/7    onboarding: [===.................] 1/7    onboarding: [======..............] 2/7    onboarding: [=========...........] 3/7    onboarding: [===========.........] 4/7    onboarding: [==============......] 5/7    onboarding: [=================...] 6/7    onboarding: [====================] 7/7
+    payment_gateways: [....................] 0/9    payment_gateways: [==..................] 1/9    payment_gateways: [====................] 2/9    payment_gateways: [=======.............] 3/9    payment_gateways: [=========...........] 4/9    payment_gateways: [===========.........] 5/9    payment_gateways: [=============.......] 6/9    payment_gateways: [================....] 7/9    payment_gateways: [==================..] 8/9    payment_gateways: [====================] 9/9
+    perspectives: [....................] 0/2    perspectives: [==========..........] 1/2    perspectives: [====================] 2/2
+    phone_calls: [....................] 0/2    phone_calls: [==========..........] 1/2    phone_calls: [====================] 2/2
+    planner: [....................] 0/2    planner: [==========..........] 1/2    planner: [====================] 2/2
+    progress: [....................] 0/2    progress: [==========..........] 1/2    progress: [====================] 2/2
+    promotions: [....................] 0/3    promotions: [=======.............] 1/3    promotions: [=============.......] 2/3    promotions: [====================] 3/3
+    push_notifications: [....................] 0/2    push_notifications: [==========..........] 1/2    push_notifications: [====================] 2/2
+    query_index: [....................] 0/8    query_index: [===.................] 1/8    query_index: [=====...............] 2/8    query_index: [========............] 3/8    query_index: [==========..........] 4/8    query_index: [=============.......] 5/8    query_index: [===============.....] 6/8    query_index: [==================..] 7/8    query_index: [====================] 8/8
+    resources: [....................] 0/4    resources: [=====...............] 1/4    resources: [==========..........] 2/4    resources: [===============.....] 3/4    resources: [====================] 4/4
+    sales: [....................] 0/36    sales: [=...................] 1/36    sales: [=...................] 2/36    sales: [==..................] 3/36    sales: [==..................] 4/36    sales: [===.................] 5/36    sales: [===.................] 6/36    sales: [====................] 7/36    sales: [====................] 8/36    sales: [=====...............] 9/36    sales: [======..............] 10/36    sales: [======..............] 11/36    sales: [=======.............] 12/36    sales: [=======.............] 13/36    sales: [========............] 14/36    sales: [========............] 15/36    sales: [=========...........] 16/36    sales: [=========...........] 17/36    sales: [==========..........] 18/36    sales: [===========.........] 19/36    sales: [===========.........] 20/36    sales: [============........] 21/36    sales: [============........] 22/36    sales: [=============.......] 23/36    sales: [=============.......] 24/36    sales: [==============......] 25/36    sales: [==============......] 26/36    sales: [===============.....] 27/36    sales: [================....] 28/36    sales: [================....] 29/36    sales: [=================...] 30/36    sales: [=================...] 31/36    sales: [==================..] 32/36    sales: [==================..] 33/36    sales: [===================.] 34/36    sales: [===================.] 35/36    sales: [====================] 36/36
+    sales_invoices_gl_posting: [....................] 0/1    sales_invoices_gl_posting: [====================] 1/1
+    scheduler: [....................] 0/3    scheduler: [=======.............] 1/3    scheduler: [=============.......] 2/3    scheduler: [====================] 3/3
+    shipping_carriers: [....................] 0/3    shipping_carriers: [=======.............] 1/3    shipping_carriers: [=============.......] 2/3    shipping_carriers: [====================] 3/3
+    staff: [....................] 0/14    staff: [=...................] 1/14    staff: [===.................] 2/14    staff: [====................] 3/14    staff: [======..............] 4/14    staff: [=======.............] 5/14    staff: [=========...........] 6/14    staff: [==========..........] 7/14    staff: [===========.........] 8/14    staff: [=============.......] 9/14    staff: [==============......] 10/14    staff: [================....] 11/14    staff: [=================...] 12/14    staff: [===================.] 13/14    staff: [====================] 14/14
+    sync_excel: [....................] 0/1    sync_excel: [====================] 1/1
+    translations: [....................] 0/1    translations: [====================] 1/1
+    warranty_claims: [....................] 0/11    warranty_claims: [==..................] 1/11    warranty_claims: [====................] 2/11    warranty_claims: [=====...............] 3/11    warranty_claims: [=======.............] 4/11    warranty_claims: [=========...........] 5/11    warranty_claims: [===========.........] 6/11    warranty_claims: [=============.......] 7/11    warranty_claims: [===============.....] 8/11    warranty_claims: [================....] 9/11    warranty_claims: [==================..] 10/11    warranty_claims: [====================] 11/11
+    webhooks: [....................] 0/6    webhooks: [===.................] 1/6    webhooks: [=======.............] 2/6    webhooks: [==========..........] 3/6    webhooks: [=============.......] 4/6    webhooks: [=================...] 5/6    webhooks: [====================] 6/6
+    wms: [....................] 0/11    wms: [==..................] 1/11    wms: [====................] 2/11    wms: [=====...............] 3/11    wms: [=======.............] 4/11    wms: [=========...........] 5/11    wms: [===========.........] 6/11    wms: [=============.......] 7/11    wms: [===============.....] 8/11    wms: [================....] 9/11    wms: [==================..] 10/11    wms: [====================] 11/11
+    workflows: [....................] 0/23    workflows: [=...................] 1/23    workflows: [==..................] 2/23    workflows: [===.................] 3/23    workflows: [===.................] 4/23    workflows: [====................] 5/23    workflows: [=====...............] 6/23    workflows: [======..............] 7/23    workflows: [=======.............] 8/23    workflows: [========............] 9/23    workflows: [=========...........] 10/23    workflows: [==========..........] 11/23    workflows: [==========..........] 12/23    workflows: [===========.........] 13/23    workflows: [============........] 14/23    workflows: [=============.......] 15/23    workflows: [==============......] 16/23    workflows: [===============.....] 17/23    workflows: [================....] 18/23    workflows: [=================...] 19/23    workflows: [=================...] 20/23    workflows: [==================..] 21/23    workflows: [===================.] 22/23    workflows: [====================] 23/23
+ ai_assistant: 13 migrations applied
+ api_keys: 5 migrations applied
+ assisted_selling: 1 migration applied
+ attachments: 11 migrations applied
+ audit_logs: 7 migrations applied
+ auth: 17 migrations applied
+ availability: 2 migrations applied
+ business_rules: 5 migrations applied
+ cart: 2 migrations applied
+ catalog: 33 migrations applied
+ checkout: 6 migrations applied
+ communication_channels: 10 migrations applied
+ configs: 3 migrations applied
+ currencies: 10 migrations applied
+ customer_accounts: 7 migrations applied
+ customer_groups: 7 migrations applied
+ customers: 43 migrations applied
+ dashboards: 1 migration applied
+ data_sync: 2 migrations applied
+ devices: 4 migrations applied
+ dictionaries: 4 migrations applied
+ directory: 4 migrations applied
+ documents: 8 migrations applied
+ ecommerce: 2 migrations applied
+ entities: 8 migrations applied
+ eudr: 3 migrations applied
+ example: 5 migrations applied
+ example_customers_sync: 2 migrations applied
+ feature_toggles: 3 migrations applied
+ forms: 6 migrations applied
+ inbox_ops: 5 migrations applied
+ integrations: 5 migrations applied
+ ledger: 5 migrations applied
+ messages: 7 migrations applied
+ notifications: 9 migrations applied
+ onboarding: 7 migrations applied
+ payment_gateways: 9 migrations applied
+ perspectives: 2 migrations applied
+ phone_calls: 2 migrations applied
+ planner: 2 migrations applied
+ progress: 2 migrations applied
+ promotions: 3 migrations applied
+ push_notifications: 2 migrations applied
+ query_index: 8 migrations applied
+ resources: 4 migrations applied
+ sales: 36 migrations applied
+ sales_invoices_gl_posting: 1 migration applied
+ scheduler: 3 migrations applied
+ shipping_carriers: 3 migrations applied
+ staff: 14 migrations applied
+ sync_excel: 1 migration applied
+ translations: 1 migration applied
+ warranty_claims: 11 migrations applied
+ webhooks: 6 migrations applied
+ wms: 11 migrations applied
+ workflows: 23 migrations applied
+▲ [WARNING] Import "integration" will always be undefined because there is no matching export in "src/modules/example/integration.ts" [import-is-undefined]
+
+    .mercato/generated/modules.cli.generated.ts:6876:234:
+      6876 │ ...ample_305 as Record<string, unknown>)["integration"] != null ? [
+           │                                          ~~~~~~~~~~~~~
+           ╵                                          integrations
+
+  Did you mean to import "integrations" instead?
+
+    src/modules/example/integration.ts:15:13:
+      15 │ export const integrations: IntegrationDefinition[] = [
+         ╵              ~~~~~~~~~~~~
+
+{"level":40,"time":1796572379883,"pid":8456,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+Tenant data encryption: KMS mode vault
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+{"level":40,"time":1796572379884,"pid":8456,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":30,"time":1796572380008,"pid":8456,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault","policy":"reject","msg":"Tenant data encryption KMS mode"}
+[query_index] Queued a reindex for 8 entity type(s) touched by data migrations: customers:customer_dictionary_entry, customers:customer_entity, customers:customer_person_profile, customers:customer_company_profile, customers:customer_deal, dictionaries:dictionary_entry, sales:sales_order, workflows:workflow_definition
+✅ Migrations applied
+
+🔗 Bootstrapping application...
+✅ Bootstrap complete
+
+⚙️  Restoring module defaults...
+[configs] Vector auto-indexing default set to disabled (forced by OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING or legacy DISABLE_VECTOR_SEARCH_AUTOINDEXING).
+[configs] Restored 2 instance configuration default(s) (notifications:notifications.delivery_strategies, search:vector.auto_index_enabled).
+✅ Module defaults restored
+
+🔐 Setting up RBAC and users...
+{"level":30,"time":1796572380349,"pid":8456,"hostname":"kromas.local","name":"shared","component":"kms","tenantId":"1a0332b3-e1dd-4efd-9e08-5a046fc3ab03","path":"secret/data/tenant_key_1a0332b3-e1dd-4efd-9e08-5a046fc3ab03","msg":"Stored tenant DEK in Vault"}
+{"level":30,"time":1796572380442,"pid":8456,"hostname":"kromas.local","name":"auth","component":"setup","superadmin":["directory.tenants.*","customer_groups.*","configs.system_status.view","configs.cache.view","configs.cache.manage","configs.manage","configs.modules.view","configs.queues_status.view","configs.queues_status.inspect_payloads","ecommerce.*","promotions.*","cart.*","devices.*","auth.users.list","feature_toggles.global.manage","notifications.*","integrations.*","integrations.view","integrations.manage","integrations.credentials.manage","data_sync.view","data_sync.run","data_sync.configure","sync_excel.view","sync_excel.run","messages.*","communication_channels.view","communication_channels.manage","communication_channels.react","communication_channels.assign","communication_channels.connect_user_channel","communication_channels.share_own_channel","communication_channels.connect_tenant_channel","communication_channels.admin","communication_channels.channel.import_history","communication_channels.channel.push.manage","push_notifications.*","inbox_ops.*","payment_gateways.*","checkout.*","gateway_stripe.view","gateway_stripe.configure","gateway_autopay.view","gateway_autopay.configure","gateway_tpay.view","gateway_tpay.configure","channel_resend.view","channel_resend.configure","channel_ses.view","channel_ses.configure","channel_smtp.view","channel_smtp.configure","channel_imap.view","channel_imap.configure","channel_gmail.view","channel_gmail.configure","channel_ms365.view","channel_ms365.configure","channel_apns.view","channel_apns.configure","channel_expo.view","channel_expo.configure","channel_fcm.view","channel_fcm.configure","channel_discord.view","channel_discord.configure","channel_discord.ai_auto_reply.run","sync_shopify.view","sync_shopify.configure","gus_regon.lookup","shipping_carriers.view","shipping_carriers.manage","carrier_inpost.view","carrier_inpost.configure","webhooks.*","customer_accounts.*","example.*","payment_gateways.*","shipping_carriers.*","example_customers_sync.*"],"admin":["dashboards.*","dashboards.admin.assign-widgets","analytics.view","auth.*","directory.organizations.view","directory.organizations.manage","customers.*","sales.reopen","auth.users.list","customer_groups.*","perspectives.use","perspectives.role_defaults","entities.*","configs.system_status.view","configs.cache.view","configs.cache.manage","configs.manage","configs.queues_status.view","query_index.*","audit_logs.*","attachments.*","attachments.view","attachments.manage","catalog.*","catalog.variants.manage","catalog.pricing.manage","sales.*","sales.documents.number.edit","warranty_claims.*","warranty_claims.claim.view","warranty_claims.claim.create","warranty_claims.claim.manage","warranty_claims.claim.delete","warranty_claims.settings.manage","warranty_claims.external.submit","warranty_claims.external.view","warranty_claims.registration.view","warranty_claims.registration.manage","warranty_claims.vendor_policy.manage","warranty_claims.troubleshooting.manage","warranty_claims.receiving.manage","sales.orders.view","catalog.products.view","wms.*","availability.*","ecommerce.*","promotions.*","cart.*","assisted_selling.*","api_keys.*","devices.*","auth.users.list","dictionaries.view","dictionaries.manage","api_docs.view","design_system.view","business_rules.*","feature_toggles.view","feature_toggles.manage","workflows.*","search.*","vector.*","currencies.*","ledger.*","sales_invoices_gl_posting.invoices.post","sales_invoices_gl_posting.settings.manage","planner.*","resources.*","staff.*","staff.leave_requests.manage","notifications.*","progress.*","integrations.*","integrations.view","integrations.manage","integrations.credentials.manage","data_sync.view","data_sync.run","data_sync.configure","sync_excel.view","sync_excel.run","messages.*","communication_channels.view","communication_channels.manage","communication_channels.react","communication_channels.assign","communication_channels.connect_user_channel","communication_channels.share_own_channel","communication_channels.connect_tenant_channel","communication_channels.admin","communication_channels.channel.import_history","communication_channels.channel.push.manage","push_notifications.*","phone_calls.*","ai_assistant.view","ai_assistant.settings.manage","ai_assistant.conversations.manage","ai_assistant.conversations.share","ai_assistant.mcp.serve","ai_assistant.tools.list","ai_assistant.mcp_servers.view","ai_assistant.mcp_servers.manage","ai_assistant.pending_actions.approve","ai_assistant.runs.view","ai_assistant.runs.view_all","translations.*","scheduler.*","inbox_ops.proposals.view","inbox_ops.proposals.manage","inbox_ops.settings.manage","inbox_ops.log.view","inbox_ops.replies.send","payment_gateways.*","checkout.view","checkout.create","checkout.edit","checkout.delete","checkout.viewPii","checkout.export","documents.*","gateway_stripe.view","gateway_stripe.configure","gateway_autopay.view","gateway_autopay.configure","gateway_tpay.view","gateway_tpay.configure","channel_resend.view","channel_resend.configure","channel_ses.view","channel_ses.configure","channel_smtp.view","channel_smtp.configure","channel_imap.view","channel_imap.configure","channel_gmail.view","channel_gmail.configure","channel_ms365.view","channel_ms365.configure","channel_apns.view","channel_apns.configure","channel_expo.view","channel_expo.configure","channel_fcm.view","channel_fcm.configure","channel_discord.view","channel_discord.configure","channel_discord.ai_auto_reply.run","sync_shopify.view","sync_shopify.configure","gus_regon.lookup","tillio.*","shipping_carriers.view","shipping_carriers.manage","carrier_inpost.view","carrier_inpost.configure","eudr.*","webhooks.*","customer_accounts.*","forms.view","forms.design","forms.submissions.manage","forms.submissions.export","forms.submissions.anonymize","forms.distribute","example.*","payment_gateways.*","shipping_carriers.*","example_customers_sync.*"],"employee":["dashboards.view","dashboards.configure","analytics.view","customers.people.view","customers.people.manage","customers.companies.view","customers.companies.manage","customers.deals.view","customers.deals.manage","customers.activities.view","customers.activities.manage","customers.pipelines.view","customers.interactions.view","customers.widgets.todos","customers.widgets.next-interactions","customers.widgets.new-customers","customers.widgets.new-deals","customers.roles.view","customers.roles.manage","customers.email.compose","customers.email.share_conversation","auth.users.list","customer_groups.groups.view","customer_groups.memberships.view","customer_groups.terms.view","perspectives.use","audit_logs.view_self","audit_logs.undo_self","attachments.view","catalog.products.view","catalog.products.manage","catalog.services.view","catalog.services.manage","catalog.categories.view","catalog.categories.manage","catalog.variants.manage","catalog.pricing.manage","catalog.price_history.view","catalog.settings.view","sales.channels.view","sales.channels.manage","sales.settings.view","sales.settings.manage","sales.orders.view","sales.orders.manage","sales.orders.approve","sales.widgets.new-orders","sales.widgets.new-quotes","sales.quotes.view","sales.quotes.manage","sales.shipments.manage","sales.payments.manage","sales.returns.view","sales.returns.create","sales.returns.manage","sales.invoices.manage","sales.credit_memos.manage","warranty_claims.claim.view","warranty_claims.claim.create","warranty_claims.claim.manage","warranty_claims.registration.view","warranty_claims.registration.manage","warranty_claims.receiving.manage","sales.orders.view","catalog.products.view","wms.view","availability.policies.view","ecommerce.stores.view","cart.carts.view","assisted_selling.threads.view","assisted_selling.threads.participate","assisted_selling.messages.post","cart.proposals.view","devices.view","devices.manage","dictionaries.view","design_system.view","workflows.view","workflows.view_tasks","workflows.tasks.view","workflows.tasks.claim","workflows.tasks.complete","workflows.instances.view","search.global","vector.*","ledger.accounts.view","ledger.entries.view","ledger.periods.view","planner.view","staff.leave_requests.send","staff.my_availability.view","staff.my_availability.manage","staff.my_leave_requests.view","staff.my_leave_requests.send","staff.timesheets.view","staff.timesheets.manage_own","staff.timesheets.projects.view","staff.timesheets.tasks.view","staff.timesheets.tasks.manage","staff.timesheets.rates.view","notifications.view","notifications.manage_preferences","progress.view","integrations.view","data_sync.view","messages.*","communication_channels.view","communication_channels.react","communication_channels.connect_user_channel","communication_channels.share_own_channel","phone_calls.view","ai_assistant.view","ai_assistant.conversations.share","ai_assistant.runs.view","translations.view","translations.manage","scheduler.jobs.view","inbox_ops.proposals.view","inbox_ops.proposals.manage","inbox_ops.replies.send","payment_gateways.view","checkout.view","documents.view","documents.create","documents.edit","documents.share","gus_regon.lookup","shipping_carriers.view","eudr.mappings.view","eudr.submissions.view","eudr.statements.view","eudr.plots.view","eudr.risk.view","webhooks.view","example.*","example.widgets.*","payment_gateways.view","shipping_carriers.view"],"owner":["warranty_claims.*","warranty_claims.claim.view","warranty_claims.claim.create","warranty_claims.claim.manage","warranty_claims.claim.delete","warranty_claims.settings.manage","warranty_claims.registration.view","warranty_claims.registration.manage","warranty_claims.vendor_policy.manage","warranty_claims.troubleshooting.manage","warranty_claims.receiving.manage","sales.orders.view","catalog.products.view"],"operator":["wms.view","wms.adjust_inventory","wms.receive_inventory","wms.cycle_count"],"supervisor":["wms.view","wms.adjust_inventory","wms.receive_inventory","wms.cycle_count","wms.import","wms.manage_warehouses","wms.manage_zones","wms.manage_locations","wms.manage_inventory","wms.manage_reservations","wms.manage_asn","wms.manage_putaway"],"manager":["communication_channels.view","communication_channels.manage","communication_channels.react","communication_channels.assign","communication_channels.connect_user_channel","communication_channels.share_own_channel"],"msg":"Seeded default role features"}
+{"level":30,"time":1796572380572,"pid":8456,"hostname":"kromas.local","name":"ecommerce","component":"seed-draft-store","tenantId":"1a0332b3-e1dd-4efd-9e08-5a046fc3ab03","organizationId":"332dba36-1142-4148-8cf1-6fa07fe70338","storeId":"45079233-c2da-4f3d-8837-6ee951b438ea","msg":"draft store seeded"}
+🎉 Created user superadmin@qa.local
+🎉 Created user admin@qa.local
+🎉 Created user employee@qa.local
+✅ Setup complete: {
+  tenantId: '1a0332b3-e1dd-4efd-9e08-5a046fc3ab03',
+  organizationId: '332dba36-1142-4148-8cf1-6fa07fe70338'
+}
+✅ RBAC setup complete: {
+  tenantId: '1a0332b3-e1dd-4efd-9e08-5a046fc3ab03',
+  organizationId: '332dba36-1142-4148-8cf1-6fa07fe70338'
+} 
+
+🎛️  Seeding feature toggle defaults...
+✅ Created feature toggle feature_toggles_ui
+✅ Created feature toggle marketing_banner_text
+✅ Created feature toggle order_review_threshold
+✅ Created feature toggle support_contact_settings
+✅ Feature toggle defaults seeded (created: 4, skipped: 0)
+🎛️  ✅ Feature toggle defaults seeded
+
+👥 Seeding tenant-scoped roles...
+🛡️ Roles ensured for tenant 1a0332b3-e1dd-4efd-9e08-5a046fc3ab03
+🛡️ ✅ Roles seeded
+
+🔒 Seeding encryption defaults...
+🔒 Seeded encryption map for auth:user ✨
+🔒 Seeded encryption map for auth:user_consent ✨
+🔒 Seeded encryption map for customers:customer_address ✨
+🔒 Seeded encryption map for customers:customer_entity ✨
+🔒 Seeded encryption map for customers:customer_deal ✨
+🔒 Seeded encryption map for customers:customer_activity ✨
+🔒 Seeded encryption map for customers:customer_interaction ✨
+🔒 Seeded encryption map for customers:customer_comment ✨
+🔒 Seeded encryption map for customers:customer_person_profile ✨
+🔒 Seeded encryption map for customers:customer_company_profile ✨
+🔒 Seeded encryption map for audit_logs:action_log ✨
+🔒 Seeded encryption map for audit_logs:access_log ✨
+🔒 Seeded encryption map for attachments:attachment_document_extraction ✨
+🔒 Seeded encryption map for attachments:attachment_document_section ✨
+🔒 Seeded encryption map for sales:sales_order ✨
+🔒 Seeded encryption map for sales:sales_quote ✨
+🔒 Seeded encryption map for sales:sales_document_address ✨
+🔒 Seeded encryption map for sales:sales_note ✨
+🔒 Seeded encryption map for sales:sales_channel ✨
+🔒 Seeded encryption map for warranty_claims:warranty_claim ✨
+🔒 Seeded encryption map for warranty_claims:warranty_claim_line ✨
+🔒 Seeded encryption map for warranty_claims:warranty_claim_event ✨
+🔒 Seeded encryption map for warranty_claims:warranty_claim_registration ✨
+🔒 Seeded encryption map for warranty_claims:warranty_vendor_policy ✨
+🔒 Seeded encryption map for cart:cart ✨
+🔒 Seeded encryption map for devices:user_device ✨
+Skipping onboarding:onboarding_request: system-scoped map, resolved from module code rather than a tenant row.
+🔒 Seeded encryption map for vector:vector_search ✨
+🔒 Seeded encryption map for ledger:journal_entry_line ✨
+🔒 Seeded encryption map for staff:staff_leave_request ✨
+🔒 Seeded encryption map for staff:staff_support_ticket ✨
+🔒 Seeded encryption map for integrations:integration_credentials ✨
+🔒 Seeded encryption map for messages:message ✨
+🔒 Seeded encryption map for communication_channels:channel_ingest_dead_letter ✨
+🔒 Seeded encryption map for communication_channels:system_email_delivery ✨
+🔒 Seeded encryption map for phone_calls:phone_call ✨
+🔒 Seeded encryption map for phone_calls:phone_call_participant ✨
+🔒 Seeded encryption map for ai_assistant:ai_chat_message ✨
+🔒 Seeded encryption map for ai_assistant:ai_chat_conversation ✨
+🔒 Seeded encryption map for ai_assistant:ai_pending_action ✨
+🔒 Seeded encryption map for ai_assistant:ai_agent_run ✨
+🔒 Seeded encryption map for ai_assistant:ai_agent_run_step ✨
+🔒 Seeded encryption map for ai_assistant:ai_agent_run_tool_call ✨
+🔒 Seeded encryption map for inbox_ops:inbox_settings ✨
+🔒 Seeded encryption map for inbox_ops:inbox_email ✨
+🔒 Seeded encryption map for inbox_ops:inbox_proposal ✨
+🔒 Seeded encryption map for inbox_ops:inbox_proposal_action ✨
+🔒 Seeded encryption map for inbox_ops:inbox_discrepancy ✨
+🔒 Seeded encryption map for payment_gateways:gateway_transaction ✨
+🔒 Seeded encryption map for checkout:checkout_link_template ✨
+🔒 Seeded encryption map for checkout:checkout_link ✨
+🔒 Seeded encryption map for checkout:checkout_transaction ✨
+🔒 Seeded encryption map for documents:document_entity_link ✨
+🔒 Seeded encryption map for eudr:eudr_evidence_submission ✨
+🔒 Seeded encryption map for eudr:eudr_plot ✨
+🔒 Seeded encryption map for eudr:eudr_risk_assessment ✨
+🔒 Seeded encryption map for eudr:eudr_mitigation_action ✨
+🔒 Seeded encryption map for webhooks:webhook_entity ✨
+🔒 Seeded encryption map for webhooks:webhook_ingestion_entity ✨
+🔒 Seeded encryption map for customer_accounts:customer_user ✨
+🔒 Seeded encryption map for customer_accounts:customer_user_session ✨
+🔒 Seeded encryption map for customer_accounts:customer_user_invitation ✨
+🔒 Seeded encryption map for forms:form_invitation ✨
+🔒 Seeded encryption map for example:todo ✨
+✅ Encryption maps seeded
+🔒 ✅ Encryption defaults seeded
+
+📚 Seeding module defaults...
+  📦 dashboards...
+  📦 directory...
+  📦 customers...
+  📦 attachments...
+  📦 catalog...
+  📦 sales...
+  📦 warranty_claims...
+  📦 wms...
+  📦 promotions...
+  📦 cart...
+  📦 workflows...
+  📦 currencies...
+  📦 ledger...
+  📦 planner...
+  📦 resources...
+  📦 staff...
+  📦 notifications...
+  📦 integrations...
+  📦 sync_excel...
+  📦 communication_channels...
+  📦 push_notifications...
+  📦 ai_assistant...
+  📦 inbox_ops...
+  📦 payment_gateways...
+  📦 checkout...
+  📦 documents...
+  📦 gateway_autopay...
+  📦 gateway_tpay...
+  📦 channel_resend...
+  📦 channel_ses...
+  📦 channel_smtp...
+  📦 sync_akeneo...
+  📦 sync_shopify...
+  📦 tillio...
+  📦 customer_accounts...
+  📦 portal...
+  📦 example...
+  📦 example_customers_sync...
+✅ Module defaults seeded
+
+{"level":30,"time":1796572381548,"pid":8456,"hostname":"kromas.local","name":"auth","component":"setup","seeded":2,"msg":"Seeded custom role ACLs"}
+🎨 Seeding example data...
+  📦 customers...
+  📦 catalog...
+  📦 sales...
+  📦 planner...
+  📦 resources...
+  📦 staff...
+  📦 checkout...
+  📦 customer_accounts...
+  📦 example...
+✅ Example data seeded
+
+🧩 Enabling default dashboard widgets...
+Created dashboard widgets for role "superadmin"
+Created dashboard widgets for role "admin"
+Created dashboard widgets for role "employee"
+✅ Dashboard widgets enabled
+
+📊 Enabling analytics widgets for admin and employee roles...
+✅ Analytics widgets enabled for roles
+
+🧠 Building search indexes...
+Reindexing 68 vector-enabled entities...
+[1/68] Preparing customers:customer_person_profile...
+Reindexing vectors for customers:customer_person_profile (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing customers:customer_person_profile [----------------------------]   0.00% (0/6) 0.0 r/sReindexing customers:customer_person_profile [#####-----------------------]   16.7% (1/6) 90.9 r/sReindexing customers:customer_person_profile [#########-------------------]   33.3% (2/6) 181.8 r/sReindexing customers:customer_person_profile [##############--------------]   50.0% (3/6) 157.9 r/sReindexing customers:customer_person_profile [############################]  100.0% (6/6) 200.0 r/s
+Finished customers:customer_person_profile: processed 6 row(s) across 5 partition(s)
+[2/68] Preparing customers:customer_company_profile...
+Reindexing vectors for customers:customer_company_profile (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing customers:customer_company_profile [----------------------------]   0.00% (0/3) 0.0 r/sReindexing customers:customer_company_profile [#########-------------------]   33.3% (1/3) 76.9 r/sReindexing customers:customer_company_profile [############################]  100.0% (3/3) 136.4 r/s
+Finished customers:customer_company_profile: processed 3 row(s) across 5 partition(s)
+[3/68] Preparing customers:customer_comment...
+Reindexing vectors for customers:customer_comment (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing customers:customer_comment [----------------------------]   0.00% (0/6) 0.0 r/sReindexing customers:customer_comment [#####-----------------------]   16.7% (1/6) 111.1 r/sReindexing customers:customer_comment [#########-------------------]   33.3% (2/6) 222.2 r/sReindexing customers:customer_comment [##############--------------]   50.0% (3/6) 333.3 r/sReindexing customers:customer_comment [############################]  100.0% (6/6) 500.0 r/s
+Finished customers:customer_comment: processed 6 row(s) across 5 partition(s)
+[4/68] Preparing customers:customer_deal...
+Reindexing vectors for customers:customer_deal (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing customers:customer_deal [----------------------------]   0.00% (0/6) 0.0 r/sReindexing customers:customer_deal [#####-----------------------]   16.7% (1/6) 100.0 r/sReindexing customers:customer_deal [#########-------------------]   33.3% (2/6) 200.0 r/sReindexing customers:customer_deal [##############--------------]   50.0% (3/6) 300.0 r/sReindexing customers:customer_deal [############################]  100.0% (6/6) 375.0 r/s
+Finished customers:customer_deal: processed 6 row(s) across 5 partition(s)
+[5/68] Preparing customers:customer_activity...
+Reindexing vectors for customers:customer_activity (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing customers:customer_activity [----------------------------]   0.00% (0/11) 0.0 r/sReindexing customers:customer_activity [###-------------------------]   9.09% (1/11) 58.8 r/sReindexing customers:customer_activity [#####-----------------------]   18.2% (2/11) 117.6 r/sReindexing customers:customer_activity [##########------------------]   36.4% (4/11) 222.2 r/sReindexing customers:customer_activity [###############-------------]   54.5% (6/11) 333.3 r/sReindexing customers:customer_activity [############################]  100.0% (11/11) 343.8 r/s
+Finished customers:customer_activity: processed 11 row(s) across 5 partition(s)
+[6/68] Preparing customers:customer_todo_link...
+Reindexing vectors for customers:customer_todo_link (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished customers:customer_todo_link: processed 0 row(s) across 5 partition(s)
+[7/68] Preparing attachments:attachment_document_section...
+Reindexing vectors for attachments:attachment_document_section (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished attachments:attachment_document_section: processed 0 row(s) across 5 partition(s)
+[8/68] Preparing catalog:catalog_product...
+Reindexing vectors for catalog:catalog_product (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing catalog:catalog_product [----------------------------]   0.00% (0/4) 0.0 r/sReindexing catalog:catalog_product [#######---------------------]   25.0% (1/4) 50.0 r/sReindexing catalog:catalog_product [##############--------------]   50.0% (2/4) 100.0 r/sReindexing catalog:catalog_product [############################]  100.0% (4/4) 148.1 r/s
+Finished catalog:catalog_product: processed 4 row(s) across 5 partition(s)
+[9/68] Preparing catalog:catalog_service...
+Reindexing vectors for catalog:catalog_service (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished catalog:catalog_service: processed 0 row(s) across 5 partition(s)
+[10/68] Preparing catalog:catalog_product_variant...
+Reindexing vectors for catalog:catalog_product_variant (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing catalog:catalog_product_variant [----------------------------]   0.00% (0/6) 0.0 r/sReindexing catalog:catalog_product_variant [#####-----------------------]   16.7% (1/6) 142.9 r/sReindexing catalog:catalog_product_variant [#########-------------------]   33.3% (2/6) 250.0 r/sReindexing catalog:catalog_product_variant [###################---------]   66.7% (4/6) 400.0 r/sReindexing catalog:catalog_product_variant [############################]  100.0% (6/6) 600.0 r/s
+Finished catalog:catalog_product_variant: processed 6 row(s) across 5 partition(s)
+[11/68] Preparing catalog:catalog_product_category...
+Reindexing vectors for catalog:catalog_product_category (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing catalog:catalog_product_category [----------------------------]   0.00% (0/8) 0.0 r/sReindexing catalog:catalog_product_category [####------------------------]   12.5% (1/8) 58.8 r/sReindexing catalog:catalog_product_category [###########-----------------]   37.5% (3/8) 176.5 r/sReindexing catalog:catalog_product_category [##################----------]   62.5% (5/8) 263.2 r/sReindexing catalog:catalog_product_category [############################]  100.0% (8/8) 320.0 r/s
+Finished catalog:catalog_product_category: processed 8 row(s) across 5 partition(s)
+[12/68] Preparing catalog:catalog_offer...
+Reindexing vectors for catalog:catalog_offer (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing catalog:catalog_offer [----------------------------]   0.00% (0/4) 0.0 r/sReindexing catalog:catalog_offer [#######---------------------]   25.0% (1/4) 100.0 r/sReindexing catalog:catalog_offer [##############--------------]   50.0% (2/4) 200.0 r/sReindexing catalog:catalog_offer [############################]  100.0% (4/4) 333.3 r/s
+Finished catalog:catalog_offer: processed 4 row(s) across 5 partition(s)
+[13/68] Preparing catalog:catalog_product_tag...
+Reindexing vectors for catalog:catalog_product_tag (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished catalog:catalog_product_tag: processed 0 row(s) across 5 partition(s)
+[14/68] Preparing catalog:catalog_price_kind...
+Reindexing vectors for catalog:catalog_price_kind (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing catalog:catalog_price_kind [----------------------------]   0.00% (0/2) 0.0 r/sReindexing catalog:catalog_price_kind [##############--------------]   50.0% (1/2) 166.7 r/sReindexing catalog:catalog_price_kind [############################]  100.0% (2/2) 333.3 r/s
+Finished catalog:catalog_price_kind: processed 2 row(s) across 5 partition(s)
+[15/68] Preparing catalog:catalog_product_unit_conversion...
+Reindexing vectors for catalog:catalog_product_unit_conversion (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished catalog:catalog_product_unit_conversion: processed 0 row(s) across 5 partition(s)
+[16/68] Preparing catalog:catalog_option_schema_template...
+Reindexing vectors for catalog:catalog_option_schema_template (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished catalog:catalog_option_schema_template: processed 0 row(s) across 5 partition(s)
+[17/68] Preparing sales:sales_channel...
+Reindexing vectors for sales:sales_channel (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_channel [----------------------------]   0.00% (0/3) 0.0 r/sReindexing sales:sales_channel [#########-------------------]   33.3% (1/3) 166.7 r/sReindexing sales:sales_channel [############################]  100.0% (3/3) 375.0 r/s
+Finished sales:sales_channel: processed 3 row(s) across 5 partition(s)
+[18/68] Preparing sales:sales_order...
+Reindexing vectors for sales:sales_order (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_order [----------------------------]   0.00% (0/4) 0.0 r/sReindexing sales:sales_order [#######---------------------]   25.0% (1/4) 25.6 r/sReindexing sales:sales_order [##############--------------]   50.0% (2/4) 43.5 r/sReindexing sales:sales_order [############################]  100.0% (4/4) 51.9 r/s
+Finished sales:sales_order: processed 4 row(s) across 5 partition(s)
+[19/68] Preparing sales:sales_quote...
+Reindexing vectors for sales:sales_quote (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_quote [----------------------------]   0.00% (0/3) 0.0 r/sReindexing sales:sales_quote [#########-------------------]   33.3% (1/3) 20.8 r/sReindexing sales:sales_quote [###################---------]   66.7% (2/3) 40.0 r/sReindexing sales:sales_quote [############################]  100.0% (3/3) 57.7 r/s
+Finished sales:sales_quote: processed 3 row(s) across 5 partition(s)
+[20/68] Preparing sales:sales_order_line...
+Reindexing vectors for sales:sales_order_line (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_order_line [----------------------------]   0.00% (0/7) 0.0 r/sReindexing sales:sales_order_line [####------------------------]   14.3% (1/7) 111.1 r/sReindexing sales:sales_order_line [########--------------------]   28.6% (2/7) 222.2 r/sReindexing sales:sales_order_line [############----------------]   42.9% (3/7) 333.3 r/sReindexing sales:sales_order_line [################------------]   57.1% (4/7) 400.0 r/sReindexing sales:sales_order_line [############################]  100.0% (7/7) 538.5 r/s
+Finished sales:sales_order_line: processed 7 row(s) across 5 partition(s)
+[21/68] Preparing sales:sales_quote_line...
+Reindexing vectors for sales:sales_quote_line (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_quote_line [----------------------------]   0.00% (0/6) 0.0 r/sReindexing sales:sales_quote_line [#####-----------------------]   16.7% (1/6) 142.9 r/sReindexing sales:sales_quote_line [#########-------------------]   33.3% (2/6) 250.0 r/sReindexing sales:sales_quote_line [###################---------]   66.7% (4/6) 363.6 r/sReindexing sales:sales_quote_line [############################]  100.0% (6/6) 545.5 r/s
+Finished sales:sales_quote_line: processed 6 row(s) across 5 partition(s)
+[22/68] Preparing sales:sales_order_adjustment...
+Reindexing vectors for sales:sales_order_adjustment (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_order_adjustment [----------------------------]   0.00% (0/7) 0.0 r/sReindexing sales:sales_order_adjustment [####------------------------]   14.3% (1/7) 166.7 r/sReindexing sales:sales_order_adjustment [############----------------]   42.9% (3/7) 428.6 r/sReindexing sales:sales_order_adjustment [################------------]   57.1% (4/7) 571.4 r/sReindexing sales:sales_order_adjustment [############################]  100.0% (7/7) 875.0 r/s
+Finished sales:sales_order_adjustment: processed 7 row(s) across 5 partition(s)
+[23/68] Preparing sales:sales_quote_adjustment...
+Reindexing vectors for sales:sales_quote_adjustment (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_quote_adjustment [----------------------------]   0.00% (0/4) 0.0 r/sReindexing sales:sales_quote_adjustment [#######---------------------]   25.0% (1/4) 142.9 r/sReindexing sales:sales_quote_adjustment [##############--------------]   50.0% (2/4) 250.0 r/sReindexing sales:sales_quote_adjustment [############################]  100.0% (4/4) 500.0 r/s
+Finished sales:sales_quote_adjustment: processed 4 row(s) across 5 partition(s)
+[24/68] Preparing sales:sales_shipment...
+Reindexing vectors for sales:sales_shipment (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_shipment [----------------------------]   0.00% (0/4) 0.0 r/sReindexing sales:sales_shipment [##############--------------]   50.0% (2/4) 250.0 r/sReindexing sales:sales_shipment [############################]  100.0% (4/4) 400.0 r/s
+Finished sales:sales_shipment: processed 4 row(s) across 5 partition(s)
+[25/68] Preparing sales:sales_shipment_item...
+Reindexing vectors for sales:sales_shipment_item (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_shipment_item [----------------------------]   0.00% (0/6) 0.0 r/sReindexing sales:sales_shipment_item [#########-------------------]   33.3% (2/6) 500.0 r/sReindexing sales:sales_shipment_item [##############--------------]   50.0% (3/6) 750.0 r/sReindexing sales:sales_shipment_item [############################]  100.0% (6/6) 1000.0 r/s
+Finished sales:sales_shipment_item: processed 6 row(s) across 5 partition(s)
+[26/68] Preparing sales:sales_invoice...
+Reindexing vectors for sales:sales_invoice (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished sales:sales_invoice: processed 0 row(s) across 5 partition(s)
+[27/68] Preparing sales:sales_invoice_line...
+Reindexing vectors for sales:sales_invoice_line (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished sales:sales_invoice_line: processed 0 row(s) across 5 partition(s)
+[28/68] Preparing sales:sales_credit_memo...
+Reindexing vectors for sales:sales_credit_memo (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished sales:sales_credit_memo: processed 0 row(s) across 5 partition(s)
+[29/68] Preparing sales:sales_credit_memo_line...
+Reindexing vectors for sales:sales_credit_memo_line (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished sales:sales_credit_memo_line: processed 0 row(s) across 5 partition(s)
+[30/68] Preparing sales:sales_payment...
+Reindexing vectors for sales:sales_payment (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_payment [----------------------------]   0.00% (0/5) 0.0 r/sReindexing sales:sales_payment [######----------------------]   20.0% (1/5) 100.0 r/sReindexing sales:sales_payment [###########-----------------]   40.0% (2/5) 200.0 r/sReindexing sales:sales_payment [#################-----------]   60.0% (3/5) 300.0 r/sReindexing sales:sales_payment [############################]  100.0% (5/5) 500.0 r/s
+Finished sales:sales_payment: processed 5 row(s) across 5 partition(s)
+[31/68] Preparing sales:sales_payment_allocation...
+Reindexing vectors for sales:sales_payment_allocation (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_payment_allocation [----------------------------]   0.00% (0/5) 0.0 r/sReindexing sales:sales_payment_allocation [######----------------------]   20.0% (1/5) 200.0 r/sReindexing sales:sales_payment_allocation [###########-----------------]   40.0% (2/5) 333.3 r/sReindexing sales:sales_payment_allocation [#################-----------]   60.0% (3/5) 500.0 r/sReindexing sales:sales_payment_allocation [############################]  100.0% (5/5) 833.3 r/s
+Finished sales:sales_payment_allocation: processed 5 row(s) across 5 partition(s)
+[32/68] Preparing sales:sales_note...
+Reindexing vectors for sales:sales_note (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_note [----------------------------]   0.00% (0/10) 0.0 r/sReindexing sales:sales_note [###-------------------------]   10.0% (1/10) 111.1 r/sReindexing sales:sales_note [######----------------------]   20.0% (2/10) 222.2 r/sReindexing sales:sales_note [###########-----------------]   40.0% (4/10) 400.0 r/sReindexing sales:sales_note [#################-----------]   60.0% (6/10) 545.5 r/sReindexing sales:sales_note [############################]  100.0% (10/10) 714.3 r/s
+Finished sales:sales_note: processed 10 row(s) across 5 partition(s)
+[33/68] Preparing sales:sales_document_address...
+Reindexing vectors for sales:sales_document_address (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_document_address [----------------------------]   0.00% (0/14) 0.0 r/sReindexing sales:sales_document_address [####------------------------]   14.3% (2/14) 133.3 r/sReindexing sales:sales_document_address [######----------------------]   21.4% (3/14) 200.0 r/sReindexing sales:sales_document_address [############----------------]   42.9% (6/14) 333.3 r/sReindexing sales:sales_document_address [####################--------]   71.4% (10/14) 526.3 r/sReindexing sales:sales_document_address [############################]  100.0% (14/14) 636.4 r/s
+Finished sales:sales_document_address: processed 14 row(s) across 5 partition(s)
+[34/68] Preparing sales:sales_shipping_method...
+Reindexing vectors for sales:sales_shipping_method (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_shipping_method [----------------------------]   0.00% (0/2) 0.0 r/sReindexing sales:sales_shipping_method [##############--------------]   50.0% (1/2) 200.0 r/sReindexing sales:sales_shipping_method [############################]  100.0% (2/2) 333.3 r/s
+Finished sales:sales_shipping_method: processed 2 row(s) across 5 partition(s)
+[35/68] Preparing sales:sales_delivery_window...
+Reindexing vectors for sales:sales_delivery_window (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished sales:sales_delivery_window: processed 0 row(s) across 5 partition(s)
+[36/68] Preparing sales:sales_payment_method...
+Reindexing vectors for sales:sales_payment_method (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_payment_method [----------------------------]   0.00% (0/3) 0.0 r/sReindexing sales:sales_payment_method [#########-------------------]   33.3% (1/3) 200.0 r/sReindexing sales:sales_payment_method [############################]  100.0% (3/3) 428.6 r/s
+Finished sales:sales_payment_method: processed 3 row(s) across 5 partition(s)
+[37/68] Preparing sales:sales_tax_rate...
+Reindexing vectors for sales:sales_tax_rate (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing sales:sales_tax_rate [----------------------------]   0.00% (0/2) 0.0 r/sReindexing sales:sales_tax_rate [############################]  100.0% (2/2) 400.0 r/s
+Finished sales:sales_tax_rate: processed 2 row(s) across 5 partition(s)
+[38/68] Preparing sales:sales_document_tag...
+Reindexing vectors for sales:sales_document_tag (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished sales:sales_document_tag: processed 0 row(s) across 5 partition(s)
+[39/68] Preparing warranty_claims:warranty_claim...
+Reindexing vectors for warranty_claims:warranty_claim (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished warranty_claims:warranty_claim: processed 0 row(s) across 5 partition(s)
+[40/68] Preparing wms:warehouse...
+Reindexing vectors for wms:warehouse (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished wms:warehouse: processed 0 row(s) across 5 partition(s)
+[41/68] Preparing wms:warehouse_location...
+Reindexing vectors for wms:warehouse_location (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished wms:warehouse_location: processed 0 row(s) across 5 partition(s)
+[42/68] Preparing wms:product_inventory_profile...
+Reindexing vectors for wms:product_inventory_profile (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished wms:product_inventory_profile: processed 0 row(s) across 5 partition(s)
+[43/68] Preparing wms:inventory_lot...
+Reindexing vectors for wms:inventory_lot (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished wms:inventory_lot: processed 0 row(s) across 5 partition(s)
+[44/68] Preparing wms:asn...
+Reindexing vectors for wms:asn (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished wms:asn: processed 0 row(s) across 5 partition(s)
+[45/68] Preparing wms:putaway_task...
+Reindexing vectors for wms:putaway_task (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished wms:putaway_task: processed 0 row(s) across 5 partition(s)
+[46/68] Preparing ecommerce:ecommerce_store...
+Reindexing vectors for ecommerce:ecommerce_store (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing ecommerce:ecommerce_store [----------------------------]   0.00% (0/1) 0.0 r/sReindexing ecommerce:ecommerce_store [############################]  100.0% (1/1) 200.0 r/s
+Finished ecommerce:ecommerce_store: processed 1 row(s) across 5 partition(s)
+[47/68] Preparing planner:planner_availability_rule_set...
+Reindexing vectors for planner:planner_availability_rule_set (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing planner:planner_availability_rule_set [----------------------------]   0.00% (0/2) 0.0 r/sReindexing planner:planner_availability_rule_set [############################]  100.0% (2/2) 250.0 r/s
+Finished planner:planner_availability_rule_set: processed 2 row(s) across 5 partition(s)
+[48/68] Preparing resources:resources_resource...
+Reindexing vectors for resources:resources_resource (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing resources:resources_resource [----------------------------]   0.00% (0/8) 0.0 r/sReindexing resources:resources_resource [####------------------------]   12.5% (1/8) 100.0 r/sReindexing resources:resources_resource [#######---------------------]   25.0% (2/8) 200.0 r/sReindexing resources:resources_resource [##############--------------]   50.0% (4/8) 307.7 r/sReindexing resources:resources_resource [#####################-------]   75.0% (6/8) 428.6 r/sReindexing resources:resources_resource [############################]  100.0% (8/8) 571.4 r/s
+Finished resources:resources_resource: processed 8 row(s) across 5 partition(s)
+[49/68] Preparing resources:resources_resource_type...
+Reindexing vectors for resources:resources_resource_type (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing resources:resources_resource_type [----------------------------]   0.00% (0/4) 0.0 r/sReindexing resources:resources_resource_type [#######---------------------]   25.0% (1/4) 142.9 r/sReindexing resources:resources_resource_type [##############--------------]   50.0% (2/4) 285.7 r/sReindexing resources:resources_resource_type [############################]  100.0% (4/4) 363.6 r/s
+Finished resources:resources_resource_type: processed 4 row(s) across 5 partition(s)
+[50/68] Preparing staff:staff_team...
+Reindexing vectors for staff:staff_team (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing staff:staff_team [----------------------------]   0.00% (0/3) 0.0 r/sReindexing staff:staff_team [#########-------------------]   33.3% (1/3) 142.9 r/sReindexing staff:staff_team [###################---------]   66.7% (2/3) 285.7 r/sReindexing staff:staff_team [############################]  100.0% (3/3) 428.6 r/s
+Finished staff:staff_team: processed 3 row(s) across 5 partition(s)
+[51/68] Preparing staff:staff_team_member...
+Reindexing vectors for staff:staff_team_member (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing staff:staff_team_member [----------------------------]   0.00% (0/5) 0.0 r/sReindexing staff:staff_team_member [######----------------------]   20.0% (1/5) 90.9 r/sReindexing staff:staff_team_member [#################-----------]   60.0% (3/5) 200.0 r/sReindexing staff:staff_team_member [############################]  100.0% (5/5) 312.5 r/s
+Finished staff:staff_team_member: processed 5 row(s) across 5 partition(s)
+[52/68] Preparing staff:staff_team_role...
+Reindexing vectors for staff:staff_team_role (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing staff:staff_team_role [----------------------------]   0.00% (0/5) 0.0 r/sReindexing staff:staff_team_role [######----------------------]   20.0% (1/5) 125.0 r/sReindexing staff:staff_team_role [###########-----------------]   40.0% (2/5) 250.0 r/sReindexing staff:staff_team_role [#################-----------]   60.0% (3/5) 375.0 r/sReindexing staff:staff_team_role [############################]  100.0% (5/5) 500.0 r/s
+Finished staff:staff_team_role: processed 5 row(s) across 5 partition(s)
+[53/68] Preparing staff:staff_time_project...
+Reindexing vectors for staff:staff_time_project (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing staff:staff_time_project [----------------------------]   0.00% (0/5) 0.0 r/sReindexing staff:staff_time_project [######----------------------]   20.0% (1/5) 76.9 r/sReindexing staff:staff_time_project [###########-----------------]   40.0% (2/5) 142.9 r/sReindexing staff:staff_time_project [############################]  100.0% (5/5) 277.8 r/s
+Finished staff:staff_time_project: processed 5 row(s) across 5 partition(s)
+[54/68] Preparing staff:staff_time_task...
+Reindexing vectors for staff:staff_time_task (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing staff:staff_time_task [----------------------------]   0.00% (0/27) 0.0 r/sReindexing staff:staff_time_task [##--------------------------]   7.41% (2/27) 111.1 r/sReindexing staff:staff_time_task [######----------------------]   22.2% (6/27) 300.0 r/sReindexing staff:staff_time_task [############----------------]   44.4% (12/27) 461.5 r/sReindexing staff:staff_time_task [####################--------]   70.4% (19/27) 558.8 r/sReindexing staff:staff_time_task [############################]  100.0% (27/27) 750.0 r/s
+Finished staff:staff_time_task: processed 27 row(s) across 5 partition(s)
+[55/68] Preparing staff:staff_time_report...
+Reindexing vectors for staff:staff_time_report (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing staff:staff_time_report [----------------------------]   0.00% (0/2) 0.0 r/sReindexing staff:staff_time_report [##############--------------]   50.0% (1/2) 125.0 r/sReindexing staff:staff_time_report [############################]  100.0% (2/2) 250.0 r/s
+Finished staff:staff_time_report: processed 2 row(s) across 5 partition(s)
+[56/68] Preparing staff:staff_time_tag...
+Reindexing vectors for staff:staff_time_tag (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing staff:staff_time_tag [----------------------------]   0.00% (0/5) 0.0 r/sReindexing staff:staff_time_tag [######----------------------]   20.0% (1/5) 166.7 r/sReindexing staff:staff_time_tag [#################-----------]   60.0% (3/5) 500.0 r/sReindexing staff:staff_time_tag [############################]  100.0% (5/5) 714.3 r/s
+Finished staff:staff_time_tag: processed 5 row(s) across 5 partition(s)
+[57/68] Preparing staff:staff_time_entry...
+Reindexing vectors for staff:staff_time_entry (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing staff:staff_time_entry [----------------------------]   0.00% (0/519) 0.0 r/sReindexing staff:staff_time_entry [#####-----------------------]   17.7% (92/519) 442.3 r/sReindexing staff:staff_time_entry [###########-----------------]   37.6% (195/519) 755.8 r/sReindexing staff:staff_time_entry [################------------]   57.0% (296/519) 1108.6 r/sReindexing staff:staff_time_entry [######################------]   78.8% (409/519) 1430.1 r/sReindexing staff:staff_time_entry [############################]  100.0% (519/519) 1741.6 r/s
+Finished staff:staff_time_entry: processed 519 row(s) across 5 partition(s)
+[58/68] Preparing messages:message...
+Reindexing vectors for messages:message (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished messages:message: processed 0 row(s) across 5 partition(s)
+[59/68] Preparing inbox_ops:inbox_proposal...
+Reindexing vectors for inbox_ops:inbox_proposal (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished inbox_ops:inbox_proposal: processed 0 row(s) across 5 partition(s)
+[60/68] Preparing checkout:checkout_link...
+Reindexing vectors for checkout:checkout_link (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing checkout:checkout_link [----------------------------]   0.00% (0/3) 0.0 r/sReindexing checkout:checkout_link [#########-------------------]   33.3% (1/3) 34.5 r/sReindexing checkout:checkout_link [############################]  100.0% (3/3) 73.2 r/s
+Finished checkout:checkout_link: processed 3 row(s) across 5 partition(s)
+[61/68] Preparing checkout:checkout_link_template...
+Reindexing vectors for checkout:checkout_link_template (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing checkout:checkout_link_template [----------------------------]   0.00% (0/3) 0.0 r/sReindexing checkout:checkout_link_template [#########-------------------]   33.3% (1/3) 38.5 r/sReindexing checkout:checkout_link_template [###################---------]   66.7% (2/3) 64.5 r/sReindexing checkout:checkout_link_template [############################]  100.0% (3/3) 96.8 r/s
+Finished checkout:checkout_link_template: processed 3 row(s) across 5 partition(s)
+[62/68] Preparing checkout:checkout_transaction...
+Reindexing vectors for checkout:checkout_transaction (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished checkout:checkout_transaction: processed 0 row(s) across 5 partition(s)
+[63/68] Preparing eudr:eudr_due_diligence_statement...
+Reindexing vectors for eudr:eudr_due_diligence_statement (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished eudr:eudr_due_diligence_statement: processed 0 row(s) across 5 partition(s)
+[64/68] Preparing eudr:eudr_plot...
+Reindexing vectors for eudr:eudr_plot (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished eudr:eudr_plot: processed 0 row(s) across 5 partition(s)
+[65/68] Preparing eudr:eudr_evidence_submission...
+Reindexing vectors for eudr:eudr_evidence_submission (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished eudr:eudr_evidence_submission: processed 0 row(s) across 5 partition(s)
+[66/68] Preparing customer_accounts:customer_user...
+Reindexing vectors for customer_accounts:customer_user (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Finished customer_accounts:customer_user: processed 0 row(s) across 5 partition(s)
+[67/68] Preparing customer_accounts:customer_role...
+Reindexing vectors for customer_accounts:customer_role (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing customer_accounts:customer_role [----------------------------]   0.00% (0/3) 0.0 r/sReindexing customer_accounts:customer_role [#########-------------------]   33.3% (1/3) 166.7 r/sReindexing customer_accounts:customer_role [###################---------]   66.7% (2/3) 285.7 r/sReindexing customer_accounts:customer_role [############################]  100.0% (3/3) 428.6 r/s
+Finished customer_accounts:customer_role: processed 3 row(s) across 5 partition(s)
+[68/68] Preparing example:todo...
+Reindexing vectors for example:todo (tenant=1a0332b3-e1dd-4efd-9e08-5a046fc3ab03, org=332dba36-1142-4148-8cf1-6fa07fe70338)
+Reindexing example:todo [----------------------------]   0.00% (0/6) 0.0 r/sReindexing example:todo [#####-----------------------]   16.7% (1/6) 250.0 r/sReindexing example:todo [#########-------------------]   33.3% (2/6) 400.0 r/sReindexing example:todo [###################---------]   66.7% (4/6) 666.7 r/sReindexing example:todo [############################]  100.0% (6/6) 1000.0 r/s
+Finished example:todo: processed 6 row(s) across 5 partition(s)
+Vector reindex completed. Total processed rows: 742
+✅ Search indexes built
+
+🔍 Rebuilding query indexes...
+[1/325] Reindexing ai_assistant:ai_agent_mutation_policy_override (forced) in 5 partition(s)...
+  -> ai_assistant:ai_agent_mutation_policy_override complete: processed 0 row(s) across 5 partition(s)
+[2/325] Reindexing ai_assistant:ai_agent_prompt_override (forced) in 5 partition(s)...
+  -> ai_assistant:ai_agent_prompt_override complete: processed 0 row(s) across 5 partition(s)
+[3/325] Reindexing ai_assistant:ai_agent_run (forced) in 5 partition(s)...
+  -> ai_assistant:ai_agent_run complete: processed 0 row(s) across 5 partition(s)
+[4/325] Reindexing ai_assistant:ai_agent_run_step (forced) in 5 partition(s)...
+  -> ai_assistant:ai_agent_run_step complete: processed 0 row(s) across 5 partition(s)
+[5/325] Reindexing ai_assistant:ai_agent_run_tool_call (forced) in 5 partition(s)...
+  -> ai_assistant:ai_agent_run_tool_call complete: processed 0 row(s) across 5 partition(s)
+[6/325] Reindexing ai_assistant:ai_agent_runtime_override (forced) in 5 partition(s)...
+  -> ai_assistant:ai_agent_runtime_override complete: processed 0 row(s) across 5 partition(s)
+[7/325] Reindexing ai_assistant:ai_chat_conversation (forced) in 5 partition(s)...
+  -> ai_assistant:ai_chat_conversation complete: processed 0 row(s) across 5 partition(s)
+[8/325] Reindexing ai_assistant:ai_chat_conversation_participant (forced) in 5 partition(s)...
+  -> ai_assistant:ai_chat_conversation_participant complete: processed 0 row(s) across 5 partition(s)
+[9/325] Reindexing ai_assistant:ai_chat_message (forced) in 5 partition(s)...
+  -> ai_assistant:ai_chat_message complete: processed 0 row(s) across 5 partition(s)
+[10/325] Reindexing ai_assistant:ai_moderation_flag (forced) in 5 partition(s)...
+  -> ai_assistant:ai_moderation_flag complete: processed 0 row(s) across 5 partition(s)
+[11/325] Reindexing ai_assistant:ai_pending_action (forced) in 5 partition(s)...
+  -> ai_assistant:ai_pending_action complete: processed 0 row(s) across 5 partition(s)
+[12/325] Reindexing ai_assistant:ai_tenant_model_allowlist (forced) in 5 partition(s)...
+  -> ai_assistant:ai_tenant_model_allowlist complete: processed 0 row(s) across 5 partition(s)
+[13/325] Reindexing ai_assistant:ai_token_usage_daily (forced) in 5 partition(s)...
+  -> ai_assistant:ai_token_usage_daily complete: processed 0 row(s) across 5 partition(s)
+[14/325] Reindexing ai_assistant:ai_token_usage_event (forced) in 5 partition(s)...
+  -> ai_assistant:ai_token_usage_event complete: processed 0 row(s) across 5 partition(s)
+[15/325] Reindexing api_keys:api_key (forced) in 5 partition(s)...
+  -> api_keys:api_key complete: processed 0 row(s) across 5 partition(s)
+[16/325] Reindexing assisted_selling:assisted_selling_store_settings (forced) in 5 partition(s)...
+  -> assisted_selling:assisted_selling_store_settings complete: processed 0 row(s) across 5 partition(s)
+[17/325] Reindexing attachments:attachment (forced) in 5 partition(s)...
+Reindexing attachments:attachment [----------------------------]   0.00% (0/12) 0.0 r/sReindexing attachments:attachment [##--------------------------]   8.33% (1/12) 62.5 r/sReindexing attachments:attachment [#####-----------------------]   16.7% (2/12) 117.6 r/sReindexing attachments:attachment [############----------------]   41.7% (5/12) 178.6 r/sReindexing attachments:attachment [###################---------]   66.7% (8/12) 285.7 r/sReindexing attachments:attachment [############################]  100.0% (12/12) 352.9 r/s
+  -> attachments:attachment complete: processed 12 row(s) across 5 partition(s)
+[18/325] Reindexing attachments:attachment_document_extraction (forced) in 5 partition(s)...
+  -> attachments:attachment_document_extraction complete: processed 0 row(s) across 5 partition(s)
+[19/325] Reindexing attachments:attachment_document_section (forced) in 5 partition(s)...
+  -> attachments:attachment_document_section complete: processed 0 row(s) across 5 partition(s)
+[20/325] Reindexing attachments:attachment_partition (forced) in 5 partition(s)...
+  -> attachments:attachment_partition complete: processed 0 row(s) across 5 partition(s)
+[21/325] Reindexing attachments:attachment_quota_reservation (forced) in 5 partition(s)...
+  -> attachments:attachment_quota_reservation complete: processed 0 row(s) across 5 partition(s)
+[22/325] Reindexing audit_logs:access_log (forced) in 5 partition(s)...
+  -> audit_logs:access_log complete: processed 0 row(s) across 5 partition(s)
+[23/325] Reindexing audit_logs:action_log (forced) in 5 partition(s)...
+  -> audit_logs:action_log complete: processed 0 row(s) across 5 partition(s)
+[24/325] Purging existing index rows for auth:app_initialization...
+[24/325] Skipping auth:app_initialization: its table has no tenant_id column, so it is not tenant-scoped
+[25/325] Purging existing index rows for auth:password_reset...
+[25/325] Skipping auth:password_reset: its table has no tenant_id column, so it is not tenant-scoped
+[26/325] Reindexing auth:role (forced) in 5 partition(s)...
+Reindexing auth:role [----------------------------]   0.00% (0/5) 0.0 r/sReindexing auth:role [######----------------------]   20.0% (1/5) 166.7 r/sReindexing auth:role [######################------]   80.0% (4/5) 666.7 r/sReindexing auth:role [############################]  100.0% (5/5) 833.3 r/s
+  -> auth:role complete: processed 5 row(s) across 5 partition(s)
+[27/325] Reindexing auth:role_acl (forced) in 5 partition(s)...
+Reindexing auth:role_acl [----------------------------]   0.00% (0/5) 0.0 r/sReindexing auth:role_acl [######----------------------]   20.0% (1/5) 62.5 r/sReindexing auth:role_acl [#################-----------]   60.0% (3/5) 83.3 r/sReindexing auth:role_acl [############################]  100.0% (5/5) 106.4 r/s
+  -> auth:role_acl complete: processed 5 row(s) across 5 partition(s)
+[28/325] Reindexing auth:role_sidebar_preference (forced) in 5 partition(s)...
+  -> auth:role_sidebar_preference complete: processed 0 row(s) across 5 partition(s)
+[29/325] Purging existing index rows for auth:session...
+[29/325] Skipping auth:session: its table has no tenant_id column, so it is not tenant-scoped
+[30/325] Reindexing auth:sidebar_variant (forced) in 5 partition(s)...
+  -> auth:sidebar_variant complete: processed 0 row(s) across 5 partition(s)
+[31/325] Reindexing auth:user (forced) in 5 partition(s)...
+Reindexing auth:user [----------------------------]   0.00% (0/3) 0.0 r/sReindexing auth:user [#########-------------------]   33.3% (1/3) 200.0 r/sReindexing auth:user [############################]  100.0% (3/3) 600.0 r/s
+  -> auth:user complete: processed 3 row(s) across 5 partition(s)
+[32/325] Reindexing auth:user_acl (forced) in 5 partition(s)...
+  -> auth:user_acl complete: processed 0 row(s) across 5 partition(s)
+[33/325] Reindexing auth:user_consent (forced) in 5 partition(s)...
+  -> auth:user_consent complete: processed 0 row(s) across 5 partition(s)
+[34/325] Purging existing index rows for auth:user_role...
+[34/325] Skipping auth:user_role: its table has no tenant_id column, so it is not tenant-scoped
+[35/325] Reindexing auth:user_sidebar_preference (forced) in 5 partition(s)...
+  -> auth:user_sidebar_preference complete: processed 0 row(s) across 5 partition(s)
+[36/325] Reindexing availability:availability_policy (forced) in 5 partition(s)...
+  -> availability:availability_policy complete: processed 0 row(s) across 5 partition(s)
+[37/325] Reindexing business_rules:business_rule (forced) in 5 partition(s)...
+Reindexing business_rules:business_rule [----------------------------]   0.00% (0/8) 0.0 r/sReindexing business_rules:business_rule [####------------------------]   12.5% (1/8) 100.0 r/sReindexing business_rules:business_rule [###########-----------------]   37.5% (3/8) 272.7 r/sReindexing business_rules:business_rule [##################----------]   62.5% (5/8) 384.6 r/sReindexing business_rules:business_rule [############################]  100.0% (8/8) 533.3 r/s
+  -> business_rules:business_rule complete: processed 8 row(s) across 5 partition(s)
+[38/325] Reindexing business_rules:rule_execution_log (forced) in 5 partition(s)...
+  -> business_rules:rule_execution_log complete: processed 0 row(s) across 5 partition(s)
+[39/325] Reindexing business_rules:rule_set (forced) in 5 partition(s)...
+  -> business_rules:rule_set complete: processed 0 row(s) across 5 partition(s)
+[40/325] Reindexing business_rules:rule_set_member (forced) in 5 partition(s)...
+  -> business_rules:rule_set_member complete: processed 0 row(s) across 5 partition(s)
+[41/325] Reindexing cart:cart (forced) in 5 partition(s)...
+  -> cart:cart complete: processed 0 row(s) across 5 partition(s)
+[42/325] Reindexing cart:cart_idempotency_key (forced) in 5 partition(s)...
+  -> cart:cart_idempotency_key complete: processed 0 row(s) across 5 partition(s)
+[43/325] Reindexing cart:cart_line (forced) in 5 partition(s)...
+  -> cart:cart_line complete: processed 0 row(s) across 5 partition(s)
+[44/325] Reindexing cart:cart_merge_log (forced) in 5 partition(s)...
+  -> cart:cart_merge_log complete: processed 0 row(s) across 5 partition(s)
+[45/325] Reindexing cart:cart_promotion_application (forced) in 5 partition(s)...
+  -> cart:cart_promotion_application complete: processed 0 row(s) across 5 partition(s)
+[46/325] Reindexing catalog:catalog_offer (forced) in 5 partition(s)...
+Reindexing catalog:catalog_offer [----------------------------]   0.00% (0/4) 0.0 r/sReindexing catalog:catalog_offer [#######---------------------]   25.0% (1/4) 142.9 r/sReindexing catalog:catalog_offer [##############--------------]   50.0% (2/4) 285.7 r/sReindexing catalog:catalog_offer [############################]  100.0% (4/4) 500.0 r/s
+  -> catalog:catalog_offer complete: processed 4 row(s) across 5 partition(s)
+[47/325] Reindexing catalog:catalog_option_schema_template (forced) in 5 partition(s)...
+  -> catalog:catalog_option_schema_template complete: processed 0 row(s) across 5 partition(s)
+[48/325] Reindexing catalog:catalog_price_history_entry (forced) in 5 partition(s)...
+  -> catalog:catalog_price_history_entry complete: processed 0 row(s) across 5 partition(s)
+[49/325] Reindexing catalog:catalog_price_kind (forced) in 5 partition(s)...
+Reindexing catalog:catalog_price_kind [----------------------------]   0.00% (0/2) 0.0 r/sReindexing catalog:catalog_price_kind [##############--------------]   50.0% (1/2) 333.3 r/sReindexing catalog:catalog_price_kind [############################]  100.0% (2/2) 666.7 r/s
+  -> catalog:catalog_price_kind complete: processed 2 row(s) across 5 partition(s)
+[50/325] Reindexing catalog:catalog_product (forced) in 5 partition(s)...
+Reindexing catalog:catalog_product [----------------------------]   0.00% (0/4) 0.0 r/sReindexing catalog:catalog_product [#######---------------------]   25.0% (1/4) 100.0 r/sReindexing catalog:catalog_product [##############--------------]   50.0% (2/4) 200.0 r/sReindexing catalog:catalog_product [############################]  100.0% (4/4) 363.6 r/s
+  -> catalog:catalog_product complete: processed 4 row(s) across 5 partition(s)
+[51/325] Reindexing catalog:catalog_product_category (forced) in 5 partition(s)...
+Reindexing catalog:catalog_product_category [----------------------------]   0.00% (0/8) 0.0 r/sReindexing catalog:catalog_product_category [####------------------------]   12.5% (1/8) 200.0 r/sReindexing catalog:catalog_product_category [###########-----------------]   37.5% (3/8) 500.0 r/sReindexing catalog:catalog_product_category [##################----------]   62.5% (5/8) 714.3 r/sReindexing catalog:catalog_product_category [############################]  100.0% (8/8) 888.9 r/s
+  -> catalog:catalog_product_category complete: processed 8 row(s) across 5 partition(s)
+[52/325] Reindexing catalog:catalog_product_category_assignment (forced) in 5 partition(s)...
+Reindexing catalog:catalog_product_category_assignment [----------------------------]   0.00% (0/4) 0.0 r/sReindexing catalog:catalog_product_category_assignment [#######---------------------]   25.0% (1/4) 333.3 r/sReindexing catalog:catalog_product_category_assignment [##############--------------]   50.0% (2/4) 666.7 r/sReindexing catalog:catalog_product_category_assignment [############################]  100.0% (4/4) 1333.3 r/s
+  -> catalog:catalog_product_category_assignment complete: processed 4 row(s) across 5 partition(s)
+[53/325] Reindexing catalog:catalog_product_category_suggestion (forced) in 5 partition(s)...
+  -> catalog:catalog_product_category_suggestion complete: processed 0 row(s) across 5 partition(s)
+[54/325] Reindexing catalog:catalog_product_price (forced) in 5 partition(s)...
+Reindexing catalog:catalog_product_price [----------------------------]   0.00% (0/12) 0.0 r/sReindexing catalog:catalog_product_price [##--------------------------]   8.33% (1/12) 166.7 r/sReindexing catalog:catalog_product_price [#######---------------------]   25.0% (3/12) 428.6 r/sReindexing catalog:catalog_product_price [##############--------------]   50.0% (6/12) 750.0 r/sReindexing catalog:catalog_product_price [#####################-------]   75.0% (9/12) 1125.0 r/sReindexing catalog:catalog_product_price [############################]  100.0% (12/12) 1333.3 r/s
+  -> catalog:catalog_product_price complete: processed 12 row(s) across 5 partition(s)
+[55/325] Reindexing catalog:catalog_product_tag (forced) in 5 partition(s)...
+  -> catalog:catalog_product_tag complete: processed 0 row(s) across 5 partition(s)
+[56/325] Reindexing catalog:catalog_product_tag_assignment (forced) in 5 partition(s)...
+  -> catalog:catalog_product_tag_assignment complete: processed 0 row(s) across 5 partition(s)
+[57/325] Reindexing catalog:catalog_product_unit_conversion (forced) in 5 partition(s)...
+  -> catalog:catalog_product_unit_conversion complete: processed 0 row(s) across 5 partition(s)
+[58/325] Reindexing catalog:catalog_product_variant (forced) in 5 partition(s)...
+Reindexing catalog:catalog_product_variant [----------------------------]   0.00% (0/6) 0.0 r/sReindexing catalog:catalog_product_variant [#####-----------------------]   16.7% (1/6) 250.0 r/sReindexing catalog:catalog_product_variant [#########-------------------]   33.3% (2/6) 500.0 r/sReindexing catalog:catalog_product_variant [###################---------]   66.7% (4/6) 800.0 r/sReindexing catalog:catalog_product_variant [############################]  100.0% (6/6) 1200.0 r/s
+  -> catalog:catalog_product_variant complete: processed 6 row(s) across 5 partition(s)
+[59/325] Reindexing catalog:catalog_product_variant_relation (forced) in 5 partition(s)...
+  -> catalog:catalog_product_variant_relation complete: processed 0 row(s) across 5 partition(s)
+[60/325] Reindexing catalog:catalog_service (forced) in 5 partition(s)...
+  -> catalog:catalog_service complete: processed 0 row(s) across 5 partition(s)
+[61/325] Reindexing catalog:catalog_service_media (forced) in 5 partition(s)...
+  -> catalog:catalog_service_media complete: processed 0 row(s) across 5 partition(s)
+[62/325] Reindexing catalog:catalog_service_work_requirement (forced) in 5 partition(s)...
+  -> catalog:catalog_service_work_requirement complete: processed 0 row(s) across 5 partition(s)
+[63/325] Reindexing checkout:checkout_link (forced) in 5 partition(s)...
+Reindexing checkout:checkout_link [----------------------------]   0.00% (0/3) 0.0 r/sReindexing checkout:checkout_link [#########-------------------]   33.3% (1/3) 111.1 r/sReindexing checkout:checkout_link [############################]  100.0% (3/3) 230.8 r/s
+  -> checkout:checkout_link complete: processed 3 row(s) across 5 partition(s)
+[64/325] Reindexing checkout:checkout_link_template (forced) in 5 partition(s)...
+Reindexing checkout:checkout_link_template [----------------------------]   0.00% (0/3) 0.0 r/sReindexing checkout:checkout_link_template [#########-------------------]   33.3% (1/3) 100.0 r/sReindexing checkout:checkout_link_template [###################---------]   66.7% (2/3) 181.8 r/sReindexing checkout:checkout_link_template [############################]  100.0% (3/3) 250.0 r/s
+  -> checkout:checkout_link_template complete: processed 3 row(s) across 5 partition(s)
+[65/325] Reindexing checkout:checkout_transaction (forced) in 5 partition(s)...
+  -> checkout:checkout_transaction complete: processed 0 row(s) across 5 partition(s)
+[66/325] Reindexing communication_channels:channel_ingest_dead_letter (forced) in 5 partition(s)...
+  -> communication_channels:channel_ingest_dead_letter complete: processed 0 row(s) across 5 partition(s)
+[67/325] Reindexing communication_channels:channel_thread_mapping (forced) in 5 partition(s)...
+  -> communication_channels:channel_thread_mapping complete: processed 0 row(s) across 5 partition(s)
+[68/325] Reindexing communication_channels:channel_thread_token (forced) in 5 partition(s)...
+  -> communication_channels:channel_thread_token complete: processed 0 row(s) across 5 partition(s)
+[69/325] Reindexing communication_channels:communication_channel (forced) in 5 partition(s)...
+  -> communication_channels:communication_channel complete: processed 0 row(s) across 5 partition(s)
+[70/325] Purging existing index rows for communication_channels:communication_channel_folder_cursor...
+[70/325] Skipping communication_channels:communication_channel_folder_cursor: its table has no tenant_id column, so it is not tenant-scoped
+[71/325] Reindexing communication_channels:external_conversation (forced) in 5 partition(s)...
+  -> communication_channels:external_conversation complete: processed 0 row(s) across 5 partition(s)
+[72/325] Reindexing communication_channels:external_message (forced) in 5 partition(s)...
+  -> communication_channels:external_message complete: processed 0 row(s) across 5 partition(s)
+[73/325] Reindexing communication_channels:message_channel_link (forced) in 5 partition(s)...
+  -> communication_channels:message_channel_link complete: processed 0 row(s) across 5 partition(s)
+[74/325] Reindexing communication_channels:message_reaction (forced) in 5 partition(s)...
+  -> communication_channels:message_reaction complete: processed 0 row(s) across 5 partition(s)
+[75/325] Reindexing communication_channels:system_email_delivery (forced) in 5 partition(s)...
+  -> communication_channels:system_email_delivery complete: processed 0 row(s) across 5 partition(s)
+[76/325] Reindexing configs:module_config (forced) in 5 partition(s)...
+  -> configs:module_config complete: processed 0 row(s) across 5 partition(s)
+[77/325] Reindexing currencies:currency (forced) in 5 partition(s)...
+Reindexing currencies:currency [----------------------------]   0.00% (0/10) 0.0 r/sReindexing currencies:currency [###-------------------------]   10.0% (1/10) 200.0 r/sReindexing currencies:currency [########--------------------]   30.0% (3/10) 600.0 r/sReindexing currencies:currency [##############--------------]   50.0% (5/10) 1000.0 r/sReindexing currencies:currency [############################]  100.0% (10/10) 1428.6 r/s
+  -> currencies:currency complete: processed 10 row(s) across 5 partition(s)
+[78/325] Reindexing currencies:currency_fetch_config (forced) in 5 partition(s)...
+  -> currencies:currency_fetch_config complete: processed 0 row(s) across 5 partition(s)
+[79/325] Reindexing currencies:exchange_rate (forced) in 5 partition(s)...
+  -> currencies:exchange_rate complete: processed 0 row(s) across 5 partition(s)
+[80/325] Reindexing customer_accounts:customer_role (forced) in 5 partition(s)...
+Reindexing customer_accounts:customer_role [----------------------------]   0.00% (0/3) 0.0 r/sReindexing customer_accounts:customer_role [#########-------------------]   33.3% (1/3) 333.3 r/sReindexing customer_accounts:customer_role [###################---------]   66.7% (2/3) 666.7 r/sReindexing customer_accounts:customer_role [############################]  100.0% (3/3) 1000.0 r/s
+  -> customer_accounts:customer_role complete: processed 3 row(s) across 5 partition(s)
+[81/325] Reindexing customer_accounts:customer_role_acl (forced) in 5 partition(s)...
+Reindexing customer_accounts:customer_role_acl [----------------------------]   0.00% (0/3) 0.0 r/sReindexing customer_accounts:customer_role_acl [#########-------------------]   33.3% (1/3) 166.7 r/sReindexing customer_accounts:customer_role_acl [###################---------]   66.7% (2/3) 285.7 r/sReindexing customer_accounts:customer_role_acl [############################]  100.0% (3/3) 428.6 r/s
+  -> customer_accounts:customer_role_acl complete: processed 3 row(s) across 5 partition(s)
+[82/325] Reindexing customer_accounts:customer_user (forced) in 5 partition(s)...
+  -> customer_accounts:customer_user complete: processed 0 row(s) across 5 partition(s)
+[83/325] Reindexing customer_accounts:customer_user_acl (forced) in 5 partition(s)...
+  -> customer_accounts:customer_user_acl complete: processed 0 row(s) across 5 partition(s)
+[84/325] Purging existing index rows for customer_accounts:customer_user_email_verification...
+[84/325] Skipping customer_accounts:customer_user_email_verification: its table has no tenant_id column, so it is not tenant-scoped
+[85/325] Reindexing customer_accounts:customer_user_invitation (forced) in 5 partition(s)...
+  -> customer_accounts:customer_user_invitation complete: processed 0 row(s) across 5 partition(s)
+[86/325] Purging existing index rows for customer_accounts:customer_user_password_reset...
+[86/325] Skipping customer_accounts:customer_user_password_reset: its table has no tenant_id column, so it is not tenant-scoped
+[87/325] Purging existing index rows for customer_accounts:customer_user_role...
+[87/325] Skipping customer_accounts:customer_user_role: its table has no tenant_id column, so it is not tenant-scoped
+[88/325] Purging existing index rows for customer_accounts:customer_user_session...
+[88/325] Skipping customer_accounts:customer_user_session: its table has no tenant_id column, so it is not tenant-scoped
+[89/325] Reindexing customer_accounts:domain_mapping (forced) in 5 partition(s)...
+  -> customer_accounts:domain_mapping complete: processed 0 row(s) across 5 partition(s)
+[90/325] Reindexing customer_groups:customer_group (forced) in 5 partition(s)...
+  -> customer_groups:customer_group complete: processed 0 row(s) across 5 partition(s)
+[91/325] Reindexing customer_groups:customer_group_membership (forced) in 5 partition(s)...
+  -> customer_groups:customer_group_membership complete: processed 0 row(s) across 5 partition(s)
+[92/325] Reindexing customer_groups:customer_group_terms (forced) in 5 partition(s)...
+  -> customer_groups:customer_group_terms complete: processed 0 row(s) across 5 partition(s)
+[93/325] Reindexing customers:customer_activity (forced) in 5 partition(s)...
+Reindexing customers:customer_activity [----------------------------]   0.00% (0/11) 0.0 r/sReindexing customers:customer_activity [###-------------------------]   9.09% (1/11) 250.0 r/sReindexing customers:customer_activity [#####-----------------------]   18.2% (2/11) 400.0 r/sReindexing customers:customer_activity [##########------------------]   36.4% (4/11) 571.4 r/sReindexing customers:customer_activity [###############-------------]   54.5% (6/11) 857.1 r/sReindexing customers:customer_activity [############################]  100.0% (11/11) 1000.0 r/s
+  -> customers:customer_activity complete: processed 11 row(s) across 5 partition(s)
+[94/325] Reindexing customers:customer_address (forced) in 5 partition(s)...
+Reindexing customers:customer_address [----------------------------]   0.00% (0/4) 0.0 r/sReindexing customers:customer_address [#######---------------------]   25.0% (1/4) 166.7 r/sReindexing customers:customer_address [##############--------------]   50.0% (2/4) 333.3 r/sReindexing customers:customer_address [############################]  100.0% (4/4) 571.4 r/s
+  -> customers:customer_address complete: processed 4 row(s) across 5 partition(s)
+[95/325] Reindexing customers:customer_comment (forced) in 5 partition(s)...
+Reindexing customers:customer_comment [----------------------------]   0.00% (0/6) 0.0 r/sReindexing customers:customer_comment [#####-----------------------]   16.7% (1/6) 250.0 r/sReindexing customers:customer_comment [#########-------------------]   33.3% (2/6) 500.0 r/sReindexing customers:customer_comment [##############--------------]   50.0% (3/6) 600.0 r/sReindexing customers:customer_comment [############################]  100.0% (6/6) 1000.0 r/s
+  -> customers:customer_comment complete: processed 6 row(s) across 5 partition(s)
+[96/325] Reindexing customers:customer_company_billing (forced) in 5 partition(s)...
+  -> customers:customer_company_billing complete: processed 0 row(s) across 5 partition(s)
+[97/325] Reindexing customers:customer_company_profile (forced) in 5 partition(s)...
+Reindexing customers:customer_company_profile [----------------------------]   0.00% (0/3) 0.0 r/sReindexing customers:customer_company_profile [#########-------------------]   33.3% (1/3) 142.9 r/sReindexing customers:customer_company_profile [############################]  100.0% (3/3) 428.6 r/s
+  -> customers:customer_company_profile complete: processed 3 row(s) across 5 partition(s)
+[98/325] Reindexing customers:customer_deal (forced) in 5 partition(s)...
+Reindexing customers:customer_deal [----------------------------]   0.00% (0/6) 0.0 r/sReindexing customers:customer_deal [#####-----------------------]   16.7% (1/6) 166.7 r/sReindexing customers:customer_deal [#########-------------------]   33.3% (2/6) 333.3 r/sReindexing customers:customer_deal [##############--------------]   50.0% (3/6) 500.0 r/sReindexing customers:customer_deal [############################]  100.0% (6/6) 857.1 r/s
+  -> customers:customer_deal complete: processed 6 row(s) across 5 partition(s)
+[99/325] Purging existing index rows for customers:customer_deal_company_link...
+[99/325] Skipping customers:customer_deal_company_link: its table has no tenant_id column, so it is not tenant-scoped
+[100/325] Purging existing index rows for customers:customer_deal_person_link...
+[100/325] Skipping customers:customer_deal_person_link: its table has no tenant_id column, so it is not tenant-scoped
+[101/325] Reindexing customers:customer_deal_stage_transition (forced) in 5 partition(s)...
+  -> customers:customer_deal_stage_transition complete: processed 0 row(s) across 5 partition(s)
+[102/325] Reindexing customers:customer_dictionary_entry (forced) in 5 partition(s)...
+Reindexing customers:customer_dictionary_entry [----------------------------]   0.00% (0/95) 0.0 r/sReindexing customers:customer_dictionary_entry [####------------------------]   15.8% (15/95) 348.8 r/sReindexing customers:customer_dictionary_entry [#########-------------------]   31.6% (30/95) 666.7 r/sReindexing customers:customer_dictionary_entry [###############-------------]   52.6% (50/95) 1000.0 r/sReindexing customers:customer_dictionary_entry [####################--------]   72.6% (69/95) 1232.1 r/sReindexing customers:customer_dictionary_entry [############################]  100.0% (95/95) 1301.4 r/s
+  -> customers:customer_dictionary_entry complete: processed 95 row(s) across 5 partition(s)
+[103/325] Reindexing customers:customer_dictionary_kind_setting (forced) in 5 partition(s)...
+  -> customers:customer_dictionary_kind_setting complete: processed 0 row(s) across 5 partition(s)
+[104/325] Reindexing customers:customer_email_conversation_share (forced) in 5 partition(s)...
+  -> customers:customer_email_conversation_share complete: processed 0 row(s) across 5 partition(s)
+[105/325] Reindexing customers:customer_entity (forced) in 5 partition(s)...
+Reindexing customers:customer_entity [----------------------------]   0.00% (0/9) 0.0 r/sReindexing customers:customer_entity [###-------------------------]   11.1% (1/9) 90.9 r/sReindexing customers:customer_entity [#########-------------------]   33.3% (3/9) 250.0 r/sReindexing customers:customer_entity [################------------]   55.6% (5/9) 416.7 r/sReindexing customers:customer_entity [############################]  100.0% (9/9) 428.6 r/s
+  -> customers:customer_entity complete: processed 9 row(s) across 5 partition(s)
+[106/325] Reindexing customers:customer_entity_role (forced) in 5 partition(s)...
+  -> customers:customer_entity_role complete: processed 0 row(s) across 5 partition(s)
+[107/325] Reindexing customers:customer_interaction (forced) in 5 partition(s)...
+  -> customers:customer_interaction complete: processed 0 row(s) across 5 partition(s)
+[108/325] Reindexing customers:customer_label (forced) in 5 partition(s)...
+  -> customers:customer_label complete: processed 0 row(s) across 5 partition(s)
+[109/325] Reindexing customers:customer_label_assignment (forced) in 5 partition(s)...
+  -> customers:customer_label_assignment complete: processed 0 row(s) across 5 partition(s)
+[110/325] Reindexing customers:customer_person_company_link (forced) in 5 partition(s)...
+  -> customers:customer_person_company_link complete: processed 0 row(s) across 5 partition(s)
+[111/325] Reindexing customers:customer_person_company_role (forced) in 5 partition(s)...
+  -> customers:customer_person_company_role complete: processed 0 row(s) across 5 partition(s)
+[112/325] Reindexing customers:customer_person_profile (forced) in 5 partition(s)...
+Reindexing customers:customer_person_profile [----------------------------]   0.00% (0/6) 0.0 r/sReindexing customers:customer_person_profile [#####-----------------------]   16.7% (1/6) 166.7 r/sReindexing customers:customer_person_profile [#########-------------------]   33.3% (2/6) 333.3 r/sReindexing customers:customer_person_profile [##############--------------]   50.0% (3/6) 428.6 r/sReindexing customers:customer_person_profile [############################]  100.0% (6/6) 545.5 r/s
+  -> customers:customer_person_profile complete: processed 6 row(s) across 5 partition(s)
+[113/325] Reindexing customers:customer_pipeline (forced) in 5 partition(s)...
+Reindexing customers:customer_pipeline [----------------------------]   0.00% (0/1) 0.0 r/sReindexing customers:customer_pipeline [############################]  100.0% (1/1) 250.0 r/s
+  -> customers:customer_pipeline complete: processed 1 row(s) across 5 partition(s)
+[114/325] Reindexing customers:customer_pipeline_stage (forced) in 5 partition(s)...
+Reindexing customers:customer_pipeline_stage [----------------------------]   0.00% (0/8) 0.0 r/sReindexing customers:customer_pipeline_stage [####------------------------]   12.5% (1/8) 200.0 r/sReindexing customers:customer_pipeline_stage [###########-----------------]   37.5% (3/8) 600.0 r/sReindexing customers:customer_pipeline_stage [##############--------------]   50.0% (4/8) 800.0 r/sReindexing customers:customer_pipeline_stage [#########################---]   87.5% (7/8) 1166.7 r/sReindexing customers:customer_pipeline_stage [############################]  100.0% (8/8) 1333.3 r/s
+  -> customers:customer_pipeline_stage complete: processed 8 row(s) across 5 partition(s)
+[115/325] Reindexing customers:customer_settings (forced) in 5 partition(s)...
+  -> customers:customer_settings complete: processed 0 row(s) across 5 partition(s)
+[116/325] Reindexing customers:customer_tag (forced) in 5 partition(s)...
+Reindexing customers:customer_tag [----------------------------]   0.00% (0/14) 0.0 r/sReindexing customers:customer_tag [####------------------------]   14.3% (2/14) 333.3 r/sReindexing customers:customer_tag [########--------------------]   28.6% (4/14) 666.7 r/sReindexing customers:customer_tag [##############--------------]   50.0% (7/14) 1000.0 r/sReindexing customers:customer_tag [####################--------]   71.4% (10/14) 1428.6 r/sReindexing customers:customer_tag [############################]  100.0% (14/14) 1555.6 r/s
+  -> customers:customer_tag complete: processed 14 row(s) across 5 partition(s)
+[117/325] Reindexing customers:customer_tag_assignment (forced) in 5 partition(s)...
+  -> customers:customer_tag_assignment complete: processed 0 row(s) across 5 partition(s)
+[118/325] Reindexing customers:customer_todo_link (forced) in 5 partition(s)...
+  -> customers:customer_todo_link complete: processed 0 row(s) across 5 partition(s)
+[119/325] Reindexing dashboards:dashboard_layout (forced) in 5 partition(s)...
+  -> dashboards:dashboard_layout complete: processed 0 row(s) across 5 partition(s)
+[120/325] Reindexing dashboards:dashboard_role_widgets (forced) in 5 partition(s)...
+Reindexing dashboards:dashboard_role_widgets [----------------------------]   0.00% (0/6) 0.0 r/sReindexing dashboards:dashboard_role_widgets [#####-----------------------]   16.7% (1/6) 50.0 r/sReindexing dashboards:dashboard_role_widgets [#########-------------------]   33.3% (2/6) 100.0 r/sReindexing dashboards:dashboard_role_widgets [##############--------------]   50.0% (3/6) 142.9 r/sReindexing dashboards:dashboard_role_widgets [###################---------]   66.7% (4/6) 166.7 r/sReindexing dashboards:dashboard_role_widgets [############################]  100.0% (6/6) 162.2 r/s
+  -> dashboards:dashboard_role_widgets complete: processed 6 row(s) across 5 partition(s)
+[121/325] Reindexing dashboards:dashboard_user_widgets (forced) in 5 partition(s)...
+  -> dashboards:dashboard_user_widgets complete: processed 0 row(s) across 5 partition(s)
+[122/325] Reindexing data_sync:sync_cursor (forced) in 5 partition(s)...
+  -> data_sync:sync_cursor complete: processed 0 row(s) across 5 partition(s)
+[123/325] Reindexing data_sync:sync_mapping (forced) in 5 partition(s)...
+  -> data_sync:sync_mapping complete: processed 0 row(s) across 5 partition(s)
+[124/325] Reindexing data_sync:sync_run (forced) in 5 partition(s)...
+  -> data_sync:sync_run complete: processed 0 row(s) across 5 partition(s)
+[125/325] Reindexing data_sync:sync_schedule (forced) in 5 partition(s)...
+  -> data_sync:sync_schedule complete: processed 0 row(s) across 5 partition(s)
+[126/325] Reindexing devices:user_device (forced) in 5 partition(s)...
+  -> devices:user_device complete: processed 0 row(s) across 5 partition(s)
+[127/325] Reindexing dictionaries:dictionary (forced) in 5 partition(s)...
+Reindexing dictionaries:dictionary [----------------------------]   0.00% (0/20) 0.0 r/sReindexing dictionaries:dictionary [#---------------------------]   5.00% (1/20) 100.0 r/sReindexing dictionaries:dictionary [######----------------------]   20.0% (4/20) 307.7 r/sReindexing dictionaries:dictionary [###########-----------------]   40.0% (8/20) 470.6 r/sReindexing dictionaries:dictionary [#################-----------]   60.0% (12/20) 666.7 r/sReindexing dictionaries:dictionary [############################]  100.0% (20/20) 689.7 r/s
+  -> dictionaries:dictionary complete: processed 20 row(s) across 5 partition(s)
+[128/325] Reindexing dictionaries:dictionary_entry (forced) in 5 partition(s)...
+Reindexing dictionaries:dictionary_entry [----------------------------]   0.00% (0/295) 0.0 r/sReindexing dictionaries:dictionary_entry [#####-----------------------]   16.9% (50/295) 641.0 r/sReindexing dictionaries:dictionary_entry [##########------------------]   34.6% (102/295) 1259.3 r/sReindexing dictionaries:dictionary_entry [###############-------------]   53.9% (159/295) 1892.9 r/sReindexing dictionaries:dictionary_entry [######################------]   76.9% (227/295) 2008.8 r/sReindexing dictionaries:dictionary_entry [############################]  100.0% (295/295) 2565.2 r/s
+  -> dictionaries:dictionary_entry complete: processed 295 row(s) across 5 partition(s)
+[129/325] Reindexing directory:organization (forced) in 5 partition(s)...
+Reindexing directory:organization [----------------------------]   0.00% (0/1) 0.0 r/sReindexing directory:organization [############################]  100.0% (1/1) 166.7 r/s
+  -> directory:organization complete: processed 1 row(s) across 5 partition(s)
+[130/325] Purging existing index rows for directory:tenant...
+[130/325] Skipping directory:tenant: its table has no tenant_id column, so it is not tenant-scoped
+[131/325] Reindexing documents:document (forced) in 5 partition(s)...
+  -> documents:document complete: processed 0 row(s) across 5 partition(s)
+[132/325] Reindexing documents:document_attachment (forced) in 5 partition(s)...
+  -> documents:document_attachment complete: processed 0 row(s) across 5 partition(s)
+[133/325] Reindexing documents:document_comment (forced) in 5 partition(s)...
+  -> documents:document_comment complete: processed 0 row(s) across 5 partition(s)
+[134/325] Reindexing documents:document_content (forced) in 5 partition(s)...
+  -> documents:document_content complete: processed 0 row(s) across 5 partition(s)
+[135/325] Reindexing documents:document_entity_link (forced) in 5 partition(s)...
+  -> documents:document_entity_link complete: processed 0 row(s) across 5 partition(s)
+[136/325] Reindexing documents:document_favorite (forced) in 5 partition(s)...
+  -> documents:document_favorite complete: processed 0 row(s) across 5 partition(s)
+[137/325] Reindexing documents:document_folder (forced) in 5 partition(s)...
+  -> documents:document_folder complete: processed 0 row(s) across 5 partition(s)
+[138/325] Reindexing documents:document_share (forced) in 5 partition(s)...
+  -> documents:document_share complete: processed 0 row(s) across 5 partition(s)
+[139/325] Reindexing documents:document_template (forced) in 5 partition(s)...
+Reindexing documents:document_template [----------------------------]   0.00% (0/8) 0.0 r/sReindexing documents:document_template [####------------------------]   12.5% (1/8) 100.0 r/sReindexing documents:document_template [###########-----------------]   37.5% (3/8) 272.7 r/sReindexing documents:document_template [##################----------]   62.5% (5/8) 357.1 r/sReindexing documents:document_template [############################]  100.0% (8/8) 500.0 r/s
+  -> documents:document_template complete: processed 8 row(s) across 5 partition(s)
+[140/325] Reindexing documents:document_version (forced) in 5 partition(s)...
+  -> documents:document_version complete: processed 0 row(s) across 5 partition(s)
+[141/325] Reindexing documents:document_watcher (forced) in 5 partition(s)...
+  -> documents:document_watcher complete: processed 0 row(s) across 5 partition(s)
+[142/325] Reindexing ecommerce:ecommerce_store (forced) in 5 partition(s)...
+Reindexing ecommerce:ecommerce_store [----------------------------]   0.00% (0/1) 0.0 r/sReindexing ecommerce:ecommerce_store [############################]  100.0% (1/1) 333.3 r/s
+  -> ecommerce:ecommerce_store complete: processed 1 row(s) across 5 partition(s)
+[143/325] Reindexing ecommerce:ecommerce_store_channel_binding (forced) in 5 partition(s)...
+  -> ecommerce:ecommerce_store_channel_binding complete: processed 0 row(s) across 5 partition(s)
+[144/325] Reindexing ecommerce:ecommerce_store_domain_binding (forced) in 5 partition(s)...
+  -> ecommerce:ecommerce_store_domain_binding complete: processed 0 row(s) across 5 partition(s)
+[145/325] Reindexing entities:custom_field_entity_config (forced) in 5 partition(s)...
+Reindexing entities:custom_field_entity_config [----------------------------]   0.00% (0/6) 0.0 r/sReindexing entities:custom_field_entity_config [#####-----------------------]   16.7% (1/6) 200.0 r/sReindexing entities:custom_field_entity_config [#########-------------------]   33.3% (2/6) 400.0 r/sReindexing entities:custom_field_entity_config [##############--------------]   50.0% (3/6) 500.0 r/sReindexing entities:custom_field_entity_config [###################---------]   66.7% (4/6) 666.7 r/sReindexing entities:custom_field_entity_config [############################]  100.0% (6/6) 1000.0 r/s
+  -> entities:custom_field_entity_config complete: processed 6 row(s) across 5 partition(s)
+[146/325] Reindexing entities:encryption_map (forced) in 5 partition(s)...
+Reindexing entities:encryption_map [----------------------------]   0.00% (0/63) 0.0 r/sReindexing entities:encryption_map [####------------------------]   14.3% (9/63) 818.2 r/sReindexing entities:encryption_map [#########-------------------]   31.7% (20/63) 1818.2 r/sReindexing entities:encryption_map [###############-------------]   54.0% (34/63) 2615.4 r/sReindexing entities:encryption_map [#####################-------]   74.6% (47/63) 3357.1 r/sReindexing entities:encryption_map [############################]  100.0% (63/63) 3705.9 r/s
+  -> entities:encryption_map complete: processed 63 row(s) across 5 partition(s)
+[147/325] Reindexing eudr:eudr_due_diligence_statement (forced) in 5 partition(s)...
+  -> eudr:eudr_due_diligence_statement complete: processed 0 row(s) across 5 partition(s)
+[148/325] Reindexing eudr:eudr_evidence_submission (forced) in 5 partition(s)...
+  -> eudr:eudr_evidence_submission complete: processed 0 row(s) across 5 partition(s)
+[149/325] Reindexing eudr:eudr_mitigation_action (forced) in 5 partition(s)...
+  -> eudr:eudr_mitigation_action complete: processed 0 row(s) across 5 partition(s)
+[150/325] Reindexing eudr:eudr_plot (forced) in 5 partition(s)...
+  -> eudr:eudr_plot complete: processed 0 row(s) across 5 partition(s)
+[151/325] Reindexing eudr:eudr_product_mapping (forced) in 5 partition(s)...
+  -> eudr:eudr_product_mapping complete: processed 0 row(s) across 5 partition(s)
+[152/325] Reindexing eudr:eudr_risk_assessment (forced) in 5 partition(s)...
+  -> eudr:eudr_risk_assessment complete: processed 0 row(s) across 5 partition(s)
+[153/325] Reindexing example_customers_sync:example_customer_interaction_mapping (forced) in 5 partition(s)...
+  -> example_customers_sync:example_customer_interaction_mapping complete: processed 0 row(s) across 5 partition(s)
+[154/325] Reindexing example:example_customer_priority (forced) in 5 partition(s)...
+  -> example:example_customer_priority complete: processed 0 row(s) across 5 partition(s)
+[155/325] Purging existing index rows for example:example_item...
+[155/325] Skipping example:example_item: its table has no tenant_id column, so it is not tenant-scoped
+[156/325] Reindexing example:example_todo_bulk_operation (forced) in 5 partition(s)...
+  -> example:example_todo_bulk_operation complete: processed 0 row(s) across 5 partition(s)
+[157/325] Reindexing example:todo (forced) in 5 partition(s)...
+Reindexing example:todo [----------------------------]   0.00% (0/6) 0.0 r/sReindexing example:todo [#####-----------------------]   16.7% (1/6) 142.9 r/sReindexing example:todo [#########-------------------]   33.3% (2/6) 285.7 r/sReindexing example:todo [###################---------]   66.7% (4/6) 571.4 r/sReindexing example:todo [############################]  100.0% (6/6) 857.1 r/s
+  -> example:todo complete: processed 6 row(s) across 5 partition(s)
+[158/325] Reindexing example:todo_brand (forced) in 5 partition(s)...
+  -> example:todo_brand complete: processed 0 row(s) across 5 partition(s)
+[159/325] Reindexing example:todo_erp_link (forced) in 5 partition(s)...
+  -> example:todo_erp_link complete: processed 0 row(s) across 5 partition(s)
+[160/325] Reindexing feature_toggles:feature_toggle (forced) in 5 partition(s)...
+Reindexing feature_toggles:feature_toggle [----------------------------]   0.00% (0/14) 0.0 r/sReindexing feature_toggles:feature_toggle [##--------------------------]   7.14% (1/14) 76.9 r/sReindexing feature_toggles:feature_toggle [######----------------------]   21.4% (3/14) 214.3 r/sReindexing feature_toggles:feature_toggle [############----------------]   42.9% (6/14) 400.0 r/sReindexing feature_toggles:feature_toggle [####################--------]   71.4% (10/14) 500.0 r/sReindexing feature_toggles:feature_toggle [############################]  100.0% (14/14) 636.4 r/s
+  -> feature_toggles:feature_toggle complete: processed 14 row(s) across 5 partition(s)
+[161/325] Reindexing feature_toggles:feature_toggle_override (forced) in 5 partition(s)...
+  -> feature_toggles:feature_toggle_override complete: processed 0 row(s) across 5 partition(s)
+[162/325] Reindexing forms:form (forced) in 5 partition(s)...
+  -> forms:form complete: processed 0 row(s) across 5 partition(s)
+[163/325] Purging existing index rows for forms:form_access_audit...
+[163/325] Skipping forms:form_access_audit: its table has no tenant_id column, so it is not tenant-scoped
+[164/325] Purging existing index rows for forms:form_attachment...
+[164/325] Skipping forms:form_attachment: its table has no tenant_id column, so it is not tenant-scoped
+[165/325] Reindexing forms:form_consent_record (forced) in 5 partition(s)...
+  -> forms:form_consent_record complete: processed 0 row(s) across 5 partition(s)
+[166/325] Reindexing forms:form_distribution (forced) in 5 partition(s)...
+  -> forms:form_distribution complete: processed 0 row(s) across 5 partition(s)
+[167/325] Reindexing forms:form_invitation (forced) in 5 partition(s)...
+  -> forms:form_invitation complete: processed 0 row(s) across 5 partition(s)
+[168/325] Reindexing forms:form_submission (forced) in 5 partition(s)...
+  -> forms:form_submission complete: processed 0 row(s) across 5 partition(s)
+[169/325] Purging existing index rows for forms:form_submission_actor...
+[169/325] Skipping forms:form_submission_actor: its table has no tenant_id column, so it is not tenant-scoped
+[170/325] Purging existing index rows for forms:form_submission_revision...
+[170/325] Skipping forms:form_submission_revision: its table has no tenant_id column, so it is not tenant-scoped
+[171/325] Reindexing forms:form_version (forced) in 5 partition(s)...
+  -> forms:form_version complete: processed 0 row(s) across 5 partition(s)
+[172/325] Purging existing index rows for forms:forms_encryption_key...
+[172/325] Skipping forms:forms_encryption_key: its table has no tenant_id column, so it is not tenant-scoped
+[173/325] Reindexing inbox_ops:inbox_discrepancy (forced) in 5 partition(s)...
+  -> inbox_ops:inbox_discrepancy complete: processed 0 row(s) across 5 partition(s)
+[174/325] Reindexing inbox_ops:inbox_email (forced) in 5 partition(s)...
+  -> inbox_ops:inbox_email complete: processed 0 row(s) across 5 partition(s)
+[175/325] Reindexing inbox_ops:inbox_proposal (forced) in 5 partition(s)...
+  -> inbox_ops:inbox_proposal complete: processed 0 row(s) across 5 partition(s)
+[176/325] Reindexing inbox_ops:inbox_proposal_action (forced) in 5 partition(s)...
+  -> inbox_ops:inbox_proposal_action complete: processed 0 row(s) across 5 partition(s)
+[177/325] Reindexing inbox_ops:inbox_settings (forced) in 5 partition(s)...
+Reindexing inbox_ops:inbox_settings [----------------------------]   0.00% (0/1) 0.0 r/sReindexing inbox_ops:inbox_settings [############################]  100.0% (1/1) 200.0 r/s
+  -> inbox_ops:inbox_settings complete: processed 1 row(s) across 5 partition(s)
+[178/325] Reindexing integrations:integration_credentials (forced) in 5 partition(s)...
+Reindexing integrations:integration_credentials [----------------------------]   0.00% (0/2) 0.0 r/sReindexing integrations:integration_credentials [############################]  100.0% (2/2) 222.2 r/s
+  -> integrations:integration_credentials complete: processed 2 row(s) across 5 partition(s)
+[179/325] Reindexing integrations:integration_log (forced) in 5 partition(s)...
+  -> integrations:integration_log complete: processed 0 row(s) across 5 partition(s)
+[180/325] Reindexing integrations:integration_state (forced) in 5 partition(s)...
+Reindexing integrations:integration_state [----------------------------]   0.00% (0/1) 0.0 r/sReindexing integrations:integration_state [############################]  100.0% (1/1) 333.3 r/s
+  -> integrations:integration_state complete: processed 1 row(s) across 5 partition(s)
+[181/325] Reindexing integrations:sync_external_id_mapping (forced) in 5 partition(s)...
+  -> integrations:sync_external_id_mapping complete: processed 0 row(s) across 5 partition(s)
+[182/325] Reindexing ledger:fiscal_period (forced) in 5 partition(s)...
+  -> ledger:fiscal_period complete: processed 0 row(s) across 5 partition(s)
+[183/325] Reindexing ledger:journal_entry (forced) in 5 partition(s)...
+  -> ledger:journal_entry complete: processed 0 row(s) across 5 partition(s)
+[184/325] Reindexing ledger:journal_entry_line (forced) in 5 partition(s)...
+  -> ledger:journal_entry_line complete: processed 0 row(s) across 5 partition(s)
+[185/325] Reindexing ledger:journal_entry_sequence (forced) in 5 partition(s)...
+  -> ledger:journal_entry_sequence complete: processed 0 row(s) across 5 partition(s)
+[186/325] Reindexing ledger:ledger_account (forced) in 5 partition(s)...
+  -> ledger:ledger_account complete: processed 0 row(s) across 5 partition(s)
+[187/325] Reindexing ledger:ledger_account_group (forced) in 5 partition(s)...
+Reindexing ledger:ledger_account_group [----------------------------]   0.00% (0/9) 0.0 r/sReindexing ledger:ledger_account_group [######----------------------]   22.2% (2/9) 285.7 r/sReindexing ledger:ledger_account_group [################------------]   55.6% (5/9) 555.6 r/sReindexing ledger:ledger_account_group [############################]  100.0% (9/9) 1000.0 r/s
+  -> ledger:ledger_account_group complete: processed 9 row(s) across 5 partition(s)
+[188/325] Reindexing ledger:ledger_account_type (forced) in 5 partition(s)...
+  -> ledger:ledger_account_type complete: processed 0 row(s) across 5 partition(s)
+[189/325] Reindexing messages:message (forced) in 5 partition(s)...
+  -> messages:message complete: processed 0 row(s) across 5 partition(s)
+[190/325] Purging existing index rows for messages:message_access_token...
+[190/325] Skipping messages:message_access_token: its table has no tenant_id column, so it is not tenant-scoped
+[191/325] Reindexing messages:message_confirmation (forced) in 5 partition(s)...
+  -> messages:message_confirmation complete: processed 0 row(s) across 5 partition(s)
+[192/325] Reindexing messages:message_external_email_window (forced) in 5 partition(s)...
+  -> messages:message_external_email_window complete: processed 0 row(s) across 5 partition(s)
+[193/325] Reindexing messages:message_external_recipient_day (forced) in 5 partition(s)...
+  -> messages:message_external_recipient_day complete: processed 0 row(s) across 5 partition(s)
+[194/325] Purging existing index rows for messages:message_object...
+[194/325] Skipping messages:message_object: its table has no tenant_id column, so it is not tenant-scoped
+[195/325] Purging existing index rows for messages:message_recipient...
+[195/325] Skipping messages:message_recipient: its table has no tenant_id column, so it is not tenant-scoped
+[196/325] Reindexing notifications:notification (forced) in 5 partition(s)...
+  -> notifications:notification complete: processed 0 row(s) across 5 partition(s)
+[197/325] Reindexing notifications:notification_preference (forced) in 5 partition(s)...
+  -> notifications:notification_preference complete: processed 0 row(s) across 5 partition(s)
+[198/325] Reindexing notifications:notification_type (forced) in 5 partition(s)...
+  -> notifications:notification_type complete: processed 0 row(s) across 5 partition(s)
+[199/325] Reindexing notifications:notification_type_override (forced) in 5 partition(s)...
+  -> notifications:notification_type_override complete: processed 0 row(s) across 5 partition(s)
+[200/325] Reindexing onboarding:onboarding_request (forced) in 5 partition(s)...
+  -> onboarding:onboarding_request complete: processed 0 row(s) across 5 partition(s)
+[201/325] Reindexing payment_gateways:gateway_payment_operation (forced) in 5 partition(s)...
+  -> payment_gateways:gateway_payment_operation complete: processed 0 row(s) across 5 partition(s)
+[202/325] Reindexing payment_gateways:gateway_session_initialization (forced) in 5 partition(s)...
+  -> payment_gateways:gateway_session_initialization complete: processed 0 row(s) across 5 partition(s)
+[203/325] Reindexing payment_gateways:gateway_transaction (forced) in 5 partition(s)...
+  -> payment_gateways:gateway_transaction complete: processed 0 row(s) across 5 partition(s)
+[204/325] Reindexing payment_gateways:webhook_processed_event (forced) in 5 partition(s)...
+  -> payment_gateways:webhook_processed_event complete: processed 0 row(s) across 5 partition(s)
+[205/325] Reindexing perspectives:perspective (forced) in 5 partition(s)...
+  -> perspectives:perspective complete: processed 0 row(s) across 5 partition(s)
+[206/325] Reindexing perspectives:role_perspective (forced) in 5 partition(s)...
+  -> perspectives:role_perspective complete: processed 0 row(s) across 5 partition(s)
+[207/325] Reindexing phone_calls:phone_call (forced) in 5 partition(s)...
+  -> phone_calls:phone_call complete: processed 0 row(s) across 5 partition(s)
+[208/325] Reindexing phone_calls:phone_call_participant (forced) in 5 partition(s)...
+  -> phone_calls:phone_call_participant complete: processed 0 row(s) across 5 partition(s)
+[209/325] Reindexing planner:planner_availability_rule (forced) in 5 partition(s)...
+Reindexing planner:planner_availability_rule [----------------------------]   0.00% (0/7) 0.0 r/sReindexing planner:planner_availability_rule [########--------------------]   28.6% (2/7) 153.8 r/sReindexing planner:planner_availability_rule [################------------]   57.1% (4/7) 307.7 r/sReindexing planner:planner_availability_rule [############################]  100.0% (7/7) 466.7 r/s
+  -> planner:planner_availability_rule complete: processed 7 row(s) across 5 partition(s)
+[210/325] Reindexing planner:planner_availability_rule_set (forced) in 5 partition(s)...
+Reindexing planner:planner_availability_rule_set [----------------------------]   0.00% (0/2) 0.0 r/sReindexing planner:planner_availability_rule_set [############################]  100.0% (2/2) 500.0 r/s
+  -> planner:planner_availability_rule_set complete: processed 2 row(s) across 5 partition(s)
+[211/325] Reindexing progress:progress_job (forced) in 5 partition(s)...
+  -> progress:progress_job complete: processed 0 row(s) across 5 partition(s)
+[212/325] Reindexing promotions:benefit (forced) in 5 partition(s)...
+  -> promotions:benefit complete: processed 0 row(s) across 5 partition(s)
+[213/325] Reindexing promotions:code (forced) in 5 partition(s)...
+  -> promotions:code complete: processed 0 row(s) across 5 partition(s)
+[214/325] Reindexing promotions:code_reservation (forced) in 5 partition(s)...
+  -> promotions:code_reservation complete: processed 0 row(s) across 5 partition(s)
+[215/325] Reindexing promotions:code_usage (forced) in 5 partition(s)...
+  -> promotions:code_usage complete: processed 0 row(s) across 5 partition(s)
+[216/325] Reindexing promotions:generated_code (forced) in 5 partition(s)...
+  -> promotions:generated_code complete: processed 0 row(s) across 5 partition(s)
+[217/325] Reindexing promotions:promotion (forced) in 5 partition(s)...
+  -> promotions:promotion complete: processed 0 row(s) across 5 partition(s)
+[218/325] Reindexing promotions:promotion_usage (forced) in 5 partition(s)...
+  -> promotions:promotion_usage complete: processed 0 row(s) across 5 partition(s)
+[219/325] Reindexing promotions:rule (forced) in 5 partition(s)...
+  -> promotions:rule complete: processed 0 row(s) across 5 partition(s)
+[220/325] Reindexing promotions:rule_group (forced) in 5 partition(s)...
+  -> promotions:rule_group complete: processed 0 row(s) across 5 partition(s)
+[221/325] Reindexing push_notifications:push_notification_delivery (forced) in 5 partition(s)...
+  -> push_notifications:push_notification_delivery complete: processed 0 row(s) across 5 partition(s)
+[222/325] Reindexing query_index:entity_index_job (forced) in 5 partition(s)...
+Reindexing query_index:entity_index_job [----------------------------]   0.00% (0/1,361) 0.0 r/sReindexing query_index:entity_index_job [#####-----------------------]   18.7% (254/1,361) 435.7 r/sReindexing query_index:entity_index_job [###########-----------------]   38.0% (517/1,361) 842.0 r/sReindexing query_index:entity_index_job [################------------]   58.7% (799/1,361) 1244.5 r/sReindexing query_index:entity_index_job [######################------]   80.2% (1,092/1,361) 1685.2 r/sReindexing query_index:entity_index_job [############################]  100.0% (1,366/1,361) 2017.7 r/s
+  -> query_index:entity_index_job complete: processed 1366 row(s) across 5 partition(s)
+[223/325] Reindexing query_index:indexer_error_log (forced) in 5 partition(s)...
+  -> query_index:indexer_error_log complete: processed 0 row(s) across 5 partition(s)
+[224/325] Reindexing query_index:indexer_status_log (forced) in 5 partition(s)...
+Reindexing query_index:indexer_status_log [----------------------------]   0.00% (0/583) 0.0 r/sReindexing query_index:indexer_status_log [#####-----------------------]   17.8% (104/583) 211.4 r/sReindexing query_index:indexer_status_log [###########-----------------]   37.9% (221/583) 423.4 r/sReindexing query_index:indexer_status_log [################------------]   56.3% (328/583) 626.0 r/sReindexing query_index:indexer_status_log [######################------]   77.4% (451/583) 847.7 r/sReindexing query_index:indexer_status_log [############################]  100.0% (583/583) 1028.2 r/s
+  -> query_index:indexer_status_log complete: processed 583 row(s) across 5 partition(s)
+[225/325] Reindexing resources:resources_resource (forced) in 5 partition(s)...
+Reindexing resources:resources_resource [----------------------------]   0.00% (0/8) 0.0 r/sReindexing resources:resources_resource [####------------------------]   12.5% (1/8) 166.7 r/sReindexing resources:resources_resource [#######---------------------]   25.0% (2/8) 333.3 r/sReindexing resources:resources_resource [##############--------------]   50.0% (4/8) 666.7 r/sReindexing resources:resources_resource [#####################-------]   75.0% (6/8) 1000.0 r/sReindexing resources:resources_resource [############################]  100.0% (8/8) 1000.0 r/s
+  -> resources:resources_resource complete: processed 8 row(s) across 5 partition(s)
+[226/325] Reindexing resources:resources_resource_activity (forced) in 5 partition(s)...
+Reindexing resources:resources_resource_activity [----------------------------]   0.00% (0/3) 0.0 r/sReindexing resources:resources_resource_activity [#########-------------------]   33.3% (1/3) 111.1 r/sReindexing resources:resources_resource_activity [###################---------]   66.7% (2/3) 222.2 r/sReindexing resources:resources_resource_activity [############################]  100.0% (3/3) 333.3 r/s
+  -> resources:resources_resource_activity complete: processed 3 row(s) across 5 partition(s)
+[227/325] Reindexing resources:resources_resource_comment (forced) in 5 partition(s)...
+  -> resources:resources_resource_comment complete: processed 0 row(s) across 5 partition(s)
+[228/325] Reindexing resources:resources_resource_tag (forced) in 5 partition(s)...
+Reindexing resources:resources_resource_tag [----------------------------]   0.00% (0/6) 0.0 r/sReindexing resources:resources_resource_tag [#####-----------------------]   16.7% (1/6) 166.7 r/sReindexing resources:resources_resource_tag [#########-------------------]   33.3% (2/6) 333.3 r/sReindexing resources:resources_resource_tag [##############--------------]   50.0% (3/6) 500.0 r/sReindexing resources:resources_resource_tag [#######################-----]   83.3% (5/6) 714.3 r/sReindexing resources:resources_resource_tag [############################]  100.0% (6/6) 857.1 r/s
+  -> resources:resources_resource_tag complete: processed 6 row(s) across 5 partition(s)
+[229/325] Reindexing resources:resources_resource_tag_assignment (forced) in 5 partition(s)...
+Reindexing resources:resources_resource_tag_assignment [----------------------------]   0.00% (0/14) 0.0 r/sReindexing resources:resources_resource_tag_assignment [####------------------------]   14.3% (2/14) 400.0 r/sReindexing resources:resources_resource_tag_assignment [##########------------------]   35.7% (5/14) 1000.0 r/sReindexing resources:resources_resource_tag_assignment [################------------]   57.1% (8/14) 1600.0 r/sReindexing resources:resources_resource_tag_assignment [############################]  100.0% (14/14) 2333.3 r/s
+  -> resources:resources_resource_tag_assignment complete: processed 14 row(s) across 5 partition(s)
+[230/325] Reindexing resources:resources_resource_type (forced) in 5 partition(s)...
+Reindexing resources:resources_resource_type [----------------------------]   0.00% (0/4) 0.0 r/sReindexing resources:resources_resource_type [#######---------------------]   25.0% (1/4) 333.3 r/sReindexing resources:resources_resource_type [##############--------------]   50.0% (2/4) 666.7 r/sReindexing resources:resources_resource_type [############################]  100.0% (4/4) 1000.0 r/s
+  -> resources:resources_resource_type complete: processed 4 row(s) across 5 partition(s)
+[231/325] Reindexing sales_invoices_gl_posting:sales_invoice_gl_posting (forced) in 5 partition(s)...
+  -> sales_invoices_gl_posting:sales_invoice_gl_posting complete: processed 0 row(s) across 5 partition(s)
+[232/325] Reindexing sales_invoices_gl_posting:sales_invoice_line_revenue_account (forced) in 5 partition(s)...
+  -> sales_invoices_gl_posting:sales_invoice_line_revenue_account complete: processed 0 row(s) across 5 partition(s)
+[233/325] Reindexing sales:sales_channel (forced) in 5 partition(s)...
+Reindexing sales:sales_channel [----------------------------]   0.00% (0/3) 0.0 r/sReindexing sales:sales_channel [#########-------------------]   33.3% (1/3) 333.3 r/sReindexing sales:sales_channel [############################]  100.0% (3/3) 1000.0 r/s
+  -> sales:sales_channel complete: processed 3 row(s) across 5 partition(s)
+[234/325] Reindexing sales:sales_credit_memo (forced) in 5 partition(s)...
+  -> sales:sales_credit_memo complete: processed 0 row(s) across 5 partition(s)
+[235/325] Reindexing sales:sales_credit_memo_line (forced) in 5 partition(s)...
+  -> sales:sales_credit_memo_line complete: processed 0 row(s) across 5 partition(s)
+[236/325] Reindexing sales:sales_delivery_window (forced) in 5 partition(s)...
+  -> sales:sales_delivery_window complete: processed 0 row(s) across 5 partition(s)
+[237/325] Reindexing sales:sales_document_address (forced) in 5 partition(s)...
+Reindexing sales:sales_document_address [----------------------------]   0.00% (0/14) 0.0 r/sReindexing sales:sales_document_address [##--------------------------]   7.14% (1/14) 250.0 r/sReindexing sales:sales_document_address [######----------------------]   21.4% (3/14) 500.0 r/sReindexing sales:sales_document_address [############----------------]   42.9% (6/14) 750.0 r/sReindexing sales:sales_document_address [####################--------]   71.4% (10/14) 1000.0 r/sReindexing sales:sales_document_address [############################]  100.0% (14/14) 1400.0 r/s
+  -> sales:sales_document_address complete: processed 14 row(s) across 5 partition(s)
+[238/325] Reindexing sales:sales_document_sequence (forced) in 5 partition(s)...
+Reindexing sales:sales_document_sequence [----------------------------]   0.00% (0/5) 0.0 r/sReindexing sales:sales_document_sequence [######----------------------]   20.0% (1/5) 250.0 r/sReindexing sales:sales_document_sequence [###########-----------------]   40.0% (2/5) 500.0 r/sReindexing sales:sales_document_sequence [############################]  100.0% (5/5) 1000.0 r/s
+  -> sales:sales_document_sequence complete: processed 5 row(s) across 5 partition(s)
+[239/325] Reindexing sales:sales_document_tag (forced) in 5 partition(s)...
+  -> sales:sales_document_tag complete: processed 0 row(s) across 5 partition(s)
+[240/325] Reindexing sales:sales_document_tag_assignment (forced) in 5 partition(s)...
+  -> sales:sales_document_tag_assignment complete: processed 0 row(s) across 5 partition(s)
+[241/325] Reindexing sales:sales_invoice (forced) in 5 partition(s)...
+  -> sales:sales_invoice complete: processed 0 row(s) across 5 partition(s)
+[242/325] Reindexing sales:sales_invoice_line (forced) in 5 partition(s)...
+  -> sales:sales_invoice_line complete: processed 0 row(s) across 5 partition(s)
+[243/325] Reindexing sales:sales_note (forced) in 5 partition(s)...
+Reindexing sales:sales_note [----------------------------]   0.00% (0/10) 0.0 r/sReindexing sales:sales_note [###-------------------------]   10.0% (1/10) 333.3 r/sReindexing sales:sales_note [######----------------------]   20.0% (2/10) 500.0 r/sReindexing sales:sales_note [###########-----------------]   40.0% (4/10) 666.7 r/sReindexing sales:sales_note [#################-----------]   60.0% (6/10) 1000.0 r/sReindexing sales:sales_note [############################]  100.0% (10/10) 1428.6 r/s
+  -> sales:sales_note complete: processed 10 row(s) across 5 partition(s)
+[244/325] Reindexing sales:sales_order (forced) in 5 partition(s)...
+Reindexing sales:sales_order [----------------------------]   0.00% (0/4) 0.0 r/sReindexing sales:sales_order [#######---------------------]   25.0% (1/4) 52.6 r/sReindexing sales:sales_order [##############--------------]   50.0% (2/4) 90.9 r/sReindexing sales:sales_order [############################]  100.0% (4/4) 181.8 r/s
+  -> sales:sales_order complete: processed 4 row(s) across 5 partition(s)
+[245/325] Reindexing sales:sales_order_adjustment (forced) in 5 partition(s)...
+Reindexing sales:sales_order_adjustment [----------------------------]   0.00% (0/7) 0.0 r/sReindexing sales:sales_order_adjustment [####------------------------]   14.3% (1/7) 250.0 r/sReindexing sales:sales_order_adjustment [########--------------------]   28.6% (2/7) 500.0 r/sReindexing sales:sales_order_adjustment [################------------]   57.1% (4/7) 1000.0 r/sReindexing sales:sales_order_adjustment [############################]  100.0% (7/7) 1400.0 r/s
+  -> sales:sales_order_adjustment complete: processed 7 row(s) across 5 partition(s)
+[246/325] Reindexing sales:sales_order_line (forced) in 5 partition(s)...
+Reindexing sales:sales_order_line [----------------------------]   0.00% (0/7) 0.0 r/sReindexing sales:sales_order_line [####------------------------]   14.3% (1/7) 333.3 r/sReindexing sales:sales_order_line [########--------------------]   28.6% (2/7) 666.7 r/sReindexing sales:sales_order_line [############----------------]   42.9% (3/7) 1000.0 r/sReindexing sales:sales_order_line [################------------]   57.1% (4/7) 1000.0 r/sReindexing sales:sales_order_line [############################]  100.0% (7/7) 1166.7 r/s
+  -> sales:sales_order_line complete: processed 7 row(s) across 5 partition(s)
+[247/325] Reindexing sales:sales_payment (forced) in 5 partition(s)...
+Reindexing sales:sales_payment [----------------------------]   0.00% (0/5) 0.0 r/sReindexing sales:sales_payment [######----------------------]   20.0% (1/5) 333.3 r/sReindexing sales:sales_payment [###########-----------------]   40.0% (2/5) 666.7 r/sReindexing sales:sales_payment [#################-----------]   60.0% (3/5) 1000.0 r/sReindexing sales:sales_payment [############################]  100.0% (5/5) 1666.7 r/s
+  -> sales:sales_payment complete: processed 5 row(s) across 5 partition(s)
+[248/325] Reindexing sales:sales_payment_allocation (forced) in 5 partition(s)...
+Reindexing sales:sales_payment_allocation [----------------------------]   0.00% (0/5) 0.0 r/sReindexing sales:sales_payment_allocation [######----------------------]   20.0% (1/5) 500.0 r/sReindexing sales:sales_payment_allocation [###########-----------------]   40.0% (2/5) 1000.0 r/sReindexing sales:sales_payment_allocation [#################-----------]   60.0% (3/5) 1500.0 r/sReindexing sales:sales_payment_allocation [############################]  100.0% (5/5) 1666.7 r/s
+  -> sales:sales_payment_allocation complete: processed 5 row(s) across 5 partition(s)
+[249/325] Reindexing sales:sales_payment_method (forced) in 5 partition(s)...
+Reindexing sales:sales_payment_method [----------------------------]   0.00% (0/3) 0.0 r/sReindexing sales:sales_payment_method [#########-------------------]   33.3% (1/3) 333.3 r/sReindexing sales:sales_payment_method [############################]  100.0% (3/3) 1000.0 r/s
+  -> sales:sales_payment_method complete: processed 3 row(s) across 5 partition(s)
+[250/325] Reindexing sales:sales_quote (forced) in 5 partition(s)...
+Reindexing sales:sales_quote [----------------------------]   0.00% (0/3) 0.0 r/sReindexing sales:sales_quote [#########-------------------]   33.3% (1/3) 76.9 r/sReindexing sales:sales_quote [###################---------]   66.7% (2/3) 153.8 r/sReindexing sales:sales_quote [############################]  100.0% (3/3) 176.5 r/s
+  -> sales:sales_quote complete: processed 3 row(s) across 5 partition(s)
+[251/325] Reindexing sales:sales_quote_adjustment (forced) in 5 partition(s)...
+Reindexing sales:sales_quote_adjustment [----------------------------]   0.00% (0/4) 0.0 r/sReindexing sales:sales_quote_adjustment [#######---------------------]   25.0% (1/4) 333.3 r/sReindexing sales:sales_quote_adjustment [##############--------------]   50.0% (2/4) 666.7 r/sReindexing sales:sales_quote_adjustment [############################]  100.0% (4/4) 1000.0 r/s
+  -> sales:sales_quote_adjustment complete: processed 4 row(s) across 5 partition(s)
+[252/325] Reindexing sales:sales_quote_line (forced) in 5 partition(s)...
+Reindexing sales:sales_quote_line [----------------------------]   0.00% (0/6) 0.0 r/sReindexing sales:sales_quote_line [#####-----------------------]   16.7% (1/6) 250.0 r/sReindexing sales:sales_quote_line [#########-------------------]   33.3% (2/6) 500.0 r/sReindexing sales:sales_quote_line [###################---------]   66.7% (4/6) 1000.0 r/sReindexing sales:sales_quote_line [############################]  100.0% (6/6) 1200.0 r/s
+  -> sales:sales_quote_line complete: processed 6 row(s) across 5 partition(s)
+[253/325] Reindexing sales:sales_return (forced) in 5 partition(s)...
+  -> sales:sales_return complete: processed 0 row(s) across 5 partition(s)
+[254/325] Reindexing sales:sales_return_line (forced) in 5 partition(s)...
+  -> sales:sales_return_line complete: processed 0 row(s) across 5 partition(s)
+[255/325] Reindexing sales:sales_settings (forced) in 5 partition(s)...
+Reindexing sales:sales_settings [----------------------------]   0.00% (0/1) 0.0 r/sReindexing sales:sales_settings [############################]  100.0% (1/1) 200.0 r/s
+  -> sales:sales_settings complete: processed 1 row(s) across 5 partition(s)
+[256/325] Reindexing sales:sales_shipment (forced) in 5 partition(s)...
+Reindexing sales:sales_shipment [----------------------------]   0.00% (0/4) 0.0 r/sReindexing sales:sales_shipment [##############--------------]   50.0% (2/4) 500.0 r/sReindexing sales:sales_shipment [############################]  100.0% (4/4) 1000.0 r/s
+  -> sales:sales_shipment complete: processed 4 row(s) across 5 partition(s)
+[257/325] Reindexing sales:sales_shipment_item (forced) in 5 partition(s)...
+Reindexing sales:sales_shipment_item [----------------------------]   0.00% (0/6) 0.0 r/sReindexing sales:sales_shipment_item [#####-----------------------]   16.7% (1/6) 250.0 r/sReindexing sales:sales_shipment_item [##############--------------]   50.0% (3/6) 600.0 r/sReindexing sales:sales_shipment_item [############################]  100.0% (6/6) 1200.0 r/s
+  -> sales:sales_shipment_item complete: processed 6 row(s) across 5 partition(s)
+[258/325] Reindexing sales:sales_shipping_method (forced) in 5 partition(s)...
+Reindexing sales:sales_shipping_method [----------------------------]   0.00% (0/2) 0.0 r/sReindexing sales:sales_shipping_method [##############--------------]   50.0% (1/2) 333.3 r/sReindexing sales:sales_shipping_method [############################]  100.0% (2/2) 666.7 r/s
+  -> sales:sales_shipping_method complete: processed 2 row(s) across 5 partition(s)
+[259/325] Reindexing sales:sales_tax_rate (forced) in 5 partition(s)...
+Reindexing sales:sales_tax_rate [----------------------------]   0.00% (0/2) 0.0 r/sReindexing sales:sales_tax_rate [############################]  100.0% (2/2) 666.7 r/s
+  -> sales:sales_tax_rate complete: processed 2 row(s) across 5 partition(s)
+[260/325] Reindexing scheduler:scheduled_job (forced) in 5 partition(s)...
+Reindexing scheduler:scheduled_job [----------------------------]   0.00% (0/16) 0.0 r/sReindexing scheduler:scheduled_job [####------------------------]   12.5% (2/16) 125.0 r/sReindexing scheduler:scheduled_job [#######---------------------]   25.0% (4/16) 222.2 r/sReindexing scheduler:scheduled_job [################------------]   56.3% (9/16) 214.3 r/sReindexing scheduler:scheduled_job [#####################-------]   75.0% (12/16) 285.7 r/sReindexing scheduler:scheduled_job [############################]  100.0% (16/16) 381.0 r/s
+  -> scheduler:scheduled_job complete: processed 16 row(s) across 5 partition(s)
+[261/325] Reindexing shipping_carriers:carrier_shipment (forced) in 5 partition(s)...
+  -> shipping_carriers:carrier_shipment complete: processed 0 row(s) across 5 partition(s)
+[262/325] Reindexing shipping_carriers:carrier_shipment_idempotency_key (forced) in 5 partition(s)...
+  -> shipping_carriers:carrier_shipment_idempotency_key complete: processed 0 row(s) across 5 partition(s)
+[263/325] Reindexing shipping_carriers:carrier_webhook_processed_event (forced) in 5 partition(s)...
+  -> shipping_carriers:carrier_webhook_processed_event complete: processed 0 row(s) across 5 partition(s)
+[264/325] Reindexing staff:staff_leave_request (forced) in 5 partition(s)...
+  -> staff:staff_leave_request complete: processed 0 row(s) across 5 partition(s)
+[265/325] Reindexing staff:staff_support_routing_rule (forced) in 5 partition(s)...
+Reindexing staff:staff_support_routing_rule [----------------------------]   0.00% (0/1) 0.0 r/sReindexing staff:staff_support_routing_rule [############################]  100.0% (1/1) 333.3 r/s
+  -> staff:staff_support_routing_rule complete: processed 1 row(s) across 5 partition(s)
+[266/325] Reindexing staff:staff_support_ticket (forced) in 5 partition(s)...
+  -> staff:staff_support_ticket complete: processed 0 row(s) across 5 partition(s)
+[267/325] Reindexing staff:staff_team (forced) in 5 partition(s)...
+Reindexing staff:staff_team [----------------------------]   0.00% (0/3) 0.0 r/sReindexing staff:staff_team [#########-------------------]   33.3% (1/3) 333.3 r/sReindexing staff:staff_team [###################---------]   66.7% (2/3) 666.7 r/sReindexing staff:staff_team [############################]  100.0% (3/3) 1000.0 r/s
+  -> staff:staff_team complete: processed 3 row(s) across 5 partition(s)
+[268/325] Reindexing staff:staff_team_member (forced) in 5 partition(s)...
+Reindexing staff:staff_team_member [----------------------------]   0.00% (0/5) 0.0 r/sReindexing staff:staff_team_member [###########-----------------]   40.0% (2/5) 333.3 r/sReindexing staff:staff_team_member [#################-----------]   60.0% (3/5) 500.0 r/sReindexing staff:staff_team_member [############################]  100.0% (5/5) 833.3 r/s
+  -> staff:staff_team_member complete: processed 5 row(s) across 5 partition(s)
+[269/325] Reindexing staff:staff_team_member_activity (forced) in 5 partition(s)...
+Reindexing staff:staff_team_member_activity [----------------------------]   0.00% (0/5) 0.0 r/sReindexing staff:staff_team_member_activity [######----------------------]   20.0% (1/5) 111.1 r/sReindexing staff:staff_team_member_activity [###########-----------------]   40.0% (2/5) 200.0 r/sReindexing staff:staff_team_member_activity [#################-----------]   60.0% (3/5) 300.0 r/sReindexing staff:staff_team_member_activity [############################]  100.0% (5/5) 416.7 r/s
+  -> staff:staff_team_member_activity complete: processed 5 row(s) across 5 partition(s)
+[270/325] Reindexing staff:staff_team_member_address (forced) in 5 partition(s)...
+Reindexing staff:staff_team_member_address [----------------------------]   0.00% (0/5) 0.0 r/sReindexing staff:staff_team_member_address [######----------------------]   20.0% (1/5) 142.9 r/sReindexing staff:staff_team_member_address [###########-----------------]   40.0% (2/5) 285.7 r/sReindexing staff:staff_team_member_address [############################]  100.0% (5/5) 454.5 r/s
+  -> staff:staff_team_member_address complete: processed 5 row(s) across 5 partition(s)
+[271/325] Reindexing staff:staff_team_member_comment (forced) in 5 partition(s)...
+Reindexing staff:staff_team_member_comment [----------------------------]   0.00% (0/5) 0.0 r/sReindexing staff:staff_team_member_comment [######----------------------]   20.0% (1/5) 142.9 r/sReindexing staff:staff_team_member_comment [###########-----------------]   40.0% (2/5) 285.7 r/sReindexing staff:staff_team_member_comment [#################-----------]   60.0% (3/5) 333.3 r/sReindexing staff:staff_team_member_comment [############################]  100.0% (5/5) 555.6 r/s
+  -> staff:staff_team_member_comment complete: processed 5 row(s) across 5 partition(s)
+[272/325] Reindexing staff:staff_team_member_job_history (forced) in 5 partition(s)...
+  -> staff:staff_team_member_job_history complete: processed 0 row(s) across 5 partition(s)
+[273/325] Reindexing staff:staff_team_role (forced) in 5 partition(s)...
+Reindexing staff:staff_team_role [----------------------------]   0.00% (0/5) 0.0 r/sReindexing staff:staff_team_role [######----------------------]   20.0% (1/5) 333.3 r/sReindexing staff:staff_team_role [###########-----------------]   40.0% (2/5) 666.7 r/sReindexing staff:staff_team_role [#################-----------]   60.0% (3/5) 750.0 r/sReindexing staff:staff_team_role [############################]  100.0% (5/5) 1250.0 r/s
+  -> staff:staff_team_role complete: processed 5 row(s) across 5 partition(s)
+[274/325] Reindexing staff:staff_time_entry (forced) in 5 partition(s)...
+Reindexing staff:staff_time_entry [----------------------------]   0.00% (0/519) 0.0 r/sReindexing staff:staff_time_entry [#####-----------------------]   17.7% (92/519) 867.9 r/sReindexing staff:staff_time_entry [###########-----------------]   37.6% (195/519) 1488.5 r/sReindexing staff:staff_time_entry [################------------]   58.8% (305/519) 2074.8 r/sReindexing staff:staff_time_entry [#######################-----]   80.5% (418/519) 2596.3 r/sReindexing staff:staff_time_entry [############################]  100.0% (519/519) 3035.1 r/s
+  -> staff:staff_time_entry complete: processed 519 row(s) across 5 partition(s)
+[275/325] Reindexing staff:staff_time_entry_segment (forced) in 5 partition(s)...
+  -> staff:staff_time_entry_segment complete: processed 0 row(s) across 5 partition(s)
+[276/325] Reindexing staff:staff_time_entry_tag (forced) in 5 partition(s)...
+Reindexing staff:staff_time_entry_tag [----------------------------]   0.00% (0/179) 0.0 r/sReindexing staff:staff_time_entry_tag [#####-----------------------]   19.0% (34/179) 1619.0 r/sReindexing staff:staff_time_entry_tag [##########------------------]   34.1% (61/179) 2772.7 r/sReindexing staff:staff_time_entry_tag [###############-------------]   53.6% (96/179) 4363.6 r/sReindexing staff:staff_time_entry_tag [#####################-------]   74.9% (134/179) 5583.3 r/sReindexing staff:staff_time_entry_tag [############################]  100.0% (179/179) 6629.6 r/s
+  -> staff:staff_time_entry_tag complete: processed 179 row(s) across 5 partition(s)
+[277/325] Reindexing staff:staff_time_project (forced) in 5 partition(s)...
+Reindexing staff:staff_time_project [----------------------------]   0.00% (0/5) 0.0 r/sReindexing staff:staff_time_project [######----------------------]   20.0% (1/5) 333.3 r/sReindexing staff:staff_time_project [###########-----------------]   40.0% (2/5) 500.0 r/sReindexing staff:staff_time_project [############################]  100.0% (5/5) 833.3 r/s
+  -> staff:staff_time_project complete: processed 5 row(s) across 5 partition(s)
+[278/325] Reindexing staff:staff_time_project_member (forced) in 5 partition(s)...
+Reindexing staff:staff_time_project_member [----------------------------]   0.00% (0/10) 0.0 r/sReindexing staff:staff_time_project_member [###-------------------------]   10.0% (1/10) 166.7 r/sReindexing staff:staff_time_project_member [######----------------------]   20.0% (2/10) 333.3 r/sReindexing staff:staff_time_project_member [###########-----------------]   40.0% (4/10) 666.7 r/sReindexing staff:staff_time_project_member [#################-----------]   60.0% (6/10) 857.1 r/sReindexing staff:staff_time_project_member [############################]  100.0% (10/10) 1111.1 r/s
+  -> staff:staff_time_project_member complete: processed 10 row(s) across 5 partition(s)
+[279/325] Reindexing staff:staff_time_report (forced) in 5 partition(s)...
+Reindexing staff:staff_time_report [----------------------------]   0.00% (0/2) 0.0 r/sReindexing staff:staff_time_report [##############--------------]   50.0% (1/2) 333.3 r/sReindexing staff:staff_time_report [############################]  100.0% (2/2) 666.7 r/s
+  -> staff:staff_time_report complete: processed 2 row(s) across 5 partition(s)
+[280/325] Reindexing staff:staff_time_report_entry (forced) in 5 partition(s)...
+Reindexing staff:staff_time_report_entry [----------------------------]   0.00% (0/92) 0.0 r/sReindexing staff:staff_time_report_entry [####------------------------]   14.1% (13/92) 812.5 r/sReindexing staff:staff_time_report_entry [#########-------------------]   30.4% (28/92) 1750.0 r/sReindexing staff:staff_time_report_entry [#############---------------]   47.8% (44/92) 2000.0 r/sReindexing staff:staff_time_report_entry [####################--------]   71.7% (66/92) 3000.0 r/sReindexing staff:staff_time_report_entry [############################]  100.0% (92/92) 3680.0 r/s
+  -> staff:staff_time_report_entry complete: processed 92 row(s) across 5 partition(s)
+[281/325] Reindexing staff:staff_time_report_event (forced) in 5 partition(s)...
+Reindexing staff:staff_time_report_event [----------------------------]   0.00% (0/1) 0.0 r/sReindexing staff:staff_time_report_event [############################]  100.0% (1/1) 250.0 r/s
+  -> staff:staff_time_report_event complete: processed 1 row(s) across 5 partition(s)
+[282/325] Reindexing staff:staff_time_report_project (forced) in 5 partition(s)...
+Reindexing staff:staff_time_report_project [----------------------------]   0.00% (0/3) 0.0 r/sReindexing staff:staff_time_report_project [#########-------------------]   33.3% (1/3) 500.0 r/sReindexing staff:staff_time_report_project [############################]  100.0% (3/3) 1500.0 r/s
+  -> staff:staff_time_report_project complete: processed 3 row(s) across 5 partition(s)
+[283/325] Reindexing staff:staff_time_tag (forced) in 5 partition(s)...
+Reindexing staff:staff_time_tag [----------------------------]   0.00% (0/5) 0.0 r/sReindexing staff:staff_time_tag [######----------------------]   20.0% (1/5) 333.3 r/sReindexing staff:staff_time_tag [#################-----------]   60.0% (3/5) 1000.0 r/sReindexing staff:staff_time_tag [############################]  100.0% (5/5) 1250.0 r/s
+  -> staff:staff_time_tag complete: processed 5 row(s) across 5 partition(s)
+[284/325] Reindexing staff:staff_time_task (forced) in 5 partition(s)...
+Reindexing staff:staff_time_task [----------------------------]   0.00% (0/27) 0.0 r/sReindexing staff:staff_time_task [##--------------------------]   7.41% (2/27) 500.0 r/sReindexing staff:staff_time_task [######----------------------]   22.2% (6/27) 1000.0 r/sReindexing staff:staff_time_task [############----------------]   44.4% (12/27) 1200.0 r/sReindexing staff:staff_time_task [####################--------]   70.4% (19/27) 1727.3 r/sReindexing staff:staff_time_task [############################]  100.0% (27/27) 2076.9 r/s
+  -> staff:staff_time_task complete: processed 27 row(s) across 5 partition(s)
+[285/325] Reindexing staff:staff_time_task_comment (forced) in 5 partition(s)...
+Reindexing staff:staff_time_task_comment [----------------------------]   0.00% (0/5) 0.0 r/sReindexing staff:staff_time_task_comment [###########-----------------]   40.0% (2/5) 250.0 r/sReindexing staff:staff_time_task_comment [############################]  100.0% (5/5) 555.6 r/s
+  -> staff:staff_time_task_comment complete: processed 5 row(s) across 5 partition(s)
+[286/325] Reindexing staff:staff_time_task_status (forced) in 5 partition(s)...
+Reindexing staff:staff_time_task_status [----------------------------]   0.00% (0/20) 0.0 r/sReindexing staff:staff_time_task_status [#---------------------------]   5.00% (1/20) 166.7 r/sReindexing staff:staff_time_task_status [######----------------------]   20.0% (4/20) 571.4 r/sReindexing staff:staff_time_task_status [###########-----------------]   40.0% (8/20) 1000.0 r/sReindexing staff:staff_time_task_status [####################--------]   70.0% (14/20) 1400.0 r/sReindexing staff:staff_time_task_status [############################]  100.0% (20/20) 2000.0 r/s
+  -> staff:staff_time_task_status complete: processed 20 row(s) across 5 partition(s)
+[287/325] Reindexing staff:staff_time_task_tag (forced) in 5 partition(s)...
+Reindexing staff:staff_time_task_tag [----------------------------]   0.00% (0/20) 0.0 r/sReindexing staff:staff_time_task_tag [######----------------------]   20.0% (4/20) 666.7 r/sReindexing staff:staff_time_task_tag [###########-----------------]   40.0% (8/20) 1333.3 r/sReindexing staff:staff_time_task_tag [##################----------]   65.0% (13/20) 2166.7 r/sReindexing staff:staff_time_task_tag [############################]  100.0% (20/20) 2857.1 r/s
+  -> staff:staff_time_task_tag complete: processed 20 row(s) across 5 partition(s)
+[288/325] Reindexing staff:staff_timesheet_preference (forced) in 5 partition(s)...
+  -> staff:staff_timesheet_preference complete: processed 0 row(s) across 5 partition(s)
+[289/325] Reindexing sync_excel:sync_excel_upload (forced) in 5 partition(s)...
+  -> sync_excel:sync_excel_upload complete: processed 0 row(s) across 5 partition(s)
+[290/325] Reindexing translations:entity_translation (forced) in 5 partition(s)...
+  -> translations:entity_translation complete: processed 0 row(s) across 5 partition(s)
+[291/325] Reindexing warranty_claims:warranty_claim (forced) in 5 partition(s)...
+  -> warranty_claims:warranty_claim complete: processed 0 row(s) across 5 partition(s)
+[292/325] Reindexing warranty_claims:warranty_claim_event (forced) in 5 partition(s)...
+  -> warranty_claims:warranty_claim_event complete: processed 0 row(s) across 5 partition(s)
+[293/325] Reindexing warranty_claims:warranty_claim_line (forced) in 5 partition(s)...
+  -> warranty_claims:warranty_claim_line complete: processed 0 row(s) across 5 partition(s)
+[294/325] Reindexing warranty_claims:warranty_claim_registration (forced) in 5 partition(s)...
+  -> warranty_claims:warranty_claim_registration complete: processed 0 row(s) across 5 partition(s)
+[295/325] Reindexing warranty_claims:warranty_claim_sequence (forced) in 5 partition(s)...
+Reindexing warranty_claims:warranty_claim_sequence [----------------------------]   0.00% (0/4) 0.0 r/sReindexing warranty_claims:warranty_claim_sequence [#######---------------------]   25.0% (1/4) 250.0 r/sReindexing warranty_claims:warranty_claim_sequence [############################]  100.0% (4/4) 800.0 r/s
+  -> warranty_claims:warranty_claim_sequence complete: processed 4 row(s) across 5 partition(s)
+[296/325] Reindexing warranty_claims:warranty_claim_settings (forced) in 5 partition(s)...
+  -> warranty_claims:warranty_claim_settings complete: processed 0 row(s) across 5 partition(s)
+[297/325] Reindexing warranty_claims:warranty_claim_sla_signal (forced) in 5 partition(s)...
+  -> warranty_claims:warranty_claim_sla_signal complete: processed 0 row(s) across 5 partition(s)
+[298/325] Reindexing warranty_claims:warranty_troubleshooting_guide (forced) in 5 partition(s)...
+  -> warranty_claims:warranty_troubleshooting_guide complete: processed 0 row(s) across 5 partition(s)
+[299/325] Reindexing warranty_claims:warranty_vendor_policy (forced) in 5 partition(s)...
+  -> warranty_claims:warranty_vendor_policy complete: processed 0 row(s) across 5 partition(s)
+[300/325] Reindexing webhooks:inbound_endpoint_config_entity (forced) in 5 partition(s)...
+  -> webhooks:inbound_endpoint_config_entity complete: processed 0 row(s) across 5 partition(s)
+[301/325] Reindexing webhooks:webhook_delivery_entity (forced) in 5 partition(s)...
+  -> webhooks:webhook_delivery_entity complete: processed 0 row(s) across 5 partition(s)
+[302/325] Reindexing webhooks:webhook_entity (forced) in 5 partition(s)...
+  -> webhooks:webhook_entity complete: processed 0 row(s) across 5 partition(s)
+[303/325] Reindexing webhooks:webhook_inbound_receipt_entity (forced) in 5 partition(s)...
+  -> webhooks:webhook_inbound_receipt_entity complete: processed 0 row(s) across 5 partition(s)
+[304/325] Reindexing webhooks:webhook_ingestion_entity (forced) in 5 partition(s)...
+  -> webhooks:webhook_ingestion_entity complete: processed 0 row(s) across 5 partition(s)
+[305/325] Reindexing wms:asn (forced) in 5 partition(s)...
+  -> wms:asn complete: processed 0 row(s) across 5 partition(s)
+[306/325] Reindexing wms:inventory_balance (forced) in 5 partition(s)...
+  -> wms:inventory_balance complete: processed 0 row(s) across 5 partition(s)
+[307/325] Reindexing wms:inventory_lot (forced) in 5 partition(s)...
+  -> wms:inventory_lot complete: processed 0 row(s) across 5 partition(s)
+[308/325] Reindexing wms:inventory_movement (forced) in 5 partition(s)...
+  -> wms:inventory_movement complete: processed 0 row(s) across 5 partition(s)
+[309/325] Reindexing wms:inventory_reservation (forced) in 5 partition(s)...
+  -> wms:inventory_reservation complete: processed 0 row(s) across 5 partition(s)
+[310/325] Reindexing wms:product_inventory_profile (forced) in 5 partition(s)...
+  -> wms:product_inventory_profile complete: processed 0 row(s) across 5 partition(s)
+[311/325] Reindexing wms:putaway_task (forced) in 5 partition(s)...
+  -> wms:putaway_task complete: processed 0 row(s) across 5 partition(s)
+[312/325] Reindexing wms:receiving_line (forced) in 5 partition(s)...
+  -> wms:receiving_line complete: processed 0 row(s) across 5 partition(s)
+[313/325] Reindexing wms:sales_order_warehouse_assignment (forced) in 5 partition(s)...
+  -> wms:sales_order_warehouse_assignment complete: processed 0 row(s) across 5 partition(s)
+[314/325] Reindexing wms:warehouse (forced) in 5 partition(s)...
+  -> wms:warehouse complete: processed 0 row(s) across 5 partition(s)
+[315/325] Reindexing wms:warehouse_location (forced) in 5 partition(s)...
+  -> wms:warehouse_location complete: processed 0 row(s) across 5 partition(s)
+[316/325] Reindexing wms:warehouse_zone (forced) in 5 partition(s)...
+  -> wms:warehouse_zone complete: processed 0 row(s) across 5 partition(s)
+[317/325] Reindexing workflows:step_instance (forced) in 5 partition(s)...
+  -> workflows:step_instance complete: processed 0 row(s) across 5 partition(s)
+[318/325] Reindexing workflows:user_task (forced) in 5 partition(s)...
+  -> workflows:user_task complete: processed 0 row(s) across 5 partition(s)
+[319/325] Reindexing workflows:workflow_branch_instance (forced) in 5 partition(s)...
+  -> workflows:workflow_branch_instance complete: processed 0 row(s) across 5 partition(s)
+[320/325] Reindexing workflows:workflow_definition (forced) in 5 partition(s)...
+Reindexing workflows:workflow_definition [----------------------------]   0.00% (0/1) 0.0 r/sReindexing workflows:workflow_definition [############################]  100.0% (1/1) 125.0 r/s
+  -> workflows:workflow_definition complete: processed 1 row(s) across 5 partition(s)
+[321/325] Reindexing workflows:workflow_definition_draft (forced) in 5 partition(s)...
+  -> workflows:workflow_definition_draft complete: processed 0 row(s) across 5 partition(s)
+[322/325] Reindexing workflows:workflow_definition_metric_rollup (forced) in 5 partition(s)...
+  -> workflows:workflow_definition_metric_rollup complete: processed 0 row(s) across 5 partition(s)
+[323/325] Reindexing workflows:workflow_event (forced) in 5 partition(s)...
+  -> workflows:workflow_event complete: processed 0 row(s) across 5 partition(s)
+[324/325] Reindexing workflows:workflow_event_trigger (forced) in 5 partition(s)...
+  -> workflows:workflow_event_trigger complete: processed 0 row(s) across 5 partition(s)
+[325/325] Reindexing workflows:workflow_instance (forced) in 5 partition(s)...
+  -> workflows:workflow_instance complete: processed 0 row(s) across 5 partition(s)
+Finished reindexing 325 entities
+✅ Query indexes rebuilt
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  
+  🔑 DEVELOPMENT ACCOUNTS
+  
+  👑 Superadmin
+     Email:     superadmin@qa.local
+     Password:  <redacted>
+  
+  🧰 Admin
+     Email:     admin@qa.local
+     Password:  <redacted>
+  
+  👷 Employee
+     Email:     employee@qa.local
+     Password:  <redacted>
+  
+  🚀 Start the dev server: yarn dev
+  
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

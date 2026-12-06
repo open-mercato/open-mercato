@@ -1,0 +1,12 @@
+# test-send control with Vault UP (running), 2026-12-06T16:22:55Z
+HTTP 502 retry-after=none time=0.034036s  [POST /api/communication_channels/channels/6f185317-85e2-4222-b552-cbb4688d6b82/test-send as b at 16:22:55]
+{"status":"failed","error":"Email outbound conversion requires at least one recipient (channelMetadata.to)"}
+   ciphertext-like tokens in body: 0
+HTTP 200 retry-after=none time=0.025411s  [POST /api/communication_channels/channels/7e0b1cae-685d-4d46-a113-6d289a0582dd/test-send as b at 16:22:55]
+{"status":"sent","externalMessageId":"0b2945df-6936-4a6e-a392-4975c17b37e7@qa.local","providerError":null}
+   ciphertext-like tokens in body: 0
+   [16:22:57] channel 6f185317 status=connected last_error=null last_polled_at=16:22:41 cursor=2 msgs=4
+   [16:22:57] channel 7e0b1cae status=connected last_error=null last_polled_at=16:22:41 cursor=qa-4 msgs=7
+     imap-send-after-warm-server-171330 | from=b-inbox@qa.local | Sun, 06 Dec 2026 16:17:16 +0000
+     imap-send-after-cold-server-171823 | from=b-inbox@qa.local | Sun, 06 Dec 2026 16:22:18 +0000
+   fake MS sent: ["ms-send-base-165558","ms-send-after-warm-server-171330","ms-send-after-cold-server-171823","ms-testsend-up-172255"]

@@ -1,0 +1,67 @@
+# case A (a2): MS365 per-user channel 7e0b1cae-685d-4d46-a113-6d289a0582dd, token lifetime 150s, 2026-12-06T16:10:46Z
+{"expiresIn":150}
+## reconnect through the real OAuth flow so the stored access token is short-lived (Vault up)
+   OAuth reconnect callback -> HTTP 302 redirect=http://localhost:5095/backend/profile?oauth=connected&provider=ms365&channelId=7e0b1cae-685d-4d46-a113-6d289a0582dd
+   channel after reconnect: 7e0b1cae-685d-4d46-a113-6d289a0582dd (same as before: yes)
+   poll interval reset to 10s (the reconnect sets it back to the 300s default)
+   [16:10:47] channel 7e0b1cae status=connected last_error=null last_polled_at=16:10:08 cursor=qa-3 msgs=4
+   [16:10:47] creds_row updated_at=16:10:47.204 md5=c19262a03e deleted=false {"outer":"vault","inner":"vault","expiresAt":"2026-12-06T16:13:17.199Z","at":"8114b9f02e","rt":"1237593100"}
+{"id":"AAMk-ms-outage-a2-171046","count":4}
+
+## OUTAGE
+## Vault PAUSED at 16:10:47 (paused)
+## restart tick+poll workers while Vault is paused (tenant B key not cached in them)
+   tick (17580) stopped
+   poll (17586) stopped
+tick pid 44426
+poll pid 44432
+   tick group 44426 node pid 44426: ms-preload=1 QA_FAKE_MS=http://127.0.0.1:58862
+   tick group 44426 node pid 44435: ms-preload=1 QA_FAKE_MS=http://127.0.0.1:58862
+   poll group 44432 node pid 44432: ms-preload=1 QA_FAKE_MS=http://127.0.0.1:58862
+   poll group 44432 node pid 44436: ms-preload=1 QA_FAKE_MS=http://127.0.0.1:58862
+   credentials row at outage start: creds_row updated_at=16:10:47.204 md5=c19262a03e deleted=false
+   [16:10:57] channel 7e0b1cae status=connected last_error=null last_polled_at=16:10:08 cursor=qa-3 msgs=4
+   [16:10:58] creds_row updated_at=16:10:47.204 md5=c19262a03e deleted=false
+   [16:11:13] channel 7e0b1cae status=connected last_error=credentials_unavailable last_polled_at=16:10:08 cursor=qa-3 msgs=4
+   [16:11:13] creds_row updated_at=16:10:47.204 md5=c19262a03e deleted=false
+   [16:11:28] channel 7e0b1cae status=connected last_error=credentials_unavailable last_polled_at=16:10:08 cursor=qa-3 msgs=4
+   [16:11:28] creds_row updated_at=16:10:47.204 md5=c19262a03e deleted=false
+   [16:11:43] channel 7e0b1cae status=connected last_error=credentials_unavailable last_polled_at=16:10:08 cursor=qa-3 msgs=4
+   [16:11:43] creds_row updated_at=16:10:47.204 md5=c19262a03e deleted=false
+## credentials row unchanged during outage: YES
+## fake Microsoft API calls during the outage (2026-12-06T16:10:47..2026-12-06T16:11:58): 2
+     2026-12-06T16:10:47.198Z POST login.microsoftonline.com/organizations/oauth2/v2.0/token
+     2026-12-06T16:10:47.198Z    token grant_type=authorization_code expires_in=150 tenantSegment=organizations has_code_verifier=true scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+     2026-12-06T16:10:47.199Z GET graph.microsoft.com/v1.0/me ?$select auth=ok
+## worker logs during the outage
+  -- worker-poll.log (+26 lines; warn/error distinct):
+   1       channel credentials unavailable; skipping poll | reason=no-dek | 6f185317-85e2-4222-b552-cbb4688d6b82
+   1       channel credentials unavailable; skipping poll | reason=no-dek | 7e0b1cae-685d-4d46-a113-6d289a0582dd
+   1       Vault read error | reason=VaultRequestTimeoutError | 
+  -- worker-poll-tick.log (+24 lines; warn/error distinct):
+  -- worker-sched.log (+16 lines; warn/error distinct):
+## dead letters B: 0  requires_reauth events/notifications: 0
+
+## Vault UNPAUSED at 16:11:58 (running)
+   [16:12:14] channel 7e0b1cae status=connected last_error=null last_polled_at=16:12:11 cursor=qa-4 msgs=5
+   [16:12:14] creds_row updated_at=16:10:47.204 md5=c19262a03e deleted=false {"outer":"vault","inner":"vault","expiresAt":"2026-12-06T16:13:17.199Z","at":"8114b9f02e","rt":"1237593100"}
+## a2: keep watching until the token is refreshed after unpause
+   [16:13:22] channel 7e0b1cae status=connected last_error=null last_polled_at=16:13:11 cursor=qa-4 msgs=5
+   [16:13:22] creds_row updated_at=16:13:11.713 md5=2e145b850a deleted=false {"outer":"vault","inner":"vault","expiresAt":"2026-12-06T16:15:41.709Z","at":"dc7fb34796","rt":"38e626237d"}
+## fake MS after unpause (since 2026-12-06T16:11:58):
+     2026-12-06T16:12:11.670Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+     2026-12-06T16:12:11.670Z    delta from=3 returned=1
+     2026-12-06T16:12:11.671Z GET graph.microsoft.com/v1.0/me/messages/AAMk-ms-outage-a2-171046/$value auth=ok
+     2026-12-06T16:13:11.709Z POST login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token
+     2026-12-06T16:13:11.709Z    token grant_type=refresh_token expires_in=150 tenantSegment=11111111-2222-3333-4444-555555555555 has_code_verifier=false scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+     2026-12-06T16:13:11.715Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+     2026-12-06T16:13:11.715Z    delta from=4 returned=0
+## worker logs after unpause
+  -- worker-poll.log (+6 lines; warn/error distinct):
+  -- worker-poll-tick.log (+6 lines; warn/error distinct):
+## ingested messages:
+   ms-base-165558@qa.local | 15:57:51
+   7f3015fd-81d4-4a73-b87a-97fe62af8eac@qa.local | 15:57:56
+   ms-outage-cold-165846@qa.local | 16:06:01
+   ms-outage-warm-170613@qa.local | 16:09:08
+   ms-outage-a2-171046@qa.local | 16:12:11

@@ -1,0 +1,146 @@
+=== tick start 2026-12-06T15:55:41Z profile=vault-fallback args=queue worker communication-channels-poll-tick
+{"level":40,"time":1796572546046,"pid":11977,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+◇ injected env (0) from .env // tip: ◈ encrypted .env [www.dotenvx.com]
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running queue:worker communication-channels-poll-tick
+[worker] DB connection budget: 20 (pool max 20); requested Σconcurrency 1, effective 1
+[worker] Found 1 worker(s) for queue "communication-channels-poll-tick"
+{"level":40,"time":1796572546048,"pid":11977,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":30,"time":1796572546051,"pid":11977,"hostname":"kromas.local","name":"queue","component":"worker","queueName":"communication-channels-poll-tick","strategy":"local","msg":"Starting worker for queue"}
+{"level":30,"time":1796572546057,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","concurrency":1,"msg":"Worker started"}
+{"level":30,"time":1796572546057,"pid":11977,"hostname":"kromas.local","name":"queue","component":"worker","concurrency":1,"msg":"Worker running"}
+{"level":30,"time":1796572546057,"pid":11977,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Press Ctrl+C to stop"}
+Tenant data encryption: KMS mode vault+env-fallback
+Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+{"level":30,"time":1796572546359,"pid":11977,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+{"level":30,"time":1796572546393,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"d9e67324-02fd-42d8-9384-366fac70d6af","msg":"Job completed"}
+{"level":30,"time":1796572546406,"pid":11977,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796572546406,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"63c43367-94bc-4c7a-8cf7-33983ff811c4","msg":"Job completed"}
+{"level":30,"time":1796572606384,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"9a9f9ef7-3355-48fe-a94f-b95bcca03899","msg":"Job completed"}
+{"level":30,"time":1796572606401,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"ee79cc8b-a56a-48fe-b197-b45d169816ff","msg":"Job completed"}
+{"level":30,"time":1796572671338,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"5058fcf2-a2f2-4fc5-9419-c93fdcaa1eef","msg":"Job completed"}
+{"level":30,"time":1796572671347,"pid":11977,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796572671347,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"7b079285-58c2-4723-bf73-086710cf0227","msg":"Job completed"}
+{"level":30,"time":1796572731352,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"1788f51f-8360-4624-80b5-01f0b2ef7288","msg":"Job completed"}
+{"level":30,"time":1796572731361,"pid":11977,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":1,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796572731361,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"8e94daf1-df75-4a51-8b51-3749d16e6da7","msg":"Job completed"}
+{"level":30,"time":1796572796383,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"feaaf4d3-8031-4e3e-b2e9-16dce7fb207e","msg":"Job completed"}
+{"level":30,"time":1796572796390,"pid":11977,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":1,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796572796390,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"04f00e24-53d2-482b-8c5b-08c8830f8168","msg":"Job completed"}
+{"level":30,"time":1796572856403,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"c1d7fcb1-3d0f-4aeb-b8d8-9512913f8a92","msg":"Job completed"}
+{"level":30,"time":1796572856410,"pid":11977,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":1,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796572856410,"pid":11977,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"33f1e0bf-cd93-4c24-a1be-27ec876d0204","msg":"Job completed"}
+{"level":30,"time":1796572910773,"pid":11977,"hostname":"kromas.local","name":"queue","component":"worker","signal":"SIGTERM","msg":"Received signal, shutting down gracefully"}
+{"level":30,"time":1796572910773,"pid":11977,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Worker closed successfully"}
+=== tick start 2026-12-06T16:01:52Z profile=vault-fallback args=queue worker communication-channels-poll-tick
+{"level":40,"time":1796572917100,"pid":17589,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+◇ injected env (0) from .env // tip: ◈ secrets for agents [www.dotenvx.com]
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running queue:worker communication-channels-poll-tick
+[worker] DB connection budget: 20 (pool max 20); requested Σconcurrency 1, effective 1
+[worker] Found 1 worker(s) for queue "communication-channels-poll-tick"
+{"level":40,"time":1796572917101,"pid":17589,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":30,"time":1796572917105,"pid":17589,"hostname":"kromas.local","name":"queue","component":"worker","queueName":"communication-channels-poll-tick","strategy":"local","msg":"Starting worker for queue"}
+Tenant data encryption: KMS mode vault+env-fallback
+Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+{"level":30,"time":1796572917243,"pid":17589,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+{"level":30,"time":1796572917281,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"2e799bd0-0ed8-4b4c-a261-d6718018391a","msg":"Job completed"}
+{"level":30,"time":1796572917285,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","concurrency":1,"msg":"Worker started"}
+{"level":30,"time":1796572917285,"pid":17589,"hostname":"kromas.local","name":"queue","component":"worker","concurrency":1,"msg":"Worker running"}
+{"level":30,"time":1796572917285,"pid":17589,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Press Ctrl+C to stop"}
+{"level":30,"time":1796572921427,"pid":17589,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":1,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796572921427,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"51a08f78-0e95-4a40-8658-1312c6980b3d","msg":"Job completed"}
+{"level":30,"time":1796572976435,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"95506d57-2363-41a8-a3d3-84d556020c19","msg":"Job completed"}
+{"level":30,"time":1796572981450,"pid":17589,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796572981450,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"60390b04-ba77-4fc5-a495-5a150af10c55","msg":"Job completed"}
+{"level":30,"time":1796573036469,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"97391dda-b734-4578-9b41-17154ed5d036","msg":"Job completed"}
+{"level":30,"time":1796573041470,"pid":17589,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573041470,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"3e7738f7-796e-4195-90de-ca9e2643034c","msg":"Job completed"}
+{"level":30,"time":1796573096490,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"adb06c9f-47d7-4b30-a022-27d9e1149fe7","msg":"Job completed"}
+{"level":30,"time":1796573101503,"pid":17589,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573101504,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"0e113c33-916a-4006-9217-c258e98a8b45","msg":"Job completed"}
+{"level":30,"time":1796573156515,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"169111ab-7470-45f2-8964-18d7272d2bc0","msg":"Job completed"}
+{"level":30,"time":1796573161515,"pid":17589,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573161516,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"df5b0db0-ceca-4f2a-88ce-48a93e5dba5e","msg":"Job completed"}
+{"level":30,"time":1796573216519,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"0cf47921-41a6-4fa3-9902-574c31940e55","msg":"Job completed"}
+{"level":30,"time":1796573221542,"pid":17589,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573221542,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"421b309a-8303-47d4-855b-e4480b0bdfe5","msg":"Job completed"}
+{"level":30,"time":1796573276544,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"cdb39590-015a-4f30-bdb6-ca88102f7367","msg":"Job completed"}
+{"level":30,"time":1796573281579,"pid":17589,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573281579,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"8cac835a-3a03-44e3-aff1-8b71f1db3606","msg":"Job completed"}
+{"level":30,"time":1796573336610,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"c15c201f-51a5-40f4-b75c-e4acb5e70b63","msg":"Job completed"}
+{"level":30,"time":1796573346569,"pid":17589,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573346569,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"30bfb00d-63a3-4e06-a92f-6248708d4e60","msg":"Job completed"}
+{"level":30,"time":1796573401620,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"6753af06-3142-40b8-9fcd-392cfa2209f1","msg":"Job completed"}
+{"level":30,"time":1796573406652,"pid":17589,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573406652,"pid":17589,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"9469a435-f0de-417c-a236-dd7e1bb61f40","msg":"Job completed"}
+{"level":30,"time":1796573447775,"pid":17589,"hostname":"kromas.local","name":"queue","component":"worker","signal":"SIGTERM","msg":"Received signal, shutting down gracefully"}
+{"level":30,"time":1796573447776,"pid":17589,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Worker closed successfully"}
+=== tick start 2026-12-06T16:10:49Z profile=vault-fallback args=queue worker communication-channels-poll-tick
+{"level":40,"time":1796573454751,"pid":44435,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+◇ injected env (0) from .env // tip: ◈ secrets for agents [www.dotenvx.com]
+╔═══════════════════════╗
+║  🧩 Open Mercato CLI  ║
+╚═══════════════════════╝
+
+🚀 Running queue:worker communication-channels-poll-tick
+[worker] DB connection budget: 20 (pool max 20); requested Σconcurrency 1, effective 1
+[worker] Found 1 worker(s) for queue "communication-channels-poll-tick"
+{"level":40,"time":1796573454753,"pid":44435,"hostname":"kromas.local","name":"shared","component":"module-overrides","label":"widgets.injection","key":"example:override-probe:widget","msg":"Override did not match any registered entry — override skipped"}
+{"level":30,"time":1796573454756,"pid":44435,"hostname":"kromas.local","name":"queue","component":"worker","queueName":"communication-channels-poll-tick","strategy":"local","msg":"Starting worker for queue"}
+{"level":30,"time":1796573454765,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","concurrency":1,"msg":"Worker started"}
+{"level":30,"time":1796573454765,"pid":44435,"hostname":"kromas.local","name":"queue","component":"worker","concurrency":1,"msg":"Worker running"}
+{"level":30,"time":1796573454765,"pid":44435,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Press Ctrl+C to stop"}
+Tenant data encryption: KMS mode vault+env-fallback
+Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.
+OM_ENCRYPTION_UNAVAILABLE_POLICY=reject. When no tenant key is available, writes of encrypted data are refused (503); nothing is stored in plaintext.
+{"level":30,"time":1796573466733,"pid":44435,"hostname":"kromas.local","name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+{"level":30,"time":1796573466772,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"38f74fb3-1c4b-40f0-bcc3-37f388d31c81","msg":"Job completed"}
+{"level":30,"time":1796573471636,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573471636,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"5107a9ca-a2cc-4774-831e-b792d0540bc6","msg":"Job completed"}
+{"level":30,"time":1796573526658,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"88c261d9-ab11-4ed0-a5df-787808aaf06a","msg":"Job completed"}
+{"level":30,"time":1796573531640,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573531640,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"477cfa9d-a2e4-41bb-8a08-5462e10abbb4","msg":"Job completed"}
+{"level":30,"time":1796573586709,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"c53b2d87-df74-47ec-a496-f22e4b2ad236","msg":"Job completed"}
+{"level":30,"time":1796573591680,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573591680,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"49e47517-25fe-409f-8399-6ce5efb90048","msg":"Job completed"}
+{"level":30,"time":1796573651742,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"7ab9c7eb-a7b5-4931-8d36-4fa57f4e636f","msg":"Job completed"}
+{"level":30,"time":1796573651759,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573651759,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"db72740e-b20b-4572-a22f-5d9e70998daf","msg":"Job completed"}
+{"level":30,"time":1796573716741,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"f8af9957-8711-4aca-b1cc-b1521a62d84e","msg":"Job completed"}
+{"level":30,"time":1796573716756,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573716756,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"5133d020-a6d8-46a0-8249-bcf8138b6036","msg":"Job completed"}
+{"level":30,"time":1796573781809,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"f8c142ed-c153-4ae4-a8f2-1823a5c0cd81","msg":"Job completed"}
+{"level":30,"time":1796573781829,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573781829,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"8211ad42-037d-453b-a36b-3182fc482c78","msg":"Job completed"}
+{"level":30,"time":1796573846766,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"b1780885-d35d-4add-8e39-56a0c566205e","msg":"Job completed"}
+{"level":30,"time":1796573846775,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573846775,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"4c0fe8b5-5245-40ff-af5f-75310de8fe5c","msg":"Job completed"}
+{"level":30,"time":1796573906812,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"bce43b31-e89f-4cb5-ae62-bbbd36f83d29","msg":"Job completed"}
+{"level":30,"time":1796573906819,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573906819,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"87c621ab-92e9-4a24-8109-7d9762db30ba","msg":"Job completed"}
+{"level":30,"time":1796573966890,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"eb820ced-f196-480e-a7e5-6bf9d383e904","msg":"Job completed"}
+{"level":30,"time":1796573966913,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796573966913,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"a63a50ce-28d6-4e78-9627-7127dcd75121","msg":"Job completed"}
+{"level":30,"time":1796574031922,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"1f753858-35d8-46de-a50a-82c64570fb03","msg":"Job completed"}
+{"level":30,"time":1796574031940,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796574031940,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"177d7c30-1e96-40f9-a30a-1a3be7d80c97","msg":"Job completed"}
+{"level":30,"time":1796574096865,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"874be3e0-1245-429a-a0e4-7ab05ad39013","msg":"Job completed"}
+{"level":30,"time":1796574096874,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796574096874,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"a26c0ce7-03ce-4f07-bac7-32485600a83e","msg":"Job completed"}
+{"level":30,"time":1796574161878,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"6e063eea-5736-4919-848a-a54c8fe54cc1","msg":"Job completed"}
+{"level":30,"time":1796574161887,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796574161887,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"f49c412f-df33-47e7-9f1d-b2d7efc522fd","msg":"Job completed"}
+{"level":30,"time":1796574221914,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"1f73512b-0bc7-425a-856c-470a8f76efdb","msg":"Job completed"}
+{"level":30,"time":1796574221920,"pid":44435,"hostname":"kromas.local","name":"communication_channels","component":"poll-tick","enqueued":2,"recovered":0,"tenantId":"b9ce07ea-e04b-48c7-a737-a5ceb5167760","msg":"enqueued poll jobs for tenant"}
+{"level":30,"time":1796574221920,"pid":44435,"hostname":"kromas.local","name":"queue","queue":"communication-channels-poll-tick","jobId":"b273b6c2-8e6c-48bb-a906-cde717128880","msg":"Job completed"}
+{"level":30,"time":1796574223540,"pid":44435,"hostname":"kromas.local","name":"queue","component":"worker","signal":"SIGTERM","msg":"Received signal, shutting down gracefully"}
+{"level":30,"time":1796574223541,"pid":44435,"hostname":"kromas.local","name":"queue","component":"worker","msg":"Worker closed successfully"}

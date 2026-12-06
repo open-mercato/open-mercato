@@ -1,0 +1,25 @@
+# baseline (Vault up) 2026-12-06T15:55:58Z
+{"id":"AAMk-ms-base-165558","count":1}
+sent imap-base-165558
+   [15:57:55] channel 7e0b1cae status=connected last_error=null last_polled_at=15:57:51 cursor=qa-1 msgs=1
+   [15:57:55] channel 6f185317 status=connected last_error=null last_polled_at=15:57:51 cursor=2 msgs=1
+## send-as-user through each channel (Vault up)
+HTTP 202 retry-after=none time=0.103032s  [POST /api/communication_channels/send-as-user as b at 15:57:55]
+{"messageId":"b83c405d-3fa3-42ea-8e8c-852e3ee7a7e9","threadId":"b83c405d-3fa3-42ea-8e8c-852e3ee7a7e9","channelId":"6f185317-85e2-4222-b552-cbb4688d6b82","providerKey":"imap","enqueuedForDelivery":true}
+   ciphertext-like tokens in body: 0
+HTTP 202 retry-after=none time=0.067750s  [POST /api/communication_channels/send-as-user as b at 15:57:55]
+{"messageId":"d7920cc8-1b9a-4d0c-8de6-e8b502a46da4","threadId":"d7920cc8-1b9a-4d0c-8de6-e8b502a46da4","channelId":"7e0b1cae-685d-4d46-a113-6d289a0582dd","providerKey":"ms365","enqueuedForDelivery":true}
+   ciphertext-like tokens in body: 0
+   msg b83c405d subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   msg d7920cc8 subj_len=73 link=sent lastError=- transient=- requiresReauth=- created=15:57:55
+   GreenMail alice.sender@qa.local INBOX: 1 msgs
+     imap-send-base-165558 | from=b-inbox@qa.local | Sun, 06 Dec 2026 15:57:55 +0000
+## fake MS log since 2026-12-06T15:55:58:
+   2026-12-06T15:55:58.101Z POST __ctl/add
+   2026-12-06T15:57:51.371Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+   2026-12-06T15:57:51.371Z    delta from=0 returned=1
+   2026-12-06T15:57:51.372Z GET graph.microsoft.com/v1.0/me/messages/AAMk-ms-base-165558/$value auth=ok
+   2026-12-06T15:57:56.085Z POST graph.microsoft.com/v1.0/me/messages auth=ok
+   2026-12-06T15:57:56.085Z    draft created id=AAMk-draft-b5f8024b-5429-49be-8e9e-186cac883aa5 subject=ms-send-base-165558 to=alice.sender@qa.local from="B Outlook" <b-outlook@qa.local>
+   2026-12-06T15:57:56.087Z POST graph.microsoft.com/v1.0/me/messages/AAMk-draft-b5f8024b-5429-49be-8e9e-186cac883aa5/send auth=ok
+   2026-12-06T15:57:56.087Z    SENT draft=AAMk-draft-b5f8024b-5429-49be-8e9e-186cac883aa5 subject=ms-send-base-165558 to=alice.sender@qa.local

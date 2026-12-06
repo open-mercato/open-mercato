@@ -1,0 +1,103 @@
+2026-12-06T15:54:37.932Z fake microsoft listening on 58862
+2026-12-06T15:54:51.079Z POST login.microsoftonline.com/organizations/oauth2/v2.0/token
+2026-12-06T15:54:51.079Z    token grant_type=authorization_code expires_in=3600 tenantSegment=organizations has_code_verifier=true scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+2026-12-06T15:54:51.081Z GET graph.microsoft.com/v1.0/me ?$select auth=ok
+2026-12-06T15:55:46.652Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$select auth=ok
+2026-12-06T15:55:46.652Z    delta from=0 returned=0
+2026-12-06T15:55:58.101Z POST __ctl/add
+2026-12-06T15:57:51.371Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T15:57:51.371Z    delta from=0 returned=1
+2026-12-06T15:57:51.372Z GET graph.microsoft.com/v1.0/me/messages/AAMk-ms-base-165558/$value auth=ok
+2026-12-06T15:57:56.085Z POST graph.microsoft.com/v1.0/me/messages auth=ok
+2026-12-06T15:57:56.085Z    draft created id=AAMk-draft-b5f8024b-5429-49be-8e9e-186cac883aa5 subject=ms-send-base-165558 to=alice.sender@qa.local from="B Outlook" <b-outlook@qa.local>
+2026-12-06T15:57:56.087Z POST graph.microsoft.com/v1.0/me/messages/AAMk-draft-b5f8024b-5429-49be-8e9e-186cac883aa5/send auth=ok
+2026-12-06T15:57:56.087Z    SENT draft=AAMk-draft-b5f8024b-5429-49be-8e9e-186cac883aa5 subject=ms-send-base-165558 to=alice.sender@qa.local
+2026-12-06T15:58:47.029Z POST __ctl/expires
+2026-12-06T15:58:47.029Z    ctl expires_in=90
+2026-12-06T15:58:47.294Z POST login.microsoftonline.com/organizations/oauth2/v2.0/token
+2026-12-06T15:58:47.294Z    token grant_type=authorization_code expires_in=90 tenantSegment=organizations has_code_verifier=true scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+2026-12-06T15:58:47.295Z GET graph.microsoft.com/v1.0/me ?$select auth=ok
+2026-12-06T16:01:50.646Z POST __ctl/add
+2026-12-06T16:06:01.559Z POST login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token
+2026-12-06T16:06:01.559Z    token grant_type=refresh_token expires_in=90 tenantSegment=11111111-2222-3333-4444-555555555555 has_code_verifier=false scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+2026-12-06T16:06:01.569Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:06:01.569Z    delta from=1 returned=1
+2026-12-06T16:06:01.571Z GET graph.microsoft.com/v1.0/me/messages/AAMk-ms-outage-cold-165846/$value auth=ok
+2026-12-06T16:06:13.605Z POST __ctl/expires
+2026-12-06T16:06:13.605Z    ctl expires_in=90
+2026-12-06T16:06:14.021Z POST login.microsoftonline.com/organizations/oauth2/v2.0/token
+2026-12-06T16:06:14.021Z    token grant_type=authorization_code expires_in=90 tenantSegment=organizations has_code_verifier=true scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+2026-12-06T16:06:14.023Z GET graph.microsoft.com/v1.0/me ?$select auth=ok
+2026-12-06T16:07:01.581Z POST login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token
+2026-12-06T16:07:01.581Z    token grant_type=refresh_token expires_in=90 tenantSegment=11111111-2222-3333-4444-555555555555 has_code_verifier=false scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+2026-12-06T16:07:01.587Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:07:01.587Z    delta from=2 returned=0
+2026-12-06T16:08:01.597Z POST login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token
+2026-12-06T16:08:01.597Z    token grant_type=refresh_token expires_in=90 tenantSegment=11111111-2222-3333-4444-555555555555 has_code_verifier=false scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+2026-12-06T16:08:01.601Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:08:01.601Z    delta from=2 returned=0
+2026-12-06T16:08:06.693Z POST __ctl/add
+2026-12-06T16:09:08.614Z POST login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token
+2026-12-06T16:09:08.614Z    token grant_type=refresh_token expires_in=90 tenantSegment=11111111-2222-3333-4444-555555555555 has_code_verifier=false scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+2026-12-06T16:09:08.621Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:09:08.621Z    delta from=2 returned=1
+2026-12-06T16:09:08.622Z GET graph.microsoft.com/v1.0/me/messages/AAMk-ms-outage-warm-170613/$value auth=ok
+2026-12-06T16:10:08.698Z POST login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token
+2026-12-06T16:10:08.698Z    token grant_type=refresh_token expires_in=90 tenantSegment=11111111-2222-3333-4444-555555555555 has_code_verifier=false scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+2026-12-06T16:10:08.704Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:10:08.704Z    delta from=3 returned=0
+2026-12-06T16:10:46.857Z POST __ctl/expires
+2026-12-06T16:10:46.858Z    ctl expires_in=150
+2026-12-06T16:10:47.198Z POST login.microsoftonline.com/organizations/oauth2/v2.0/token
+2026-12-06T16:10:47.198Z    token grant_type=authorization_code expires_in=150 tenantSegment=organizations has_code_verifier=true scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+2026-12-06T16:10:47.199Z GET graph.microsoft.com/v1.0/me ?$select auth=ok
+2026-12-06T16:10:47.636Z POST __ctl/add
+2026-12-06T16:12:11.670Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:12:11.670Z    delta from=3 returned=1
+2026-12-06T16:12:11.671Z GET graph.microsoft.com/v1.0/me/messages/AAMk-ms-outage-a2-171046/$value auth=ok
+2026-12-06T16:13:11.709Z POST login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token
+2026-12-06T16:13:11.709Z    token grant_type=refresh_token expires_in=150 tenantSegment=11111111-2222-3333-4444-555555555555 has_code_verifier=false scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+2026-12-06T16:13:11.715Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:13:11.715Z    delta from=4 returned=0
+2026-12-06T16:13:30.836Z POST __ctl/expires
+2026-12-06T16:13:30.836Z    ctl expires_in=3600
+2026-12-06T16:13:31.763Z GET __ctl/state
+2026-12-06T16:14:12.808Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:14:12.809Z    delta from=4 returned=0
+2026-12-06T16:15:16.786Z POST login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token
+2026-12-06T16:15:16.786Z    token grant_type=refresh_token expires_in=3600 tenantSegment=11111111-2222-3333-4444-555555555555 has_code_verifier=false scope=offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send
+2026-12-06T16:15:16.794Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:15:16.794Z    delta from=4 returned=0
+2026-12-06T16:16:21.870Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:16:21.870Z    delta from=4 returned=0
+2026-12-06T16:17:16.097Z POST graph.microsoft.com/v1.0/me/messages auth=ok
+2026-12-06T16:17:16.097Z    draft created id=AAMk-draft-5edc01ad-a637-4d52-b16c-c13b9913f0c9 subject=ms-send-after-warm-server-171330 to=alice.sender@qa.local from="B Outlook" <b-outlook@qa.local>
+2026-12-06T16:17:16.098Z POST graph.microsoft.com/v1.0/me/messages/AAMk-draft-5edc01ad-a637-4d52-b16c-c13b9913f0c9/send auth=ok
+2026-12-06T16:17:16.098Z    SENT draft=AAMk-draft-5edc01ad-a637-4d52-b16c-c13b9913f0c9 subject=ms-send-after-warm-server-171330 to=alice.sender@qa.local
+2026-12-06T16:17:26.797Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:17:26.797Z    delta from=4 returned=0
+2026-12-06T16:18:23.540Z POST __ctl/expires
+2026-12-06T16:18:23.540Z    ctl expires_in=3600
+2026-12-06T16:18:24.372Z GET __ctl/state
+2026-12-06T16:18:27.847Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:18:27.847Z    delta from=4 returned=0
+2026-12-06T16:19:27.939Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:19:27.941Z    delta from=4 returned=0
+2026-12-06T16:20:31.978Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:20:31.979Z    delta from=4 returned=0
+2026-12-06T16:21:36.892Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:21:36.892Z    delta from=4 returned=0
+2026-12-06T16:22:18.375Z POST graph.microsoft.com/v1.0/me/messages auth=ok
+2026-12-06T16:22:18.376Z    draft created id=AAMk-draft-f83f95d0-0558-41cb-b7f1-e88bad04dbac subject=ms-send-after-cold-server-171823 to=alice.sender@qa.local from="B Outlook" <b-outlook@qa.local>
+2026-12-06T16:22:18.377Z POST graph.microsoft.com/v1.0/me/messages/AAMk-draft-f83f95d0-0558-41cb-b7f1-e88bad04dbac/send auth=ok
+2026-12-06T16:22:18.377Z    SENT draft=AAMk-draft-f83f95d0-0558-41cb-b7f1-e88bad04dbac subject=ms-send-after-cold-server-171823 to=alice.sender@qa.local
+2026-12-06T16:22:41.904Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:22:41.904Z    delta from=4 returned=0
+2026-12-06T16:22:55.722Z POST graph.microsoft.com/v1.0/me/messages auth=ok
+2026-12-06T16:22:55.722Z    draft created id=AAMk-draft-1fa01191-2397-4d43-90f9-a147fbf1b91d subject=ms-testsend-up-172255 to=alice.sender@qa.local from="B Outlook" <b-outlook@qa.local>
+2026-12-06T16:22:55.723Z POST graph.microsoft.com/v1.0/me/messages/AAMk-draft-1fa01191-2397-4d43-90f9-a147fbf1b91d/send auth=ok
+2026-12-06T16:22:55.723Z    SENT draft=AAMk-draft-1fa01191-2397-4d43-90f9-a147fbf1b91d subject=ms-testsend-up-172255 to=alice.sender@qa.local
+2026-12-06T16:22:58.063Z GET __ctl/state
+2026-12-06T16:23:32.535Z GET __ctl/state
+2026-12-06T16:23:41.954Z GET graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta ?$deltatoken auth=ok
+2026-12-06T16:23:41.954Z    delta from=4 returned=0
