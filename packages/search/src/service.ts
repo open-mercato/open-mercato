@@ -27,6 +27,8 @@ const DEFAULT_MERGE_CONFIG: ResultMergeConfig = {
   duplicateHandling: 'highest_score',
 }
 
+const TOKEN_VISIBILITY_RETRY_LIMIT = 100
+
 /**
  * Cache TTL for strategy availability checks.
  * Short window so connectivity changes (Meilisearch up/down) propagate quickly,
@@ -245,6 +247,21 @@ export class SearchService {
     // engine's hits neither hide its partial matches nor count as its full ones (#11484).
     const readable = await this.filterResultsByVisibility(scoped, options)
     const visible = mergeAndRankResults(preferFullTokenMatches(readable), this.mergeConfig)
+
+    const pageSize = options.limit
+    if (
+      visible.length === 0 && scoped.length > 0 && options.viewer && options.offset === undefined
+      && pageSize && pageSize <= TOKEN_VISIBILITY_RETRY_LIMIT
+      && allResults.filter((result) => result.source === 'tokens').length === pageSize
+    ) {
+      const nextPage = await this.search(query, {
+        ...options,
+        strategies: ['tokens'],
+        offset: pageSize,
+        limit: TOKEN_VISIBILITY_RETRY_LIMIT,
+      })
+      return nextPage.filter((result) => result.source === 'tokens').slice(0, pageSize)
+    }
 
     // Enrich results missing presenter or navigation metadata
     return this.enrichResultsWithPresenter(visible, options.tenantId, options.organizationId)

@@ -19,6 +19,9 @@ import { reportTelemetryError } from '../telemetry/runtime'
 import {
   invalidateEncryptionPolicyMemos,
   resolveMemoizedEncryptionPolicy,
+  resolveMemoizedEncryptionScopeRows,
+  type EncryptionMapRows,
+  type MemoizedEncryptionReadOptions,
   type ResolvedEncryptionPolicy,
 } from './policyMemo'
 import type { EncryptionKeyScope, ModuleEncryptionMap } from '../../modules/encryption'
@@ -67,6 +70,42 @@ function readScopeId(row: Record<string, unknown>, column: string, property: str
 
 function sameScopeId(value: string | null, expected: string | null): boolean {
   return value === (expected == null ? null : expected.toLowerCase())
+}
+
+/**
+ * Most live map rows one scope read may return. A tenant-wide scope covers every organization of
+ * the tenant, so a tenant with very many organizations exceeds it; its policies are then read one
+ * entity at a time, as before.
+ */
+const SCOPE_ROWS_LIMIT = 1_000
+
+type MapScope = Pick<MapCacheKey, 'tenantId' | 'organizationId'>
+
+function scopeCacheKey(scope: MapScope): string {
+  return ['encmap-scope', scope.tenantId ?? 'null', scope.organizationId ?? 'null'].join(':')
+}
+
+function readMapScopeFilter(scope: MapScope): { clause: string; parameters: Array<string | null> } {
+  if (scope.organizationId == null) {
+    return {
+      clause: '(tenant_id is not distinct from ? or (tenant_id is null and organization_id is null))',
+      parameters: [scope.tenantId ?? null],
+    }
+  }
+  return {
+    clause: '((tenant_id is not distinct from ? and (organization_id = ? or organization_id is null)) or (tenant_id is null and organization_id is null))',
+    parameters: [scope.tenantId ?? null, scope.organizationId],
+  }
+}
+
+function toMapRows(rows: unknown): EncryptionMapRows {
+  return Array.isArray(rows)
+    ? rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
+    : []
+}
+
+function rowsOfEntity(rows: EncryptionMapRows, entityId: string): EncryptionMapRows {
+  return rows.filter((record) => (record.entity_id ?? record.entityId) === entityId)
 }
 
 function cacheKey(key: MapCacheKey): string {
@@ -517,7 +556,10 @@ export class TenantDataEncryptionService {
    * is unhealthy and holds no key for `keyId`, or when the KMS can list several read keys (Vault with
    * an env fallback key) and holds no cached key for `keyId` (with Vault down, a cold tenant gets only
    * the derived key, which does not open Vault-sealed values). A healthy KMS of that kind that has no
-   * key for `keyId` answers true too, so a value it cannot open fails closed rather than being shown. A selected driver throws instead, and a
+   * key for `keyId` answers true too, so a value it cannot open fails closed rather than being shown.
+   * A healthy KMS with a key cache and no listing (Vault alone) answers true when neither it nor this
+   * service holds a current key for `keyId` (the tenant key is deleted or destroyed, D73); a current
+   * key this service resolved counts as in hand (D32). A selected driver throws instead, and a
    * `strictProvider` service never answers true. A KMS without `getCachedTenantDek` (a custom KMS,
    * the env key alone) answers true only while unhealthy.
    */
@@ -527,7 +569,10 @@ export class TenantDataEncryptionService {
     const cached = this.kms.getCachedTenantDek?.(keyId) ?? null
     if (cached) return false
     if (!this.kms.isHealthy()) return true
-    return typeof this.kms.getTenantReadDeks === 'function' && typeof this.kms.getCachedTenantDek === 'function'
+    if (typeof this.kms.getCachedTenantDek !== 'function') return false
+    if (typeof this.kms.getTenantReadDeks === 'function') return true
+    const resolved = this.dekCache.get(keyId)
+    return !resolved || this.isDekExpired(resolved)
   }
 
   /**
@@ -809,13 +854,60 @@ export class TenantDataEncryptionService {
   }
 
   /**
+   * Resolves `key` from its scope's map rows (`loadScopeRows`), which one read shares across every
+   * entity of the scope, or from its own statement when the scope is too large to read whole.
+   */
+  private async loadPolicy(
+    key: MapCacheKey,
+    em: EntityManager,
+    memoOptions: MemoizedEncryptionReadOptions,
+  ): Promise<ResolvedEncryptionPolicy> {
+    const scopeRows = await this.loadScopeRows(key, em, memoOptions)
+    if (scopeRows) return this.resolvePolicyRecords(key, rowsOfEntity(scopeRows, key.entityId))
+    return this.loadEntityPolicy(key, em)
+  }
+
+  /**
+   * Every live map row that can decide a policy in one scope, for all entities at once: the
+   * filter of `loadEntityPolicy` without the entity. A request then resolves each entity's policy
+   * from its scope's rows in memory instead of running one statement per entity and scope. The
+   * rows share the policies' memo, so map writes and invalidation drop them the same way.
+   * `null` when the scope holds more than `SCOPE_ROWS_LIMIT` rows.
+   */
+  private loadScopeRows(
+    scope: MapScope,
+    em: EntityManager,
+    memoOptions: MemoizedEncryptionReadOptions,
+  ): Promise<EncryptionMapRows | null> {
+    return resolveMemoizedEncryptionScopeRows(scopeCacheKey(scope), em, () => this.readScopeRows(scope, em), memoOptions)
+  }
+
+  private async readScopeRows(scope: MapScope, em: EntityManager): Promise<EncryptionMapRows | null> {
+    const conn = getSqlExecutor(em)
+    if (!conn) {
+      throw new Error('[internal] Encryption policy lookup requires an EntityManager that can execute SQL')
+    }
+    const filter = readMapScopeFilter(scope)
+    const rows = toMapRows(await conn.execute(`
+      select entity_id, tenant_id, organization_id, fields_json
+      from encryption_maps
+      where is_active = true
+        and deleted_at is null
+        and ${filter.clause}
+      order by organization_id asc, created_at asc, id asc
+      limit ${SCOPE_ROWS_LIMIT + 1}
+    `, filter.parameters))
+    return rows.length > SCOPE_ROWS_LIMIT ? null : rows
+  }
+
+  /**
    * Reads every row that can decide the policy for `key` in ONE statement: the exact scope, the
    * tenant-wide scope, and the global scope — plus, at the tenant-wide scope, every
    * organization-scoped map of the tenant for the all-organizations aggregate (#5949). Precedence
    * and duplicate merging happen in JS so the result is identical to resolving the fallback chain
    * one scope at a time.
    */
-  private async loadPolicy(key: MapCacheKey, em?: EntityManager): Promise<ResolvedEncryptionPolicy> {
+  private async loadEntityPolicy(key: MapCacheKey, em?: EntityManager): Promise<ResolvedEncryptionPolicy> {
     // Bypass ORM lifecycle hooks to avoid recursive decrypt loops by querying directly.
     const conn = getSqlExecutor(em ?? this.em)
     if (!conn) {
@@ -929,11 +1021,12 @@ export class TenantDataEncryptionService {
    */
   private resolvePolicy(key: MapCacheKey, em?: EntityManager): Promise<ResolvedEncryptionPolicy> {
     const lookupEm = em ?? this.em
+    const memoOptions = { memoizeNonTransactionalEntityManager: em !== undefined, requestScopeKey: scopeCacheKey(key) }
     return resolveMemoizedEncryptionPolicy(
       cacheKey(key),
       lookupEm,
-      () => this.loadPolicy(key, lookupEm),
-      { memoizeNonTransactionalEntityManager: em !== undefined },
+      (requestScoped) => requestScoped ? this.loadPolicy(key, lookupEm, memoOptions) : this.loadEntityPolicy(key, lookupEm),
+      memoOptions,
     ).then((policy) => this.applyPolicyDefaults(key.entityId, policy))
   }
 
@@ -1008,9 +1101,22 @@ export class TenantDataEncryptionService {
     if (!distinctIds.length) return new Map()
     const connection = getSqlExecutor(lookupEm)
     if (!connection) throw new Error('[internal] Encryption policy lookup requires an EntityManager that can execute SQL')
+    const scope: MapScope = { tenantId: tenantId ?? null, organizationId: organizationId ?? null }
+    const memoOptions: MemoizedEncryptionReadOptions = {
+      requestScopeKey: scopeCacheKey(scope),
+      memoizeNonTransactionalEntityManager: options?.em !== undefined,
+      cacheOnlyOnSuccess: true,
+    }
+    let scopeRows: Promise<EncryptionMapRows | null> | undefined
+    const load = (key: MapCacheKey): Promise<ResolvedEncryptionPolicy> => {
+      scopeRows ??= this.loadScopeRows(scope, lookupEm, memoOptions)
+      return scopeRows.then((rows) => rows
+        ? this.resolvePolicyRecords(key, rowsOfEntity(rows, key.entityId))
+        : loadBatched(key))
+    }
     const missingIds = new Set<string>()
     let pendingRows: Promise<Record<string, unknown>[]> | undefined
-    const load = (key: MapCacheKey): Promise<ResolvedEncryptionPolicy> => {
+    const loadBatched = (key: MapCacheKey): Promise<ResolvedEncryptionPolicy> => {
       missingIds.add(key.entityId)
       pendingRows ??= Promise.resolve().then(async () => {
         const candidates = [...missingIds]
@@ -1042,10 +1148,7 @@ export class TenantDataEncryptionService {
     }
     return new Map(await Promise.all(distinctIds.map(async (entityId) => {
       const key = { entityId, tenantId: tenantId ?? null, organizationId: organizationId ?? null }
-      const rawPolicy = await resolveMemoizedEncryptionPolicy(cacheKey(key), lookupEm, () => load(key), {
-        memoizeNonTransactionalEntityManager: options?.em !== undefined,
-        cacheOnlyOnSuccess: true,
-      })
+      const rawPolicy = await resolveMemoizedEncryptionPolicy(cacheKey(key), lookupEm, (requestScoped) => requestScoped ? load(key) : loadBatched(key), memoOptions)
       const policy = this.applyPolicyDefaults(entityId, rawPolicy)
       return [entityId, policy.fields.map((rule) => rule.field)] as const
     })))
