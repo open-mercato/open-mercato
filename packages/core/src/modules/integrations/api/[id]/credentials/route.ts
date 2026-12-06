@@ -100,7 +100,21 @@ function reportUndecryptableCredentials(
 }
 
 function hasEnteredValue(value: unknown): boolean {
-  return value !== undefined && value !== null && value !== ''
+  if (typeof value === 'string') return value.trim() !== ''
+  return value !== undefined && value !== null
+}
+
+function hasEnteredFieldValue(field: IntegrationCredentialField, value: unknown): boolean {
+  switch (field.type) {
+    case 'boolean':
+      return typeof value === 'boolean'
+    case 'oauth':
+    case 'ssh_keypair':
+      if (typeof value === 'string') return value.trim() !== ''
+      return typeof value === 'object' && value !== null && Object.keys(value).length > 0
+    default:
+      return typeof value === 'string' && value.trim() !== ''
+  }
 }
 
 function isCredentialFieldShown(
@@ -112,7 +126,9 @@ function isCredentialFieldShown(
 
 /**
  * A full replacement carries the whole credential set again: no masked or "unchanged" secret, at
- * least one entered value, and a value for every required field the form shows. Keys the schema does
+ * least one entered value, and a value for every required field the form shows. A value counts as
+ * entered only when it fits the field type: a non-blank string for text, secret, url and select, a
+ * boolean for boolean, and a non-empty object or string for oauth and ssh_keypair. Keys the schema does
  * not declare never count. A schema with no required field but with a visible secret field also needs
  * at least one such secret. An empty or partial payload is not a full replacement, so it cannot stand
  * in for the secrets the unreadable blob still holds.
@@ -126,7 +142,7 @@ function isFullCredentialsReplacement(
   if (Object.values(credentials).some((value) => value === MASKED_SECRET_VALUE)) return false
   const fields = schema?.fields ?? []
   if (fields.length === 0) return Object.values(credentials).some(hasEnteredValue)
-  const isEntered = (field: IntegrationCredentialField) => hasEnteredValue(credentials[field.key])
+  const isEntered = (field: IntegrationCredentialField) => hasEnteredFieldValue(field, credentials[field.key])
   if (!fields.some(isEntered)) return false
   const shownFields = fields.filter((field) => isCredentialFieldShown(field, credentials))
   if (!fields.some((field) => field.required)) {

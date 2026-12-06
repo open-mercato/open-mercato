@@ -504,6 +504,9 @@ describe('integrations credentials route — full replacement, unreadable flag a
     { name: 'only blank values', credentials: { apiUrl: '', clientSecret: null } },
     { name: 'a payload missing a required secret', credentials: { apiUrl: 'https://akeneo.example' } },
     { name: 'a payload with a blank required secret', credentials: { apiUrl: 'https://akeneo.example', clientSecret: '' } },
+    { name: 'a whitespace-only required secret', credentials: { apiUrl: 'https://akeneo.example', clientSecret: '   ' } },
+    { name: 'a boolean in place of a required secret', credentials: { apiUrl: 'https://akeneo.example', clientSecret: true } },
+    { name: 'a number in place of a required secret', credentials: { apiUrl: 'https://akeneo.example', clientSecret: 12345 } },
   ])('PUT refuses $name over an unreadable blob with 409 and leaves it unchanged', async ({ credentials }) => {
     resolveMock.mockRejectedValue(undecryptable())
     const response = await PUT(buildRequest(credentials), { params: { id: integrationId } })
@@ -556,6 +559,12 @@ describe('integrations credentials route — full replacement, unreadable flag a
 
     const withoutSecret = await PUT(buildRequest({ label: 'push' }), { params: { id: integrationId } })
     expect(withoutSecret.status).toBe(409)
+
+    for (const accessToken of [true, false, 0, 42, '   ']) {
+      const invalidSecret = await PUT(buildRequest({ label: 'push', accessToken }), { params: { id: integrationId } })
+      expect(invalidSecret.status).toBe(409)
+    }
+    expect(saveMock).not.toHaveBeenCalled()
 
     const withSecret = await PUT(buildRequest({ accessToken: 'fresh' }), { params: { id: integrationId } })
     expect(withSecret.status).toBe(200)
