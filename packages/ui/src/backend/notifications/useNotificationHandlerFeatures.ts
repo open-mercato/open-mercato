@@ -1,5 +1,6 @@
 "use client"
 import { useEffect, useRef, useState } from 'react'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall } from '../utils/apiCall'
 import { getRequiredNotificationHandlerFeatures } from './NotificationDispatcher'
 
@@ -50,8 +51,13 @@ export function useNotificationHandlerFeatures() {
           stopListening()
           return
         }
-      } catch {
-        // Unavailable feature checks leave handlers gated until a successful response.
+      } catch (error) {
+        if (!disposed && !controller.signal.aborted) {
+          reportTelemetryError(error, {
+            module: 'notifications',
+            code: 'notifications.feature_lookup_failed',
+          })
+        }
       } finally {
         request = undefined
       }
