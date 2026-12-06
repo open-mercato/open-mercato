@@ -1,0 +1,598 @@
+{
+  "c8_viewer_brask_10": {
+    "who": "qa.viewer.11794@acme.com",
+    "path": "/api/search/search/global?q=Brask%20Tolmen&limit=10",
+    "status": 200,
+    "count": 0,
+    "allPartial": false,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [],
+    "rows": [],
+    "error": null
+  },
+  "c8_viewer_brask_50": {
+    "who": "qa.viewer.11794@acme.com",
+    "path": "/api/search/search/global?q=Brask%20Tolmen&limit=50",
+    "status": 200,
+    "count": 0,
+    "allPartial": false,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [],
+    "rows": [],
+    "error": null
+  },
+  "c2_viewer_zorvex": {
+    "who": "qa.viewer.11794@acme.com",
+    "path": "/api/search/search/global?q=Zorvex%20Quillan&limit=10",
+    "status": 200,
+    "count": 0,
+    "allPartial": false,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [],
+    "rows": [],
+    "error": null
+  },
+  "c1_typo": {
+    "who": "admin@acme.com",
+    "path": "/api/search/search/global?q=Elar%20Dlel&limit=10",
+    "status": 200,
+    "count": 2,
+    "allPartial": false,
+    "strategiesEnabled": [
+      "tokens"
+    ],
+    "strategiesUsed": [
+      "tokens"
+    ],
+    "rows": [
+      "customers:customer_person_profile:3b39074c-b2b8-493f-8390-c41ab69317d9 tokens score=0.013 title=Elar Kowalski",
+      "customers:customer_person_profile:9a5fab68-83ea-4592-a1ec-2ae5393750de tokens score=0.013 title=Elar Dell"
+    ],
+    "error": null
+  },
+  "c5_list_elar_dell": {
+    "who": "admin@acme.com",
+    "path": "/api/customers/people?search=Elar%20Dell&pageSize=50",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "7688ff17-e752-41bd-acf0-4d73b4f49343",
+          "display_name": "Elar Dell",
+          "description": null,
+          "owner_user_id": null,
+          "created_by_user_id": "e9ab6eeb-f8f8-493a-9ba7-229d53c9a2e1",
+          "primary_email": null,
+          "primary_phone": null,
+          "status": null,
+          "lifecycle_stage": null,
+          "source": null,
+          "next_interaction_at": null,
+          "next_interaction_name": null,
+          "next_interaction_ref_id": null,
+          "next_interaction_icon": null,
+          "next_interaction_color": null,
+          "organization_id": "02a1bc76-01de-4e81-9738-ad59dfb732fb",
+          "tenant_id": "fe8edbeb-1cf7-49a0-8d1c-68c024affbc3",
+          "created_at": "2026-12-06 13:44:42.776+00",
+          "updated_at": "2026-12-06 13:44:42.776+00",
+          "cf_preferred_pronouns": null,
+          "cf_buying_role": null,
+          "cf_newsletter_opt_in": null,
+          "first_name": "Elar",
+          "last_name": "Dell",
+          "preferred_name": null,
+          "job_title": null,
+          "department": null,
+          "seniority": null,
+          "timezone": null,
+          "linked_in_url": null,
+          "twitter_url": null,
+          "company_entity_id": null,
+          "_privateEmailCount": 0,
+          "_warranty_claims": {
+            "openCount": 0,
+            "lifetimeCount": 0,
+            "lastClaimDate": null
+          },
+          "_integrations": {},
+          "_customer_accounts": {
+            "hasAccount": false
+          },
+          "_example": {
+            "todoCount": 0,
+            "openTodoCount": 0,
+            "priority": "normal",
+            "priorityId": null,
+            "priorityUpdatedAt": null
+          }
+        }
+      ],
+      "total": 1,
+      "page": 1,
+      "pageSize": 50,
+      "totalPages": 1,
+      "_meta": {
+        "enrichedBy": [
+          "customers.private-email-count",
+          "warranty_claims.customer-claim-metrics-person",
+          "integrations.external-id-mapping",
+          "customer_accounts.person-account-status",
+          "example.customer-todo-count"
+        ]
+      }
+    }
+  },
+  "c5_list_elar_dlel": {
+    "who": "admin@acme.com",
+    "path": "/api/customers/people?search=Elar%20Dlel&pageSize=50",
+    "status": 200,
+    "body": {
+      "items": [],
+      "total": 0,
+      "page": 1,
+      "pageSize": 50,
+      "totalPages": 0
+    }
+  },
+  "c5_list_elar": {
+    "who": "admin@acme.com",
+    "path": "/api/customers/people?search=Elar&pageSize=50",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "3bbce73c-ac23-4fd6-aad0-7ab9a834f6dc",
+          "display_name": "Elar Kowalski",
+          "description": null,
+          "owner_user_id": null,
+          "created_by_user_id": "e9ab6eeb-f8f8-493a-9ba7-229d53c9a2e1",
+          "primary_email": null,
+          "primary_phone": null,
+          "status": null,
+          "lifecycle_stage": null,
+          "source": null,
+          "next_interaction_at": null,
+          "next_interaction_name": null,
+          "next_interaction_ref_id": null,
+          "next_interaction_icon": null,
+          "next_interaction_color": null,
+          "organization_id": "02a1bc76-01de-4e81-9738-ad59dfb732fb",
+          "tenant_id": "fe8edbeb-1cf7-49a0-8d1c-68c024affbc3",
+          "created_at": "2026-12-06 13:44:42.917+00",
+          "updated_at": "2026-12-06 13:44:42.917+00",
+          "cf_preferred_pronouns": null,
+          "cf_buying_role": null,
+          "cf_newsletter_opt_in": null,
+          "first_name": "Elar",
+          "last_name": "Kowalski",
+          "preferred_name": null,
+          "job_title": null,
+          "department": null,
+          "seniority": null,
+          "timezone": null,
+          "linked_in_url": null,
+          "twitter_url": null,
+          "company_entity_id": null,
+          "_privateEmailCount": 0,
+          "_warranty_claims": {
+            "openCount": 0,
+            "lifetimeCount": 0,
+            "lastClaimDate": null
+          },
+          "_integrations": {},
+          "_customer_accounts": {
+            "hasAccount": false
+          },
+          "_example": {
+            "todoCount": 1,
+            "openTodoCount": 1,
+            "priority": "normal",
+            "priorityId": null,
+            "priorityUpdatedAt": null
+          }
+        },
+        {
+          "id": "7688ff17-e752-41bd-acf0-4d73b4f49343",
+          "display_name": "Elar Dell",
+          "description": null,
+          "owner_user_id": null,
+          "created_by_user_id": "e9ab6eeb-f8f8-493a-9ba7-229d53c9a2e1",
+          "primary_email": null,
+          "primary_phone": null,
+          "status": null,
+          "lifecycle_stage": null,
+          "source": null,
+          "next_interaction_at": null,
+          "next_interaction_name": null,
+          "next_interaction_ref_id": null,
+          "next_interaction_icon": null,
+          "next_interaction_color": null,
+          "organization_id": "02a1bc76-01de-4e81-9738-ad59dfb732fb",
+          "tenant_id": "fe8edbeb-1cf7-49a0-8d1c-68c024affbc3",
+          "created_at": "2026-12-06 13:44:42.776+00",
+          "updated_at": "2026-12-06 13:44:42.776+00",
+          "cf_preferred_pronouns": null,
+          "cf_buying_role": null,
+          "cf_newsletter_opt_in": null,
+          "first_name": "Elar",
+          "last_name": "Dell",
+          "preferred_name": null,
+          "job_title": null,
+          "department": null,
+          "seniority": null,
+          "timezone": null,
+          "linked_in_url": null,
+          "twitter_url": null,
+          "company_entity_id": null,
+          "_privateEmailCount": 0,
+          "_warranty_claims": {
+            "openCount": 0,
+            "lifetimeCount": 0,
+            "lastClaimDate": null
+          },
+          "_integrations": {},
+          "_customer_accounts": {
+            "hasAccount": false
+          },
+          "_example": {
+            "todoCount": 0,
+            "openTodoCount": 0,
+            "priority": "normal",
+            "priorityId": null,
+            "priorityUpdatedAt": null
+          }
+        }
+      ],
+      "total": 2,
+      "page": 1,
+      "pageSize": 50,
+      "totalPages": 1,
+      "_meta": {
+        "enrichedBy": [
+          "customers.private-email-count",
+          "warranty_claims.customer-claim-metrics-person",
+          "integrations.external-id-mapping",
+          "customer_accounts.person-account-status",
+          "example.customer-todo-count"
+        ]
+      }
+    }
+  },
+  "c5_list_dell": {
+    "who": "admin@acme.com",
+    "path": "/api/customers/people?search=Dell&pageSize=50",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "5dc43232-6b64-43ac-99e6-583f84d0e899",
+          "display_name": "Mike Dell",
+          "description": null,
+          "owner_user_id": null,
+          "created_by_user_id": "e9ab6eeb-f8f8-493a-9ba7-229d53c9a2e1",
+          "primary_email": null,
+          "primary_phone": null,
+          "status": null,
+          "lifecycle_stage": null,
+          "source": null,
+          "next_interaction_at": null,
+          "next_interaction_name": null,
+          "next_interaction_ref_id": null,
+          "next_interaction_icon": null,
+          "next_interaction_color": null,
+          "organization_id": "02a1bc76-01de-4e81-9738-ad59dfb732fb",
+          "tenant_id": "fe8edbeb-1cf7-49a0-8d1c-68c024affbc3",
+          "created_at": "2026-12-06 13:44:42.991+00",
+          "updated_at": "2026-12-06 13:44:42.991+00",
+          "cf_preferred_pronouns": null,
+          "cf_buying_role": null,
+          "cf_newsletter_opt_in": null,
+          "first_name": "Mike",
+          "last_name": "Dell",
+          "preferred_name": null,
+          "job_title": null,
+          "department": null,
+          "seniority": null,
+          "timezone": null,
+          "linked_in_url": null,
+          "twitter_url": null,
+          "company_entity_id": null,
+          "_privateEmailCount": 0,
+          "_warranty_claims": {
+            "openCount": 0,
+            "lifetimeCount": 0,
+            "lastClaimDate": null
+          },
+          "_integrations": {},
+          "_customer_accounts": {
+            "hasAccount": false
+          },
+          "_example": {
+            "todoCount": 0,
+            "openTodoCount": 0,
+            "priority": "normal",
+            "priorityId": null,
+            "priorityUpdatedAt": null
+          }
+        },
+        {
+          "id": "7688ff17-e752-41bd-acf0-4d73b4f49343",
+          "display_name": "Elar Dell",
+          "description": null,
+          "owner_user_id": null,
+          "created_by_user_id": "e9ab6eeb-f8f8-493a-9ba7-229d53c9a2e1",
+          "primary_email": null,
+          "primary_phone": null,
+          "status": null,
+          "lifecycle_stage": null,
+          "source": null,
+          "next_interaction_at": null,
+          "next_interaction_name": null,
+          "next_interaction_ref_id": null,
+          "next_interaction_icon": null,
+          "next_interaction_color": null,
+          "organization_id": "02a1bc76-01de-4e81-9738-ad59dfb732fb",
+          "tenant_id": "fe8edbeb-1cf7-49a0-8d1c-68c024affbc3",
+          "created_at": "2026-12-06 13:44:42.776+00",
+          "updated_at": "2026-12-06 13:44:42.776+00",
+          "cf_preferred_pronouns": null,
+          "cf_buying_role": null,
+          "cf_newsletter_opt_in": null,
+          "first_name": "Elar",
+          "last_name": "Dell",
+          "preferred_name": null,
+          "job_title": null,
+          "department": null,
+          "seniority": null,
+          "timezone": null,
+          "linked_in_url": null,
+          "twitter_url": null,
+          "company_entity_id": null,
+          "_privateEmailCount": 0,
+          "_warranty_claims": {
+            "openCount": 0,
+            "lifetimeCount": 0,
+            "lastClaimDate": null
+          },
+          "_integrations": {},
+          "_customer_accounts": {
+            "hasAccount": false
+          },
+          "_example": {
+            "todoCount": 0,
+            "openTodoCount": 0,
+            "priority": "normal",
+            "priorityId": null,
+            "priorityUpdatedAt": null
+          }
+        }
+      ],
+      "total": 2,
+      "page": 1,
+      "pageSize": 50,
+      "totalPages": 1,
+      "_meta": {
+        "enrichedBy": [
+          "customers.private-email-count",
+          "warranty_claims.customer-claim-metrics-person",
+          "integrations.external-id-mapping",
+          "customer_accounts.person-account-status",
+          "example.customer-todo-count"
+        ]
+      }
+    }
+  },
+  "c5_list_smi": {
+    "who": "admin@acme.com",
+    "path": "/api/customers/people?search=smi&pageSize=50",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "74cb0751-77c7-4150-b665-648d41218d11",
+          "display_name": "Zorvex Smith",
+          "description": null,
+          "owner_user_id": null,
+          "created_by_user_id": "e9ab6eeb-f8f8-493a-9ba7-229d53c9a2e1",
+          "primary_email": null,
+          "primary_phone": null,
+          "status": null,
+          "lifecycle_stage": null,
+          "source": null,
+          "next_interaction_at": null,
+          "next_interaction_name": null,
+          "next_interaction_ref_id": null,
+          "next_interaction_icon": null,
+          "next_interaction_color": null,
+          "organization_id": "02a1bc76-01de-4e81-9738-ad59dfb732fb",
+          "tenant_id": "fe8edbeb-1cf7-49a0-8d1c-68c024affbc3",
+          "created_at": "2026-12-06 13:44:43.207+00",
+          "updated_at": "2026-12-06 13:44:43.207+00",
+          "cf_preferred_pronouns": null,
+          "cf_buying_role": null,
+          "cf_newsletter_opt_in": null,
+          "first_name": "Zorvex",
+          "last_name": "Smith",
+          "preferred_name": null,
+          "job_title": null,
+          "department": null,
+          "seniority": null,
+          "timezone": null,
+          "linked_in_url": null,
+          "twitter_url": null,
+          "company_entity_id": null,
+          "_privateEmailCount": 0,
+          "_warranty_claims": {
+            "openCount": 0,
+            "lifetimeCount": 0,
+            "lastClaimDate": null
+          },
+          "_integrations": {},
+          "_customer_accounts": {
+            "hasAccount": false
+          },
+          "_example": {
+            "todoCount": 0,
+            "openTodoCount": 0,
+            "priority": "normal",
+            "priorityId": null,
+            "priorityUpdatedAt": null
+          }
+        },
+        {
+          "id": "e0214200-5367-4881-b805-ed3eec7a2cc2",
+          "display_name": "Nora Smith",
+          "description": null,
+          "owner_user_id": null,
+          "created_by_user_id": "e9ab6eeb-f8f8-493a-9ba7-229d53c9a2e1",
+          "primary_email": null,
+          "primary_phone": null,
+          "status": null,
+          "lifecycle_stage": null,
+          "source": null,
+          "next_interaction_at": null,
+          "next_interaction_name": null,
+          "next_interaction_ref_id": null,
+          "next_interaction_icon": null,
+          "next_interaction_color": null,
+          "organization_id": "02a1bc76-01de-4e81-9738-ad59dfb732fb",
+          "tenant_id": "fe8edbeb-1cf7-49a0-8d1c-68c024affbc3",
+          "created_at": "2026-12-06 13:44:43.096+00",
+          "updated_at": "2026-12-06 13:44:43.096+00",
+          "cf_preferred_pronouns": null,
+          "cf_buying_role": null,
+          "cf_newsletter_opt_in": null,
+          "first_name": "Nora",
+          "last_name": "Smith",
+          "preferred_name": null,
+          "job_title": null,
+          "department": null,
+          "seniority": null,
+          "timezone": null,
+          "linked_in_url": null,
+          "twitter_url": null,
+          "company_entity_id": null,
+          "_privateEmailCount": 0,
+          "_warranty_claims": {
+            "openCount": 0,
+            "lifetimeCount": 0,
+            "lastClaimDate": null
+          },
+          "_integrations": {},
+          "_customer_accounts": {
+            "hasAccount": false
+          },
+          "_example": {
+            "todoCount": 0,
+            "openTodoCount": 0,
+            "priority": "normal",
+            "priorityId": null,
+            "priorityUpdatedAt": null
+          }
+        }
+      ],
+      "total": 2,
+      "page": 1,
+      "pageSize": 50,
+      "totalPages": 1,
+      "_meta": {
+        "enrichedBy": [
+          "customers.private-email-count",
+          "warranty_claims.customer-claim-metrics-person",
+          "integrations.external-id-mapping",
+          "customer_accounts.person-account-status",
+          "example.customer-todo-count"
+        ]
+      }
+    }
+  },
+  "c5_list_12words": {
+    "who": "admin@acme.com",
+    "path": "/api/customers/companies?search=Alpha%20Bravo%20Charlie%20Delta%20Echo%20Foxtrot%20Golfy%20Hotel%20India%20Juliet%20Kilobyte%20Limabean&pageSize=50",
+    "status": 200,
+    "body": {
+      "items": [],
+      "total": 0,
+      "page": 1,
+      "pageSize": 50,
+      "totalPages": 0
+    }
+  },
+  "c5_list_10words": {
+    "who": "admin@acme.com",
+    "path": "/api/customers/companies?search=Alpha%20Bravo%20Charlie%20Delta%20Echo%20Foxtrot%20Golfy%20Hotel%20India%20Juliet&pageSize=50",
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "764c2e04-f730-46f6-8d06-eec46f549fe1",
+          "display_name": "Alpha Bravo Charlie Delta Echo Foxtrot Golfy Hotel India Juliet",
+          "description": null,
+          "owner_user_id": null,
+          "created_by_user_id": "e9ab6eeb-f8f8-493a-9ba7-229d53c9a2e1",
+          "primary_email": null,
+          "primary_phone": null,
+          "status": null,
+          "is_active": true,
+          "lifecycle_stage": null,
+          "source": null,
+          "next_interaction_at": null,
+          "next_interaction_name": null,
+          "next_interaction_ref_id": null,
+          "next_interaction_icon": null,
+          "next_interaction_color": null,
+          "organization_id": "02a1bc76-01de-4e81-9738-ad59dfb732fb",
+          "tenant_id": "fe8edbeb-1cf7-49a0-8d1c-68c024affbc3",
+          "created_at": "2026-12-06 13:44:43.456+00",
+          "updated_at": "2026-12-06 13:44:43.456+00",
+          "cf_relationship_health": null,
+          "cf_renewal_quarter": null,
+          "cf_executive_notes": null,
+          "cf_customer_marketing_case": null,
+          "legal_name": null,
+          "brand_name": null,
+          "domain": null,
+          "website_url": null,
+          "industry": null,
+          "size_bucket": null,
+          "annual_revenue": null,
+          "tax_id": null,
+          "parent_company_id": null,
+          "_warranty_claims": {
+            "openCount": 0,
+            "lifetimeCount": 0,
+            "lastClaimDate": null
+          },
+          "_integrations": {},
+          "_customer_accounts": {
+            "userCount": 0
+          },
+          "_example": {
+            "priority": "normal",
+            "priorityId": null,
+            "priorityUpdatedAt": null
+          }
+        }
+      ],
+      "total": 1,
+      "page": 1,
+      "pageSize": 50,
+      "totalPages": 1,
+      "_meta": {
+        "enrichedBy": [
+          "warranty_claims.customer-claim-metrics-company",
+          "integrations.external-id-mapping",
+          "customer_accounts.company-user-count",
+          "example.company-priority"
+        ]
+      }
+    }
+  }
+}
