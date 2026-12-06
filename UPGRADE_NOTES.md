@@ -326,6 +326,12 @@ Message action history and CSV exports now apply Messages visibility to saved sn
 
 If your resolver checks records that have per-user access rules, evaluate them for `scope.principal` and return `not_found`, with no version, for a record the principal cannot read. Otherwise the rule can tell an agent that a restricted record exists, and its version. When `principal` is absent, treat the lookup as a service call with no user. The shipped `attachments.document_section` resolver now does this: it applies the same attachment read check as the document-structure read path. No database migration or configuration change is required.
 
+## Encryption policies are read once per scope per request (#8990)
+
+`TenantDataEncryptionService` now loads all encryption-map rows of a scope (tenant plus organization, tenant-wide, or global) in one statement and resolves every entity's policy from them in memory, instead of one statement per entity and scope. The company list goes from 20–21 `encryption_maps` reads per request to 3, and a company update from 38–39 to 8. Policies, precedence, duplicate handling and invalidation are unchanged. A scope with more than 1,000 live map rows (a tenant-wide read on a tenant with very many organizations) falls back to one statement per entity.
+
+Tests that fake `encryption_maps` reads by position must handle the new statement: it has no `entity_id` filter, and its parameters are `[tenantId]` for a tenant-wide scope or `[tenantId, organizationId]`. The per-entity statement (`entity_id = ?`, parameters `[entityId, tenantId, organizationId?]`) remains as the fallback. No database migration or configuration change is required.
+
 ## Opt-in enterprise tenant RLS (#9424)
 
 Enterprise `tenant_boundaries` adds an optional database boundary. Existing installations

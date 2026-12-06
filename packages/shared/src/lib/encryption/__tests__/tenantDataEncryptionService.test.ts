@@ -13,6 +13,7 @@ import {
 } from '../tenantDataEncryptionService'
 import { forgetEncryptionPolicyMemo } from '../policyMemo'
 import { runInOwnedRequestScope } from '../../di/request-scope'
+import { createEncryptionMapsExecutor, parseEncryptionMapRead, selectEncryptionMapRows } from './fixtures/encryptionMapsTable'
 
 const fixedKey = Buffer.alloc(32, 1).toString('base64')
 
@@ -427,19 +428,12 @@ type PolicyRow = {
 // `[entityId, tenantId]` selects every row of the tenant plus the global row (tenant-wide scope,
 // including the all-organizations aggregate); `[entityId, tenantId, organizationId]` selects the
 // exact, tenant-wide and global rows only.
-function selectPolicyRows(table: readonly PolicyRow[], params: readonly unknown[]): PolicyRow[] {
-  const [entityId, tenantId, organizationId] = params
-  return table.filter((row) => {
-    if (row.entity_id !== entityId) return false
-    if (row.tenant_id === null && row.organization_id === null) return true
-    if (row.tenant_id !== (tenantId ?? null)) return false
-    if (params.length === 2) return true
-    return row.organization_id === null || row.organization_id === organizationId
-  })
+function selectPolicyRows(table: readonly PolicyRow[], sql: string, params: readonly unknown[]): PolicyRow[] {
+  return selectEncryptionMapRows(table, parseEncryptionMapRead(sql, params))
 }
 
 function makePolicyEm(readTable: () => readonly PolicyRow[]) {
-  const execute = jest.fn(async (_sql: string, params: readonly unknown[] = []) => selectPolicyRows(readTable(), params))
+  const execute = jest.fn(createEncryptionMapsExecutor(readTable))
   return { em: { execute }, execute }
 }
 
@@ -536,11 +530,7 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
       { entity_id: 'test:first', tenant_id: 'foreign-tenant', organization_id: null, fields_json: [{ field: 'foreign' }] },
       { entity_id: 'test:second', tenant_id: null, organization_id: null, fields_json: [{ field: 'second_global' }] },
     ]
-    const execute = jest.fn(async (_sql: string, parameters: readonly unknown[]) => {
-      const ids = parameters.slice(0, parameters.indexOf('batch-tenant'))
-      const scope = parameters.slice(ids.length)
-      return ids.flatMap((entityId) => selectPolicyRows(table, [entityId, ...scope]))
-    })
+    const execute = jest.fn(createEncryptionMapsExecutor(() => table))
     const kms = { isHealthy: () => false, getTenantDek: jest.fn(), createTenantDek: jest.fn() }
     const service = new TenantDataEncryptionService({ execute } as never, { kms })
     const options = { ignoreRuntimeHealth: true }
@@ -548,7 +538,7 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
     expect(fields.get('test:first')).toEqual(['tenant', 'duplicate', 'org_a', 'org_b'])
     expect(fields.get('test:second')).toEqual(['second_global'])
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(execute).toHaveBeenLastCalledWith(expect.stringContaining('entity_id in (?, ?)'), ['test:first', 'test:second', 'batch-tenant'])
+    expect(parseEncryptionMapRead(execute.mock.calls[0][0], execute.mock.calls[0][1])).toMatchObject({ kind: 'scope', tenantId: 'batch-tenant', allOrganizations: true })
     for (const [entityId, expected] of fields) {
       expect(await service.getEncryptedFieldNames(entityId, 'batch-tenant', null, options)).toEqual(expected)
     }
@@ -557,7 +547,7 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
     expect(scoped.get('test:first')).toEqual(['org_a'])
     expect(scoped.get('test:second')).toEqual(['second_global'])
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(execute).toHaveBeenLastCalledWith(expect.stringContaining('organization_id = ?'), ['test:first', 'test:second', 'batch-tenant', 'org-a'])
+    expect(parseEncryptionMapRead(execute.mock.calls[0][0], execute.mock.calls[0][1])).toMatchObject({ kind: 'scope', tenantId: 'batch-tenant', organizationId: 'org-a' })
     expect(kms.getTenantDek).not.toHaveBeenCalled()
     expect(kms.createTenantDek).not.toHaveBeenCalled()
   })
@@ -585,24 +575,44 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
     })
   })
 
-  it('batches only uncached entity policies and lets subsequent canonical reads reuse every result', async () => {
-    const execute = jest.fn(async (_sql: string, parameters: readonly unknown[]) => parameters.slice(0, -1).map((entityId) => ({
-      entity_id: entityId, tenant_id: 'partial-memo-tenant', organization_id: null,
-      fields_json: [{ field: 'secret' }],
-    })))
+  it('serves the batch and later canonical reads from the scope rows one read loaded', async () => {
+    const table: PolicyRow[] = ['test:cached', 'test:miss_a', 'test:miss_b'].map((entityId) => ({
+      entity_id: entityId, tenant_id: 'partial-memo-tenant', organization_id: null, fields_json: [{ field: 'secret' }],
+    }))
+    const execute = jest.fn(createEncryptionMapsExecutor(() => table))
     const service = new TenantDataEncryptionService({ execute } as never, {
       kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
     })
     await runInOwnedRequestScope(async () => {
       await service.getEncryptedFieldNames('test:cached', 'partial-memo-tenant', null)
       const fields = await service.getEncryptedFieldNamesBatch(['test:cached', 'test:miss_a', 'test:miss_b'], 'partial-memo-tenant', null)
-      expect([...fields.keys()]).toEqual(['test:cached', 'test:miss_a', 'test:miss_b'])
-      expect(execute).toHaveBeenCalledTimes(2)
-      expect(execute).toHaveBeenLastCalledWith(expect.stringContaining('entity_id in (?, ?)'), ['test:miss_a', 'test:miss_b', 'partial-memo-tenant'])
+      expect([...fields.entries()]).toEqual([['test:cached', ['secret']], ['test:miss_a', ['secret']], ['test:miss_b', ['secret']]])
       expect(await service.getEncryptedFieldNames('test:miss_a', 'partial-memo-tenant', null)).toEqual(['secret'])
       expect(await service.getEncryptedFieldNames('test:miss_b', 'partial-memo-tenant', null)).toEqual(['secret'])
-      expect(execute).toHaveBeenCalledTimes(2)
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(parseEncryptionMapRead(execute.mock.calls[0][0], execute.mock.calls[0][1])).toMatchObject({ kind: 'scope', tenantId: 'partial-memo-tenant' })
     })
+  })
+
+  it('falls back to one batched statement when the scope holds too many rows to read whole', async () => {
+    const table: PolicyRow[] = [
+      { entity_id: 'test:big_a', tenant_id: 'big-tenant', organization_id: null, fields_json: [{ field: 'a' }] },
+      { entity_id: 'test:big_b', tenant_id: 'big-tenant', organization_id: 'org-7', fields_json: [{ field: 'b' }] },
+      ...Array.from({ length: 1_001 }, (_, index) => ({
+        entity_id: `test:filler_${index}`, tenant_id: 'big-tenant', organization_id: `org-${index}`, fields_json: [{ field: 'filler' }],
+      })),
+    ]
+    const execute = jest.fn(createEncryptionMapsExecutor(() => table))
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+    })
+    await runInOwnedRequestScope(async () => {
+      const fields = await service.getEncryptedFieldNamesBatch(['test:big_a', 'test:big_b'], 'big-tenant', null)
+      expect([...fields.entries()]).toEqual([['test:big_a', ['a']], ['test:big_b', ['b']]])
+    })
+    const reads = execute.mock.calls.map(([sql, params]) => parseEncryptionMapRead(sql, params))
+    expect(reads.map((read) => read.kind)).toEqual(['scope', 'batch'])
+    expect(reads[1].entityIds).toEqual(['test:big_a', 'test:big_b'])
   })
 
   it('keeps a concurrent canonical read independent of a failed diagnostic batch', async () => {
@@ -610,8 +620,8 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
     let rejectBatch!: (error: Error) => void
     const began = new Promise<void>((resolve) => { started = resolve })
     const pending = new Promise<never>((_resolve, reject) => { rejectBatch = reject })
-    const execute = jest.fn(async (sql: string) => {
-      if (sql.includes('entity_id in (')) { started(); return pending }
+    const execute = jest.fn(async () => {
+      if (execute.mock.calls.length === 1) { started(); return pending }
       return [{ entity_id: 'test:independent', tenant_id: 'independent-tenant', organization_id: null, fields_json: [{ field: 'canonical' }] }]
     })
     const service = new TenantDataEncryptionService({ execute } as never, {
@@ -638,8 +648,8 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
     const began = new Promise<void>((resolve) => { started = resolve })
     const pending = new Promise<Array<Record<string, unknown>>>((resolve) => { resolveBatch = resolve })
     const row = (field: string) => ({ entity_id: 'test:concurrent', tenant_id: 'concurrent-tenant', organization_id: null, fields_json: [{ field }] })
-    const execute = jest.fn(async (sql: string) => {
-      if (sql.includes('entity_id in (')) { started(); return pending }
+    const execute = jest.fn(async () => {
+      if (execute.mock.calls.length === 1) { started(); return pending }
       return [row('canonical')]
     })
     const service = new TenantDataEncryptionService({ execute } as never, {
@@ -663,8 +673,8 @@ describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
     const began = new Promise<void>((resolve) => { started = resolve })
     const pending = new Promise<Array<Record<string, unknown>>>((resolve) => { resolveBatch = resolve })
     const row = (field: string) => ({ entity_id: 'test:retired', tenant_id: 'retired-tenant', organization_id: null, fields_json: [{ field }] })
-    const execute = jest.fn(async (sql: string) => {
-      if (sql.includes('entity_id in (')) { started(); return pending }
+    const execute = jest.fn(async () => {
+      if (execute.mock.calls.length === 1) { started(); return pending }
       return [row('current')]
     })
     const em = { execute }
@@ -744,7 +754,7 @@ describe('TenantDataEncryptionService.getEncryptedFieldNames', () => {
     expect(execute).toHaveBeenCalledTimes(1)
     expect(execute).toHaveBeenCalledWith(
       expect.stringContaining('tenant_id is null and organization_id is null'),
-      [entityId, 'tenant-all'],
+      ['tenant-all'],
     )
   })
 
@@ -765,7 +775,7 @@ describe('TenantDataEncryptionService.getEncryptedFieldNames', () => {
     table = table.filter((row) => row.tenant_id !== 'tenant-1')
     await expect(service.getEncryptedFieldNames(entityId, 'tenant-1', 'org-1')).resolves.toEqual(['global'])
     expect(execute).toHaveBeenCalledTimes(3)
-    for (const [, params] of execute.mock.calls) expect(params).toEqual([entityId, 'tenant-1', 'org-1'])
+    for (const [, params] of execute.mock.calls) expect(params).toEqual(['tenant-1', 'org-1'])
   })
 
   it('fails closed when the EntityManager cannot execute SQL', async () => {
@@ -898,8 +908,8 @@ describe('TenantDataEncryptionService per-unit-of-work policy memo', () => {
     expect(decrypted.every((row) => row.secret === 'value')).toBe(true)
     expect(execute).toHaveBeenCalledTimes(2)
     expect(execute.mock.calls.map(([, params]) => params)).toEqual([
-      [entityId, tenantId, organizationId],
-      [entityId, tenantId],
+      [tenantId, organizationId],
+      [tenantId],
     ])
   })
 
@@ -1164,7 +1174,7 @@ describe('TenantDataEncryptionService tenant-wide scope parity (issue #5949)', (
     await service.encryptEntityPayload(entityId, { description: 'first' }, tenantId, null)
     await service.encryptEntityPayload(entityId, { description: 'second' }, tenantId, null)
 
-    const aggregateReads = execute.mock.calls.filter(([, params]) => (params as unknown[]).length === 2)
+    const aggregateReads = execute.mock.calls.filter(([sql, params]) => parseEncryptionMapRead(sql as string, params as unknown[]).allOrganizations)
     expect(aggregateReads).toHaveLength(2)
   })
 })
@@ -1290,8 +1300,8 @@ describe('TenantDataEncryptionService request-scoped policy memo (#8990)', () =>
     })
 
     expect(execute.mock.calls.map(([, params]) => params)).toEqual([
-      [entityId, tenantId, organizationId],
-      [entityId, tenantId],
+      [tenantId, organizationId],
+      [tenantId],
     ])
     await service.getEncryptedFieldNames(entityId, tenantId, organizationId)
     expect(execute).toHaveBeenCalledTimes(3)
@@ -1301,7 +1311,7 @@ describe('TenantDataEncryptionService request-scoped policy memo (#8990)', () =>
     const entityId = 'test:request_memo_transaction'
     const { service, execute, table, newEntityManager } = makeService(entityId)
     const pendingRows: PolicyRow[] = [{ ...table.rows[0], fields_json: [{ field: 'secret' }, { field: 'pending' }] }]
-    const transactionalExecute = jest.fn(async (_sql: string, params: readonly unknown[] = []) => selectPolicyRows(pendingRows, params))
+    const transactionalExecute = jest.fn(async (_sql: string, params: readonly unknown[] = []) => selectPolicyRows(pendingRows, _sql, params))
     const transactionalEm = { execute: transactionalExecute, getTransactionContext: () => ({}) } as never
 
     await runInOwnedRequestScope(async () => {
@@ -1319,7 +1329,7 @@ describe('TenantDataEncryptionService request-scoped policy memo (#8990)', () =>
   it('uses the service EntityManager transaction when a call omits its EntityManager', async () => {
     const entityId = 'test:request_memo_service_transaction'
     const pendingRows: PolicyRow[] = [{ entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'pending' }] }]
-    const transactionalExecute = jest.fn(async (_sql: string, params: readonly unknown[] = []) => selectPolicyRows(pendingRows, params))
+    const transactionalExecute = jest.fn(async (_sql: string, params: readonly unknown[] = []) => selectPolicyRows(pendingRows, _sql, params))
     const transactionalEm = { execute: transactionalExecute, getTransactionContext: () => ({}) } as never
     const service = new TenantDataEncryptionService(transactionalEm, {
       kms: { getTenantDek: jest.fn(async () => null), createTenantDek: jest.fn(async () => null), isHealthy: () => true },
@@ -1459,5 +1469,99 @@ describe('TenantDataEncryptionService request-scoped policy memo (#8990)', () =>
     })
 
     expect(execute).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('TenantDataEncryptionService reads each map scope once per request', () => {
+  const originalToggle = process.env.TENANT_DATA_ENCRYPTION
+  const tenantId = 'tenant-scope-rows'
+  const organizationId = 'org-scope-rows'
+
+  beforeEach(() => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+  })
+
+  afterEach(() => {
+    if (originalToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = originalToggle
+  })
+
+  function setup(rows: PolicyRow[]) {
+    const table = { rows }
+    const execute = jest.fn(createEncryptionMapsExecutor(() => table.rows))
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: {
+        getTenantDek: jest.fn(async (keyId: string) => ({ tenantId: keyId, key: fixedKey, fetchedAt: Date.now() })),
+        createTenantDek: jest.fn(async () => null),
+        isHealthy: () => true,
+      },
+    } as never)
+    const em = { execute } as never
+    const reads = () => execute.mock.calls.map(([sql, params]) => parseEncryptionMapRead(sql, params))
+    return { table, execute, service, em, reads }
+  }
+
+  it('resolves every entity of a scope from one read, with the same decisions as per-entity reads', async () => {
+    const rows: PolicyRow[] = [
+      { entity_id: 'test:first', tenant_id: null, organization_id: null, fields_json: [{ field: 'global' }] },
+      { entity_id: 'test:first', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'tenant' }] },
+      { entity_id: 'test:first', tenant_id: tenantId, organization_id: organizationId, fields_json: [{ field: 'org' }] },
+      { entity_id: 'test:first', tenant_id: tenantId, organization_id: 'org-other', fields_json: [{ field: 'other_org' }] },
+      { entity_id: 'test:second', tenant_id: null, organization_id: null, fields_json: [{ field: 'second_global' }] },
+      { entity_id: 'test:third', tenant_id: 'foreign-tenant', organization_id: null, fields_json: [{ field: 'foreign' }] },
+    ]
+    const { service, em, reads } = setup(rows)
+    const expected = new Map<string, string[]>()
+    for (const entityId of ['test:first', 'test:second', 'test:third']) {
+      for (const scope of [organizationId, null]) {
+        const perEntity = setup(rows)
+        expected.set(`${entityId}:${scope}`, await perEntity.service.getEncryptedFieldNames(entityId, tenantId, scope, { em: perEntity.em }))
+      }
+    }
+
+    await runInOwnedRequestScope(async () => {
+      for (const entityId of ['test:first', 'test:second', 'test:third']) {
+        for (const scope of [organizationId, null]) {
+          await expect(service.getEncryptedFieldNames(entityId, tenantId, scope, { em }))
+            .resolves.toEqual(expected.get(`${entityId}:${scope}`))
+        }
+      }
+    })
+
+    expect(expected.get(`test:first:${organizationId}`)).toEqual(['org'])
+    expect(expected.get('test:first:null')).toEqual(['tenant', 'org', 'other_org'])
+    expect(expected.get('test:third:null')).toEqual([])
+    expect(reads().map((read) => [read.kind, read.organizationId])).toEqual([['scope', organizationId], ['scope', null]])
+  })
+
+  it('reads a scope again after a map write or invalidation drops it', async () => {
+    const { table, service, em, reads } = setup([
+      { entity_id: 'test:a', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] },
+    ])
+    await runInOwnedRequestScope(async () => {
+      await service.getEncryptedFieldNames('test:a', tenantId, organizationId, { em })
+      table.rows.push({ entity_id: 'test:b', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'added' }] })
+      await expect(service.getEncryptedFieldNames('test:b', tenantId, organizationId, { em })).resolves.toEqual([])
+      forgetEncryptionPolicyMemo(em)
+      await expect(service.getEncryptedFieldNames('test:b', tenantId, organizationId, { em })).resolves.toEqual(['added'])
+      table.rows[0].fields_json = [{ field: 'secret' }, { field: 'rotated' }]
+      await service.invalidateMap('test:a', tenantId, null)
+      await expect(service.getEncryptedFieldNames('test:a', tenantId, organizationId, { em })).resolves.toEqual(['secret', 'rotated'])
+    })
+    expect(reads()).toHaveLength(3)
+  })
+
+  it('reads one entity at a time when the scope holds too many rows to read whole', async () => {
+    const { service, em, reads } = setup([
+      { entity_id: 'test:wanted', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] },
+      ...Array.from({ length: 1_001 }, (_, index) => ({
+        entity_id: `test:filler_${index}`, tenant_id: tenantId, organization_id: `org-${index}`, fields_json: [{ field: 'filler' }],
+      })),
+    ])
+    await runInOwnedRequestScope(async () => {
+      await expect(service.getEncryptedFieldNames('test:wanted', tenantId, null, { em })).resolves.toEqual(['secret'])
+    })
+    expect(reads().map((read) => read.kind)).toEqual(['scope', 'entity'])
+    expect(reads()[1].entityIds).toEqual(['test:wanted'])
   })
 })
