@@ -1,0 +1,13 @@
+  ✓  1 packages/search/src/modules/search/__integration__/TC-SEARCH-5183-row-authorization.spec.ts:140:3 › TC-SEARCH-5183: row-aware search authorization for messages and polymorphic sales entities › messages:message returns only 
+  ✓  2 packages/search/src/modules/search/__integration__/TC-SEARCH-5183-row-authorization.spec.ts:230:3 › TC-SEARCH-5183: row-aware search authorization for messages and polymorphic sales entities › sales:sales_note and sales:sal
+  ✘  3 packages/search/src/modules/search/__integration__/TC-SEARCH-5183-row-authorization.spec.ts:140:3 › TC-SEARCH-5183: row-aware index authorization for messages and polymorphic sales entities › messages:message returns only r
+  ✘  4 packages/search/src/modules/search/__integration__/TC-SEARCH-5183-row-authorization.spec.ts:140:3 › TC-SEARCH-5183: row-aware index authorization for messages and polymorphic sales entities › messages:message returns only r
+  ✘  5 packages/search/src/modules/search/__integration__/TC-SEARCH-5183-row-authorization.spec.ts:230:3 › TC-SEARCH-5183: row-aware index authorization for messages and polymorphic sales entities › sales:sales_note and sales:sale
+  ✘  6 packages/search/src/modules/search/__integration__/TC-SEARCH-5183-row-authorization.spec.ts:230:3 › TC-SEARCH-5183: row-aware index authorization for messages and polymorphic sales entities › sales:sales_note and sales:sale
+    Received: "missing:db8aedee-6e7d-419d-aeab-e3dfca36b53a,36ce0192-d869-4216-9963-f5d45090d10e"
+    Received: "missing:b5ed983d-6b37-4d38-b3a8-ea6f51d91537,0c688242-e8ef-40d7-87f2-861436d975e4"
+    Received: "missing:fbd28f99-aef5-452a-b389-4575e383bd4a,57c424c1-4963-4eca-b9b2-e684f43e173a"
+    Received: "missing:7b44139c-1a67-4306-acff-7c6db007f092,22c9084b-445a-4292-9f9a-e2a3ad7a8b52"
+  2 failed
+  2 passed (2.3m)
+💥 Failed: Command failed: yarn run test:integration (exit 1).
