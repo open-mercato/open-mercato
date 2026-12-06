@@ -99,7 +99,9 @@ describe('Migration20261108130000_inbox_ops (inbound attachments)', () => {
     expect(queries).toContain(buildEncryptionMapBackfillSql(ATTACHMENT_MAP))
     expect(queries).toContain(buildEncryptionMapBackfillSql(ACTION_BACKFILL))
     const backfill = buildEncryptionMapBackfillSql(ATTACHMENT_MAP)
-    expect(backfill).toContain(`'inbox_ops:inbox_email_attachment', src."tenant_id", src."organization_id", '[{"field":"file_name"},{"field":"extracted_text"}]'::jsonb`)
+    expect(backfill).toContain(`'inbox_ops:inbox_email_attachment', src."tenant_id", src."organization_id", '[]'::jsonb`)
+    expect(backfill).toContain(`|| '[{"field":"file_name"}]'::jsonb`)
+    expect(backfill).toContain(`|| '[{"field":"extracted_text"}]'::jsonb`)
     expect(buildEncryptionMapBackfillSql(ACTION_BACKFILL)).toContain(`|| '[{"field":"source_refs"}]'::jsonb`)
   })
 
