@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { createHmac } from 'node:crypto'
 import { POST } from '@open-mercato/core/modules/shipping_carriers/api/webhook/[provider]/route'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getShippingAdapter } from '@open-mercato/core/modules/shipping_carriers/lib/adapter-registry'
 import { getShippingCarrierQueue } from '@open-mercato/core/modules/shipping_carriers/lib/queue'
@@ -284,16 +285,20 @@ describe('shipping carrier webhook route security', () => {
     expect(mockQueue.enqueue).not.toHaveBeenCalled()
   })
 
-  test.each(['undecryptable', 'no-dek'] as const)(
+  test.each([
+    ['undecryptable', new CredentialsEncryptionUnavailableError('tenant_1', 'undecryptable')],
+    ['no-dek', new CredentialsEncryptionUnavailableError('tenant_1', 'no-dek')],
+    ['no-dek', new EncryptionUnavailableError()],
+  ] as const)(
     'skips a candidate whose credentials no key opens (%s), reports its tenant and verifies the others (D17)',
-    async (reason) => {
+    async (reason, error) => {
       const reportError = jest.fn()
       ;(getTelemetryRuntime as jest.Mock).mockReturnValue({ reportError })
       const event = { eventType: 'delivered', eventId: 'e1', idempotencyKey: 'e1', data: {}, timestamp: new Date() }
       const verifyWebhook = jest.fn().mockResolvedValue(event)
       ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook })
       mockCredentialsService.resolve.mockImplementation(async (_key: string, scope: { tenantId: string }) => {
-        if (scope.tenantId === 'tenant_1') throw new CredentialsEncryptionUnavailableError('tenant_1', reason)
+        if (scope.tenantId === 'tenant_1') throw error
         return { webhookSecret: 'tenant-2-secret' }
       })
       ;(findWithDecryption as jest.Mock).mockResolvedValue([
@@ -310,7 +315,7 @@ describe('shipping carrier webhook route security', () => {
         scope: { organizationId: 'org_2', tenantId: 'tenant_2' },
       }))
       expect(reportError).toHaveBeenCalledWith(
-        expect.any(CredentialsEncryptionUnavailableError),
+        error,
         expect.objectContaining({
           code: 'shipping_carriers.webhook_credentials_unavailable',
           attributes: expect.objectContaining({ tenantId: 'tenant_1', reason }),
@@ -319,10 +324,13 @@ describe('shipping carrier webhook route security', () => {
     },
   )
 
-  it('answers 503 with Retry-After when nothing verifies and a candidate was skipped for a key outage', async () => {
+  it.each([
+    new CredentialsEncryptionUnavailableError('tenant_1', 'no-dek'),
+    new EncryptionUnavailableError(),
+  ])('answers 503 with Retry-After when nothing verifies after a key outage ($name)', async (error) => {
     const verifyWebhook = jest.fn()
     ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook })
-    mockCredentialsService.resolve.mockRejectedValue(new CredentialsEncryptionUnavailableError('tenant_1', 'no-dek'))
+    mockCredentialsService.resolve.mockRejectedValue(error)
     ;(findWithDecryption as jest.Mock).mockResolvedValue([
       { id: 'shipment_1', organizationId: 'org_1', tenantId: 'tenant_1' },
     ])
