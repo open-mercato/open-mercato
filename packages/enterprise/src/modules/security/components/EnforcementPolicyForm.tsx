@@ -4,8 +4,9 @@ import * as React from 'react'
 import { z } from 'zod'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { OrganizationSelect } from '@open-mercato/core/modules/directory/components/OrganizationSelect'
-import { TenantSelect } from '@open-mercato/core/modules/directory/components/TenantSelect'
+import { TenantSelect, type TenantRecord } from '@open-mercato/core/modules/directory/components/TenantSelect'
 import { CrudForm, type CrudCustomFieldRenderProps, type CrudField } from '@open-mercato/ui/backend/CrudForm'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 
@@ -62,6 +63,29 @@ function toDatetimeLocal(value: string | null | undefined): string {
 function ScopeTenantField({ value, setValue, values, disabled }: CrudCustomFieldRenderProps) {
   const t = useT()
   const scope = values?.scope
+  const [tenantOptions, setTenantOptions] = React.useState<TenantRecord[] | null>()
+
+  React.useEffect(() => {
+    const request = new AbortController()
+    async function loadTenantScope() {
+      try {
+        const { ok, result } = await apiCall<{ tenantId?: string; isSuperAdmin?: boolean }>(
+          '/api/directory/organization-switcher',
+          { signal: request.signal },
+        )
+        if (request.signal.aborted) return
+        const tenantId = ok && result?.isSuperAdmin === false && typeof result.tenantId === 'string'
+          ? result.tenantId.trim()
+          : ''
+        setTenantOptions(tenantId ? [{ id: tenantId, name: tenantId, isActive: true }] : null)
+      } catch {
+        if (!request.signal.aborted) setTenantOptions(null)
+      }
+    }
+    void loadTenantScope()
+    return () => request.abort()
+  }, [])
+
   if (scope !== 'tenant' && scope !== 'organisation') return null
 
   const normalizedValue = typeof value === 'string' && value.trim().length > 0 ? value : null
@@ -71,7 +95,9 @@ function ScopeTenantField({ value, setValue, values, disabled }: CrudCustomField
       id="enforcement-tenant-id"
       value={normalizedValue}
       onChange={(next) => setValue(next ?? '')}
-      disabled={disabled}
+      disabled={disabled || tenantOptions === undefined}
+      tenants={tenantOptions}
+      fetchOnMount={tenantOptions === null}
       includeEmptyOption
       emptyOptionLabel={t('security.admin.enforcement.form.tenantPlaceholder', 'Select tenant')}
       className="h-9 w-full rounded-md border bg-background px-3 text-sm"
@@ -110,6 +136,7 @@ function ScopeOrganizationField({ value, setValue, values, disabled }: CrudCusto
       includeEmptyOption
       emptyOptionLabel={t('security.admin.enforcement.form.organizationPlaceholder', 'Select organization')}
       tenantId={tenantId}
+      fetchOnMount={Boolean(tenantId)}
       className="h-9 w-full rounded-md border bg-background px-3 text-sm"
     />
   )
