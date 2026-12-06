@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test, type Locator, type Page, type Request } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { expect, test, type APIRequestContext, type Locator, type Page, type Request } from '@playwright/test'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   createOrganizationFixture,
   createRoleFixture,
@@ -10,8 +10,8 @@ import {
   deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
-import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { deleteAttachmentIfExists, uploadAttachmentFixture } from '@open-mercato/core/helpers/integration/attachmentsFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { uploadAttachmentFixture } from '@open-mercato/core/helpers/integration/attachmentsFixtures'
 import { cleanupDraftClaimWithLines, createClaimFixture, uniqueLabel } from './helpers'
 
 const ATTACHMENT_ENTITY_ID = 'warranty_claims:warranty_claim'
@@ -64,17 +64,9 @@ async function loginAsScopedUser(
   ])
 }
 
-// page.request (Playwright's out-of-page APIRequestContext) does not
-// reliably carry this app's cookie-based session for mutating requests — a
-// best-effort cleanup call through it can silently 401 and leave the
-// attachment behind. Drive it through the page's own fetch() instead.
-async function deleteAttachmentViaPage(page: Page, attachmentId: string): Promise<void> {
-  await page.evaluate(async (id) => {
-    await fetch(`/api/attachments?id=${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      headers: { 'x-om-forbidden-redirect': '0' },
-    }).catch(() => undefined)
-  }, attachmentId).catch(() => undefined)
+async function deleteFixtureAttachment(request: APIRequestContext, token: string, attachmentId: string): Promise<void> {
+  const response = await apiRequest(request, 'DELETE', `/api/attachments?id=${encodeURIComponent(attachmentId)}`, { token })
+  expect([200, 404], 'fixture attachment deletion should succeed or find an already deleted record').toContain(response.status())
 }
 
 type StaleAttachmentsResponseGate = {
@@ -250,8 +242,6 @@ async function assertStaleCountNeverAppears(
 }
 
 test.describe('TC-WC-8796: claim detail attachment access in the browser', () => {
-  test.slow()
-
   const stamp = uniqueLabel('wc-8796')
   const viewer = { email: `${stamp}-viewer@test.invalid`, password: `Valid1!${randomUUID()}` }
   const reader = { email: `${stamp}-reader@test.invalid`, password: `Valid1!${randomUUID()}` }
@@ -286,6 +276,7 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
   let currentAttachmentsClaimNumber: string
   const staleAttachmentIds: string[] = []
   const currentAttachmentIds: string[] = []
+  const uiAttachmentIds = new Set<string>()
 
   test.beforeAll(async ({ request }) => {
     adminToken = await getAuthToken(request, 'admin')
@@ -424,6 +415,10 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
   })
 
   test.afterAll(async ({ request }) => {
+    const attachmentCleanup = await Promise.allSettled(
+      [...staleAttachmentIds, ...currentAttachmentIds, ...uiAttachmentIds]
+        .map((attachmentId) => deleteFixtureAttachment(request, adminToken, attachmentId)),
+    )
     for (const userId of userIds) {
       await deleteUserIfExists(request, adminToken, userId)
     }
@@ -433,14 +428,12 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
     await deleteRoleIfExists(request, adminToken, managerRoleId)
     await deleteRoleIfExists(request, adminToken, outsiderRoleId)
     await deleteRoleIfExists(request, adminToken, crossOrgReaderRoleId)
-    for (const attachmentId of [...staleAttachmentIds, ...currentAttachmentIds]) {
-      await deleteAttachmentIfExists(request, adminToken, attachmentId)
-    }
     await cleanupDraftClaimWithLines(request, adminToken, staleAttachmentsClaimId)
     await cleanupDraftClaimWithLines(request, adminToken, currentAttachmentsClaimId)
     await deleteOrganizationIfExists(request, adminToken, otherOrgId)
     await cleanupDraftClaimWithLines(request, adminToken, claimId)
     await cleanupDraftClaimWithLines(request, adminToken, claimId2)
+    expect(attachmentCleanup.filter((result) => result.status === 'rejected'), 'all owned attachment cleanup attempts should succeed').toEqual([])
   })
 
   test('a claim-only viewer sees core details and never requests attachments', async ({ page }) => {
@@ -506,7 +499,7 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
     await page.unroute('**/api/attachments?*')
   })
 
-  test('upload, Escape-cancel delete, confirmed delete and count recovery', async ({ page }) => {
+  test('upload, Escape-cancel delete, confirmed delete and count recovery', async ({ page, request }) => {
     await loginAsScopedUser(page, manager.email, manager.password, tenantId, organizationId)
     await page.goto(`/backend/warranty_claims/${claimId}`)
     const attachmentsTab = page.getByRole('tab', { name: /^Attachments/ })
@@ -524,8 +517,10 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
         buffer: Buffer.from('qa browser attachment content'),
       })
       const uploaded = await uploadResponse
-      const uploadedBody = await uploaded.json().catch(() => null) as { item?: { id?: string } } | null
+      const uploadedBody = await readJsonSafe<{ item?: { id?: string } }>(uploaded)
       uploadedAttachmentId = typeof uploadedBody?.item?.id === 'string' ? uploadedBody.item.id : null
+      expect(uploadedAttachmentId, 'UI upload should return an attachment ID for independent teardown').toBeTruthy()
+      if (uploadedAttachmentId) uiAttachmentIds.add(uploadedAttachmentId)
       await expect(page.getByRole('link', { name: fileName })).toBeVisible()
       await expect(attachmentsTab.getByText('1')).toBeVisible()
 
@@ -553,7 +548,7 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
       // would otherwise skip the UI-driven DELETE and leave the upload
       // behind in a reused environment — clean it up idempotently here too.
       if (uploadedAttachmentId) {
-        await deleteAttachmentViaPage(page, uploadedAttachmentId)
+        await deleteFixtureAttachment(request, adminToken, uploadedAttachmentId)
       }
     }
   })
@@ -648,7 +643,7 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
     }
   })
 
-  test('supports keyboard-only navigation to the Attachments tab and keyboard-only delete confirmation', async ({ page }) => {
+  test('supports keyboard-only navigation to the Attachments tab and keyboard-only delete confirmation', async ({ page, request }) => {
     await loginAsScopedUser(page, manager.email, manager.password, tenantId, organizationId)
     await page.goto(`/backend/warranty_claims/${claimId}`)
 
@@ -674,8 +669,10 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
         buffer: Buffer.from('qa browser keyboard-only attachment content'),
       })
       const uploaded = await uploadResponse
-      const uploadedBody = await uploaded.json().catch(() => null) as { item?: { id?: string } } | null
+      const uploadedBody = await readJsonSafe<{ item?: { id?: string } }>(uploaded)
       uploadedAttachmentId = typeof uploadedBody?.item?.id === 'string' ? uploadedBody.item.id : null
+      expect(uploadedAttachmentId, 'UI upload should return an attachment ID for independent teardown').toBeTruthy()
+      if (uploadedAttachmentId) uiAttachmentIds.add(uploadedAttachmentId)
       await expect(page.getByRole('link', { name: fileName })).toBeVisible()
 
       const deleteButton = page.getByRole('button', { name: `Delete ${fileName}` })
@@ -698,35 +695,30 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
       await expect(page.getByRole('link', { name: fileName })).toHaveCount(0)
     } finally {
       if (uploadedAttachmentId) {
-        await deleteAttachmentViaPage(page, uploadedAttachmentId)
+        await deleteFixtureAttachment(request, adminToken, uploadedAttachmentId)
       }
     }
   })
 
-  test('never leaks a held attachment response into another claim across repeated list navigation (10 attempts)', async ({ page }) => {
-    test.setTimeout(180_000)
-    // Scope note: going back to the list and opening the other claim unmounts
-    // the first claim's detail page, so its held response resolves into an
-    // unmounted component. This guards the browser-level outcome — no
-    // cross-claim count leak through real navigation, history and route
-    // caching — but it does NOT exercise the attachment-count effect's
-    // `cancelled` guard: removing that guard leaves this test green. The
-    // guard's same-instance claim-switch case is covered by the jsdom unit
-    // test, and its in-place browser case by the organization-switch test
-    // below.
-    await loginAsScopedUser(page, reader.email, reader.password, tenantId, organizationId)
-    await page.goto(`/backend/warranty_claims?search=${encodeURIComponent(stamp)}`)
-    const rowFor = (number: string) => page.getByRole('row').filter({ hasText: number })
-    await expect(rowFor(staleAttachmentsClaimNumber)).toBeVisible()
-    await expect(rowFor(currentAttachmentsClaimNumber)).toBeVisible()
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    test(`never leaks a held attachment response into another claim across list navigation (attempt ${attempt + 1}/10)`, async ({ page }) => {
+      // Scope note: going back to the list and opening the other claim unmounts
+      // the first claim's detail page, so its held response resolves into an
+      // unmounted component. This guards the browser-level outcome — no
+      // cross-claim count leak through real navigation, history and route
+      // caching — but it does NOT exercise the attachment-count effect's
+      // `cancelled` guard: removing that guard leaves this test green. The
+      // guard's same-instance claim-switch case is covered by the jsdom unit
+      // test, and its in-place browser case by the organization-switch test
+      // below.
+      await loginAsScopedUser(page, reader.email, reader.password, tenantId, organizationId)
+      await page.goto(`/backend/warranty_claims?search=${encodeURIComponent(stamp)}`)
+      const rowFor = (number: string) => page.getByRole('row').filter({ hasText: number })
+      await expect(rowFor(staleAttachmentsClaimNumber)).toBeVisible()
+      await expect(rowFor(currentAttachmentsClaimNumber)).toBeVisible()
 
-    // Installed once for the whole attempt loop — see
-    // `installAttachmentsResponseInterceptor` for why toggling
-    // `page.route`/`page.unroute` around each `page.goBack()` would strand
-    // in-flight navigations instead.
-    const interceptor = await installAttachmentsResponseInterceptor(page)
+      const interceptor = await installAttachmentsResponseInterceptor(page)
 
-    for (let attempt = 0; attempt < 10; attempt += 1) {
       const gate = interceptor.arm()
 
       await rowFor(staleAttachmentsClaimNumber).click()
@@ -777,8 +769,8 @@ test.describe('TC-WC-8796: claim detail attachment access in the browser', () =>
 
       await page.goBack()
       await expect(rowFor(staleAttachmentsClaimNumber)).toBeVisible()
-    }
-  })
+    })
+  }
 
   test('rejects a stale attachment response after switching the selected organization mid-flight', async ({ page, request }) => {
     await loginAsScopedUser(page, crossOrgReader.email, crossOrgReader.password, tenantId, organizationId)
