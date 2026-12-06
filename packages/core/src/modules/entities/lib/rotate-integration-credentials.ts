@@ -35,7 +35,7 @@ export async function rotateIntegrationCredentialEnvelope(
   if (!getTargetKey) return { kind: 'preview' }
 
   const key = await getTargetKey()
-  const targetEnvelope = currentInner !== null && currentKey === key ? envelope : encryptWithAesGcm(plaintext, key).value
+  const targetEnvelope = currentInner !== null && currentKey === key ? envelope : encryptWithAesGcm(plaintext, key).raw
   const targetWrapper = { ...wrapper, [ENCRYPTED_CREDENTIALS_BLOB_KEY]: targetEnvelope }
-  return { kind: 'rotated', ciphertext: encryptWithAesGcm(JSON.stringify(targetWrapper), key).value }
+  return { kind: 'rotated', ciphertext: encryptWithAesGcm(JSON.stringify(targetWrapper), key).raw }
 }
