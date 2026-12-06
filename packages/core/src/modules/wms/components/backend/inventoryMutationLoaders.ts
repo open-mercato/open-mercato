@@ -125,17 +125,37 @@ type InventoryProfileListRow = {
   track_serial?: boolean | null
 }
 
+async function resolveCatalogProductIdForVariant(catalogVariantId: string): Promise<string | null> {
+  const params = buildQuery({ page: 1, pageSize: 1, id: catalogVariantId })
+  const call = await apiCall<PagedResponse<{ id?: string | null; product_id?: string | null }>>(
+    `/api/catalog/variants?${params}`,
+  )
+  if (!call.ok) return null
+  const productId = call.result?.items?.[0]?.product_id
+  return typeof productId === 'string' && productId.trim() ? productId.trim() : null
+}
+
 export async function loadInventoryProfileForVariant(
   catalogVariantId: string,
 ): Promise<InventoryProfileListRow | null> {
   const variantId = catalogVariantId.trim()
   if (!variantId) return null
-  const params = buildQuery({ page: 1, pageSize: 1, catalogVariantId: variantId })
-  const call = await apiCall<PagedResponse<InventoryProfileListRow>>(
-    `/api/wms/inventory-profiles?${params}`,
+  const variantParams = buildQuery({ page: 1, pageSize: 1, catalogVariantId: variantId })
+  const variantCall = await apiCall<PagedResponse<InventoryProfileListRow>>(
+    `/api/wms/inventory-profiles?${variantParams}`,
   )
-  if (!call.ok) return null
-  return call.result?.items?.[0] ?? null
+  if (!variantCall.ok) return null
+  const variantProfile = variantCall.result?.items?.[0]
+  if (variantProfile) return variantProfile
+
+  const catalogProductId = await resolveCatalogProductIdForVariant(variantId)
+  if (!catalogProductId) return null
+  const productParams = buildQuery({ page: 1, pageSize: 1, catalogProductId })
+  const productCall = await apiCall<PagedResponse<InventoryProfileListRow>>(
+    `/api/wms/inventory-profiles?${productParams}`,
+  )
+  if (!productCall.ok) return null
+  return productCall.result?.items?.[0] ?? null
 }
 
 export async function findLotIdByNumber(
@@ -793,6 +813,7 @@ export type ScopeQueueItem = {
   locationCode: string
   catalogVariantId: string
   lotId: string | null
+  serialNumber: string | null
   expectedOnHand: number
 }
 
@@ -832,6 +853,7 @@ export async function buildCycleCountScopeQueue(input: {
     catalog_variant_id?: string | null
     location_id?: string | null
     lot_id?: string | null
+    serial_number?: string | null
     quantity_on_hand?: string | number | null
   }
 
@@ -853,6 +875,7 @@ export async function buildCycleCountScopeQueue(input: {
       const locationId = row.location_id?.trim()
       const variantId = row.catalog_variant_id?.trim()
       const lotId = row.lot_id?.trim() || null
+      const serialNumber = row.serial_number?.trim() || null
       const onHand = Number(row.quantity_on_hand ?? 0)
 
       if (!locationId || !variantId) continue
@@ -865,6 +888,7 @@ export async function buildCycleCountScopeQueue(input: {
         locationCode: bin?.code?.trim() ?? locationId,
         catalogVariantId: variantId,
         lotId,
+        serialNumber,
         expectedOnHand: onHand,
       })
     }
@@ -974,6 +998,7 @@ export async function fetchBalanceOnHand(input: {
   locationId: string
   catalogVariantId: string
   lotId?: string | null
+  serialNumber?: string | null
 }): Promise<number> {
   const params = buildQuery({
     page: 1,
@@ -982,6 +1007,7 @@ export async function fetchBalanceOnHand(input: {
     locationId: input.locationId,
     catalogVariantId: input.catalogVariantId,
     lotId: input.lotId?.trim() || undefined,
+    serialNumber: input.serialNumber?.trim() || undefined,
   })
   const call = await apiCall<PagedResponse<InventoryBalanceLookupRow>>(
     `/api/wms/inventory/balances?${params}`,
@@ -989,7 +1015,33 @@ export async function fetchBalanceOnHand(input: {
   if (!call.ok) {
     throw new BalanceLookupError()
   }
-  const row = selectBalanceLookupRow(call.result?.items ?? [], input.lotId)
+  const items = call.result?.items ?? []
+  const normalizedSerial = input.serialNumber?.trim()
+  let row: InventoryBalanceLookupRow | null
+  if (normalizedSerial) {
+    const normalizedLotId = normalizeBalanceLotId(input.lotId)
+    if (normalizedLotId) {
+      row = items.find((item) => normalizeBalanceLotId(item.lot_id) === normalizedLotId) ?? null
+    } else {
+      const lotIds = [
+        ...new Set(
+          items
+            .map((item) => normalizeBalanceLotId(item.lot_id))
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ]
+      if (lotIds.length > 0) {
+        throw new BalanceLookupError(
+          'Serial is stored in a lot; specify that lot.',
+          'LOT_REQUIRED',
+          lotIds,
+        )
+      }
+      row = items[0] ?? null
+    }
+  } else {
+    row = selectBalanceLookupRow(items, input.lotId)
+  }
   if (!row) return 0
   const onHand = Number(row.quantity_on_hand ?? 0)
   return Number.isFinite(onHand) ? onHand : 0
