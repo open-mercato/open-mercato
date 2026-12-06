@@ -96,6 +96,7 @@ export type ScopedAttachmentUploadInput = {
    */
   requirePrivatePartition?: boolean
   requireConfiguredDriver?: boolean
+  skipTextExtraction?: boolean
   /**
    * Persists a module-owned link row inside the same transaction as the
    * Attachment, so a link failure cannot leave a committed orphan attachment.
@@ -208,10 +209,11 @@ export class ScopedAttachmentUploadService {
     }
 
     let extractedContent: string | null = null
-    const wantsLlmOcr = partition.requiresOcr && shouldUseLlmOcr(mimeType, safeName)
+    const shouldExtractText = partition.requiresOcr && !input.skipTextExtraction
+    const wantsLlmOcr = shouldExtractText && shouldUseLlmOcr(mimeType, safeName)
     const ocrService = wantsLlmOcr ? new OcrService() : null
     const useLlmOcr = Boolean(wantsLlmOcr && ocrService?.available)
-    if (partition.requiresOcr && !useLlmOcr) {
+    if (shouldExtractText && !useLlmOcr) {
       try {
         const { filePath, cleanup } = await driver.toLocalPath(partition.code, storedPath)
         try {

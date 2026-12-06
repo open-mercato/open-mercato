@@ -243,7 +243,7 @@ The storage fix for #11664 keeps the existing Excel upload and import routes and
 
 Data Sync passes the authenticated subject from the queue scope as the optional `StreamImportInput.requestedBy`. User-started imports and retries already carry that subject. Excel imports without an authenticated subject, including system schedules without one, cannot read a private upload. Start those imports through the authenticated Excel import flow. Other adapters keep their current behavior.
 
-New uploads use the configured private partition driver and fail before writing when it cannot be resolved. Existing Excel uploads identified by the old local-path and metadata conventions remain readable from the original disk if the worker can reach it. Existing inline CSV metadata is available only after the same owner, partition, and scope checks. Re-upload a legacy file if its original disk is no longer reachable and its row has no inline copy.
+New uploads use the configured private partition driver and fail before writing when it cannot be resolved. Excel uploads keep skipping attachment text extraction. Existing Excel uploads identified by the old local-path and metadata conventions remain readable from the original disk if the worker can reach it. Existing inline CSV metadata is available only after the same owner, partition, and scope checks. Re-upload a legacy file if its original disk is no longer reachable and its row has no inline copy.
 
 ## Test Plan
 

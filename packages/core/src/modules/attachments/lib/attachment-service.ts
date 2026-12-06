@@ -131,6 +131,7 @@ export type CreateScopedAttachmentInput = AttachmentOwner & {
   buffer: Buffer
   assignments?: AttachmentAssignment[]
   requireConfiguredDriver?: boolean
+  skipTextExtraction?: boolean
   /**
    * Persists a module-owned link inside the same transaction as the Attachment
    * row. The callback receives only the generated id, never an Attachment
@@ -431,6 +432,7 @@ export class DefaultAttachmentService implements AttachmentService {
         partitionCode: input.partitionCode,
         requirePrivatePartition: true,
         requireConfiguredDriver: input.requireConfiguredDriver,
+        skipTextExtraction: input.skipTextExtraction,
         persistLink: input.persistLink,
       })
     } catch (error) {

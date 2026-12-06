@@ -225,6 +225,7 @@ describe('sync_excel upload route limits', () => {
       entityId: 'sync_excel:upload',
       partitionCode: 'privateAttachments',
       requireConfiguredDriver: true,
+      skipTextExtraction: true,
       organizationId: '33333333-3333-4333-8333-333333333333',
       tenantId: '22222222-2222-4222-8222-222222222222',
       buffer: Buffer.from('firstName\nAda\n'),

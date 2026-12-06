@@ -220,6 +220,7 @@ function createDelegatingHarness() {
     store: jest.fn(async () => ({ storagePath: 'tenant-1/org-1/upload.txt' })),
     deleteStrict: jest.fn(async () => undefined),
     delete: jest.fn(async () => undefined),
+    toLocalPath: jest.fn(),
   }
   const transactionEm = {
     create: jest.fn((_entity: unknown, values: Record<string, unknown>) => values),
@@ -268,7 +269,7 @@ describe('scoped CSV storage', () => {
     driver.key = 's3'
     driver.prepareStoragePath.mockReturnValue(key)
     driver.store.mockResolvedValue({ storagePath: key })
-    jest.mocked(em.findOne).mockResolvedValue(partition({ storageDriver: 's3', requiresOcr: false }))
+    jest.mocked(em.findOne).mockResolvedValue(partition({ storageDriver: 's3', requiresOcr: true }))
     const persistLink = jest.fn()
 
     const created = await service.createScoped(createInput({
@@ -277,6 +278,7 @@ describe('scoped CSV storage', () => {
       declaredMimeType: 'text/csv',
       buffer: Buffer.from('name\nAda\n'),
       requireConfiguredDriver: true,
+      skipTextExtraction: true,
       persistLink,
     }))
 
@@ -284,8 +286,9 @@ describe('scoped CSV storage', () => {
       tenantId: 'tenant-1', organizationId: 'org-1',
     })
     expect(driver.store).toHaveBeenCalledWith(expect.objectContaining({ storagePath: key }))
+    expect(driver.toLocalPath).not.toHaveBeenCalled()
     expect(transactionEm.create).toHaveBeenCalledWith(Attachment, expect.objectContaining({
-      storageDriver: 's3', storagePath: key, ...uploadOwner,
+      storageDriver: 's3', storagePath: key, content: null, ...uploadOwner,
     }))
     expect(persistLink).toHaveBeenCalledWith(transactionEm, created.id)
   })

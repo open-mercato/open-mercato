@@ -152,6 +152,7 @@ export async function POST(request: Request) {
     recordId: uploadId,
     partitionCode: SYNC_EXCEL_UPLOAD_PARTITION,
     requireConfiguredDriver: true,
+    skipTextExtraction: true,
     ...scope,
     fileName: file.name,
     declaredMimeType: upload.mimeType,
