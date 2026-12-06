@@ -3,8 +3,10 @@
  */
 import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { CycleCountWizardDialog } from '../CycleCountWizardDialog'
+import { fetchBalanceOnHand } from '../inventoryMutationLoaders'
 
 const UUID_WAREHOUSE = '11111111-1111-4111-8111-111111111111'
 const UUID_ZONE = '22222222-2222-4222-8222-222222222222'
@@ -14,7 +16,10 @@ const UUID_USER = '99999999-9999-4999-8999-999999999999'
 
 const REASON_PLACEHOLDER = 'Optional — leave empty to record “Cycle count”'
 
-const mockT = (_key: string, fallback: string) => fallback ?? _key
+const mockT = (key: string, fallback: string, vars?: Record<string, string | number>) =>
+  (fallback ?? key).replace(/\{(\w+)\}/g, (match, name: string) =>
+    vars && name in vars ? String(vars[name]) : match,
+  )
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockT,
 }))
@@ -214,5 +219,43 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
 
     const nextReasonField = (await screen.findByPlaceholderText(REASON_PLACEHOLDER)) as HTMLTextAreaElement
     expect(nextReasonField.value).toBe('')
+  })
+})
+
+describe('CycleCountWizardDialog success flash (issue #11692)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(fetchBalanceOnHand as jest.Mock).mockResolvedValue(0)
+  })
+
+  async function commitAndReadSuccessFlash(): Promise<string> {
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+    await waitFor(() =>
+      expect((flash as jest.Mock).mock.calls.some(([, kind]) => kind === 'success')).toBe(true),
+    )
+    return String((flash as jest.Mock).mock.calls.find(([, kind]) => kind === 'success')?.[0])
+  }
+
+  it('shows the adjustment the server recorded when it differs from the loaded variance', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '-4', movementId: 'movement-1' },
+      response: { ok: true, status: 200 },
+    })
+    await advanceToReviewStep()
+
+    expect(await commitAndReadSuccessFlash()).toBe('Cycle count posted (-4)')
+  })
+
+  it('falls back to the loaded variance when the response has no adjustment', async () => {
+    ;(fetchBalanceOnHand as jest.Mock).mockResolvedValue(2)
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true },
+      response: { ok: true, status: 200 },
+    })
+    await advanceToReviewStep()
+
+    expect(await commitAndReadSuccessFlash()).toBe('Cycle count posted (-2)')
   })
 })
