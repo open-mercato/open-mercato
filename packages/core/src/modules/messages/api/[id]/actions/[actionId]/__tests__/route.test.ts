@@ -1,4 +1,5 @@
 import { POST } from '@open-mercato/core/modules/messages/api/[id]/actions/[actionId]/route'
+import { conflict } from '@open-mercato/shared/lib/crud/errors'
 
 const resolveMessageContextMock = jest.fn()
 
@@ -93,5 +94,17 @@ describe('messages action execution route', () => {
     await expect(response.json()).resolves.toEqual({
       error: 'Action command is not allowed',
     })
+  })
+
+  it('returns a controlled conflict for an unavailable action target', async () => {
+    const error = 'This action link is unavailable.'
+    commandBus.execute.mockRejectedValueOnce(conflict(error))
+
+    const response = await POST(new Request('http://localhost', { method: 'POST' }), {
+      params: { id: 'message-1', actionId: 'open-link' },
+    })
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toEqual({ error })
   })
 })

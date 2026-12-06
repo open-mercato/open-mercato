@@ -29,8 +29,8 @@ Stored messages and drafts keep their current representation. Deployment, applic
 | Existing endpoint | Expected behavior |
 | --- | --- |
 | `POST /api/messages` | Admits relative message action destinations. An invalid destination fails input validation before the message is persisted. |
-| `PATCH /api/messages/:id` | Admits the same destinations when updating a draft. An invalid destination fails validation before the draft is changed. |
-| `POST /api/messages/:id/actions/:actionId` | Returns a redirect for a valid resolved link. Invalid stored message destinations fail before returning a redirect or recording a completed action. |
+| `PATCH /api/messages/:id` | Admits the same destinations when updating a draft. Invalid input returns HTTP 400 before the draft is changed. |
+| `POST /api/messages/:id/actions/:actionId` | Returns a redirect for a valid resolved link. An unavailable link returns HTTP 409 without a redirect or completed action. |
 
 Relative paths, queries and fragments remain supported. The existing rich-text restrictions still apply. The policy permits ordinary links in the message body under the existing rich-text rules.
 
