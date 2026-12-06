@@ -6,6 +6,7 @@ import { findWithDecryption } from '../find'
 import { decryptIndexDocCustomFields, decryptIndexDocForSearch } from '../indexDoc'
 import { createKmsService, type KmsService, type TenantDek } from '../kms'
 import { TenantDataEncryptionService, runWithSealedReadsKept } from '../tenantDataEncryptionService'
+import { createEncryptionMapsExecutor } from './fixtures/encryptionMapsTable'
 
 jest.mock('../../logger', () => {
   const logger: Record<string, unknown> = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
@@ -50,8 +51,7 @@ function buildEm(records: Record<string, unknown>[] = []) {
     fields_json: [{ field: 'secret' }, { field: 'note' }],
   }))
   return {
-    execute: jest.fn(async (_sql: string, params: readonly unknown[] = []) =>
-      mapRows.filter((row) => row.entity_id === params[0] && row.tenant_id === params[1])),
+    execute: jest.fn(createEncryptionMapsExecutor(() => mapRows)),
     find: jest.fn(async () => records),
     getComparator: () => undefined,
     getMetadata: () => undefined,
