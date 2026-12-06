@@ -4,15 +4,22 @@ import { Pool, type PoolClient } from 'pg'
 import { decryptWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { EncryptionMap } from '../data/entities'
+import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
 import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 
 const databaseUrl = process.env.OM_ENCRYPTION_MAINTENANCE_TEST_DATABASE_URL
 const describePostgres = process.env.OM_PG_INTEGRATION === '1' && databaseUrl ? describe : describe.skip
-const tenantId = 'rotation-test-tenant'
-const organizationId = 'rotation-test-org'
+const tenantId = randomUUID()
+const organizationId = randomUUID()
 const oldRoot = 'rotation-test-old-root'
 const mockKey = Buffer.alloc(32, 23).toString('base64')
 let mockManager: unknown
+let mockDeclaredMaps: ModuleEncryptionMap[] = []
+
+jest.mock('@open-mercato/shared/modules/registry', () => ({
+  ...jest.requireActual('@open-mercato/shared/modules/registry'),
+  getCliModules: () => mockDeclaredMaps.length ? [{ defaultEncryptionMaps: mockDeclaredMaps }] : [],
+}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({ resolve: (name: string) => name === 'em' ? mockManager : undefined }),
@@ -37,6 +44,7 @@ jest.mock('../lib/install-from-ce', () => ({
 registerEntityIds({
   audit_logs: { access_log: 'audit_logs:access_log' },
   integrations: { integration_credentials: 'integrations:integration_credentials' },
+  onboarding: { onboarding_request: 'onboarding:onboarding_request' },
   sales: { sales_order: 'sales:sales_order', sales_quote: 'sales:sales_quote' },
   customer_accounts: { customer_user_session: 'customer_accounts:customer_user_session' },
 })
@@ -55,7 +63,7 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     pool = new Pool({ connectionString: databaseUrl, options: '-c search_path=' + schema + ',public' })
     await pool.query('CREATE SCHEMA "' + schema + '"')
     await pool.query('CREATE TABLE access_logs (id text PRIMARY KEY, tenant_id text, organization_id text, context_json jsonb, legacy_json json)')
-    await pool.query('CREATE TABLE encryption_maps (id text PRIMARY KEY, entity_id text, tenant_id text, organization_id text, fields_json jsonb, is_active boolean, deleted_at timestamptz, created_at timestamptz)')
+    await pool.query('CREATE TABLE encryption_maps (id text PRIMARY KEY, entity_id text, tenant_id uuid, organization_id uuid, fields_json jsonb, is_active boolean, deleted_at timestamptz, created_at timestamptz)')
     const fieldsJson = [{ field: 'context_json' }, { field: 'legacy_json' }]
     const map = Object.assign(new EncryptionMap(), { entityId: 'audit_logs:access_log', tenantId, organizationId, fieldsJson })
     await pool.query('INSERT INTO encryption_maps VALUES ($1, $2, $3, $4, $5, true, NULL, now())',
@@ -94,8 +102,18 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
       execute,
       find: async (entity: unknown) => entity === EncryptionMap ? [map, ...stockMaps] : [],
       getMetadata: () => ({ getAll: () => [
+        ...(mockDeclaredMaps.length ? [
+          { ...metadata, className: 'OnboardingRequest', name: 'OnboardingRequest', tableName: 'onboarding_requests', properties: {
+            firstName: { name: 'firstName', fieldNames: ['first_name'], columnTypes: ['text'] },
+          } },
+          { ...metadata, className: 'SalesOrder', name: 'SalesOrder', tableName: 'mapless_sales_orders', properties: {
+            comments: { name: 'comments', fieldNames: ['comments'], columnTypes: ['text'] },
+            tenantId: { name: 'tenantId', fieldNames: ['tenant_id'] },
+            organizationId: { name: 'organizationId', fieldNames: ['organization_id'] },
+          } },
+        ] : []),
         metadata, credentialsMeta, sessionMeta,
-        { ...salesMeta, className: 'SalesOrder', name: 'SalesOrder', tableName: 'sales_orders' },
+        ...(!mockDeclaredMaps.length ? [{ ...salesMeta, className: 'SalesOrder', name: 'SalesOrder', tableName: 'sales_orders' }] : []),
         { ...salesMeta, className: 'SalesQuote', name: 'SalesQuote', tableName: 'sales_quotes' },
       ] }),
       getConnection: () => ({ execute }),
@@ -105,6 +123,7 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
   beforeEach(async () => {
     afterRowRead = undefined
     stockMaps = []
+    mockDeclaredMaps = []
     await pool.query('DELETE FROM access_logs')
   })
 
@@ -120,6 +139,39 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     const commands = (await import('../cli')).default
     await commands.find((candidate) => candidate.command === command)!.run([...scope, ...flags])
   }
+
+  test('rotates system records only for an unscoped run and refuses mapless tenant ciphertext before writing', async () => {
+    mockDeclaredMaps = [
+      { entityId: 'onboarding:onboarding_request', keyScope: 'system', fields: [{ field: 'first_name' }] },
+      { entityId: 'sales:sales_order', fields: [{ field: 'comments' }] },
+    ]
+    await pool.query(`
+      CREATE TABLE onboarding_requests(id text PRIMARY KEY, tenant_id uuid, organization_id uuid, first_name text);
+      CREATE TABLE mapless_sales_orders(id text PRIMARY KEY, tenant_id uuid, organization_id uuid, comments text);
+    `)
+    const keyId = 'system:onboarding:onboarding_request'
+    const systemPrevious = pbkdf2Sync(createHash('sha256').update(oldRoot).digest(), keyId, 310_000, 32, 'sha512').toString('base64')
+    const original = encryptWithAesGcm('fixture system value', systemPrevious).raw
+    await pool.query('INSERT INTO onboarding_requests VALUES ($1,NULL,NULL,$2)', ['onboarding', original])
+    const tenantPrevious = pbkdf2Sync(createHash('sha256').update(oldRoot).digest(), tenantId, 310_000, 32, 'sha512').toString('base64')
+    const sale = encryptWithAesGcm('fixture sale', tenantPrevious).raw
+    await pool.query('INSERT INTO mapless_sales_orders VALUES ($1,$2,NULL,$3)', ['sales', tenantId, sale])
+    const command = (await import('../cli')).default.find(candidate => candidate.command === 'rotate-encryption-key')!
+    const flags = ['--acknowledge-unprotected-key-rotation', '--allow-unsafe-old-key', '--old-key', oldRoot]
+    await expect(command.run(flags)).rejects.toThrow('lack a tenant encryption map')
+    const readSystem = async () => (await pool.query('SELECT first_name FROM onboarding_requests')).rows[0].first_name
+    expect(await readSystem()).toBe(original)
+    const fieldsJson = [{ field: 'comments' }]
+    stockMaps.push(Object.assign(new EncryptionMap(), { id: 'restored-map', entityId: 'sales:sales_order', tenantId, organizationId: null, fieldsJson }))
+    await pool.query('INSERT INTO encryption_maps VALUES ($1,$2,$3,NULL,$4,true,NULL,now())', ['restored-map', 'sales:sales_order', tenantId, JSON.stringify(fieldsJson)])
+    await command.run([...flags, '--tenant', randomUUID()])
+    expect(await readSystem()).toBe(original)
+    await command.run(flags)
+    expect(decryptWithAesGcm(await readSystem(), mockKey)).toBe('fixture system value')
+    const restored = await pool.query('SELECT comments FROM mapless_sales_orders')
+    expect(decryptWithAesGcm(restored.rows[0].comments, mockKey)).toBe('fixture sale')
+    await pool.query("DELETE FROM encryption_maps WHERE id = 'restored-map'")
+  })
 
   test('repairs persisted stock maps and rotates every supported credential envelope layout', async () => {
     for (const [entityId, fields] of [
