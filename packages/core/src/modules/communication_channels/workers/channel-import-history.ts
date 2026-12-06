@@ -5,6 +5,7 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
 import {
+  COMMUNICATION_CHANNELS_HISTORY_IMPORT_ORIGIN,
   COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID,
   type IngestInboundMessageInput,
   type IngestInboundMessageResult,
@@ -25,6 +26,7 @@ import type {
   ProgressServiceContext,
 } from '../../progress/lib/progressService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
@@ -292,13 +294,13 @@ export default async function handle(
     if (channel.credentialsRef && credentialsService) {
       try {
         credentials =
-          (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
+          (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
       } catch {
         credentials = {}
       }
     }
     const refreshed = await refreshCredentialsIfNeeded(
-      { adapter, channelId: channel.id, credentials, scope: credentialsScope },
+      { adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials, scope: credentialsScope },
       { credentialsService },
     )
     credentials = refreshed.credentials
@@ -308,9 +310,11 @@ export default async function handle(
     const commandCtx = {
       container: containerProxy as never,
       auth: null,
+      tenantId: scope.tenantId,
       organizationScope: null,
       selectedOrganizationId: scope.organizationId,
       organizationIds: [scope.organizationId],
+      syncOrigin: COMMUNICATION_CHANNELS_HISTORY_IMPORT_ORIGIN,
     }
 
     const inboundSources = readStoredInboundSources(channel.inboundSources)

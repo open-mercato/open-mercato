@@ -26,7 +26,11 @@ import {
 } from '../guardrails/integrity/pipeline'
 import { isAgentIntegrityEnforced, resolveIntegritySet } from '../guardrails/integrity/integritySets'
 import type { IntegrityToolCall } from '../guardrails/integrity/types'
-import { emitRunReviewRequested, resolveInteractiveInvokerUserId } from '../guardrails/integrity/reviewRequestedEvent'
+import {
+  emitRunFailureDetected,
+  emitRunReviewRequested,
+  resolveInteractiveInvokerUserId,
+} from '../guardrails/integrity/reviewRequestedEvent'
 import { readCheckRuleId } from '../guardrails/integrity/summary'
 import { ensureRunIntegritySetSynced, storeRunRawOutput } from './integrityRunSupport'
 import { AgentGuardrailBlockedError } from './errors'
@@ -335,7 +339,7 @@ export class OpenCodeAgentRunner {
       if (filesEnabled) {
         try {
           const workspaceManager = this.container.resolve<AgentWorkspaceManager>('agentWorkspaceManager')
-          workspace = await workspaceManager.acquire(sessionToken)
+          workspace = await workspaceManager.acquire({ tenantId: ctx.tenantId })
         } catch (err) {
           logger.warn('failed to acquire agent workspace; continuing without file plane', {
             agentId,
@@ -445,15 +449,16 @@ export class OpenCodeAgentRunner {
       }
 
       if (integrity) {
-        await emitRunReviewRequested({
+        const runEventBase = {
           agentRunId: runId,
           agentId,
           workflowInstanceId: ctx.workflowInstanceId ?? null,
           tenantId: ctx.tenantId,
           organizationId: ctx.organizationId,
           invokedByUserId: resolveInteractiveInvokerUserId(ctx),
-          reviewRequest: integrity.reviewRequest,
-        })
+        }
+        await emitRunReviewRequested({ ...runEventBase, reviewRequest: integrity.reviewRequest })
+        await emitRunFailureDetected({ ...runEventBase, failureReport: integrity.failureReport })
       }
 
       // File plane (#12): scan the sandbox `out/` and capture agent-authored files
@@ -640,6 +645,7 @@ export class OpenCodeAgentRunner {
     guardResults: GuardResults
     rawOutputKey: string | null
     reviewRequest: OutputPipelineResult['reviewRequest']
+    failureReport: OutputPipelineResult['failureReport']
   }> {
     const { entry, ctx, commandCtx, runId } = args
     const agentId = entry.id
@@ -710,6 +716,7 @@ export class OpenCodeAgentRunner {
       guardResults,
       rawOutputKey: rawOutputPointer?.key ?? null,
       reviewRequest: outcome.reviewRequest,
+      failureReport: outcome.failureReport,
     }
   }
 

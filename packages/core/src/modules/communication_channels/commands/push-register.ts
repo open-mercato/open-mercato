@@ -15,6 +15,7 @@ import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '..
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { PushRegistration } from '../lib/adapter'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
 
 const logger = createLogger('communication_channels').child({ component: 'push-register' })
 
@@ -202,13 +203,13 @@ export async function pushRegister(params: {
   if (channel.credentialsRef && credentialsService) {
     try {
       credentials =
-        (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
+        (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
     } catch {
       credentials = {}
     }
   }
   const refreshed = await refreshCredentialsIfNeeded(
-    { adapter, channelId: channel.id, credentials, scope: credentialsScope },
+    { adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials, scope: credentialsScope },
     { credentialsService },
   )
   credentials = refreshed.credentials
