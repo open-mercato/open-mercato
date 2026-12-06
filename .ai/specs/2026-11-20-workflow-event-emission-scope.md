@@ -15,7 +15,10 @@ work. A workflow author could also invoke privileged subscribers in their own or
 
 Add optional `workflowEmittable: true` to event declarations. The executor requires an
 exact opted-in ID and excludes private coordination and portal events. The activity picker
-suggests the same subset. Shipped workflow examples declare their existing event IDs.
+suggests the same subset. Shipped demos use workflow-emittable `workflows.example.*`
+IDs excluded from triggers and outbound webhook subscriptions. The code-defined
+sales approval workflow and its gallery template use the Sales-owned
+`sales.order.approval.*` declarations.
 The executor stamps both payload and delivery options from the workflow instance and
 removes the payload's multi-organization audience.
 
@@ -27,9 +30,8 @@ all-tenant operation flag and tenant scope of null in trusted emit options.
 
 ## Data Models and API Contracts
 
-No storage or migration changes. Event declarations and `GET /api/events` gain the
-optional `workflowEmittable` field. Event IDs, workflow configuration fields and
-existing subscriber context fields retain their shape.
+Event declarations and `GET /api/events` gain the optional `workflowEmittable` field.
+Workflow configuration, database schema, and subscriber context retain their shape.
 
 ## Migration & Backward Compatibility
 
@@ -37,6 +39,14 @@ Arbitrary tenant-authored event names and payload-supplied authority are intenti
 withdrawn. Preserving either path would retain the security defect. For custom workflows,
 declare a dedicated workflow-safe event and review its subscribers before enabling
 `workflowEmittable`. Use the owning module's authorized API or command for state changes.
+
+The workflow example declarations introduced by #10139 landed after `v0.10.1` and
+were absent from the published release catalogs. Earlier releases shipped demo
+definitions with the old IDs. A data migration updates matching activities in the
+original Sales Pipeline seed while preserving its definition row. Other saved
+copies can use the mapping under **Workflow example event IDs** in
+[UPGRADE_NOTES.md](../../UPGRADE_NOTES.md). The shipped assets use the new IDs
+directly, and Sales keeps the same approval IDs for existing subscriptions.
 
 Upgrade application processes and event workers together. Pre-upgrade jobs without
 trusted scope will fail closed after the rollout. Reconcile incomplete payments from the
@@ -53,6 +63,11 @@ or CLI commands. Do not treat historical event payload scope as trusted.
 ## Coverage and Final Compliance Report
 
 - Workflow executor and activity picker tests cover allowed and refused event names.
+- The module ownership test checks first-party event declarations and preserves the
+  four existing `ai.*` IDs. Shipped workflow activity tests dispatch the example and
+  sales approval IDs through the event executor.
+- The PostgreSQL migration test covers original Sales Pipeline rows, matching
+  activity IDs, customized event names, other definitions, and repeat execution.
 - TC-WF-071 verifies stamped scope and removes authored organization audiences in an
   asynchronous activity rerun. TC-WF-082 verifies rejection through the workflow
   definition, execution, and event history APIs.
@@ -66,3 +81,4 @@ or CLI commands. Do not treat historical event payload scope as trusted.
 ## Changelog
 
 - 2026-11-20: Defined workflow emission permission and trusted subscriber scope for #9134.
+- 2026-11-29: Corrected workflow example and Sales event ownership for #11194.

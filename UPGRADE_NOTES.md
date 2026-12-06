@@ -7991,6 +7991,32 @@ work through the index API or CLI. Custom server-side event producers for these 
 must pass trusted scope in emit options. An all-tenant reindex requires
 `tenantId: null` and `allowAllTenants: true` in those options.
 
+### Workflow example event IDs (#11194)
+
+Shipped demos use `workflows.example.*` IDs. The upgrade migration updates the
+four activities in the original Sales Pipeline seed. If you saved a separate
+copy of a demo or published another version, update its `EMIT_EVENT` activities
+using the mapping below and publish the revised definition. Let in-flight demo
+runs finish before upgrading if they still need to emit an old ID.
+
+| Previous demo ID | Replacement |
+| --- | --- |
+| `approval.completed` | `workflows.example.approval_completed` |
+| `approval.requested` | `workflows.example.approval_requested` |
+| `checkout.started` | `workflows.example.checkout_started` |
+| `fulfillment.ready` | `workflows.example.fulfillment_ready` |
+| `order.approved` | `workflows.example.order_approved` |
+| `order.created` | `workflows.example.order_created` |
+| `oze.install.failed` | `workflows.example.oze_install_failed` |
+| `oze.quote.sent` | `workflows.example.oze_quote_sent` |
+| `sales.pipeline.completed` | `workflows.example.sales_pipeline_completed` |
+
+If a webhook or workflow trigger uses one of the previous demo IDs, declare a
+dedicated workflow-emittable event in the owning module and update the activity
+and subscription together. The example events are excluded from triggers and
+outbound webhooks. The three `sales.order.approval.*` IDs retain their names and
+are now declared by Sales.
+
 ## MCP Code Mode execution requires explicit direct mode
 
 MCP hides Code Mode `execute` when the mutation mode is unset, including reads through that tool. Code Mode discovery and typed tools retain their existing exposure rules. Clients can switch to typed read or write tools, including the approval workflow when configured. Operators who intentionally permit direct Code Mode execution can set `OM_MCP_MUTATION_MODE=direct` or pass `--mutation-mode direct`. The full-app Compose manifests forward the variable from the project environment to both the app and the MCP sidecar. Hosts supplying an exposure configuration programmatically must set `explicitDirectMode: true` together with `mutationMode: 'direct'`.

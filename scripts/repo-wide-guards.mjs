@@ -73,6 +73,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'module DI registrations across packages, host apps and the create-app template — CLASSIC factories require PROXY for destructuring',
       },
       {
+        path: 'src/__tests__/event-namespace-ownership.test.ts',
+        scans: 'first-party module events across packages, apps and the create-app template — event IDs use their owning module prefix',
+      },
+      {
         path: 'src/__tests__/explicit-sort-comparators.test.ts',
         scans: 'every packages/*/src root plus scripts/ — sort calls without an explicit comparator (#3620)',
       },
