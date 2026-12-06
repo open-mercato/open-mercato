@@ -859,12 +859,22 @@ export class TenantDataEncryptionService {
   /**
    * The current read key under the strict write resolver: only a key the process holds (strict map,
    * KMS cache, the key held after the last listing), never a live strict lookup (D57). `null` means
-   * no current key is in hand, and the read keys come from the listing alone (D71).
+   * no current key is in hand, and the read keys come from the listing alone (D71). A held key found
+   * outside the strict map is recorded there, so a later request whose own KMS is new still writes
+   * with it during an outage (QA F7, D55). Every source of `getHeldCurrentDek` is the Vault key: the
+   * strict map, the Vault KMS cache, and the listing's `held`, which is that cache too; never the
+   * env-derived key.
    */
   private lookupCurrentReadDek(keyId: string): TenantDek | null {
     const held = this.getHeldCurrentDek(keyId)
     debug(held ? '✅ dek.read.held' : '🔎 dek.read.not-held', { tenantId: keyId })
+    if (held && !this.holdsStrictWriteDek(keyId, held)) this.strictWriteDeks.set(keyId, { dek: held })
     return held
+  }
+
+  private holdsStrictWriteDek(keyId: string, dek: TenantDek): boolean {
+    const entry = this.readStrictWriteEntry(keyId)
+    return Boolean(entry && 'dek' in entry && entry.dek.key === dek.key)
   }
 
   private async currentReadDek(keyId: string): Promise<TenantDek | null> {
@@ -954,7 +964,9 @@ export class TenantDataEncryptionService {
     const listed = this.readDekLists.get(keyId)
     if (listed && Date.now() < listed.expiresAt) {
       if (listed.currentKey === currentKey) return listed.deks
-      if (currentKey === null && listed.held) return listed.deks.filter((dek) => dek.key !== listed.held?.key)
+      if (listed.held && (currentKey === null || currentKey === listed.held.key)) {
+        return listed.deks.filter((dek) => dek.key !== listed.held?.key)
+      }
     }
     const pending = this.inflightReadDekLists.get(keyId)
     if (pending && pending.currentKey === currentKey) return (await pending.deks)?.deks ?? []
