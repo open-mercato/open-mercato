@@ -516,8 +516,9 @@ export class TenantDataEncryptionService {
    * the key is unavailable right now, rather than because no key ever opens it. True when the KMS
    * is unhealthy and holds no key for `keyId`, or when the KMS can list several read keys (Vault with
    * an env fallback key) and holds no cached key for `keyId` (with Vault down, a cold tenant gets only
-   * the derived key, which does not open Vault-sealed values). A healthy KMS of that kind that has no
-   * key for `keyId` answers true too, so a value it cannot open fails closed rather than being shown. A selected driver throws instead, and a
+   * the derived key, which does not open Vault-sealed values). A healthy KMS with a key cache that
+   * holds no key for `keyId` answers true too (Vault alone with the tenant key deleted or destroyed,
+   * D73), so a value it cannot open fails closed rather than being shown. A selected driver throws instead, and a
    * `strictProvider` service never answers true. A KMS without `getCachedTenantDek` (a custom KMS,
    * the env key alone) answers true only while unhealthy.
    */
@@ -527,7 +528,7 @@ export class TenantDataEncryptionService {
     const cached = this.kms.getCachedTenantDek?.(keyId) ?? null
     if (cached) return false
     if (!this.kms.isHealthy()) return true
-    return typeof this.kms.getTenantReadDeks === 'function' && typeof this.kms.getCachedTenantDek === 'function'
+    return typeof this.kms.getCachedTenantDek === 'function'
   }
 
   /**

@@ -253,6 +253,59 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
     }
   }, 60_000)
 
+  it.each([false, true])('a deleted tenant key (destroyed: %s), Vault-only, cold: a detail and list GET answer 503 ENCRYPTION_UNAVAILABLE, never ciphertext, and reads come back after a restore', async (destroyed) => {
+    vault?.setMode('up')
+    const seeded = await startAppProcess()
+    await seeded.kms.createTenantDek(scope.tenantId)
+    const displayName = `Kim Keyless ${destroyed}`
+    const created = await POST(new Request('http://localhost/api/customers/people', {
+      method: 'POST',
+      body: JSON.stringify({ firstName: 'Kim', lastName: 'Keyless', displayName }),
+      headers: { 'content-type': 'application/json' },
+    }))
+    expect(created.status).toBe(201)
+    const { id } = (await created.json()) as { id: string }
+    const [stored] = await seeded.orm.em.getConnection().execute('select display_name from customer_entities where id = ?', [id])
+    const ciphertext = String(stored.display_name)
+    expect(ciphertext).not.toBe(displayName)
+
+    vault?.deleteKey(scope.tenantId, { destroyed })
+    try {
+      const refused = await startAppProcess()
+      const keyWritesBefore = vault?.keyWriteCount() ?? 0
+
+      const detail = await answerLikeTheDispatcher(() => GET_DETAIL(
+        new Request(`http://localhost/api/customers/people/${id}`),
+        { params: { id } },
+      ))
+      expect(detail.status).toBe(503)
+      const detailBody = await detail.json()
+      expect(detailBody).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+      expect(JSON.stringify(detailBody)).not.toContain(ciphertext)
+      expect(JSON.stringify(detailBody)).not.toContain(':v1')
+
+      const list = await answerLikeTheDispatcher(() => GET(new Request('http://localhost/api/customers/people?page=1&pageSize=10')))
+      expect(list.status).toBe(503)
+      const listBody = await list.json()
+      expect(listBody).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+      expect(JSON.stringify(listBody)).not.toContain(ciphertext)
+      expect(JSON.stringify(listBody)).not.toContain(':v1')
+      expect(refused.kms.isHealthy()).toBe(true)
+      expect(vault?.keyWriteCount()).toBe(keyWritesBefore)
+      expect(vault?.keyFor(scope.tenantId)).toBeNull()
+    } finally {
+      vault?.restoreKey(scope.tenantId)
+    }
+
+    await startAppProcess()
+    const restored = await answerLikeTheDispatcher(() => GET_DETAIL(
+      new Request(`http://localhost/api/customers/people/${id}`),
+      { params: { id } },
+    ))
+    expect(restored.status).toBe(200)
+    expect(JSON.stringify(await restored.json())).toContain(displayName)
+  }, 60_000)
+
   it.each([false, true])('a deleted tenant key (destroyed: %s) is key_deleted: a create answers 503, no key is created, the breaker stays closed, no write request and a fixed read cost per write', async (destroyed) => {
     vault?.setMode('up')
     const seeded = await startAppProcess()
