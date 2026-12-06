@@ -6,6 +6,7 @@ import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { ChannelTestSend } from '@open-mercato/core/modules/communication_channels/components/ChannelTestSend'
 
 type ChannelDetail = {
   id: string
@@ -15,6 +16,8 @@ type ChannelDetail = {
   externalIdentifier: string | null
   capabilities: Record<string, unknown> | null
   isActive: boolean
+  status?: string
+  recipientFormat?: 'email' | 'provider-native'
 }
 
 type ChannelHealth = {
@@ -144,6 +147,10 @@ export default function ChannelDetailPage({ params }: { params?: { id?: string }
             <Tag variant="neutral">{t('communication_channels.status.inactive', 'Inactive')}</Tag>
           )}
         </header>
+
+        {detail.isActive && detail.status === 'connected' ? (
+          <ChannelTestSend channelId={detail.id} recipientFormat={detail.recipientFormat ?? 'email'} />
+        ) : null}
 
         <section
           className="mb-4 rounded-md border bg-card p-4"
