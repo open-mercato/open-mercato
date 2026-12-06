@@ -992,6 +992,58 @@ describe('result visibility filter', () => {
     expect(recordIds(filterResults.mock.calls[0][0].results)).toEqual(['gated-1', 'gated-2'])
   })
 
+  it('tries the next token page with the same scope when visibility filters the full first page', async () => {
+    const anotherVisibleResult = { ...gated, recordId: 'gated-3', source: 'tokens' }
+    const filterResults = jest.fn(({ results }: { results: SearchResult[] }) =>
+      results.filter((result) => result.recordId !== gatedHidden.recordId),
+    )
+    const search = jest.fn()
+      .mockResolvedValueOnce([{ ...gatedHidden, source: 'tokens' }])
+      .mockResolvedValueOnce([{ ...gated, source: 'tokens' }, anotherVisibleResult, { ...gatedHidden, source: 'tokens' }])
+    const service = new SearchService({
+      strategies: [createMockStrategy({ id: 'tokens', search })],
+      resolveResultFilter: (entityId) => entityId === gated.entityId ? filterResults : undefined,
+    })
+    const scope = { tenantId: 'tenant-123', organizationIds: ['org-456'], viewer }
+
+    const results = await service.search('q', { ...scope, limit: 1 })
+
+    expect(recordIds(results)).toEqual(['gated-1'])
+    expect(search).toHaveBeenCalledTimes(2)
+    expect(search).toHaveBeenNthCalledWith(2, 'q', expect.objectContaining({ ...scope, offset: 1, limit: 100 }))
+    expect(filterResults).toHaveBeenCalledTimes(2)
+    expect(filterResults.mock.calls[1][0]).toMatchObject(scope)
+  })
+
+  it('does not continue when the token strategy already exhausted its candidates', async () => {
+    const search = jest.fn().mockResolvedValue([{ ...gatedHidden, source: 'tokens' }])
+    const service = new SearchService({
+      strategies: [createMockStrategy({ id: 'tokens', search })],
+      resolveResultFilter: () => () => [],
+    })
+
+    const results = await service.search('q', { tenantId: 'tenant-123', viewer, limit: 2 })
+
+    expect(results).toEqual([])
+    expect(search).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops after the additional token page if none of its records is visible', async () => {
+    const hiddenPage = Array.from({ length: 100 }, (_, index) => ({
+      ...gatedHidden, recordId: `gated-page-${index}`, source: 'tokens',
+    }))
+    const search = jest.fn().mockResolvedValueOnce(hiddenPage.slice(0, 1)).mockResolvedValueOnce(hiddenPage)
+    const service = new SearchService({
+      strategies: [createMockStrategy({ id: 'tokens', search })],
+      resolveResultFilter: () => () => [],
+    })
+
+    const results = await service.search('q', { tenantId: 'tenant-123', viewer, limit: 1 })
+
+    expect(results).toEqual([])
+    expect(search).toHaveBeenCalledTimes(2)
+  })
+
   it('ignores results the hook did not receive', async () => {
     const filterResults = jest.fn(async () => [createMockResult({ entityId: 'test:gated', recordId: 'gated-1' })])
     const results = await createService(filterResults).search('q', { tenantId: 'tenant-123', viewer })
