@@ -662,6 +662,60 @@ async function assertWarehouseHasNoStock(em: EntityManager, ctx: CommandRuntimeC
   })
 }
 
+/** Takes the same PESSIMISTIC_WRITE lock on the parent warehouse row that `requireWarehouse` in inventory-actions.ts takes before any stock write, then locks and re-reads the location, so archiving it and a concurrent receive/move/adjust into it serialize (lock order: warehouse row, then location row); call it inside the transaction that then sets `deletedAt`. */
+async function assertLocationHasNoStock(em: EntityManager, ctx: CommandRuntimeContext, location: WarehouseLocation): Promise<void> {
+  const scope = { tenantId: location.tenantId, organizationId: location.organizationId }
+  const warehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
+  await findOneWithDecryption(
+    em,
+    Warehouse,
+    { id: warehouseId, ...scope },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    resolveScope(ctx, scope),
+  )
+  const locked = await findOneWithDecryption(
+    em,
+    WarehouseLocation,
+    { id: location.id, ...scope, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    resolveScope(ctx, scope),
+  )
+  if (!locked) return
+  const lockedWarehouseId = typeof locked.warehouse === 'string' ? locked.warehouse : locked.warehouse.id
+  if (lockedWarehouseId !== warehouseId) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(409, {
+      error: translate('wms.validation.location.deleteMovedConflict', 'This location was just moved to another warehouse. Please retry.'),
+      code: 'location_moved',
+    })
+  }
+  const stockedBalance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      location: location.id,
+      ...scope,
+      deletedAt: null,
+      $or: [
+        { quantityOnHand: { $ne: '0' } },
+        { quantityReserved: { $ne: '0' } },
+        { quantityAllocated: { $ne: '0' } },
+      ],
+    },
+    undefined,
+    resolveScope(ctx, scope),
+  )
+  if (!stockedBalance) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate(
+      'wms.validation.location.deleteHasStock',
+      'This location still holds inventory. Release its reservations and allocations, then move or adjust its stock to zero before archiving it.',
+    ),
+    code: 'location_has_stock',
+  })
+}
+
 const WMS_WAREHOUSE_PRIMARY_UNIQUE_CONSTRAINT = 'wms_warehouses_org_primary_unique_idx'
 
 /**
@@ -1516,18 +1570,26 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
     const after = payload?.after
     if (!after) return
     const em = resolveEm(ctx)
-    const record = await findOneWithDecryption(
+    await withAtomicFlush(
       em,
-      WarehouseLocation,
-      { id: after.id },
-      undefined,
-      resolveScope(ctx, { tenantId: after.tenantId, organizationId: after.organizationId }),
+      [
+        async () => {
+          const record = await findOneWithDecryption(
+            em,
+            WarehouseLocation,
+            { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId },
+            undefined,
+            resolveScope(ctx, { tenantId: after.tenantId, organizationId: after.organizationId }),
+          )
+          if (!record) return
+          ensureTenantScope(ctx, record.tenantId)
+          ensureOrganizationScope(ctx, record.organizationId)
+          if (!record.deletedAt) await assertLocationHasNoStock(em, ctx, record)
+          record.deletedAt = new Date()
+        },
+      ],
+      { transaction: true, label: 'wms.locations.create.undo' },
     )
-    if (!record) return
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    record.deletedAt = new Date()
-    await em.flush()
   },
 }
 
@@ -1613,9 +1675,20 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
   async execute(input, ctx) {
     const locationId = requireId(input?.id, 'Location')
     const em = resolveEm(ctx)
-    const location = await loadLocation(em, ctx, locationId)
-    location.deletedAt = new Date()
-    await em.flush()
+    let location!: WarehouseLocation
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          location = await loadLocation(em, ctx, locationId)
+          await assertLocationHasNoStock(em, ctx, location)
+        },
+        () => {
+          location.deletedAt = new Date()
+        },
+      ],
+      { transaction: true, label: 'wms.locations.delete' },
+    )
     return { locationId: location.id }
   },
   buildLog: async ({ input, result, ctx, snapshots }) => {
