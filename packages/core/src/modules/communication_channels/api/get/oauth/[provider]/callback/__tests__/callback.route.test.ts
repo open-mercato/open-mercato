@@ -171,8 +171,11 @@ describe('GET /api/communication_channels/oauth/[provider]/callback', () => {
       externalIdentifier,
       initialChannelState: { cursor: 'at-connect' },
     })
-    jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ id: 'saved-credentials' })
-    const credentialsService = { save: jest.fn().mockResolvedValue(undefined) }
+    mockCreateConnectedChannelRow.mockImplementationOnce(async ({ persistCredentials }) => ({
+      id: 'channel-new',
+      credentialsRef: await persistCredentials({ channelId: 'channel-new', organizationId: ORGANIZATION_ID }),
+    }))
+    const credentialsService = { saveInstance: jest.fn().mockResolvedValue('saved-credentials') }
     const memCache = createMemoryCache()
     mockContainerResolve.mockImplementation((token: string) => {
       if (token === 'cache') return memCache
@@ -191,12 +194,18 @@ describe('GET /api/communication_channels/oauth/[provider]/callback', () => {
     expect(location).toContain('oauth=connected')
     expect(mockCreateConnectedChannelRow).toHaveBeenCalledTimes(1)
     expect(mockCreateConnectedChannelRow).toHaveBeenCalledWith(expect.objectContaining({
-      credentialsRefId: 'saved-credentials',
+      persistCredentials: expect.any(Function),
       externalIdentifier: externalIdentifier ?? null,
       scope: { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
       adoptUnidentifiedChannel,
       initialChannelState: { cursor: 'at-connect' },
     }))
+    expect(credentialsService.saveInstance).toHaveBeenCalledWith(
+      `channel_${PROVIDER}`,
+      'channel-new',
+      expect.objectContaining({ access_token: 'tok' }),
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }),
+    )
   })
 
   it('hands the connect-time cursor from the code exchange to the channel row', async () => {
