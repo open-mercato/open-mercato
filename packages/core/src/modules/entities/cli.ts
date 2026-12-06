@@ -803,7 +803,7 @@ const rotateEncryptionKey: ModuleCli = {
         scope: { tenantId: tenantIdArg, organizationId: organizationIdArg },
         connection: conn,
         dryRun,
-        previousKms: oldKms,
+        previousKey: async id => (await oldKms.getTenantDek(id))?.key,
         targetKey: async id => (await encryptionService.getWriteDek(id))?.key,
         providers,
         ownsColumn: (table, scope, column) => resolvedMaps.some(({ map, mapMeta }) =>

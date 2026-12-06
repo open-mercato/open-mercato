@@ -1,5 +1,4 @@
 import { decryptWithAesGcm, encryptWithAesGcm, isRotationCiphertextShape } from '@open-mercato/shared/lib/encryption/aes'
-import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import type { RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
 import { parseRotationJson } from '@open-mercato/shared/lib/encryption/rotationJson'
 import {
@@ -55,7 +54,7 @@ type Options = {
   scope: { tenantId: string | null; organizationId: string | null }
   connection: MaintenanceConnection
   dryRun: boolean
-  previousKms: KmsService
+  previousKey: (id: string) => Promise<string | undefined>
   targetKey: (id: string) => Promise<string | undefined>
   providers?: RotationKeyProviders
   ownsColumn?: (table: string, scope: MaintenanceScope, column: string) => boolean
@@ -86,7 +85,7 @@ export async function rotateUnmappedStores(options: Options): Promise<number> {
     for (const rowScope of scopes) {
       const operationId = JSON.stringify(['unmapped-store-v1', table, rowScope.tenantId, rowScope.organizationId])
       const target = await options.targetKey(rowScope.tenantId)
-      const previous = await options.previousKms.getTenantDek(rowScope.tenantId)
+      const previous = await options.previousKey(rowScope.tenantId)
       const cursor = await providers?.resumeCursor?.(operationId)
       await options.beforeBatch()
       for await (const batch of readMaintenanceBatches(connection, name, columns, ['id'], rowScope, providers?.batchSize, cursor)) {
@@ -98,7 +97,7 @@ export async function rotateUnmappedStores(options: Options): Promise<number> {
           let wouldChange = false
           const rotate = async (value: string): Promise<string> => {
             if (target && decryptWithAesGcm(value, target, { requireValidUtf8: true }) !== null) return value
-            const plaintext = previous ? decryptWithAesGcm(value, previous.key, { requireValidUtf8: true }) : null
+            const plaintext = previous ? decryptWithAesGcm(value, previous, { requireValidUtf8: true }) : null
             if (plaintext === null) throw new Error(`[internal] Could not authenticate a value in ${table} with the rotation keys`)
             wouldChange = true
             if (dryRun) return value

@@ -128,11 +128,10 @@ native('native PostgreSQL persisted verification', () => {
       `{"adapterOptions":{"example":{"credential":${JSON.stringify(envelope)},"precision":9007199254740993}}}`,
     ])
     const context = await inputContext()
-    const previousKms = { isHealthy: () => true, getTenantDek: async () => ({ tenantId, key: source, fetchedAt: 0 }), createTenantDek: async () => null }
     const options = {
       scope: { tenantId, organizationId: null },
       connection: context.entityManager.getConnection(),
-      previousKms,
+      previousKey: async () => source,
       targetKey: async () => target,
       beforeBatch: async () => {},
     }
