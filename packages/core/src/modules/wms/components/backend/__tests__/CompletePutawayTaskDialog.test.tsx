@@ -47,17 +47,20 @@ jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
     value,
     onChange,
     loadSuggestions,
+    disabled,
   }: {
     placeholder: string
     value: string
     onChange: (v: string) => void
     loadSuggestions?: (query?: string) => Promise<unknown>
+    disabled?: boolean
   }) => {
     if (loadSuggestions) capturedLoadSuggestions[placeholder] = loadSuggestions
     return (
       <input
         placeholder={placeholder}
         value={value}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
         data-testid={`combobox-${placeholder}`}
       />
@@ -327,11 +330,13 @@ describe('CompletePutawayTaskDialog', () => {
       { module: 'wms', code: 'wms.putaway_location_lookup_failed' },
     )
     expect(screen.queryByText('private response')).toBeNull()
+    expect((screen.getByPlaceholderText('Select destination location') as HTMLInputElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'wms.backend.putaway.complete.retryLocations' }))
     const retryLoader = capturedLoadSuggestions['Select destination location']!
     expect(retryLoader).not.toBe(failedLoader)
     await act(async () => { await retryLoader('R2') })
     expect(screen.queryByRole('alert')).toBeNull()
+    expect((screen.getByPlaceholderText('Select destination location') as HTMLInputElement).disabled).toBe(false)
     expect((screen.getByTestId('complete-putaway-qty') as HTMLInputElement).value).toBe('3')
     expect((screen.getByPlaceholderText('Select destination location') as HTMLInputElement).value).toBe(task.targetLocationId)
   })

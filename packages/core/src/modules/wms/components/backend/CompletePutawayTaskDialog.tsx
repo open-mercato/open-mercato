@@ -380,7 +380,7 @@ export function CompletePutawayTaskDialog({
                   'Select destination location',
                 )}
                 allowCustomValues={false}
-                disabled={submitting}
+                disabled={submitting || locationErrorScope === locationScope}
               />
             </FormField>
             {locationErrorScope === locationScope ? (
