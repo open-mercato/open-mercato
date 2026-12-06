@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('communication_channels').child({ component: 'channel-credentials' })
 
@@ -17,6 +18,12 @@ export type ChannelCredentialsService = {
     rowId: string,
     integrationId: string,
     credentials: Record<string, unknown>,
+    scope: ChannelCredentialsScope,
+  ) => Promise<boolean>
+  hasInstance?: (
+    rowId: string,
+    integrationId: string,
+    instanceKey: string,
     scope: ChannelCredentialsScope,
   ) => Promise<boolean>
   saveInstance?: (
@@ -60,6 +67,11 @@ export async function persistChannelCredentials(
   try {
     return await (input.em ? input.em.transactional(save) : save())
   } catch (err) {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.credentials_persist_failed',
+      attributes: { channelId: input.channelId, providerKey: input.providerKey },
+    })
     logger.warn('credentials persist failed for provider', { providerKey: input.providerKey, err })
     return null
   }

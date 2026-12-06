@@ -185,6 +185,13 @@ describe('discord interactions worker — user-owned channel credentials', () =>
 
     await handle({ payload: payload({ credentialScope: userScope }) } as never, ctx as never)
 
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining(userScope),
+      undefined,
+      { tenantId: userScope.tenantId, organizationId: userScope.organizationId },
+    )
     expect(ctx.resolveById).toHaveBeenCalledWith('row-from-channel', 'channel_discord', userScope)
   })
 })

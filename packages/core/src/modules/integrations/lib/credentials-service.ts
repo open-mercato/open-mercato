@@ -632,6 +632,18 @@ export function createCredentialsService(
       return decryptCredentialsBlob(row.credentials, scope)
     },
 
+    async hasInstance(
+      rowId: string,
+      integrationId: string,
+      instanceKey: string,
+      scope: IntegrationScope,
+    ): Promise<boolean> {
+      return (await em.count(IntegrationCredentials, {
+        ...buildCredentialRowFilter(rowId, integrationId, scope),
+        credentialKey: instanceKey,
+      })) > 0
+    },
+
     /** Overwrites the row `rowId`. Returns `false` when this scope has no such live row. */
     async saveById(
       rowId: string,

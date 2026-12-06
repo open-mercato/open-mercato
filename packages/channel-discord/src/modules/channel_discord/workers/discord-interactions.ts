@@ -73,11 +73,20 @@ async function findChannelCredentialsRef(
   payload: InteractionDispatchJobPayload,
 ): Promise<string | null> {
   if (!payload.credentialScope.userId) return null
-  const em = (ctx.resolve<EntityManager>('em')).fork()
+  const em = ctx.resolve<EntityManager>('em')
   const channel = await findOneWithDecryption(
     em,
     CommunicationChannel,
-    { id: payload.channelId, tenantId: payload.tenantId, providerKey: 'discord', deletedAt: null },
+    {
+      id: payload.channelId,
+      tenantId: payload.tenantId,
+      userId: payload.credentialScope.userId,
+      providerKey: 'discord',
+      deletedAt: null,
+      ...(payload.organizationId === payload.tenantId
+        ? { $or: [{ organizationId: payload.organizationId }, { organizationId: null }] }
+        : { organizationId: payload.organizationId }),
+    },
     undefined,
     { tenantId: payload.tenantId, organizationId: payload.organizationId },
   )

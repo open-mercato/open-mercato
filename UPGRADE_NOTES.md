@@ -4,7 +4,7 @@
 
 Run `yarn db:migrate`. A user-owned channel (`communication_channels.user_id` set) now stores its credentials in its own `integration_credentials` row (new nullable column `credential_key`, the channel id) and reads and refreshes them only through `communication_channels.credentials_ref`. Before, all mailboxes of one user and provider shared one row, so connecting a second mailbox overwrote the first. Spec: `.ai/specs/2026-12-05-per-channel-mailbox-credentials.md`.
 
-**Users.** A one-time migration affects only users who ever connected two different mailboxes of the same provider (for example two IMAP accounts), including a mailbox they later disconnected or deleted. All their channels of that provider that still hold credentials are set to `requires_reauth`, inactive, with `credentials_ref` cleared and `last_error = credentials_shared_reconnect_required`. Reconnect each of them, including one that still worked: the database cannot tell whose secrets a shared row holds, so some of these reconnects are precautionary. Everyone else keeps working unchanged. Channels without a mailbox address (Discord) count as different channels.
+**Users.** The migration clears missing or out-of-scope credential references. It also clears the references of channels belonging to a user who ever connected two distinct mailboxes for the same provider, including a mailbox that was later disconnected or deleted. Affected channels become inactive with status `requires_reauth` and `last_error = credentials_shared_reconnect_required`. Reconnect each affected mailbox. For channels without a mailbox address, such as Discord, distinct channel IDs count as distinct mailboxes. Undoing a disconnect requires reconnect if the saved credentials cannot be verified as belonging to that channel.
 
 **Operators.** Stop every web, worker and scheduler process of the previous version **before** `yarn db:migrate`; do not run a rolling upgrade. Previous code treats the new rows as duplicates of the user's shared row: a connect or token refresh there can write one mailbox's secrets into another mailbox's row and blank the rest.
 
@@ -22,14 +22,12 @@ delete from mikro_orm_migrations_integrations where name = 'Migration20261205120
 delete from mikro_orm_migrations_communication_channels where name = 'Migration20261205120100_communication_channels';
 ```
 
-**Known limits.** A channel first connected in one organization and later reconnected from another holds a reference its organization cannot read; it shows an `error` status until reconnected. If a second mailbox was rejected as already connected through another provider, its secrets may still have overwritten the shared row; the migration cannot detect this, so reconnect that channel if it reads the wrong mailbox.
-
-Do not undo a channel disconnect made before the upgrade: undo restores the old reference to the shared row. Reconnect the mailbox instead.
+**Known limits.** If a second mailbox was rejected as already connected through another provider, its secrets may still have overwritten the shared row; the migration cannot detect this, so reconnect that channel if it reads the wrong mailbox.
 
 **Module authors.**
 - Channel providers that read a user-owned channel's credentials themselves must use `resolveChannelCredentials` (`communication_channels/lib/channel-credentials`).
 - `integrationCredentialsService.resolve/getRaw/save` no longer see instance rows, so they no longer return the credentials of a mailbox connected or reconnected after the upgrade. Read them with `resolveById(channel.credentialsRef, 'channel_<provider>', { tenantId, organizationId, userId })`.
-- New service methods: `resolveById`, `saveById`, `saveInstance`. A DI replacement of `integrationCredentialsService` must implement them, or user-owned channels get no credentials.
+- DI replacements of `integrationCredentialsService` need `resolveById`, `saveById`, and `saveInstance` for user-owned channels, and `hasInstance` to verify saved credentials when undoing a disconnect.
 - Pass the new optional `credentialsRef` to `refreshCredentialsIfNeeded` for user-owned channels; without it refreshed tokens are not stored.
 - `buildCredentialsFilter` now also filters on `credentialKey: null`.
 - Tenant-wide channels (`user_id` null) are unchanged.

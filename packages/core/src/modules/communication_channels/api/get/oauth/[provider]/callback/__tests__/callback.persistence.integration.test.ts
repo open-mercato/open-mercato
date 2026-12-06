@@ -8,6 +8,7 @@ import { CommunicationChannel, ExternalConversation, ExternalMessage } from '../
 import { COMMUNICATION_CHANNELS_OAUTH_STATE_COOKIE_NAME, encryptOAuthState } from '../../../../../../lib/oauth-state'
 import type { FetchHistoryInput, HistoryPage } from '../../../../../../lib/adapter'
 import pollChannel, { type PollChannelJobPayload } from '../../../../../../workers/poll-channel'
+import { Migration20261205120100_communication_channels } from '../../../../../../migrations/Migration20261205120100_communication_channels'
 import { GET } from '../route'
 
 const mockGetAuth = jest.fn()
@@ -143,6 +144,39 @@ describeWithPostgres('Gmail OAuth reconnect against PostgreSQL', () => {
   function readChannels() {
     return findWithDecryption(em.fork({ clear: true }), CommunicationChannel, {}, { orderBy: { id: 'asc' } })
   }
+
+  it('requires reconnect for a sole legacy mailbox with an out-of-scope reference', async () => {
+    const foreign = em.create(IntegrationCredentials, {
+      ...scope, id: randomUUID(), organizationId: randomUUID(), integrationId, credentials: {},
+    })
+    const valid = em.create(IntegrationCredentials, {
+      ...scope, id: randomUUID(), userId: randomUUID(), integrationId, credentials: {},
+    })
+    const affected = legacyChannel({ credentialsRef: foreign.id, status: 'connected', isActive: true })
+    const unaffected = legacyChannel({
+      userId: valid.userId,
+      credentialsRef: valid.id,
+      status: 'connected',
+      isActive: true,
+    })
+    await em.flush()
+
+    const migration = new Migration20261205120100_communication_channels(em.getDriver(), orm.config)
+    await migration.up()
+    for (const statement of migration.getQueries()) await em.execute(statement)
+
+    const channels = new Map((await readChannels()).map((channel) => [channel.id, channel]))
+    expect(channels.get(affected.id)).toMatchObject({
+      status: 'requires_reauth',
+      isActive: false,
+      credentialsRef: null,
+    })
+    expect(channels.get(unaffected.id)).toMatchObject({
+      status: 'connected',
+      isActive: true,
+      credentialsRef: valid.id,
+    })
+  })
 
   it('passes the persisted OAuth watermark to a delayed poll and retry, then preserves the committed cursor on reconnect', async () => {
     const watermark = '2026-09-04T09:58:00.000Z'
