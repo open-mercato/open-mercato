@@ -1,7 +1,7 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { MfaRecoveryCode, UserMfaMethod } from '../data/entities'
+import { MfaRecoveryCode, MfaVerificationState, UserMfaMethod } from '../data/entities'
 import { emitSecurityEvent } from '../events'
 import type { MfaEnforcementService } from './MfaEnforcementService'
 
@@ -106,6 +106,12 @@ export class MfaAdminService {
       userId,
       isUsed: false,
     })
+    const verificationState = user.tenantId
+      ? await findOneWithDecryption(this.em, MfaVerificationState, {
+          userId: user.id,
+          tenantId: user.tenantId,
+        }, undefined, { tenantId: user.tenantId })
+      : null
 
     const now = new Date()
     for (const method of activeMethods) {
@@ -117,6 +123,7 @@ export class MfaAdminService {
       recoveryCode.isUsed = true
       recoveryCode.usedAt = now
     }
+    if (verificationState) this.em.remove(verificationState)
     await this.em.flush()
 
     await emitSecurityEvent('security.mfa.reset', {
