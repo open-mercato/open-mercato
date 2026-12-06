@@ -6,6 +6,7 @@ import { clearSearchTokenPresenceCache } from '../../search/availability'
 import { clearEncryptedLikeFieldsCache, clearColumnExistsCache, columnExistsCacheSize } from '../engine'
 import { registerLoggerExtension, type LoggerExtensionRecord } from '../../logger'
 import { resetCiphertextLikeWarnCache } from '../ciphertext-search-warning'
+import { resolveSearchConfig } from '../../search/config'
 
 // The token-presence answer is cached process-wide (TTL); without clearing it,
 // probe-count assertions would observe hits from earlier tests in this file.
@@ -1648,6 +1649,130 @@ describe('BasicQueryEngine like/ilike routing by column encryption', () => {
       .then(() => {
         expect(applySearchTokensSpy).toHaveBeenCalled()
       })
+  })
+})
+
+describe('BasicQueryEngine untokenizable search term on encrypted columns (#11748, flag off)', () => {
+  // A term shorter than minTokenLength (`zx`) yields no token hashes. On a column the encryption
+  // map KNOWS is encrypted the ILIKE fallback runs against ciphertext, so the filter must compile
+  // to `false` (match nothing) rather than reach SQL as ILIKE or be dropped -- the list used to
+  // return every record. Plaintext columns keep the ILIKE fallback.
+  const { sql } = require('kysely')
+  const isSqlFalse = (where: unknown) =>
+    Array.isArray(where) && where.length === 1 && typeof where[0]?.toOperationNode === 'function'
+    && JSON.stringify(where[0].toOperationNode()) === JSON.stringify(sql`false`.toOperationNode())
+
+  const fakeDbWithTokens = () => createFakeKysely({
+    customer_entities: [],
+    users: [],
+    roles: [],
+    search_tokens: [{ one: 1 }],
+    'information_schema.tables': [{ table_name: 'search_tokens' }],
+    'information_schema.columns': [
+      { table_name: 'customer_entities', column_name: 'tenant_id' },
+      { table_name: 'customer_entities', column_name: 'display_name' },
+      { table_name: 'customer_entities', column_name: 'status' },
+      { table_name: 'roles', column_name: 'tenant_id' },
+      { table_name: 'users', column_name: 'email' },
+      { table_name: 'users', column_name: 'name' },
+      { table_name: 'users', column_name: 'role_id' },
+    ],
+  })
+
+  const baseWheres = (fakeDb: any, table: string): any[] =>
+    fakeDb._calls.find((b: any) => b._ops.table === table)?._ops.wheres ?? []
+
+  const ilikeOn = (wheres: any[], column: string, pattern: string) =>
+    wheres.some((w: any) => Array.isArray(w) && String(w[0]).includes(column) && w[1] === 'ilike' && w[2] === pattern)
+
+  const engineWith = (fakeDb: any, service?: { getEncryptedFieldNames: (entity: string) => Promise<string[]> }) =>
+    new BasicQueryEngine({} as any, () => fakeDb as any, service ? () => service as any : undefined)
+
+  test('a KNOWN-encrypted base column matches nothing instead of running ILIKE on ciphertext', async () => {
+    const fakeDb = fakeDbWithTokens()
+    const engine = engineWith(fakeDb, { getEncryptedFieldNames: async () => ['displayName'] })
+    const applySearchTokensSpy = jest.spyOn(engine as any, 'applySearchTokens')
+
+    await engine.query('customers:customer_entity', {
+      tenantId: 't1', fields: ['id'],
+      filters: { display_name: { $ilike: '%zx%' } },
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const wheres = baseWheres(fakeDb, 'customer_entities')
+    expect(applySearchTokensSpy).not.toHaveBeenCalled()
+    expect(wheres.some(isSqlFalse)).toBe(true)
+    expect(ilikeOn(wheres, 'display_name', '%zx%')).toBe(false)
+  })
+
+  test('a plaintext base column keeps the ILIKE fallback for a short term', async () => {
+    const fakeDb = fakeDbWithTokens()
+    const engine = engineWith(fakeDb, { getEncryptedFieldNames: async () => ['displayName'] })
+
+    await engine.query('customers:customer_entity', {
+      tenantId: 't1', fields: ['id'],
+      filters: { status: { $ilike: '%zx%' } },
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const wheres = baseWheres(fakeDb, 'customer_entities')
+    expect(wheres.some(isSqlFalse)).toBe(false)
+    expect(ilikeOn(wheres, 'status', '%zx%')).toBe(true)
+  })
+
+  test('an unknown encryption map keeps the legacy ILIKE fallback', async () => {
+    const fakeDb = fakeDbWithTokens()
+    const engine = engineWith(fakeDb)
+
+    await engine.query('customers:customer_entity', {
+      tenantId: 't1', fields: ['id'],
+      filters: { display_name: { $ilike: '%zx%' } },
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const wheres = baseWheres(fakeDb, 'customer_entities')
+    expect(wheres.some(isSqlFalse)).toBe(false)
+    expect(ilikeOn(wheres, 'display_name', '%zx%')).toBe(true)
+  })
+
+  test.each([
+    ['email', true],
+    ['name', false],
+  ] as const)('a joined %s column fails closed only when the joined map knows it is encrypted', async (column, failsClosed) => {
+    const fakeDb = fakeDbWithTokens()
+    const engine = engineWith(fakeDb, {
+      getEncryptedFieldNames: async (entity: string) => entity === 'auth:user' ? ['email'] : [],
+    })
+
+    await engine.query('auth:role', {
+      tenantId: 't1', fields: ['id'],
+      joins: [{
+        alias: 'member', table: 'users', entityId: 'auth:user',
+        from: { field: 'id' }, to: { field: 'role_id' },
+      }],
+      filters: { [`member.${column}`]: { $ilike: '%zx%' } },
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const allWheres = fakeDb._calls.flatMap((call: any) => call._ops.wheres)
+    expect(allWheres.some(isSqlFalse)).toBe(failsClosed)
+    expect(ilikeOn(allWheres, column, '%zx%')).toBe(!failsClosed)
+  })
+
+  test('an index-doc field known to be encrypted matches nothing for a short term', () => {
+    const engine = engineWith(fakeDbWithTokens())
+    const wheres: any[] = []
+    const q: any = { where: (...args: any[]) => { wheres.push(args); return q } }
+    const run = (knownEncrypted: boolean) => (engine as any).applyIndexDocFilter(q, {
+      entity: 'example:thing', field: 'title', op: 'ilike', value: '%zx%',
+      recordIdColumn: 'things.id', tenantId: 't1', organizationScope: null, withDeleted: false,
+      searchActive: true, searchConfig: resolveSearchConfig(), knownEncrypted,
+    })
+    run(false)
+    expect(wheres).toHaveLength(0)
+    run(true)
+    expect(wheres).toHaveLength(1)
+    expect(isSqlFalse(wheres[0])).toBe(true)
   })
 })
 

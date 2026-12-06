@@ -87,6 +87,7 @@ describe('buildCredentialsFilter (per-user / tenant isolation)', () => {
       organizationId: 'o1',
       tenantId: 't1',
       deletedAt: null,
+      credentialKey: null,
       userId: null,
     })
   })
@@ -804,5 +805,68 @@ describe('isReservedOAuthGrantId', () => {
     expect(isReservedOAuthGrantId('__oauth_grant')).toBe(true)
     expect(isReservedOAuthGrantId('x__oauth_grant_v2')).toBe(false)
     expect(isReservedOAuthGrantId('test_oauth_grant')).toBe(false)
+  })
+})
+
+describe('integration credentials instance rows', () => {
+  const userScope = { organizationId: 'org-1', tenantId: 'tenant-1', userId: 'user-1' }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockKms(generateDek())
+  })
+
+  it('creates a keyed row for a new instance and returns its id', async () => {
+    mockFindOneWithDecryption.mockResolvedValue(null)
+    const { em, persisted } = createMockEntityManager()
+
+    const rowId = await createCredentialsService(em as never)
+      .saveInstance('channel_imap', 'channel-b', { imapUser: 'b' }, userScope)
+
+    expect(mockFindOneWithDecryption.mock.calls[0][2]).toMatchObject({ credentialKey: 'channel-b', userId: 'user-1' })
+    expect(persisted).toContainEqual(expect.objectContaining({ id: rowId, credentialKey: 'channel-b', userId: 'user-1' }))
+  })
+
+  it('overwrites only the row of the same instance', async () => {
+    const current = { id: 'row-a', credentials: {} }
+    mockFindOneWithDecryption.mockResolvedValue(current as never)
+    const { em, persisted } = createMockEntityManager()
+
+    await expect(
+      createCredentialsService(em as never).saveInstance('channel_imap', 'channel-a', { imapUser: 'a' }, userScope),
+    ).resolves.toBe('row-a')
+
+    expect(current.credentials).toHaveProperty(encryptedBlobKey)
+    expect(persisted).toEqual([])
+  })
+
+  it('reads one row by id inside the scope, with no tenant-wide fallback', async () => {
+    mockFindOneWithDecryption.mockResolvedValue(null)
+    const { em } = createMockEntityManager()
+
+    await expect(
+      createCredentialsService(em as never).resolveById('row-a', 'channel_imap', userScope),
+    ).resolves.toBeNull()
+
+    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindOneWithDecryption.mock.calls[0][2]).toEqual({
+      id: 'row-a',
+      integrationId: 'channel_imap',
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+      deletedAt: null,
+    })
+  })
+
+  it('does not create a row when saveById finds none in the scope', async () => {
+    mockFindOneWithDecryption.mockResolvedValue(null)
+    const { em, persisted } = createMockEntityManager()
+
+    await expect(
+      createCredentialsService(em as never).saveById('row-a', 'channel_imap', { imapUser: 'a' }, userScope),
+    ).resolves.toBe(false)
+
+    expect(persisted).toEqual([])
   })
 })
