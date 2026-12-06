@@ -11,8 +11,14 @@ import type {
 } from './types'
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { mergeAndRankResults } from './lib/merger'
+import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
 import { searchError } from './lib/debug'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+
+function preferFullTokenMatches(results: SearchResult[]): SearchResult[] {
+  const kept = new Set(preferFullMatches(results.filter((result) => result.source === 'tokens')))
+  return results.filter((result) => result.source !== 'tokens' || kept.has(result))
+}
 
 /**
  * Default merge configuration.
@@ -234,8 +240,11 @@ export class SearchService {
         seenCatalogueHits.add(key)
         return [{ ...result, organizationId: null }]
       })
-    const merged = mergeAndRankResults(scoped, this.mergeConfig)
-    const visible = await this.filterResultsByVisibility(merged, options)
+    // Visibility runs per strategy row, before the merge, so the tokens strategy's full-or-partial
+    // choice sees only rows the viewer may read and is made among tokens rows alone: another
+    // engine's hits neither hide its partial matches nor count as its full ones (#11484).
+    const readable = await this.filterResultsByVisibility(scoped, options)
+    const visible = mergeAndRankResults(preferFullTokenMatches(readable), this.mergeConfig)
 
     // Enrich results missing presenter or navigation metadata
     return this.enrichResultsWithPresenter(visible, options.tenantId, options.organizationId)

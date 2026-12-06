@@ -50,7 +50,13 @@ export function mergeAndRankResults(
 
   // Track seen results with their RRF scores
   // bestContribution tracks the highest single RRF contribution for the kept result object
-  const seen = new Map<string, { result: SearchResult; rrf: number; sources: Set<SearchStrategyId>; bestContribution: number }>()
+  const seen = new Map<string, {
+    result: SearchResult
+    rrf: number
+    sources: Set<SearchStrategyId>
+    bestContribution: number
+    partialMatch: boolean
+  }>()
 
   // Calculate RRF score for each result
   for (const [source, sourceResults] of bySource) {
@@ -66,6 +72,7 @@ export function mergeAndRankResults(
         // Combine RRF scores for duplicates found in multiple strategies
         existing.rrf += rrfScore
         existing.sources.add(source)
+        existing.partialMatch = existing.partialMatch && result.partialMatch === true
 
         // Merge presenter data - prefer result that has it
         // This ensures token results get enriched with presenter from meilisearch/vector
@@ -104,21 +111,27 @@ export function mergeAndRankResults(
           rrf: rrfScore,
           sources: new Set([source]),
           bestContribution: rrfScore,
+          partialMatch: result.partialMatch === true,
         })
       }
     }
   }
 
   // Convert to array with final RRF scores
-  let merged = Array.from(seen.values()).map(({ result, rrf, sources }) => ({
-    ...result,
-    score: rrf,
-    metadata: {
-      ...result.metadata,
-      _sources: Array.from(sources),
-      _rrfScore: rrf,
-    },
-  }))
+  let merged = Array.from(seen.values()).map(({ result, rrf, sources, partialMatch }) => {
+    const entry: SearchResult = {
+      ...result,
+      score: rrf,
+      metadata: {
+        ...result.metadata,
+        _sources: Array.from(sources),
+        _rrfScore: rrf,
+      },
+    }
+    if (partialMatch) entry.partialMatch = true
+    else delete entry.partialMatch
+    return entry
+  })
 
   // Apply minimum score threshold
   if (config.minScore != null) {
