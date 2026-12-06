@@ -12,6 +12,7 @@ import { resolveCustomersRequestContext } from '../../../lib/interactionRequestC
 import {
   listCanonicalTodoRows,
   listLegacyTodoRows,
+  listMergedTodoPage,
   normalizeTodoSearch,
   paginateTodoRows,
   searchMergedTodoRows,
@@ -105,6 +106,30 @@ export async function GET(request: Request): Promise<Response> {
         },
       )
       return NextResponse.json(result)
+    }
+
+    if (!exportAll && !search) {
+      const merged = await listMergedTodoPage(
+        em,
+        queryEngine,
+        container,
+        auth,
+        selectedOrganizationId,
+        organizationIds,
+        {
+          entityId: query.entityId,
+          page: query.page,
+          pageSize: query.pageSize,
+          isUnrestricted,
+        },
+      )
+      return NextResponse.json({
+        items: merged.items,
+        total: merged.total,
+        page: query.page,
+        pageSize: query.pageSize,
+        totalPages: Math.max(1, Math.ceil(merged.total / query.pageSize)),
+      })
     }
 
     const legacyWindow = exportAll
