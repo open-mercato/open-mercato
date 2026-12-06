@@ -1,6 +1,7 @@
 import { asValue, createContainer } from 'awilix'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { OPTIMISTIC_LOCK_ENV_VAR, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CustomerDictionaryEntryCreateInput } from '../../data/validators'
 import { CustomerDictionaryEntry } from '../../data/entities'
@@ -69,7 +70,29 @@ describe('create activity type dictionary entry', () => {
     jest.replaceProperty(process, 'env', { ...process.env, [OPTIMISTIC_LOCK_ENV_VAR]: 'all' })
   })
 
-  afterEach(() => jest.restoreAllMocks())
+  afterEach(() => {
+    registerMutationGuards([])
+    jest.restoreAllMocks()
+  })
+
+  it('applies the registered update guard to an authenticated upsert of an existing entry', async () => {
+    const { ctx, em, row } = setup()
+    ctx.auth = { tenantId, orgId: organizationId, sub: 'staff-user' }
+    find.mockResolvedValueOnce(row)
+
+    const validateCreate = jest.fn(async () => ({ ok: false, status: 422 }))
+    const validateUpdate = jest.fn(async () => ({ ok: true, modifiedPayload: { label: 'Approved label' } }))
+    registerMutationGuards([{ moduleId: 'test', guards: [
+      { id: 'test.create', targetEntity: 'customers.dictionary_entry', operations: ['create'], validate: validateCreate },
+      { id: 'test.update', targetEntity: 'customers.dictionary_entry', operations: ['update'], validate: validateUpdate },
+    ] }])
+
+    await expect(command.execute(input, ctx)).resolves.toMatchObject({ mode: 'updated' })
+    expect(validateCreate).not.toHaveBeenCalled()
+    expect(validateUpdate).toHaveBeenCalledWith(expect.objectContaining({ resourceId: row.id, operation: 'update' }))
+    expect(row.label).toBe('Approved label')
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
 
   it.each([undefined, savedVersion])('rejects a duplicate create-only POST with version %s before writing', async (version) => {
     const { ctx, em, row } = setup(version)

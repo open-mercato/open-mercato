@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
@@ -14,6 +16,12 @@ const runCrudMutationGuardAfterSuccessMock = jest.fn()
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'crudMutationGuardService') {
+      return {
+        validateMutation: validateCrudMutationGuardMock,
+        afterMutationSuccess: runCrudMutationGuardAfterSuccessMock,
+      }
+    }
     if (name === 'progressService') {
       return { createJob: createJobMock }
     }
@@ -31,12 +39,6 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) =>
-    runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -67,6 +69,28 @@ describe('customers deals bulk-update-stage route', () => {
       metadata: { token: 'guard' },
     })
     runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+  })
+
+  afterEach(() => registerMutationGuards([]))
+
+  it('stops before starting a job when a registered update guard denies the operation', async () => {
+    registerMutationGuards([{ moduleId: 'test', guards: [{
+      id: 'test.deal-stage',
+      targetEntity: 'customers.deal',
+      operations: ['update'],
+      validate: async () => ({ ok: false, status: 403, body: { error: 'test_policy' } }),
+    }] }])
+
+    const response = await POST(
+      new Request('http://localhost/api/customers/deals/bulk-update-stage', {
+        method: 'POST',
+        body: JSON.stringify({ ids: [dealId], pipelineStageId: stageId }),
+      }),
+    )
+
+    expect(response.status).toBe(403)
+    expect(createJobMock).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
   })
 
   it('creates a progress job and enqueues the scoped stage update payload', async () => {
