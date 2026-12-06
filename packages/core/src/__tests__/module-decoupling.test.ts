@@ -481,12 +481,16 @@ describe('Module Decoupling', () => {
       expect(moduleIds).not.toContain('notifications')
     })
 
-    it('detects the disabled optional modules from ORM metadata', async () => {
+    it('uses the enabled module registry even when ORM metadata contains disabled peers', async () => {
       const em = createMessagesEm([Message])
       await expect(isAttachmentsModuleAvailable(em as never)).resolves.toBe(false)
       await expect(isNotificationsModuleAvailable(em as never)).resolves.toBe(false)
 
       const fullEm = createMessagesEm([Message, Attachment, Notification])
+      await expect(isAttachmentsModuleAvailable(fullEm as never)).resolves.toBe(false)
+      await expect(isNotificationsModuleAvailable(fullEm as never)).resolves.toBe(false)
+
+      registerModules([...messagesModules, { id: 'attachments' }, { id: 'notifications' }])
       await expect(isAttachmentsModuleAvailable(fullEm as never)).resolves.toBe(true)
       await expect(isNotificationsModuleAvailable(fullEm as never)).resolves.toBe(true)
     })
@@ -528,6 +532,7 @@ describe('Module Decoupling', () => {
     })
 
     it('message.sent subscriber creates the in-app notification when notifications is enabled', async () => {
+      registerModules([...messagesModules, { id: 'notifications' }])
       const em = createMessagesEm([Message, Attachment, Notification])
 
       await handleMessageSent(sentPayload, { resolve: <T,>() => em as T })

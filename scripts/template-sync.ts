@@ -72,6 +72,14 @@ const EXPLICIT_TEMPLATE_FILE_MAPPINGS = [
     rel: 'scripts/dev-env-file.mjs',
   },
   {
+    // Fresh-install tenant key fill (D31/D33/D39): `scripts/dev.mjs` calls it inside
+    // guardDatabaseMutation. The starter keeps a byte-identical copy (parity test in
+    // scripts/__tests__/fresh-install-encryption-key.test.mjs).
+    sourceFile: path.join(ROOT, 'scripts', 'fresh-install-encryption-key.mjs'),
+    templateFile: path.join(ROOT, 'packages', 'create-app', 'template', 'scripts', 'fresh-install-encryption-key.mjs'),
+    rel: 'scripts/fresh-install-encryption-key.mjs',
+  },
+  {
     sourceFile: path.join(ROOT, 'scripts', 'dev-splash.html'),
     templateFile: path.join(ROOT, 'packages', 'create-app', 'template', 'scripts', 'dev-splash.html'),
     rel: 'scripts/dev-splash.html',
@@ -244,6 +252,7 @@ const SYNC_INTERNAL_PACKAGE_KEYS = [
   '@open-mercato/gateway-autopay',
   '@open-mercato/gateway-stripe',
   '@open-mercato/gateway-tpay',
+  '@open-mercato/gus-regon',
   '@open-mercato/sync-akeneo',
 ] as const
 // Modules whose source ships in every scaffold but must stay runtime-disabled there.
@@ -254,7 +263,7 @@ const SYNC_INTERNAL_PACKAGE_KEYS = [
 // apps/mercato for the maintainers' own seeding flow and out of the template until shipping
 // it to every scaffolded app is a deliberate maintainer call (it needs an evaluation-catalog
 // case before module-facts-build.test.ts will accept it).
-const TEMPLATE_DISABLED_MODULE_IDS = ['design_system', 'example', 'seeds'] as const
+const TEMPLATE_DISABLED_MODULE_IDS = ['design_system', 'example', 'seeds', 'sync_shopify'] as const
 const ENABLED_MODULES_DECLARATION = 'export const enabledModules: ModuleEntry[] = ['
 const EXAMPLE_CUSTOMERS_SYNC_GUARD = "if (enabledModules.some((entry) => entry.id === 'example')) {"
 
@@ -367,6 +376,15 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // AI-harness evaluation case (packages/create-app/src/lib/module-facts-build.test.ts),
   // so enabling is a maintainer call, not a one-line edit.
   // { id: 'gateway_tpay', from: '@open-mercato/gateway-tpay' },`,
+  },
+  gus_regon: {
+    source: `  { id: 'gus_regon', from: '@open-mercato/gus-regon' },`,
+    template: `  // GUS REGON company lookup by NIP (.ai/specs/2026-10-12-gus-regon-company-lookup.md).
+  // The package ships with the scaffold as an opt-in provider. Enabling it by
+  // default makes the scaffold ship the module's fact-sheet, which then needs an
+  // AI-harness evaluation case (packages/create-app/src/lib/module-facts-build.test.ts),
+  // so enabling is a maintainer call, not a one-line edit.
+  // { id: 'gus_regon', from: '@open-mercato/gus-regon' },`,
   },
   channel_discord: {
     source: `  // Discord bot channel (SPEC 2026-06-19) — two-way Discord via REST + a
