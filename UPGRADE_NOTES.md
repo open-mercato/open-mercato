@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Communication Channels now requires the Messages module (#11758)
+
+`communication_channels` declares `requires: ['messages']`. Outbound send and inbound ingest already executed `messages.messages.compose`, so an app that enabled the hub without `messages` passed `yarn generate` and then failed on the first email with `Command handler not registered for id messages.messages.compose`. `yarn generate` now stops with `Module "communication_channels" requires: messages`. Enable `messages` in `src/modules.ts` alongside the hub; apps that already enable both are unaffected.
+
 ## Integration credentials that cannot be read: status fields, error code and replacement rule (#11585)
 
 No database migration.
