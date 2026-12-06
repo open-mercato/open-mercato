@@ -18,6 +18,7 @@ import {
   validateOutboundRecipient,
 } from '../../../../../lib/outbound-recipient'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
+import { resolveChannelCredentials } from '../../../../../lib/channel-credentials'
 
 type RbacServiceLike = {
   loadAcl: (
@@ -209,13 +210,11 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const resolvesCredentials = Boolean(channel.credentialsRef) || !channel.userId
   if (resolvesCredentials && credentialsService) {
     credentials =
-      (await credentialsService
-        .resolve(`channel_${channel.providerKey}`, {
-          tenantId: auth.tenantId as string,
-          organizationId: channelCredentialsOrg,
-          userId: channel.userId ?? null,
-        })
-        .catch(() => null)) ?? {}
+      (await resolveChannelCredentials(credentialsService, channel, {
+        tenantId: auth.tenantId as string,
+        organizationId: channelCredentialsOrg,
+        userId: channel.userId ?? null,
+      }).catch(() => null)) ?? {}
   }
   const credentialScope = {
     tenantId: auth.tenantId as string,
@@ -226,6 +225,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     {
       adapter,
       channelId: channel.id,
+      credentialsRef: channel.credentialsRef,
       credentials,
       scope: credentialScope,
     },

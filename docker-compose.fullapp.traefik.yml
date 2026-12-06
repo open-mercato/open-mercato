@@ -35,11 +35,10 @@
 
 services:
   traefik:
-    image: traefik:v3.2
+    # The bundled Go TLS defaults offer hybrid X25519MLKEM768 with classical fallback.
+    image: traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
     container_name: mercato-traefik-${DEPLOY_ENV:-local}
     restart: unless-stopped
-    command:
-      - "--configFile=/etc/traefik/traefik.yml"
     ports:
       - "${TRAEFIK_HTTP_PORT:-80}:80"
       - "${TRAEFIK_HTTPS_PORT:-443}:443"
@@ -49,14 +48,27 @@ services:
       # restrict access via firewall/VPN; otherwise keep it private.
       # - "${TRAEFIK_DASHBOARD_PORT}:8080"
     volumes:
-      - ./docker/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       - traefik_acme:/letsencrypt
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
-      ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
+      TRAEFIK_GLOBAL_CHECKNEWVERSION: "false"
+      TRAEFIK_GLOBAL_SENDANONYMOUSUSAGE: "false"
       TRAEFIK_LOG_LEVEL: ${TRAEFIK_LOG_LEVEL:-INFO}
-      TRAEFIK_CA_SERVER: ${TRAEFIK_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
-      TRAEFIK_DOCKER_NETWORK: mercato-network-${DEPLOY_ENV:-local}-v2
+      TRAEFIK_ACCESSLOG: "true"
+      TRAEFIK_API_DASHBOARD: "true"
+      TRAEFIK_API_INSECURE: "false"
+      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: ":80"
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_TO: websecure
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_SCHEME: https
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_PERMANENT: "true"
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_ADDRESS: ":443"
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_STORAGE: /letsencrypt/acme.json
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_TLSCHALLENGE: "true"
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_CASERVER: ${TRAEFIK_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      TRAEFIK_PROVIDERS_DOCKER: "true"
+      TRAEFIK_PROVIDERS_DOCKER_EXPOSEDBYDEFAULT: "false"
+      TRAEFIK_PROVIDERS_DOCKER_NETWORK: mercato-network-${DEPLOY_ENV:-local}-v2
     depends_on:
       app:
         condition: service_healthy
@@ -80,7 +92,7 @@ services:
       # Catch-all router for custom customer domains. Goes through the
       # inject-secret + domain-check middlewares so unmapped hostnames are
       # rejected at the edge.
-      - "traefik.http.routers.customer.rule=HostRegexp(`{any:.+}`)"
+      - "traefik.http.routers.customer.rule=HostRegexp(`.+`)"
       - "traefik.http.routers.customer.priority=1"
       - "traefik.http.routers.customer.entrypoints=websecure"
       - "traefik.http.routers.customer.tls=true"

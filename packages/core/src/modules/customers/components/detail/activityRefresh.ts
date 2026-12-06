@@ -1,5 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
 
@@ -20,7 +20,7 @@ export async function runActivityRefresh(
   } catch (err) {
     logger.warn('Activity refresh failed', { component, err })
     try {
-      getTelemetryRuntime()?.reportError(err, {
+      reportTelemetryError(err, {
         module: 'customers',
         code: 'customers.activity_refresh_failed',
         attributes: { component },

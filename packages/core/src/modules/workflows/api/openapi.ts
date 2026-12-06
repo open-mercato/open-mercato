@@ -307,14 +307,37 @@ export const workInboxListQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).max(WORKFLOW_LIST_MAX_OFFSET).optional().default(0).describe('Pagination offset'),
 })
 
+export const workInboxSourceIssueSchema = z.object({
+  moduleId: z.string(),
+  kind: z.string(),
+  code: z.enum(['bounded-pagination-unsupported', 'source-failed']),
+})
+
+export const workInboxDiagnosticsSchema = taskListDiagnosticsSchema.extend({
+  scope: z
+    .literal('page')
+    .optional()
+    .describe('Entity-hidden markers cover only this page\'s candidates, not the whole queue'),
+  candidateCount: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe('Candidates this page consumed (visible plus entity-hidden), at most the page size'),
+})
+
 export const workInboxListResponseSchema = z.object({
   data: z.array(workInboxRowSchema),
   pagination: paginationSchema,
   meta: z.object({
     kinds: z.array(z.string()).describe('Source kinds that answered this request'),
-    degradedKinds: z.array(z.string()).describe('Source kinds that failed; their work is missing from this page'),
+    degradedKinds: z.array(z.string()).describe('Source kinds that failed or are unsupported; their work is missing from this page'),
+    sourceIssues: z
+      .array(workInboxSourceIssueSchema)
+      .optional()
+      .describe('One entry per excluded source, with a fixed reason code'),
   }),
-  diagnostics: taskListDiagnosticsSchema.optional(),
+  diagnostics: workInboxDiagnosticsSchema.optional(),
 })
 
 export const workInboxClaimNextResponseSchema = z.object({

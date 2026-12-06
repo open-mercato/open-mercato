@@ -610,7 +610,7 @@ export default function WmsPutawayQueuePage() {
               embedded
               columns={columns}
               data={tasksQuery.data.items}
-              isLoading={tasksQuery.isLoading || tasksQuery.isPlaceholderData}
+              isLoading={tasksQuery.isLoading || (tasksQuery.isPlaceholderData && tasksQuery.isFetching)}
               entityId={E.wms.putaway_task}
               sortable
               manualSorting

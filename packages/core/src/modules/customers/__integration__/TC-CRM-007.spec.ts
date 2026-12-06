@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { createCompanyFixture, createPipelineFixture, createPipelineStageFixture, deleteEntityIfExists, deleteEntityByBody } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
-import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
+import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 
 function findStringByKeys(value: unknown, keys: readonly string[]): string | null {
@@ -144,8 +144,23 @@ test.describe('TC-CRM-007: Create Deal', () => {
       await expect(page.getByText(dealTitle, { exact: true }).first()).toBeVisible();
 
       const idMatch = page.url().match(/\/backend\/customers\/deals\/([0-9a-f-]{36})(?:\?|$)/i);
-      dealId = idMatch?.[1] ?? null;
-      expect(dealId, 'Expected created deal id in detail URL').toBeTruthy();
+      expect(idMatch?.[1], 'Expected created deal id in detail URL').toBe(dealId);
+
+      const persistedDeal = await apiRequest(request, 'GET', `/api/customers/deals/${dealId}`, { token });
+      expect(persistedDeal.ok()).toBeTruthy();
+      expect(await persistedDeal.json()).toMatchObject({
+        deal: {
+          id: dealId,
+          title: dealTitle,
+          status: 'open',
+          pipelineId,
+          pipelineStageId: stageId,
+          valueAmount: expect.stringMatching(/^25000(?:\.0+)?$/),
+          valueCurrency: 'USD',
+          probability: 60,
+        },
+        linkedCompanyIds: [companyId],
+      });
     } finally {
       await deleteEntityIfExists(request, token, '/api/customers/deals', dealId);
       await deleteEntityIfExists(request, token, '/api/customers/companies', companyId);
