@@ -1,5 +1,6 @@
 "use client"
 
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import type { CustomerDictionaryKind } from '../../lib/dictionaries'
 import { CUSTOMER_INTERACTION_TASK_SOURCE, CUSTOMER_INTERACTION_TASK_TYPE } from '../../lib/interactionCompatibility'
@@ -46,6 +47,7 @@ export function resolveTodoHref(source: string, todoId: string | null | undefine
   const [module] = source.split(':')
   if (!module) return null
   if (module === 'example') {
+    if (isClientModuleEnabled('example') === false) return null
     return `/backend/todos/${encodeURIComponent(todoId)}/edit`
   }
   if (source === WORKFLOW_TASK_TODO_SOURCE) return workflowTaskHref(todoId)
@@ -168,14 +170,15 @@ export function createDictionarySelectLabels(
  * assertable in tests.
  */
 export function formatCurrency(amount: number, currency?: string | null, locale?: string): string {
+  if (!currency) return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(amount)
   try {
     return new Intl.NumberFormat(locale, {
       style: 'currency',
-      currency: currency || 'PLN',
+      currency,
       maximumFractionDigits: 0,
     }).format(amount)
   } catch {
-    return `${amount.toLocaleString(locale)} ${currency || 'PLN'}`
+    return `${amount.toLocaleString(locale)} ${currency}`
   }
 }
 

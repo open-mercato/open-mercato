@@ -2,6 +2,8 @@ import { test, expect, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken, postForm, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { optionalModules: ['security'] }
+
 async function isSecurityModuleActive(request: APIRequestContext): Promise<boolean> {
   const probe = await request.get('/api/security/mfa').catch(() => null)
   return probe !== null && probe.status() !== 404

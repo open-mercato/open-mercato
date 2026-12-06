@@ -1,9 +1,10 @@
 import type { AwilixContainer } from 'awilix'
-import { MODEL_ADAPTER_TIMEOUT_MS, resolvePolicy } from '@open-mercato/web-research'
+import { MODEL_ADAPTER_TIMEOUT_MS, resolvePolicy, type AdapterDiagnostic } from '@open-mercato/web-research'
 import {
   chargeAdapterCalls,
   chargeWebFetchBudget,
   enforceWebSearchRateLimit,
+  getSearchAdapterCalls,
   resolveRunId,
   resolveSpentAdapterBudgets,
 } from '../guardrails'
@@ -215,6 +216,18 @@ describe('adapter call ceilings', () => {
     { id: 'model-native', maxCallsPerHour: 100 },
     { id: 'serp-html' },
   ]
+
+  it('meters cold diagnostics using the existing outcomes and treats cached diagnostics as provenance', () => {
+    const adapters: AdapterDiagnostic[] = [
+      { id: 'finished', status: 'ok', latencyMs: 1, resultCount: 1 },
+      { id: 'failed', status: 'error', latencyMs: 1, resultCount: 0 },
+      { id: 'unready', status: 'skipped', latencyMs: 0, resultCount: 0 },
+      { id: 'cancelled', status: 'cancelled', latencyMs: 1, resultCount: 0 },
+    ]
+
+    expect(getSearchAdapterCalls({ cached: false, adapters })).toEqual(['finished', 'failed'])
+    expect(getSearchAdapterCalls({ cached: true, adapters })).toEqual([])
+  })
 
   it('reports an adapter whose ceiling is spent', async () => {
     const limiter = {

@@ -91,7 +91,14 @@ function mockBootstrapDependencies({
   jest.doMock('@/.mercato/generated/notification-handlers.generated', () => ({ notificationHandlerEntries: [] }))
   jest.doMock('@/.mercato/generated/message-types.generated', () => ({ messageTypes: [] }))
   jest.doMock('@/.mercato/generated/message-objects.generated', () => ({ messageObjectTypes: [] }))
-  jest.doMock('@/.mercato/generated/workflows.generated', () => ({ allCodeWorkflows: codeWorkflows }))
+  jest.doMock('@/.mercato/generated/workflow-registrations.generated', () => ({
+    registerGeneratedCodeWorkflows: () => {
+      const { registerCodeWorkflows } = jest.requireActual<
+        typeof import('@open-mercato/core/modules/workflows/lib/code-registry')
+      >('@open-mercato/core/modules/workflows/lib/code-registry')
+      registerCodeWorkflows(codeWorkflows)
+    },
+  }), { virtual: true })
   jest.doMock('@/.mercato/generated/cache-providers.generated', loadCacheProviderManifest, { virtual: true })
   jest.doMock('@/.mercato/generated/bootstrap-registrations.generated', () => ({
     runBootstrapRegistrations: runBootstrapRegistrationsMock,

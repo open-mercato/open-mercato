@@ -1048,7 +1048,6 @@ export class MarketingInboundRequest {
   receivedAt!: Date
 }
 
-/**
  * One customer's referral code.
  *
  * One live code per customer, not per campaign: a person hands out their code, and a second code for the same
@@ -1273,6 +1272,7 @@ export class MarketingSegmentSnapshot {
     'create unique index "marketing_product_watch_uniq" on "marketing_product_watches" ("tenant_id", "organization_id", "subject_entity_id", "sku") where deleted_at is null',
 })
 @Index({ name: 'mkt_product_watches_sku_idx', properties: ['tenantId', 'organizationId', 'sku'] })
+@Index({ name: 'mkt_watch_rotation_idx', properties: ['tenantId', 'organizationId', 'lastScannedAt'] })
 export class MarketingProductWatch {
   [OptionalProps]?: 'createdAt' | 'updatedAt' | 'notifiedCount' | 'lastScannedAt'
 
