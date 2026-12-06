@@ -1,4 +1,6 @@
 {
+  "entities.customFieldText.customers:customer_person_profile.marketing_birth_date.description": "Used by birthday campaigns. Only the month and day are matched, so a year nobody knows can be left approximate.",
+  "entities.customFieldText.customers:customer_person_profile.marketing_birth_date.label": "Birth date",
   "marketing_automation.action.addStep": "Add step",
   "marketing_automation.action.addToVariant": "Add steps here",
   "marketing_automation.action.addTrigger": "Add trigger",
@@ -321,6 +323,9 @@
   "marketing_automation.nps.band.detractor": "Detractor",
   "marketing_automation.nps.band.passive": "Passive",
   "marketing_automation.nps.band.promoter": "Promoter",
+  "marketing_automation.optionalRequires.catalog": "Product and category audiences (planned)",
+  "marketing_automation.optionalRequires.sales": "Sales triggers and purchase audiences (planned)",
+  "marketing_automation.optionalRequires.scheduler": "Periodic campaign and recovery scheduling (planned)",
   "marketing_automation.palette.blocked.trackingMissing": "Needs a tracking secret and a public URL — without them no unsubscribe link can be built, so every send would be skipped.",
   "marketing_automation.params.tagsUnavailable": "The tag list could not be loaded. Reload the page to try again.",
   "marketing_automation.picker.change": "Change",

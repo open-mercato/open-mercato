@@ -1,9 +1,13 @@
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { existsSync, readFileSync } from 'node:fs'
+import { API_KEY_VERIFICATION_THROTTLE_HEADER, ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -19,9 +23,14 @@ import {
 import { AiAgentRuntimeOverrideRepository, AiAgentRuntimeOverrideValidationError } from '../../data/repositories/AiAgentRuntimeOverrideRepository'
 import { resolveModerationPolicy } from '../../lib/moderation-policy'
 import { AiTenantModelAllowlistRepository } from '../../data/repositories/AiTenantModelAllowlistRepository'
-import { isBaseurlAllowlisted, readBaseurlAllowlist, resolveAllowlistedBaseurl } from '../../lib/baseurl-allowlist'
-import { loadAgentRegistry, listAgents } from '../../lib/agent-registry'
-import { createModelFactory, resolveAllowRuntimeOverride } from '../../lib/model-factory'
+import {
+  isBaseurlAllowlisted,
+  matchesScopedBaseurlOrigin,
+  readBaseurlAllowlist,
+  RuntimeBaseurlNotAllowlistedError,
+} from '../../lib/baseurl-allowlist'
+import { getAgent, loadAgentRegistry, listAgents } from '../../lib/agent-registry'
+import { assertRuntimeBaseurlForModelInput, createModelFactory, resolveAllowRuntimeOverride } from '../../lib/model-factory'
 import {
   agentOverrideModelAllowlistEnvVarName,
   agentOverrideProviderAllowlistEnvVarName,
@@ -42,6 +51,14 @@ import {
 } from '../../lib/model-allowlist'
 
 const logger = createLogger('ai_assistant')
+
+async function baseurlNotAllowlistedResponse(code = 'baseurl_not_allowlisted') {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json({
+    error: translate('ai_assistant.errors.runtimeBaseurlNotAllowlisted'),
+    code,
+  }, { status: 400 })
+}
 
 function modelCatalogWithAllowlistFallback(
   models: ReadonlyArray<{ id: string; name: string; contextWindow?: number | null; tags?: readonly string[] }>,
@@ -76,14 +93,17 @@ export const openApi: OpenApiRouteDoc = {
   tag: 'AI Assistant',
   summary: 'AI assistant settings',
   methods: {
-    GET: { summary: 'Get AI provider configuration' },
+    GET: {
+      summary: 'Get AI provider configuration',
+      errors: [{ status: 429, description: 'MCP key verification capacity is exhausted; retry after the Retry-After interval.' }],
+    },
     PUT: {
       summary: 'Upsert per-tenant AI runtime override',
       description:
         'Creates or updates the per-tenant AI runtime override (provider, model, baseURL). ' +
         'Optionally scoped to a specific agent via `agentId`. ' +
         'Gated by `ai_assistant.settings.manage`. ' +
-        'baseURL must match AI_RUNTIME_BASEURL_ALLOWLIST when set.',
+        'baseURL must match AI_RUNTIME_BASEURL_ALLOWLIST for the effective provider.',
       requestBody: {
         contentType: 'application/json',
         description: 'Override payload. All fields nullable/optional; null explicitly clears the axis.',
@@ -192,7 +212,14 @@ export async function GET(req: NextRequest) {
           const keyEm = keyContainer.resolve<EntityManager>('em')
           mcpKeyConfigured = !!(await findApiKeyBySecret(keyEm, fileSecret))
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof ApiKeyVerificationRateLimitError) {
+          const { t } = await resolveTranslations()
+          return NextResponse.json(
+            { error: t('ai_assistant.errors.apiKeyVerificationThrottled') },
+            { status: 429, headers: { 'Retry-After': String(Math.ceil(error.retryAfterMs / 1000)), [API_KEY_VERIFICATION_THROTTLE_HEADER]: '1' } },
+          )
+        }
         mcpKeyConfigured = false
       }
     }
@@ -269,17 +296,10 @@ export async function GET(req: NextRequest) {
           organizationId,
         })
 
-        const effectiveTenantOverride = tenantOverride
-          ? {
-              providerId: tenantOverride.providerId,
-              modelId: tenantOverride.modelId,
-              baseURL: resolveAllowlistedBaseurl(tenantOverride.baseURL),
-            }
-          : undefined
         const factory = createModelFactory(container)
         const defaultResolution = factory.resolveModel({
           tenantAllowlist: tenantAllowlistSnapshot,
-          tenantOverride: effectiveTenantOverride,
+          tenantOverride: tenantOverride ?? undefined,
         })
         resolvedDefault = {
           providerId: defaultResolution.providerId,
@@ -300,9 +320,9 @@ export async function GET(req: NextRequest) {
             ? {
                 providerId: agentOverrideRow.providerId ?? null,
                 modelId: agentOverrideRow.modelId ?? null,
-                baseURL: resolveAllowlistedBaseurl(agentOverrideRow.baseUrl),
+                baseURL: agentOverrideRow.baseUrl ?? null,
               }
-            : effectiveTenantOverride
+            : tenantOverride ?? undefined
           const agentResolution = factory.resolveModel({
             moduleId: agent.moduleId,
             agentDefaultModel: agent.defaultModel,
@@ -516,7 +536,7 @@ export async function GET(req: NextRequest) {
  *
  * Upserts the per-tenant AI runtime override (Phase 4a). Requires
  * `ai_assistant.settings.manage`. The body is Zod-validated; a `baseURL`
- * must match `AI_RUNTIME_BASEURL_ALLOWLIST` when that env var is set.
+ * must match `AI_RUNTIME_BASEURL_ALLOWLIST` for the effective provider.
  */
 export async function PUT(req: NextRequest) {
   const auth = await getAuthFromRequest(req)
@@ -545,17 +565,10 @@ export async function PUT(req: NextRequest) {
     ? canonicalProviderId(requestedProviderId, knownProviderIdsForRequest) ?? requestedProviderId
     : requestedProviderId
 
-  if (baseURL && baseURL.trim().length > 0) {
-    const allowlist = readBaseurlAllowlist()
-    if (!isBaseurlAllowlisted(baseURL.trim(), allowlist)) {
-      return NextResponse.json(
-        {
-          error: `baseURL "${baseURL}" is not in AI_RUNTIME_BASEURL_ALLOWLIST.`,
-          code: 'baseurl_not_allowlisted',
-        },
-        { status: 400 },
-      )
-    }
+  const baseurlAllowlist = baseURL ? readBaseurlAllowlist() : []
+  const requiresScopedCheck = Boolean(baseURL && !isBaseurlAllowlisted(baseURL, baseurlAllowlist))
+  if (baseURL && requiresScopedCheck && !matchesScopedBaseurlOrigin(baseURL, baseurlAllowlist)) {
+    return baseurlNotAllowlistedResponse()
   }
 
   const allowedOverrideProviders = bodyResult.data.allowedOverrideProviders === undefined
@@ -725,7 +738,23 @@ export async function PUT(req: NextRequest) {
     }
 
     const em = container.resolve<EntityManager>('em')
-    const repo = new AiAgentRuntimeOverrideRepository(em)
+    const repo = new AiAgentRuntimeOverrideRepository(em, container, req)
+    const scope = { tenantId: auth.tenantId ?? '', organizationId: auth.orgId ?? null }
+    let validateModelSelection: ((selection: { providerId: string | null; modelId: string | null }) => void) | undefined
+    if (baseURL && requiresScopedCheck) {
+      const tenantAllowlist = await new AiTenantModelAllowlistRepository(em).getSnapshot(scope)
+      if (agentId) await loadAgentRegistry()
+      const agent = agentId ? getAgent(agentId) : undefined
+      validateModelSelection = (tenantOverride) => {
+        assertRuntimeBaseurlForModelInput(baseURL, baseurlAllowlist, {
+          moduleId: agent?.moduleId,
+          agentDefaultModel: agent?.defaultModel,
+          agentDefaultProvider: agent?.defaultProvider,
+          tenantOverride,
+          tenantAllowlist,
+        })
+      }
+    }
     const upsertInput = {
       agentId: agentId ?? null,
       ...(Object.prototype.hasOwnProperty.call(bodyResult.data, 'providerId')
@@ -747,9 +776,15 @@ export async function PUT(req: NextRequest) {
         ? { inputModeration: bodyResult.data.inputModeration ?? null }
         : {}),
     }
+    const expectedUpdatedAt = readOptimisticLockExpected(req)
     const row = await repo.upsertDefault(
       upsertInput,
-      { tenantId: auth.tenantId ?? '', organizationId: auth.orgId ?? null, userId: auth.sub },
+      {
+        ...scope,
+        userId: auth.sub,
+        ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
+        ...(validateModelSelection ? { validateModelSelection } : {}),
+      },
     )
     return NextResponse.json({
       id: row.id,
@@ -765,9 +800,13 @@ export async function PUT(req: NextRequest) {
       updatedAt: row.updatedAt,
     })
   } catch (error) {
+    if (error instanceof RuntimeBaseurlNotAllowlistedError) {
+      return baseurlNotAllowlistedResponse(error.code)
+    }
     if (error instanceof AiAgentRuntimeOverrideValidationError) {
       return NextResponse.json({ error: error.message, code: 'provider_unknown' }, { status: 400 })
     }
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('AI Settings — PUT error', { err: error })
     return NextResponse.json({ error: 'Failed to save runtime override.' }, { status: 500 })
   }
@@ -815,14 +854,17 @@ export async function DELETE(req: NextRequest) {
     }
 
     const em = container.resolve<EntityManager>('em')
-    const repo = new AiAgentRuntimeOverrideRepository(em)
+    const repo = new AiAgentRuntimeOverrideRepository(em, container, req)
+    const expectedUpdatedAt = readOptimisticLockExpected(req)
     const cleared = await repo.clearDefault({
       tenantId: auth.tenantId ?? '',
       organizationId: auth.orgId ?? null,
       agentId: bodyResult.data.agentId ?? null,
+      ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
     })
     return NextResponse.json({ cleared })
   } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('AI Settings — DELETE error', { err: error })
     return NextResponse.json({ error: 'Failed to clear runtime override.' }, { status: 500 })
   }
