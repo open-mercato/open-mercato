@@ -6,7 +6,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
@@ -250,6 +250,32 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
     } finally {
       clock.mockRestore()
       vault?.setAcceptedToken(vault.token)
+    }
+  }, 60_000)
+
+  it('a value no key opens while the Vault key is in hand is returned as stored on a cold and a warm read (D32)', async () => {
+    vault?.setMode('up')
+    const seeded = await startAppProcess()
+    await seeded.kms.createTenantDek(scope.tenantId)
+    const created = await POST(new Request('http://localhost/api/customers/people', {
+      method: 'POST',
+      body: JSON.stringify({ firstName: 'Fay', lastName: 'Foreign', displayName: 'Fay Foreign' }),
+      headers: { 'content-type': 'application/json' },
+    }))
+    expect(created.status).toBe(201)
+    const { id } = (await created.json()) as { id: string }
+    const foreignKey = Buffer.alloc(32, 7).toString('base64')
+    const foreign = String(encryptWithAesGcm('Fay Elsewhere', foreignKey).value)
+    await seeded.orm.em.getConnection().execute('update customer_entities set display_name = ? where id = ?', [foreign, id])
+
+    await startAppProcess()
+    for (const attempt of ['cold', 'warm']) {
+      const detail = await answerLikeTheDispatcher(() => GET_DETAIL(
+        new Request(`http://localhost/api/customers/people/${id}`),
+        { params: { id } },
+      ))
+      expect({ attempt, status: detail.status }).toEqual({ attempt, status: 200 })
+      expect(JSON.stringify(await detail.json())).toContain(foreign)
     }
   }, 60_000)
 

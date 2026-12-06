@@ -107,18 +107,21 @@ describe('a read that finds a value still sealed because its key is unavailable 
       .rejects.toBeInstanceOf(EncryptionUnavailableError)
   })
 
-  it('returns a value no key opens as stored for Vault alone once the current key is in hand (D32)', async () => {
+  it('returns a value no key opens as stored for Vault alone once the service resolved the current key, even when the per-request KMS cache is empty (D32)', async () => {
     const vaultOnly: KmsService = {
       isHealthy: () => true,
       getTenantDek: async () => dek(vaultKey),
       createTenantDek: async () => null,
-      getCachedTenantDek: () => dek(vaultKey),
+      getCachedTenantDek: () => null,
     }
     const service = serviceWith(vaultOnly)
     const foreign = seal('foreign value', foreignKey)
 
-    expect(service.isReadKeyUnavailable(tenantId)).toBe(false)
+    expect(service.isReadKeyUnavailable(tenantId)).toBe(true)
     await expect(service.decryptEntityPayload(entityId, { secret: foreign }, tenantId)).resolves.toEqual({ secret: foreign })
+    expect(service.isReadKeyUnavailable(tenantId)).toBe(false)
+    await expect(serviceWith({ ...vaultOnly, getCachedTenantDek: () => dek(vaultKey) })
+      .decryptEntityPayload(entityId, { secret: foreign }, tenantId)).resolves.toEqual({ secret: foreign })
     await expect(service.decryptEntityPayload(entityId, { secret: seal('vault value', vaultKey) }, tenantId))
       .resolves.toEqual({ secret: 'vault value' })
   })
