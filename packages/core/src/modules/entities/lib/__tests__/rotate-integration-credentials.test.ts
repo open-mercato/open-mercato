@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import { decryptWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
-import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/core/modules/integrations/lib/credentials-envelope'
+import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 import { rotateIntegrationCredentialEnvelope } from '../rotate-integration-credentials'
 
 const previous = Buffer.alloc(32, 1).toString('base64')

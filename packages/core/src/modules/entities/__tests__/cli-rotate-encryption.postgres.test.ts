@@ -4,7 +4,7 @@ import { Pool, type PoolClient } from 'pg'
 import { decryptWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { EncryptionMap } from '../data/entities'
-import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '../../integrations/lib/credentials-envelope'
+import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 
 const databaseUrl = process.env.OM_ENCRYPTION_MAINTENANCE_TEST_DATABASE_URL
 const describePostgres = process.env.OM_PG_INTEGRATION === '1' && databaseUrl ? describe : describe.skip

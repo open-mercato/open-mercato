@@ -1,6 +1,6 @@
 import { decryptWithAesGcm, encryptWithAesGcm, isRotationCiphertextShape } from '@open-mercato/shared/lib/encryption/aes'
 import { parseRotationFieldValue } from '@open-mercato/shared/lib/encryption/rotationJson'
-import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/core/modules/integrations/lib/credentials-envelope'
+import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 
 type CredentialRotationResult =
   | { kind: 'unhandled' | 'unchanged' | 'unreadable' | 'preview' }
