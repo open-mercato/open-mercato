@@ -30,3 +30,22 @@ Full-suite integration run: scoped to the data_exit suite (TC-DATAEXIT-*); the w
 | `yarn test --continue` | ✅ exit 0 (TEMP/TMP set to /tmp) |
 | `yarn build:app` | ✅ pass |
 | Playwright TC-DATAEXIT-001..005 | ✅ 5 passed |
+
+## Review follow-up — 2026-12-06
+
+Validation source was GitHub checks on the reviewed PR head and local Yarn on the unpublished repair. The repair branch incorporates current `main`.
+
+- Package builds, module generation, application build, shared and enterprise typechecks, and targeted design-system lint passed.
+- Data Exit Jest passed 151 tests with one optional PostgreSQL case skipped. The shared mutation-guard suite passed 16 tests, and all five CRM profile fallback tests cited in CI passed.
+- All seven scoped Playwright cases passed on the isolated ephemeral app. The final rerun reused the built app after a test-only selector correction.
+
+The integration runner recorded these statement counts. Each sample used two request containers and recorded zero schema probes.
+
+| Request | Statements |
+|---|---:|
+| List runs | 20 |
+| Run detail | 20 |
+| Create scheduled run | 24 |
+| Cancel run | 40 |
+| Resume run | 46 |
+| Warm dictionary estimate | 51 |

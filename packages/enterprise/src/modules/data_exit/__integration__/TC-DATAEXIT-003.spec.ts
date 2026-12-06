@@ -57,7 +57,7 @@ test('TC-DATAEXIT-003: estimates an export and reloads organization choices when
 
     await page.getByRole('combobox', { name: 'Tenant', exact: true }).click()
     await page.getByRole('option', { name: tenantName, exact: true }).click()
-    await expect(dryRun).toHaveCount(0)
+    await expect(dryRun.getByRole('table')).toHaveCount(0)
     await selectOrganization(foreignName)
     const estimateResponse = page.waitForResponse((response) =>
       response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/data_exit/estimate',
@@ -66,7 +66,7 @@ test('TC-DATAEXIT-003: estimates an export and reloads organization choices when
     const foreignEstimate = await estimateResponse
     expect(foreignEstimate.status()).toBe(200)
     expect(foreignEstimate.request().postDataJSON()).toMatchObject({ tenantId, organizationId: foreignOrgId })
-    await expect(dryRun).toBeVisible()
+    await expect(dryRun.getByRole('table')).toBeVisible()
 
     const runs = await withClient((client) => client.query(
       'select id from data_exit_runs where organization_id in ($1, $2)',

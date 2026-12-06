@@ -65,4 +65,3 @@ export const tables: TableDescriptor[] = [
     relations: [],
   },
 ]
-
