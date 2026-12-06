@@ -24,12 +24,13 @@ Update the existing root minimatch resolution from 11.0.9 to 11.0.10 and regener
 Minimatch is shared by globbing, linting and test tooling. The patch retains the existing major version and dependency constraints. Use the full validation gate and verify glob and minimatch behavior through installed consumers.
 
 ## Progress
+PR: #11812
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Resolve and verify minimatch
 
-- [ ] 1.1 Bump minimatch and verify dependency resolution and compatibility
+- [x] 1.1 Bump minimatch and verify dependency resolution and compatibility — 94e0be0f2c
 - [ ] 1.2 Run the ordered local gate and request full CI
 
 ### Phase 2: Review and hand off
