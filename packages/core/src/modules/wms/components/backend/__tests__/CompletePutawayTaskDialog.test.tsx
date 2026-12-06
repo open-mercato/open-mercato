@@ -4,16 +4,13 @@
 import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CompletePutawayTaskDialog } from '../CompletePutawayTaskDialog'
 
 const mockApiCall = jest.fn()
 const mockRunMutation = jest.fn()
 const mockInvalidateQueries = jest.fn()
 const mockReportError = jest.fn()
-
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: mockReportError }),
-}))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (key: string, fallback?: string) => fallback ?? key,
@@ -96,12 +93,17 @@ const task = {
 }
 
 describe('CompletePutawayTaskDialog', () => {
+  let unregisterReporter: () => void
+
   beforeEach(() => {
     jest.clearAllMocks()
+    unregisterReporter = registerTelemetryErrorReporter(mockReportError)
     mockRunMutation.mockImplementation(async ({ operation }: { operation: () => Promise<unknown> }) =>
       operation(),
     )
   })
+
+  afterEach(() => unregisterReporter())
 
   it('renders the complete putaway dialog', () => {
     render(

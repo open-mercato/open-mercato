@@ -28,7 +28,7 @@ import { FormField } from '@open-mercato/ui/primitives/form-field'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { KbdShortcut } from '@open-mercato/ui/primitives/kbd'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   loadPutawayTargetLocationOptions,
@@ -125,7 +125,7 @@ export function CompletePutawayTaskDialog({
         if (locationScopeRef.current !== locationScope || requestId !== locationRequestId.current) return []
         setLocationErrorScope(locationScope)
         try {
-          getTelemetryRuntime()?.reportError(new Error('[internal] Putaway location lookup failed'), {
+          reportTelemetryError(new Error('[internal] Putaway location lookup failed'), {
             module: 'wms',
             code: 'wms.putaway_location_lookup_failed',
           })
