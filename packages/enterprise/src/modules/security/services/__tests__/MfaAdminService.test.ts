@@ -109,14 +109,16 @@ function createContext({ hasVerificationState = true } = {}) {
     }),
     remove: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
+    execute: jest.fn().mockResolvedValue([]),
   }
+  const transactional = jest.fn(async <Result>(work: (transaction: typeof em) => Promise<Result>) => work(em))
 
   const mfaEnforcementService = {
     checkUserCompliance: jest.fn(async () => ({ compliant: true, enforced: false as const })),
   }
 
   const service = new MfaAdminService(
-    em as unknown as EntityManager,
+    Object.assign(em, { transactional }) as unknown as EntityManager,
     mfaEnforcementService as never,
   )
 
@@ -176,6 +178,11 @@ describe('MfaAdminService', () => {
     expect(methods.every((method) => method.isActive === false)).toBe(true)
     expect(methods.every((method) => method.deletedAt instanceof Date)).toBe(true)
     expect(recoveryCodes.every((code) => code.isUsed === true)).toBe(true)
+    expect(em.execute).toHaveBeenCalledWith(
+      'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+      ['security:mfa:tenant-1:user-1'],
+    )
+    expect(em.execute.mock.invocationCallOrder[0]).toBeLessThan(em.remove.mock.invocationCallOrder[0])
     expect(em.remove).toHaveBeenCalledWith(verificationState)
     expect(em.remove.mock.invocationCallOrder[0]).toBeLessThan(em.flush.mock.invocationCallOrder[0])
     expect(em.flush.mock.invocationCallOrder[0]).toBeLessThan(mockedEmitSecurityEvent.mock.invocationCallOrder[0])
@@ -231,6 +238,7 @@ describe('MfaAdminService', () => {
     expect(methods.every((method) => method.deletedAt === null)).toBe(true)
     expect(recoveryCodes.every((code) => code.isUsed === false)).toBe(true)
     expect(em.findOne).not.toHaveBeenCalledWith(MfaVerificationState, expect.anything())
+    expect(em.execute).not.toHaveBeenCalled()
     expect(em.remove).not.toHaveBeenCalled()
     expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
   })

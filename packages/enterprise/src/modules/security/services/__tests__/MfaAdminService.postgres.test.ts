@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { StartedTestContainer } from 'testcontainers'
@@ -77,5 +78,55 @@ describeWithPostgres('MfaAdminService reset on PostgreSQL', () => {
       'security.mfa.reset',
       expect.objectContaining({ targetUserId: userId, tenantId, methodCount: 1, recoveryCodesInvalidated: 1 }),
     )
+  })
+
+  test('waits for the verification transaction before clearing its new state', async () => {
+    if (!orm) throw new Error('[internal] Test database not initialized')
+    const em = orm.em.fork()
+    const userId = randomUUID()
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const target = { userId, tenantId }
+    em.persist(em.create(User, { id: userId, tenantId, organizationId, email: 'mfa-reset-overlap@example.test' }))
+    await em.flush()
+    expect(await em.count(MfaVerificationState, target)).toBe(0)
+
+    const verification = orm.em.fork()
+    await verification.begin()
+    let resetResult: Promise<PromiseSettledResult<void>[]> | undefined
+    try {
+      await verification.execute(
+        'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+        [`security:mfa:${tenantId}:${userId}`],
+      )
+      const [verificationProcess] = await verification.execute<Array<{ pid: number }>>('select pg_backend_pid() as pid')
+      const resetEm = orm.em.fork()
+      const service = new MfaAdminService(resetEm, new MfaEnforcementService(resetEm))
+      resetResult = Promise.allSettled([
+        service.resetUserMfa(randomUUID(), userId, 'Test concurrent reset', { tenantId, organizationId }),
+      ])
+
+      const deadline = Date.now() + 5_000
+      let blocked = false
+      while (!blocked && Date.now() < deadline) {
+        const [waiter] = await em.execute<Array<{ blocked: boolean }>>(
+          "select exists(select 1 from pg_stat_activity where wait_event_type = 'Lock' and ? = any(pg_blocking_pids(pid))) as blocked",
+          [verificationProcess.pid],
+        )
+        blocked = waiter.blocked
+        if (!blocked) await delay(20)
+      }
+      expect(blocked).toBe(true)
+
+      const resetAt = new Date(Date.now() + 60_000)
+      verification.persist(verification.create(MfaVerificationState, { ...target, attempts: 1, resetAt }))
+      await verification.commit()
+
+      expect(await resetResult).toEqual([{ status: 'fulfilled', value: undefined }])
+      await expect(orm.em.fork().findOne(MfaVerificationState, target)).resolves.toBeNull()
+    } finally {
+      if (verification.isInTransaction()) await verification.rollback()
+      await resetResult
+    }
   })
 })
