@@ -458,9 +458,17 @@ type ReadDekList = {
   expiresAt: number
   /** The key the KMS held as current right after a listing made with no current key in hand. */
   held?: TenantDek
+  /**
+   * The listing was made with no current key in hand and its own key lookup failed (the key store
+   * refused, misrouted or did not answer) rather than answering that the key is absent. Later reads
+   * in this process treat the current key as unavailable until the entry expires (one cooldown),
+   * whatever the health of their own per-request KMS (D49, D55).
+   */
+  unavailable?: true
 }
 type StrictWriteEntry = { dek: TenantDek } | { absentUntil: number }
-type PendingReadDekList = { currentKey: string | null; deks: Promise<TenantDek[] | null> }
+type ListedReadDeks = { deks: TenantDek[]; unavailable: boolean }
+type PendingReadDekList = { currentKey: string | null; deks: Promise<ListedReadDeks | null> }
 
 const EMPTY_SERIALIZED_VALUES = new Set(['', '{}', '[]'])
 
@@ -541,13 +549,17 @@ export class TenantDataEncryptionService {
    * as held, like a cached one. A healthy KMS of that kind that has no
    * key for `keyId` answers true too, so a value it cannot open fails closed rather than being shown. A selected driver throws instead, and a
    * `strictProvider` service never answers true. A KMS without `getCachedTenantDek` (a custom KMS,
-   * the env key alone) answers true only while unhealthy.
+   * the env key alone) answers true only while unhealthy. Under the strict write resolver it also
+   * answers true while this process remembers a failed read-key listing for `keyId` (one cooldown),
+   * because a per-request KMS that served that remembered listing never contacted the key store
+   * and still reports healthy.
    */
   isReadKeyUnavailable(keyId: string | null | undefined): boolean {
     if (!keyId || this.strictProvider || !isTenantDataEncryptionEnabled()) return false
     if (this.kms.readKeyListingIsComplete === true) return false
     if (this.getHeldCurrentDek(keyId)) return false
     if (!this.kms.isHealthy()) return true
+    if (this.usesStrictWriteKeys() && this.remembersUnavailableListing(keyId)) return true
     return typeof this.kms.getTenantReadDeks === 'function' && typeof this.kms.getCachedTenantDek === 'function'
   }
 
@@ -945,15 +957,17 @@ export class TenantDataEncryptionService {
       if (currentKey === null && listed.held) return listed.deks.filter((dek) => dek.key !== listed.held?.key)
     }
     const pending = this.inflightReadDekLists.get(keyId)
-    if (pending && pending.currentKey === currentKey) return (await pending.deks) ?? []
+    if (pending && pending.currentKey === currentKey) return (await pending.deks)?.deks ?? []
     const deks = this.listOtherReadDeks(keyId, current)
     this.inflightReadDekLists.set(keyId, { currentKey, deks })
     try {
-      const resolved = await deks
-      if (resolved && this.inflightReadDekLists.get(keyId)?.deks === deks) {
+      const listing = await deks
+      const resolved = listing?.deks ?? null
+      if (listing && resolved && this.inflightReadDekLists.get(keyId)?.deks === deks) {
         const held = current ? null : this.listingHeldDek(keyId)
         const currentKeyExpiresAt = ((current ?? held)?.fetchedAt ?? Date.now()) + DEK_CACHE_TTL_MS
         const shortLived = resolved.length === 0 || (!current && !held)
+        const unavailable = listing.unavailable && !current && !held
         this.readDekLists.set(keyId, {
           currentKey,
           deks: resolved,
@@ -961,6 +975,7 @@ export class TenantDataEncryptionService {
             ? Math.min(currentKeyExpiresAt, Date.now() + resolveVaultRecoveryCooldownMs())
             : currentKeyExpiresAt,
           ...(held ? { held } : {}),
+          ...(unavailable ? { unavailable: true as const } : {}),
         })
       }
       return resolved ?? []
@@ -980,12 +995,26 @@ export class TenantDataEncryptionService {
     return isUsableDek(held) ? held : null
   }
 
-  private async listOtherReadDeks(keyId: string, current: TenantDek | null): Promise<TenantDek[] | null> {
+  private remembersUnavailableListing(keyId: string): boolean {
+    const listed = this.readDekLists.get(keyId)
+    return Boolean(listed?.unavailable && Date.now() < listed.expiresAt)
+  }
+
+  /**
+   * The other read keys. A strict-resolver KMS without a listing (Vault only) is asked with the
+   * non-creating strict lookup (`resolveWriteDek` without `createIfMissing`), which honours the KMS
+   * breaker and throws instead of answering `null` when Vault refuses or fails; that failure is the
+   * listing's own outcome, `unavailable`, independent of other tenants' lookups on the same KMS.
+   */
+  private async listOtherReadDeks(keyId: string, current: TenantDek | null): Promise<ListedReadDeks | null> {
+    if (typeof this.kms.getTenantReadDeks !== 'function' && this.usesStrictWriteKeys()) {
+      return this.lookupStrictReadDek(keyId, current)
+    }
     try {
       const listed = typeof this.kms.getTenantReadDeks === 'function'
         ? await this.kms.getTenantReadDeks(keyId) ?? []
         : await resolveReadDeks(this.kms, keyId)
-      return listed.filter((dek) => dek.key !== current?.key)
+      return { deks: listed.filter((dek) => dek.key !== current?.key), unavailable: false }
     } catch (err) {
       if (this.strictProvider || isEncryptionUnavailableError(err)) throw err
       logger.warn('Could not list the other read keys for a tenant', {
@@ -998,6 +1027,17 @@ export class TenantDataEncryptionService {
         attributes: { tenantId: keyId },
       })
       throw new EncryptionUnavailableError({ cause: err, retryAfterSeconds: encryptionRetryAfterSeconds() })
+    }
+  }
+
+  private async lookupStrictReadDek(keyId: string, current: TenantDek | null): Promise<ListedReadDeks> {
+    try {
+      const dek = await resolveWriteDek(this.kms, keyId, { createIfMissing: false })
+      return { deks: dek && dek.key !== current?.key ? [dek] : [], unavailable: false }
+    } catch (err) {
+      if (this.strictProvider) throw err
+      debug('⛔️ dek.read.lookup-failed', { tenantId: keyId })
+      return { deks: [], unavailable: true }
     }
   }
 

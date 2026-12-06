@@ -439,14 +439,25 @@ export class VaultKmsClient {
     return key
   }
 
+  /**
+   * The tenant key: the cached key first, otherwise one read. A strict client sends no request while
+   * its circuit breaker is open and throws `VaultKmsError('unavailable')`; once the cooldown elapses
+   * one read probes Vault again. "No tenant DEK found" is logged only when Vault answered that the
+   * key is absent; a failed read has already logged its own reason.
+   */
   async getTenantDek(tenantId: string): Promise<VaultTenantDek | null> {
     const cached = this.cacheHit(tenantId)
     if (cached) return cached
+    if (this.strict && !this.ensureUsable() && !this.isHealthy()) {
+      throw new VaultKmsError('unavailable', 'Vault is cooling down after a failure; no request is sent.')
+    }
     const path = this.buildKeyPath(tenantId)
     const outcome = await this.readVault(path)
     const key = this.strict ? this.strictKey(outcome) : this.storedKey(outcome)
     if (!key) {
-      this.logger.warn('No tenant DEK found in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+      if (outcome.status !== 'failed') {
+        this.logger.warn('No tenant DEK found in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+      }
       return null
     }
     return this.remember({ tenantId, key, fetchedAt: this.now() })

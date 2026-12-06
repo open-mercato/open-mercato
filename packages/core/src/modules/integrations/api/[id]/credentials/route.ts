@@ -10,6 +10,11 @@ import {
 } from '@open-mercato/shared/modules/integrations/types'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  ENCRYPTION_UNAVAILABLE_CODE,
+  isEncryptionUnavailableError,
+} from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { resolveEncryptionRetryAfterSeconds } from '@open-mercato/shared/lib/encryption/kms'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitIntegrationsEvent } from '../../../events'
@@ -37,6 +42,23 @@ import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const idParamsSchema = z.object({ id: z.string().min(1) })
+
+/**
+ * The answer while the tenant key cannot be used for the credentials: 503 with the translated
+ * message, the `ENCRYPTION_UNAVAILABLE` code and, while a remote key store is configured,
+ * `Retry-After` (D69).
+ */
+async function credentialsEncryptionUnavailableResponse(): Promise<NextResponse> {
+  const { t } = await resolveTranslations()
+  const retryAfter = resolveEncryptionRetryAfterSeconds()
+  return NextResponse.json(
+    {
+      error: t('integrations.credentials.errors.encryptionUnavailable', 'Integration credentials encryption is unavailable'),
+      code: ENCRYPTION_UNAVAILABLE_CODE,
+    },
+    { status: 503, ...(retryAfter === null ? {} : { headers: { 'Retry-After': String(retryAfter) } }) },
+  )
+}
 
 const logger = createLogger('integrations').child({ component: 'credentials-route' })
 
@@ -238,18 +260,22 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
   } catch (error) {
     if (isCredentialsUndecryptableError(error)) {
       reportUndecryptableCredentials(error, integration.id, scope, { oncePerProcess: true })
-      storedCredentialsUnreadable = true
-      values = null
-      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
     } else if (isCredentialsSealedWhileDisabledError(error)) {
       reportSealedCredentials(integration.id, auth.tenantId)
-      storedCredentialsUnreadable = true
-      values = null
-      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
-    } else if (isCredentialsEncryptionUnavailableError(error)) {
-      return NextResponse.json({ error: 'Integration credentials encryption is unavailable' }, { status: 503 })
+    } else if (isCredentialsEncryptionUnavailableError(error) || isEncryptionUnavailableError(error)) {
+      return credentialsEncryptionUnavailableResponse()
     } else {
       throw error
+    }
+    storedCredentialsUnreadable = true
+    values = null
+    try {
+      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
+    } catch (updatedAtError) {
+      if (isCredentialsEncryptionUnavailableError(updatedAtError) || isEncryptionUnavailableError(updatedAtError)) {
+        return credentialsEncryptionUnavailableResponse()
+      }
+      throw updatedAtError
     }
   }
 
@@ -336,11 +362,11 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
       request: req,
     })
   } catch (error) {
+    if (isCredentialsEncryptionUnavailableError(error) || isEncryptionUnavailableError(error)) {
+      return credentialsEncryptionUnavailableResponse()
+    }
     if (isCrudHttpError(error)) {
       return NextResponse.json(error.body, { status: error.status })
-    }
-    if (isCredentialsEncryptionUnavailableError(error)) {
-      return NextResponse.json({ error: 'Integration credentials encryption is unavailable' }, { status: 503 })
     }
     throw error
   }
@@ -397,8 +423,8 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
         details: { fieldErrors: Object.fromEntries(error.fields.map((field) => [field, message])) },
       }, { status: 422 })
     }
-    if (isCredentialsEncryptionUnavailableError(error)) {
-      return NextResponse.json({ error: 'Integration credentials encryption is unavailable' }, { status: 503 })
+    if (isCredentialsEncryptionUnavailableError(error) || isEncryptionUnavailableError(error)) {
+      return credentialsEncryptionUnavailableResponse()
     }
     throw error
   }
