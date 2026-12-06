@@ -1,0 +1,5 @@
+  ✓  1 packages/search/src/modules/search/__integration__/TC-SEARCH-002.spec.ts:92:3 › TC-SEARCH-002: search endpoint merges duplicate strategy hits › returns a single merged company result with both token and fulltext sources (80
+  ✓  2 packages/search/src/modules/search/__integration__/TC-SEARCH-016.spec.ts:125:3 › TC-SEARCH-016: organization-scoped fulltext reindex keeps other organizations and tenants searchable › entity and full reindex, direct and que
+  ✓  3 packages/search/src/modules/search/__integration__/TC-SEARCH-017.spec.ts:76:3 › TC-SEARCH-017: queued full fulltext reindex keeps ownership until batches drain › counts every batch, completes the progress job and refuses a 
+  ✓  4 packages/search/src/modules/search/__integration__/TC-SEARCH-018.spec.ts:54:3 › TC-SEARCH-018: entity-scoped fulltext reindex keeps other entity types searchable › reindexing people keeps an indexed company in fulltext resu
+  4 passed (13.6s)
