@@ -250,14 +250,14 @@ Auth modes: **pending** = valid `customer_mfa_pending` cookie (its `step` noted)
 | PUT | `/portal/mfa/provider/[providername]` | same as POST (the setup id is bound to the principal that started it) | `{ setupId, payload }` → `{ ok, recoveryCodes? }` (codes returned on first method only). On the **first** method all *other* portal sessions of the user are revoked (pre-MFA sessions must not outlive enrolment). In the `enroll` step it also issues the session (`redirect` to dashboard) |
 | POST | `/portal/mfa/reauth/prepare` | customer + `portal.security.mfa.manage` | → `{ clientData, challengeToken }` for a fresh passkey assertion. The short-lived token is bound to the current session, customer, tenant and organization. Submit it with `reauth: { methodType: "passkey", challengeToken, payload: { response } }` on the protected mutation. |
 | DELETE | `/portal/mfa/methods/[id]` | customer + `portal.security.mfa.manage` | → `{ ok }`; `409` when removing the last method while enforced; requires `currentPassword` or a fresh TOTP/passkey assertion in body (`reauth`) |
-| POST | `/portal/mfa/recovery-codes/regenerate` | customer + `portal.security.mfa.manage` | `{ reauth }` → `{ recoveryCodes }` |
+| POST | `/portal/mfa/recovery-codes/regenerate` | customer + `portal.security.mfa.manage` + active MFA method | `{ reauth }` → `{ recoveryCodes }`; returns 400 before enrollment |
 
 ### Enterprise admin routes (security, backoffice)
 
 | Method | Path | Guard | Notes |
 |--------|------|-------|-------|
 | GET | `/api/security/portal/users/[id]/mfa/status` | `requireFeatures: ['security.portal_mfa.reset']` | `{ enrolled, methods: [{type,label,lastUsedAt}], recoveryCodesRemaining, enforced, compliant }`; 404 when the customer user is outside the actor's tenant/org (no existence leak) |
-| POST | `/api/security/portal/users/[id]/mfa/reset` | `security.portal_mfa.reset` + `requireSudo(req, 'security.admin.portal_mfa.reset')` | `{ reason }` → command `security.admin.portal_mfa.reset`; soft-deletes methods, deletes recovery codes, invalidates open challenges, revokes portal sessions; emits `security.mfa.reset` with `principalType: 'customer_user'` |
+| POST | `/api/security/portal/users/[id]/mfa/reset` | `security.portal_mfa.reset` + `requireSudo(req, 'security.admin.portal_mfa.reset')` | `{ reason }` → command `security.admin.portal_mfa.reset`; soft-deletes methods, deletes recovery codes, clears the customer's verification lockout, invalidates open challenges, revokes portal sessions; emits `security.mfa.reset` with `principalType: 'customer_user'` |
 | POST/PUT | `/api/security/enforcement`, `/api/security/enforcement/[id]` | existing `security.admin.manage` **or** `security.portal_mfa.manage` when `audience='portal'`; the existing `assertCreatePolicyScope` / `assertUpdatePolicyScope` rules apply unchanged (non-superadmins cannot create `platform` scope or target another tenant/org) | body gains optional `audience` (default `'backoffice'`); list/detail return `audience` and keep `updatedAt` (optimistic lock unchanged) |
 | GET | `/api/security/enforcement/compliance?audience=portal` | `security.portal_mfa.manage` | portal compliance counts per tenant/org |
 

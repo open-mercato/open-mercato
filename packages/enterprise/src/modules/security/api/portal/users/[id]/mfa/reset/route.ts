@@ -63,7 +63,7 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     POST: {
       summary: 'Reset portal MFA for a customer user',
-      description: 'Removes every portal MFA method and recovery code of the customer user, invalidates open challenges and signs the user out of all portal sessions. Requires a sudo token for security.admin.portal_mfa.reset; the sudo check runs before the customer user is looked up, and the command enforces the tenant and the actor\'s organization scope (404 outside it).',
+      description: 'Removes every portal MFA method and recovery code of the customer user, clears verification lockout, invalidates open challenges and signs the user out of all portal sessions. Requires a sudo token for security.admin.portal_mfa.reset; the sudo check runs before the customer user is looked up, and the command enforces the tenant and the actor\'s organization scope (404 outside it).',
       pathParams: paramsSchema,
       requestBody: {
         contentType: 'application/json',

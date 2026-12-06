@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { MfaVerificationState } from '../../data/entities'
 import { emitSecurityEvent } from '../../events'
 import { MfaAdminService, MfaAdminServiceError } from '../MfaAdminService'
 
@@ -56,6 +57,7 @@ function matchesPrincipalQuery(
 function createContext() {
   const methods: MockMethod[] = []
   const recoveryCodes: MockRecoveryCode[] = []
+  const verificationStates: Array<{ userId: string; principalType: string; tenantId: string }> = []
   const users = new Map<string, MockUser>([
     [
       'user-1',
@@ -91,7 +93,10 @@ function createContext() {
         (item) => item.userId === query.userId && matchesPrincipalQuery(item, query) && item.isUsed === query.isUsed,
       )
     }),
-    findOne: jest.fn(async (_entity: unknown, query: Record<string, unknown>) => {
+    findOne: jest.fn(async (entity: unknown, query: Record<string, unknown>) => {
+      if (entity === MfaVerificationState) {
+        return verificationStates.find((state) => state.userId === query.userId && matchesPrincipalQuery(state, query)) ?? null
+      }
       if (typeof query.id !== 'string') return null
       const candidate = users.get(query.id)
       if (!candidate) return null
@@ -114,6 +119,7 @@ function createContext() {
         (item) => item.userId === query.userId && item.isUsed === query.isUsed,
       ).length
     }),
+    remove: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
     nativeUpdate: jest.fn(async () => 2),
   }
@@ -127,7 +133,7 @@ function createContext() {
     mfaEnforcementService as never,
   )
 
-  return { service, em, users, methods, recoveryCodes, mfaEnforcementService }
+  return { service, em, users, methods, recoveryCodes, verificationStates, mfaEnforcementService }
 }
 
 const mockedFindWithDecryption = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
@@ -571,9 +577,16 @@ describe('MfaAdminService', () => {
       )
     }
 
-    test('deactivates only the customer principal factors and invalidates its open challenges', async () => {
-      const { service, em, methods, recoveryCodes } = createContext()
+    test('clears only the customer principal’s verification lockout, factors and open challenges', async () => {
+      const { service, em, methods, recoveryCodes, verificationStates } = createContext()
       seedSharedIdFactors(methods, recoveryCodes)
+      const currentState = { userId: customerPrincipal.id, principalType: customerPrincipal.type, tenantId: 'tenant-1' }
+      verificationStates.push(
+        { ...currentState, principalType: 'user' },
+        { ...currentState, tenantId: 'tenant-2' },
+        { ...currentState, userId: 'other-customer' },
+        currentState,
+      )
 
       const result = await service.resetPrincipalMfa(customerPrincipal, {
         reason: ' lost device ',
@@ -587,6 +600,8 @@ describe('MfaAdminService', () => {
       expect(methods.find((method) => method.id === 'user-method')?.isActive).toBe(true)
       expect(recoveryCodes.find((code) => code.principalType === 'user')?.isUsed).toBe(false)
       expect(recoveryCodes.find((code) => code.principalType === 'customer_user')?.isUsed).toBe(true)
+      expect(em.remove.mock.calls).toEqual([[currentState]])
+      expect(em.remove.mock.invocationCallOrder[0]).toBeLessThan(em.flush.mock.invocationCallOrder[0])
       expect(em.nativeUpdate).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({
@@ -621,15 +636,18 @@ describe('MfaAdminService', () => {
     })
 
     test('resetUserMfa leaves a customer principal sharing the id untouched', async () => {
-      const { service, methods, recoveryCodes } = createContext()
+      const { service, em, methods, recoveryCodes, verificationStates } = createContext()
       seedSharedIdFactors(methods, recoveryCodes)
       for (const method of methods) method.userId = 'user-1'
       for (const code of recoveryCodes) code.userId = 'user-1'
+      const staffState = { userId: 'user-1', principalType: 'user', tenantId: 'tenant-1' }
+      verificationStates.push({ ...staffState, principalType: 'customer_user' }, staffState)
 
       await service.resetUserMfa('admin-1', 'user-1', 'lost device', { tenantId: null, isSuperAdmin: true })
 
       expect(methods.find((method) => method.id === 'customer-method')?.isActive).toBe(true)
       expect(methods.find((method) => method.id === 'user-method')?.isActive).toBe(false)
+      expect(em.remove.mock.calls).toEqual([[staffState]])
       expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.reset', expect.objectContaining({
         principalType: 'user',
         methodCount: 1,

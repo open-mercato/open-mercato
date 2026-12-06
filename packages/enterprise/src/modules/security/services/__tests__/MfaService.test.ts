@@ -182,7 +182,9 @@ function createServiceContext(
       if ('isUsed' in query) {
         return recoveryCodes.filter((item) => matchesPrincipal(item, query) && item.isUsed === query.isUsed).length
       }
-      return methods.filter((item) => matchesPrincipal(item, query) && item.isActive === query.isActive && item.deletedAt === query.deletedAt).length
+      return methods.filter((item) => matchesPrincipal(item, query)
+        && (query.tenantId === undefined || item.tenantId === query.tenantId)
+        && item.isActive === query.isActive && item.deletedAt === query.deletedAt).length
     }),
   }
 
@@ -204,6 +206,11 @@ function createServiceContext(
 
   const service = new MfaService(em as unknown as EntityManager, registry, securityConfig, customerResolver)
   return { service, em, registry, provider, methods, recoveryCodes, enforcementPolicies }
+}
+
+async function enrollStaffRecoveryMethod(service: MfaService): Promise<void> {
+  const { setupId } = await service.setupMethod('user-1', 'totp', {})
+  await service.confirmMethod('user-1', setupId, { code: '123456' })
 }
 
 const mockedFindOneWithDecryption = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
@@ -442,6 +449,7 @@ describe('MfaService', () => {
 
   test('generateRecoveryCodes rotates previous codes and returns new plaintext set', async () => {
     const { service, recoveryCodes } = createServiceContext()
+    await enrollStaffRecoveryMethod(service)
     recoveryCodes.push({
       userId: 'user-1',
       codeHash: 'old-hash',
@@ -470,6 +478,7 @@ describe('MfaService', () => {
         count: 3,
       },
     })
+    await enrollStaffRecoveryMethod(service)
 
     const plaintextCodes = await service.generateRecoveryCodes('user-1')
 
@@ -479,6 +488,7 @@ describe('MfaService', () => {
 
   test('verifyRecoveryCode accepts normalized lowercase and hyphenated input', async () => {
     const { service, recoveryCodes } = createServiceContext()
+    await enrollStaffRecoveryMethod(service)
     const [firstCode] = await service.generateRecoveryCodes('user-1')
     expect(firstCode).toBeTruthy()
 
@@ -496,6 +506,7 @@ describe('MfaService', () => {
 
   test('verifyRecoveryCode rejects a code consumed after the bcrypt comparison', async () => {
     const { service, em } = createServiceContext()
+    await enrollStaffRecoveryMethod(service)
     const [code] = await service.generateRecoveryCodes('user-1')
     mockedEmitSecurityEvent.mockClear()
     em.execute.mockResolvedValueOnce([])
@@ -511,6 +522,7 @@ describe('MfaService', () => {
 
   test('claimRecoveryCode uses the given entity manager and leaves the event to the caller', async () => {
     const { service, em } = createServiceContext()
+    await enrollStaffRecoveryMethod(service)
     const [code] = await service.generateRecoveryCodes('user-1')
     mockedEmitSecurityEvent.mockClear()
     const transactionalEm = {
@@ -726,9 +738,30 @@ describe('MfaService', () => {
       }))
     })
 
+    test('recovery codes require an active factor for the customer principal in the current tenant', async () => {
+      const resolver = createCustomerResolver()
+      const { service, em, methods, recoveryCodes } = createServiceContext(defaultSecurityModuleConfig, resolver)
+      await service.setupMethod(customerPrincipal, 'totp', {})
+      const pendingMethod = methods[0]
+      methods.push(
+        { ...pendingMethod, id: 'deleted', isActive: true, deletedAt: new Date() },
+        { ...pendingMethod, id: 'staff', isActive: true, principalType: 'user' },
+        { ...pendingMethod, id: 'other-tenant', isActive: true, tenantId: 'tenant-2' },
+      )
+      em.flush.mockClear()
+
+      await expect(service.generateRecoveryCodes(customerPrincipal)).rejects.toMatchObject({ statusCode: 400 })
+
+      expect(recoveryCodes).toHaveLength(0)
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
+    })
+
     test('recovery codes are generated and consumed per principal type', async () => {
       const resolver = createCustomerResolver()
       const { service, recoveryCodes } = createServiceContext(defaultSecurityModuleConfig, resolver)
+      const { setupId } = await service.setupMethod(customerPrincipal, 'totp', {})
+      await service.confirmMethod(customerPrincipal, setupId, { code: '123456' })
 
       const [code] = await service.generateRecoveryCodes(customerPrincipal)
 

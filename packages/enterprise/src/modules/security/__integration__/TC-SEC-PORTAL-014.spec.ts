@@ -50,6 +50,14 @@ test.describe('TC-SEC-PORTAL-014: portal security page manages the second factor
       )
       await setPortalSessionCookies(page.context(), session)
 
+      await withCredentialIsolatedRequest(async (portal) => {
+        const beforeEnrollment = await portalSessionFetch(
+          portal, 'POST', `${PORTAL_MFA_BASE_PATH}/recovery-codes/regenerate`, session, {},
+        )
+        expect(beforeEnrollment.status()).toBe(400)
+        await expect(beforeEnrollment.json()).resolves.not.toHaveProperty('recoveryCodes')
+      })
+
       await page.goto(`/${orgSlug}/portal/security`, { waitUntil: 'domcontentloaded' })
       await expect(page.getByTestId('portal-security-page')).toBeVisible({ timeout: 15_000 })
       await expect(page.getByTestId('portal-mfa-method-row')).toHaveCount(0)

@@ -1,7 +1,7 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { MfaChallenge, MfaRecoveryCode, PrincipalType, UserMfaMethod } from '../data/entities'
+import { MfaChallenge, MfaRecoveryCode, MfaVerificationState, PrincipalType, UserMfaMethod } from '../data/entities'
 import { emitSecurityEvent } from '../events'
 import { principalFilter, toMfaPrincipal, type MfaPrincipal } from '../lib/mfa-principal'
 import type { MfaEnforcementService } from './MfaEnforcementService'
@@ -113,6 +113,7 @@ export class MfaAdminService {
 
     const { methodCount, recoveryCodesInvalidated } = await this.deactivatePrincipalFactors(
       { type: PrincipalType.USER, id: userId },
+      { verificationTenantId: user.tenantId ?? null },
     )
 
     await emitSecurityEvent('security.mfa.reset', {
@@ -149,7 +150,7 @@ export class MfaAdminService {
 
     const { methodCount, recoveryCodesInvalidated } = await this.deactivatePrincipalFactors(
       principal,
-      options.tenantId,
+      { factorTenantId: options.tenantId, verificationTenantId: options.tenantId },
     )
     const now = new Date()
     const challengesInvalidated = await this.em.nativeUpdate(
@@ -301,9 +302,9 @@ export class MfaAdminService {
 
   private async deactivatePrincipalFactors(
     principal: MfaPrincipal,
-    tenantId?: string,
+    { factorTenantId, verificationTenantId }: { factorTenantId?: string; verificationTenantId: string | null },
   ): Promise<{ methodCount: number; recoveryCodesInvalidated: number }> {
-    const tenantFilter = tenantId ? { tenantId } : {}
+    const tenantFilter = factorTenantId ? { tenantId: factorTenantId } : {}
     const activeMethods = await this.em.find(UserMfaMethod, {
       ...principalFilter(principal),
       ...tenantFilter,
@@ -315,6 +316,12 @@ export class MfaAdminService {
       ...tenantFilter,
       isUsed: false,
     })
+    const verificationState = verificationTenantId
+      ? await findOneWithDecryption(this.em, MfaVerificationState, {
+          ...principalFilter(principal),
+          tenantId: verificationTenantId,
+        }, undefined, { tenantId: verificationTenantId })
+      : null
 
     const now = new Date()
     for (const method of activeMethods) {
@@ -326,6 +333,7 @@ export class MfaAdminService {
       recoveryCode.isUsed = true
       recoveryCode.usedAt = now
     }
+    if (verificationState) this.em.remove(verificationState)
     await this.em.flush()
 
     return { methodCount: activeMethods.length, recoveryCodesInvalidated: activeRecoveryCodes.length }

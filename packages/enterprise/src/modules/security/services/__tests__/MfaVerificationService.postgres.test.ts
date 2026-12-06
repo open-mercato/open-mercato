@@ -11,9 +11,10 @@ import { MfaProviderRegistry } from '../../lib/mfa-provider-registry'
 import { TotpProvider } from '../../lib/providers/TotpProvider'
 import { defaultSecurityModuleConfig } from '../../lib/security-config'
 import { emitSecurityEvent } from '../../events'
+import { MfaAdminService } from '../MfaAdminService'
 import { MfaVerificationService } from '../MfaVerificationService'
 import { MfaService } from '../MfaService'
-import type { MfaEnforcementService } from '../MfaEnforcementService'
+import { MfaEnforcementService } from '../MfaEnforcementService'
 
 jest.mock('../../events', () => ({ emitSecurityEvent: jest.fn(async () => undefined) }))
 
@@ -89,6 +90,42 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
   afterAll(async () => {
     await orm?.close(true)
     await postgres?.stop()
+  })
+
+  test('requires a portal factor before issuing recovery codes and clears only the portal lockout on reset', async () => {
+    const em = manager()
+    const { userId, tenantId } = await fixture()
+    const portalPrincipal = { id: userId, type: PrincipalType.CUSTOMER_USER }
+    const portalScope = { userId, tenantId, principalType: PrincipalType.CUSTOMER_USER }
+    const staffScope = { userId, tenantId, principalType: PrincipalType.USER }
+    const otherTenantScope = { ...portalScope, tenantId: randomUUID() }
+    const service = new MfaService(em, new MfaProviderRegistry(), config, {
+      resolve: async (id) => ({ id, tenantId, organizationId: null, email: null }),
+    })
+
+    await expect(service.generateRecoveryCodes(portalPrincipal)).rejects.toMatchObject({ statusCode: 400 })
+    await expect(em.count(MfaRecoveryCode, portalScope)).resolves.toBe(0)
+    const now = new Date()
+    const lockedUntil = new Date(now.getTime() + 60_000)
+    em.persist([
+      em.create(UserMfaMethod, { ...portalScope, type: 'totp', isActive: true }),
+      ...[portalScope, staffScope, otherTenantScope].map((scope) => em.create(MfaVerificationState, {
+        ...scope, attempts: 5, lockedUntil, resetAt: lockedUntil,
+      })),
+    ])
+    await em.flush()
+    await expect(service.generateRecoveryCodes(portalPrincipal)).resolves.toHaveLength(config.recoveryCodes.count)
+
+    const adminService = new MfaAdminService(em, new MfaEnforcementService(em))
+    await adminService.resetPrincipalMfa(portalPrincipal, {
+      actorId: randomUUID(), tenantId, reason: 'Test portal administrative reset',
+    })
+
+    const persisted = manager()
+    await expect(persisted.findOne(MfaVerificationState, portalScope)).resolves.toBeNull()
+    await expect(persisted.findOne(MfaVerificationState, staffScope)).resolves.toMatchObject({ lockedUntil })
+    await expect(persisted.findOne(MfaVerificationState, otherTenantScope)).resolves.toMatchObject({ lockedUntil })
+    await expect(persisted.count(MfaRecoveryCode, { ...portalScope, isUsed: false })).resolves.toBe(0)
   })
 
   test('migration up enforces tenant/user uniqueness and down preserves existing MFA data', async () => {

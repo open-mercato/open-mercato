@@ -47,14 +47,14 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     POST: {
       summary: 'Regenerate portal MFA recovery codes',
-      description: 'Customer-authenticated. Requires portal.security.mfa.manage and `reauth` when the customer user has an active MFA method.',
+      description: 'Customer-authenticated. Requires portal.security.mfa.manage, an active MFA method, and `reauth`.',
       requestBody: {
         contentType: 'application/json',
         schema: portalMfaRegenerateRecoveryCodesRequestSchema,
       },
       responses: [{ status: 200, description: 'Recovery codes regenerated', schema: responseSchema }],
       errors: [
-        { status: 400, description: 'Invalid payload', schema: securityErrorSchema },
+        { status: 400, description: 'Invalid payload or no active MFA method', schema: securityErrorSchema },
         { status: 401, description: 'Customer authentication required', schema: securityErrorSchema },
         { status: 403, description: 'Cross-site request, missing feature, or re-authentication required/failed', schema: securityErrorSchema },
         { status: 404, description: 'Customer accounts module unavailable', schema: securityErrorSchema },

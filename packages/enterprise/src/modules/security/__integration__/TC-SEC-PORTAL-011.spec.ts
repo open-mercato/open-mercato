@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { fetchJson } from './helpers/securityFixtures'
 import {
   PORTAL_PROFILE_PATH,
@@ -118,6 +119,23 @@ test.describe('TC-SEC-PORTAL-011: admin portal-user MFA status and reset', () =>
       expect(outOfScopeReset.status, 'an out-of-scope reset without sudo reveals nothing about the target').toBe(403)
       expect(outOfScopeReset.body.error).toBe('sudo_required')
 
+      const lockoutScope = [targetFixture.user.id, targetFixture.tenantId]
+      await withClient((client) => client.query(
+        `insert into mfa_verification_states (user_id, tenant_id, principal_type, attempts, reset_at, locked_until, updated_at)
+         values ($1, $2, 'customer_user', 5, now() + interval '15 minutes', now() + interval '15 minutes', now())
+         on conflict (tenant_id, user_id, principal_type)
+         do update set attempts = excluded.attempts, reset_at = excluded.reset_at, locked_until = excluded.locked_until`,
+        lockoutScope,
+      ))
+      const readLockout = () => withClient(async (client) => {
+        const result = await client.query<{ locked: boolean }>(
+          `select locked_until > now() as locked from mfa_verification_states
+           where user_id = $1 and tenant_id = $2 and principal_type = 'customer_user'`,
+          lockoutScope,
+        )
+        return result.rows[0]?.locked ?? false
+      })
+
       const withoutSudo = await fetchJson<ErrorBody>(request, 'POST', resetPath(targetFixture.user.id), {
         token: actorUser.token,
         data: { reason: 'TC-SEC-PORTAL-011 missing sudo' },
@@ -126,6 +144,7 @@ test.describe('TC-SEC-PORTAL-011: admin portal-user MFA status and reset', () =>
       expect(withoutSudo.body.error).toBe('sudo_required')
       const unchanged = await readStatus(actorUser.token, targetFixture.user.id)
       expect(unchanged.body.enrolled, 'a blocked reset changes nothing').toBe(true)
+      expect(await readLockout()).toBe(true)
 
       const sudoToken = await obtainPortalMfaResetSudoToken(request, actorUser)
       const reset = await fetchJson<{ ok?: boolean }>(request, 'POST', resetPath(targetFixture.user.id), {
@@ -141,6 +160,7 @@ test.describe('TC-SEC-PORTAL-011: admin portal-user MFA status and reset', () =>
       expect(after.body.enrolled).toBe(false)
       expect(after.body.methods).toEqual([])
       expect(after.body.recoveryCodesRemaining).toBe(0)
+      expect(await readLockout()).toBe(false)
 
       await withCredentialIsolatedRequest(async (portal) => {
         for (const [label, session] of [['enrolment session', enrollment.session], ['challenge session', secondSession]] as const) {
@@ -161,11 +181,21 @@ test.describe('TC-SEC-PORTAL-011: admin portal-user MFA status and reset', () =>
         expect(profile.status()).toBe(200)
       })
     } finally {
-      await deletePortalMfaUserFixture(request, adminToken, outOfScopeTarget)
-      await deleteStaffUserInOrganization(request, organization, unprivileged)
-      await deleteStaffUserInOrganization(request, organization, actor)
-      await deletePortalMfaUserInOrganization(request, organization, target)
-      await deleteDedicatedPortalOrganization(request, organization)
+      try {
+        if (target) {
+          const lockoutScope = [target.user.id, target.tenantId]
+          await withClient((client) => client.query(
+            "delete from mfa_verification_states where user_id = $1 and tenant_id = $2 and principal_type = 'customer_user'",
+            lockoutScope,
+          ))
+        }
+      } finally {
+        await deletePortalMfaUserFixture(request, adminToken, outOfScopeTarget)
+        await deleteStaffUserInOrganization(request, organization, unprivileged)
+        await deleteStaffUserInOrganization(request, organization, actor)
+        await deletePortalMfaUserInOrganization(request, organization, target)
+        await deleteDedicatedPortalOrganization(request, organization)
+      }
     }
   })
 })
