@@ -2,6 +2,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   CustomerCompanyProfile,
   CustomerDealCompanyLink,
@@ -9,13 +10,13 @@ import {
   CustomerPersonCompanyLink,
 } from '../../data/entities'
 import { E } from '#generated/entities.ids.generated'
-import { companyCreateSchema, companyUpdateSchema } from '../../data/validators'
+import { companyCreateSchema, companyParentIdSchema, companyUpdateSchema } from '../../data/validators'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   applyEntityIdExclusion,
   applyEntityIdRestriction,
   findMatchingEntityIdsWithQueryEngine,
-  findMatchingEntityIdsBySearchTokensAcrossSources,
+  resolveListSearchEntityIds,
   withScopedPayload,
 } from '../utils'
 import {
@@ -42,6 +43,9 @@ import {
 } from '../../lib/personCompanyLinkTable'
 import { normalizeCompanyProfilePayload } from './payload'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
+import type { QueryJoinEdge } from '@open-mercato/shared/lib/query/types'
+import { COMPANY_HIERARCHY_CONFLICT_CODE } from '../../lib/companyHierarchy'
 
 const logger = createLogger('customers')
 
@@ -66,6 +70,7 @@ const listSchema = z
     createdFrom: z.string().optional(),
     createdTo: z.string().optional(),
     id: z.string().uuid().optional(),
+    parentCompanyId: companyParentIdSchema.optional(),
     tagIds: z
       .string()
       .optional()
@@ -86,6 +91,25 @@ const routeMetadata = {
 }
 
 export const metadata = routeMetadata
+
+const COMPANY_MONEY_FIELDS = ['annualRevenue'] as const
+
+const companyListJoins = (): QueryJoinEdge[] => [
+  {
+    alias: 'tag_assignments',
+    table: 'customer_tag_assignments',
+    from: { field: 'id' },
+    to: { field: 'entity_id' },
+    type: 'left',
+  },
+  {
+    alias: 'company_hierarchy',
+    table: 'customer_companies',
+    from: { field: 'id' },
+    to: { field: 'entity_id' },
+    type: 'left',
+  },
+]
 
 const crud = makeCrudRoute({
   metadata: routeMetadata,
@@ -108,9 +132,11 @@ const crud = makeCrudRoute({
       'display_name',
       'description',
       'owner_user_id',
+      'created_by_user_id',
       'primary_email',
       'primary_phone',
       'status',
+      'is_active',
       'lifecycle_stage',
       'source',
       'next_interaction_at',
@@ -126,6 +152,8 @@ const crud = makeCrudRoute({
     ],
     sortFieldMap: {
       name: 'display_name',
+      displayName: 'display_name',
+      display_name: 'display_name',
       email: 'primary_email',
       primaryEmail: 'primary_email',
       status: 'status',
@@ -139,11 +167,15 @@ const crud = makeCrudRoute({
       const advancedFilterTree = expandCreatedAtDayRules(consumeAdvancedFilterState(query), 'UTC')
       const filters: Record<string, unknown> = { kind: { $eq: 'company' } }
       if (query.id) filters.id = { $eq: query.id }
+      if (query.parentCompanyId) filters['company_hierarchy.parent_company_id'] = { $eq: query.parentCompanyId }
       if (query.search) {
         const matchingIds = ctx
-          ? await findMatchingEntityIdsBySearchTokensAcrossSources({
+          ? await resolveListSearchEntityIds({
               ctx,
               query: query.search,
+              listEntityType: E.customers.customer_entity,
+              listQuery: query,
+              advancedFilterTree,
               sources: [
                 {
                   entityType: E.customers.customer_entity,
@@ -184,7 +216,7 @@ const crud = makeCrudRoute({
               ],
             })
           : null
-        if (matchingIds !== null && matchingIds.length > 0) {
+        if (matchingIds !== null) {
           applyEntityIdRestriction(filters, matchingIds)
         } else {
           const searchPattern = buildIlikeTerm(query.search)
@@ -246,6 +278,7 @@ const crud = makeCrudRoute({
             if (typeof companyId === 'string' && companyId.length > 0) excludedIds.add(companyId)
           })
         } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
           logger.warn('exclusion lookup failed; falling back to base result set', { component: 'companies.list', err })
         }
       }
@@ -271,6 +304,7 @@ const crud = makeCrudRoute({
             if (typeof companyId === 'string' && companyId.length > 0) excludedIds.add(companyId)
           })
         } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
           logger.warn('exclusion lookup failed; falling back to base result set', { component: 'companies.list', err })
         }
       }
@@ -338,15 +372,7 @@ const crud = makeCrudRoute({
               join: { fromField: 'id', toField: 'entity_id' },
             },
           ],
-          joins: [
-            {
-              alias: 'tag_assignments',
-              table: 'customer_tag_assignments',
-              from: { field: 'id' },
-              to: { field: 'entity_id' },
-              type: 'left',
-            },
-          ],
+          joins: companyListJoins(),
         })
         applyEntityIdRestriction(filters, matchedIds)
       }
@@ -361,15 +387,7 @@ const crud = makeCrudRoute({
         join: { fromField: 'id', toField: 'entity_id' },
       },
     ],
-    joins: [
-      {
-        alias: 'tag_assignments',
-        table: 'customer_tag_assignments',
-        from: { field: 'id' },
-        to: { field: 'entity_id' },
-        type: 'left',
-      },
-    ],
+    joins: companyListJoins(),
     transformItem: (item) => {
       if (!item || typeof item !== 'object') return item
       const record = item as Record<string, unknown>
@@ -392,7 +410,7 @@ const crud = makeCrudRoute({
         const { translate } = await resolveTranslations()
         const scoped = withScopedPayload(raw ?? {}, ctx, translate)
         const { base, custom } = splitCustomFieldPayload(scoped)
-        const parsed = companyCreateSchema.parse(base)
+        const parsed = withExactAmounts(companyCreateSchema.parse(base), base, COMPANY_MONEY_FIELDS)
         return Object.keys(custom).length ? { ...parsed, customFields: custom } : parsed
       },
       response: ({ result }) => ({
@@ -406,10 +424,10 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const scoped = withScopedPayload(raw ?? {}, ctx, translate)
+        const scoped = withScopedPayload(raw ?? {}, ctx, translate, { maskOrganizationDenial: true })
         const normalized = normalizeCompanyProfilePayload(scoped, translate)
         const { base, custom } = splitCustomFieldPayload(normalized)
-        const parsed = companyUpdateSchema.parse(base)
+        const parsed = withExactAmounts(companyUpdateSchema.parse(base), base, COMPANY_MONEY_FIELDS)
         return Object.keys(custom).length ? { ...parsed, customFields: custom } : parsed
       },
       // Return the freshly-bumped updatedAt so inline-edit detail pages can refresh
@@ -482,9 +500,16 @@ const crud = makeCrudRoute({
         if (!item || typeof item !== 'object') return item
         const record = item as Record<string, unknown>
         const profile = typeof record.id === 'string' ? profilesByEntityId.get(record.id) : undefined
-        if (!profile) return item
+        if (!profile) {
+          return {
+            ...record,
+            created_by_user_id: record.created_by_user_id ?? null,
+            parent_company_id: null,
+          }
+        }
         return {
           ...record,
+          created_by_user_id: record.created_by_user_id ?? null,
           legal_name: profile.legalName ?? null,
           brand_name: profile.brandName ?? null,
           domain: profile.domain ?? null,
@@ -493,6 +518,7 @@ const crud = makeCrudRoute({
           size_bucket: profile.sizeBucket ?? null,
           annual_revenue: profile.annualRevenue ?? null,
           tax_id: profile.taxId ?? null,
+          parent_company_id: profile.parentCompanyId ?? null,
         }
       })
     },
@@ -509,6 +535,12 @@ const companyListItemSchema = z.object({
   display_name: z.string().optional(),
   description: z.string().nullable().optional(),
   owner_user_id: z.string().uuid().nullable().optional(),
+  created_by_user_id: z
+    .string()
+    .uuid()
+    .nullable()
+    .optional()
+    .describe('Read-only server-assigned creator attribution.'),
   primary_email: z.string().nullable().optional(),
   primary_phone: z.string().nullable().optional(),
   status: z.string().nullable().optional(),
@@ -523,7 +555,11 @@ const companyListItemSchema = z.object({
   tenant_id: z.string().uuid().nullable().optional(),
   created_at: z.string().nullable().optional(),
   tax_id: z.string().nullable().optional(),
+  parent_company_id: z.string().uuid().nullable().optional(),
+  is_active: z.boolean().nullable().optional(),
 })
+
+const parentCompanyErrorsDescription = 'An unknown parentCompanyId returns 404; a parent that would create a cycle, or a hierarchy change that cannot get the organization lock in time, returns 409 with code company_hierarchy_conflict.'
 
 const companyCreateResponseSchema = z.object({
   id: z.string().uuid().nullable(),
@@ -538,12 +574,12 @@ export const openApi = createCustomersCrudOpenApi({
   create: {
     schema: companyCreateSchema,
     responseSchema: companyCreateResponseSchema,
-    description: 'Creates a company record and associated profile data.',
+    description: `Creates a company record and associated profile data. ${parentCompanyErrorsDescription}`,
   },
   update: {
     schema: companyUpdateSchema,
     responseSchema: defaultOkResponseSchema,
-    description: 'Updates company profile fields, tags, or custom attributes.',
+    description: `Updates company profile fields, tags, or custom attributes. Send parentCompanyId as null to clear the parent. ${parentCompanyErrorsDescription}`,
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),
@@ -552,11 +588,16 @@ export const openApi = createCustomersCrudOpenApi({
     errors: [
       {
         status: 422,
-        description: 'Company has dependent records (people, deals, or direct staff); unlink or reassign before delete.',
+        description: 'Company has dependent records (people, deals, direct staff, or child companies). Unlink or reassign them before deletion.',
         schema: z.object({
           error: z.string(),
           code: z.literal('COMPANY_HAS_DEPENDENTS'),
         }),
+      },
+      {
+        status: 409,
+        description: 'Another hierarchy change in the organization did not finish in time. Retry the delete.',
+        schema: z.object({ error: z.string(), code: z.literal(COMPANY_HIERARCHY_CONFLICT_CODE) }),
       },
     ],
   },

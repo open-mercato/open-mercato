@@ -2,22 +2,25 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { Users, Handshake, Clock, History, Paperclip } from 'lucide-react'
+import { Users, GitBranch, Handshake, Clock, History, Paperclip, MapPin } from 'lucide-react'
 import type { SectionAction } from '@open-mercato/ui/backend/detail'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import { resolveInjectedIcon } from '@open-mercato/ui/backend/injection/resolveInjectedIcon'
 import { useDealsAccess } from './useDealsAccess'
+import { usePeopleAccess } from './usePeopleAccess'
 import { DetailTabRail } from './DetailTabRail'
 
-export const COMPANY_DETAIL_TAB_IDS = ['people', 'deals', 'activity-log', 'changelog', 'files'] as const
+export const COMPANY_DETAIL_TAB_IDS = ['people', 'hierarchy', 'deals', 'activity-log', 'changelog', 'files', 'addresses'] as const
 
 export type CompanyTabId =
   | 'people'
+  | 'hierarchy'
   | 'deals'
   | 'activity-log'
   | 'changelog'
   | 'files'
+  | 'addresses'
   | string
 
 type TabDef = {
@@ -47,7 +50,6 @@ export type CompanyDetailTabsProps = {
 const LEGACY_TAB_MAP: Record<string, CompanyTabId> = {
   notes: 'people',
   activities: 'activity-log',
-  addresses: 'people',
   tasks: 'people',
   dashboard: 'people',
   'dane-firmy': 'people',
@@ -81,14 +83,24 @@ function DefaultCompanyDetailTabs({
 }: CompanyDetailTabsProps) {
   const t = useT()
   const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
+  const { canViewPeople } = usePeopleAccess()
 
   const builtInTabs: TabDef[] = React.useMemo(
     () => [
+      ...(canViewPeople
+        ? [
+            {
+              id: 'people' as CompanyTabId,
+              label: t('customers.companies.detail.tabs.people', 'People'),
+              icon: <Users className="size-4" />,
+              count: formatTabCount(peopleCount),
+            },
+          ]
+        : []),
       {
-        id: 'people',
-        label: t('customers.companies.detail.tabs.people', 'People'),
-        icon: <Users className="size-4" />,
-        count: formatTabCount(peopleCount),
+        id: 'hierarchy',
+        label: t('customers.companies.detail.tabs.hierarchy', 'Hierarchy'),
+        icon: <GitBranch className="size-4" aria-hidden />,
       },
       ...(canViewDeals
         ? [
@@ -118,8 +130,13 @@ function DefaultCompanyDetailTabs({
         icon: <Paperclip className="size-4" />,
         count: formatTabCount(filesCount),
       },
+      {
+        id: 'addresses',
+        label: t('customers.companies.detail.tabs.addresses', 'Addresses'),
+        icon: <MapPin className="size-4" />,
+      },
     ],
-    [t, canViewDeals, peopleCount, dealsCount, activitiesCount, filesCount],
+    [t, canViewPeople, canViewDeals, peopleCount, dealsCount, activitiesCount, filesCount],
   )
 
   const allTabs: TabDef[] = React.useMemo(() => {

@@ -1,8 +1,12 @@
 import { BasicQueryEngine } from '../engine'
 import { SortDir } from '../types'
+import { EncryptionUnavailableError } from '../../encryption/encryptionUnavailableError'
 import { registerModules } from '../../i18n/server'
 import { clearSearchTokenPresenceCache } from '../../search/availability'
 import { clearEncryptedLikeFieldsCache, clearColumnExistsCache, columnExistsCacheSize } from '../engine'
+import { registerLoggerExtension, type LoggerExtensionRecord } from '../../logger'
+import { resetCiphertextLikeWarnCache } from '../ciphertext-search-warning'
+import { resolveSearchConfig } from '../../search/config'
 
 // The token-presence answer is cached process-wide (TTL); without clearing it,
 // probe-count assertions would observe hits from earlier tests in this file.
@@ -164,7 +168,7 @@ function createFakeKysely(overrides?: FakeData) {
         const localOps = this._ops
         if (localOps.table === 'information_schema.columns') {
           const infoRows = data['information_schema.columns']
-          if (!Array.isArray(infoRows)) return undefined
+          if (!Array.isArray(infoRows)) return extractEqValue(localOps.wheres, 'column_name') === 'tenant_id' ? { column_name: 'tenant_id' } : undefined
           const targetTable = extractEqValue(localOps.wheres, 'table_name')
           const targetColumn = extractEqValue(localOps.wheres, 'column_name')
           return infoRows.find((row: any) =>
@@ -1648,6 +1652,214 @@ describe('BasicQueryEngine like/ilike routing by column encryption', () => {
   })
 })
 
+describe('BasicQueryEngine untokenizable search term on encrypted columns (#11748, flag off)', () => {
+  // A term shorter than minTokenLength (`zx`) yields no token hashes. On a column the encryption
+  // map KNOWS is encrypted the ILIKE fallback runs against ciphertext, so the filter must compile
+  // to `false` (match nothing) rather than reach SQL as ILIKE or be dropped -- the list used to
+  // return every record. Plaintext columns keep the ILIKE fallback.
+  const { sql } = require('kysely')
+  const isSqlFalse = (where: unknown) =>
+    Array.isArray(where) && where.length === 1 && typeof where[0]?.toOperationNode === 'function'
+    && JSON.stringify(where[0].toOperationNode()) === JSON.stringify(sql`false`.toOperationNode())
+
+  const fakeDbWithTokens = () => createFakeKysely({
+    customer_entities: [],
+    users: [],
+    roles: [],
+    search_tokens: [{ one: 1 }],
+    'information_schema.tables': [{ table_name: 'search_tokens' }],
+    'information_schema.columns': [
+      { table_name: 'customer_entities', column_name: 'tenant_id' },
+      { table_name: 'customer_entities', column_name: 'display_name' },
+      { table_name: 'customer_entities', column_name: 'status' },
+      { table_name: 'roles', column_name: 'tenant_id' },
+      { table_name: 'users', column_name: 'email' },
+      { table_name: 'users', column_name: 'name' },
+      { table_name: 'users', column_name: 'role_id' },
+    ],
+  })
+
+  const baseWheres = (fakeDb: any, table: string): any[] =>
+    fakeDb._calls.find((b: any) => b._ops.table === table)?._ops.wheres ?? []
+
+  const ilikeOn = (wheres: any[], column: string, pattern: string) =>
+    wheres.some((w: any) => Array.isArray(w) && String(w[0]).includes(column) && w[1] === 'ilike' && w[2] === pattern)
+
+  const engineWith = (fakeDb: any, service?: { getEncryptedFieldNames: (entity: string) => Promise<string[]> }) =>
+    new BasicQueryEngine({} as any, () => fakeDb as any, service ? () => service as any : undefined)
+
+  test('a KNOWN-encrypted base column matches nothing instead of running ILIKE on ciphertext', async () => {
+    const fakeDb = fakeDbWithTokens()
+    const engine = engineWith(fakeDb, { getEncryptedFieldNames: async () => ['displayName'] })
+    const applySearchTokensSpy = jest.spyOn(engine as any, 'applySearchTokens')
+
+    await engine.query('customers:customer_entity', {
+      tenantId: 't1', fields: ['id'],
+      filters: { display_name: { $ilike: '%zx%' } },
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const wheres = baseWheres(fakeDb, 'customer_entities')
+    expect(applySearchTokensSpy).not.toHaveBeenCalled()
+    expect(wheres.some(isSqlFalse)).toBe(true)
+    expect(ilikeOn(wheres, 'display_name', '%zx%')).toBe(false)
+  })
+
+  test('a plaintext base column keeps the ILIKE fallback for a short term', async () => {
+    const fakeDb = fakeDbWithTokens()
+    const engine = engineWith(fakeDb, { getEncryptedFieldNames: async () => ['displayName'] })
+
+    await engine.query('customers:customer_entity', {
+      tenantId: 't1', fields: ['id'],
+      filters: { status: { $ilike: '%zx%' } },
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const wheres = baseWheres(fakeDb, 'customer_entities')
+    expect(wheres.some(isSqlFalse)).toBe(false)
+    expect(ilikeOn(wheres, 'status', '%zx%')).toBe(true)
+  })
+
+  test('an unknown encryption map keeps the legacy ILIKE fallback', async () => {
+    const fakeDb = fakeDbWithTokens()
+    const engine = engineWith(fakeDb)
+
+    await engine.query('customers:customer_entity', {
+      tenantId: 't1', fields: ['id'],
+      filters: { display_name: { $ilike: '%zx%' } },
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const wheres = baseWheres(fakeDb, 'customer_entities')
+    expect(wheres.some(isSqlFalse)).toBe(false)
+    expect(ilikeOn(wheres, 'display_name', '%zx%')).toBe(true)
+  })
+
+  test.each([
+    ['email', true],
+    ['name', false],
+  ] as const)('a joined %s column fails closed only when the joined map knows it is encrypted', async (column, failsClosed) => {
+    const fakeDb = fakeDbWithTokens()
+    const engine = engineWith(fakeDb, {
+      getEncryptedFieldNames: async (entity: string) => entity === 'auth:user' ? ['email'] : [],
+    })
+
+    await engine.query('auth:role', {
+      tenantId: 't1', fields: ['id'],
+      joins: [{
+        alias: 'member', table: 'users', entityId: 'auth:user',
+        from: { field: 'id' }, to: { field: 'role_id' },
+      }],
+      filters: { [`member.${column}`]: { $ilike: '%zx%' } },
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const allWheres = fakeDb._calls.flatMap((call: any) => call._ops.wheres)
+    expect(allWheres.some(isSqlFalse)).toBe(failsClosed)
+    expect(ilikeOn(allWheres, column, '%zx%')).toBe(!failsClosed)
+  })
+
+  test('an index-doc field known to be encrypted matches nothing for a short term', () => {
+    const engine = engineWith(fakeDbWithTokens())
+    const wheres: any[] = []
+    const q: any = { where: (...args: any[]) => { wheres.push(args); return q } }
+    const run = (knownEncrypted: boolean) => (engine as any).applyIndexDocFilter(q, {
+      entity: 'example:thing', field: 'title', op: 'ilike', value: '%zx%',
+      recordIdColumn: 'things.id', tenantId: 't1', organizationScope: null, withDeleted: false,
+      searchActive: true, searchConfig: resolveSearchConfig(), knownEncrypted,
+    })
+    run(false)
+    expect(wheres).toHaveLength(0)
+    run(true)
+    expect(wheres).toHaveLength(1)
+    expect(isSqlFalse(wheres[0])).toBe(true)
+  })
+})
+
+describe('BasicQueryEngine plaintext token-search narrowing (#5803, flag off)', () => {
+  // With OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS off (the #5383 default) every column stays on
+  // the token path, but a column the encryption map reports as PLAINTEXT gets the token EXISTS ANDed
+  // with a folded per-word containment predicate, so `2026-08` can no longer match `2026-01`.
+  const { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } = require('kysely')
+  const compiler = new Kysely({ dialect: {
+    createAdapter: () => new PostgresAdapter(), createDriver: () => new DummyDriver(),
+    createIntrospector: (db: unknown) => new PostgresIntrospector(db), createQueryCompiler: () => new PostgresQueryCompiler(),
+  } })
+
+  beforeEach(() => {
+    delete process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
+  })
+
+  const run = async (value: string, readEncryptedFieldNames: (...args: unknown[]) => Promise<string[]>) => {
+    const fakeDb = createFakeKysely({
+      customer_entities: [],
+      search_tokens: [{ one: 1 }],
+      'information_schema.tables': [{ table_name: 'search_tokens' }],
+      'information_schema.columns': [
+        { table_name: 'customer_entities', column_name: 'tenant_id' },
+        { table_name: 'customer_entities', column_name: 'display_name' },
+      ],
+    })
+    const engine = new BasicQueryEngine(
+      {} as any,
+      () => fakeDb as any,
+      () => ({ getEncryptedFieldNames: readEncryptedFieldNames }) as any,
+    )
+    const applySearchTokensSpy = jest.spyOn(engine as any, 'applySearchTokens')
+    await engine.query('customers:customer_entity', {
+      tenantId: 't1',
+      fields: ['id'],
+      filters: { display_name: { $ilike: value } },
+      page: { page: 1, pageSize: 10 },
+    })
+    const baseCall = fakeDb._calls.find((b: any) => b._ops.table === 'customer_entities')
+    const wheres: any[] = baseCall._ops.wheres
+    const containment = wheres
+      .filter((w) => Array.isArray(w) && w.length === 1 && typeof w[0]?.compile === 'function')
+      .map((w) => w[0].compile(compiler))
+      .filter((compiled: { sql: string }) => compiled.sql.includes('normalize('))
+    return { applySearchTokensSpy, wheres, containment }
+  }
+
+  test('a plaintext column keeps the token EXISTS and ANDs the folded containment', async () => {
+    const { applySearchTokensSpy, wheres, containment } = await run('%2026-08%', async () => ['primary_email'])
+    expect(applySearchTokensSpy).toHaveBeenCalled()
+    expect(wheres.some((w) => Array.isArray(w) && w[0] === 'exists')).toBe(true)
+    expect(containment).toHaveLength(1)
+    expect(containment[0].sql).toContain('normalize(("customer_entities"."display_name")::text, NFKD)')
+    expect(containment[0].sql).toMatch(/ ilike \$\d+$/)
+    expect(containment[0].parameters).toContain('%2026%08%')
+  })
+
+  test('multi-word terms stay word-order independent (TC-RESO-009)', async () => {
+    const { containment } = await run('%Warehouse 1757%', async () => [])
+    expect(containment).toHaveLength(1)
+    expect(containment[0].sql).toContain('ilike all (array[')
+    expect(containment[0].parameters).toEqual(expect.arrayContaining(['%warehouse%', '%1757%']))
+  })
+
+  test('an encrypted column keeps the token EXISTS alone', async () => {
+    const { applySearchTokensSpy, wheres, containment } = await run('%2026-08%', async () => ['displayName'])
+    expect(applySearchTokensSpy).toHaveBeenCalled()
+    expect(wheres.some((w) => Array.isArray(w) && w[0] === 'exists')).toBe(true)
+    expect(containment).toHaveLength(0)
+    expect(wheres.some((w) => Array.isArray(w) && w[1] === 'ilike')).toBe(false)
+  })
+
+  test('an unreadable encryption map keeps the legacy token-only predicate', async () => {
+    let likeNarrowingLookup = true
+    const { applySearchTokensSpy, containment } = await run('%2026-08%', async () => {
+      if (likeNarrowingLookup) {
+        likeNarrowingLookup = false
+        throw new Error('kms down')
+      }
+      return []
+    })
+    expect(applySearchTokensSpy).toHaveBeenCalled()
+    expect(containment).toHaveLength(0)
+  })
+})
+
 describe('module-scoped column-existence cache (#5605)', () => {
   const columnProbes = (fakeDb: any) =>
     fakeDb._calls.filter((b: any) => b._ops.table === 'information_schema.columns')
@@ -1704,7 +1916,7 @@ describe('module-scoped column-existence cache (#5605)', () => {
     // ('full' and 'count') within a single `.query()` call.
     const fakeDb = createFakeKysely({
       customer_entities: [],
-      'information_schema.columns': [],
+      'information_schema.columns': [{ table_name: 'customer_entities', column_name: 'organization_id' }],
     })
     const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
 
@@ -1729,7 +1941,7 @@ describe('module-scoped column-existence cache (#5605)', () => {
 
     const beforeMigration = createFakeKysely({
       customer_entities: [],
-      'information_schema.columns': [],
+      'information_schema.columns': [{ table_name: 'customer_entities', column_name: 'organization_id' }],
     })
     const queryOpts = { tenantId: 't1', fields: ['id'], page: { page: 1, pageSize: 10 } }
     await new BasicQueryEngine({} as any, () => beforeMigration as any).query('customers:customer_entity', queryOpts)
@@ -1769,7 +1981,7 @@ describe('module-scoped column-existence cache (#5605)', () => {
     process.env.OM_QUERY_COLUMN_EXISTS_CACHE_MAX_ENTRIES = '4'
     const fakeDb = createFakeKysely({
       customer_entities: [],
-      'information_schema.columns': [],
+      'information_schema.columns': [{ table_name: 'customer_entities', column_name: 'organization_id' }],
     })
     const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
 
@@ -1805,6 +2017,48 @@ describe('module-scoped column-existence cache (#5605)', () => {
 })
 
 describe('BasicQueryEngine encrypted-search response diagnostics', () => {
+  test.each([
+    ['$eq', '=', 'synthetic-name'],
+    ['$ne', '!=', 'synthetic-name'],
+    ['$in', 'in', ['synthetic-name']],
+    ['$nin', 'not in', ['synthetic-name']],
+  ] as const)('warns about encrypted %s without changing the SQL predicate', async (operator, sqlOperator, value) => {
+    resetCiphertextLikeWarnCache()
+    const records: LoggerExtensionRecord[] = []
+    const dispose = registerLoggerExtension({ emit: (record) => records.push(record) })
+    const fakeDb = createFakeKysely({
+      customer_entities: [],
+      search_tokens: [{ one: 1 }],
+      'information_schema.tables': [{ table_name: 'search_tokens' }],
+      'information_schema.columns': ['tenant_id', 'display_name', 'display_name_hash']
+        .map((column_name) => ({ table_name: 'customer_entities', column_name })),
+    })
+    const service = { getEncryptedFieldNames: async () => ['displayName'] }
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      () => fakeDb as unknown as ReturnType<NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>>,
+      () => service as unknown as ReturnType<NonNullable<ConstructorParameters<typeof BasicQueryEngine>[2]>>,
+    )
+    try {
+      const result = await engine.query('customers:customer_entity', {
+        tenantId: 'synthetic-tenant', fields: ['id'],
+        filters: { display_name: { [operator]: value }, display_name_hash: 'synthetic-hash' },
+      })
+
+      expect(fakeDb._calls.find((call) => call._ops.table === 'customer_entities')?._ops.wheres)
+        .toContainEqual(['customer_entities.display_name', sqlOperator, value])
+      expect(fakeDb._calls.some((call) => call._ops.table === 'search_tokens')).toBe(false)
+      expect(result.meta?.ciphertextSearchWarnings).toBeUndefined()
+      const warnings = records.filter(({ fields }) => fields.reason === 'equality-on-ciphertext')
+      expect(warnings.map(({ fields }) => fields)).toEqual([{
+        component: 'query', entity: 'customers:customer_entity', field: 'display_name',
+        reason: 'equality-on-ciphertext', hint: expect.stringContaining('deterministic hash column'),
+      }])
+    } finally {
+      dispose()
+    }
+  })
+
   test.each(['development', 'production'])('reports joined encrypted-field diagnostics only outside production (%s)', async (environment) => {
     const originalEnvironment = process.env.NODE_ENV
     process.env.NODE_ENV = environment
@@ -2024,6 +2278,60 @@ describe('BasicQueryEngine decrypt tenant binding (#5430)', () => {
     expect(baseCalls.some((call: any) => call._ops.orderBys?.length > 0)).toBe(true)
   })
 
+  test('answers EncryptionUnavailableError when the row key lookup is unavailable, never the stored row (D32)', async () => {
+    const fakeDb = createFakeKysely({
+      customer_entities: [{ id: '1', tenant_id: 'tenant-a', organization_id: 'org1', display_name: 'cipher-1' }],
+      'information_schema.columns': informationSchema,
+    })
+    const driverError = new Error('driver down')
+    const engine = new BasicQueryEngine(
+      {} as any,
+      () => fakeDb as any,
+      () => ({
+        isEnabled: () => true,
+        getEncryptedFieldNames: async () => ['display_name'],
+        decryptEntityPayload: async () => {
+          throw new EncryptionUnavailableError({ cause: driverError })
+        },
+      }),
+    )
+
+    const rejection = engine.query('customers:customer_entity', {
+      tenantId: 'tenant-a',
+      fields: ['id', 'display_name'],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    await expect(rejection).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(rejection).rejects.toMatchObject({ status: 503, cause: driverError })
+  })
+
+  test('keeps the stored row when the decrypt fails for another cause', async () => {
+    const fakeDb = createFakeKysely({
+      customer_entities: [{ id: '1', tenant_id: 'tenant-a', organization_id: 'org1', display_name: 'cipher-1' }],
+      'information_schema.columns': informationSchema,
+    })
+    const engine = new BasicQueryEngine(
+      {} as any,
+      () => fakeDb as any,
+      () => ({
+        isEnabled: () => true,
+        getEncryptedFieldNames: async () => ['display_name'],
+        decryptEntityPayload: async () => {
+          throw new Error('unexpected payload')
+        },
+      }),
+    )
+
+    const result = await engine.query('customers:customer_entity', {
+      tenantId: 'tenant-a',
+      fields: ['id', 'display_name'],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    expect((result.items[0] as any).display_name).toBe('cipher-1')
+  })
+
   test('an omitAutomaticTenantOrgScope query still decrypts by default', async () => {
     const { engine, decryptCalls } = setup([
       { id: '1', tenant_id: null, organization_id: null, display_name: 'cipher-1' },
@@ -2111,5 +2419,102 @@ describe('BasicQueryEngine decrypt tenant binding (#5430)', () => {
     expect(byId.get('1')).toBe('PLAINTEXT')
     expect(byId.get('2')).toBe('cipher-2')
     expect(byId.get('3')).toBe('cipher-3')
+  })
+})
+
+describe('BasicQueryEngine all-of caller compatibility (#7996)', () => {
+  test('the real query path dispatches JSONB role overlap and reuses its column metadata', async () => {
+    const fakeDb = createFakeKysely({
+      staff_team_members: [],
+      custom_field_defs: [],
+      'information_schema.columns': [
+        { table_name: 'staff_team_members', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'staff_team_members', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'staff_team_members', column_name: 'role_ids', data_type: 'jsonb' },
+      ],
+    })
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      (() => fakeDb) as unknown as NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>,
+    )
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await engine.query('staff:staff_team_member', {
+        tenantId: 'tenant-1', fields: ['id'], filters: { role_ids: { $overlap: ['role-1'] } },
+      })
+    }
+    const calls = fakeDb._calls as Array<{ _ops: { table: string; selects: unknown[]; wheres: unknown[][] } }>
+    const metadataCalls = calls.filter((call) => call._ops.table === 'information_schema.columns' && call._ops.selects.includes('data_type'))
+    expect(metadataCalls).toHaveLength(1)
+    const sqlNodes = calls.filter((call) => call._ops.table === 'staff_team_members')
+      .flatMap((call) => call._ops.wheres.flat())
+      .filter((value): value is { toOperationNode: () => unknown } => !!value && typeof value === 'object' && 'toOperationNode' in value)
+      .map((value) => JSON.stringify(value.toOperationNode())).join('\n')
+    expect(sqlNodes).toContain('?|')
+    expect(sqlNodes).not.toContain(' && ')
+    const metadataScope = metadataCalls[0]._ops.wheres.flat()
+      .filter((value): value is { toOperationNode: () => unknown } => !!value && typeof value === 'object' && 'toOperationNode' in value)
+      .map((value) => JSON.stringify(value.toOperationNode())).join('\n')
+    expect(metadataScope).toContain('to_regclass')
+  })
+
+  test('the real custom-field query path uses separate value-row EXISTS for each all-of member', async () => {
+    const fakeDb = createFakeKysely({
+      users: [],
+      custom_field_defs: [{ key: 'labels', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'select' }],
+      'information_schema.columns': [{ table_name: 'users', column_name: 'id' }, { table_name: 'users', column_name: 'tenant_id' }],
+    })
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      (() => fakeDb) as unknown as NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>,
+    )
+    const tracked = engine as unknown as {
+      applyCfValueExistsFilter: (builder: unknown, options: { key: string; op: string; value: unknown }) => unknown
+    }
+    const applyExists = jest.spyOn(tracked, 'applyCfValueExistsFilter')
+    await engine.query('auth:user', {
+      tenantId: 'tenant-1', fields: ['id'],
+      filters: { $and: [{ 'cf:labels': { $overlap: ['alpha'] } }, { 'cf:labels': { $overlap: ['beta'] } }] },
+    })
+    const values = applyExists.mock.calls.map((call) => call[1])
+    expect(values).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'labels', op: 'overlap', value: ['alpha'] }),
+      expect.objectContaining({ key: 'labels', op: 'overlap', value: ['beta'] }),
+    ]))
+  })
+})
+
+describe('BasicQueryEngine cf ne/nin value-set routing (#10168)', () => {
+  test.each([
+    ['ne', { 'cf:labels': { $ne: 'a' } }, 'a'],
+    ['nin', { 'cf:labels': { $nin: ['a', 'b'] } }, ['a', 'b']],
+    ['ne inside an OR group', { $or: [{ 'cf:labels': { $ne: 'a' } }, { 'cf:labels': { $eq: 'z' } }] }, 'a'],
+  ])('%s compiles to the value-set EXISTS on both the page and the count shape', async (_label, filters, value) => {
+    const fakeDb = createFakeKysely({
+      users: [],
+      custom_field_defs: [{ key: 'labels', entity_id: 'auth:user', is_active: true, config_json: '{"multi":true}', kind: 'select' }],
+      'information_schema.columns': [{ table_name: 'users', column_name: 'id' }, { table_name: 'users', column_name: 'tenant_id' }],
+    })
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      (() => fakeDb) as unknown as NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>,
+    )
+    const tracked = engine as unknown as {
+      buildCfValueExistsExpression: (eb: unknown, options: { key: string; op: string; value: unknown }) => unknown
+      applyColumnOp: (builder: unknown, column: unknown, op: string, value: unknown) => unknown
+      buildColumnOpExpression: (eb: unknown, column: unknown, op: string, value: unknown) => unknown
+    }
+    const existsSpy = jest.spyOn(tracked, 'buildCfValueExistsExpression')
+    const columnOpSpy = jest.spyOn(tracked, 'applyColumnOp')
+    const columnExpressionSpy = jest.spyOn(tracked, 'buildColumnOpExpression')
+    await engine.query('auth:user', { tenantId: 'tenant-1', fields: ['id', 'cf:labels'], filters })
+    const op = Array.isArray(value) ? 'nin' : 'ne'
+    const existsCalls = existsSpy.mock.calls.map((call) => call[1]).filter((options) => options.op === op)
+    expect(existsCalls).toHaveLength(2)
+    expect(existsCalls).toEqual([
+      expect.objectContaining({ key: 'labels', op, value }),
+      expect.objectContaining({ key: 'labels', op, value }),
+    ])
+    expect(columnOpSpy.mock.calls.filter((call) => call[2] === op)).toHaveLength(0)
+    expect(columnExpressionSpy.mock.calls.filter((call) => call[2] === op)).toHaveLength(0)
   })
 })
