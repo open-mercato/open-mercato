@@ -87,6 +87,8 @@ Then follow the next steps the CLI prints. They match the scripts in the app's `
 - `setup` only (apps from before `yarn setup` started Docker): `cp .env.example .env`, the declared keys, `docker compose up -d` (or start PostgreSQL, Redis and Meilisearch yourself), then `yarn setup`.
 - Neither: `cp .env.example .env`, the declared keys, `yarn install`, `yarn initialize` and `yarn dev`.
 
+In every case `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copied `.env`: on a fresh, empty database `yarn setup` or `yarn initialize` generates a key into `.env`. Keep that key — data encrypted with it is unreadable without it.
+
 To share your own app as a template, save it with [create-mercato-template](https://github.com/open-mercato/create-mercato-template): `prepare` builds a reviewed, code-only snapshot of one commit and `publish` pushes it as a one-commit GitHub template repository.
 
 `--app <name>` still imports `open-mercato/ready-app-<name>` at the tag of your CLI version. When that repository does not exist, the error points to app templates.
@@ -190,7 +192,7 @@ It makes no Docker calls and keeps your URLs. The containers on their own: `yarn
 The manual equivalent, against services you started yourself:
 
 ```bash
-cp .env.example .env   # then set DATABASE_URL, JWT_SECRET, REDIS_URL at minimum
+cp .env.example .env   # then set DATABASE_URL, JWT_SECRET, REDIS_URL at minimum; leave the empty key for init to fill
 yarn install
 yarn initialize        # generates modules, runs migrations, seeds data
 yarn dev
@@ -426,6 +428,18 @@ If an app adds a provider that loads scripts, frames, images, or browser connect
 ### Forcing a single locale
 
 Set the `OM_FORCE_LOCALE` env var to pin the whole app to one supported locale (e.g. `OM_FORCE_LOCALE=pl` for Polish). When set, cookie and `Accept-Language` detection are bypassed, the in-app language switcher is hidden, and the locale-change endpoint returns `409`. Leave it unset (the default) for normal per-user detection.
+
+### Serving only some locales
+
+Open Mercato ships `en`, `pl`, `es`, `de` and `ko`. To serve a subset, call `restrictLocales` at server bootstrap, next to `registerAppDictionaryLoader` (and `registerLocales`, if you add languages):
+
+```ts
+import { restrictLocales } from '@open-mercato/shared/lib/i18n/server'
+
+restrictLocales(['en', 'pl'])
+```
+
+The language switcher then offers only `en` and `pl`. A `locale` cookie or `Accept-Language` header asking for another locale is ignored, in pages and API responses alike, so detection falls back to the default locale (`en`); an `OM_FORCE_LOCALE` value outside the list is ignored too. The default locale is always served, even if you leave it out. The list is an allow-list over the shipped and registered locales: it composes with `registerLocales` in either order, and a tenant's own locale selection in Settings is still narrowed further per request. Each call replaces the previous list; codes that are not languages are ignored with a warning.
 
 ### Docker Compose variants
 

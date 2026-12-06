@@ -2,6 +2,7 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { mergeCallSettings } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
+import { resolveAllowRuntimeOverride } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import { AgentEvalCase, AgentEvalCaseRun, AgentEvalSuiteRun, AgentRun } from '../data/entities'
 import { evalRunCreateSchema } from '../data/validators'
 import { startEvalRunCommand } from '../commands/evalRuns'
@@ -298,5 +299,45 @@ describe('defineAgent modelSettings', () => {
       seed: 9,
       maxOutputTokens: 500,
     })
+  })
+})
+
+describe('defineAgent allowRuntimeOverride', () => {
+  const schema = z.object({ kind: z.literal('research'), data: z.unknown() })
+  const baseAgent = {
+    moduleId: 'eval_call_settings_tests',
+    label: 'Override agent',
+    description: 'Agent used by the runtime override tests.',
+    instructions: 'inform',
+    result: { kind: 'research' as const, schema },
+  }
+
+  it('forwards allowRuntimeOverride: false to the ai-assistant definition', () => {
+    const definition = defineAgent({ ...baseAgent, id: 'eval_call_settings.override_off', allowRuntimeOverride: false })
+    expect(definition.allowRuntimeOverride).toBe(false)
+    expect(resolveAllowRuntimeOverride(definition)).toBe(false)
+  })
+
+  it('forwards the deprecated allowRuntimeModelOverride alias', () => {
+    const definition = defineAgent({ ...baseAgent, id: 'eval_call_settings.alias_off', allowRuntimeModelOverride: false })
+    expect(definition.allowRuntimeModelOverride).toBe(false)
+    expect(resolveAllowRuntimeOverride(definition)).toBe(false)
+  })
+
+  it('lets the canonical flag win over the deprecated alias', () => {
+    const definition = defineAgent({
+      ...baseAgent,
+      id: 'eval_call_settings.canonical_wins',
+      allowRuntimeOverride: true,
+      allowRuntimeModelOverride: false,
+    })
+    expect(resolveAllowRuntimeOverride(definition)).toBe(true)
+  })
+
+  it('leaves both flags unset when the agent declares neither', () => {
+    const definition = defineAgent({ ...baseAgent, id: 'eval_call_settings.override_default' })
+    expect('allowRuntimeOverride' in definition).toBe(false)
+    expect('allowRuntimeModelOverride' in definition).toBe(false)
+    expect(resolveAllowRuntimeOverride(definition)).toBe(true)
   })
 })

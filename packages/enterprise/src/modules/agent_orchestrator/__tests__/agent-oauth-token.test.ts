@@ -1,6 +1,11 @@
+let mockVerificationTime = 0
+jest.mock('node:perf_hooks', () => ({ performance: { now: () => mockVerificationTime } }))
+
 import type { AwilixContainer } from 'awilix'
 import { hash } from 'bcryptjs'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
+import { findApiKeyBySecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
+import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { AgentDelegationGrant, AgentPrincipal } from '../data/entities'
 import {
   issueAgentToken,
@@ -147,6 +152,7 @@ function seedGrant(
 }
 
 describe('agent OAuth client-credentials token server (Wave 4 Phase 3)', () => {
+  beforeEach(() => { mockVerificationTime += 1000 })
   const prevSecret = process.env.JWT_SECRET
   beforeAll(() => {
     process.env.JWT_SECRET = 'test-jwt-secret-for-agent-oauth'
@@ -199,6 +205,27 @@ describe('agent OAuth client-credentials token server (Wave 4 Phase 3)', () => {
       requestedScope: 'deals:read orders:delete', // orders:delete is NOT granted
     })
     expect(result!.scope).toBe('deals:read')
+  })
+
+  it('verifies a rotated secret without comparing an older live secret first', async () => {
+    const em = createFakeEm()
+    const principal = await seedPrincipalWithSecret(em, {
+      tenantId: TENANT_A, organizationId: ORG_A, agentUserId: AGENT_USER_A,
+    })
+    seedGrant(em, principal)
+    const rotatedSecret = 'omk_98765432.rotated-client-secret'
+    em.__seed(ApiKey, {
+      name: `__agent_oauth_client__${principal.id}__`, createdBy: AGENT_USER_A,
+      organizationId: ORG_A, tenantId: TENANT_A, keyHash: await hash(rotatedSecret, 12),
+      keyPrefix: rotatedSecret.slice(0, 12), deletedAt: null, expiresAt: null,
+    })
+    await expect(issueAgentToken(createContainer(em), {
+      clientId: principal.id, clientSecret: rotatedSecret,
+    })).resolves.toMatchObject({ scope: 'deals:read' })
+    mockVerificationTime += 1000
+    await expect(issueAgentToken(createContainer(em), {
+      clientId: principal.id, clientSecret: CLIENT_SECRET,
+    })).resolves.toMatchObject({ scope: 'deals:read' })
   })
 
   it('returns null (→ 401) for an invalid client secret', async () => {
@@ -333,5 +360,35 @@ describe('agent OAuth client-credentials token server (Wave 4 Phase 3)', () => {
     })
     // The agent-audience token must NOT verify against the staff audience.
     expect(verifyJwt(result!.accessToken, { audience: 'staff' })).toBeNull()
+  })
+
+  it('isolates unknown-client OAuth dummy verification floods from unrelated API-key authentication', async () => {
+    const em = createFakeEm()
+    const apiKeySecret = 'omk_iso12345.deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef'
+    const apiKeyRow = em.__seed(ApiKey, {
+      name: 'unrelated-tenant-api-key',
+      createdBy: HUMAN,
+      organizationId: ORG_B,
+      tenantId: TENANT_B,
+      keyHash: await hash(apiKeySecret, 12),
+      keyPrefix: apiKeySecret.slice(0, 12),
+      deletedAt: null,
+      expiresAt: null,
+    })
+
+    // Saturate the public OAuth lane with unknown client ids (triggers dummy bcrypt compares).
+    const oauthOutcomes = await Promise.all(Array.from({ length: 10 }, (_, index) => (
+      issueAgentToken(createContainer(em), {
+        clientId: `99999999-9999-4999-8999-${String(index).padStart(12, '0')}`,
+        clientSecret: CLIENT_SECRET,
+      }).then(() => 'null').catch((error: unknown) => (
+        error instanceof ApiKeyVerificationRateLimitError ? 'rate_limited' : 'other'
+      ))
+    )))
+    expect(oauthOutcomes.filter((outcome) => outcome === 'rate_limited').length).toBeGreaterThanOrEqual(8)
+
+    // Unrelated valid API-key verification uses the isolated api_key lane and succeeds immediately.
+    const verifiedKey = await findApiKeyBySecret(em as unknown as Parameters<typeof findApiKeyBySecret>[0], apiKeySecret)
+    expect(verifiedKey).toBe(apiKeyRow)
   })
 })

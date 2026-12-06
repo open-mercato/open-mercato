@@ -1,0 +1,63 @@
+# Core module ownership inventory
+
+Baseline `1287562529c87655a9a013c17a8121a2085909a2` on November 30, 2026. Tracks #6733 under #10144.
+
+## Candidate inventory
+
+The scan covered 8,839 tracked TypeScript and TSX files under `packages/` and `apps/`, including create-app template mirrors. It parsed files containing `data/entities` and found 368 foreign-module import or re-export sites in 286 files, including 20 type-only sites. The rule follows relative paths and `@open-mercato/*/modules/*/data/entities` aliases, including literal dynamic imports and requires. Test and fixture directories, generated files and declarations were excluded. All candidate files parsed successfully.
+
+These are inventory counts. App and template mirrors are counted separately. Host-owned bootstrap, generic indexing, sanctioned integration extensions, and type-only imports need individual classification. The scan cannot detect every private-table query, computed import or untracked official module. The older audit used a different inventory method.
+
+| Data owner | Candidate sites | Data owner | Candidate sites |
+| --- | ---: | --- | ---: |
+| Auth | 74 | Directory | 51 |
+| Attachments | 37 | Entities | 24 |
+| Dictionaries | 24 | Catalog | 23 |
+| Customers | 21 | Sales | 13 |
+| Currencies | 12 | API Keys | 11 |
+| Communication Channels | 11 | Notifications | 10 |
+| Messages | 8 | Feature Toggles | 7 |
+| Integrations | 6 | Customer Accounts | 5 |
+| Data Sync | 5 | Audit Logs | 4 |
+| Promotions | 3 | Devices | 3 |
+| Planner | 3 | Business Rules | 3 |
+| Progress | 3 | Example | 2 |
+| Payment Gateways | 2 | Documents | 1 |
+| Configs | 1 | Scheduler | 1 |
+
+## Reviewed findings and implementation queue
+
+| Finding | Responsibility and current evidence | Next work |
+| --- | --- | --- |
+| B01 | Attachments + Akeneo. [Importer](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts#L2439) now delegates deletion to the attachment owner. The same file still reads Attachment directly at L2474. | Preserve owner-managed cleanup and migrate attachment lookup and reconciliation. |
+| B02 | Attachments + Messages. [Message attachment helpers](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/messages/lib/attachments.ts) and commands still import or manipulate attachment rows. The scanner found 11 import sites. | Move scoped assignment, copy and release into owner operations. Test visibility and post-commit cleanup. |
+| B03 | Attachments + Catalog. [Variant clone](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/catalog/commands/variants.ts#L622) still creates Attachment rows. The scanner found nine Catalog attachment import sites, including AI tool paths. | Use the same owner copy and metadata operations as Messages. Keep product and variant behavior. |
+| B04 | Attachments + Sync Excel. [Upload storage](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/sync_excel/lib/upload-storage.ts#L5) still imports Attachment/Partition and uses storage implementation. | Migrate import upload and read operations while retaining private partition behavior. |
+| B05 | Attachments + AI Assistant. [Tool pack](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/ai-assistant/src/modules/ai_assistant/ai-tools/attachments-pack.ts#L31), chat part loading and pending action rechecks still import Attachment. | Use owner-scoped reads and keep authorization, approval and recheck behavior. Coordinate with active attachment authorization work. |
+| B06 | Attachments + EUDR. [Subscriber](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/eudr/subscribers/recompute-completeness-on-attachment-created.ts#L75) still counts the private table via SQL, outside the import scan. | Reuse one attachment-owned scoped count for evidence commands and subscribers. |
+| B07 | Planner + Staff. [Leave commands](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/staff/commands/leave-requests.ts#L14) still import the Planner entity for approval and undo. | Move mutation and compensation to Planner without changing transaction ownership or event timing. Coordinate #9382. |
+| B08 | Payment Gateways + Checkout. [Checkout submit](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/checkout/src/modules/checkout/api/pay/%5Bslug%5D/submit/route.ts#L255) still reads the private GatewayTransaction on replay. | Use the existing gateway lookup and test same-scope idempotent response and wrong-scope refusal. |
+| B09 | Catalog + Akeneo. [Catalog importer](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts#L15) still owns foreign relation reconciliation. | Use a Catalog-owned relational write contract and test replay, deletions and rollback. |
+| D01 | Sales + Catalog. [Product commands](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/catalog/commands/products.ts#L50) and peer Catalog paths still have Sales entity imports after the Sales-absent pricing and route guards. | Revalidate remaining channel/tax reads under #2121 and coordinate the separate Catalog pricing ownership change in #11103. |
+| D02 | Catalog and Customers + Sales. [Sales documents](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/sales/commands/documents.ts#L65-L75), channel offers, price kinds and example seeds used foreign entities at the baseline. | Implement #2113 in this PR using owner-provided reads with the same scope, EntityManager, locking and undo. Audit any remaining aggregate SQL separately. |
+| D03 | Customers + Staff. [Timesheet projects](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/staff/commands/timesheets-projects.ts#L15) and enrichers still import CustomerEntity. | Use a scoped CRM snapshot/read boundary with the existing missing-peer behavior. |
+| D04 | Customers + Customer Accounts. [Ownership helper](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/customer_accounts/lib/customerEntityOwnership.ts#L69) and auto-link still resolve private CRM entities. | Reuse a CRM-owned scoped lookup for linking and keep existing account authorization checks. |
+| D05 | Customers + Sync Excel. [CRM adapter](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/sync_excel/lib/adapters/customers.ts#L16) still imports customer ORM models. | Use owner lookups for address matching and dedupe while keeping CRM-owned write commands. |
+| D06 | Business Rules and Customer Accounts + Workflows. #10540 moved named-rule evaluation to the owner. [Workflow seeds](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/workflows/lib/seeds.ts#L146) and [portal membership](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/workflows/lib/portal-task-access.ts#L125) still need review. | Move remaining seed and account lookups behind owner APIs. Keep the dependency decisions in #9678 and #9217 explicit. |
+| D07 | Integrations + Data Sync. [Mapping persistence](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/data_sync/lib/id-mapping.ts#L3) still imports the Integration-owned model. | Put persistence with its owner while preserving the DI contract and sync retry behavior. |
+| D08 | Integrations + Communication Channels. [Channel credentials](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/communication_channels/commands/connect-credential-channel.ts#L177) and OAuth callback retain peer imports. | Put credential-reference persistence with Integrations and keep optional-service startup work in #10277. |
+| D09 | Customers + Query Index. [Single](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/query_index/lib/indexer.ts#L94) and [batch](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/query_index/lib/batch.ts#L195) indexing still include CRM-specific table lookups. | Register a Customers-owned ownership/projection resolver and preserve scope for both indexing paths. |
+| D10 | Currencies and Dictionaries + Entities. [Definitions route](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/core/src/modules/entities/api/definitions.ts#L87) still dynamically imports both modules' entity classes. | Introduce owner validation for optional field kinds, keeping absent-module behavior. |
+| D11 | Customers and Example + app/template bridge. [App example sync](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/apps/mercato/src/modules/example_customers_sync/lib/sync.ts#L8) and template mirror still import peer entities. | Move snapshot reads to owners and keep both sample registries in sync. |
+| D12 | Integrations + Tillio and Progress + Search. [Operators](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/tillio/src/modules/tillio/lib/operators.ts#L7) and [search progress](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/search/src/modules/search/lib/reindex-progress.ts#L2) retain foreign entity imports. | Use owner-provided state and progress lookups. Keep optional fallback and avoid duplicating #10111. |
+| D13 | Integrations, Catalog and Entities + Akeneo. [Importer](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts#L14) and provider cleanup still use peer models. | Split mapping/config/import cleanup by data owner, with B01/B09 as separate changes. |
+| D14 | Auth, Directory and Entities + Shared. [Shared auth resolution](https://github.com/open-mercato/open-mercato/blob/1287562529c87655a9a013c17a8121a2085909a2/packages/shared/src/lib/auth/server.ts#L229), custom fields and the data engine still reference owner modules. | Supply host contracts through the existing composition boundary. Classify framework exceptions explicitly and preserve current authorization. |
+
+Start with the Attachments owner contract, then split consumer migrations so transaction and scope behavior can be reviewed independently. Keep owner-specific mutations with the owner and verify rollback, authorization and command undo before the dependent package moves. Treat app examples and intentional enterprise auth extensions as separate work items so they receive their own compatibility review. Track the shared UI dependency on CRM in #11097.
+
+## Workflows and merge order
+
+- #10129 has already merged and covers #9217 items 1–7. #10542 merged into the stack, and its named Business Rules, Record Locks and workflow authoring changes reached `main` via #10540. No additional merge is needed for those changes.
+- Item 8 of #9217 proposes removing `requires: ['business_rules']`. The extraction design in #9678 keeps that requirement for rule evaluation, validation, editor controls and seeds. The current requirement is covered by `module-requires-business-rules.test.ts`.
+- Approve #9678 after the publication and installer review findings are resolved, then update #9217 to retain the dependency if that design is accepted. If maintainers instead choose the optional model, amend the design and land a separate implementation for rule-free boot, CLI and seed behavior, editor/validation behavior, and optional versus required rules. No open PR covering that change was identified.
+- The prerequisite PR #11257 can move forward with Business Rules required. The generated Workflows registry now loads the validating registrar only when Workflows is enabled. Extraction still requires package-level validation and portable integration boundaries.

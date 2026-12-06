@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { resolveAttachmentMaxBytes } from '@open-mercato/core/modules/attachments/lib/upload-limits'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import {
@@ -55,6 +56,32 @@ type AkeneoMediaFile = {
   }
 }
 
+export type AkeneoMediaRevision = {
+  resource: string
+  etag: string | null
+  contentType: string | null
+}
+
+export type AkeneoMediaRejection = AkeneoMediaRevision & {
+  recheckContentType: boolean
+}
+
+type AkeneoMediaBinary = {
+  buffer: Buffer
+  contentType: string | null
+  contentLength: number | null
+  revision: AkeneoMediaRevision | null
+}
+
+type AkeneoMediaDownload = Omit<AkeneoMediaBinary, 'revision'> & {
+  fileName: string | null
+  code: string | null
+}
+
+export type AkeneoMediaDownloadWithRevision = AkeneoMediaDownload & {
+  revision?: AkeneoMediaRevision | null
+}
+
 export type AkeneoClientDeps = {
   lookupHost?: HostLookup
   allowPrivate?: boolean
@@ -74,7 +101,7 @@ export class UnsafeAkeneoUrlError extends Error {
 export class AkeneoResponseTooLargeError extends Error {
   public readonly limitBytes: number
 
-  constructor(limitBytes: number) {
+  constructor(limitBytes: number, readonly revision: AkeneoMediaRevision | null = null) {
     super(`Akeneo response exceeds the ${limitBytes} byte limit`)
     this.name = 'AkeneoResponseTooLargeError'
     this.limitBytes = limitBytes
@@ -140,6 +167,17 @@ function matchesAkeneoHostPattern(hostname: string, pattern: string): boolean {
   }
 
   return hostname === pattern
+}
+
+function isNativeAkeneoMediaCode(code: string): boolean {
+  const match = /^([a-f0-9])\/([a-f0-9])\/([a-f0-9])\/([a-f0-9])\/([a-f0-9]{40})_[A-Za-z0-9_.]+$/.exec(code)
+  if (!match) return false
+  const [, first, second, third, fourth, key] = match
+  return key.startsWith(first + second + third + fourth)
+}
+
+function isStrongMediaEtag(value: string | null): value is string {
+  return value !== null && /^"[\x21\x23-\x7e]{0,256}"$/.test(value)
 }
 
 export function validateAkeneoApiUrl(rawUrl: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -528,6 +566,7 @@ export function createAkeneoClient(credentialsInput: Record<string, unknown>, de
     init: RequestInit,
     defaultHeaders: Record<string, string>,
     readSuccess: (response: Response, signal: AbortSignal) => Promise<T>,
+    acceptNotModified = false,
     retried = false,
     rateLimitAttempts = 0,
   ): Promise<T> {
@@ -552,7 +591,7 @@ export function createAkeneoClient(credentialsInput: Record<string, unknown>, de
         discardAkeneoBody(response)
         return { kind: 'rate_limited', retryAfter: response.headers.get('retry-after') }
       }
-      if (!response.ok) {
+      if (!response.ok && !(acceptNotModified && response.status === 304)) {
         const body = await readAkeneoErrorText(response, signal)
         throw new Error(`Akeneo request failed (${response.status}): ${body}`)
       }
@@ -561,11 +600,11 @@ export function createAkeneoClient(credentialsInput: Record<string, unknown>, de
 
     if (outcome.kind === 'reauthenticate') {
       await ensureToken(true)
-      return sendAuthenticated(pathOrUrl, init, defaultHeaders, readSuccess, true, rateLimitAttempts)
+      return sendAuthenticated(pathOrUrl, init, defaultHeaders, readSuccess, acceptNotModified, true, rateLimitAttempts)
     }
     if (outcome.kind === 'rate_limited') {
       await sleep(clampAkeneoRetryAfterMs(outcome.retryAfter))
-      return sendAuthenticated(pathOrUrl, init, defaultHeaders, readSuccess, retried, rateLimitAttempts + 1)
+      return sendAuthenticated(pathOrUrl, init, defaultHeaders, readSuccess, acceptNotModified, retried, rateLimitAttempts + 1)
     }
     return outcome.value
   }
@@ -580,19 +619,43 @@ export function createAkeneoClient(credentialsInput: Record<string, unknown>, de
     })
   }
 
-  async function requestBinary(pathOrUrl: string, init: RequestInit = {}): Promise<{
-    buffer: Buffer
-    contentType: string | null
-    contentLength: number | null
-  }> {
-    return sendAuthenticated(pathOrUrl, init, {}, async (response, signal) => {
-      const buffer = await readAkeneoBody(response, { maxBytes: resolveAttachmentMaxBytes(), signal })
-      return {
-        buffer,
-        contentType: response.headers.get('content-type'),
-        contentLength: buffer.byteLength,
+  async function requestMediaBinary(
+    url: string,
+    resource: string,
+    immutable: boolean,
+    rejection: AkeneoMediaRejection | null,
+  ): Promise<AkeneoMediaBinary | null> {
+    const rejectedEtag = rejection?.etag ?? null
+    const conditional = isStrongMediaEtag(rejectedEtag) && !rejection?.recheckContentType
+    const init: RequestInit = conditional ? { headers: { 'if-none-match': rejectedEtag } } : {}
+    const result = await sendAuthenticated(url, init, {}, async (response, signal) => {
+      const etag = response.headers.get('etag')
+      if (response.status === 304) {
+        discardAkeneoBody(response)
+        return etag === rejectedEtag ? null : 'retry'
       }
-    })
+      const contentType = response.headers.get('content-type')
+      if (response.status === 200 && isStrongMediaEtag(etag) && etag === rejectedEtag && contentType === rejection?.contentType) {
+        discardAkeneoBody(response)
+        return null
+      }
+      const revision = immutable
+        ? { resource, etag: null, contentType }
+        : response.status === 200 && isStrongMediaEtag(etag) ? { resource, etag, contentType } : null
+      try {
+        const buffer = await readAkeneoBody(response, { maxBytes: resolveAttachmentMaxBytes(), signal })
+        return {
+          buffer,
+          contentType,
+          contentLength: buffer.byteLength,
+          revision,
+        }
+      } catch (error) {
+        if (!revision || !isAkeneoResponseTooLargeError(error)) throw error
+        throw new AkeneoResponseTooLargeError(error.limitBytes, revision)
+      }
+    }, conditional)
+    return result === 'retry' ? requestMediaBinary(url, resource, immutable, null) : result
   }
 
   function buildUrl(path: string, params: Record<string, string | number | boolean | undefined | null>): string {
@@ -824,35 +887,33 @@ export function createAkeneoClient(credentialsInput: Record<string, unknown>, de
     return mediaFileCache.get(code) ?? null
   }
 
-  async function downloadMediaFile(codeOrUrl: string): Promise<{
-    buffer: Buffer
-    contentType: string | null
-    contentLength: number | null
-    fileName: string | null
-    code: string | null
-  }> {
-    if (codeOrUrl.startsWith('http://') || codeOrUrl.startsWith('https://') || codeOrUrl.startsWith('/')) {
-      const binary = await requestBinary(codeOrUrl)
-      return {
-        ...binary,
-        fileName: null,
-        code: null,
-      }
+  async function downloadMediaFile(codeOrUrl: string, rejection: AkeneoMediaRejection | null): Promise<AkeneoMediaDownloadWithRevision | null>
+  async function downloadMediaFile(codeOrUrl: string): Promise<AkeneoMediaDownload>
+  async function downloadMediaFile(codeOrUrl: string, rejection?: AkeneoMediaRejection | null): Promise<AkeneoMediaDownloadWithRevision | null> {
+    const direct = codeOrUrl.startsWith('http://') || codeOrUrl.startsWith('https://') || codeOrUrl.startsWith('/')
+    const mediaFile = direct ? null : await getMediaFile(codeOrUrl)
+    if (!direct && !mediaFile) throw new Error(`Akeneo media file ${codeOrUrl} was not found`)
+    const canonicalPath = direct ? codeOrUrl : `/api/rest/v1/media-files/${encodeAkeneoPathParam(codeOrUrl)}/download`
+    const url = resolveAkeneoRequestUrl(mediaFile?._links?.download?.href || canonicalPath)
+    const fileName = typeof mediaFile?.original_filename === 'string' ? mediaFile.original_filename.trim() || null : null
+    const immutable = mediaFile?.code === codeOrUrl
+      && DEFAULT_ALLOWED_AKENEO_HOST_PATTERNS.some((pattern) => matchesAkeneoHostPattern(akeneoBaseUrl.hostname, pattern))
+      && isNativeAkeneoMediaCode(codeOrUrl)
+      && url === resolveAkeneoRequestUrl(canonicalPath)
+    const resource = createHash('sha256').update(JSON.stringify([
+      url, fileName, mediaFile?.mime_type, mediaFile?.size,
+    ])).digest('hex')
+    const matchingRejection = rejection?.resource === resource ? rejection : null
+    if (immutable && matchingRejection?.etag === null) return null
+    const binary = await requestMediaBinary(url, resource, immutable, matchingRejection)
+    if (!binary) return null
+    const { revision, ...download } = binary
+    const result = {
+      ...download,
+      fileName,
+      code: direct ? null : mediaFile?.code ?? codeOrUrl,
     }
-
-    const mediaFile = await getMediaFile(codeOrUrl)
-    if (!mediaFile) {
-      throw new Error(`Akeneo media file ${codeOrUrl} was not found`)
-    }
-    const downloadHref = mediaFile._links?.download?.href
-    const binary = await requestBinary(downloadHref || `/api/rest/v1/media-files/${encodeAkeneoPathParam(codeOrUrl)}/download`)
-    return {
-      ...binary,
-      fileName: typeof mediaFile.original_filename === 'string' && mediaFile.original_filename.trim().length > 0
-        ? mediaFile.original_filename.trim()
-        : null,
-      code: mediaFile.code ?? codeOrUrl,
-    }
+    return rejection === undefined ? result : { ...result, revision }
   }
 
   async function collectDiscoveryData(): Promise<{

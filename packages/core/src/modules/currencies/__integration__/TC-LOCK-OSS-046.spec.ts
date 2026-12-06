@@ -12,6 +12,8 @@ import {
   putWithLock,
 } from '@open-mercato/core/modules/core/__integration__/helpers/optimisticLockUi'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 /**
  * TC-LOCK-OSS-046 (negative / additive contract) — manual cases NEG-01..05.
  *

@@ -9,6 +9,7 @@ import {
   TERMS_NOT_YET_CREATED_LOCK_TOKEN,
   type CustomerGroupTermsDTO,
 } from '../CustomerGroupTermsSection'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/i18n/context'),
@@ -173,7 +174,8 @@ describe('CustomerGroupTermsSection optimistic locking', () => {
     renderSection(null, true)
     fireEvent.click(screen.getByRole('button', { name: 'Set terms for this group' }))
     const token = screen.getByTestId('terms-form').getAttribute('data-lock-token')
-    expect(token).toBe(TERMS_NOT_YET_CREATED_LOCK_TOKEN)
+    expect(token).toBe(OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION)
+    expect(TERMS_NOT_YET_CREATED_LOCK_TOKEN).toBe(OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION)
     expect(token).toBe('1970-01-01T00:00:00.000Z')
   })
 
