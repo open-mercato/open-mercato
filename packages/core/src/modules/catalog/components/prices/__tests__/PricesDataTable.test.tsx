@@ -72,6 +72,12 @@ jest.mock('next/link', () => ({
   default: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
 }))
 
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: jest.fn() }),
+  usePathname: () => '/backend/catalog/prices',
+  useSearchParams: () => new URLSearchParams(),
+}))
+
 const PERSON_ID = '55555555-5555-4555-8555-555555555555'
 const COMPANY_ID = '66666666-6666-4666-8666-666666666666'
 
