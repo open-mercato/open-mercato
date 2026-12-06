@@ -11,7 +11,7 @@ import { parseBooleanToken } from '../boolean'
 import { createLogger } from '../logger'
 import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { resolveTimeoutMs } from '../http/fetchWithTimeout'
-import { VaultKmsClient } from '@open-mercato/kms-driver-vault/client'
+import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-driver-vault/client'
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
 
 const logger = createLogger('shared').child({ component: 'kms' })
@@ -524,6 +524,17 @@ export function buildKmsBootBannerLines(mode: KmsMode, policy: EncryptionUnavail
       policyLine,
     ]
   }
+  if (mode === 'vault+env-fallback') {
+    const lines = [
+      header,
+      'Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.',
+    ]
+    if (policy === 'plaintext') {
+      lines.push('While Vault is unavailable, encrypted fields are stored without encryption (secrets are still refused). Set OM_ENCRYPTION_UNAVAILABLE_POLICY=reject to refuse those writes instead.')
+    }
+    lines.push(policyLine)
+    return lines
+  }
   return [header, policyLine]
 }
 
@@ -549,6 +560,95 @@ export function writeKmsBootBanner(kms: KmsService): void {
 export function resetKmsBootBannerForTests(): void {
   const state = globalThis as typeof globalThis & { [KMS_BOOT_BANNER_KEY]?: boolean }
   delete state[KMS_BOOT_BANNER_KEY]
+}
+
+const VAULT_CAPABILITY_CHECK_KEY = Symbol.for('@open-mercato/shared/kms-vault-capability-check')
+
+type VaultCapabilityCheckLogger = Pick<typeof logger, 'info' | 'warn'>
+
+type VaultCapabilityCheckClient = {
+  preflight(signal?: AbortSignal): Promise<VaultPreflightResult>
+  close(): void
+}
+
+export type VaultCapabilityCheckOptions = {
+  logger?: VaultCapabilityCheckLogger
+  createClient?: () => VaultCapabilityCheckClient
+}
+
+/**
+ * Whether the D58 capability check applies to this process configuration: encryption on, no
+ * selected KMS driver, Vault with its address and token, and an env fallback key (the
+ * `vault+env-fallback` mode). Never under `NODE_ENV=test`.
+ */
+export function shouldRunVaultCapabilityCheck(): boolean {
+  if (process.env.NODE_ENV === 'test') return false
+  if (!isTenantDataEncryptionEnabled()) return false
+  if (describeKmsDriverSelection().kind === 'driver') return false
+  return isVaultConfigured() && resolveDerivedKeySecret() !== null
+}
+
+/**
+ * Logs the result of the boot-time Vault capability check (`preflight()`). The line is a snapshot
+ * taken at boot and names variables and Vault checks only, never the address, token, path or key.
+ */
+export function logVaultCapabilityCheckResult(
+  result: VaultPreflightResult,
+  log: VaultCapabilityCheckLogger = logger,
+): void {
+  const snapshot = 'boot-time snapshot; not re-checked while the process runs'
+  if (result.ok) {
+    log.info('Vault capability check passed: the token can read and create tenant keys under VAULT_KV_PATH', { snapshot })
+    return
+  }
+  const fields = { snapshot, check: result.check, code: result.code, status: result.status }
+  if (result.code === 'unavailable' || result.code === 'closed' || result.code === 'misconfigured') {
+    log.warn('Vault capability check skipped: Vault unreachable. Run the manual token capability check from UPGRADE_NOTES.md (vault token capabilities).', fields)
+    return
+  }
+  if (result.check === 'capabilities') {
+    log.warn('Vault capability check failed: the token cannot read and create tenant keys under VAULT_KV_PATH. Encrypted writes for a tenant without a Vault key follow OM_ENCRYPTION_UNAVAILABLE_POLICY (503 under reject) until the token policy grants them.', {
+      ...fields,
+      missingCapabilities: result.missingCapabilities ?? [],
+    })
+    return
+  }
+  log.warn('Vault capability check failed: Vault rejected VAULT_TOKEN. No tenant key can be read or created until the token is fixed.', fields)
+}
+
+/**
+ * Starts the log-only Vault capability check (D58, D68) once per process. Meant for the web
+ * server's `instrumentation.ts` `register()`: it never awaits, never rejects and never touches the
+ * process KMS; it runs `preflight()` on its own Vault client and closes it afterwards. Returns the
+ * running check (for tests), or `null` when it does not apply or already started in this process.
+ */
+export function startVaultCapabilityCheck(options: VaultCapabilityCheckOptions = {}): Promise<void> | null {
+  const state = globalThis as typeof globalThis & { [VAULT_CAPABILITY_CHECK_KEY]?: boolean }
+  if (state[VAULT_CAPABILITY_CHECK_KEY]) return null
+  if (!shouldRunVaultCapabilityCheck()) return null
+  state[VAULT_CAPABILITY_CHECK_KEY] = true
+  const log = options.logger ?? logger
+  const run = async () => {
+    const client = options.createClient ? options.createClient() : new HashicorpVaultKmsService()
+    try {
+      logVaultCapabilityCheckResult(await client.preflight(), log)
+    } finally {
+      client.close()
+    }
+  }
+  return run().catch((err: unknown) => {
+    try {
+      log.warn('Vault capability check could not run', { err })
+    } catch {
+      return
+    }
+  })
+}
+
+/** Test seam for the once-per-process Vault capability check. */
+export function resetVaultCapabilityCheckForTests(): void {
+  const state = globalThis as typeof globalThis & { [VAULT_CAPABILITY_CHECK_KEY]?: boolean }
+  delete state[VAULT_CAPABILITY_CHECK_KEY]
 }
 
 export function createDerivedKeyKmsService(secret: string): KmsService {
