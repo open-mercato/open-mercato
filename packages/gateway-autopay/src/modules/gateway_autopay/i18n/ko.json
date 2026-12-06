@@ -27,6 +27,8 @@
   "gateway_autopay.optionalRequires.scheduler": "Autopay 결제 상태 예약 대사",
   "gateway_autopay.return.done": "You can close this window and return to the shop.",
   "gateway_autopay.return.doneTitle": "Payment status updated",
+  "gateway_autopay.return.temporarilyUnavailable": "지금은 이 결제를 확인할 수 없습니다. 잠시 후 다시 시도하거나 상점에서 결제 상태를 확인하세요.",
+  "gateway_autopay.return.temporarilyUnavailableTitle": "결제 상태를 일시적으로 확인할 수 없음",
   "gateway_autopay.return.unavailable": "We could not match this return to a payment. Go back to the shop to check the payment status.",
   "gateway_autopay.return.unavailableTitle": "Payment return not recognized",
   "gateway_autopay.tabs.settings": "Autopay settings",
