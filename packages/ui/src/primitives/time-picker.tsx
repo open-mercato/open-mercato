@@ -72,6 +72,30 @@ function formatSlotDisplay(value: string, format: TimeFormat): { main: string; s
   return { main: `${padTwo(hour12)}:${padTwo(parsed.minute)}`, suffix }
 }
 
+const TYPED_TIME_PATTERN = /^(\d{1,2})(?:[:.]?(\d{2}))?\s*(?:([ap])\.?m?\.?)?$/i
+
+/**
+ * Strictly parse a typed time into the canonical `HH:MM` 24h string, or `null` when the text is
+ * not a valid time. Unlike the lenient `parseTime`, out-of-range values are rejected rather than
+ * clamped. Accepts `14`, `1445`, `945`, `14:45`, `9.05`, and a 12h form with an `am`/`pm` suffix
+ * (`2:45 PM`, `2pm`, `12:05 a.m.`). Without a suffix the hour is read as 24h.
+ */
+function parseTypedTime(input: string): string | null {
+  const match = TYPED_TIME_PATTERN.exec(input.trim())
+  if (!match) return null
+  let hour = parseInt(match[1] ?? '', 10)
+  const minute = match[2] === undefined ? 0 : parseInt(match[2], 10)
+  const meridiem = match[3]?.toLowerCase()
+  if (minute > 59) return null
+  if (meridiem) {
+    if (hour < 1 || hour > 12) return null
+    hour = (hour % 12) + (meridiem === 'p' ? 12 : 0)
+  } else if (hour > 23) {
+    return null
+  }
+  return `${padTwo(hour)}:${padTwo(minute)}`
+}
+
 function generateSlots(startTime: string, endTime: string, intervalMinutes: number): string[] {
   const start = parseTime(startTime)
   const end = parseTime(endTime)
@@ -551,6 +575,13 @@ export type TimePickerProps = {
   headerIcon?: React.ReactNode
   headerTitle?: string
   headerPlaceholder?: string
+  /**
+   * Show a text field in the popover so a time can be typed (`1445`, `14:45`, `2:45 PM`) instead
+   * of picked from the slot list. Enter or leaving the field commits a valid time through the
+   * same path a slot click uses; an invalid entry leaves the current value untouched. Off by
+   * default.
+   */
+  allowTypedEntry?: boolean
   onClose?: () => void
 
   durations?: DurationOption[]
@@ -605,6 +636,88 @@ export type TimePickerProps = {
   'aria-label'?: string
 }
 
+function TimePickerTypedEntry({
+  value,
+  format,
+  disabled,
+  ariaLabel,
+  invalidMessage,
+  placeholder,
+  onCommit,
+}: {
+  value: TimePickerValue
+  format: TimeFormat
+  disabled: boolean
+  ariaLabel: string
+  invalidMessage: string
+  placeholder: string
+  onCommit: (next: string) => void
+}) {
+  const [draft, setDraft] = React.useState<string | null>(null)
+  const [invalid, setInvalid] = React.useState(false)
+  const messageId = React.useId()
+  const displayValue = React.useMemo(() => {
+    if (!value) return ''
+    const display = formatSlotDisplay(value, format)
+    return display.suffix ? `${display.main} ${display.suffix}` : display.main
+  }, [value, format])
+
+  const commit = (): boolean => {
+    if (draft === null) return true
+    const parsed = parseTypedTime(draft)
+    if (!parsed) {
+      setInvalid(true)
+      return false
+    }
+    onCommit(parsed)
+    setDraft(null)
+    setInvalid(false)
+    return true
+  }
+
+  return (
+    <div className="flex flex-col gap-1 border-b border-border px-4 py-2" data-slot="time-picker-typed-entry">
+      <input
+        type="text"
+        inputMode="text"
+        autoComplete="off"
+        value={draft ?? displayValue}
+        placeholder={placeholder}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        aria-invalid={invalid || undefined}
+        aria-describedby={invalid ? messageId : undefined}
+        onChange={(event) => {
+          setDraft(event.target.value)
+          setInvalid(false)
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || event.metaKey || event.ctrlKey) return
+          event.preventDefault()
+          commit()
+        }}
+        onBlur={() => {
+          if (!commit()) {
+            setDraft(null)
+            setInvalid(false)
+          }
+        }}
+        className={cn(
+          'h-9 w-full rounded-md border bg-background px-3 text-sm text-foreground',
+          'placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40',
+          'disabled:pointer-events-none disabled:opacity-60',
+          invalid ? 'border-status-error-border' : 'border-input',
+        )}
+      />
+      {invalid ? (
+        <p id={messageId} role="alert" className="text-xs text-status-error-text">
+          {invalidMessage}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
 function TimePickerCard({
   value,
   setValue,
@@ -612,6 +725,9 @@ function TimePickerCard({
   headerIcon,
   headerTitle,
   headerPlaceholder,
+  allowTypedEntry,
+  typedEntryAriaLabel,
+  typedEntryInvalidMessage,
   onClose,
   closeAriaLabel,
   format,
@@ -649,6 +765,9 @@ function TimePickerCard({
   headerIcon: React.ReactNode
   headerTitle: string | undefined
   headerPlaceholder: string
+  allowTypedEntry: boolean
+  typedEntryAriaLabel: string
+  typedEntryInvalidMessage: string
   onClose: (() => void) | undefined
   closeAriaLabel: string
   format: TimeFormat
@@ -769,6 +888,18 @@ function TimePickerCard({
             </button>
           ) : null}
         </div>
+      ) : null}
+
+      {allowTypedEntry ? (
+        <TimePickerTypedEntry
+          value={value}
+          format={format}
+          disabled={disabled}
+          ariaLabel={typedEntryAriaLabel}
+          invalidMessage={typedEntryInvalidMessage}
+          placeholder={headerPlaceholder}
+          onCommit={setValue}
+        />
       ) : null}
 
       {durationOptions && durationOptions.length > 0 ? (
@@ -930,6 +1061,7 @@ export function TimePicker({
   headerIcon,
   headerTitle,
   headerPlaceholder,
+  allowTypedEntry = false,
   onClose,
   durations,
   activeDuration: activeDurationProp,
@@ -973,6 +1105,11 @@ export function TimePicker({
   const resolvedApplyLabel = applyLabel ?? t('ui.timePicker.applyButton', 'Apply')
   const resolvedAriaLabel = ariaLabel ?? t('ui.timePicker.label', 'Time picker')
   const resolvedCloseAriaLabel = t('ui.timePicker.closeButton', 'Close')
+  const resolvedTypedEntryAriaLabel = t('ui.timePicker.typedEntryLabel', 'Type a time')
+  const resolvedTypedEntryInvalidMessage = t(
+    'ui.timePicker.typedEntryInvalid',
+    'Enter a time such as 14:45 or 2:45 PM',
+  )
   const resolvedDurationsAriaLabel = t('ui.timePicker.durationsRowLabel', 'Quick duration')
   const resolvedScrollLeftAriaLabel = t('ui.timePicker.scrollLeft', 'Scroll left')
   const resolvedScrollRightAriaLabel = t('ui.timePicker.scrollRight', 'Scroll right')
@@ -1039,6 +1176,9 @@ export function TimePicker({
         headerIcon={headerIcon}
         headerTitle={headerTitle}
         headerPlaceholder={resolvedHeaderPlaceholder}
+        allowTypedEntry={allowTypedEntry}
+        typedEntryAriaLabel={resolvedTypedEntryAriaLabel}
+        typedEntryInvalidMessage={resolvedTypedEntryInvalidMessage}
         onClose={onClose}
         closeAriaLabel={resolvedCloseAriaLabel}
         format={format}
