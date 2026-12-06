@@ -1560,7 +1560,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       expect((await renameResponse.json()).error).toContain('roles you cannot grant')
     })
 
-    test('PUT only re-checks the grant ceiling of stored actions, so an unrelated edit is not blocked by a stale endpoint', async () => {
+    test('PUT allows an unrelated edit of a rule with a stale endpoint outside the explicit exclusions', async () => {
       const rule = storedRule({
         successActions: [{ ...privilegedAction, config: { ...privilegedAction.config, endpoint: '/api/removed/endpoint' } }],
       })
@@ -1574,6 +1574,29 @@ describe('Business Rules API - /api/business_rules/rules', () => {
 
       expect(response.status).toBe(200)
       expect(mockAssertActorCanGrantRoles).toHaveBeenCalledTimes(1)
+    })
+
+    test.each(['/api/auth/login', '/api/business_rules/execute'])('PUT refuses to retain %s and allows disabling or removing the action', async (endpoint) => {
+      const excludedAction = {
+        ...privilegedAction,
+        config: { ...privilegedAction.config, endpoint, method: 'POST' },
+      }
+      const rule = storedRule({ enabled: true, successActions: [excludedAction] })
+      mockEm.findOne.mockImplementation(async (Entity: { name?: string }) => (Entity?.name === 'ApiKey' ? privilegedKey : rule))
+      mockEm.flush.mockResolvedValue(undefined)
+
+      const update = (changes: Record<string, unknown>) => PUT(new Request('http://localhost:3000/api/business_rules/rules', {
+        method: 'PUT',
+        body: JSON.stringify({ id: ruleId, ...changes }),
+      }))
+
+      const renameResponse = await update({ ruleName: 'Renamed rule' })
+      expect(renameResponse.status).toBe(400)
+      expect((await renameResponse.json()).error).toContain('selected OpenMercato endpoint is not available')
+      expect(mockEm.flush).not.toHaveBeenCalled()
+
+      expect((await update({ enabled: false, successActions: [excludedAction] })).status).toBe(200)
+      expect((await update({ successActions: [] })).status).toBe(200)
     })
 
     test('PUT records the saving user as the rule author', async () => {
