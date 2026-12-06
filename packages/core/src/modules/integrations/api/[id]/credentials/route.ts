@@ -260,18 +260,22 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
   } catch (error) {
     if (isCredentialsUndecryptableError(error)) {
       reportUndecryptableCredentials(error, integration.id, scope, { oncePerProcess: true })
-      storedCredentialsUnreadable = true
-      values = null
-      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
     } else if (isCredentialsSealedWhileDisabledError(error)) {
       reportSealedCredentials(integration.id, auth.tenantId)
-      storedCredentialsUnreadable = true
-      values = null
-      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
     } else if (isCredentialsEncryptionUnavailableError(error) || isEncryptionUnavailableError(error)) {
       return credentialsEncryptionUnavailableResponse()
     } else {
       throw error
+    }
+    storedCredentialsUnreadable = true
+    values = null
+    try {
+      updatedAt = await credentialsService.resolveUpdatedAt(integration.id, scope)
+    } catch (updatedAtError) {
+      if (isCredentialsEncryptionUnavailableError(updatedAtError) || isEncryptionUnavailableError(updatedAtError)) {
+        return credentialsEncryptionUnavailableResponse()
+      }
+      throw updatedAtError
     }
   }
 

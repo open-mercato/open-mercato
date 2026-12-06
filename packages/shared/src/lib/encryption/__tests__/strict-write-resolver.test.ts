@@ -368,6 +368,32 @@ describe('strict write resolver, Vault only', () => {
     },
   )
 
+  it('decides each tenant from its own lookup when one request reads two cold tenants on one KmsService (QA F1 review)', async () => {
+    configureVault({ fallback: false })
+    const refusedKey = Buffer.alloc(32, 11).toString('base64')
+    const servedKey = Buffer.alloc(32, 12).toString('base64')
+    globalThis.fetch = (async (input: string) => {
+      const url = String(input)
+      if (url.includes('tenant-refused-a')) return json(403, { errors: ['1 error occurred:\n\t* permission denied\n\n'] })
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      return json(200, { data: { data: { key: servedKey } } })
+    }) as typeof fetch
+    const refusedRow = { secret: encryptWithAesGcm('refused', refusedKey).value }
+    const servedRow = { secret: encryptWithAesGcm('served', servedKey).value }
+    const kms = createKmsService()
+    const [refused, served] = await Promise.all([
+      requestService({ kms }).decryptEntityPayload(ENTITY_ID, refusedRow, 'tenant-refused-a').catch((err: unknown) => err),
+      requestService({ kms }).decryptEntityPayload(ENTITY_ID, servedRow, 'tenant-served-b'),
+    ])
+    expect(isEncryptionUnavailableError(refused)).toBe(true)
+    expect(served.secret).toBe('served')
+    for (let read = 0; read < 2; read += 1) {
+      const next = await requestService().decryptEntityPayload(ENTITY_ID, refusedRow, 'tenant-refused-a').catch((err: unknown) => err)
+      expect(isEncryptionUnavailableError(next)).toBe(true)
+      expect((await requestService().decryptEntityPayload(ENTITY_ID, servedRow, 'tenant-served-b')).secret).toBe('served')
+    }
+  })
+
   it('reads the key again once the cooldown after a failed cold read has passed', async () => {
     configureVault({ fallback: false })
     process.env.VAULT_RECOVERY_COOLDOWN_MS = '30'

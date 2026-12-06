@@ -451,6 +451,16 @@ describe('integrations credentials route — key outage answer (QA N2)', () => {
     await expectOutageAnswer(response)
   })
 
+  it('GET answers the outage when the version read after an unreadable blob hits it', async () => {
+    resolveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'sealed-while-disabled'))
+    resolveUpdatedAtMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'no-dek'))
+    const response = await GET(
+      new Request('http://localhost/api/integrations/sync_akeneo/credentials'),
+      { params: { id: 'sync_akeneo' } },
+    )
+    await expectOutageAnswer(response)
+  })
+
   it('omits Retry-After when no remote key store is configured', async () => {
     delete process.env.VAULT_ADDR
     delete process.env.VAULT_TOKEN
