@@ -9,7 +9,8 @@ import type { FilterGroup } from '@open-mercato/shared/lib/query/advanced-filter
 const reportMoneyFields = new Set(['total_amount', 'totalAmount', 'currency_code', 'currencyCode'])
 
 export function isReportMoneyField(field: string): boolean {
-  return reportMoneyFields.has(field.trim().split('.').at(-1) ?? '')
+  const key = field.trim().split('.').at(-1) ?? ''
+  return reportMoneyFields.has(key.replace(/^cf[_:]/u, ''))
 }
 
 export function hasReportMoneySort(query: Record<string, unknown>): boolean {
@@ -27,6 +28,10 @@ function omitMoneyRules(group: FilterGroup): FilterGroup {
 }
 
 export function omitReportMoneyFilters(query: Record<string, unknown>): void {
+  for (const key of Object.keys(query)) {
+    if ((key.startsWith('cf_') || key.startsWith('cf:')) && isReportMoneyField(key)) delete query[key]
+  }
+
   const hasMoneyFilter = Object.entries(query).some(([key, value]) =>
     key.startsWith('filter[') && key.endsWith('[field]') && typeof value === 'string' && isReportMoneyField(value),
   )
