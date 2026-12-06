@@ -1117,6 +1117,10 @@ export function GET() {
       JSON.stringify({ customers: { people: { list: { title: 'People' } } } }),
     )
     touchFile(
+      path.join(tmpDir, 'node_modules', 'pkg', 'src', 'modules', 'customers', 'i18n', 'pl.json'),
+      JSON.stringify({ 'customers.credentials.token.label': 'Token dostępu' }),
+    )
+    touchFile(
       path.join(tmpDir, 'node_modules', 'pkg', 'src', 'modules', 'customers', 'translations.ts'),
       'export const translatableFields = {}\n',
     )
@@ -1143,6 +1147,11 @@ export function GET() {
 
     expect(output).toContain('@open-mercato/core/modules/customers/i18n/en.json')
     expect(output).toMatch(/['"]en['"]:/)
+
+    const appResult = await generateModuleRegistryApp({ resolver, quiet: true, outputGroups: ['i18n'] })
+    expect(appResult.errors).toEqual([])
+    const shard = fs.readFileSync(path.join(resolver.getOutputDir(), 'modules.i18n.pl.generated.ts'), 'utf8')
+    expect(shard).toContain('@open-mercato/core/modules/customers/i18n/pl.json')
   })
 })
 

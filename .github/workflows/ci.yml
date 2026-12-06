@@ -1187,6 +1187,9 @@ jobs:
       - name: Check i18n sync
         run: yarn tsx scripts/i18n-check-sync.ts
 
+      - name: Check i18n translation debt
+        run: yarn i18n:check-values --baseline --base-ref HEAD^1
+
       - name: Check i18n usage
         run: yarn i18n:check-usage
         continue-on-error: true

@@ -153,15 +153,19 @@ describe('communication_channels poll-now route', () => {
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
-  it('still refuses a disabled channel before the capability check', async () => {
-    findOneWithDecryptionMock.mockResolvedValue({
-      ...channel({ realtimePush: false }),
-      isActive: false,
-    })
+  it.each([
+    { isActive: false, status: 'disconnected', key: 'pollNowDisabled', code: 'channel_disabled' },
+    { isActive: true, status: 'requires_reauth', key: 'pollNowRequiresReauth', code: 'channel_requires_reauth' },
+    { isActive: true, status: 'disconnected', key: 'pollNowDisconnected', code: 'channel_disconnected' },
+  ])('translates the $code refusal before the capability check', async ({ isActive, status, key, code }) => {
+    findOneWithDecryptionMock.mockResolvedValue({ ...channel({ realtimePush: true }), isActive, status })
+    translateMock.mockReturnValueOnce('localized refusal')
 
     const response = await invoke()
 
     expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'localized refusal', code })
+    expect(translateMock).toHaveBeenCalledWith(`communication_channels.errors.${key}`, expect.any(String))
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 

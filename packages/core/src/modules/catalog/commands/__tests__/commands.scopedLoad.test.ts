@@ -1,6 +1,11 @@
 export {}
 
 const registerCommand = jest.fn()
+const captureDeletedTranslations = jest.fn().mockResolvedValue([])
+jest.mock('@open-mercato/core/helpers/localization/deletedTranslations', () => ({
+  captureDeletedTranslations: (...args: unknown[]) => captureDeletedTranslations(...args),
+  hasDeletedTranslationHooks: () => true,
+}))
 
 const TENANT_A = '33333333-3333-4333-8333-333333333333'
 const TENANT_B = '44444444-4444-4444-8444-444444444444'
@@ -49,7 +54,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn().mockResolvedValue({
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: (key: string, fallback?: string) => key === 'api.errors.notFound' ? 'Nie znaleziono' : fallback ?? key,
   }),
 }))
 
@@ -123,6 +128,9 @@ function buildEm() {
     remove: jest.fn(),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    begin: jest.fn(),
+    commit: jest.fn(),
+    rollback: jest.fn(),
     fork: jest.fn(),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
   }
@@ -149,6 +157,8 @@ function buildCtx(overrides: Record<string, unknown> = {}) {
 }
 
 type Handler = {
+  prepareSnapshotInsideTransaction?: boolean
+  buildLog: (args: unknown) => Promise<{ snapshotBefore: Record<string, unknown>; payload: unknown }>
   prepare?: (input: unknown, ctx: unknown) => Promise<Record<string, unknown> | undefined>
   execute: (input: unknown, ctx: unknown) => Promise<unknown>
 }
@@ -193,6 +203,49 @@ describe('catalog write commands load records inside the caller scope (#3825)', 
     jest.clearAllMocks()
     seenWheres.length = 0
     store = new Map()
+  })
+
+  it('returns a translated 404 when an offer disappears before the delete lock', async () => {
+    seed(TENANT_A, ORG_A)
+    const ctx = buildCtx()
+    const em = ctx.container.resolve('em') as ReturnType<typeof buildEm>
+    em.begin.mockImplementationOnce(async () => { store.set('CatalogOffer', []) })
+    const handler = loadCommand('catalog.offers.delete')
+    await expect(handler.execute({ id: OFFER_ID }, ctx)).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'Nie znaleziono' },
+    })
+    expect(captureDeletedTranslations).not.toHaveBeenCalled()
+    expect(em.remove).not.toHaveBeenCalled()
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
+
+  it('consumes offer translations only in the delete transaction and keeps them out of the public snapshot', async () => {
+    seed(TENANT_A, ORG_A)
+    const ctx = buildCtx()
+    const handler = loadCommand('catalog.offers.delete')
+    const input = { id: OFFER_ID }
+    await handler.prepare?.(input, ctx)
+    expect(captureDeletedTranslations).not.toHaveBeenCalled()
+    const em = ctx.container.resolve('em') as ReturnType<typeof buildEm>
+    const translations = [{ id: 'translation-1', translations: { pl: { title: 'Oferta' } } }]
+    captureDeletedTranslations.mockResolvedValueOnce(translations)
+    const beforeTransactionalWrite = jest.fn(async (transactionalEm: unknown, finalInput: unknown) => {
+      expect(transactionalEm).toBe(em)
+      expect(em.begin).toHaveBeenCalledTimes(1)
+      expect(em.remove).not.toHaveBeenCalled()
+      const snapshots = await handler.prepare?.(finalInput, { ...ctx, transactionalEm })
+      const log = await handler.buildLog({ snapshots, ctx })
+      expect(log.snapshotBefore).not.toHaveProperty('translations')
+      expect(log.payload).toMatchObject({ undo: { before: { translations } } })
+    })
+    expect(handler.prepareSnapshotInsideTransaction).toBe(true)
+    await handler.execute(input, { ...ctx, beforeTransactionalWrite })
+    expect(beforeTransactionalWrite).toHaveBeenCalledWith(em, input)
+    expect(captureDeletedTranslations).toHaveBeenCalledWith(em, { tenantId: TENANT_A, organizationId: ORG_A }, [
+      { entityType: 'catalog:catalog_offer', entityId: OFFER_ID },
+    ])
+    expect(em.remove.mock.invocationCallOrder[0]).toBeLessThan(em.commit.mock.invocationCallOrder[0])
   })
 
   it.each(COMMANDS)("%s treats another tenant's record as not found", async (commandId, id) => {

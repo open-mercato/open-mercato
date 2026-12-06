@@ -4,7 +4,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({ t: (_key: string, fallback: string) => fallback }),
+  resolveTranslations: jest.fn(async () => ({ t: (_key: string, fallback: string) => fallback })),
 }))
 
 jest.mock('../mutation-guards', () => {
@@ -27,6 +27,9 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import polish from '../../i18n/pl.json'
 import { sendAsUser } from '../send-as-user'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../queue'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -205,6 +208,20 @@ describe('sendAsUser: authorizing a different mailbox owner', () => {
   beforeEach(() => {
     mockFindOne.mockReset()
     enqueue.mockClear()
+  })
+
+  it.each([
+    { channels: [], status: 404, error: 'Nie znaleziono kanału' },
+    { channels: [channel], status: 403, error: 'Możesz wysyłać wiadomości tylko przez własne kanały.' },
+  ])('localizes the $status send-from error', async ({ channels, status, error }) => {
+    const translations = await resolveTranslations()
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({ ...translations, t: createTranslator(polish) })
+    const { container, commandBus } = makeContainer()
+    primeStore({ channels, conversations: [], mappings: [], links: [] })
+
+    await expect(sendAsUser(container, colleague, input)).resolves.toEqual({ ok: false, status, error })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
   })
 
   it('requires a policy and records the authorized employee as the message author', async () => {
