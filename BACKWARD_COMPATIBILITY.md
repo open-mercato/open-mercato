@@ -608,3 +608,7 @@ STABLE credentials service throws for a blob no key opens, not `{}`; a bridge wo
 ## 2026-12-03 — #11603
 
 STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
+
+## #6490
+
+FROZEN `section:customers.{companies,people}.detailHeader.avatar`: `data:CompanyOverview/PersonOverview`, `displayName:string`.
