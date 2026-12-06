@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test, request as playwrightRequest, type APIRequestContext } from '@playwright/test'
+import { expect, test as base, request as playwrightRequest, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import {
@@ -29,6 +29,39 @@ import {
 export const integrationMeta = {
   dependsOnModules: ['wms', 'catalog'],
 }
+
+type FixtureLifecycle = {
+  request: APIRequestContext
+  registerCleanup: (cleanup: () => Promise<void>) => () => Promise<void>
+}
+
+const test = base.extend<{ fixtureLifecycle: FixtureLifecycle }>({
+  fixtureLifecycle: async ({}, use) => {
+    const request = await playwrightRequest.newContext()
+    let cleanup: (() => Promise<void>) | null = null
+    let cleanupPromise: Promise<void> | null = null
+    const runCleanup = () => {
+      if (!cleanup) return Promise.resolve()
+      cleanupPromise ??= cleanup()
+      return cleanupPromise
+    }
+    try {
+      await use({
+        request,
+        registerCleanup: (callback) => {
+          cleanup = callback
+          return runCleanup
+        },
+      })
+    } finally {
+      try {
+        await runCleanup()
+      } finally {
+        await request.dispose()
+      }
+    }
+  },
+})
 
 /**
  * Receiving a line and completing its putaway task makes the ASN permanently
@@ -62,19 +95,18 @@ async function purgeReceivedAsnFixture(
 ): Promise<void> {
   const { asnId } = params
   let deletedViaApi = false
+  let deleteStatus: number | null = null
   try {
     const deleteResponse = await apiRequest(request, 'DELETE', `/api/wms/asns?id=${encodeURIComponent(asnId)}`, {
       token,
     })
+    deleteStatus = deleteResponse.status()
     deletedViaApi = deleteResponse.ok()
-    if (!deletedViaApi) {
-      expect(
-        deleteResponse.status(),
-        `Unexpected DELETE /api/wms/asns status for ${asnId}`,
-      ).toBe(409)
-    }
   } catch {
     deletedViaApi = false
+  }
+  if (deleteStatus !== null && !deletedViaApi) {
+    expect(deleteStatus, `Unexpected DELETE /api/wms/asns status for ${asnId}`).toBe(409)
   }
 
   if (!deletedViaApi) {
@@ -104,7 +136,8 @@ async function purgeReceivedAsnFixture(
  * Receive ASN line and complete putaway from backend queues.
  */
 test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
-  test('receives an ASN line and completes putaway from backend pages', async ({ page, request }) => {
+  test('receives an ASN line and completes putaway from backend pages', async ({ page, fixtureLifecycle }) => {
+    const request = fixtureLifecycle.request
     test.slow()
 
     const adminToken = await getAuthToken(request, 'admin')
@@ -141,6 +174,31 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
     const binCode = `BIN-${suffix}`
     const variantSku = `P2UI-V-${suffix}`
     const asnRef = `ASN-UI-${suffix}`
+
+    const cleanup = fixtureLifecycle.registerCleanup(async () => {
+      try {
+        if (asnId) {
+          await purgeReceivedAsnFixture(request, adminToken, { asnId })
+        }
+        if (profileId) {
+          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
+        }
+        if (binId) {
+          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', binId)
+        }
+        if (stagingId) {
+          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', stagingId)
+        }
+        if (warehouseId) {
+          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
+        }
+        if (productId) {
+          await deleteCatalogProductIfExists(request, adminToken, productId)
+        }
+      } finally {
+        await restoreAdminAcl()
+      }
+    })
 
     try {
       productId = await createProductFixture(request, adminToken, {
@@ -279,32 +337,15 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       expect(completeResponse.ok()).toBeTruthy()
       await expect(putawayDialog).toBeHidden({ timeout: 10_000 })
     } finally {
-      if (asnId) {
-        await purgeReceivedAsnFixture(request, adminToken, { asnId })
-      }
-      if (profileId) {
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
-      }
-      if (binId) {
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', binId)
-      }
-      if (stagingId) {
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', stagingId)
-      }
-      if (warehouseId) {
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
-      }
-      if (productId) {
-        await deleteCatalogProductIfExists(request, adminToken, productId)
-      }
-      await restoreAdminAcl()
+      await cleanup()
     }
   })
 
   test('blocks invalid submits with translated messages in Create ASN, Receive line, and Complete putaway (Polish)', async ({
     page,
-    request,
+    fixtureLifecycle,
   }) => {
+    const request = fixtureLifecycle.request
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
@@ -339,6 +380,31 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
     const variantSku = `P2I18N-V-${suffix}`
     const asnRef = `ASN-I18N-${suffix}`
     const postRequests: string[] = []
+
+    const cleanup = fixtureLifecycle.registerCleanup(async () => {
+      try {
+        if (asnId) {
+          await purgeReceivedAsnFixture(request, adminToken, { asnId })
+        }
+        if (profileId) {
+          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
+        }
+        if (binId) {
+          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', binId)
+        }
+        if (stagingId) {
+          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', stagingId)
+        }
+        if (warehouseId) {
+          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
+        }
+        if (productId) {
+          await deleteCatalogProductIfExists(request, adminToken, productId)
+        }
+      } finally {
+        await restoreAdminAcl()
+      }
+    })
 
     try {
       productId = await createProductFixture(request, adminToken, {
@@ -553,32 +619,15 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       expect(completeResponse.ok()).toBeTruthy()
       await expect(putawayDialog).toBeHidden({ timeout: 10_000 })
     } finally {
-      if (asnId) {
-        await purgeReceivedAsnFixture(request, adminToken, { asnId })
-      }
-      if (profileId) {
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
-      }
-      if (binId) {
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', binId)
-      }
-      if (stagingId) {
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', stagingId)
-      }
-      if (warehouseId) {
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
-      }
-      if (productId) {
-        await deleteCatalogProductIfExists(request, adminToken, productId)
-      }
-      await restoreAdminAcl()
+      await cleanup()
     }
   })
 
   test('shows translated validation errors for an empty Create ASN submission (German)', async ({
     page,
-    request,
+    fixtureLifecycle,
   }) => {
+    const request = fixtureLifecycle.request
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
@@ -592,6 +641,8 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
     )
 
     const postRequests: string[] = []
+
+    const cleanup = fixtureLifecycle.registerCleanup(restoreAdminAcl)
 
     try {
       await login(page, 'admin')
@@ -618,13 +669,15 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       await expect(createDialog.getByText(/Too small/)).toHaveCount(0)
       expect(postRequests.some((url) => url.includes('/api/wms/asns'))).toBe(false)
     } finally {
-      await restoreAdminAcl()
+      await cleanup()
     }
   })
 
   test('purgeReceivedAsnFixture cleans up a received ASN even through an already-closed request context', async ({
-    request,
+    request: bodyRequest,
+    fixtureLifecycle,
   }) => {
+    const request = fixtureLifecycle.request
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
@@ -653,6 +706,31 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
     let binId: string | null = null
     let profileId: string | null = null
     let asnId: string | null = null
+
+    const cleanup = fixtureLifecycle.registerCleanup(async () => {
+      try {
+        if (asnId) {
+          await purgeReceivedAsnFixture(request, adminToken, { asnId })
+        }
+        if (profileId) {
+          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
+        }
+        if (binId) {
+          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', binId)
+        }
+        if (stagingId) {
+          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', stagingId)
+        }
+        if (warehouseId) {
+          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
+        }
+        if (productId) {
+          await deleteCatalogProductIfExists(request, adminToken, productId)
+        }
+      } finally {
+        await restoreAdminAcl()
+      }
+    })
 
     try {
       productId = await createProductFixture(request, adminToken, {
@@ -765,10 +843,9 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       // has already closed, so the first call inside purgeReceivedAsnFixture throws
       // `Target page, context or browser has been closed` instead of returning a
       // response.
-      const closedContext = await playwrightRequest.newContext()
-      await closedContext.dispose()
+      await bodyRequest.dispose()
 
-      await purgeReceivedAsnFixture(closedContext, adminToken, { asnId: asnId! })
+      await purgeReceivedAsnFixture(bodyRequest, adminToken, { asnId: asnId! })
 
       const remainingAsns = await withClient((client) =>
         client.query<{ id: string }>('select id from wms_asns where id = $1', [asnId]),
@@ -796,25 +873,7 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
       // the now-redundant (and already-closed-context-proof) ASN cleanup.
       asnId = null
     } finally {
-      if (asnId) {
-        await purgeReceivedAsnFixture(request, adminToken, { asnId })
-      }
-      if (profileId) {
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
-      }
-      if (binId) {
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', binId)
-      }
-      if (stagingId) {
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', stagingId)
-      }
-      if (warehouseId) {
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
-      }
-      if (productId) {
-        await deleteCatalogProductIfExists(request, adminToken, productId)
-      }
-      await restoreAdminAcl()
+      await cleanup()
     }
   })
 })
