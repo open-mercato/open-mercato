@@ -11,9 +11,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
 }))
 
-import { describe, test, expect, jest, beforeEach } from '@jest/globals'
+import { describe, test, expect, jest, beforeEach, afterAll } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import * as stepHandler from '../step-handler'
 import { fireTimer, TimerError } from '../timer-handler'
 import { enqueueTimerJob } from '../activity-executor'
@@ -97,6 +98,7 @@ describe('WAIT_FOR_TIMER step', () => {
       persist: jest.fn(function persist(this: any) { return this }),
       persistAndFlush: jest.fn(),
       flush: jest.fn(),
+      nativeUpdate: jest.fn(async () => 1),
     } as any
 
     jest.clearAllMocks()
@@ -491,6 +493,130 @@ describe('WAIT_FOR_TIMER step', () => {
         undefined,
         expect.objectContaining({ tenantId, organizationId }),
       )
+    })
+  })
+
+  describe('workflows.instance.resumed bus emission (#7186)', () => {
+    afterAll(() => {
+      setGlobalEventBus({ emit: async () => {} })
+    })
+
+    test('firing a timer emits resumed exactly once with an identity-only payload', async () => {
+      const busEmit = jest.fn(async () => {})
+      setGlobalEventBus({ emit: busEmit as never })
+      const instance = makeInstance({ status: 'PAUSED' })
+      const stepInstance = {
+        id: 'step-instance-1',
+        workflowInstanceId: instanceId,
+        stepId: 'timer_step',
+        status: 'ACTIVE',
+        tenantId,
+        organizationId,
+      } as any
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(instance as any)
+        .mockResolvedValueOnce(makeDefinition({ duration: 'PT5M' }) as any)
+        .mockResolvedValueOnce(stepInstance)
+
+      await fireTimer(mockEm, mockContainer, {
+        instanceId,
+        stepInstanceId: stepInstance.id,
+        tenantId,
+        organizationId,
+      })
+
+      const resumed = busEmit.mock.calls.filter((call: unknown[]) => call[0] === 'workflows.instance.resumed')
+      expect(resumed).toHaveLength(1)
+      expect(resumed[0][1]).toEqual({
+        id: instanceId,
+        tenantId,
+        organizationId,
+        workflowId: 'timer-workflow',
+        version: 1,
+        status: 'RUNNING',
+        stepId: 'timer_step',
+      })
+    })
+
+    test('two deliveries of one timer: only the winning resume write drives the run and publishes resumed', async () => {
+      const busEmit = jest.fn(async () => {})
+      setGlobalEventBus({ emit: busEmit as never })
+      let row: Record<string, unknown> = { ...makeInstance({ status: 'PAUSED' }), waitVersion: 7 }
+      const definition = makeDefinition({ duration: 'PT5M' })
+      mockFindOneWithDecryption.mockImplementation((async (_em: unknown, entity: { name?: string }) => {
+        if (entity?.name === 'WorkflowInstance') return { ...row }
+        if (entity?.name === 'WorkflowDefinition') return definition
+        return { id: 'step-instance-1', stepId: 'timer_step', status: 'ACTIVE' }
+      }) as never)
+      ;(mockEm.nativeUpdate as jest.Mock).mockImplementation((async (_entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+        if (!Object.entries(where).every(([key, value]) => row[key] === value)) return 0
+        row = { ...row, status: data.status, waitVersion: (row.waitVersion as number) + 1 }
+        return 1
+      }) as never)
+
+      const fire = () => fireTimer(mockEm, mockContainer, { instanceId, stepInstanceId: 'step-instance-1', tenantId, organizationId })
+      await Promise.all([fire(), fire()])
+
+      expect(busEmit.mock.calls.filter((call: unknown[]) => call[0] === 'workflows.instance.resumed')).toHaveLength(1)
+      // The losing delivery writes nothing: the claim precedes the audit row
+      // and the step exit, so neither is recorded twice.
+      expect(mockLogWorkflowEvent.mock.calls.filter((call: unknown[]) => (call[1] as { eventType?: string }).eventType === 'TIMER_FIRED')).toHaveLength(1)
+      expect(mockExitStep).toHaveBeenCalledTimes(1)
+      expect(mockExecuteTransition).toHaveBeenCalledTimes(1)
+      expect(mockExecuteWorkflow).toHaveBeenCalledTimes(1)
+      expect(mockEm.nativeUpdate).toHaveBeenCalledWith(
+        expect.anything(),
+        { id: instanceId, tenantId, organizationId, status: 'PAUSED', currentStepId: 'timer_step', waitVersion: 7 },
+        expect.objectContaining({ status: 'RUNNING' }),
+      )
+    })
+
+    test('a delivery that loses the claim records no TIMER_FIRED and exits no step', async () => {
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(makeInstance({ status: 'PAUSED' }) as any)
+        .mockResolvedValueOnce(makeDefinition({ duration: 'PT5M' }) as any)
+      ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(0 as never)
+
+      await fireTimer(mockEm, mockContainer, { instanceId, stepInstanceId: 'step-instance-1', tenantId, organizationId })
+
+      expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+      expect(mockExitStep).not.toHaveBeenCalled()
+      expect(mockExecuteTransition).not.toHaveBeenCalled()
+      expect(mockExecuteWorkflow).not.toHaveBeenCalled()
+    })
+
+    test('a failure while recording the fire hands the wait back and publishes nothing', async () => {
+      const busEmit = jest.fn(async () => {})
+      setGlobalEventBus({ emit: busEmit as never })
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(makeInstance({ status: 'PAUSED' }) as any)
+        .mockResolvedValueOnce(makeDefinition({ duration: 'PT5M' }) as any)
+      mockLogWorkflowEvent.mockRejectedValueOnce(new Error('audit write failed'))
+
+      await expect(
+        fireTimer(mockEm, mockContainer, { instanceId, stepInstanceId: 'step-instance-1', tenantId, organizationId }),
+      ).rejects.toThrow('audit write failed')
+
+      expect(mockEm.nativeUpdate).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ id: instanceId, status: 'RUNNING' }),
+        expect.objectContaining({ status: 'PAUSED' }),
+      )
+      expect(busEmit.mock.calls.filter((call: unknown[]) => call[0] === 'workflows.instance.resumed')).toHaveLength(0)
+      expect(mockExecuteTransition).not.toHaveBeenCalled()
+    })
+
+    test('parking on a future timer emits paused exactly once', async () => {
+      const busEmit = jest.fn(async () => {})
+      setGlobalEventBus({ emit: busEmit as never })
+      const instance = makeInstance()
+      mockEm.findOne.mockResolvedValue(makeDefinition({ duration: 'PT5M' }) as WorkflowDefinition)
+      mockEm.create.mockReturnValue({ id: 'step-instance-1', stepId: 'timer_step', status: 'ACTIVE' } as any)
+
+      await stepHandler.executeStep(mockEm, instance, 'timer_step', { workflowContext: {} }, mockContainer)
+
+      expect(instance.status).toBe('PAUSED')
+      expect(busEmit.mock.calls.filter((call: unknown[]) => call[0] === 'workflows.instance.paused')).toHaveLength(1)
     })
   })
 })

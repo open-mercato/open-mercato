@@ -32,6 +32,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { WorkflowBusinessKeyHeldError, reopenWorkflowInstance } from '../../../../lib/business-key-ownership'
+import { observeInstanceWait, resolveInstanceNotPausedBody, resumeObservedInstanceWait } from '../../../../lib/instance-resume-claim'
 
 const logger = createLogger('workflows')
 
@@ -127,46 +128,60 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const editedContextDiff = computeContextDiff(instance.context, parsed.data.contextPatch)
     const now = new Date()
+    const previousInstanceStatus = instance.status
+    const observedWait = observeInstanceWait(instance)
 
-    const previousStatus = instance.status
+    const applyRerun = () =>
+      reopenWorkflowInstance(em, instance, {
+        reopen: () => {
+          if (parsed.data.contextPatch) {
+            instance.context = { ...(instance.context || {}), ...parsed.data.contextPatch }
+          }
+          // Leaving the failure queue is exactly the marker going away.
+          if (instance.metadata?.attention) {
+            instance.metadata = { ...instance.metadata, attention: null }
+          }
+          instance.pendingTransition = null
+          instance.currentStepId = parsed.data.stepId
+          instance.status = 'RUNNING'
+          instance.retryCount = (instance.retryCount || 0) + 1
+          instance.errorMessage = null
+          instance.errorDetails = null
+          instance.updatedAt = now
+        },
+        // Every rerun logs a workflow event — the terminal StepInstance is never
+        // touched, so the event log is what links the two attempts. It commits
+        // with the reopen, so the log never records a rerun that did not start.
+        audit: async (trx) => {
+          await logWorkflowEvent(trx, {
+            workflowInstanceId: instance.id,
+            eventType: WorkflowEventTypes.STEP_RERUN,
+            eventData: {
+              stepId: parsed.data.stepId,
+              editedContextDiff,
+              by: auth.sub,
+              supersededStepInstanceId: eligibility.supersededStepInstanceId,
+              previousStatus: previousInstanceStatus,
+            },
+            userId: auth.sub,
+            tenantId,
+            organizationId,
+          })
+        },
+      })
 
-    await reopenWorkflowInstance(em, instance, {
-      reopen: () => {
-        if (parsed.data.contextPatch) {
-          instance.context = { ...(instance.context || {}), ...parsed.data.contextPatch }
-        }
-        // Leaving the failure queue is exactly the marker going away.
-        if (instance.metadata?.attention) {
-          instance.metadata = { ...instance.metadata, attention: null }
-        }
-        instance.pendingTransition = null
-        instance.currentStepId = parsed.data.stepId
-        instance.status = 'RUNNING'
-        instance.retryCount = (instance.retryCount || 0) + 1
-        instance.errorMessage = null
-        instance.errorDetails = null
-        instance.updatedAt = now
-      },
-      // Every rerun logs a workflow event — the terminal StepInstance is never
-      // touched, so the event log is what links the two attempts. It commits
-      // with the reopen, so the log never records a rerun that did not start.
-      audit: async (trx) => {
-        await logWorkflowEvent(trx, {
-          workflowInstanceId: instance.id,
-          eventType: WorkflowEventTypes.STEP_RERUN,
-          eventData: {
-            stepId: parsed.data.stepId,
-            editedContextDiff,
-            by: auth.sub,
-            supersededStepInstanceId: eligibility.supersededStepInstanceId,
-            previousStatus,
-          },
-          userId: auth.sub,
-          tenantId,
-          organizationId,
-        })
-      },
-    })
+    // Two overlapping reruns of a PAUSED run both read the same snapshot, so
+    // leaving the wait is a claim taken BEFORE anything is written: only the
+    // winner applies the rerun, records it and publishes `resumed`. A FAILED
+    // run publishes nothing on its way back to RUNNING.
+    if (previousInstanceStatus === 'PAUSED') {
+      const resumed = await resumeObservedInstanceWait(em, instance, observedWait, applyRerun)
+      if (!resumed) {
+        return NextResponse.json(await resolveInstanceNotPausedBody(), { status: 409 })
+      }
+    } else {
+      await applyRerun()
+    }
 
     const { executeStep } = await import('../../../../lib/step-handler')
     await executeStep(
@@ -242,7 +257,7 @@ export const openApi = {
         { status: 404, description: 'Workflow instance not found', schema: z.object({ error: z.string() }) },
         {
           status: 409,
-          description: 'The step cannot be rerun (still parked, changed type, or the instance is not rerunnable), or another open run holds the instance\'s business key',
+          description: 'The step cannot be rerun (still parked, changed type, the instance is not rerunnable, or a concurrent request already resumed it), or another open run holds the instance\'s business key',
           schema: z.object({ error: z.string(), code: z.string(), holderInstanceId: z.string().uuid().nullable().optional() }),
         },
         { status: 500, description: 'Internal server error', schema: z.object({ error: z.string() }) },

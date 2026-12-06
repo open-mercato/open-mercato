@@ -236,13 +236,13 @@ function makeEm(task: Row) {
   })
 
   const flush = jest.fn(async () => undefined)
+  const nativeUpdate = jest.fn(async () => 1)
   const create = jest.fn((_entity: unknown, data: Row) => {
     const row = { ...data }
     events.push(row)
     return row
   })
   const persist = jest.fn(() => ({ flush }))
-  const nativeUpdate = jest.fn(async () => 1)
 
   return {
     em: { findOne, flush, create, persist, nativeUpdate } as unknown as EntityManager,
