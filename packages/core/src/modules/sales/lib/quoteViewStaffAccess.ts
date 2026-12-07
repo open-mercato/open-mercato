@@ -136,7 +136,7 @@ export function quoteViewDocumentVisitsWhere(
 }
 
 export function quoteViewStaffErrorResponse(err: unknown, translate: Translate, code: string): NextResponse {
-  if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+  if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status, headers: err.headers })
   if (err instanceof z.ZodError) {
     return NextResponse.json(
       { error: translate('sales.quote_views.errors.invalidQuery', 'Invalid query parameters.') },

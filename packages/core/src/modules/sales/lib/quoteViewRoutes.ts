@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { hashAuthToken } from '../../auth/lib/tokenHash'
@@ -22,6 +23,12 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 
 export function quoteViewJson(body: unknown, status = 200): NextResponse {
   return NextResponse.json(body, { status, headers: QUOTE_VIEW_NO_STORE_HEADERS })
+}
+
+export function quoteViewCrudErrorJson(err: CrudHttpError): NextResponse {
+  const headers = new Headers(err.headers)
+  for (const [name, value] of Object.entries(QUOTE_VIEW_NO_STORE_HEADERS)) headers.set(name, value)
+  return NextResponse.json(err.body, { status: err.status, headers })
 }
 
 export function quoteViewNoContent(): NextResponse {
