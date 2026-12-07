@@ -114,6 +114,7 @@ jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => {
 import { createCapturingKysely } from '../../lib/__tests__/helpers/capturingKysely'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { GET as listQuotes } from '@open-mercato/core/modules/sales/api/portal/quotes/route'
 import { GET as getQuote } from '@open-mercato/core/modules/sales/api/portal/quotes/[id]/route'
 import { POST as acceptQuote } from '@open-mercato/core/modules/sales/api/portal/quotes/[id]/accept/route'
@@ -330,6 +331,15 @@ describe('GET /api/sales/portal/quotes/[id]', () => {
     expect(body.viewTracking).toEqual({ mode: 'off', controllerName: '', privacyPolicyUrl: null, retentionDays: 90, objected: false })
     expect(queries[0].parameters).toContain(USER)
     expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith(USER, ['portal.quotes.accept'], { tenantId: TENANT, organizationId: ORG })
+  })
+
+  test('passes an encryption outage through as a retryable 503', async () => {
+    mockFindOne.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 20 }))
+    const response = await getQuote(getRequest(base), params)
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('20')
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    await expect(response.json()).resolves.toEqual(expect.objectContaining({ code: 'ENCRYPTION_UNAVAILABLE' }))
   })
 
   test('canAccept is false without portal.quotes.accept or for an expired quote', async () => {

@@ -78,7 +78,9 @@ export async function POST(req: Request, routeContext?: PortalQuoteRouteContext)
     return NextResponse.json({ orderId, orderNumber }, { headers: NO_STORE_HEADERS })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status, headers: NO_STORE_HEADERS })
+      const headers = new Headers(err.headers)
+      headers.set('Cache-Control', 'no-store')
+      return NextResponse.json(err.body, { status: err.status, headers })
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

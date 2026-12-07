@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
@@ -11,7 +12,7 @@ import {
   resolveQuoteViewClientIp,
   startRateLimitRules,
 } from '../../../../../lib/quoteViewRateLimits'
-import { quoteViewJson, readQuoteViewBody, rejectCrossSiteQuoteViewRequest } from '../../../../../lib/quoteViewRoutes'
+import { quoteViewCrudErrorJson, quoteViewJson, readQuoteViewBody, rejectCrossSiteQuoteViewRequest } from '../../../../../lib/quoteViewRoutes'
 import { recordQuoteVisitStart } from '../../../../../lib/quoteViewStart'
 import {
   findPortalQuote,
@@ -81,6 +82,7 @@ export async function POST(req: Request, routeContext?: PortalQuoteRouteContext)
       })
     })
   } catch (err) {
+    if (isCrudHttpError(err)) return quoteViewCrudErrorJson(err)
     logger.error('sales.portal_quotes.view_start_failed', { err })
     reportPortalQuoteFailure(err, 'sales.portal_quotes_view_start_failed')
     return quoteViewJson(

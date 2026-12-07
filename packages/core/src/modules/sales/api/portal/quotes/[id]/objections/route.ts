@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { withAdvisoryXactLock, AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
@@ -13,6 +14,7 @@ import {
 } from '../../../../../lib/quoteViewRateLimits'
 import {
   quoteViewChoiceNotSaved,
+  quoteViewCrudErrorJson,
   quoteViewNoContent,
   readQuoteViewBody,
   rejectCrossSiteQuoteViewRequest,
@@ -96,6 +98,7 @@ export async function POST(req: Request, routeContext?: PortalQuoteRouteContext)
       return quoteViewNoContent()
     })
   } catch (err) {
+    if (isCrudHttpError(err)) return quoteViewCrudErrorJson(err)
     logger.error('sales.portal_quotes.objection_failed', { err })
     reportPortalQuoteFailure(err, 'sales.portal_quotes_objection_failed')
     return quoteViewChoiceNotSaved(translate)
