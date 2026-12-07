@@ -1,11 +1,14 @@
 /** @jest-environment node */
 import { createHmac } from 'node:crypto'
 import { POST } from '@open-mercato/core/modules/shipping_carriers/api/webhook/[provider]/route'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getShippingAdapter } from '@open-mercato/core/modules/shipping_carriers/lib/adapter-registry'
 import { getShippingCarrierQueue } from '@open-mercato/core/modules/shipping_carriers/lib/queue'
-import { CredentialsEncryptionUnavailableError } from '@open-mercato/core/modules/integrations/lib/credentials-service'
+import {
+  createCredentialsService,
+  CredentialsEncryptionUnavailableError,
+} from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const mockResolve = jest.fn()
@@ -21,6 +24,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
+  findOneWithDecryption: jest.fn(),
 }))
 
 jest.mock('@open-mercato/core/modules/shipping_carriers/lib/adapter-registry', () => ({
@@ -339,6 +343,30 @@ describe('shipping carrier webhook route security', () => {
 
     expect(response.status).toBe(503)
     expect(response.headers.get('Retry-After')).toBe('30')
+    expect(verifyWebhook).not.toHaveBeenCalled()
+    expect(mockQueue.enqueue).not.toHaveBeenCalled()
+  })
+
+  it('answers 503 with Retry-After when the credentials row itself cannot be decrypted during a key outage (QA F3)', async () => {
+    const verifyWebhook = jest.fn()
+    ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook })
+    const credentialsService = createCredentialsService({} as never)
+    mockResolve.mockImplementation((token: string) => {
+      if (token === 'rateLimiterService') return mockRateLimiterService
+      if (token === 'em') return {}
+      if (token === 'integrationCredentialsService') return credentialsService
+      throw new Error(`Unexpected token: ${token}`)
+    })
+    ;(findOneWithDecryption as jest.Mock).mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 5 }))
+    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+      { id: 'shipment_1', organizationId: 'org_1', tenantId: 'tenant_1' },
+    ])
+
+    const response = await POST(createMockRequest('{"shipmentId":"ship_1"}'), { params: { provider: 'shippo' } })
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    expect(findOneWithDecryption).toHaveBeenCalled()
     expect(verifyWebhook).not.toHaveBeenCalled()
     expect(mockQueue.enqueue).not.toHaveBeenCalled()
   })
