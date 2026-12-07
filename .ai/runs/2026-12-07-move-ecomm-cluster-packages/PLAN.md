@@ -27,6 +27,7 @@
 | 5 | 5.1-review-fix | Keep the i18n debt budget of modules moved out of core | inline | done | pending |
 | 5 | 5.2-review-fix | Add earliest-removal=0.13.0 to the deprecated core re-exports | inline | done | pending |
 | 5 | 5.3-review-fix | Keep the moved backend pages under the structural DS lint rules | inline | done | pending |
+| 5 | 5.4-review-fix | Publish package previews for the six new packages | inline | done | pending |
 
 ## Goal
 
