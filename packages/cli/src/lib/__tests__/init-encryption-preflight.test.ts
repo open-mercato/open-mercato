@@ -68,6 +68,18 @@ describe('runInitEncryptionPreflight', () => {
     expect(result.lines.join('\n')).toContain('VAULT_TOKEN is missing')
   })
 
+  it('exits 78 for a missing token even when a fallback key is set (D69)', async () => {
+    const result = await runInitEncryptionPreflight({
+      env: { VAULT_ADDR: 'http://vault.test', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'fallback-secret' },
+      policy: 'reject',
+      prepareDriver: noDriver,
+      createVaultClient: vault({ ok: true }, false),
+    })
+    expect(result).toMatchObject({ status: 'abort', exitCode: 78 })
+    expect(result.lines.join('\n')).toContain('VAULT_TOKEN is missing')
+    expect(result.lines.join('\n')).not.toContain('fallback-secret')
+  })
+
   it('counts an env key and the non-production derived fallback as key sources', async () => {
     const createVaultClient = () => { throw new Error('[internal] Vault must not be called') }
     await expect(runInitEncryptionPreflight({ env: { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'k' }, policy: 'reject', prepareDriver: noDriver, createVaultClient }))
