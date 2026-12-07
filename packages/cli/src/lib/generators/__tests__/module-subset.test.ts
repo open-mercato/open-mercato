@@ -1307,6 +1307,8 @@ export default async function handle(): Promise<void> {}
     })
 
     for (const unsafeSource of [
+      `const startCommand = { command: 'start', run() {} }\nexport default [startCommand].map(async (command) => ({ ...command }))\n`,
+      `const startCommand = { command: 'start', run() {} }\nexport default [startCommand].map(function* (command) { return command })\n`,
       `const startCommand = { command: 'start', run() {} }\nexport default [startCommand].map((command) => ({ ...command, command: 'other' }))\n`,
       `const key = 'command'\nconst startCommand = { command: 'start', run() {} }\nexport default [startCommand].map((command) => ({ ...command, [key]: 'other' }))\n`,
       `const startCommand = { command: 'start', run() {} }\nexport default [startCommand].filter((command) => command.command !== 'start')\n`,

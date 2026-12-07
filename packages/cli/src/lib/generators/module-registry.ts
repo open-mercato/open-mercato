@@ -3539,6 +3539,8 @@ function sourceDeclaresCliCommand(filePath: string, commandName: string): boolea
       return callbackPreservesCommand(initializer, nextSeen)
     }
     if (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback)) return false
+    if (callback.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)) return false
+    if (ts.isFunctionExpression(callback) && callback.asteriskToken) return false
     const firstParam = callback.parameters[0]
     if (!firstParam || !ts.isIdentifier(firstParam.name)) return false
     const paramName = firstParam.name.text
