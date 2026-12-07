@@ -19,6 +19,7 @@ const enqueueMock = jest.fn()
 const validateRouteMutationGuardMock = jest.fn()
 const afterSuccessMock = jest.fn()
 const reportErrorMock = jest.fn()
+const warnMock = jest.fn()
 const translateMock = jest.fn((key: string, fallback?: string) => fallback ?? key)
 
 class ChannelAccessDeniedErrorMock extends Error {}
@@ -65,6 +66,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (key: string, fallback?: string) => translateMock(key, fallback),
   }),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({ child: () => ({ warn: warnMock }) }),
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -147,6 +152,10 @@ describe('communication_channels poll-now route', () => {
     expect(reportErrorMock).toHaveBeenCalledWith(dictionaryError, {
       module: 'communication_channels',
       code: 'communication_channels.poll_refusal_translation_failed',
+    })
+    expect(warnMock).toHaveBeenCalledWith('Failed to report poll refusal translation error', {
+      code: 'communication_channels.poll_refusal_telemetry_failed',
+      refusalCode: 'channel_disabled',
     })
     expect(enqueueMock).not.toHaveBeenCalled()
   })

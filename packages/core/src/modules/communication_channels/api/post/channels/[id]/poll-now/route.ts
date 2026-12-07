@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -13,6 +14,8 @@ import { isHubPolledChannel } from '../../../../../lib/polling-eligibility'
 import type { PollChannelJobPayload } from '../../../../../workers/poll-channel'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 import { tryAcquirePollLease, type PollLeaseStore } from '../../../../../lib/poll-lease'
+
+const logger = createLogger('communication_channels').child({ component: 'poll-now' })
 
 type RbacServiceLike = {
   loadAcl: (
@@ -48,7 +51,10 @@ async function pollRefusal(key: string, fallback: string, code: string): Promise
         code: 'communication_channels.poll_refusal_translation_failed',
       })
     } catch {
-      // A telemetry failure must preserve the poll refusal.
+      logger.warn('Failed to report poll refusal translation error', {
+        code: 'communication_channels.poll_refusal_telemetry_failed',
+        refusalCode: code,
+      })
     }
   }
   return NextResponse.json({ error, code }, { status: 409 })
