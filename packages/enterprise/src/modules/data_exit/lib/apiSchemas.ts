@@ -48,6 +48,14 @@ export const dataExitRunSchema = z.object({
   progressJobId: z.string().nullable(),
   totals: dataExitTotalsSchema,
   estimate: z.unknown().nullable(),
+  subjectSummary: z
+    .object({
+      count: z.number(),
+      maskedLabels: z.array(z.string()),
+      identifierKinds: z.array(z.string()),
+    })
+    .nullable()
+    .optional(),
   attempt: z.number(),
   lastHeartbeatAt: z.string().nullable(),
   errorCode: z.string().nullable(),

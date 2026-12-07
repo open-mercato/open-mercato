@@ -4,6 +4,21 @@ import { isAbandonedRun, isResumable } from './runStore'
 const iso = (value: Date | null | undefined) => (value ? value.toISOString() : null)
 
 export function serializeRun(run: DataExitRun, now: Date = new Date()) {
+  const subjectSummary =
+    run.kind === 'subject' && run.subjectRequest && typeof run.subjectRequest === 'object'
+      ? {
+          count: Array.isArray(run.subjectRequest.subjects) ? run.subjectRequest.subjects.length : 0,
+          maskedLabels: Array.isArray(run.subjectRequest.subjects)
+            ? run.subjectRequest.subjects
+                .map((entry) => entry.maskedLabel)
+                .filter((label): label is string => typeof label === 'string' && label.length > 0)
+            : [],
+          identifierKinds: Array.isArray(run.subjectRequest.identifiers)
+            ? Array.from(new Set(run.subjectRequest.identifiers.map((entry) => entry.kind))).sort()
+            : [],
+        }
+      : null
+
   return {
     id: run.id,
     tenantId: run.tenantId,
@@ -25,6 +40,7 @@ export function serializeRun(run: DataExitRun, now: Date = new Date()) {
     progressJobId: run.progressJobId ?? null,
     totals: run.totals ?? { records: 0, files: 0, bytes: 0, parts: 0 },
     estimate: run.estimate ?? null,
+    subjectSummary,
     attempt: run.attempt,
     lastHeartbeatAt: iso(run.lastHeartbeatAt),
     errorCode: run.errorCode ?? null,

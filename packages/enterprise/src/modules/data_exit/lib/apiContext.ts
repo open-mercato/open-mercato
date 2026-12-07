@@ -5,6 +5,7 @@ import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/a
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { DataExitRun } from '../data/entities'
 import {
@@ -206,11 +207,17 @@ export async function authorizeSubjectScope(
 
 export async function loadAccessibleRun(ctx: DataExitRequestContext, runId: string): Promise<DataExitRun | null> {
   if (!ctx.access.isSuperAdmin && !ctx.access.tenantId) return null
-  const run = await ctx.em.findOne(DataExitRun, {
-    id: runId,
-    deletedAt: null,
-    ...(!ctx.access.isSuperAdmin && ctx.access.tenantId && { tenantId: ctx.access.tenantId }),
-  })
+  const run = await findOneWithDecryption(
+    ctx.em,
+    DataExitRun,
+    {
+      id: runId,
+      deletedAt: null,
+      ...(!ctx.access.isSuperAdmin && ctx.access.tenantId && { tenantId: ctx.access.tenantId }),
+    },
+    undefined,
+    { tenantId: ctx.access.tenantId ?? undefined },
+  )
   if (!run) return null
   const scope = { tenantId: run.tenantId, organizationId: run.organizationId ?? null }
   return await hasScopeFeatures(ctx, scope, ['data_exit.view']) ? run : null
@@ -221,6 +228,13 @@ export async function authorizeRunAction(
   run: DataExitRun,
   action: 'cancel' | 'resume' = 'cancel',
 ): Promise<boolean> {
+  if (run.kind === 'subject') {
+    return hasScopeFeatures(
+      ctx,
+      { tenantId: run.tenantId, organizationId: run.organizationId ?? null },
+      ['data_exit.subject_export'],
+    )
+  }
   const features = [run.organizationId ? 'data_exit.export_organization' : 'data_exit.export_tenant']
   if (action === 'resume' && run.mode === 'plain') features.push('data_exit.export_plain')
   return hasScopeFeatures(ctx, { tenantId: run.tenantId, organizationId: run.organizationId ?? null }, features)
