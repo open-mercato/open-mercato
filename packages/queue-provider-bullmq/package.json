@@ -1,0 +1,54 @@
+{
+  "name": "@open-mercato/queue-provider-bullmq",
+  "version": "0.11.0",
+  "description": "Default BullMQ queue provider for Open Mercato",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node watch.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.4.0",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/queue-provider-bullmq"
+  },
+  "dependencies": {
+    "@open-mercato/queue-provider-kit": "workspace:*",
+    "@open-mercato/shared": "workspace:*"
+  },
+  "openMercato": {
+    "queueDriver": {
+      "contractVersion": 1,
+      "edition": "oss"
+    }
+  },
+  "peerDependencies": {
+    "bullmq": "^5.72.0 || ^6.0.0",
+    "bullmq-otel": "^1.3.0 || ^2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "bullmq": {
+      "optional": true
+    },
+    "bullmq-otel": {
+      "optional": true
+    }
+  }
+}

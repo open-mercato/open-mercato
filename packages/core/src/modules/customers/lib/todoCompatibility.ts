@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { raw } from '@mikro-orm/core'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { isValidEntityIdShape } from '@open-mercato/shared/lib/query/engine'
@@ -127,6 +128,33 @@ function isCollapsedRestrictedOrganizationScope(
 }
 
 export type ListTodosPagination = { page: number; pageSize: number }
+
+type TodoSearchCursor = Pick<CustomerTodoRow, 'createdAt' | 'id'>
+type TodoSearchBatch = { items: CustomerTodoRow[]; next: TodoSearchCursor | null }
+
+const TODO_SEARCH_BATCH_SIZE = 100
+
+function todoSearchBatchOptions() {
+  return {
+    limit: TODO_SEARCH_BATCH_SIZE,
+    orderBy: [
+      { [raw((alias) => `date_trunc('milliseconds', ${alias}.created_at)`)]: 'desc' as const },
+      { id: 'desc' as const },
+    ],
+  }
+}
+
+function todoSearchBatchFilter(after: TodoSearchCursor) {
+  const createdAt = new Date(after.createdAt)
+  const nextMillisecond = new Date(createdAt.getTime() + 1)
+  return {
+    createdAt: { $lt: nextMillisecond },
+    $or: [
+      { createdAt: { $lt: createdAt } },
+      { id: { $lt: after.id } },
+    ],
+  }
+}
 
 function resolveLegacyTodoSource(source: string | null | undefined): string {
   return typeof source === 'string' && source.trim().length > 0
@@ -365,6 +393,18 @@ export function paginateTodoRows(
   }
 }
 
+async function* scanTodoSearchMatches(
+  search: string,
+  fetchBatch: (after: TodoSearchCursor | null) => Promise<TodoSearchBatch>,
+): AsyncGenerator<CustomerTodoRow, void> {
+  let after: TodoSearchCursor | null = null
+  do {
+    const { items, next } = await fetchBatch(after)
+    yield* filterTodoRows(items, search)
+    after = next
+  } while (after)
+}
+
 export async function resolveLegacyTodoDetails(
   queryEngine: QueryEngine,
   links: CustomerTodoLink[],
@@ -568,13 +608,7 @@ export async function listLegacyTodoRows(
   if (isCollapsedRestrictedOrganizationScope(organizationIds, options?.isUnrestricted)) {
     return []
   }
-  const where: Record<string, unknown> = { tenantId }
-  if (organizationIds && organizationIds.length > 0) {
-    where.organizationId = { $in: organizationIds }
-  }
-  if (entityId) {
-    where.entity = entityId
-  }
+  const where: Record<string, unknown> = todoListScope(tenantId, organizationIds, entityId)
   if (options?.excludeBridged) {
     where.todoId = {
       $nin: em
@@ -591,8 +625,82 @@ export async function listLegacyTodoRows(
   if (typeof options?.limit === 'number' && Number.isFinite(options.limit) && options.limit > 0) {
     findOptions.limit = options.limit
   }
-
   const links = await em.find(CustomerTodoLink, where, findOptions as any)
+  return hydrateLegacyTodoRows(queryEngine, links, tenantId, organizationIds)
+}
+
+function todoListScope(
+  tenantId: string | null,
+  organizationIds: string[] | null,
+  entityId: string | undefined,
+) {
+  return {
+    tenantId,
+    ...(organizationIds?.length ? { organizationId: { $in: organizationIds } } : {}),
+    ...(entityId ? { entity: entityId } : {}),
+  }
+}
+
+async function listLegacyTodoSearchBatch(
+  em: EntityManager,
+  queryEngine: QueryEngine,
+  tenantId: string,
+  organizationIds: string[] | null,
+  entityId: string | undefined,
+  after: TodoSearchCursor | null,
+): Promise<TodoSearchBatch> {
+  const scope = todoListScope(tenantId, organizationIds, entityId)
+  const where = after ? { ...scope, ...todoSearchBatchFilter(after) } : scope
+  const links = await em.find(CustomerTodoLink, where, {
+    ...todoSearchBatchOptions(),
+    populate: ['entity'],
+    disableIdentityMap: true,
+  })
+  if (links.length === 0) return { items: [], next: null }
+
+  const bridges = await em.find(CustomerInteraction, {
+    ...scope,
+    interactionType: 'task',
+    id: { $in: [...new Set(links.map(({ todoId }) => todoId))] },
+  }, { fields: ['id'], disableIdentityMap: true })
+  const bridgeIds = new Set(bridges.map(({ id }) => id))
+  const unbridged = links.filter(({ todoId }) => !bridgeIds.has(todoId))
+  const items = await hydrateLegacyTodoRows(queryEngine, unbridged, tenantId, organizationIds)
+  const lastLink = links[TODO_SEARCH_BATCH_SIZE - 1]
+  const next = lastLink ? { id: lastLink.id, createdAt: lastLink.createdAt.toISOString() } : null
+  return { items, next }
+}
+
+async function listCanonicalTodoSearchBatch(
+  em: EntityManager,
+  container: CustomersContainerLike,
+  auth: CustomersAuthLike,
+  selectedOrganizationId: string | null,
+  where: Record<string, unknown>,
+  after: TodoSearchCursor | null,
+): Promise<TodoSearchBatch> {
+  const batchEm = em.fork({ keepTransactionContext: true })
+  const conditions = Array.isArray(where.$and) ? (where.$and as Record<string, unknown>[]) : []
+  const batchWhere = after ? { ...where, $and: [...conditions, todoSearchBatchFilter(after)] } : where
+  const interactions = await batchEm.find(CustomerInteraction, batchWhere, todoSearchBatchOptions() as any)
+  if (interactions.length === 0) return { items: [], next: null }
+  const rowById = await hydrateCanonicalTodoRows(batchEm, container, auth, selectedOrganizationId, interactions)
+  const items = interactions
+    .map((interaction) => rowById.get(interaction.id) ?? null)
+    .filter((row): row is CustomerTodoRow => !!row)
+  const lastInteraction = interactions[TODO_SEARCH_BATCH_SIZE - 1]
+  const next = lastInteraction
+    ? { id: lastInteraction.id, createdAt: new Date(lastInteraction.createdAt).toISOString() }
+    : null
+  return { items, next }
+}
+
+async function hydrateLegacyTodoRows(
+  queryEngine: QueryEngine,
+  links: CustomerTodoLink[],
+  tenantId: string,
+  organizationIds: string[] | null,
+): Promise<CustomerTodoRow[]> {
   const details = await resolveLegacyTodoDetails(
     queryEngine,
     links,
@@ -623,17 +731,11 @@ function buildCanonicalTodoWhere(
   options?: CanonicalTodoQueryOptions,
 ): Record<string, unknown> {
   const where: Record<string, unknown> = {
-    tenantId,
+    ...todoListScope(tenantId, organizationIds, options?.entityId),
     interactionType: 'task',
   }
   if (!options?.includeDeleted) {
     where.deletedAt = null
-  }
-  if (organizationIds && organizationIds.length > 0) {
-    where.organizationId = { $in: organizationIds }
-  }
-  if (options?.entityId) {
-    where.entity = options.entityId
   }
   if (options?.source) {
     where.source = Array.isArray(options.source) ? { $in: options.source } : options.source
@@ -815,9 +917,10 @@ function interactionSortKey(interaction: CustomerInteraction): TodoSortKey {
  * Task list over native CRM tasks plus, in compatibility mode, the legacy todo
  * links that no canonical interaction bridges (`includeLegacy: false` skips them). Criteria and ordering are applied before the
  * page window so a matching row is never lost to a recency window. Canonical
- * filters and sort run in SQL; free-text search stays in memory because task
- * titles and bodies may be encrypted at rest, and reads at most `fetchCap`
- * candidates per source (reported through `totalIsCapped`).
+ * filters and sort run in SQL. Free-text search stays in memory because task
+ * titles and bodies may be encrypted at rest: it scans every candidate in
+ * batches and keeps only the matches, so the total is exact. Without search,
+ * legacy links are read up to `fetchCap` (reported through `totalIsCapped`).
  */
 export async function listMergedTodoRows(
   em: EntityManager,
@@ -837,6 +940,35 @@ export async function listMergedTodoRows(
   const pagination = options.pagination
   const offset = pagination ? Math.max(0, (pagination.page - 1) * pagination.pageSize) : 0
 
+  const where = buildCanonicalTodoWhere(auth.tenantId, organizationIds, {
+    entityId: options.entityId,
+    filters: options.filters,
+  })
+
+  if (search) {
+    const legacySearchMatches: CustomerTodoRow[] = []
+    if (options.includeLegacy !== false) {
+      const legacySearch = scanTodoSearchMatches(search, (after) =>
+        listLegacyTodoSearchBatch(em, queryEngine, auth.tenantId ?? '', organizationIds, options.entityId, after),
+      )
+      for await (const row of legacySearch) legacySearchMatches.push(row)
+    }
+    const canonicalSearchMatches: CustomerTodoRow[] = []
+    const canonicalSearch = scanTodoSearchMatches(search, (after) =>
+      listCanonicalTodoSearchBatch(em, container, auth, selectedOrganizationId, where, after),
+    )
+    for await (const row of canonicalSearch) canonicalSearchMatches.push(row)
+    const ordered = sortTodoRows(
+      [...filterTodoRowsByCriteria(legacySearchMatches, options.filters), ...canonicalSearchMatches],
+      sort,
+    )
+    return {
+      items: pagination ? ordered.slice(offset, offset + pagination.pageSize) : ordered,
+      total: ordered.length,
+      totalIsCapped: false,
+    }
+  }
+
   const legacyRows = options.includeLegacy === false
     ? []
     : await listLegacyTodoRows(em, queryEngine, auth.tenantId ?? '', organizationIds, options.entityId, {
@@ -844,31 +976,9 @@ export async function listMergedTodoRows(
         isUnrestricted: options.isUnrestricted,
         excludeBridged: true,
       })
-  const legacyMatches = filterTodoRowsByCriteria(filterTodoRows(legacyRows, search), options.filters)
+  const legacyMatches = filterTodoRowsByCriteria(legacyRows, options.filters)
   const legacyCapped = legacyRows.length >= fetchCap
-
-  const where = buildCanonicalTodoWhere(auth.tenantId, organizationIds, {
-    entityId: options.entityId,
-    filters: options.filters,
-  })
   const orderBy = buildCanonicalTodoOrderBy(sort)
-
-  if (search) {
-    const candidates = await em.find(CustomerInteraction, where, { orderBy, limit: fetchCap } as any)
-    const rowById = await hydrateCanonicalTodoRows(em, container, auth, selectedOrganizationId, candidates)
-    const canonicalMatches = filterTodoRows(
-      candidates
-        .map((interaction) => rowById.get(interaction.id) ?? null)
-        .filter((row): row is CustomerTodoRow => !!row),
-      search,
-    )
-    const ordered = sortTodoRows([...legacyMatches, ...canonicalMatches], sort)
-    return {
-      items: pagination ? ordered.slice(offset, offset + pagination.pageSize) : ordered,
-      total: ordered.length,
-      totalIsCapped: legacyCapped || candidates.length >= fetchCap,
-    }
-  }
 
   let canonicalCandidates: CustomerInteraction[]
   let canonicalTotal: number
