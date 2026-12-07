@@ -7,6 +7,8 @@ import {
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 type GlobalSearchSettings = { enabledStrategies?: string[] }
 type GlobalSearchUpdate = { ok?: boolean; enabledStrategies?: string[] }
 type SearchResultItem = {

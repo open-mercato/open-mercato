@@ -439,7 +439,7 @@ export class AgentCorrection {
   createdAt: Date = new Date()
 }
 
-export type AgentEvalCaseSourceType = 'correction' | 'golden_run'
+export type AgentEvalCaseSourceType = 'correction' | 'golden_run' | 'file'
 export type AgentEvalCaseStatus = 'draft' | 'approved' | 'archived'
 
 /**
@@ -524,8 +524,8 @@ export type AgentEvalSeverity = 'gate' | 'warn'
 /**
  * A configured assertion applied to agent runs during evaluation. Editable
  * (carries `updated_at` → optimistic lock). `key` selects the shared pure-function
- * scorer; `config` parameterizes it. Only `deterministic` assertions may carry
- * `severity: 'gate'` (the gate tier must be reproducible); `llm_judge` is always `warn`.
+ * scorer; `config` parameterizes it. An `llm_judge` row may carry `gate`, honoured
+ * only when the run's `judgeMayGate` is true (manual runs, never CI or online).
  */
 @Entity({ tableName: 'agent_eval_assertions' })
 @Index({ name: 'agent_eval_assertions_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
@@ -778,6 +778,11 @@ export type GuardrailKind =
   | 'schema'
   | 'moderation'
   | 'tool_scope'
+  | 'evidence_quote'
+  | 'reference_exists'
+  | 'tool_consulted'
+  | 'custom_integrity'
+  | 'abstain_or_review'
 
 export type GuardrailResult = 'pass' | 'warn' | 'block'
 
@@ -875,7 +880,7 @@ export class AgentGuardrailSet {
   @Property({ name: 'version', type: 'varchar', length: 64 })
   version!: string
 
-  /** The grounding policy body. Shape enforced by Zod in data/validators.ts. */
+  /** The set body (`grounding` or `integrity`). Shape enforced by Zod `agentGuardrailSetBodySchema` in data/validators.ts. */
   @Property({ name: 'body', type: 'jsonb' })
   body!: unknown
 
@@ -1406,6 +1411,11 @@ export type ProcessInstanceStatus =
 @Index({ name: 'process_instances_value_idx', properties: ['organizationId', 'subjectValueMinor'] })
 @Index({ name: 'process_instances_definition_idx', properties: ['processDefinitionId', 'createdAt'] })
 @Index({ name: 'process_instances_source_idx', properties: ['sourceEntityType', 'sourceEntityId'] })
+@Index({
+  name: 'process_instances_start_publication_due_idx',
+  expression:
+    `create index "process_instances_start_publication_due_idx" on "process_instances" ("start_publish_after", "id") where "start_publish_after" is not null and "deleted_at" is null and "status" = 'running'`,
+})
 // One LIVE projection per (tenant, org, workflow instance) — the 1:1 that makes
 // this a projection rather than a second execution record.
 @Index({
@@ -1422,6 +1432,7 @@ export type ProcessInstanceStatus =
 })
 export class ProcessInstance {
   [OptionalProps]?: 'processDefinitionId' | 'workflowInstanceId' | 'workflowId' | 'workflowVersion'
+    | 'startPublishAfter' | 'startEventPublishedAt' | 'starterEnqueuedAt'
     | 'triggeredBy' | 'idempotencyKey' | 'input' | 'sourceEntityType' | 'sourceEntityId'
     | 'subjectType' | 'subjectId' | 'subjectLabel' | 'subjectTitle' | 'subjectFacets'
     | 'subjectValueMinor' | 'subjectFraud'
@@ -1475,6 +1486,15 @@ export class ProcessInstance {
   /** Business-execution idempotency key; unique per (org, definition) — see the index above. */
   @Property({ name: 'idempotency_key', type: 'varchar', length: 200, nullable: true })
   idempotencyKey?: string | null
+
+  @Property({ name: 'start_publish_after', type: Date, nullable: true })
+  startPublishAfter?: Date | null
+
+  @Property({ name: 'start_event_published_at', type: Date, nullable: true })
+  startEventPublishedAt?: Date | null
+
+  @Property({ name: 'starter_enqueued_at', type: Date, nullable: true })
+  starterEnqueuedAt?: Date | null
 
   /** The resolved start input (defaults merged under the caller's); encrypted (encryption.ts). */
   @Property({ name: 'input', type: 'jsonb', nullable: true })
