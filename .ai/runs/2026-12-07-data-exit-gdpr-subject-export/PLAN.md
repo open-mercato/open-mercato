@@ -21,7 +21,7 @@
 | 2 | 2.1 | Attachments readByIds and listByRecordRefs seam plus attachments privacy handler | inline | done | 2977c35385 |
 | 2 | 2.2 | Entities privacyIdentifierKind schema, entitiesPrivacyService and decrypting identifier resolver | inline | done | 8cb139c7d4 |
 | 2 | 2.3 | Auth module privacy declaration and authPrivacyHandler | inline | done | d38f5c2ac2 |
-| 2 | 2.4 | Customers module privacy declaration and customersPrivacyHandler | inline | todo | — |
+| 2 | 2.4 | Customers module privacy declaration and customersPrivacyHandler | inline | done | 1802ee6305 |
 | 2 | 2.5 | Customer accounts module privacy declaration and customerAccountsPrivacyHandler | inline | todo | — |
 | 3 | 3.1 | Data exit subject run schema, migration, encryption map and data_exit privacy handler | inline | todo | — |
 | 3 | 3.2 | Subject masking, registry, resolver, estimator and DSR audit logging | inline | todo | — |

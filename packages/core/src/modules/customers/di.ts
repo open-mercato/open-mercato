@@ -11,6 +11,8 @@ import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { CustomerEntity, CustomerAddress, CustomerInteraction } from './data/entities'
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
+import { createCustomersPrivacyHandler } from './lib/privacy'
+import type { AttachmentService } from '../attachments/lib/attachment-service'
 import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
@@ -116,6 +118,12 @@ export function register(container: AppContainer) {
       loadContext: loadCustomerAuditRedactionContext,
       redactEntry: redactCustomerAuditEntry,
     }),
+    customersPrivacyHandler: asScopedService((container) =>
+      createCustomersPrivacyHandler(
+        container.resolve<EntityManager>('em'),
+        container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
   })
   // `crudMutationGuardService` is registered platform-wide in the shared
   // DI bootstrap (`packages/shared/src/lib/di/container.ts`). It already
