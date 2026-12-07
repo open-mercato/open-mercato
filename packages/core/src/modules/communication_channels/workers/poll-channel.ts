@@ -19,6 +19,7 @@ import type { ChannelAdapterRegistry } from '../lib/registry'
 import type { NormalizedInboundMessage } from '../lib/adapter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveChannelCredentials } from '../lib/channel-credentials'
 
 const logger = createLogger('communication_channels').child({ component: 'poll-channel' })
 
@@ -163,7 +164,7 @@ export default async function handle(
   if (channel.credentialsRef && credentialsService) {
     try {
       credentials =
-        (await credentialsService.resolve(`channel_${channel.providerKey}`, credentialsScope)) ?? {}
+        (await resolveChannelCredentials(credentialsService, channel, credentialsScope)) ?? {}
     } catch (err) {
       const unavailableReason = credentialsUnavailableReason(err)
       if (unavailableReason) {
@@ -181,6 +182,7 @@ export default async function handle(
     {
       adapter,
       channelId: channel.id,
+      credentialsRef: channel.credentialsRef,
       credentials,
       scope: credentialsScope,
     },
@@ -230,7 +232,7 @@ export default async function handle(
         logger.warn('poll authentication failure could not be reported', { channelId: channel.id })
       }
       const forced = await refreshCredentialsIfNeeded(
-        { adapter, channelId: channel.id, credentials, scope: credentialsScope, force: true },
+        { adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials, scope: credentialsScope, force: true },
         refreshDeps,
       )
       if (!forced.refreshed) throw err

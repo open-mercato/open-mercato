@@ -1,5 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import { z } from 'zod'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   DEFAULT_POLICY,
   MODEL_ADAPTER_TIMEOUT_MS,
@@ -41,8 +42,9 @@ export type WebSearchGuardrails = {
 export type WebSearchSettings = {
   readonly policy: SearchPolicy
   readonly guardrails: WebSearchGuardrails
-  /** Per-adapter options, keyed by adapter id. Secrets arrive already decrypted. */
+  /** Per-adapter options for masking and saves. Unreadable sealed secrets are retained. */
   readonly adapterOptions: Readonly<Record<string, unknown>>
+  readonly unreadableSecrets?: { readonly adapterIds: ReadonlySet<string>; readonly reason: string }
   readonly source: 'tenant' | 'instance'
 }
 
@@ -230,16 +232,25 @@ export async function resolveWebSearchSettings(
   const policy = withModelAdapterBudget(merged)
 
   const storedGuardrails = (stored?.guardrails ?? {}) as Partial<WebSearchGuardrails>
-  // Adapter credentials are encrypted at rest (see `secretStorage.ts`). Every
-  // consumer — the engine, the health probe, the preview, the settings form —
-  // comes through here, so decrypting once at this seam is what keeps a second
-  // reader from acquiring its own copy of the rule.
+  const unreadableAdapterIds = new Set<string>()
   const adapterOptions = await decryptAdapterSecrets(
     container,
     tenantId,
     (stored?.adapterOptions ?? {}) as Record<string, unknown>,
     adapterSecretFields(container),
+    (adapterId) => unreadableAdapterIds.add(adapterId),
   )
+  let unreadableSecrets: WebSearchSettings['unreadableSecrets']
+  if (unreadableAdapterIds.size > 0) {
+    const { translate } = await resolveTranslations()
+    unreadableSecrets = {
+      adapterIds: unreadableAdapterIds,
+      reason: translate(
+        'agent_orchestrator.settings.webSearch.unreadableStoredSecret',
+        'A saved search adapter key could not be decrypted. Restore the tenant encryption key or replace the adapter key.',
+      ),
+    }
+  }
 
   return {
     policy,
@@ -257,6 +268,7 @@ export async function resolveWebSearchSettings(
       maxFetchBytes: storedGuardrails.maxFetchBytes ?? base.guardrails.maxFetchBytes,
     },
     adapterOptions,
+    ...(unreadableSecrets ? { unreadableSecrets } : {}),
     source,
   }
 }

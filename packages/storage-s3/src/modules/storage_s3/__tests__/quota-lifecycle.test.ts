@@ -216,6 +216,7 @@ describe('storage_s3 quota lifecycle', () => {
 
     expect(response.status).toBe(503)
     expect(response.headers.get('Retry-After')).toBeNull()
+    await expect(response.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
     expect(mockQuotaService.release).toHaveBeenCalledWith('reservation-1', 'lease-claimed')
     expect(mockPutObject).not.toHaveBeenCalled()
     expect(mockReportError).toHaveBeenCalledWith(outage, expect.objectContaining({
@@ -224,17 +225,20 @@ describe('storage_s3 quota lifecycle', () => {
     }))
   })
 
-  it.each(['undecryptable', 'sealed-while-disabled'] as const)(
-    'releases the reservation and answers not-configured when the stored credentials are %s',
-    async (reason) => {
+  it.each([
+    ['undecryptable', 'CREDENTIALS_UNDECRYPTABLE'],
+    ['sealed-while-disabled', 'CREDENTIALS_SEALED_WHILE_DISABLED'],
+  ] as const)(
+    'releases the reservation and answers 409 when the stored credentials are %s',
+    async (reason, code) => {
       claimSignedReservation()
       mockResolveCredentials.mockRejectedValueOnce(new CredentialsEncryptionUnavailableError('tenant-1', reason))
       const { PUT } = await import('../api/put/storage-providers/s3/signed-upload/[token]')
 
       const response = await PUT(signedUploadRequest(), { params: { token: 'token' } })
 
-      expect(response.status).toBe(400)
-      await expect(response.json()).resolves.toEqual({ error: 'S3 integration is not configured.' })
+      expect(response.status).toBe(409)
+      await expect(response.json()).resolves.toMatchObject({ code })
       expect(mockQuotaService.release).toHaveBeenCalledWith('reservation-1', 'lease-claimed')
       expect(mockPutObject).not.toHaveBeenCalled()
     },
