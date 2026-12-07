@@ -154,7 +154,7 @@ test('a person editor can resolve product relation options with catalog view per
       const secondUserRecord = await readPerson()
       const staleResponse = page.waitForResponse((response) =>
         response.url().endsWith('/api/customers/people') && response.request().method() === 'PUT')
-      await page.getByRole('button', { name: saveLabel, exact: true }).click()
+      await page.getByRole('button', { name: new RegExp(`^${saveLabel} `) }).click()
       const refused = await staleResponse
       expect(refused.status()).toBe(409)
       expect(refused.request().headers()['x-om-ext-optimistic-lock-expected-updated-at']).toBeTruthy()
@@ -173,7 +173,7 @@ test('a person editor can resolve product relation options with catalog view per
       await page.locator(`[data-crud-field-id="cf_${memoKey}"]`).getByRole('textbox').fill(`Recovered ${locale}`)
       const recoveryResponse = page.waitForResponse((response) =>
         response.url().endsWith('/api/customers/people') && response.request().method() === 'PUT')
-      await page.getByRole('button', { name: saveLabel, exact: true }).click()
+      await page.getByRole('button', { name: new RegExp(`^${saveLabel} `) }).click()
       expect((await recoveryResponse).status()).toBe(200)
       await page.reload({ waitUntil: 'domcontentloaded' })
       await expect(page.getByText(`Recovered ${locale}`, { exact: true })).toBeVisible()
