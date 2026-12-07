@@ -4,7 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BackupRun } from '../data/entities'
 import { emitBackupEvent } from '../events'
 import { loadBackupIdentities, resolveBackupConfig } from './config'
@@ -102,7 +102,12 @@ export async function executeBackupVerify(
     passedRow.verifiedAt = verifiedAt
     await passFork.flush()
 
+    const audience: Record<string, string> = {}
+    if (payload.tenantId) audience.tenantId = payload.tenantId
+    if (payload.userId) audience.recipientUserId = payload.userId
+
     await emitBackupEvent('backups.verify.completed', {
+      ...audience,
       runId: run.id,
       verifyStatus: 'passed',
       verifiedAt: verifiedAt.toISOString(),
@@ -122,14 +127,23 @@ export async function executeBackupVerify(
       await failFork.flush()
     }
 
+    const audience: Record<string, string> = {}
+    if (payload.tenantId) audience.tenantId = payload.tenantId
+    if (payload.userId) audience.recipientUserId = payload.userId
+
     await emitBackupEvent('backups.verify.failed', {
+      ...audience,
       runId: run.id,
       verifyStatus: 'failed',
       errorCode,
     }).catch(() => undefined)
 
     logger.error('Offline backup verification failed', { runId: run.id, errorCode })
-    getTelemetryRuntime()?.reportError(error, { module: 'backups', code: `backups.${errorCode}` })
+    reportTelemetryError(error, {
+      module: 'backups',
+      code: 'backups.verify_failed',
+      attributes: { errorCode, runId: run.id },
+    })
     return { status: 'failed', runId: run.id, errorCode }
   } finally {
     if (tempStagingDir) {

@@ -159,7 +159,6 @@ export async function listBackupSchedules(
   )
 
   if (backupJobs.length === 0) {
-    const validated = validateBackupCron(config.defaultCron, 'UTC')
     return {
       schedulerAvailable: true,
       schedules: [
@@ -170,7 +169,7 @@ export async function listBackupSchedules(
           cron: config.defaultCron,
           timezone: 'UTC',
           verifyAfter: false,
-          nextRunAt: validated.ok ? validated.nextRunAt.toISOString() : null,
+          nextRunAt: null,
         },
       ],
     }
@@ -229,6 +228,7 @@ export async function saveBackupSchedules(
   )
 
   const keptIds = new Set<string>()
+  const resolvedItems: Array<{ id: string; item: BackupScheduleItemInput; index: number }> = []
   for (let i = 0; i < inputs.length; i++) {
     const item = inputs[i]
     const id = item.id ?? (i === 0 ? BACKUPS_DEFAULT_SCHEDULE_ID : randomUUID())
@@ -240,7 +240,31 @@ export async function saveBackupSchedules(
         error: 'Reserved retention schedule ID cannot be overwritten.',
       }
     }
+    if (keptIds.has(id)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'duplicate_schedule_id',
+        error: 'Duplicate schedule identifier in request.',
+      }
+    }
+    if (item.id && !existingBackupIds.has(item.id)) {
+      const canClaimDefault =
+        item.id === BACKUPS_DEFAULT_SCHEDULE_ID && !(await scheduler.exists(item.id))
+      if (!canClaimDefault) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'invalid_schedule_id',
+          error: 'Schedule identifier does not belong to the backups module.',
+        }
+      }
+    }
     keptIds.add(id)
+    resolvedItems.push({ id, item, index: i })
+  }
+
+  for (const { id, item, index: i } of resolvedItems) {
     await scheduler.register({
       id,
       name: i === 0 ? 'Instance database backup' : `Instance database backup #${i + 1}`,

@@ -139,16 +139,33 @@ export async function resolveBackupConfig(
 
   if (s3Bucket) {
     const region = readEnvString(env, 'OM_BACKUP_S3_REGION') ?? 'us-east-1'
-    const endpoint = readEnvString(env, 'OM_BACKUP_S3_ENDPOINT')
+    const rawEndpoint = readEnvString(env, 'OM_BACKUP_S3_ENDPOINT')
+    let endpoint: string | null = null
+    let endpointInvalid = false
+    if (rawEndpoint) {
+      try {
+        const parsed = new URL(rawEndpoint)
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          endpointInvalid = true
+        } else {
+          endpoint = rawEndpoint
+        }
+      } catch {
+        endpointInvalid = true
+      }
+    }
     const accessKeyId = readEnvString(env, 'OM_BACKUP_S3_ACCESS_KEY_ID')
     const secretAccessKey = readEnvString(env, 'OM_BACKUP_S3_SECRET_ACCESS_KEY')
     const sessionToken = readEnvString(env, 'OM_BACKUP_S3_SESSION_TOKEN')
     const prefix = sanitizePrefix(readEnvString(env, 'OM_BACKUP_S3_PREFIX'))
     const forcePathStyle = parseBooleanWithDefault(env.OM_BACKUP_S3_FORCE_PATH_STYLE, Boolean(endpoint))
 
+    if (endpointInvalid) {
+      missing.push('OM_BACKUP_S3_ENDPOINT')
+    }
     if (!accessKeyId || !secretAccessKey) {
       missing.push('OM_BACKUP_S3_CREDENTIALS')
-    } else {
+    } else if (!endpointInvalid) {
       target = {
         kind: 's3',
         bucket: s3Bucket,
@@ -193,6 +210,9 @@ export async function resolveBackupConfig(
   }
 
   const sourceService = readEnvString(env, 'OM_BACKUP_SOURCE_SERVICE')
+  if (!sourceService) {
+    missing.push('OM_BACKUP_SOURCE_SERVICE')
+  }
   const serviceFile = readEnvString(env, 'PGSERVICEFILE')
   const passwordFile = readEnvString(env, 'PGPASSFILE')
   const binariesDir = readEnvString(env, 'OM_BACKUP_BINARIES_DIR') ?? ''

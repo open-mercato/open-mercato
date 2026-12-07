@@ -25,6 +25,10 @@ export interface BackupStatusDto {
   missing: string[]
   schedulerAvailable: boolean
   requireVerifiedForFreshness: boolean
+  permissions?: {
+    canManage: boolean
+    canSchedule: boolean
+  }
 }
 
 export interface BackupRunDto {

@@ -1,4 +1,6 @@
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BackupRun } from '../../../../data/entities'
 import { backupRunIdParamSchema } from '../../../../data/validators'
 import { backupsErrorSchema } from '../../../../lib/apiSchemas'
@@ -10,6 +12,8 @@ import {
 import { resolveBackupConfig } from '../../../../lib/config'
 import { manifestSchema } from '../../../../lib/engine/schemas'
 import { createBackupArtifactStorage } from '../../../../lib/storage'
+
+const logger = createLogger('backups').child({ component: 'api.runs.manifest' })
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['backups.view'] },
@@ -41,7 +45,18 @@ export async function GET(
   }
 
   const storage = createBackupArtifactStorage(config.target)
-  const manifest = await storage.readManifest(run.storagePrefix).catch(() => null)
+  let manifest
+  try {
+    manifest = await storage.readManifest(run.storagePrefix)
+  } catch (error) {
+    logger.error('Failed to read backup manifest from storage', { runId: run.id, err: error })
+    reportTelemetryError(error, {
+      module: 'backups',
+      code: 'backups.manifest_read_failed',
+      attributes: { runId: run.id },
+    })
+    return backupsApiError('manifest_read_failed', 502)
+  }
   if (!manifest) {
     return backupsApiError('manifest_not_found', 404)
   }

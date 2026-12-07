@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BackupRun } from '../../../../data/entities'
 import { backupRunIdParamSchema } from '../../../../data/validators'
 import { backupsErrorSchema } from '../../../../lib/apiSchemas'
@@ -10,7 +12,9 @@ import {
   runBackupsMutationGuards,
 } from '../../../../lib/authorization'
 import { resolveBackupConfig } from '../../../../lib/config'
-import { enqueueBackupVerify } from '../../../../lib/runService'
+import { enqueueBackupVerify, withBackupSingleFlightLock } from '../../../../lib/runService'
+
+const logger = createLogger('backups').child({ component: 'api.runs.verify' })
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['backups.manage'] },
@@ -42,32 +46,63 @@ export async function POST(
     return backupsApiError('backup_not_configured', 412, { missing: config.missing })
   }
 
-  const fork = ctx.em.fork()
-  const run = await fork.findOne(BackupRun, { id: parsedId.data.id })
-  if (!run) {
+  const claim = await withBackupSingleFlightLock(ctx.em, async (tx) => {
+    const run = await tx.findOne(BackupRun, { id: parsedId.data.id })
+    if (!run) {
+      return { kind: 'not_found' as const }
+    }
+    if (run.status !== 'completed' || !run.manifestSha256 || !run.storagePrefix) {
+      return { kind: 'cannot_verify' as const }
+    }
+    if (run.verifyStatus === 'running') {
+      const updatedMs = run.updatedAt?.getTime?.() ?? 0
+      const isStale = updatedMs > 0 && Date.now() - updatedMs > config.heartbeatStaleMs
+      if (!isStale) {
+        return { kind: 'already_running' as const }
+      }
+    }
+    const previousVerifyStatus = run.verifyStatus
+    run.verifyStatus = 'running'
+    run.updatedAt = new Date()
+    await tx.flush()
+    return { kind: 'claimed' as const, runId: run.id, previousVerifyStatus }
+  })
+
+  if (claim.kind === 'not_found') {
     return backupsApiError('not_found', 404)
   }
-
-  if (run.status !== 'completed' || !run.manifestSha256 || !run.storagePrefix) {
+  if (claim.kind === 'cannot_verify') {
     return backupsApiError('cannot_verify', 409)
   }
-
-  if (run.verifyStatus === 'running') {
+  if (claim.kind === 'already_running') {
     return backupsApiError('verify_already_running', 409)
   }
 
-  run.verifyStatus = 'running'
-  await fork.flush()
-
-  await enqueueBackupVerify({
-    runId: run.id,
-    tenantId: ctx.tenantId,
-    userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
-  })
+  try {
+    await enqueueBackupVerify({
+      runId: claim.runId,
+      tenantId: ctx.tenantId,
+      userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
+    })
+  } catch (error) {
+    logger.error('Failed to enqueue backup verification', { runId: claim.runId, err: error })
+    reportTelemetryError(error, {
+      module: 'backups',
+      code: 'backups.enqueue_failed',
+      attributes: { runId: claim.runId, verify: true },
+    })
+    const rollbackFork = ctx.em.fork()
+    const row = await rollbackFork.findOne(BackupRun, { id: claim.runId })
+    if (row && row.verifyStatus === 'running') {
+      row.verifyStatus = claim.previousVerifyStatus
+      await rollbackFork.flush()
+    }
+    return backupsApiError('enqueue_failed', 503)
+  }
 
   await guarded.afterSuccess()
 
-  return backupsJsonResponse({ runId: run.id }, { status: 202 })
+  return backupsJsonResponse({ runId: claim.runId }, { status: 202 })
 }
 
 export const openApi: OpenApiRouteDoc = {

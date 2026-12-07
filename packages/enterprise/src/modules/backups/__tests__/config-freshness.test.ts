@@ -31,6 +31,7 @@ describe('backups config and freshness', () => {
     expect(config.missing).toContain('OM_BACKUP_RECIPIENTS_FILE')
     expect(config.missing).toContain('OM_BACKUP_TARGET')
     expect(config.missing).toContain('OM_BACKUP_WORKSPACE')
+    expect(config.missing).toContain('OM_BACKUP_SOURCE_SERVICE')
     expect(config.target).toBeNull()
     expect(config.recipientCount).toBe(0)
   })
@@ -40,6 +41,7 @@ describe('backups config and freshness', () => {
       OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
       OM_BACKUP_OUTPUT_DIR: outputDir,
       OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_SOURCE_SERVICE: 'mercato',
       OM_BACKUP_FRESHNESS_HOURS: '12',
       OM_BACKUP_RETENTION_DAYS: '14',
     })
@@ -69,9 +71,22 @@ describe('backups config and freshness', () => {
       OM_BACKUP_S3_ACCESS_KEY_ID: 'AKIAEXAMPLE',
       OM_BACKUP_S3_SECRET_ACCESS_KEY: 'secret-example',
       OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_SOURCE_SERVICE: 'mercato',
     })
     expect(configuredS3.configured).toBe(true)
     expect(configuredS3.targetSummary).toEqual({ kind: 's3', label: 'S3 · eu-central-1' })
+
+    const badEndpointS3 = await resolveBackupConfig({
+      OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
+      OM_BACKUP_S3_BUCKET: 'acme-backups',
+      OM_BACKUP_S3_ENDPOINT: 'not-a-valid-url',
+      OM_BACKUP_S3_ACCESS_KEY_ID: 'AKIAEXAMPLE',
+      OM_BACKUP_S3_SECRET_ACCESS_KEY: 'secret-example',
+      OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_SOURCE_SERVICE: 'mercato',
+    })
+    expect(badEndpointS3.configured).toBe(false)
+    expect(badEndpointS3.missing).toContain('OM_BACKUP_S3_ENDPOINT')
   })
 
   it('computes freshness states accurately across ok, stale, never, and failed verification', () => {

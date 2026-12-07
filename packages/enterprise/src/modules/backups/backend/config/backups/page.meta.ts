@@ -19,6 +19,8 @@ const backupsIcon = React.createElement(
 export const metadata = {
   requireAuth: true,
   requireFeatures: ['backups.view'],
+  visible: (ctx?: { auth?: { canAccessInstallationAdmin?: () => Promise<boolean> } }) =>
+    ctx?.auth?.canAccessInstallationAdmin?.() ?? false,
   pageTitle: 'Backups',
   pageTitleKey: 'backups.ui.nav.title',
   pageGroup: 'System',

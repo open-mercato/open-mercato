@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BackupRun } from '../../../../data/entities'
 import { backupRunIdParamSchema } from '../../../../data/validators'
 import { backupsErrorSchema } from '../../../../lib/apiSchemas'
@@ -15,8 +17,11 @@ import {
   enqueueBackupRun,
   hasLocalWorkspaceForRun,
   reconcileStaleAndFindActiveRun,
+  withBackupSingleFlightLock,
   type ProgressServiceLike,
 } from '../../../../lib/runService'
+
+const logger = createLogger('backups').child({ component: 'api.runs.resume' })
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['backups.manage'] },
@@ -48,23 +53,54 @@ export async function POST(
     return backupsApiError('backup_not_configured', 412, { missing: config.missing })
   }
 
-  const activeRun = await reconcileStaleAndFindActiveRun(ctx.em, config.heartbeatStaleMs)
-  if (activeRun) {
-    return backupsApiError('backup_running', 409, { activeRunId: activeRun.id })
-  }
+  const claim = await withBackupSingleFlightLock(ctx.em, async (tx) => {
+    const activeRun = await reconcileStaleAndFindActiveRun(
+      tx,
+      config.heartbeatStaleMs,
+      new Date(),
+      undefined,
+      { useExistingManager: true },
+    )
+    if (activeRun) {
+      return { kind: 'running' as const, activeRunId: activeRun.id }
+    }
+    const run = await tx.findOne(BackupRun, { id: parsedId.data.id })
+    if (!run) {
+      return { kind: 'not_found' as const }
+    }
+    if (!run.resumable || (run.status !== 'failed' && run.status !== 'interrupted')) {
+      return { kind: 'not_resumable' as const }
+    }
+    const workspace = await hasLocalWorkspaceForRun(config, run)
+    if (!workspace.available) {
+      return { kind: 'workspace_unavailable' as const }
+    }
+    const previousStatus = run.status
+    const previousErrorCode = run.errorCode
+    run.status = 'pending'
+    run.errorCode = null
+    run.lastHeartbeatAt = new Date()
+    await tx.flush()
+    return {
+      kind: 'claimed' as const,
+      runId: run.id,
+      label: run.label,
+      mode: workspace.mode,
+      previousStatus,
+      previousErrorCode,
+    }
+  })
 
-  const fork = ctx.em.fork()
-  const run = await fork.findOne(BackupRun, { id: parsedId.data.id })
-  if (!run) {
+  if (claim.kind === 'running') {
+    return backupsApiError('backup_running', 409, { activeRunId: claim.activeRunId })
+  }
+  if (claim.kind === 'not_found') {
     return backupsApiError('not_found', 404)
   }
-
-  if (!run.resumable || (run.status !== 'failed' && run.status !== 'interrupted')) {
+  if (claim.kind === 'not_resumable') {
     return backupsApiError('not_resumable', 409)
   }
-
-  const workspace = await hasLocalWorkspaceForRun(config, run)
-  if (!workspace.available) {
+  if (claim.kind === 'workspace_unavailable') {
     return backupsApiError('workspace_unavailable', 409)
   }
 
@@ -75,10 +111,10 @@ export async function POST(
       const createdJob = await progressService.createJob(
         {
           jobType: 'backups.run.resume',
-          name: run.label ? `Resume: ${run.label}` : 'Resume database backup',
+          name: claim.label ? `Resume: ${claim.label}` : 'Resume database backup',
           description: 'Resuming encrypted whole-database backup from local journal',
           cancellable: false,
-          meta: { trigger: 'manual', resume: true, runId: run.id },
+          meta: { trigger: 'manual', resume: true, runId: claim.runId },
         },
         {
           tenantId: ctx.tenantId,
@@ -87,32 +123,51 @@ export async function POST(
         },
       )
       progressJobId = createdJob.id
+      const jobFork = ctx.em.fork()
+      const row = await jobFork.findOne(BackupRun, { id: claim.runId })
+      if (row) {
+        row.progressJobId = progressJobId
+        await jobFork.flush()
+      }
     } catch {
       progressJobId = null
     }
   }
 
-  run.status = 'pending'
-  run.errorCode = null
-  run.progressJobId = progressJobId
-  await fork.flush()
-
-  await enqueueBackupRun({
-    runId: run.id,
-    trigger: 'manual',
-    resume: true,
-    progressJobId,
-    tenantId: ctx.tenantId,
-    userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
-  })
+  try {
+    await enqueueBackupRun({
+      runId: claim.runId,
+      trigger: 'manual',
+      resume: true,
+      progressJobId,
+      tenantId: ctx.tenantId,
+      userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
+    })
+  } catch (error) {
+    logger.error('Failed to enqueue backup resume run', { runId: claim.runId, err: error })
+    reportTelemetryError(error, {
+      module: 'backups',
+      code: 'backups.enqueue_failed',
+      attributes: { runId: claim.runId, resume: true },
+    })
+    const rollbackFork = ctx.em.fork()
+    const row = await rollbackFork.findOne(BackupRun, { id: claim.runId })
+    if (row && row.status === 'pending') {
+      row.status = claim.previousStatus
+      row.errorCode = claim.previousErrorCode
+      row.resumable = true
+      await rollbackFork.flush()
+    }
+    return backupsApiError('enqueue_failed', 503)
+  }
 
   await guarded.afterSuccess()
 
   return backupsJsonResponse(
     {
-      runId: run.id,
+      runId: claim.runId,
       progressJobId,
-      mode: workspace.mode,
+      mode: claim.mode,
     },
     { status: 202 },
   )

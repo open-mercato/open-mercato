@@ -23,14 +23,23 @@ import type {
 } from './types'
 
 const MISSING_ENV_HINTS: Record<string, string> = {
-  OM_BACKUP_RECIPIENTS_FILE: 'OM_BACKUP_RECIPIENTS_FILE — path to owner-only age X25519 public recipients file',
-  OM_BACKUP_TARGET: 'OM_BACKUP_S3_BUCKET (or OM_BACKUP_OUTPUT_DIR) — target storage for encrypted archives',
-  OM_BACKUP_OUTPUT_DIR: 'OM_BACKUP_OUTPUT_DIR — absolute path to owner-only directory target',
-  OM_BACKUP_WORKSPACE: 'OM_BACKUP_WORKSPACE — persistent private workspace directory for worker staging and resume',
-  OM_BACKUP_S3_CREDENTIALS: 'OM_BACKUP_S3_ACCESS_KEY_ID / OM_BACKUP_S3_SECRET_ACCESS_KEY — S3 target credentials',
+  OM_BACKUP_RECIPIENTS_FILE: 'path to owner-only age X25519 public recipients file',
+  OM_BACKUP_TARGET: 'set OM_BACKUP_S3_BUCKET or OM_BACKUP_OUTPUT_DIR for encrypted archive storage',
+  OM_BACKUP_OUTPUT_DIR: 'absolute path to owner-only directory target',
+  OM_BACKUP_WORKSPACE: 'persistent private workspace directory for worker staging and resume',
+  OM_BACKUP_S3_CREDENTIALS: 'set OM_BACKUP_S3_ACCESS_KEY_ID and OM_BACKUP_S3_SECRET_ACCESS_KEY',
+  OM_BACKUP_S3_ENDPOINT: 'valid http:// or https:// endpoint URL for S3-compatible target',
+  OM_BACKUP_SOURCE_SERVICE: 'PostgreSQL pg_service name for the database to back up',
 }
 
-export function BackupsPageClient() {
+export interface BackupsPageClientProps {
+  initialPermissions?: {
+    canManage: boolean
+    canSchedule: boolean
+  }
+}
+
+export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps) {
   const t = useT()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
@@ -276,7 +285,10 @@ export function BackupsPageClient() {
 
   const configured = Boolean(status?.configured)
   const isRunning = Boolean(activeRun || status?.activeRunId)
+  const canManage = status?.permissions?.canManage ?? initialPermissions?.canManage ?? false
+  const canSchedule = status?.permissions?.canSchedule ?? initialPermissions?.canSchedule ?? false
   const primarySchedule = schedules[0] ?? null
+  const extraSchedules = schedules.slice(1)
 
   return (
     <div className="flex flex-col gap-6" data-testid="backups-page">
@@ -305,7 +317,7 @@ export function BackupsPageClient() {
           <Button
             type="button"
             onClick={() => setRunNowOpen(true)}
-            disabled={!configured || isRunning}
+            disabled={!canManage || !configured || isRunning}
             data-testid="backups-run-now-button"
           >
             {t('backups.ui.header.runNow', 'Back up now')}
@@ -350,7 +362,8 @@ export function BackupsPageClient() {
           configured={configured}
           schedulerAvailable={schedulerAvailable}
           schedule={primarySchedule}
-          canEdit
+          extraSchedules={extraSchedules}
+          canEdit={canSchedule}
           onSaved={(updated) => {
             setSchedulerAvailable(updated.schedulerAvailable)
             setSchedules(updated.schedules)
@@ -365,7 +378,7 @@ export function BackupsPageClient() {
         loading={false}
         hasMore={hasMore}
         loadingMore={loadingMore}
-        canManage
+        canManage={canManage}
         busyRunId={busyRunId}
         onLoadMore={() => void handleLoadMore()}
         onVerify={(run) => void handleVerify(run)}

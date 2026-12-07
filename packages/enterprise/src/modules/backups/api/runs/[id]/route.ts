@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BackupRun } from '../../../data/entities'
 import { backupRunIdParamSchema } from '../../../data/validators'
 import { backupRunDtoSchema, backupsErrorSchema } from '../../../lib/apiSchemas'
@@ -118,10 +119,16 @@ export async function DELETE(
       const storage = createBackupArtifactStorage(config.target)
       await storage.deleteArtifact(run.storagePrefix)
     } catch (error) {
-      logger.warn('Failed to delete backup artifact from target storage', {
+      logger.error('Failed to delete backup artifact from target storage', {
         runId: run.id,
         err: error,
       })
+      reportTelemetryError(error, {
+        module: 'backups',
+        code: 'backups.delete_artifact_failed',
+        attributes: { runId: run.id },
+      })
+      return backupsApiError('artifact_delete_failed', 502)
     }
   }
 

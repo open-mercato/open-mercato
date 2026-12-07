@@ -4,6 +4,7 @@ import * as React from 'react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { BackupRunStatusBadge, BackupVerifyStatusBadge } from './BackupStatusBadge'
@@ -177,9 +178,9 @@ export function BackupHistoryTable({
         isLoading={loading}
         rowActions={renderRowActions}
         emptyState={
-          <div className="py-6 text-center text-sm text-muted-foreground">
-            {t('backups.ui.history.empty', 'No backup runs recorded yet.')}
-          </div>
+          <TabEmptyState
+            title={t('backups.ui.history.empty', 'No backup runs recorded yet.')}
+          />
         }
       />
 

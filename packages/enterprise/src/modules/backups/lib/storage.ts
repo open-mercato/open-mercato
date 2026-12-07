@@ -215,6 +215,23 @@ async function ensureContainedFilePath(rootDir: string, relPath: string): Promis
   return contained(resolvedRoot, cleanRel)
 }
 
+async function* webReadableToByteStream(
+  body: ReadableStream<Uint8Array>,
+): AsyncIterable<Uint8Array> {
+  const reader = body.getReader()
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value && value.byteLength > 0) {
+        yield value
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
 export class S3BackupArtifactStorage implements BackupArtifactStorage {
   readonly kind = 's3' as const
   private readonly fetchImpl: FetchLike
@@ -442,8 +459,10 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
       if (!res.ok) {
         throw new BackupStorageError('download_failed', `S3 GetObject failed for ${cleanRel} with status ${res.status}`)
       }
-      const payload = Buffer.from(await res.arrayBuffer())
-      await atomicStream(destPath, bytes(payload), { signal, reserveBytes: 0n })
+      const stream = res.body
+        ? webReadableToByteStream(res.body)
+        : bytes(Buffer.from(await res.arrayBuffer()))
+      await atomicStream(destPath, stream, { signal, reserveBytes: 0n })
       await chmod(destPath, 0o600)
     }
     return stagingDir
@@ -531,8 +550,7 @@ export class DirectoryBackupArtifactStorage implements BackupArtifactStorage {
     if (resolve(localPath) === resolve(destPath)) {
       return
     }
-    const payload = await readFile(localPath)
-    await atomicStream(destPath, bytes(payload), { signal, reserveBytes: 0n })
+    await atomicStream(destPath, createReadStream(localPath), { signal, reserveBytes: 0n })
     await chmod(destPath, 0o600)
   }
 

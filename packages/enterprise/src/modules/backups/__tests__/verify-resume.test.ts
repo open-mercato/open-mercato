@@ -19,8 +19,16 @@ const mockAuth = {
 
 let mockContainer: Record<string, unknown> = {}
 
+jest.mock('@open-mercato/core/modules/auth/lib/installationSuperAdmin', () => ({
+  isLiveInstallationSuperAdmin: jest.fn(async () => true),
+  isNonInteractiveOrDelegatedPrincipal: jest.fn(() => false),
+  resolveActorTenantId: jest.fn((auth: Record<string, unknown>) =>
+    typeof auth.tenantId === 'string' ? auth.tenantId : null,
+  ),
+}))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => mockAuth),
+  getAuthFromCookies: jest.fn(async () => mockAuth),
 }))
 jest.mock('@open-mercato/shared/lib/di/request-scope', () => ({
   getRequestScopeContainer: jest.fn(() => mockContainer),
@@ -195,6 +203,7 @@ describe('backups verify worker and resume/verify endpoints', () => {
       OM_BACKUP_IDENTITY_FILE: identityFile,
       OM_BACKUP_OUTPUT_DIR: outputDir,
       OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_SOURCE_SERVICE: 'mercato',
       OM_BACKUP_RESERVE_BYTES: '0',
     }
 
@@ -239,6 +248,7 @@ describe('backups verify worker and resume/verify endpoints', () => {
     process.env.OM_BACKUP_RECIPIENTS_FILE = recipientsFile
     process.env.OM_BACKUP_OUTPUT_DIR = outputDir
     process.env.OM_BACKUP_WORKSPACE = workspaceDir
+    process.env.OM_BACKUP_SOURCE_SERVICE = 'mercato'
     await mkdir(outputDir, { recursive: true, mode: 0o700 })
     await mkdir(workspaceDir, { recursive: true, mode: 0o700 })
 
@@ -284,8 +294,17 @@ describe('backups verify worker and resume/verify endpoints', () => {
     expect(missingWs.status).toBe(409)
     expect((await missingWs.json()).code).toBe('workspace_unavailable')
 
-    // With partial directory present -> 202 queued
+    // Partial directory alone without run-key .identity file -> still 409 workspace_unavailable
     await mkdir(join(outputDir, `.${engineBackupId}.partial`), { mode: 0o700 })
+    const missingIdentity = await postResume(
+      new Request(`http://localhost/api/backups/runs/${resumableRun.id}/resume`, { method: 'POST' }),
+      { params: Promise.resolve({ id: resumableRun.id }) },
+    )
+    expect(missingIdentity.status).toBe(409)
+    expect((await missingIdentity.json()).code).toBe('workspace_unavailable')
+
+    // With both partial directory AND run-key .identity file present -> 202 queued
+    await writeFile(join(workspaceDir, `${engineBackupId}.identity`), 'AGE-SECRET-KEY-TEST\n', { mode: 0o600 })
     const okResume = await postResume(
       new Request(`http://localhost/api/backups/runs/${resumableRun.id}/resume`, { method: 'POST' }),
       { params: Promise.resolve({ id: resumableRun.id }) },

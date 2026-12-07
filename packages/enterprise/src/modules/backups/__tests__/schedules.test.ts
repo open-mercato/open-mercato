@@ -172,4 +172,54 @@ describe('backups schedule service and cron validation', () => {
     // Internal retention schedule remains untouched
     expect(jobs.has(BACKUPS_RETENTION_SCHEDULE_ID)).toBe(true)
   })
+
+  it('rejects foreign cross-module schedule IDs and duplicate IDs in PUT payload', async () => {
+    const { scheduler, jobs } = buildMockScheduler()
+    const foreignId = '99999999-9999-4999-8999-999999999999'
+    jobs.set(foreignId, {
+      id: foreignId,
+      name: 'Foreign tenant job',
+      scheduleType: 'cron',
+      scheduleValue: '0 * * * *',
+      timezone: 'UTC',
+      targetType: 'queue',
+      targetQueue: 'other-queue',
+      targetPayload: null,
+      isEnabled: true,
+      sourceModule: 'other_module',
+      nextRunAt: null,
+    })
+
+    const container = {
+      hasRegistration: (key: string) => key === 'schedulerService',
+      resolve: (key: string) => (key === 'schedulerService' ? scheduler : undefined),
+    } as unknown as AppContainer
+
+    const hijack = await saveBackupSchedules(
+      container,
+      [{ id: foreignId, enabled: true, preset: 'daily', cron: '0 2 * * *', timezone: 'UTC', verifyAfter: false }],
+      makeConfig(true),
+    )
+    expect(hijack.ok).toBe(false)
+    if (!hijack.ok) {
+      expect(hijack.status).toBe(400)
+      expect(hijack.code).toBe('invalid_schedule_id')
+    }
+    expect(jobs.get(foreignId)?.sourceModule).toBe('other_module')
+
+    await seedDefaultBackupSchedules(container, makeConfig(true))
+    const dup = await saveBackupSchedules(
+      container,
+      [
+        { id: BACKUPS_DEFAULT_SCHEDULE_ID, enabled: true, preset: 'daily', cron: '0 2 * * *', timezone: 'UTC', verifyAfter: false },
+        { id: BACKUPS_DEFAULT_SCHEDULE_ID, enabled: true, preset: 'weekly', cron: '0 3 * * 0', timezone: 'UTC', verifyAfter: false },
+      ],
+      makeConfig(true),
+    )
+    expect(dup.ok).toBe(false)
+    if (!dup.ok) {
+      expect(dup.status).toBe(400)
+      expect(dup.code).toBe('duplicate_schedule_id')
+    }
+  })
 })

@@ -2,6 +2,8 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BackupRun } from '../../data/entities'
 import { backupCreateRunSchema, backupListRunsQuerySchema } from '../../data/validators'
 import { backupRunDtoSchema, backupsErrorSchema } from '../../lib/apiSchemas'
@@ -17,8 +19,11 @@ import {
   hasLocalWorkspaceForRun,
   reconcileStaleAndFindActiveRun,
   serializeBackupRun,
+  withBackupSingleFlightLock,
   type ProgressServiceLike,
 } from '../../lib/runService'
+
+const logger = createLogger('backups').child({ component: 'api.runs' })
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['backups.view'] },
@@ -144,12 +149,39 @@ export async function POST(req: Request) {
     return backupsApiError('backup_not_configured', 412, { missing: config.missing })
   }
 
-  const activeRun = await reconcileStaleAndFindActiveRun(ctx.em, config.heartbeatStaleMs)
-  if (activeRun) {
-    return backupsApiError('backup_running', 409, { activeRunId: activeRun.id })
+  const label = typeof guarded.payload.label === 'string' ? guarded.payload.label : parsed.data.label ?? null
+
+  // Atomically check single-flight and create the pending BackupRun under an advisory transaction lock
+  const claim = await withBackupSingleFlightLock(ctx.em, async (tx) => {
+    const activeRun = await reconcileStaleAndFindActiveRun(
+      tx,
+      config.heartbeatStaleMs,
+      new Date(),
+      undefined,
+      { useExistingManager: true },
+    )
+    if (activeRun) {
+      return { ok: false as const, activeRunId: activeRun.id }
+    }
+    const created = tx.create(BackupRun, {
+      status: 'pending',
+      trigger: 'manual',
+      triggeredByUserId: ctx.auth.isApiKey ? null : ctx.auth.sub,
+      label,
+      progressJobId: null,
+      recipientSetFingerprint: config.recipientSetFingerprint,
+      resumable: false,
+      verifyStatus: 'none',
+    })
+    tx.persist(created)
+    await tx.flush()
+    return { ok: true as const, runId: created.id }
+  })
+
+  if (!claim.ok) {
+    return backupsApiError('backup_running', 409, { activeRunId: claim.activeRunId })
   }
 
-  const label = typeof guarded.payload.label === 'string' ? guarded.payload.label : parsed.data.label ?? null
   let progressJobId: string | null = null
   const progressService = tryResolve<ProgressServiceLike>(ctx.container, 'progressService')
   if (progressService && ctx.tenantId) {
@@ -160,7 +192,7 @@ export async function POST(req: Request) {
           name: label || 'Database backup',
           description: 'Whole-database encrypted backup',
           cancellable: false,
-          meta: { trigger: 'manual' },
+          meta: { trigger: 'manual', runId: claim.runId },
         },
         {
           tenantId: ctx.tenantId,
@@ -169,39 +201,58 @@ export async function POST(req: Request) {
         },
       )
       progressJobId = createdJob.id
+      const jobFork = ctx.em.fork()
+      const row = await jobFork.findOne(BackupRun, { id: claim.runId })
+      if (row) {
+        row.progressJobId = progressJobId
+        await jobFork.flush()
+      }
     } catch {
       progressJobId = null
     }
   }
 
-  const fork = ctx.em.fork()
-  const run = fork.create(BackupRun, {
-    status: 'pending',
-    trigger: 'manual',
-    triggeredByUserId: ctx.auth.isApiKey ? null : ctx.auth.sub,
-    label,
-    progressJobId,
-    recipientSetFingerprint: config.recipientSetFingerprint,
-    resumable: false,
-    verifyStatus: 'none',
-  })
-  fork.persist(run)
-  await fork.flush()
-
-  await enqueueBackupRun({
-    runId: run.id,
-    trigger: 'manual',
-    progressJobId,
-    tenantId: ctx.tenantId,
-    userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
-    verifyAfter: false,
-  })
+  try {
+    await enqueueBackupRun({
+      runId: claim.runId,
+      trigger: 'manual',
+      progressJobId,
+      tenantId: ctx.tenantId,
+      userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
+      verifyAfter: false,
+    })
+  } catch (error) {
+    logger.error('Failed to enqueue manual backup run', { runId: claim.runId, err: error })
+    reportTelemetryError(error, {
+      module: 'backups',
+      code: 'backups.enqueue_failed',
+      attributes: { runId: claim.runId },
+    })
+    const rollbackFork = ctx.em.fork()
+    const failedRow = await rollbackFork.findOne(BackupRun, { id: claim.runId })
+    if (failedRow && failedRow.status === 'pending') {
+      failedRow.status = 'failed'
+      failedRow.finishedAt = new Date()
+      failedRow.errorCode = 'enqueue_failed'
+      await rollbackFork.flush()
+    }
+    if (progressJobId && progressService?.failJob && ctx.tenantId) {
+      await progressService
+        .failJob(
+          progressJobId,
+          { errorMessage: 'enqueue_failed' },
+          { tenantId: ctx.tenantId, organizationId: null, userId: ctx.auth.isApiKey ? null : ctx.auth.sub },
+        )
+        .catch(() => undefined)
+    }
+    return backupsApiError('enqueue_failed', 503)
+  }
 
   await guarded.afterSuccess()
 
   return backupsJsonResponse(
     {
-      runId: run.id,
+      runId: claim.runId,
       progressJobId,
     },
     { status: 202 },

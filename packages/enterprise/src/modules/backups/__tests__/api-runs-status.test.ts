@@ -5,17 +5,28 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { BackupRun } from '../data/entities'
 import { generateX25519Identity, identityToRecipient } from '../lib/engine/crypto'
 
-const mockAuth = {
+const mockAuth: Record<string, unknown> = {
   sub: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
   orgId: null as string | null,
   isApiKey: false,
 }
 
+let mockIsLiveSuperAdmin = true
 let mockContainer: Record<string, unknown> = {}
 
+jest.mock('@open-mercato/core/modules/auth/lib/installationSuperAdmin', () => ({
+  isLiveInstallationSuperAdmin: jest.fn(async () => mockIsLiveSuperAdmin),
+  isNonInteractiveOrDelegatedPrincipal: jest.fn((auth: Record<string, unknown>) =>
+    Boolean(auth.isImpersonating || auth.delegated),
+  ),
+  resolveActorTenantId: jest.fn((auth: Record<string, unknown>) =>
+    typeof auth.tenantId === 'string' ? auth.tenantId : null,
+  ),
+}))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => mockAuth),
+  getAuthFromCookies: jest.fn(async () => mockAuth),
 }))
 jest.mock('@open-mercato/shared/lib/di/request-scope', () => ({
   getRequestScopeContainer: jest.fn(() => mockContainer),
@@ -97,6 +108,8 @@ describe('backups status & runs API', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks()
+    mockIsLiveSuperAdmin = true
+    delete mockAuth.isImpersonating
     tempDir = await mkdtemp(join(tmpdir(), 'om-backups-api-'))
     await chmod(tempDir, 0o700)
     const id = await generateX25519Identity()
@@ -122,6 +135,7 @@ describe('backups status & runs API', () => {
         if (name === 'progressService') {
           return {
             createJob: async () => ({ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }),
+            failJob: async () => undefined,
           }
         }
         if (opts?.allowUnregistered) return undefined
@@ -149,6 +163,7 @@ describe('backups status & runs API', () => {
     process.env.OM_BACKUP_RECIPIENTS_FILE = recipientsFile
     process.env.OM_BACKUP_OUTPUT_DIR = outputDir
     process.env.OM_BACKUP_WORKSPACE = workspaceDir
+    process.env.OM_BACKUP_SOURCE_SERVICE = 'mercato'
 
     const running = Object.assign(new BackupRun(), {
       id: '11111111-1111-4111-8111-111111111111',
@@ -175,6 +190,7 @@ describe('backups status & runs API', () => {
     process.env.OM_BACKUP_RECIPIENTS_FILE = recipientsFile
     process.env.OM_BACKUP_OUTPUT_DIR = outputDir
     process.env.OM_BACKUP_WORKSPACE = workspaceDir
+    process.env.OM_BACKUP_SOURCE_SERVICE = 'mercato'
 
     const em = buildMockEm([])
     wireContainer(em)
@@ -197,6 +213,7 @@ describe('backups status & runs API', () => {
     process.env.OM_BACKUP_RECIPIENTS_FILE = recipientsFile
     process.env.OM_BACKUP_OUTPUT_DIR = outputDir
     process.env.OM_BACKUP_WORKSPACE = workspaceDir
+    process.env.OM_BACKUP_SOURCE_SERVICE = 'mercato'
 
     const newest = Object.assign(new BackupRun(), {
       id: '22222222-2222-4222-8222-222222222222',
@@ -226,5 +243,50 @@ describe('backups status & runs API', () => {
 
     const res = await getStatus(new Request('http://localhost/api/backups/status'))
     expect(res.status).toBe(403)
+  })
+
+  it('returns 403 when caller is not a live installation superadmin or is impersonated', async () => {
+    const em = buildMockEm([])
+    wireContainer(em, true)
+
+    mockIsLiveSuperAdmin = false
+    const nonSuperRes = await getStatus(new Request('http://localhost/api/backups/status'))
+    expect(nonSuperRes.status).toBe(403)
+
+    mockIsLiveSuperAdmin = true
+    mockAuth.isImpersonating = true
+    const impersonatedRes = await getStatus(new Request('http://localhost/api/backups/status'))
+    expect(impersonatedRes.status).toBe(403)
+  })
+
+  it('rejects unknown fields on POST /api/backups/runs and rolls back pending run if enqueue fails', async () => {
+    process.env.OM_BACKUP_RECIPIENTS_FILE = recipientsFile
+    process.env.OM_BACKUP_OUTPUT_DIR = outputDir
+    process.env.OM_BACKUP_WORKSPACE = workspaceDir
+    process.env.OM_BACKUP_SOURCE_SERVICE = 'mercato'
+    const em = buildMockEm([])
+    wireContainer(em, true)
+
+    const strictRes = await postRun(
+      new Request('http://localhost/api/backups/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ label: 'ok', tenantId: 'injected' }),
+      }),
+    )
+    expect(strictRes.status).toBe(400)
+
+    ;(enqueueBackupRun as jest.Mock).mockRejectedValueOnce(new Error('redis down'))
+    const enqueueErrRes = await postRun(
+      new Request('http://localhost/api/backups/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ label: 'will rollback' }),
+      }),
+    )
+    expect(enqueueErrRes.status).toBe(503)
+    expect(em.list).toHaveLength(1)
+    expect(em.list[0].status).toBe('failed')
+    expect(em.list[0].errorCode).toBe('enqueue_failed')
   })
 })

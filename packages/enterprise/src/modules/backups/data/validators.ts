@@ -16,14 +16,16 @@ export const backupVerifyStatusSchema = z.enum(['none', 'running', 'passed', 'fa
 
 export const backupConsistencySchema = z.enum(['single-snapshot', 'quiesced', 'multi-snapshot'])
 
-export const backupCreateRunSchema = z.object({
-  label: z
-    .string()
-    .trim()
-    .min(1)
-    .max(120)
-    .optional(),
-})
+export const backupCreateRunSchema = z
+  .object({
+    label: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .optional(),
+  })
+  .strict()
 
 export type BackupCreateRunInput = z.infer<typeof backupCreateRunSchema>
 
@@ -39,20 +41,24 @@ export const backupSchedulePresetSchema = z.enum(['daily', 'twice_daily', 'weekl
 
 export type BackupSchedulePreset = z.infer<typeof backupSchedulePresetSchema>
 
-export const backupScheduleItemInputSchema = z.object({
-  id: z.string().uuid().optional(),
-  enabled: z.boolean(),
-  preset: backupSchedulePresetSchema,
-  cron: z.string().trim().min(1).max(100),
-  timezone: z.literal('UTC').default('UTC'),
-  verifyAfter: z.boolean().default(false),
-})
+export const backupScheduleItemInputSchema = z
+  .object({
+    id: z.string().uuid().optional(),
+    enabled: z.boolean(),
+    preset: backupSchedulePresetSchema,
+    cron: z.string().trim().min(1).max(100),
+    timezone: z.literal('UTC').default('UTC'),
+    verifyAfter: z.boolean().default(false),
+  })
+  .strict()
 
 export type BackupScheduleItemInput = z.infer<typeof backupScheduleItemInputSchema>
 
-export const backupPutSchedulesSchema = z.object({
-  schedules: z.array(backupScheduleItemInputSchema).min(1).max(10),
-})
+export const backupPutSchedulesSchema = z
+  .object({
+    schedules: z.array(backupScheduleItemInputSchema).min(1).max(10),
+  })
+  .strict()
 
 export type BackupPutSchedulesInput = z.infer<typeof backupPutSchedulesSchema>
 

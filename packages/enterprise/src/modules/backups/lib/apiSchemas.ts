@@ -101,6 +101,10 @@ export const backupStatusResponseSchema = z.object({
   missing: z.array(z.string()),
   schedulerAvailable: z.boolean(),
   requireVerifiedForFreshness: z.boolean(),
+  permissions: z.object({
+    canManage: z.boolean(),
+    canSchedule: z.boolean(),
+  }),
 })
 
 export const backupScheduleDtoSchema = z.object({

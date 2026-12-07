@@ -5,7 +5,7 @@ import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   BackupRun,
   type BackupEntityProgressState,
@@ -162,6 +162,37 @@ export function resolveEngineOutputDir(config: ResolvedBackupConfig): string {
   return join(config.workspaceDir, 'staging')
 }
 
+const BACKUP_SINGLE_FLIGHT_LOCK_KEY = 'backups:single-flight'
+
+export async function withBackupSingleFlightLock<T>(
+  em: EntityManager,
+  fn: (tx: EntityManager) => Promise<T>,
+): Promise<T> {
+  if (typeof em.transactional === 'function') {
+    return em.transactional(async (tx) => {
+      if (typeof tx.execute === 'function') {
+        await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [BACKUP_SINGLE_FLIGHT_LOCK_KEY])
+      }
+      return fn(tx)
+    })
+  }
+  return fn(em.fork())
+}
+
+function buildEventAudience(payload: {
+  tenantId?: string | null
+  userId?: string | null
+}): Record<string, string> {
+  const audience: Record<string, string> = {}
+  if (payload.tenantId) {
+    audience.tenantId = payload.tenantId
+  }
+  if (payload.userId) {
+    audience.recipientUserId = payload.userId
+  }
+  return audience
+}
+
 export async function hasLocalWorkspaceForRun(
   config: ResolvedBackupConfig,
   run: Pick<BackupRun, 'engineBackupId' | 'resumable'>,
@@ -171,8 +202,12 @@ export async function hasLocalWorkspaceForRun(
   }
   const outputDir = resolveEngineOutputDir(config)
   const partialDir = join(outputDir, `.${run.engineBackupId}.partial`)
-  const partialInfo = await lstat(partialDir).catch(() => null)
-  if (partialInfo?.isDirectory()) {
+  const identityFile = join(config.workspaceDir, `${run.engineBackupId}.identity`)
+  const [partialInfo, identityInfo] = await Promise.all([
+    lstat(partialDir).catch(() => null),
+    lstat(identityFile).catch(() => null),
+  ])
+  if (partialInfo?.isDirectory() && identityInfo?.isFile()) {
     return { available: true, mode: 'partial' }
   }
   if (config.target.kind === 's3') {
@@ -190,8 +225,9 @@ export async function reconcileStaleAndFindActiveRun(
   heartbeatStaleMs: number,
   now: Date = new Date(),
   excludeRunId?: string,
+  options: { useExistingManager?: boolean } = {},
 ): Promise<BackupRun | null> {
-  const fork = em.fork()
+  const fork = options.useExistingManager ? em : em.fork()
   const activeRuns = await fork.find(
     BackupRun,
     { status: { $in: ['pending', 'running'] } },
@@ -211,6 +247,16 @@ export async function reconcileStaleAndFindActiveRun(
         candidate.resumable = true
         candidate.finishedAt = now
         candidate.errorCode = 'heartbeat_timeout'
+        staleInterrupted.push(candidate)
+        continue
+      }
+    } else if (candidate.status === 'pending') {
+      const refTime = (candidate.lastHeartbeatAt ?? candidate.createdAt).getTime()
+      if (refTime < staleCutoff) {
+        candidate.status = 'interrupted'
+        candidate.resumable = Boolean(candidate.engineBackupId)
+        candidate.finishedAt = now
+        candidate.errorCode = 'worker_timeout'
         staleInterrupted.push(candidate)
         continue
       }
@@ -435,6 +481,13 @@ async function uploadRemainingFiles(params: {
   }
 }
 
+function isSealedChunkRelPath(relPath: string): boolean {
+  return (
+    relPath.endsWith('.chunk') &&
+    (relPath.startsWith('data/') || relPath.startsWith('schema/'))
+  )
+}
+
 async function mirrorPartialDirFiles(params: {
   storage: BackupArtifactStorage
   storagePrefix: string
@@ -445,15 +498,15 @@ async function mirrorPartialDirFiles(params: {
 }): Promise<void> {
   const files = await listLocalArtifactFiles(params.partialDir).catch(() => [])
   for (const relPath of files) {
-    if (relPath.endsWith('.partial') || relPath === 'lock') continue
-    const alwaysRefresh = relPath === 'journal.jsonl' || relPath === 'summary.json'
-    if (!alwaysRefresh && params.uploadedSet.has(relPath)) continue
+    // Only mirror finalized chunk files incrementally; manifest.json and index.age are uploaded
+    // strictly after createBackup seals the artifact so remote manifest never precedes chunks,
+    // and internal partial-dir state (prepare.age, run-key.age, seal.age, journal.jsonl, lock) is never leaked.
+    if (!isSealedChunkRelPath(relPath)) continue
+    if (params.uploadedSet.has(relPath)) continue
     const localPath = join(params.partialDir, relPath)
     await params.storage.uploadFile(params.storagePrefix, relPath, localPath, params.signal)
     params.uploadedSet.add(relPath)
-    if (relPath.endsWith('.chunk')) {
-      params.tracker.recordUploadedChunk(1)
-    }
+    params.tracker.recordUploadedChunk(1)
   }
 }
 
@@ -513,34 +566,34 @@ export async function executeBackupRun(
       ? { tenantId: payload.tenantId, organizationId: null, userId: payload.userId ?? null }
       : null
 
-  // Single-flight check before starting
-  const activeRun = await reconcileStaleAndFindActiveRun(em, config.heartbeatStaleMs, new Date(), payload.runId)
-  if (activeRun) {
-    logger.info('Skipping backup run because another run is already active', {
-      activeRunId: activeRun.id,
-      trigger: payload.trigger ?? 'schedule',
-      scheduleId: payload.scheduleId ?? null,
-    })
-    return { status: 'skipped', runId: activeRun.id }
-  }
+  const eventAudience = buildEventAudience({
+    tenantId: payload.tenantId,
+    userId: payload.userId,
+  })
 
-  const fork = em.fork()
-  let run: BackupRun | null = null
-  if (payload.runId) {
-    run = await fork.findOne(BackupRun, { id: payload.runId })
-    if (!run) {
-      logger.warn('Backup run record not found for worker job', { runId: payload.runId })
-      return { status: 'skipped', runId: null }
+  // Atomic single-flight check + scheduled run creation under advisory lock
+  const claimResult = await withBackupSingleFlightLock(em, async (tx) => {
+    const activeRun = await reconcileStaleAndFindActiveRun(
+      tx,
+      config.heartbeatStaleMs,
+      new Date(),
+      payload.runId,
+      { useExistingManager: true },
+    )
+    if (activeRun) {
+      return { kind: 'skipped' as const, activeRunId: activeRun.id }
     }
-  } else {
+    if (payload.runId) {
+      const existing = await tx.findOne(BackupRun, { id: payload.runId })
+      if (!existing) {
+        return { kind: 'missing' as const }
+      }
+      return { kind: 'claimed' as const, runId: existing.id }
+    }
     if (!config.configured) {
-      logger.warn('Skipping scheduled backup because backup configuration is incomplete', {
-        missing: config.missing,
-        scheduleId: payload.scheduleId ?? null,
-      })
-      return { status: 'skipped', runId: null }
+      return { kind: 'unconfigured' as const }
     }
-    run = fork.create(BackupRun, {
+    const created = tx.create(BackupRun, {
       status: 'pending',
       trigger: payload.trigger ?? 'schedule',
       scheduleId: payload.scheduleId ?? null,
@@ -548,8 +601,36 @@ export async function executeBackupRun(
       resumable: false,
       verifyStatus: 'none',
     })
-    fork.persist(run)
-    await fork.flush()
+    tx.persist(created)
+    await tx.flush()
+    return { kind: 'claimed' as const, runId: created.id }
+  })
+
+  if (claimResult.kind === 'skipped') {
+    logger.info('Skipping backup run because another run is already active', {
+      activeRunId: claimResult.activeRunId,
+      trigger: payload.trigger ?? 'schedule',
+      scheduleId: payload.scheduleId ?? null,
+    })
+    return { status: 'skipped', runId: claimResult.activeRunId }
+  }
+  if (claimResult.kind === 'missing') {
+    logger.warn('Backup run record not found for worker job', { runId: payload.runId })
+    return { status: 'skipped', runId: null }
+  }
+  if (claimResult.kind === 'unconfigured') {
+    logger.warn('Skipping scheduled backup because backup configuration is incomplete', {
+      missing: config.missing,
+      scheduleId: payload.scheduleId ?? null,
+    })
+    return { status: 'skipped', runId: null }
+  }
+
+  const fork = em.fork()
+  const run = await fork.findOne(BackupRun, { id: claimResult.runId })
+  if (!run) {
+    logger.warn('Backup run record not found after claim', { runId: claimResult.runId })
+    return { status: 'skipped', runId: null }
   }
 
   const runId = run.id
@@ -565,6 +646,7 @@ export async function executeBackupRun(
         .catch(() => undefined)
     }
     await emitBackupEvent('backups.run.failed', {
+      ...eventAudience,
       runId,
       status: 'failed',
       errorCode: 'backup_not_configured',
@@ -592,6 +674,7 @@ export async function executeBackupRun(
   }
 
   await emitBackupEvent('backups.run.started', {
+    ...eventAudience,
     runId,
     trigger: run.trigger,
     status: 'running',
@@ -599,11 +682,37 @@ export async function executeBackupRun(
 
   const tracker = new BackupProgressTracker(config.progressThrottleMs)
   const uploadedSet = new Set<string>()
-  let mirrorChain: Promise<void> = Promise.resolve()
+  let mirrorInFlight: Promise<void> | null = null
+  let mirrorDirty = false
   let mirrorError: unknown = null
   let persistChain: Promise<void> = Promise.resolve()
   let engineBackupId: string | null = run.engineBackupId ?? null
   let storagePrefix: string | null = run.storagePrefix ?? (engineBackupId ? storage.storagePrefixForBackup(engineBackupId) : null)
+
+  const scheduleMirrorSweep = (partialDir: string, prefix: string) => {
+    mirrorDirty = true
+    if (mirrorInFlight) return
+    const runLoop = async () => {
+      try {
+        while (mirrorDirty) {
+          mirrorDirty = false
+          await mirrorPartialDirFiles({
+            storage,
+            storagePrefix: prefix,
+            partialDir,
+            uploadedSet,
+            tracker,
+            signal: overrides.signal,
+          })
+        }
+      } catch (err) {
+        mirrorError = err
+      } finally {
+        mirrorInFlight = null
+      }
+    }
+    mirrorInFlight = runLoop()
+  }
 
   const persistProgressSnapshot = (snapshot: BackupRunProgress) => {
     persistChain = persistChain
@@ -717,7 +826,7 @@ export async function executeBackupRun(
           if (shouldFlush) {
             persistProgressSnapshot(snapshot)
           }
-          // Per-chunk incremental upload for S3 targets while engine runs
+          // Coalesced per-chunk incremental upload for S3 targets while engine runs
           if (
             storage.kind === 's3' &&
             engineBackupId &&
@@ -725,21 +834,7 @@ export async function executeBackupRun(
             (event.type === 'entity.progress' || event.type === 'entity.done')
           ) {
             const partialDir = join(engineOutputDir, `.${engineBackupId}.partial`)
-            const prefix = storagePrefix
-            mirrorChain = mirrorChain
-              .then(() =>
-                mirrorPartialDirFiles({
-                  storage,
-                  storagePrefix: prefix,
-                  partialDir,
-                  uploadedSet,
-                  tracker,
-                  signal: overrides.signal,
-                }),
-              )
-              .catch((err) => {
-                mirrorError = err
-              })
+            scheduleMirrorSweep(partialDir, storagePrefix)
           }
         },
       }
@@ -764,7 +859,9 @@ export async function executeBackupRun(
       }
     }
 
-    await mirrorChain
+    if (mirrorInFlight) {
+      await mirrorInFlight
+    }
     await persistChain
 
     // Read authoritative manifest metadata from sealed local artifact
@@ -833,6 +930,7 @@ export async function executeBackupRun(
     }
 
     await emitBackupEvent('backups.run.completed', {
+      ...eventAudience,
       runId,
       engineBackupId,
       status: 'completed',
@@ -901,6 +999,7 @@ export async function executeBackupRun(
 
     const eventId = finalStatus === 'interrupted' ? 'backups.run.interrupted' : 'backups.run.failed'
     await emitBackupEvent(eventId, {
+      ...eventAudience,
       runId,
       status: finalStatus,
       resumable: isResumable,
@@ -919,7 +1018,11 @@ export async function executeBackupRun(
 
     if (!aborted) {
       logger.error('Backup run failed', { runId, code: mapped.code, resumable: isResumable })
-      getTelemetryRuntime()?.reportError(error, { module: 'backups', code: `backups.${mapped.code}` })
+      reportTelemetryError(error, {
+        module: 'backups',
+        code: 'backups.run_failed',
+        attributes: { errorCode: mapped.code, runId },
+      })
     }
 
     return { status: finalStatus, runId }

@@ -199,6 +199,7 @@ describe('backups run worker', () => {
           OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
           OM_BACKUP_OUTPUT_DIR: outputDir,
           OM_BACKUP_WORKSPACE: workspaceDir,
+          OM_BACKUP_SOURCE_SERVICE: 'mercato',
           OM_BACKUP_RESERVE_BYTES: '0',
           OM_BACKUP_PROGRESS_THROTTLE_MS: '50',
         },
@@ -244,6 +245,7 @@ describe('backups run worker', () => {
       OM_BACKUP_IDENTITY_FILE: identityFile,
       OM_BACKUP_OUTPUT_DIR: outputDir,
       OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_SOURCE_SERVICE: 'mercato',
       OM_BACKUP_RESERVE_BYTES: '0',
       OM_BACKUP_JOBS: '1',
     }
@@ -333,6 +335,7 @@ describe('backups run worker', () => {
       OM_BACKUP_S3_ACCESS_KEY_ID: 'key',
       OM_BACKUP_S3_SECRET_ACCESS_KEY: 'secret',
       OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_SOURCE_SERVICE: 'mercato',
       OM_BACKUP_RESERVE_BYTES: '0',
     }
 

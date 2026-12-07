@@ -19,7 +19,7 @@ export async function GET(req: Request) {
   const activeRun = await reconcileStaleAndFindActiveRun(ctx.em, config.heartbeatStaleMs)
   const fork = ctx.em.fork()
 
-  const [latestRuns, latestCompleted, latestVerifiedCompleted, completedRuns] = await Promise.all([
+  const [latestRuns, latestCompleted, latestVerifiedCompleted] = await Promise.all([
     fork.find(BackupRun, {}, { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], limit: 1 }),
     fork.findOne(
       BackupRun,
@@ -31,9 +31,33 @@ export async function GET(req: Request) {
       { status: 'completed', verifyStatus: 'passed' },
       { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }] },
     ),
-    ctx.em.fork().find(BackupRun, { status: 'completed' }),
   ])
   const latestRun = latestRuns[0] ?? null
+
+  let archiveCount = 0
+  let totalBytes = 0n
+  const aggregateFork = ctx.em.fork()
+  if (typeof aggregateFork.execute === 'function') {
+    const rows = (await aggregateFork.execute(
+      `select count(*)::int as count, coalesce(sum(size_bytes), 0)::text as total from backup_runs where status = 'completed'`,
+    )) as Array<{ count?: number | string; total?: string | number }>
+    archiveCount = Number(rows[0]?.count ?? 0)
+    const totalText = String(rows[0]?.total ?? '0')
+    if (/^\d+$/.test(totalText)) {
+      totalBytes = BigInt(totalText)
+    }
+  } else {
+    const completedRuns = await aggregateFork.find(BackupRun, { status: 'completed' })
+    archiveCount = completedRuns.length
+    for (const row of completedRuns) {
+      if (row.sizeBytes !== null && row.sizeBytes !== undefined) {
+        const text = String(row.sizeBytes)
+        if (/^\d+$/.test(text)) {
+          totalBytes += BigInt(text)
+        }
+      }
+    }
+  }
 
   const freshnessState = computeFreshnessState({
     latestCompleted: latestCompleted
@@ -56,16 +80,6 @@ export async function GET(req: Request) {
     requireVerifiedForFreshness: config.requireVerifiedForFreshness,
   })
 
-  let totalBytes = 0n
-  for (const row of completedRuns) {
-    if (row.sizeBytes !== null && row.sizeBytes !== undefined) {
-      const text = String(row.sizeBytes)
-      if (/^\d+$/.test(text)) {
-        totalBytes += BigInt(text)
-      }
-    }
-  }
-
   const lastCompletedDurationMs =
     latestCompleted?.startedAt && latestCompleted?.finishedAt
       ? Math.max(0, latestCompleted.finishedAt.getTime() - latestCompleted.startedAt.getTime())
@@ -81,7 +95,7 @@ export async function GET(req: Request) {
     lastStatus: latestRun?.status ?? null,
     lastCompletedDurationMs,
     activeRunId: activeRun?.id ?? null,
-    archiveCount: completedRuns.length,
+    archiveCount,
     totalSizeBytes: Number(totalBytes),
     retentionDays: config.retentionDays,
     recipientSetFingerprint: config.recipientSetFingerprint,
@@ -91,6 +105,7 @@ export async function GET(req: Request) {
     missing: config.missing,
     schedulerAvailable,
     requireVerifiedForFreshness: config.requireVerifiedForFreshness,
+    permissions: ctx.permissions,
   })
 }
 

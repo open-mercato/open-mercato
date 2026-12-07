@@ -1,6 +1,7 @@
 'use client'
 
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { Progress } from '@open-mercato/ui/primitives/progress'
 import { BackupRunStatusBadge } from './BackupStatusBadge'
 import { formatBytes } from './format'
@@ -28,9 +29,10 @@ export function BackupCurrentRunCard({ activeRun }: BackupCurrentRunCardProps) {
       </div>
 
       {!activeRun ? (
-        <div className="flex flex-1 items-center justify-center rounded-lg border border-dashed border-border px-4 py-10 text-sm text-muted-foreground">
-          {t('backups.ui.currentRun.idle', 'No backup is running.')}
-        </div>
+        <TabEmptyState
+          title={t('backups.ui.currentRun.idle', 'No backup is running.')}
+          className="flex-1"
+        />
       ) : (
         <div className="flex flex-col gap-4">
           <Progress
