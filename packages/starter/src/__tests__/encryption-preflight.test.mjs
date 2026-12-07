@@ -201,7 +201,7 @@ test('the budget sets the PostgreSQL statement timeout', async () => {
   }
 })
 
-test('the isolated probe derives its client and process limits from the configured budget', async () => {
+test('the isolated probe derives its client and process limits from the configured budget', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-preflight-budget-'))
   const marker = path.join(dir, 'client-options.json')
   function writeModule(name, source) {
@@ -226,11 +226,15 @@ test('the isolated probe derives its client and process limits from the configur
     delete env.OM_KMS_DRIVER
     delete env.OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS
     const queryTimeout = () => JSON.parse(fs.readFileSync(marker, 'utf8')).query_timeout
+    const timers = t.mock.method(globalThis, 'setTimeout')
+    const processLimit = () => timers.mock.calls.at(-1).arguments[1]
     assert.equal((await assertEncryptionCompatible({ projectDir: dir, env })).status, 'empty')
     assert.equal(queryTimeout(), 305_000)
+    assert.equal(processLimit(), 310_000)
     fs.writeFileSync(path.join(dir, '.env'), 'OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS=120000\n')
     assert.equal((await assertEncryptionCompatible({ projectDir: dir, env })).status, 'empty')
     assert.equal(queryTimeout(), 125_000)
+    assert.equal(processLimit(), 130_000)
     await assert.rejects(assertEncryptionCompatible({
       projectDir: dir, env: { ...env, OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS: '1000', FIXTURE_HANG: '1' },
     }), /timed out or its database query was canceled/)
