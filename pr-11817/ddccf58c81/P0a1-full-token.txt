@@ -1,0 +1,16 @@
+# P0-a (1) vault+env-fallback, reject, token policy om-app (create/read/update). Head ddccf58c81. Prod build (NODE_ENV=production, next build) on :5095
+## start
+=== start 2026-12-07T07:04:31Z profile=vault-fallback policy=reject
+healthz: 200
+## KMS/capability log lines (ISO time)
+2026-12-07T07:04:37.268Z INFO {"name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+2026-12-07T07:04:40.834Z INFO {"name":"shared","component":"kms","snapshot":"boot-time snapshot; not re-checked while the process runs","msg":"Vault capability check passed: the token can read and create tenant keys under VAULT_KV_PATH"}
+## count of 'Vault capability check' lines at 07:05:35 (server up since 07:04:37): 1
+## Vault audit, all requests since boot (sys/health is not audited by Vault)
+2026-12-07T07:04:40.828619002Z token-omapp read auth/token/lookup-self
+2026-12-07T07:04:40.832100127Z token-omapp update sys/capabilities-self
+2026-12-07T07:05:34.838475055Z token-omapp read secret/data/tenant_key_f5667e09-a674-42c7-bc70-642c9c99d44d
+## server serves requests: tenant A list (Vault-key tenant)
+HTTP 200 retry-after=none time=0.146831s  [GET /api/customers/people?pageSize=5 as a at 07:05:35]
+{"items":[{"id":"0ae242e1-364c-43dd-a18d-2ae5fe5df5f8","display_name":"Arjun Patel","description":null,"owner_user_id":null,"created_by_user_id":null,"primary_email":"arjun.patel@harborviewanalytics.com","primary_phone":"+1 617-555-0168","status":"active","lifecycle_stage":"prospect","source":"event
+   ciphertext-like tokens in body: 0
