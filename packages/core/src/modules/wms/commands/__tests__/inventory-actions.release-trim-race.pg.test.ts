@@ -27,6 +27,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { InventoryBalance, InventoryReservation, Warehouse, WarehouseLocation } from '../../data/entities'
+import { WmsReservationService } from '../../lib/wmsReservationService'
 
 jest.mock('../../events', () => ({ emitWmsEvent: jest.fn(async () => undefined) }))
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
@@ -64,6 +65,7 @@ function createCtx(em: EntityManager): CommandRuntimeContext {
       resolve: <T,>(name: string): T => {
         if (name === 'em') return em as unknown as T
         if (name === 'dataEngine') return {} as T
+        if (name === 'wmsReservationService') return new WmsReservationService() as unknown as T
         throw new Error(`[internal] unexpected resolve ${name}`)
       },
     },
