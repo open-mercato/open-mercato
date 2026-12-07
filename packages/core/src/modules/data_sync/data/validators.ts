@@ -18,14 +18,14 @@ const runSyncFields = {
  * when the caller named none so `startDataSyncRun` can answer with the adapter's
  * `defaultBatchSize(entityType)`. This schema substitutes 100 for an omitted
  * value, which shadows that declaration. Kept unchanged for out-of-tree callers
- * and slated for removal no earlier than one minor version after 0.9.0.
+ * and not to be removed before 0.12.0. earliest-removal=0.12.0
  */
 export const runSyncSchema = z.object({
   ...runSyncFields,
   batchSize: z.number().int().min(1).max(1000).default(100),
 })
 
-/** @deprecated Derived from {@link runSyncSchema}; use `RunSyncRequestInput`. */
+/** @deprecated Derived from {@link runSyncSchema}; use `RunSyncRequestInput`. earliest-removal=0.12.0 */
 export type RunSyncInput = z.infer<typeof runSyncSchema>
 
 /**
