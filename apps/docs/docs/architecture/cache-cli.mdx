@@ -29,9 +29,9 @@ For the full generator system, see [Generator architecture](./generators).
 
 ```mermaid
 flowchart TD
-  command["`yarn mercato configs cache ...`<br/>stats, purge, structural<br/>scope flags: `--tenant`, `--global`, `--all-tenants`"]
-  parser["`packages/core/src/modules/configs/cli.ts`<br/>argument parsing + scope selection"]
-  helper["`packages/core/src/modules/configs/lib/cache-cli.ts`<br/>normalizes one request shape<br/>supports dry-run + JSON output<br/>maps `structural` to `nav:*`"]
+  command["yarn mercato configs cache ...<br/>stats, purge, structural<br/>scope flags: --tenant, --global, --all-tenants"]
+  parser["packages/core/src/modules/configs/cli.ts<br/>argument parsing + scope selection"]
+  helper["packages/core/src/modules/configs/lib/cache-cli.ts<br/>normalizes one request shape<br/>supports dry-run + JSON output<br/>maps structural to nav:*"]
   cache["tenant-aware cache service<br/>resolved from DI and scoped with `runWithCacheTenant(...)`"]
 
   subgraph Primitives["Purge primitives"]
