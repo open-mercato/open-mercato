@@ -438,23 +438,96 @@ describe('TranslationManager guarded mutations (#3316)', () => {
     })
   }
 
-  it('hands a 409 optimistic-lock conflict to the shared conflict surface', async () => {
-    surfaceRecordConflictMock.mockReturnValueOnce(true)
-    failTranslationSaveWith(409, {
-      error: 'Record modified',
-      code: 'optimistic_lock_conflict',
-      currentUpdatedAt: '2026-01-03T00:00:00Z',
-      expectedUpdatedAt: '2026-01-02T00:00:00Z',
+  it('hands a 409 optimistic-lock conflict to the shared conflict surface with a draft-preserving refresh callback', async () => {
+    let serverName = 'Initial'
+    let serverDescription = 'Original description'
+    let version = 'v1'
+    let conflictOnce = true
+    const fallback = apiCallMock.getMockImplementation()
+    apiCallMock.mockImplementation(async (url: string, init?: { method?: string; body?: string }) => {
+      if (!url.startsWith('/api/translations/catalog')) return fallback?.(url, init)
+      if (!init?.method) {
+        return {
+          ok: true,
+          result: {
+            translations: { en: { name: serverName, description: serverDescription } },
+            updatedAt: version === 'v1' ? '2026-01-02T00:00:00Z' : '2026-01-03T00:00:00Z',
+            editorVersion: version,
+          },
+        }
+      }
+      if (init.method === 'PUT' && conflictOnce) {
+        conflictOnce = false
+        serverName = 'Other edit'
+        serverDescription = 'Updated on server'
+        version = 'v2'
+        return {
+          ok: false,
+          status: 409,
+          result: {
+            error: 'Record modified',
+            code: 'optimistic_lock_conflict',
+            currentUpdatedAt: '2026-01-03T00:00:00Z',
+            expectedUpdatedAt: '2026-01-02T00:00:00Z',
+          },
+          response: new Response(JSON.stringify({
+            error: 'Record modified',
+            code: 'optimistic_lock_conflict',
+            currentUpdatedAt: '2026-01-03T00:00:00Z',
+            expectedUpdatedAt: '2026-01-02T00:00:00Z',
+          }), { status: 409 }),
+        }
+      }
+      return { ok: true, result: {} }
     })
-    renderEmbeddedProductEditor()
+    surfaceRecordConflictMock.mockReturnValueOnce(true)
+    renderWithProviders(
+      <TranslationManager mode="embedded" entityType="catalog:product" recordId="rec-1" translatableFields={['name', 'description']} />,
+    )
 
-    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Nazwa testowa' } })
+    const nameInput = await screen.findByDisplayValue('Initial')
+    fireEvent.change(nameInput, { target: { value: 'Nazwa testowa' } })
     fireEvent.click(screen.getByTestId('translations-save'))
 
     await waitFor(() => expect(surfaceRecordConflictMock).toHaveBeenCalledTimes(1))
-    const [error] = surfaceRecordConflictMock.mock.calls[0] as [Record<string, unknown>]
+    const [error, , options] = surfaceRecordConflictMock.mock.calls[0] as [
+      Record<string, unknown>,
+      unknown,
+      { onRefresh?: () => void },
+    ]
     expect(error).toMatchObject({ status: 409, code: 'optimistic_lock_conflict' })
+    expect(options?.onRefresh).toEqual(expect.any(Function))
     expect(flashMock).not.toHaveBeenCalledWith(expect.anything(), 'error')
+
+    await act(async () => { options.onRefresh?.() })
+    expect(await screen.findByDisplayValue('Updated on server')).toBeInTheDocument()
+    expect(nameInput).toHaveValue('Nazwa testowa')
+  })
+
+  it('flashes saved rather than removed when clearing one field while editing another', async () => {
+    const fallback = apiCallMock.getMockImplementation()
+    apiCallMock.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (!init?.method && url.startsWith('/api/translations/catalog')) {
+        return {
+          ok: true,
+          result: {
+            translations: { en: { name: 'Initial', description: 'Keep or clear' } },
+            editorVersion: 'v1',
+          },
+        }
+      }
+      return fallback?.(url, init)
+    })
+    renderWithProviders(
+      <TranslationManager mode="embedded" entityType="catalog:product" recordId="rec-1" translatableFields={['name', 'description']} />,
+    )
+    const nameInput = await screen.findByDisplayValue('Initial')
+    const descInput = screen.getByDisplayValue('Keep or clear')
+    fireEvent.change(nameInput, { target: { value: 'Updated' } })
+    fireEvent.change(descInput, { target: { value: '' } })
+    fireEvent.click(screen.getByTestId('translations-save'))
+
+    await waitFor(() => expect(flashMock).toHaveBeenCalledWith('Translations saved', 'success'))
   })
 
   it('refreshes a first-save conflict and keeps the draft alongside untouched server fields', async () => {

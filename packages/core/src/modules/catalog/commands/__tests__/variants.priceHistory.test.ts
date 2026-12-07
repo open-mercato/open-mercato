@@ -109,12 +109,17 @@ const VARIANT_RECORD = {
 }
 
 const findWithDecryption = jest.fn()
-const captureTranslations = jest.fn().mockResolvedValue([])
+const capturedEms = new WeakSet<object>()
+const captureTranslations = jest.fn(async (em: object) => {
+  capturedEms.add(em)
+  return []
+})
 const restoreTranslations = jest.fn().mockResolvedValue(undefined)
 
 jest.mock('@open-mercato/core/helpers/localization/deletedTranslations', () => ({
   hasDeletedTranslationHooks: () => true,
-  captureDeletedTranslations: (...args: unknown[]) => captureTranslations(...args),
+  wereDeletedTranslationsCaptured: (em: object) => capturedEms.has(em),
+  captureDeletedTranslations: (...args: unknown[]) => captureTranslations(...(args as [object])),
   restoreDeletedTranslations: (...args: unknown[]) => restoreTranslations(...args),
 }))
 
@@ -362,6 +367,31 @@ describe('catalog.variants.delete records omnibus price history', () => {
     expect(restoreTranslations).toHaveBeenCalledWith(target.em, scope, [translation])
     expect(restoreTranslations.mock.invocationCallOrder[0]).toBeGreaterThan(target.em.flush.mock.invocationCallOrder[0])
     expect(restoreTranslations.mock.invocationCallOrder[0]).toBeLessThan(target.em.commit.mock.invocationCallOrder[0])
+  })
+
+  it('sets translationsHandled only when transactional translation capture actually ran', async () => {
+    const shared = jest.requireMock('../shared') as { emitCatalogQueryIndexEvent: jest.Mock }
+    const skipped = buildHarness({ variantExists: true })
+    await deleteCommand.execute({ id: VARIANT_ID }, {
+      ...skipped.ctx,
+      beforeTransactionalWrite: jest.fn(async () => undefined),
+    })
+    expect(shared.emitCatalogQueryIndexEvent).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ translationsHandled: false }),
+    )
+
+    const captured = buildHarness({ variantExists: true })
+    await deleteCommand.execute({ id: VARIANT_ID }, {
+      ...captured.ctx,
+      beforeTransactionalWrite: jest.fn((transactionalEm: unknown) =>
+        deleteCommand.prepare({ id: VARIANT_ID }, { ...captured.ctx, transactionalEm }),
+      ),
+    })
+    expect(shared.emitCatalogQueryIndexEvent).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ translationsHandled: true }),
+    )
   })
 
   it('does not delete or invalidate prices when no scoped prices were found', async () => {

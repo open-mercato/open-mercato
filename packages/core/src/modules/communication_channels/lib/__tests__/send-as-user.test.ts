@@ -224,6 +224,80 @@ describe('sendAsUser: authorizing a different mailbox owner', () => {
     expect(enqueue).not.toHaveBeenCalled()
   })
 
+  it.each([
+    {
+      label: 'missing body',
+      payload: { ...input, body: {} },
+      targetChannel: channel,
+      status: 422,
+      error: 'Podaj treść wiadomości w polu body.plain lub body.html.',
+    },
+    {
+      label: 'missing recipient',
+      payload: { ...input, to: [] },
+      targetChannel: channel,
+      status: 422,
+      error: 'Podaj co najmniej jednego odbiorcę.',
+    },
+    {
+      label: 'disabled connected channel',
+      payload: input,
+      targetChannel: { ...channel, isActive: false, status: 'connected' },
+      status: 409,
+      error: 'Kanał jest wyłączony.',
+    },
+    {
+      label: 'errored channel with localized status',
+      payload: input,
+      targetChannel: { ...channel, isActive: true, status: 'error' },
+      status: 409,
+      error: 'Kanał ma status „Błąd” i nie jest połączony.',
+    },
+    {
+      label: 'invalid attachment reference',
+      payload: { ...input, attachments: [{ kind: 'attachment', attachmentId: 'not-a-uuid' }] as never },
+      targetChannel: channel,
+      status: 422,
+      error: 'Wybierz prawidłowe pliki do załączenia.',
+    },
+  ])('localizes $label refusals in sendAsUser', async ({ payload, targetChannel, status, error }) => {
+    const translations = await resolveTranslations()
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({ ...translations, t: createTranslator(polish) })
+    const { container, commandBus } = makeContainer()
+    primeStore({ channels: [targetChannel], conversations: [], mappings: [], links: [] })
+
+    await expect(sendAsUser(container, actor, payload)).resolves.toEqual({ ok: false, status, error })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('localizes sendAdapterUnavailable when attachments are sent on a channel without a registered adapter', async () => {
+    const translations = await resolveTranslations()
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({ ...translations, t: createTranslator(polish) })
+    const { container, commandBus } = makeContainer()
+    const baseResolve = container.resolve.bind(container)
+    container.resolve = ((name: string) => {
+      if (name === 'channelAdapterRegistry') return { get: () => undefined }
+      return baseResolve(name)
+    }) as typeof container.resolve
+    primeStore({ channels: [channel], conversations: [], mappings: [], links: [] })
+
+    await expect(sendAsUser(container, actor, {
+      ...input,
+      attachments: [{
+        kind: 'attachment',
+        attachmentId: '550e8400-e29b-41d4-a716-446655440099',
+        owner: { entityId: 'attachments:library', recordId: '550e8400-e29b-41d4-a716-446655440098' },
+      }],
+    })).resolves.toEqual({
+      ok: false,
+      status: 409,
+      error: 'Dostawca tego kanału jest niedostępny.',
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
   it('requires a policy and records the authorized employee as the message author', async () => {
     const { container, commandBus, created } = makeContainer()
     primeStore({ channels: [channel], conversations: [], mappings: [], links: [] })

@@ -74,9 +74,11 @@ async function editorConflict(): Promise<never> {
 function hiddenFields(
   stored: TranslationsDatabase['entity_translations']['translations'],
   editable: readonly string[],
-): Record<string, Record<string, string | null>> {
+): Record<string, Record<string, unknown>> {
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {}
   const allowed = new Set(editable)
   return Object.fromEntries(Object.entries(stored).flatMap(([locale, fields]) => {
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return []
     const hidden = Object.entries(fields).filter(([key, value]) =>
       !allowed.has(key) || (typeof value !== 'string' && value !== null),
     )
@@ -159,10 +161,10 @@ async function saveTranslation(input: SaveInput, ctx: CommandRuntimeContext, rep
       .executeTakeFirst()
 
     await assertEditorPrecondition(input, existing, replay)
-    const translations = { ...input.translations }
+    const translations: Record<string, Record<string, unknown>> = { ...input.translations }
     if (existing && input.editableFields) {
       for (const [locale, hidden] of Object.entries(hiddenFields(existing.translations, input.editableFields))) {
-        translations[locale] = { ...translations[locale], ...hidden }
+        translations[locale] = { ...hidden, ...translations[locale] }
       }
     }
     const before = existing ? toTranslationSnapshot(existing) : null

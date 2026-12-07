@@ -245,6 +245,19 @@ describe('translations undo refuses to overwrite later changes', () => {
     expect(db.rows[0].translations).toEqual({ en: { hidden: null } })
   })
 
+  it('lets a valid edit overwrite a legacy non-string value and ignores malformed locale entries', async () => {
+    const { save } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    insertRow(db, {
+      en: { title: { legacy: 1 }, secret: 'keep' },
+      de: null,
+    } as unknown as Translations)
+    const editor = { ...KEY, editorVersion: translationEditorVersion(db.rows[0]), editableFields: ['title'] }
+    await save.execute({ ...editor, translations: { en: { title: 'Fixed title' } } }, ctx)
+    expect(db.rows[0].translations).toEqual({ en: { title: 'Fixed title', secret: 'keep' } })
+  })
+
   it('restores the previous translations when nothing changed after the save', async () => {
     const { save } = loadHandlers()
     const db = new FakeDb()

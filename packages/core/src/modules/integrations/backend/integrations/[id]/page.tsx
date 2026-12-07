@@ -869,7 +869,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
           if (targetValue !== field.visibleWhen.equals) return
         }
         const value = values[field.key]
-        const fieldLabel = field.labelKey ? t(field.labelKey, field.label) : field.label
+        const fieldLabel = field.label
 
         if (field.type === 'boolean') {
           if (value !== undefined && value !== null && typeof value !== 'boolean') {

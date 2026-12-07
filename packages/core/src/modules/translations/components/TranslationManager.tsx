@@ -298,39 +298,43 @@ export function TranslationManager({
     return false
   }
 
-  const showEditorConflict = (message: string) => {
+  const refreshDraftOnConflict = (message: string) => {
     const isCurrentEditor = () => draftKeyRef.current === draftKey && !hasEditorScopeChanged()
+    if (!isCurrentEditor()) return
+    const original = persistedRef.current
+    void refetchTranslation().then((refreshed) => {
+      if (!isCurrentEditor() || persistedRef.current !== original) return
+      if (refreshed.isError) {
+        showEditorConflict(message)
+        return
+      }
+      const current = refreshed.data ?? null
+      const next = readTranslationFields(current)
+      let dirty = false
+      for (const [locale, fields] of Object.entries(editedTranslationsRef.current)) {
+        for (const [key, draft] of Object.entries(fields)) {
+          const originalValue = original?.translations[locale]?.[key] ?? ''
+          if (draft === originalValue || draft.trim() === originalValue) continue
+          const serverValue = next[locale]?.[key] ?? ''
+          if (draft === serverValue || draft.trim() === serverValue) continue
+          const localeFields = next[locale] ??= {}
+          localeFields[key] = draft
+          dirty = true
+        }
+      }
+      persistedRef.current = current
+      editedTranslationsRef.current = next
+      hasUserEditedRef.current = dirty
+      setEditedTranslations(next)
+      setHasUserEdited(dirty)
+    })
+  }
+
+  const showEditorConflict = (message: string) => {
     showRecordConflict({
       message,
       currentUpdatedAt: null,
-      onRefresh: () => {
-        if (!isCurrentEditor()) return
-        const original = persistedRef.current
-        void refetchTranslation().then((refreshed) => {
-          if (!isCurrentEditor() || persistedRef.current !== original) return
-          if (refreshed.isError) {
-            showEditorConflict(message)
-            return
-          }
-          const current = refreshed.data ?? null
-          const next = readTranslationFields(current)
-          let dirty = false
-          for (const [locale, fields] of Object.entries(editedTranslationsRef.current)) {
-            for (const [key, draft] of Object.entries(fields)) {
-              if (draft.trim() === (original?.translations[locale]?.[key] ?? '')) continue
-              if (draft.trim() === (next[locale]?.[key] ?? '')) continue
-              const localeFields = next[locale] ??= {}
-              localeFields[key] = draft
-              dirty = true
-            }
-          }
-          persistedRef.current = current
-          editedTranslationsRef.current = next
-          hasUserEditedRef.current = dirty
-          setEditedTranslations(next)
-          setHasUserEdited(dirty)
-        })
-      },
+      onRefresh: () => refreshDraftOnConflict(message),
     })
   }
 
@@ -342,7 +346,7 @@ export function TranslationManager({
       const persisted = persistedRef.current
       const body: Record<string, Record<string, string | null>> = {}
       let removed = false
-      let changed = false
+      let updated = false
       for (const [locale, fields] of Object.entries(editedTranslationsRef.current)) {
         const localeFields: Record<string, string | null> = {}
         for (const [key, val] of Object.entries(fields)) {
@@ -351,15 +355,14 @@ export function TranslationManager({
             if (typeof original === 'string' || original === null) localeFields[key] = original
           } else if (val.trim()) {
             localeFields[key] = val.trim()
-            changed ||= val.trim() !== original
+            if (val.trim() !== original) updated = true
           } else if (typeof original === 'string' && original.length > 0) {
             removed = true
-            changed = true
           }
         }
         if (Object.keys(localeFields).length > 0) body[locale] = localeFields
       }
-      if (!changed) {
+      if (!removed && !updated) {
         throw new Error(t('translations.manager.errors.nothingToSave', 'Nothing to save — enter a translation first'))
       }
       const deleteRecord = removed && Object.keys(body).length === 0 && !persisted?.hasHiddenFields
@@ -378,7 +381,7 @@ export function TranslationManager({
           if (!refreshed.isError) persistedRef.current = refreshed.data ?? null
           hasUserEditedRef.current = false
           setHasUserEdited(false)
-          flash(removed
+          flash(removed && !updated
             ? t('translations.manager.flash.removed', 'Translations removed')
             : t('translations.manager.flash.saved', 'Translations saved'), 'success')
         },
@@ -422,7 +425,13 @@ export function TranslationManager({
         flash(scopeChangedMessage, 'error')
         return
       }
-      if (surfaceRecordConflict(err, t)) return
+      const conflictMessage = t(
+        'ui.forms.flash.recordModified',
+        'This record was modified by someone else. Refresh and try again.',
+      )
+      if (surfaceRecordConflict(err, t, {
+        onRefresh: draftKeyRef.current === draftKey ? () => refreshDraftOnConflict(conflictMessage) : undefined,
+      })) return
       const message = err instanceof Error ? err.message : t('translations.manager.errors.save', 'Failed to save translations')
       if (err instanceof Error && 'status' in err && err.status === 409 &&
         'code' in err && err.code === 'translation_editor_conflict') {

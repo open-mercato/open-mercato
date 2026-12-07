@@ -1,10 +1,15 @@
 export {}
 
 const registerCommand = jest.fn()
-const captureDeletedTranslations = jest.fn().mockResolvedValue([])
+const capturedEms = new WeakSet<object>()
+const captureDeletedTranslations = jest.fn(async (em: object) => {
+  capturedEms.add(em)
+  return []
+})
 jest.mock('@open-mercato/core/helpers/localization/deletedTranslations', () => ({
-  captureDeletedTranslations: (...args: unknown[]) => captureDeletedTranslations(...args),
+  captureDeletedTranslations: (...args: unknown[]) => captureDeletedTranslations(...(args as [object])),
   hasDeletedTranslationHooks: () => true,
+  wereDeletedTranslationsCaptured: (em: object) => capturedEms.has(em),
 }))
 
 const TENANT_A = '33333333-3333-4333-8333-333333333333'
@@ -246,6 +251,34 @@ describe('catalog write commands load records inside the caller scope (#3825)', 
       { entityType: 'catalog:catalog_offer', entityId: OFFER_ID },
     ])
     expect(em.remove.mock.invocationCallOrder[0]).toBeLessThan(em.commit.mock.invocationCallOrder[0])
+  })
+
+  it('captures cascade-deleted offer translations during product hard-delete prepare', async () => {
+    seed(TENANT_A, ORG_A)
+    const { findWithDecryption } = jest.requireMock('@open-mercato/shared/lib/encryption/find') as {
+      findWithDecryption: jest.Mock
+    }
+    findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entityName(entity) === 'CatalogProductVariant') return store.get('CatalogProductVariant') ?? []
+      return []
+    })
+    const ctx = buildCtx()
+    const em = ctx.container.resolve('em') as ReturnType<typeof buildEm>
+    em.find.mockImplementation(async (entity: unknown) => {
+      if (entityName(entity) === 'CatalogOffer') return store.get('CatalogOffer') ?? []
+      return []
+    })
+    try {
+      const handler = loadCommand('catalog.products.delete')
+      await handler.prepare?.({ id: PRODUCT_ID }, { ...ctx, transactionalEm: em })
+      expect(captureDeletedTranslations).toHaveBeenCalledWith(em, { tenantId: TENANT_A, organizationId: ORG_A }, [
+        { entityType: 'catalog:catalog_product', entityId: PRODUCT_ID },
+        { entityType: 'catalog:catalog_product_variant', entityId: VARIANT_ID },
+        { entityType: 'catalog:catalog_offer', entityId: OFFER_ID },
+      ])
+    } finally {
+      findWithDecryption.mockImplementation(async () => [])
+    }
   })
 
   it.each(COMMANDS)("%s treats another tenant's record as not found", async (commandId, id) => {

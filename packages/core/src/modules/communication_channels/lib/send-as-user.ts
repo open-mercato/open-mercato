@@ -202,13 +202,28 @@ export async function sendAsUser(
   }
   if (!channel.isActive || channel.status !== 'connected') {
     const { t } = await resolveTranslations()
+    if (!channel.isActive) {
+      return {
+        ok: false,
+        status: 409,
+        error: t('communication_channels.errors.pollNowDisabled', 'Channel is disabled'),
+      }
+    }
+    const statusKeys: Record<string, string> = {
+      connected: 'communication_channels.status.connected',
+      disconnected: 'communication_channels.status.disconnected',
+      error: 'communication_channels.status.error',
+      requires_reauth: 'communication_channels.status.requiresReauth',
+    }
+    const statusKey = statusKeys[channel.status]
+    const statusLabel = statusKey ? t(statusKey, channel.status) : channel.status
     return {
       ok: false,
       status: 409,
       error: t(
         'communication_channels.errors.sendNotConnected',
         "Channel is in status '{status}' (not connected)",
-        { status: channel.status },
+        { status: statusLabel },
       ),
     }
   }

@@ -8,6 +8,19 @@ import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
+function resolveNodeModules(startDir) {
+  let current = path.resolve(startDir)
+  while (true) {
+    const candidate = path.join(current, 'node_modules')
+    if (fs.existsSync(candidate)) return candidate
+    const parent = path.dirname(current)
+    if (parent === current) throw new Error(`Could not locate node_modules from ${startDir}`)
+    current = parent
+  }
+}
+
+const NODE_MODULES = resolveNodeModules(REPO_ROOT)
+
 const CONFIG_SOURCE = "export const locales: Locale[] = ['en', 'pl', 'es', 'de', 'ko']\nexport const defaultLocale: Locale = 'en'\n"
 
 const createdRoots = []
@@ -28,7 +41,7 @@ function makeFixtureRepo() {
   for (const script of ['i18n-check-values.mjs', 'i18n-values-scanner.mjs', path.join('lib', 'i18n-locale-set.mjs')]) {
     writeFile(root, path.join('scripts', script), fs.readFileSync(path.join(REPO_ROOT, 'scripts', script)))
   }
-  fs.symlinkSync(path.join(REPO_ROOT, 'node_modules'), path.join(root, 'node_modules'), 'junction')
+  fs.symlinkSync(NODE_MODULES, path.join(root, 'node_modules'), 'junction')
   writeFile(root, 'packages/shared/src/lib/i18n/config.ts', CONFIG_SOURCE)
   const isoTablePath = path.join('packages', 'shared', 'src', 'lib', 'i18n', 'iso639.ts')
   writeFile(root, isoTablePath, fs.readFileSync(path.join(REPO_ROOT, isoTablePath)))

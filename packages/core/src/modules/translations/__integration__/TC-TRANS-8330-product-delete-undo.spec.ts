@@ -11,9 +11,11 @@ test('undo of a product delete restores translations of the product and its vari
   const token = await getAuthToken(request, 'admin')
   const sku = `QA-8330-${randomUUID()}`
   const productId = await createProductFixture(request, token, { title: 'QA product translation', sku })
+  const { organizationId, tenantId } = getTokenScope(token)
+  let replacementVariantId: string | null = null
   try {
     const variantId = await createVariantFixture(request, token, { productId, name: 'QA variant', sku: sku + '-1' })
-    const replacementVariantId = await createVariantFixture(request, token, { productId, name: 'QA replacement variant', sku: sku + '-2' })
+    replacementVariantId = await createVariantFixture(request, token, { productId, name: 'QA replacement variant', sku: sku + '-2' })
     const replacementPath = `/api/translations/catalog:catalog_product_variant/${replacementVariantId}`
     const replacement = { de: { name: 'Neuere Variante' } }
     const translations = [
@@ -28,7 +30,6 @@ test('undo of a product delete restores translations of the product and its vari
     const deleted = await apiRequest(request, 'DELETE', `/api/catalog/products?id=${productId}`, { token })
     expect(deleted.ok()).toBeTruthy()
     const deleteOperation = expectOperation(deleted, 'catalog.products.delete')
-    const { organizationId, tenantId } = getTokenScope(token)
     const remainingTranslations = await withClient(async (client) => client.query(
       `select id from entity_translations where tenant_id = $1 and organization_id = $2 and
        ((entity_type = $3 and entity_id = $4) or (entity_type = $5 and entity_id in ($6, $7)))`,
@@ -51,5 +52,11 @@ test('undo of a product delete restores translations of the product and its vari
     }
   } finally {
     await deleteCatalogProductIfExists(request, token, productId)
+    if (replacementVariantId) {
+      await withClient(async (client) => client.query(
+        `delete from entity_translations where entity_type = $1 and entity_id = $2 and tenant_id = $3 and organization_id = $4`,
+        ['catalog:catalog_product_variant', replacementVariantId, tenantId, organizationId],
+      ))
+    }
   }
 })

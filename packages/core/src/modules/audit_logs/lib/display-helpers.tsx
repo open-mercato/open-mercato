@@ -50,14 +50,18 @@ export function safeStringify(value: unknown) {
   }
 }
 
+export function formatResourceKind(resourceKind: string | null, t?: TranslateFn) {
+  const prefix = auditLabelPrefix(resourceKind)
+  return prefix && t && resourceKind ? t(`${prefix}.label`, resourceKind) : resourceKind
+}
+
 export function formatResource(
   item: { resourceKind: string | null; resourceId: string | null },
   fallback: string,
   t?: TranslateFn,
 ) {
   if (!item.resourceKind && !item.resourceId) return fallback
-  const prefix = auditLabelPrefix(item.resourceKind)
-  const kind = prefix && t && item.resourceKind ? t(`${prefix}.label`, item.resourceKind) : item.resourceKind
+  const kind = formatResourceKind(item.resourceKind, t)
   return [kind, item.resourceId].filter(Boolean).join(' · ')
 }
 

@@ -6,7 +6,7 @@ import { render, screen, within } from '@testing-library/react'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import authPl from '../../../auth/i18n/pl.json'
-import { ChangedFieldsTable, formatResource } from '../display-helpers'
+import { ChangedFieldsTable, formatResource, formatResourceKind } from '../display-helpers'
 
 const dict: Record<string, string> = {
   'audit_logs.actions.details.changed_fields': 'Changed fields',
@@ -41,6 +41,7 @@ describe('ChangedFieldsTable', () => {
     ['auth.role', 'Rola', 'cf_name', 'Name'],
     ['custom.record', 'custom.record', 'someField', 'Some Field'],
   ])('resolves %s fields through the module dictionary (%s, %s)', (kind, resource, field, label) => {
+    expect(formatResourceKind(kind, polish)).toBe(resource)
     expect(formatResource({ resourceKind: kind, resourceId: '123' }, '—', polish)).toBe(`${resource} · 123`)
     render(<ChangedFieldsTable resourceKind={kind} changeRows={[{ field, from: 1, to: 2 }]} noneLabel="—" t={polish} />)
     expect(screen.getByRole('cell', { name: label })).toBeInTheDocument()

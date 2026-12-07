@@ -161,11 +161,25 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
   if (!channel.isActive || channel.status !== 'connected') {
     const { t } = await resolveTranslations()
+    if (!channel.isActive) {
+      return NextResponse.json(
+        { error: t('communication_channels.errors.pollNowDisabled', 'Channel is disabled') },
+        { status: 409 },
+      )
+    }
+    const statusKeys: Record<string, string> = {
+      connected: 'communication_channels.status.connected',
+      disconnected: 'communication_channels.status.disconnected',
+      error: 'communication_channels.status.error',
+      requires_reauth: 'communication_channels.status.requiresReauth',
+    }
+    const statusKey = statusKeys[channel.status]
+    const statusLabel = statusKey ? t(statusKey, channel.status) : channel.status
     return NextResponse.json(
       { error: t(
         'communication_channels.errors.sendNotConnected',
         "Channel is in status '{status}' (not connected)",
-        { status: channel.status },
+        { status: statusLabel },
       ) },
       { status: 409 },
     )

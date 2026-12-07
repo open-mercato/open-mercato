@@ -1,5 +1,5 @@
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { captureDeletedTranslations, hasDeletedTranslationHooks, restoreDeletedTranslations, type DeletedTranslationSnapshot } from '@open-mercato/core/helpers/localization/deletedTranslations'
+import { captureDeletedTranslations, restoreDeletedTranslations, wereDeletedTranslationsCaptured, type DeletedTranslationSnapshot } from '@open-mercato/core/helpers/localization/deletedTranslations'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { buildChanges, requireId, parseWithCustomFields, setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
@@ -495,7 +495,7 @@ const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> =
       organizationId: record.organizationId,
       tenantId: record.tenantId,
       action: 'deleted',
-      translationsHandled: Boolean(ctx.beforeTransactionalWrite && hasDeletedTranslationHooks()),
+      translationsHandled: wereDeletedTranslationsCaptured(em),
     })
     if (custom && Object.keys(custom).length) {
       const resetValues = buildCustomFieldResetMap(custom, undefined)

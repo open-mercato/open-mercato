@@ -1,4 +1,4 @@
-import { captureDeletedTranslations, hasDeletedTranslationHooks, restoreDeletedTranslations, type DeletedTranslationSnapshot } from "@open-mercato/core/helpers/localization/deletedTranslations";
+import { captureDeletedTranslations, restoreDeletedTranslations, wereDeletedTranslationsCaptured, type DeletedTranslationSnapshot } from "@open-mercato/core/helpers/localization/deletedTranslations";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -2471,6 +2471,7 @@ const deleteProductCommand: CommandHandler<
     const owners = [
       { entityType: E.catalog.catalog_product, entityId: snapshot.id },
       ...children.variants.map(({ id }) => ({ entityType: E.catalog.catalog_product_variant, entityId: id })),
+      ...(snapshot.offers ?? []).map(({ id }) => ({ entityType: E.catalog.catalog_offer, entityId: id })),
     ];
     const snapshots: ProductDeleteSnapshots = {
       before: snapshot,
@@ -2571,7 +2572,7 @@ const deleteProductCommand: CommandHandler<
       prices: deletedPrices,
       action: "deleted",
     });
-    const translationsHandled = Boolean(ctx.beforeTransactionalWrite && hasDeletedTranslationHooks());
+    const translationsHandled = wereDeletedTranslationsCaptured(em);
     await emitProductVariantCleanupSideEffects({
       translationsHandled,
       dataEngine,

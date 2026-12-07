@@ -1,4 +1,4 @@
-import { captureDeletedTranslations, hasDeletedTranslationHooks, restoreDeletedTranslations, type DeletedTranslationSnapshot } from '@open-mercato/core/helpers/localization/deletedTranslations'
+import { captureDeletedTranslations, restoreDeletedTranslations, wereDeletedTranslationsCaptured, type DeletedTranslationSnapshot } from '@open-mercato/core/helpers/localization/deletedTranslations'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import {
@@ -1227,7 +1227,7 @@ const deleteVariantCommand: CommandHandler<
       organizationId: snapshot?.organizationId ?? record.organizationId,
       tenantId: snapshot?.tenantId ?? record.tenantId,
       action: 'deleted',
-      translationsHandled: Boolean(ctx.beforeTransactionalWrite && hasDeletedTranslationHooks()),
+      translationsHandled: wereDeletedTranslationsCaptured(em),
     })
     await emitCrudSideEffects({
       dataEngine: ctx.container.resolve('dataEngine') as DataEngine,

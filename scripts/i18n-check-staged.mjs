@@ -22,11 +22,26 @@ const changes = spawnSync('git', ['diff', '--cached', '--quiet', '--', ...inputs
 if (changes.status === 0) process.exit(0)
 if (changes.status !== 1) throw changes.error ?? new Error('Could not read staged translation changes')
 
+function findNodeModules(startDir) {
+  let current = path.resolve(startDir)
+  while (true) {
+    const candidate = path.join(current, 'node_modules')
+    if (fs.existsSync(candidate)) return candidate
+    const parent = path.dirname(current)
+    if (parent === current) return null
+    current = parent
+  }
+}
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-staged-i18n-'))
 try {
   const files = execFileSync('git', ['ls-files', '-z', '--', ...inputs])
-  execFileSync('git', ['checkout-index', '-z', '--stdin', `--prefix=${dir}/`], { input: files })
-  fs.symlinkSync(path.resolve('node_modules'), path.join(dir, 'node_modules'), 'junction')
+  const prefix = `${dir.replaceAll('\\', '/')}/`
+  execFileSync('git', ['checkout-index', '-z', '--stdin', `--prefix=${prefix}`], { input: files })
+  const nodeModulesDir = findNodeModules(process.cwd())
+  if (!nodeModulesDir) throw new Error('Could not locate node_modules for staged i18n check')
+  fs.symlinkSync(nodeModulesDir, path.join(dir, 'node_modules'), 'junction')
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}\n')
   const hasHead = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD']).status === 0
   for (const args of [
     [path.join(dir, 'scripts/i18n-check-sync.ts')],
