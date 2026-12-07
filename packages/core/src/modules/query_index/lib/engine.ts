@@ -2162,7 +2162,7 @@ export class HybridQueryEngine implements QueryEngine {
       organizationScope?: { ids: string[]; includeNull: boolean } | null
       mintAlias: () => string
     }
-  ): any {
+  ): RawBuilder<boolean> {
     const sub = this.buildSearchTokensSub(eb, opts)
     return sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${sub}`
   }
@@ -2174,7 +2174,7 @@ export class HybridQueryEngine implements QueryEngine {
       entity: string
       field: string
       hashes: string[]
-      recordIdColumn: string
+      recordIdColumn?: string
       tenantId?: string | null
       organizationScope?: { ids: string[]; includeNull: boolean } | null
       mintAlias: () => string
@@ -2409,7 +2409,7 @@ export class HybridQueryEngine implements QueryEngine {
     ) {
       return this.buildColumnFilterExpression(eb, qualify(baseField), filter.op, filter.value)
     }
-    // For like/ilike with active search-tokens, route through hashed-token EXISTS subquery
+    // For like/ilike with active search-tokens, route through an uncorrelated hashed-token IN subquery
     // so encrypted-at-rest columns can still be searched. Plaintext base columns keep exact
     // SQL ILIKE -- see SearchRuntime.encryptedFields.
     if (

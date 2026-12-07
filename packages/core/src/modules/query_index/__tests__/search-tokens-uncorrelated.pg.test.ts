@@ -223,84 +223,103 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
   function makeEngines() {
     const em = orm.em.fork()
     const basic = new BasicQueryEngine(em, () => em.getKysely())
-    const hybrid = new HybridQueryEngine(em, basic)
-    return { em, basic, hybrid }
+    const fallbackSpy = {
+      query: jest.fn(async () => {
+        throw new Error('HybridQueryEngine unexpectedly fell back to BasicQueryEngine')
+      }),
+    }
+    const hybrid = new HybridQueryEngine(em, fallbackSpy as unknown as BasicQueryEngine)
+    return { em, basic, hybrid, fallbackSpy }
   }
 
   test('HybridQueryEngine and BasicQueryEngine return identical rows and counts for emailContains, OR-group, cf:*, and join filters', async () => {
-    const { basic, hybrid } = makeEngines()
+    const prevForcePartial = process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES
+    process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = 'true'
+    try {
+      const { basic, hybrid, fallbackSpy } = makeEngines()
 
-    // 1. Base two-word emailContains filter (matches idMatch + idNoIndexRow in tenantA/orgA; excludes single-word, split-field, other-org, other-tenant)
-    const emailOpts = {
-      tenantId: tenantA,
-      organizationIds: [orgA],
-      fields: ['id'],
-      filters: { primary_email: { $ilike: '%elar dell%' } },
-      page: { page: 1, pageSize: 20 },
-    }
-    const [hybridEmail, basicEmail] = await Promise.all([
-      hybrid.query(CUSTOMER_ENTITY, emailOpts),
-      basic.query(CUSTOMER_ENTITY, emailOpts),
-    ])
-    const expectedEmailIds = [idMatch, idNoIndexRow].sort()
-    expect(hybridEmail.items.map((r: any) => r.id).sort()).toEqual(expectedEmailIds)
-    expect(hybridEmail.total).toBe(2)
-    expect(basicEmail.items.map((r: any) => r.id).sort()).toEqual(expectedEmailIds)
-    expect(basicEmail.total).toBe(2)
+      // 1. Base two-word emailContains filter (matches idMatch + idNoIndexRow in tenantA/orgA; excludes single-word, split-field, other-org, other-tenant)
+      const emailOpts = {
+        tenantId: tenantA,
+        organizationIds: [orgA],
+        fields: ['id'],
+        filters: { primary_email: { $ilike: '%elar dell%' } },
+        page: { page: 1, pageSize: 20 },
+      }
+      const [hybridEmail, basicEmail] = await Promise.all([
+        hybrid.query(CUSTOMER_ENTITY, emailOpts),
+        basic.query(CUSTOMER_ENTITY, emailOpts),
+      ])
+      const expectedEmailIds = [idMatch, idNoIndexRow].sort()
+      expect(hybridEmail.items.map((r: any) => r.id).sort()).toEqual(expectedEmailIds)
+      expect(hybridEmail.total).toBe(2)
+      expect(basicEmail.items.map((r: any) => r.id).sort()).toEqual(expectedEmailIds)
+      expect(basicEmail.total).toBe(2)
 
-    // 2. OR-group across display_name and primary_email
-    const orOpts = {
-      tenantId: tenantA,
-      organizationIds: [orgA],
-      fields: ['id'],
-      filters: {
-        $or: [
-          { display_name: { $ilike: '%dell carter%' } },
-          { primary_email: { $ilike: '%elar dell%' } },
-        ],
-      },
-      page: { page: 1, pageSize: 20 },
-    }
-    const hybridOr = await hybrid.query(CUSTOMER_ENTITY, orOpts)
-    expect(hybridOr.items.map((r: any) => r.id).sort()).toEqual([idMatch, idNoIndexRow, idSplitFields].sort())
-    expect(hybridOr.total).toBe(3)
-
-    // 3. Custom-field $ilike filter (idNoIndexRow has NULL LEFT JOIN ei.entity_id and must be cleanly excluded)
-    const cfOpts = {
-      tenantId: tenantA,
-      organizationIds: [orgA],
-      fields: ['id', 'cf:notes'],
-      filters: { 'cf:notes': { $ilike: '%quantum ledger%' } },
-      page: { page: 1, pageSize: 20 },
-    }
-    const [hybridCf, basicCf] = await Promise.all([
-      hybrid.query(CUSTOMER_ENTITY, cfOpts),
-      basic.query(CUSTOMER_ENTITY, cfOpts),
-    ])
-    expect(hybridCf.items.map((r: any) => r.id)).toEqual([idMatch])
-    expect(hybridCf.total).toBe(1)
-    expect(basicCf.items.map((r: any) => r.id)).toEqual([idMatch])
-    expect(basicCf.total).toBe(1)
-
-    // 4. Join $ilike filter on customer_people.job_title
-    const joinOpts = {
-      tenantId: tenantA,
-      organizationIds: [orgA],
-      fields: ['id'],
-      customFieldSources: [
-        {
-          entityId: PERSON_PROFILE,
-          table: 'customer_people',
-          alias: 'person_profile',
-          join: { fromField: 'id', toField: 'entity_id' },
+      // 2. OR-group across display_name and primary_email
+      const orOpts = {
+        tenantId: tenantA,
+        organizationIds: [orgA],
+        fields: ['id'],
+        filters: {
+          $or: [
+            { display_name: { $ilike: '%dell carter%' } },
+            { primary_email: { $ilike: '%elar dell%' } },
+          ],
         },
-      ],
-      filters: { 'person_profile.job_title': { $ilike: '%principal architect%' } },
-      page: { page: 1, pageSize: 20 },
+        page: { page: 1, pageSize: 20 },
+      }
+      const hybridOr = await hybrid.query(CUSTOMER_ENTITY, orOpts)
+      expect(hybridOr.items.map((r: any) => r.id).sort()).toEqual([idMatch, idNoIndexRow, idSplitFields].sort())
+      expect(hybridOr.total).toBe(3)
+
+      // 3. Custom-field $ilike filter (idNoIndexRow has NULL LEFT JOIN ei.entity_id and must be cleanly excluded by HybridQueryEngine itself)
+      const cfOpts = {
+        tenantId: tenantA,
+        organizationIds: [orgA],
+        fields: ['id', 'cf:notes'],
+        filters: { 'cf:notes': { $ilike: '%quantum ledger%' } },
+        page: { page: 1, pageSize: 20 },
+      }
+      const [hybridCf, basicCf] = await Promise.all([
+        hybrid.query(CUSTOMER_ENTITY, cfOpts),
+        basic.query(CUSTOMER_ENTITY, cfOpts),
+      ])
+      expect(hybridCf.items.map((r: any) => r.id)).toEqual([idMatch])
+      expect(hybridCf.total).toBe(1)
+      expect(basicCf.items.map((r: any) => r.id)).toEqual([idMatch])
+      expect(basicCf.total).toBe(1)
+
+      // 4. Join $ilike filter on customer_people.job_title (verified on BOTH HybridQueryEngine and BasicQueryEngine)
+      const joinOpts = {
+        tenantId: tenantA,
+        organizationIds: [orgA],
+        fields: ['id'],
+        customFieldSources: [
+          {
+            entityId: PERSON_PROFILE,
+            table: 'customer_people',
+            alias: 'person_profile',
+            join: { fromField: 'id', toField: 'entity_id' },
+          },
+        ],
+        filters: { 'person_profile.job_title': { $ilike: '%principal architect%' } },
+        page: { page: 1, pageSize: 20 },
+      }
+      const [hybridJoin, basicJoin] = await Promise.all([
+        hybrid.query(CUSTOMER_ENTITY, joinOpts),
+        basic.query(CUSTOMER_ENTITY, joinOpts),
+      ])
+      expect(hybridJoin.items.map((r: any) => r.id)).toEqual([idMatch])
+      expect(hybridJoin.total).toBe(1)
+      expect(basicJoin.items.map((r: any) => r.id)).toEqual([idMatch])
+      expect(basicJoin.total).toBe(1)
+
+      expect(fallbackSpy.query).not.toHaveBeenCalled()
+    } finally {
+      if (prevForcePartial === undefined) delete process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES
+      else process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = prevForcePartial
     }
-    const basicJoin = await basic.query(CUSTOMER_ENTITY, joinOpts)
-    expect(basicJoin.items.map((r: any) => r.id)).toEqual([idMatch])
-    expect(basicJoin.total).toBe(1)
   })
 
   test('null tenantId scoping isolates null-tenant tokens using IS NULL', async () => {
