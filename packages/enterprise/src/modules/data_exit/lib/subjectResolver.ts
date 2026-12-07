@@ -197,6 +197,14 @@ export async function resolveSubjects(
           err: error,
           subjectKind: entry.subject.kind,
         })
+        try {
+          getTelemetryRuntime()?.reportError(error, {
+            module: 'data_exit',
+            code: 'data_exit.subject_mask_label_failed',
+          })
+        } catch {
+          // Non-fatal telemetry failure
+        }
       }
     }
 

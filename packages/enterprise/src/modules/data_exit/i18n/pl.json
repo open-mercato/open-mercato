@@ -59,6 +59,7 @@
   "data_exit.errors.plain_forbidden": "Nie masz uprawnień do eksportu odszyfrowanych (jawnych) danych.",
   "data_exit.errors.run_limit": "Dla tego zakresu istnieje już zaplanowany, oczekujący lub trwający eksport danych.",
   "data_exit.errors.storage_unavailable": "Magazyn archiwów jest niedostępny. Spróbuj ponownie później.",
+  "data_exit.errors.subject_forbidden": "Nie masz uprawnień do uruchamiania eksportu RODO osoby w tym zakresie.",
   "data_exit.errors.tenant_not_found": "Nie znaleziono najemcy.",
   "data_exit.errors.tenant_required": "Najpierw wybierz tenanta.",
   "data_exit.errors.unauthorized": "Zaloguj się, aby kontynuować.",

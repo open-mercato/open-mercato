@@ -23,6 +23,7 @@ import { enqueueDataExitRun } from '../../lib/runService'
 import { createRunRecord } from '../../lib/runStore'
 import { serializeRun } from '../../lib/serialize'
 import { recordSubjectDsrAction } from '../../lib/subjectAudit'
+import { maskEmail, maskGeneric } from '../../lib/subjectMasking'
 import { runDispatchSweep } from '../../lib/sweepService'
 import { DataExitError } from '../../lib/tableJsonExporter'
 import { hasDataExitScheduler } from '../../setup'
@@ -69,7 +70,7 @@ export async function GET(req: Request) {
       ...(createdAfter ? { createdAt: { $gte: createdAfter } } : {}),
     },
     { orderBy: { createdAt: 'desc' }, limit: pageSize, offset: (page - 1) * pageSize },
-    { tenantId: ctx.access.tenantId ?? undefined },
+    { tenantId: ctx.access.isSuperAdmin ? undefined : (ctx.access.tenantId ?? undefined) },
   )
   const now = new Date()
   return NextResponse.json({
@@ -133,7 +134,15 @@ export async function POST(req: Request) {
       kind: isSubjectRun ? 'subject' : 'scope',
       subjectRequest: isSubjectRun
         ? {
-            subjects: input.subjects ?? [],
+            subjects: (input.subjects ?? []).map((entry) => {
+              if (!entry.maskedLabel) return { kind: entry.kind, id: entry.id }
+              const redactedEmails = entry.maskedLabel.replace(
+                /[^\s@()<>]+@[^\s@()<>]+\.[^\s@()<>]+/g,
+                (match) => (match.includes('*') ? match : maskEmail(match)),
+              )
+              const safeLabel = redactedEmails.includes('*') ? redactedEmails : maskGeneric(redactedEmails)
+              return { kind: entry.kind, id: entry.id, maskedLabel: safeLabel }
+            }),
             ...(input.identifiers && input.identifiers.length > 0 ? { identifiers: input.identifiers } : {}),
           }
         : null,

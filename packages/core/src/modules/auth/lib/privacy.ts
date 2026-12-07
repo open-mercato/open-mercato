@@ -112,14 +112,23 @@ export function createAuthPrivacyHandler(em: EntityManager): PrivacyHandler {
 
       const userId = user.id
       const tenantId = request.scope.tenantId
+      const orgFilter = request.scope.organizationId
+        ? { $or: [{ organizationId: request.scope.organizationId }, { organizationId: null }] }
+        : {}
+      const nullableTenantOrgFilter = {
+        $and: [
+          { $or: [{ tenantId }, { tenantId: null }] },
+          ...(request.scope.organizationId ? [orgFilter] : []),
+        ],
+      }
       const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants] = await Promise.all([
         em.count(UserRole, { user: userId }),
         em.count(UserAcl, { user: userId, tenantId }),
-        em.count(UserConsent, { userId, tenantId }),
+        em.count(UserConsent, { userId, tenantId, ...orgFilter }),
         em.count(Session, { user: userId }),
         em.count(PasswordReset, { user: userId }),
-        em.count(UserSidebarPreference, { user: userId }),
-        em.count(SidebarVariant, { user: userId }),
+        em.count(UserSidebarPreference, { user: userId, ...nullableTenantOrgFilter }),
+        em.count(SidebarVariant, { user: userId, ...nullableTenantOrgFilter }),
       ])
 
       const sections = [
@@ -145,15 +154,24 @@ export function createAuthPrivacyHandler(em: EntityManager): PrivacyHandler {
       const userId = user.id
       const tenantId = request.scope.tenantId
       const decryptScope = { tenantId, organizationId: request.scope.organizationId }
+      const orgFilter = request.scope.organizationId
+        ? { $or: [{ organizationId: request.scope.organizationId }, { organizationId: null }] }
+        : {}
+      const nullableTenantOrgFilter = {
+        $and: [
+          { $or: [{ tenantId }, { tenantId: null }] },
+          ...(request.scope.organizationId ? [orgFilter] : []),
+        ],
+      }
 
       const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants] = await Promise.all([
         findWithDecryption(em, UserRole, { user: userId }, { populate: ['role'] }, decryptScope),
         findWithDecryption(em, UserAcl, { user: userId, tenantId }, undefined, decryptScope),
-        findWithDecryption(em, UserConsent, { userId, tenantId }, undefined, decryptScope),
+        findWithDecryption(em, UserConsent, { userId, tenantId, ...orgFilter }, undefined, decryptScope),
         findWithDecryption(em, Session, { user: userId }, undefined, decryptScope),
         findWithDecryption(em, PasswordReset, { user: userId }, undefined, decryptScope),
-        findWithDecryption(em, UserSidebarPreference, { user: userId }, undefined, decryptScope),
-        findWithDecryption(em, SidebarVariant, { user: userId }, undefined, decryptScope),
+        findWithDecryption(em, UserSidebarPreference, { user: userId, ...nullableTenantOrgFilter }, undefined, decryptScope),
+        findWithDecryption(em, SidebarVariant, { user: userId, ...nullableTenantOrgFilter }, undefined, decryptScope),
       ])
 
       const sections: PrivacyExportResult['sections'] = [

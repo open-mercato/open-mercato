@@ -14,7 +14,9 @@ export function serializeRun(run: DataExitRun, now: Date = new Date()) {
                 .filter((label): label is string => typeof label === 'string' && label.length > 0)
             : [],
           identifierKinds: Array.isArray(run.subjectRequest.identifiers)
-            ? Array.from(new Set(run.subjectRequest.identifiers.map((entry) => entry.kind))).sort()
+            ? Array.from(new Set(run.subjectRequest.identifiers.map((entry) => entry.kind))).sort((a, b) =>
+                a.localeCompare(b),
+              )
             : [],
         }
       : null

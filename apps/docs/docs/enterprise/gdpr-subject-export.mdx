@@ -124,7 +124,7 @@ export const privacy: PrivacyModuleDeclaration = {
       tables: ['my_module_records'],
       subjectKinds: ['customers:person'],
       identifierKinds: ['email', 'person_id'],
-      exportable: true,
+      eraseMode: 'anonymize',
       handler: 'myModulePrivacyHandler',
     },
   ],

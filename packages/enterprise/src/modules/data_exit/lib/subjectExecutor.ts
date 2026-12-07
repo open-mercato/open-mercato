@@ -249,6 +249,14 @@ export async function executeSubjectExport(
       const item = planItems[index]
       const state = states[index]
       if (state.status === 'done' || state.status === 'failed' || state.status === 'skipped') {
+        if (state.status === 'done' && state.files.length > 0 && !classSectionSummaries.has(item.dataClass.id)) {
+          const restored = state.files.map((file) => {
+            const base = file.path.split('/').pop() ?? file.path
+            const key = base.replace(/(\.\d+)?\.jsonl$/, '')
+            return { key, file: file.path, records: file.rows }
+          })
+          classSectionSummaries.set(item.dataClass.id, restored)
+        }
         continue
       }
       if (deps.isCancelled && (await deps.isCancelled())) {
@@ -411,7 +419,9 @@ export async function executeSubjectExport(
       kind: entry.kind,
       maskedValue: maskIdentifierValue(entry.kind, entry.value),
     }))
-    const identifierKinds = Array.from(new Set(maskedIdentifiers.map((entry) => entry.kind))).sort()
+    const identifierKinds = Array.from(new Set(maskedIdentifiers.map((entry) => entry.kind))).sort((a, b) =>
+      a.localeCompare(b),
+    )
 
     const classSummaries: SubjectDocumentClassSummary[] = planItems.map((item, idx) => ({
       classId: item.dataClass.id,

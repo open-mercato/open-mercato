@@ -86,13 +86,18 @@ function resolveApiErrorMessage(
   fallback: string,
   t: ReturnType<typeof useT>,
 ): string {
-  const code =
-    result && typeof result === 'object' && typeof (result as { error?: unknown }).error === 'string'
-      ? (result as { error: string }).error
-      : null
-  if (!code) return fallback
-  const translated = t(`data_exit.errors.${code}`, '')
-  return translated || fallback
+  if (result && typeof result === 'object') {
+    const record = result as { code?: unknown; error?: unknown }
+    if (typeof record.code === 'string' && record.code.trim()) {
+      const translated = t(`data_exit.errors.${record.code.trim()}`, '')
+      if (translated) return translated
+    }
+    if (typeof record.error === 'string' && record.error.trim()) {
+      const translated = t(`data_exit.errors.${record.error.trim()}`, '')
+      return translated || record.error.trim()
+    }
+  }
+  return fallback
 }
 
 export default function GdprSubjectExportPage() {

@@ -59,6 +59,7 @@
   "data_exit.errors.plain_forbidden": "복호화된(평문) 데이터를 반출할 권한이 없습니다.",
   "data_exit.errors.run_limit": "이 범위에 대해 이미 예약, 대기 또는 실행 중인 데이터 반출이 있습니다.",
   "data_exit.errors.storage_unavailable": "아카이브 저장소를 사용할 수 없습니다. 나중에 다시 시도하세요.",
+  "data_exit.errors.subject_forbidden": "이 범위에서 GDPR 정보주체 내보내기를 실행할 권한이 없습니다.",
   "data_exit.errors.tenant_not_found": "테넌트를 찾을 수 없습니다.",
   "data_exit.errors.tenant_required": "먼저 테넌트를 선택하세요.",
   "data_exit.errors.unauthorized": "계속하려면 로그인하세요.",

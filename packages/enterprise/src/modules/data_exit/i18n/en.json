@@ -59,6 +59,7 @@
   "data_exit.errors.plain_forbidden": "You do not have permission to export decrypted (plain) data.",
   "data_exit.errors.run_limit": "A data exit for this scope is already scheduled, queued or running.",
   "data_exit.errors.storage_unavailable": "The archive storage is unavailable. Try again later.",
+  "data_exit.errors.subject_forbidden": "You do not have permission to run GDPR subject exports for this scope.",
   "data_exit.errors.tenant_not_found": "The tenant was not found.",
   "data_exit.errors.tenant_required": "Select a tenant first.",
   "data_exit.errors.unauthorized": "Sign in to continue.",

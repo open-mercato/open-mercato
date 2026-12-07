@@ -59,7 +59,7 @@ function readSnapshotTables(moduleDir: string): string[] {
   const names = (raw.tables ?? [])
     .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
     .filter((name) => name.length > 0)
-  return Array.from(new Set(names)).sort()
+  return Array.from(new Set(names)).sort((a, b) => a.localeCompare(b))
 }
 
 function findPrivacyFile(moduleDir: string): string | null {

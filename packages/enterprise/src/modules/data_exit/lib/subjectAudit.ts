@@ -46,7 +46,7 @@ export async function recordSubjectDsrAction(
   if (!actionLogService || typeof actionLogService.log !== 'function') return
 
   const safeContext: Record<string, unknown> = {
-    identifierKinds: Array.from(new Set(input.identifierKinds)).sort(),
+    identifierKinds: Array.from(new Set(input.identifierKinds)).sort((a, b) => a.localeCompare(b)),
     subjectCount: input.subjectCount,
     ...(input.totalRecords !== undefined ? { totalRecords: input.totalRecords } : {}),
     ...(input.totalFiles !== undefined ? { totalFiles: input.totalFiles } : {}),
@@ -71,9 +71,13 @@ export async function recordSubjectDsrAction(
       action: input.action,
       tenantId: input.tenantId,
     })
-    getTelemetryRuntime()?.reportError(error, {
-      module: 'data_exit',
-      code: `data_exit.subject_${input.action}_audit_failed`,
-    })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'data_exit',
+        code: `data_exit.subject_${input.action}_audit_failed`,
+      })
+    } catch {
+      // Never let telemetry failures abort DSR API operations
+    }
   }
 }

@@ -59,6 +59,7 @@
   "data_exit.errors.plain_forbidden": "No tiene permiso para exportar datos descifrados (sin cifrar).",
   "data_exit.errors.run_limit": "Ya hay una exportación de datos programada, en cola o en curso para este ámbito.",
   "data_exit.errors.storage_unavailable": "El almacenamiento de archivos no está disponible. Inténtelo más tarde.",
+  "data_exit.errors.subject_forbidden": "No tienes permiso para ejecutar exportaciones RGPD de interesado en este ámbito.",
   "data_exit.errors.tenant_not_found": "No se encontró el inquilino.",
   "data_exit.errors.tenant_required": "Seleccione primero un inquilino.",
   "data_exit.errors.unauthorized": "Inicie sesión para continuar.",

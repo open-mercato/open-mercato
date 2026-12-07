@@ -170,6 +170,7 @@ export function createCustomersPrivacyHandler(
                 ...baseScope,
                 kind: 'person' as const,
                 primaryPhone: { $ne: null },
+                ...(scope.organizationId ? { primaryPhoneDigitsHash: null } : {}),
                 ...(lastId ? { id: { $gt: lastId } } : {}),
               },
               { orderBy: { id: 'asc' }, limit: SCAN_BATCH_SIZE },

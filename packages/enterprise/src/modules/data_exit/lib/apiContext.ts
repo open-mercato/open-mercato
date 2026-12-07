@@ -216,7 +216,7 @@ export async function loadAccessibleRun(ctx: DataExitRequestContext, runId: stri
       ...(!ctx.access.isSuperAdmin && ctx.access.tenantId && { tenantId: ctx.access.tenantId }),
     },
     undefined,
-    { tenantId: ctx.access.tenantId ?? undefined },
+    { tenantId: ctx.access.isSuperAdmin ? undefined : (ctx.access.tenantId ?? undefined) },
   )
   if (!run) return null
   const scope = { tenantId: run.tenantId, organizationId: run.organizationId ?? null }

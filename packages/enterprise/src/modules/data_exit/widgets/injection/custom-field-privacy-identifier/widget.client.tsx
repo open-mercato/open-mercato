@@ -34,6 +34,7 @@ type IdentifierKindOption = {
 
 const NONE_VALUE = '__none__'
 const SUPPORTED_FIELD_KINDS = new Set(['text', 'multiline', 'integer'])
+const ENTITIES_SUPPORTED_IDENTIFIER_KINDS = new Set(['national_id', 'tax_id', 'email', 'phone'])
 
 function formatKindFallback(kind: string): string {
   const leaf = kind.includes('.') ? kind.slice(kind.indexOf('.') + 1) : kind
@@ -44,11 +45,13 @@ function formatKindFallback(kind: string): string {
     .join(' ')
 }
 
-const DEFAULT_IDENTIFIER_OPTIONS: IdentifierKindOption[] = PLATFORM_PRIVACY_IDENTIFIER_KINDS.map((entry) => ({
-  kind: entry.kind,
-  labelKey: entry.labelKey,
-  label: formatKindFallback(entry.kind),
-}))
+const DEFAULT_IDENTIFIER_OPTIONS: IdentifierKindOption[] = PLATFORM_PRIVACY_IDENTIFIER_KINDS
+  .filter((entry) => ENTITIES_SUPPORTED_IDENTIFIER_KINDS.has(entry.kind))
+  .map((entry) => ({
+    kind: entry.kind,
+    labelKey: entry.labelKey,
+    label: formatKindFallback(entry.kind),
+  }))
 
 let cachedIdentifierKindsPromise: Promise<IdentifierKindOption[]> | null = null
 
@@ -58,7 +61,7 @@ export function resetIdentifierKindsCacheForTests() {
 
 function loadIdentifierKinds(): Promise<IdentifierKindOption[]> {
   if (!cachedIdentifierKindsPromise) {
-    cachedIdentifierKindsPromise = apiCall<{ items?: Array<{ kind?: string; label?: string }> }>(
+    cachedIdentifierKindsPromise = apiCall<{ items?: Array<{ kind?: string; label?: string; modules?: string[] }> }>(
       '/api/data_exit/subjects/identifier-kinds',
       undefined,
       { fallback: { items: [] } },
@@ -70,7 +73,12 @@ function loadIdentifierKinds(): Promise<IdentifierKindOption[]> {
         }
         if (call.ok && Array.isArray(call.result?.items)) {
           for (const item of call.result.items) {
-            if (typeof item.kind === 'string' && item.kind.trim()) {
+            if (
+              typeof item.kind === 'string' &&
+              item.kind.trim() &&
+              Array.isArray(item.modules) &&
+              item.modules.includes('entities')
+            ) {
               const kind = item.kind.trim()
               if (!merged.has(kind)) {
                 merged.set(kind, {

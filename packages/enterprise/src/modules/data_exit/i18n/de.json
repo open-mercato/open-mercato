@@ -59,6 +59,7 @@
   "data_exit.errors.plain_forbidden": "Sie haben keine Berechtigung, entschlüsselte (Klartext-)Daten zu exportieren.",
   "data_exit.errors.run_limit": "Für diesen Bereich ist bereits ein Datenexport geplant, eingereiht oder aktiv.",
   "data_exit.errors.storage_unavailable": "Der Archivspeicher ist nicht verfügbar. Versuchen Sie es später erneut.",
+  "data_exit.errors.subject_forbidden": "Sie haben keine Berechtigung, DSGVO-Betroffenenexporte für diesen Bereich auszuführen.",
   "data_exit.errors.tenant_not_found": "Der Mandant wurde nicht gefunden.",
   "data_exit.errors.tenant_required": "Wählen Sie zuerst einen Mandanten.",
   "data_exit.errors.unauthorized": "Melden Sie sich an, um fortzufahren.",
