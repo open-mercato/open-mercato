@@ -23,7 +23,7 @@
 | 3 | 3.2 | Update Docker, CI, kernel-package lists and path allowlists | dispatch | done | 82c4214251 |
 | 3 | 3.3 | Repoint cross-package tests and path tables to the new packages | dispatch | done | aba0489e0a |
 | 4 | 4.1 | Document the move: AGENTS router, docs, UPGRADE_NOTES and spec changelog | inline | done | pending |
-| 4 | 4.2 | Update module paths in eCommerce specs | dispatch:cheap | todo | — |
+| 4 | 4.2 | Update module paths in eCommerce specs | dispatch:cheap | done | pending |
 
 ## Goal
 

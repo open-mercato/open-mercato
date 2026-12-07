@@ -74,7 +74,7 @@ Beyond grouping, B2B selling needs terms that have no home:
 
 ## 3) Proposed Solution
 
-A `customer_groups` module in `packages/core/src/modules/customer_groups/` owning seven entities (six plus the Phase 5 override of §5.7), three DI services (§6), admin CRUD, portal approval routes, and a reconciliation report. Consumers change only in that they resolve a **set** of group ids from the service instead of receiving a single opaque value from the caller.
+A `customer_groups` module in `packages/customer-groups/src/modules/customer_groups/` owning seven entities (six plus the Phase 5 override of §5.7), three DI services (§6), admin CRUD, portal approval routes, and a reconciliation report. Consumers change only in that they resolve a **set** of group ids from the service instead of receiving a single opaque value from the caller.
 
 ### 3.1 Resolution model
 
@@ -1348,6 +1348,7 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 
 - §8.4 types: `LegacyResolvedTerms` is replaced by keeping the existing `ResolvedTerms` / `ResolvedTermsSources` names backward compatible (the four Release 5 fields optional) and adding `NormalizedResolvedTerms` / `NormalizedResolvedTermsSources` for the complete shape; `CustomerGroupsService.resolveTerms` returns `ResolvedTerms` again. Guarded by `services/customerGroupsService.typecheck.ts`.
 - D-R5-37: `di.ts` resolves the optional `baseCurrencyService` with the shared `tryResolve` in the resolving scope, so an unregistered `currencies` module still degrades to no base-currency fallback while a registered provider that fails to construct surfaces its error.
+- Updated module paths after the eCommerce modules moved out of @open-mercato/core into their own packages.
 
 ### 2026-11-24 (CG1 review follow-up, #10005)
 

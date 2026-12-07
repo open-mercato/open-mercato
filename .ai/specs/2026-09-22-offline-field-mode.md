@@ -472,7 +472,7 @@ Per this run's brief, every open point below is resolved with a stated default, 
 
 Integration coverage for every API path this spec adds, and the key client-side flows, ships in the same change per `.ai/qa/AGENTS.md`. IDs below are the ones the implementation PR must use, so it can be checked line-for-line. Target locations follow the preferred module `__integration__` convention:
 
-- **API** (`TC-FIELD-API-*`): `packages/core/src/modules/ecommerce/__integration__/`
+- **API** (`TC-FIELD-API-*`): `packages/ecommerce/src/modules/ecommerce/__integration__/`
 - **Client** (`TC-FIELD-UI-*`): `apps/storefront`'s Playwright suite, next to the storefront-app §12 suites
 - **Contract** (`TC-FIELD-CONTRACT-*`): unit tests in `apps/storefront/src/lib/offline/__tests__/`, beside the channel-agnostic contract (§4.2)
 
@@ -609,6 +609,10 @@ The TC-FIELD-CONTRACT-003 fixture extended to a synthetic non-storefront consume
 ---
 
 ## 14) Changelog
+
+### 2026-12-07 — eCommerce package move
+
+- Updated module paths after the eCommerce modules moved out of @open-mercato/core into their own packages.
 
 ### 2026-09-30 — specification review fixes
 Addresses the 2026-09-29 specification review (6 Medium, 8 Low, 4 nits). The two-halves design and ADR are unchanged.

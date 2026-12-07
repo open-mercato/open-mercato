@@ -63,7 +63,7 @@ Concretely:
 
 ### 3.1 Module
 
-`packages/core/src/modules/ecommerce/` — three entities, one service, admin CRUD, admin UI. No cart, no checkout, no order creation, no product domain model.
+`packages/ecommerce/src/modules/ecommerce/` — three entities, one service, admin CRUD, admin UI. No cart, no checkout, no order creation, no product domain model.
 
 ### 3.2 Principles
 
@@ -624,7 +624,7 @@ Both are delivered by a subscriber through `NotificationService.createForFeature
 ## 10) Module File Structure
 
 ```
-packages/core/src/modules/ecommerce/
+packages/ecommerce/src/modules/ecommerce/
 ├── index.ts
 ├── acl.ts
 ├── setup.ts                      # default store on tenant creation (idempotent), role features
@@ -1009,6 +1009,10 @@ Open:
 ---
 
 ## 21) Changelog
+
+### 2026-12-07 — eCommerce package move
+
+- Updated module paths after the eCommerce modules moved out of @open-mercato/core into their own packages.
 
 ### 2026-11-23 — v4.15 (lock refresh with the cart's store)
 
