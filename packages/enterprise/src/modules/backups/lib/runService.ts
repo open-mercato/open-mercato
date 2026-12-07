@@ -669,7 +669,8 @@ export async function executeBackupRun(
     const uploadOnlyResume =
       isResume &&
       storage.kind === 's3' &&
-      run.engineBackupId !== null &&
+      typeof run.engineBackupId === 'string' &&
+      run.engineBackupId.length > 0 &&
       (await lstat(join(engineOutputDir, run.engineBackupId, 'manifest.json')).catch(() => null))?.isFile()
 
     if (uploadOnlyResume && run.engineBackupId) {

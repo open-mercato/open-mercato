@@ -1,0 +1,211 @@
+'use client'
+
+import * as React from 'react'
+import { z } from 'zod'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
+import type { BackupSchedulePreset } from '../data/validators'
+import { buildCronFromPresetAndTime, extractTimeFromCron, formatUtcTimestamp } from './format'
+import type { BackupScheduleDto, BackupSchedulesResponseDto } from './types'
+
+interface BackupScheduleCardProps {
+  configured: boolean
+  schedulerAvailable: boolean
+  schedule: BackupScheduleDto | null
+  canEdit: boolean
+  onSaved: (updated: BackupSchedulesResponseDto) => void
+}
+
+type ScheduleFormValues = {
+  enabled: boolean
+  preset: BackupSchedulePreset
+  timeUtc: string
+  customCron: string
+  verifyAfter: boolean
+}
+
+const scheduleFormSchema = z.object({
+  enabled: z.boolean(),
+  preset: z.enum(['daily', 'twice_daily', 'weekly', 'custom']),
+  timeUtc: z.string(),
+  customCron: z.string(),
+  verifyAfter: z.boolean(),
+})
+
+export function BackupScheduleCard({
+  configured,
+  schedulerAvailable,
+  schedule,
+  canEdit,
+  onSaved,
+}: BackupScheduleCardProps) {
+  const t = useT()
+
+  const initialValues = React.useMemo<ScheduleFormValues>(() => {
+    const cron = schedule?.cron ?? '0 2 * * *'
+    const preset: BackupSchedulePreset = schedule?.preset ?? 'daily'
+    return {
+      enabled: Boolean(schedule?.enabled),
+      preset,
+      timeUtc: extractTimeFromCron(cron),
+      customCron: cron,
+      verifyAfter: Boolean(schedule?.verifyAfter),
+    }
+  }, [schedule])
+
+  const fields = React.useMemo<CrudField[]>(
+    () => [
+      {
+        id: 'enabled',
+        type: 'checkbox',
+        label: t('backups.ui.schedule.enabled', 'Scheduled backups enabled'),
+        disabled: !configured || !canEdit,
+        description: !configured
+          ? t(
+              'backups.ui.schedule.disabledUnconfigured',
+              'Configure age recipients and a backup target before enabling schedules.',
+            )
+          : undefined,
+      },
+      {
+        id: 'preset',
+        type: 'select',
+        label: t('backups.ui.schedule.frequency', 'Frequency'),
+        disabled: !canEdit,
+        options: [
+          { value: 'daily', label: t('backups.ui.schedule.preset.daily', 'Daily') },
+          { value: 'twice_daily', label: t('backups.ui.schedule.preset.twiceDaily', 'Every 12 hours') },
+          { value: 'weekly', label: t('backups.ui.schedule.preset.weekly', 'Weekly (Sunday)') },
+          { value: 'custom', label: t('backups.ui.schedule.preset.custom', 'Custom cron') },
+        ],
+      },
+      {
+        id: 'timeUtc',
+        type: 'text',
+        label: t('backups.ui.schedule.timeUtc', 'Time (instance time zone, UTC)'),
+        placeholder: '02:00',
+        disabled: !canEdit,
+        visibleWhen: { field: 'preset', operator: 'neq', value: 'custom' },
+      },
+      {
+        id: 'customCron',
+        type: 'text',
+        label: t('backups.ui.schedule.customCron', 'Cron expression (UTC, minimum 1 h interval)'),
+        placeholder: '0 2 * * *',
+        disabled: !canEdit,
+        visibleWhen: { field: 'preset', equals: 'custom' },
+      },
+      {
+        id: 'verifyAfter',
+        type: 'checkbox',
+        label: t('backups.ui.schedule.verifyAfter', 'Verify each backup after it completes'),
+        disabled: !canEdit,
+      },
+      {
+        id: 'preview',
+        type: 'custom',
+        label: '',
+        component: ({ values }) => {
+          const formPreset = (values?.preset as BackupSchedulePreset | undefined) ?? initialValues.preset
+          const formTime = typeof values?.timeUtc === 'string' ? values.timeUtc : initialValues.timeUtc
+          const formCustom = typeof values?.customCron === 'string' ? values.customCron : initialValues.customCron
+          const effectiveCron = buildCronFromPresetAndTime(formPreset, formTime, formCustom)
+          const nextRunText =
+            schedule?.nextRunAt && effectiveCron === schedule.cron
+              ? formatUtcTimestamp(schedule.nextRunAt)
+              : t('backups.ui.schedule.previewOnSave', 'Calculated on save')
+
+          return (
+            <div
+              className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+              data-testid="backups-schedule-preview"
+            >
+              {t('backups.ui.schedule.nextRunPreview', 'Next run: {nextRun} · cron {cron}', {
+                nextRun: nextRunText,
+                cron: effectiveCron,
+              })}
+            </div>
+          )
+        },
+      },
+    ],
+    [canEdit, configured, initialValues.customCron, initialValues.preset, initialValues.timeUtc, schedule, t],
+  )
+
+  const handleSubmit = React.useCallback(
+    async (values: ScheduleFormValues) => {
+      const cron = buildCronFromPresetAndTime(values.preset, values.timeUtc, values.customCron)
+      const res = await apiCall<BackupSchedulesResponseDto & { error?: string }>(
+        '/api/backups/schedules',
+        {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            schedules: [
+              {
+                ...(schedule?.id ? { id: schedule.id } : {}),
+                enabled: Boolean(values.enabled),
+                preset: values.preset,
+                cron,
+                timezone: 'UTC',
+                verifyAfter: Boolean(values.verifyAfter),
+              },
+            ],
+          }),
+        },
+      )
+
+      if (!res.ok || !res.result) {
+        const message =
+          (res.result as { error?: string } | null)?.error ??
+          t('backups.ui.schedule.saveFailed', 'Failed to save backup schedule.')
+        flash(message, 'error')
+        throw new Error(message)
+      }
+
+      flash(t('backups.ui.schedule.saved', 'Backup schedule saved.'), 'success')
+      onSaved(res.result)
+    },
+    [onSaved, schedule?.id, t],
+  )
+
+  return (
+    <section
+      className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5"
+      data-testid="backups-schedule-card"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-base font-semibold text-foreground">
+          {t('backups.ui.schedule.title', 'Schedule')}
+        </h2>
+      </div>
+
+      {!schedulerAvailable ? (
+        <Alert data-testid="backups-scheduler-unavailable">
+          <AlertDescription>
+            {t(
+              'backups.ui.schedule.unavailable',
+              'Scheduler unavailable. Enable the scheduler module to run scheduled backups; manual "Back up now" still works.',
+            )}
+          </AlertDescription>
+        </Alert>
+      ) : (
+        <CrudForm<ScheduleFormValues>
+          key={`${schedule?.id ?? 'default'}-${schedule?.cron ?? ''}-${schedule?.enabled ?? false}-${schedule?.verifyAfter ?? false}`}
+          schema={scheduleFormSchema}
+          fields={fields}
+          initialValues={initialValues}
+          onSubmit={handleSubmit}
+          submitLabel={t('backups.ui.schedule.save', 'Save schedule')}
+          embedded
+          disableInitialFocus
+          disableOptimisticLock
+          hideFooterActions={!canEdit}
+        />
+      )}
+    </section>
+  )
+}

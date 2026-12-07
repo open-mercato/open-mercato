@@ -89,8 +89,13 @@ export async function authorizeBackupsRequest(
   try {
     const container = (getRequestScopeContainer() ?? (await createRequestContainer())) as AppContainer
     const rbac = container.resolve<RbacServiceLike>('rbacService')
-    const tenantId = auth.tenantId ?? auth.actorTenantId ?? null
-    const organizationId = auth.orgId ?? null
+    const tenantId =
+      typeof auth.tenantId === 'string' && auth.tenantId.length > 0
+        ? auth.tenantId
+        : typeof auth.actorTenantId === 'string' && auth.actorTenantId.length > 0
+          ? auth.actorTenantId
+          : null
+    const organizationId = typeof auth.orgId === 'string' && auth.orgId.length > 0 ? auth.orgId : null
 
     if (requiredFeatures.length > 0) {
       const allowed = await rbac.userHasAllFeatures(auth.sub, requiredFeatures, {
@@ -133,13 +138,20 @@ export async function runBackupsMutationGuards<T extends Record<string, unknown>
   | { ok: true; payload: T; afterSuccess: () => Promise<void> }
   | { ok: false; response: Response }
 > {
+  if (!ctx.tenantId) {
+    return {
+      ok: true,
+      payload: input.payload,
+      afterSuccess: async () => undefined,
+    }
+  }
   const result = await runRouteMutationGuards({
     container: ctx.container,
     req,
     auth: {
       userId: ctx.auth.sub,
-      tenantId: ctx.tenantId ?? undefined,
-      organizationId: ctx.organizationId ?? undefined,
+      tenantId: ctx.tenantId,
+      organizationId: ctx.organizationId ?? null,
     },
     input: {
       resourceKind: input.resourceKind ?? BACKUPS_RESOURCE_KIND,
