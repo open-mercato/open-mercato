@@ -2,6 +2,21 @@
 # Before first run: cp .env.example .env && yarn install
 # Usage: docker compose -f docker-compose.fullapp.dev.yml up --build
 
+<<<<<<< HEAD
+=======
+x-kms-driver-environment: &kms-driver-environment
+  OM_KMS_DRIVER:
+  OM_KMS_DRIVER_STARTUP_TIMEOUT_MS:
+  OM_KMS_DRIVER_PROBE_TIMEOUT_MS:
+  OM_KMS_DRIVER_PROBE_CACHE_MS:
+  OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS:
+  VAULT_ADDR:
+  VAULT_TOKEN:
+  VAULT_KV_PATH:
+  VAULT_REQUEST_TIMEOUT_MS:
+  VAULT_RECOVERY_COOLDOWN_MS:
+
+>>>>>>> 2a3f056ef1 (fix(starter): give the encryption preflight a configurable five-minute budget (#11815) (#11870))
 services:
   app:
     build:
