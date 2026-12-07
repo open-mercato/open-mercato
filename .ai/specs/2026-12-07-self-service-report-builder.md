@@ -310,6 +310,7 @@ flowchart LR
 
 All writes in `dashboards` execute through registered `CommandHandler`s (`packages/core/src/modules/dashboards/commands/reports.ts`) using singular command IDs and `withAtomicFlush` / transactional `em`. **`SavedReport` is the optimistic-lock aggregate root**: share edits mutate `SavedReport.updatedAt` in the same transaction so `ReportBuilderClient` and `ReportShareDialog` validate a single `updatedAt` token without false `409`s.
 
+- **Write-time sharing authorization**: Inside the update transaction, compare the effective visibility and active set of (principal type, principal ID) pairs with the persisted report after acquiring the optimistic lock. Omitted fields retain their current values. Require `dashboards.reports.share` for any effective change, including revocations and visibility reductions. `dashboards.reports.manage_all` bypasses ownership only and does not grant sharing permission. Apply the same check to update undo when it would restore visibility or shares. An unauthorized write returns `403` before changing the report or share rows, emitting events, or invalidating caches. Definition-only updates and unchanged sharing fields remain valid for owners with `dashboards.reports.create`.
 - **Write-time principal validation**: `dashboards.report.create` and `dashboards.report.update` verify that every `shares[].principalId` resolves to an active `User` or `Role` within the caller's `tenant_id` (and accessible organization scope for users), returning a uniform `400 Invalid share target` without leaking whether an unknown UUID belongs to another tenant.
 - **Multi-organization ("All organizations") scope**: Creating a saved report requires a concrete active `organization_id` (`400` if none is selected in the workspace switcher); listing reports under "All organizations" returns visible reports across the caller's `organizationIds`; executing a saved report always scopes data queries to the caller's active `organizationIds` (intersected with the caller's RBAC org scope).
 
@@ -383,7 +384,7 @@ All routes export `metadata` (per-method `requireAuth` and `requireFeatures`) an
 - **Auth**:
   - `GET`: `requireFeatures: ['dashboards.reports.view']`. Pagination capped at `pageSize <= 100`.
   - `POST`: `requireFeatures: ['dashboards.reports.create']` (+ `dashboards.reports.share` if `visibility !== 'private'` or `shares.length > 0`).
-  - `PUT` / `DELETE`: `requireFeatures: ['dashboards.reports.create']` AND caller is `ownerUserId` OR holds `dashboards.reports.manage_all` (otherwise `403`).
+  - `PUT` / `DELETE`: `requireFeatures: ['dashboards.reports.create']` AND (caller is `ownerUserId` OR holds `dashboards.reports.manage_all`) (otherwise `403`). `PUT` additionally requires `dashboards.reports.share` for an effective visibility or membership change, as enforced by the command.
 - **`SavedReportDefinition` Zod contract** (`definition_json`):
   ```ts
   {
@@ -494,8 +495,17 @@ All routes export `metadata` (per-method `requireAuth` and `requireFeatures`) an
 
 - **Auth**: `requireAuth: true`, `requireFeatures: ['dashboards.configure', 'dashboards.reports.view']` + `assertCanViewSavedReport` (`404` when invisible).
 - Custom write route wired through `runRouteMutationGuards` (`resourceKind: 'dashboards.layout'`, `operation: 'update'`).
-- Acquires a row-level lock (`SELECT ... FOR UPDATE`) on the caller's `DashboardLayout` row inside a transaction before appending `{ widgetId: 'dashboards.saved-report', settings: { reportId: id } }` (idempotent unless `duplicate: true` is passed), preventing concurrent-tab lost updates. Unpinning/undo removes the returned `layoutItemId` via existing `DELETE /api/dashboards/layout/[itemId]` / `PUT /api/dashboards/layout`.
-- **Response (`200`)**: `{ ok: true, layoutItemId: string }`.
+- Appends a `dashboards.saved-report` tile with `settings: { reportId: id }` using the shared layout transaction below. Repeated pins return the current matching item unless `duplicate: true` is requested. The UI offers undo only when the request actually added an item.
+- **Response (`200`)**: `{ ok: true, layoutItemId: string, created: boolean, layoutRevision: string }`.
+
+#### Shared dashboard layout write contract
+
+- Serialize operations in a transaction using a PostgreSQL transaction-scoped advisory lock keyed by the canonical resolved tuple `(userId, tenantId, organizationId)`, including explicit null members. Acquire it before loading the layout. Use this same path for pin, full save, item patch, remove, undo, and any GET path that persists defaults or pruning. Re-read inside the transaction. This lock exists before a layout row does and also covers nullable scopes where the current uniqueness constraint alone cannot prevent duplicate rows.
+- First pin initializes the layout once from the same authorized defaults as GET and appends the requested report in the same transaction. An unavailable widget registry produces a retryable `503` without creating a row. A concurrent initializer uses the committed row and never reseeds it.
+- Store a server-generated opaque UUID revision on each persisted layout and rotate it on every effective mutation, including write-on-read normalization. Add `layoutRevision` to layout reads and successful writes. Reads without a persisted layout can return `null`; use the literal `absent` header value for a conditional first save. First creation changes that token. Keep existing request and response shapes and make the new fields additive.
+- DashboardScreen sends the revision from its editable snapshot on full PUT and item PATCH using the optional `X-OM-Dashboard-Layout-Revision` header. Compare it under the same lock before applying changes. A mismatch returns `409` with no writes. Refresh and surface the conflict before the user reapplies edits. The dashboard refreshes its revision after pin, remove, undo, and item updates.
+- Existing unconditional PUT callers retain replacement behavior for existing widget types. For report tiles introduced in Phase 4, unconditional PUT preserves the server's current instances and settings, ignores incoming report tile entries, and deterministically appends the preserved tile sequence after the submitted legacy widgets. PATCH retains existing behavior for legacy widgets. For report tiles it requires a revision and preserves the report ID. A matching conditional PUT can reorder or resize existing report tiles but must preserve their membership and report IDs. Only pin creates report tiles.
+- Add guarded `DELETE /api/dashboards/layout/[itemId]` alongside the existing PATCH method for explicit report-tile removal and pin undo. Require the current revision, enforce the scoped layout and `dashboards.configure`, and remove only the named report tile. Undo sends the ID and revision returned by the successful pin. A revision conflict refreshes the dashboard and lets the user explicitly remove the tile from the current layout. A no-op pin never offers undo.
 
 ### 6. Existing endpoints extended additively (100% backward compatible)
 
@@ -613,7 +623,9 @@ All routes export `metadata` (per-method `requireAuth` and `requireFeatures`) an
   - Building *"Order value by account owner, Germany only, vs. previous month"*, saving, reloading without hydration errors.
   - Clicking a bar → drill-down drawer → clicking "Open in Sales Orders" → verifying narrowed `SalesDocumentsTable` + clear chip.
   - Sharing with a role and verifying read-only access + dataset ACL denial when a recipient lacks `customers.view`.
+  - A create-only owner can edit the definition, but receives `403` when granting or revoking a share or changing visibility via PUT. Test revocation against an already-shared owned report and assert visibility, recipients and `updatedAt` are unchanged. Verify management without the share feature also cannot change sharing and that a caller with both permissions can.
   - Pinning two saved reports onto `/backend` dashboard and confirming batched execution.
+- Phase 4 API integration coverage uses two clients and ordered requests: read revision A, pin from the second client, then PUT the stale revision A and assert `409` and that the pin survives. Submit the same stale layout without a revision and verify the legacy save still preserves the pin. Also test a stale payload after removal cannot recreate the tile, stale PATCH and undo conflict, a current explicit DELETE succeeds, repeated pin yields `created: false`, and two first pins in an empty scope initialize a single row with the allowed defaults and both tiles.
 - Static verification: `yarn check:client-boundaries`, `yarn i18n:check-sync`, `yarn i18n:check-usage`, `yarn typecheck`, `yarn test`, `yarn build:app`.
 
 ## 📝 Edge Cases & Failure Scenarios
@@ -647,7 +659,7 @@ All contract touches are **strictly additive**:
 - `WidgetDataResponse.data[]`: adds optional `comparison` object per bucket; existing consumers ignoring it remain unaffected.
 - `DashboardWidgetMetadata` (`@open-mercato/shared/modules/dashboard/widgets`): adds optional `allowMultiple?: boolean` (defaults to `false`, preserving current single-instance behavior).
 - `@open-mercato/ui/backend/charts`: adds optional `onItemClick` (`BarChart`, `LineChart`, `PieChart`) and `onRowClick` (`TopNTable`).
-- Database migration adds two new tables (`dashboard_saved_reports`, `dashboard_saved_report_shares`) and non-destructive covering indexes—no existing columns are modified or dropped. Rollback cleanly drops the two new tables with zero impact on existing dashboards.
+- Database migration adds two new tables (`dashboard_saved_reports`, `dashboard_saved_report_shares`) and non-destructive covering indexes—no existing columns are modified or dropped. Phase 4 adds a revision column to `dashboard_layouts` and initializes existing rows. Its rollback removes the revision column while retaining layout data. Legacy layout request bodies and existing widget editing continue to work under the shared layout write contract.
 
 ## 📋 Phasing
 
@@ -715,8 +727,8 @@ All contract touches are **strictly additive**:
     - *Verify*: Characterization tests pass green on unchanged code.
 12. **Support `allowMultiple` widgets & ship `dashboards.saved-report` widget + pin endpoint** (`packages/shared/src/modules/dashboard/widgets.ts`, `packages/ui/src/backend/dashboard/DashboardScreen.tsx`, `packages/core/src/modules/dashboards/api/layout/route.ts`, `packages/core/src/modules/dashboards/widgets/dashboard/saved-report/*`, `api/reports/[id]/pin/route.ts`):
     - Add optional `allowMultiple?: boolean` to `DashboardWidgetMetadata`; update `DashboardScreen`, `api/layout/route.ts`, and the Step 11 characterization tests.
-    - Ship `dashboards.saved-report` widget (`useWidgetData` batched fetch, inline date override, click-to-drill-down `<Drawer>`, deleted-report fallback) and guarded, row-locked `POST /api/dashboards/reports/[id]/pin`.
-    - *Verify*: Unit tests + Playwright test pinning two distinct saved reports onto `/backend` and verifying batch load + drill-down.
+    - Ship `dashboards.saved-report` widget (`useWidgetData` batched fetch, inline date override, click-to-drill-down `<Drawer>`, deleted-report fallback) and guarded `POST /api/dashboards/reports/[id]/pin`. Implement the shared layout transaction, revision checks, and explicit DELETE for report tile removal and undo.
+    - *Verify*: Unit tests + Playwright test pinning two distinct saved reports onto `/backend` and verifying batch load + drill-down, plus the Phase 4 layout API integration cases above.
 13. **Archive the Delta** (implementation PR final step):
     - Write `.ai/specs/capabilities/self-service-reports.md` from `## 📝 Delta` once Phases 1–4 are complete, and run full validation gate (`yarn build:packages`, `yarn generate`, `yarn i18n:check-sync`, `yarn i18n:check-usage`, `yarn typecheck`, `yarn test`, `yarn build:app`).
 
@@ -768,6 +780,9 @@ None.
 
 ### 2026-12-07 — Initial autonomous specification
 - Created specification for Self-Service Report Builder extending `SPEC-011` and `SPEC-010`, including registered relation joins, per-bucket period comparison, saved/shared reports, two-stage record drill-down, and dashboard pinning.
+
+### 2026-12-08 — PR review changes
+- Enforced sharing permissions for saved-report updates and documented the shared layout revision protocol, first-pin initialization, legacy save behavior, explicit removal, and regression coverage.
 
 ### Review — 2026-12-07
 - **Reviewer**: Agent (fresh-context adversarial subagent)
