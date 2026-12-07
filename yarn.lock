@@ -10540,10 +10540,29 @@ __metadata:
     zod: "npm:^4.6.6"
   peerDependencies:
     "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/assisted-selling": "workspace:*"
+    "@open-mercato/availability": "workspace:*"
+    "@open-mercato/cart": "workspace:*"
+    "@open-mercato/customer-groups": "workspace:*"
+    "@open-mercato/ecommerce": "workspace:*"
+    "@open-mercato/promotions": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/ui": "workspace:*"
     react: ^19.0.0
     react-dom: ^19.0.0
+  peerDependenciesMeta:
+    "@open-mercato/assisted-selling":
+      optional: true
+    "@open-mercato/availability":
+      optional: true
+    "@open-mercato/cart":
+      optional: true
+    "@open-mercato/customer-groups":
+      optional: true
+    "@open-mercato/ecommerce":
+      optional: true
+    "@open-mercato/promotions":
+      optional: true
   languageName: unknown
   linkType: soft
 

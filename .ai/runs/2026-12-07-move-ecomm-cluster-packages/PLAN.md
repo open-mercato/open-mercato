@@ -17,7 +17,7 @@
 | 1 | 1.1 | Scaffold the six workspace packages | inline | done | f25a188912 |
 | 1 | 1.2 | Move the six module directories out of core (pure renames) | inline | done | 9206073fac |
 | 1 | 1.3 | Repoint imports, generated ids and package dependencies after the move | dispatch:capable | done | 31a4874e65 |
-| 2 | 2.1 | Add deprecated core compatibility shims, manifest and compat test | dispatch | todo | — |
+| 2 | 2.1 | Add deprecated core compatibility shims, manifest and compat test | dispatch | done | 4ceaee35b4 |
 | 2 | 2.2 | Redirect legacy core activation of moved modules in the CLI resolver | dispatch | todo | — |
 | 3 | 3.1 | Activate the packages in the app and the create-app template | inline | todo | — |
 | 3 | 3.2 | Update Docker, CI, kernel-package lists and path allowlists | dispatch | todo | — |
