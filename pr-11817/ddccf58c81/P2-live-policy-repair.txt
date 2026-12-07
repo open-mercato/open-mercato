@@ -1,0 +1,47 @@
+# P2 live: repair the policy of the SAME token (om-repairable) while the server keeps running. Server listener pid 96995, process start: Mon  7 Dec 08:08:40 2026    
+## the token's own capabilities before repair (vault token capabilities, run with the app token itself)
+read
+## 3 quick E writes before repair
+HTTP 503 retry-after=30 time=0.027468s  [POST /api/customers/people as e at 07:09:53]
+{"error":"Service temporarily unavailable. Please try again in a moment.","code":"ENCRYPTION_UNAVAILABLE"}
+HTTP 503 retry-after=30 time=0.017096s  [POST /api/customers/people as e at 07:09:53]
+{"error":"Service temporarily unavailable. Please try again in a moment.","code":"ENCRYPTION_UNAVAILABLE"}
+HTTP 503 retry-after=30 time=0.015532s  [POST /api/customers/people as e at 07:09:53]
+{"error":"Service temporarily unavailable. Please try again in a moment.","code":"ENCRYPTION_UNAVAILABLE"}
+   Vault requests by the app token for these 3 writes:
+2026-12-07T07:09:53.447313674Z update sys/capabilities-self -> ok
+2026-12-07T07:09:53.491960841Z read secret/data/tenant_key_<E> -> ok
+2026-12-07T07:09:53.502936424Z read secret/data/tenant_key_<E> -> ok
+2026-12-07T07:09:53.505246716Z create secret/data/tenant_key_<E> -> DENIED
+2026-12-07T07:09:53.560154008Z read secret/data/tenant_key_<E> -> ok
+2026-12-07T07:09:53.561457383Z create secret/data/tenant_key_<E> -> DENIED
+2026-12-07T07:09:53.615293508Z read secret/data/tenant_key_<E> -> ok
+2026-12-07T07:09:53.616437674Z create secret/data/tenant_key_<E> -> DENIED
+## REPAIR at 07:09:53 (between the 3rd denied write and the next write): add create to policy om-repairable (same token, no env change, no restart)
+Success! Uploaded policy: om-repairable
+## the token's own capabilities after repair
+create, read, update
+## counts before the post-repair write: customer_entities=1 customer_people=1 action_logs=1 vault_key=absent
+## E write immediately after repair
+HTTP 201 retry-after=none time=0.072013s  [POST /api/customers/people as e at 07:09:54]
+{"id":"99759c0d-1ca1-4338-92de-d1d45d0bfe13","personId":"cbc1a9b5-4215-443c-925b-5f209fe3ca25"}
+   Vault requests:
+2026-12-07T07:09:54.061154216Z read secret/data/tenant_key_<E> -> ok
+2026-12-07T07:09:54.06233255Z create secret/data/tenant_key_<E> -> ok
+## counts: customer_entities=2 customer_people=2 action_logs=2 vault_key=present
+## E write ~30 s after repair (past the 30 s cooldown)
+HTTP 201 retry-after=none time=0.142168s  [POST /api/customers/people as e at 07:10:42]
+{"id":"ed0e8dec-1a4a-4016-82cb-3f72bcdb742d","personId":"2d533194-4c3e-41f1-bb74-2947b992364c"}
+## E update of the derived-sealed seed row (Edna) — re-sealed with the Vault key
+HTTP 200 retry-after=none time=0.102042s  [PUT /api/customers/people as e at 07:10:42]
+{"ok":true,"updatedAt":"2026-12-07T07:10:42.734Z"}
+## E list
+   names: Iris Immediate, Edna Cold Edited, Otto After  ciphertext-like: 0
+## which key opens each E row now
+{"tenant_id":"bbb7eeae-cef6-487e-9435-c2264fb90919","vaultKeyExists":true,"id":{"stored":"PLAINTEXT_OR_NON_ENVELOPE","value":"ab020209-c057-44fc-ac72-98d28f5e0da6"},"display_name":{"stored":"ENVELOPE","opensWith":"vault","value":"Edna Cold Edited","ciphertextPrefix":"fw370NROTyzlrUIU"},"primary_email":{"stored":"ENVELOPE","opensWith":"vault","value":"edna.cold@qa.local","ciphertextPrefix":"D5Qlw7J1/TaBiSrQ"}}
+{"tenant_id":"bbb7eeae-cef6-487e-9435-c2264fb90919","vaultKeyExists":true,"id":{"stored":"PLAINTEXT_OR_NON_ENVELOPE","value":"99759c0d-1ca1-4338-92de-d1d45d0bfe13"},"display_name":{"stored":"ENVELOPE","opensWith":"vault","value":"Iris Immediate","ciphertextPrefix":"ZyErQl9zkaRG4KRG"},"primary_email":{"stored":"ENVELOPE","opensWith":"vault","value":"iris.immediate@qa.local","ciphertextPrefix":"eDdSiGTslUKr8ezq"}}
+{"tenant_id":"bbb7eeae-cef6-487e-9435-c2264fb90919","vaultKeyExists":true,"id":{"stored":"PLAINTEXT_OR_NON_ENVELOPE","value":"ed0e8dec-1a4a-4016-82cb-3f72bcdb742d"},"display_name":{"stored":"ENVELOPE","opensWith":"vault","value":"Otto After","ciphertextPrefix":"SVZGASZJyJZBXwXJ"},"primary_email":{"stored":"ENVELOPE","opensWith":"vault","value":"otto.after@qa.local","ciphertextPrefix":"kfuCMm2rNX2ZX2w5"}}
+## same server process? listener pid now 96995, started Mon  7 Dec 08:08:40 2026    ; 'Vault capability check' lines in this server's log: 1 (boot-time snapshot, not re-run)
+## kms log lines after the repair
+2026-12-07T07:09:03.519Z WARN pid=96995 Vault write failed 403
+2026-12-07T07:09:03.589Z WARN pid=96995 Vault write failed 403
