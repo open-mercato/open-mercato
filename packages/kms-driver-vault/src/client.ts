@@ -219,7 +219,7 @@ async function withRequestDeadline<T>(
 export class VaultKmsClient {
   private cache = new Map<string, VaultTenantDek>()
   private missing = new Map<string, { outcome: 'absent' | 'key_deleted'; until: number }>()
-  private pendingReads = new Map<string, Promise<VaultReadOutcome>>()
+  private pendingReads = new Map<string, Promise<{ outcome: VaultReadOutcome; entry: VaultTenantDek | null }>>()
   private readonly vaultAddr: string
   private readonly vaultToken: string
   private readonly mountPath: string
@@ -315,7 +315,7 @@ export class VaultKmsClient {
   }
 
   private noteMissing(tenantId: string, outcome: VaultReadOutcome): void {
-    if (this.cacheHit(tenantId)) return
+    if (this.closed || this.cacheHit(tenantId)) return
     const missing = outcome.status === 'not_found'
       ? 'absent'
       : outcome.status === 'failed' && outcome.error.code === 'key_deleted' ? 'key_deleted' : null
@@ -330,12 +330,17 @@ export class VaultKmsClient {
    * lookup never joins it and sends its own read (D66). The entry is dropped when the read settles,
    * on `invalidateDek` and on `close`, so a later lookup starts a new read.
    */
-  private readTenantKeyOnce(tenantId: string): Promise<VaultReadOutcome> {
+  private readTenantKeyOnce(tenantId: string): Promise<{ outcome: VaultReadOutcome; entry: VaultTenantDek | null }> {
     const pending = this.pendingReads.get(tenantId)
     if (pending) return pending
     const read = this.readVault(this.buildKeyPath(tenantId)).then((outcome) => {
-      this.noteMissing(tenantId, outcome)
-      return outcome
+      const key = this.storedKey(outcome)
+      const entry = key ? { tenantId, key, fetchedAt: this.now() } : null
+      if (this.pendingReads.get(tenantId) === read) {
+        if (entry) this.remember(entry)
+        else this.noteMissing(tenantId, outcome)
+      }
+      return { outcome, entry }
     })
     this.pendingReads.set(tenantId, read)
     const settle = () => {
@@ -511,15 +516,15 @@ export class VaultKmsClient {
       throw new VaultKmsError('unavailable', 'Vault is cooling down after a failure; no request is sent.')
     }
     if (this.answersRememberedMissing(tenantId, this.strict)) return null
-    const outcome = await this.readTenantKeyOnce(tenantId)
-    const key = this.strict ? this.strictKey(outcome) : this.storedKey(outcome)
-    if (!key) {
+    const { outcome, entry } = await this.readTenantKeyOnce(tenantId)
+    if (this.strict) this.strictKey(outcome)
+    if (!entry) {
       if (outcome.status !== 'failed') {
         this.logger.warn('No tenant DEK found in Vault', this.logContext({ tenantId, path: this.buildKeyPath(tenantId) }, 'VAULT_DEK_OPERATION'))
       }
       return null
     }
-    return this.remember({ tenantId, key, fetchedAt: this.now() })
+    return entry
   }
 
   async createTenantDek(tenantId: string): Promise<VaultTenantDek | null> {
@@ -572,14 +577,17 @@ export class VaultKmsClient {
     if (!this.isHealthy()) {
       throw new VaultKmsError('unavailable', 'Vault is cooling down after a failure; no request is sent.')
     }
-    const createIfMissing = options?.createIfMissing === true
-    if (!createIfMissing && this.answersRememberedMissing(tenantId, true)) return null
+    if (options?.createIfMissing !== true) {
+      if (this.answersRememberedMissing(tenantId, true)) return null
+      const { outcome, entry } = await this.readTenantKeyOnce(tenantId)
+      this.strictKey(outcome)
+      return entry
+    }
     const path = this.buildKeyPath(tenantId)
-    const read = createIfMissing ? await this.readVault(path) : await this.readTenantKeyOnce(tenantId)
-    if (createIfMissing) this.noteMissing(tenantId, read)
+    const read = await this.readVault(path)
+    this.noteMissing(tenantId, read)
     const existing = this.strictKey(read)
     if (existing) return this.remember({ tenantId, key: existing, fetchedAt: this.now() })
-    if (!createIfMissing) return null
     const key = generateVaultDek()
     const outcome = await this.writeVault(path, key, { cas: 0 })
     if (outcome === 'ok') {

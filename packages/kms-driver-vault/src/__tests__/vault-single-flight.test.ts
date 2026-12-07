@@ -29,7 +29,7 @@ function respond(answer: Answer, url: string): Response {
  * A Vault whose reads wait until the test releases them, so concurrent lookups overlap for real.
  * Writes answer at once.
  */
-function installGatedVault(initial: Answer) {
+function installGatedVault(initial: Answer, captureResponseBeforeRelease = false) {
   const calls: FetchCall[] = []
   const waiting: Array<() => void> = []
   let answer: Answer = initial
@@ -39,8 +39,9 @@ function installGatedVault(initial: Answer) {
     const method = init?.method ?? 'GET'
     calls.push({ url, method })
     if (method !== 'GET') return json(200, { data: { version: 1 } })
+    const response = captureResponseBeforeRelease ? respond(answer, url) : null
     if (gated) await new Promise<void>((resolve) => waiting.push(resolve))
-    return respond(answer, url)
+    return response ?? respond(answer, url)
   }) as typeof fetch
   return {
     calls,
@@ -180,16 +181,25 @@ describe('VaultKmsClient single-flight key reads (#11821)', () => {
   })
 
   it('starts a new read after invalidateDek instead of joining the one in flight', async () => {
-    const vault = installGatedVault('key')
+    const vault = installGatedVault('key', true)
     const kms = client()
     const before = kms.getTenantDek(TENANT_A)
     await flush()
     kms.invalidateDek(TENANT_A)
-    const after = kms.getTenantDek(TENANT_A)
-    await flush()
-    expect(vault.reads(TENANT_A)).toBe(2)
-    vault.release()
-    expect((await Promise.all([before, after])).map((dek) => dek?.key)).toEqual([KEY_A, KEY_A])
+    KEYS[TENANT_A] = KEY_B
+    try {
+      const after = kms.resolveTenantWriteDek(TENANT_A)
+      await flush()
+      expect(vault.reads(TENANT_A)).toBe(2)
+      vault.releaseLatest()
+      expect((await after)?.key).toBe(KEY_B)
+      vault.release()
+      expect((await before)?.key).toBe(KEY_A)
+      expect(kms.getCachedTenantDek(TENANT_A)?.key).toBe(KEY_B)
+    } finally {
+      vault.release()
+      KEYS[TENANT_A] = KEY_A
+    }
   })
 
   it('clears the entry when the read settles, so a later lookup after the key expires reads again', async () => {
