@@ -87,6 +87,11 @@ describe('DealTypeFilterPopover', () => {
     expect(onApply).toHaveBeenCalledWith({ mode: 'tokens', tokens: entries.slice(1).map((entry) => entry.value) })
   })
 
+  it('bounds the popover to the available viewport width so Close and Apply stay reachable on narrow phones', () => {
+    mountFilter()
+    expect(screen.getByRole('dialog', { name: 'Deal type' })).toHaveClass('min-w-0', 'max-w-[var(--radix-popover-content-available-width)]')
+  })
+
   it('offers only loaded raw tokens, All and Unspecified when an organization is required', () => {
     mockDictionary.mockReturnValue({
       data: { entries: [{ value: 'stale', label: 'Previous organization' }] },

@@ -107,7 +107,7 @@ The default icons (`sparkles`, `trending-up`, `shuffle`, `refresh-cw`) already e
 - **Marker removal:** the kind-settings route has no DELETE. The marker disappears only through direct SQL, or through undoing a kind-settings upsert that created a `deal_type` setting which the seeder later adopted as the marker. After that, `seed:defaults` (or a run after the ledger row is removed) reseeds an empty root.
 - **Vocabulary emptied before the first run:** entry deletes are hard deletes and leave no trace. An administrator who creates and then deletes every `deal_type` entry at a root before the first seed gets the four defaults on that seed, and can delete them again.
 - **Inheritance is additive:** a child sees its own entries plus its ancestors' and cannot suppress an inherited entry.
-- **Descendant and all-organizations views:** the deals list and pipeline include descendants' deals, but the vocabulary is the selected organization's chain. A type that exists only in a descendant renders as its raw token without a label. With "all organizations" selected the dictionary GET answers `CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE`, so no labels load and the column renders raw tokens. In both cases the filters still offer every token present on the loaded rows or cards (see UI filter options).
+- **Descendant and all-organizations views:** the deals list and pipeline include descendants' deals, but the vocabulary is the selected organization's chain. A type that exists only in a descendant renders as its raw token without a label. With "all organizations" selected the dictionary GET answers `CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE`, so no labels load and the column renders raw tokens. The route detects that view from the resolved scope having neither a selected organization nor an organization filter, so it does not confuse it with a restricted reader whose requested `organizationId` was rejected: that reader keeps the fallback to their own organization. An explicit allowed `organizationId` still loads that organization's vocabulary. In both cases the filters still offer every token present on the loaded rows or cards (see UI filter options).
 
 ### Collision and ownership procedure (reserved names)
 
@@ -292,11 +292,12 @@ Scope always comes from auth. A missing feature returns 403; an out-of-scope rec
 - **Options:** loaded with `useCustomerDictionary('deal_types', scopeVersion, organizationId)`.
 - **Value encoding:** DS `Select` values are encoded disjointly and only inside the component. Unspecified is `none`; every business token is `token:<value>`. The prefix is display-only: `onChange` always receives the decoded token (or `null`), so validation and payloads only ever see the raw token, and a 150-character token round-trips. A stored token equal to `none` cannot collide with the clear option.
 - **Option order:** Unspecified, then the dictionary options. When the current value matches no entry `value` exactly, a retained option comes first, showing the raw token marked "not in list".
+- **Option list width:** as wide as the trigger and never wider than the available viewport. A long retained token truncates, with the full token in its tooltip, while the "not in list" suffix and the selected check stay visible.
 - **Selection:** always writes `entry.value`, never the label or normalized value.
 - **States:**
   - **Loading:** disabled, with a spinner.
   - **Organization required:** shown when the GET answers `CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE`, as on an all-organizations selection. The field is disabled and shows a translated "Select an organization to choose a deal type" hint, mirroring the #11868 field. No retry button.
-  - **Load error:** keeps the current value, shows an inline translated error and a Retry button (`refetch`), and calls `getTelemetryRuntime()?.reportError(err, { module: 'customers', code: 'customers.deal_type_lookup_failed' })`.
+  - **Load error:** keeps the current value, shows an inline translated error and a Retry button (`refetch`), and calls `reportTelemetryError(err, { module: 'customers', code: 'customers.deal_type_lookup_failed' })` from `@open-mercato/shared/lib/telemetry/runtime`.
 - **Scope changes:** in `create` mode, a change of `organizationId` or `scopeVersion` resets the draft selection to `null` and ignores late responses from the old scope. In `edit` mode, options are bound to the deal's own `organizationId`.
 - **Placement:**
   - `DealForm`: after Status. Used for detail edit, with the deal's organization, and in the embedded `DealDialog` create used by the four `DealsSection` hosts.
@@ -316,6 +317,7 @@ The column is visible by default, after Status, and can be hidden from the colum
 
 ### Pipeline
 - A "Deal type" chip popover with All, the configured entries plus raw tokens on loaded cards, and an exclusive Unspecified option. It reuses the popover structure of `StatusFilterPopover.tsx` but uses DS radius tokens (`rounded-xl`), not that file's `rounded-2xl`.
+- The popover is capped at the available viewport width, with an 8px collision margin, so Close and Apply stay on-screen on a 320px phone.
 - Cmd/Ctrl+Enter applies; Escape cancels.
 - Reset clears the chip.
 - Chips stay on one scrollable row (`TC-CRM-KANBAN-FILTER-ROW-001`).
@@ -397,9 +399,9 @@ The column is visible by default, after Status, and can be hidden from the colum
 - **Setup:** `seedDefaults` yields exactly four `deal_type` entries and one marker.
 - **Upgrade action:** delegates to the seeder with the runner's `em` and organization, registers invalidation through `deferAfterCommit` only for `'seeded'` or `'adopted'`, and appears in the catalog characterization.
 - **Reserved kinds:** the enumerated set; tag dialogs import from the owner file and exclude both spellings.
-- **`DealTypeField`:** Unspecified maps to null; a stored token equal to `none` round-trips; a 150-character token round-trips undecorated; retained unknown; exact-case label lookup (`Upsell` vs `upsell`); organization required; error with retry and `reportError`; reset on an organization switch in create mode, ignoring a late response.
+- **`DealTypeField`:** Unspecified maps to null; a stored token equal to `none` round-trips; a 150-character token round-trips undecorated; retained unknown; exact-case label lookup (`Upsell` vs `upsell`); organization required; error with retry and `reportTelemetryError`; a long retained token keeps its "not in list" suffix inside a viewport-bounded list; reset on an organization switch in create mode, ignoring a late response.
 - **Form payloads:** `DealForm` (edit mode with `initialValues` lacking `dealType`: only the title changed omits `dealType`, while a deliberate Unspecified sends `null`; the touched flag is never submitted; the embedded allow-list keeps a missing key missing), `CreateDealForm`, `QuickDealDialog` and `DealsSection`.
-- **Pipeline:** the filter signature differs for `["a,b"]` and `["a","b"]`; `DealTypeFilterPopover` keyboard handling and the 32-token cap.
+- **Pipeline:** the filter signature differs for `["a,b"]` and `["a","b"]`; `DealTypeFilterPopover` keyboard handling, the 32-token cap, and the viewport-bounded popover width.
 - **Read-only detail:** `ReadOnlyDealDetails` loads the deal-type dictionary for the deal's organization and renders the label, or the raw token while loading, on error or without a match.
 - **Filter options:** the list column and the pipeline popover offer vocabulary entries plus distinct raw tokens from loaded rows or cards; with the dictionary answering organization-required, only the raw tokens (and Unspecified) remain.
 - **Other:** `duplicateDeal`; AI deals-pack (scalar forward with a literal comma, the `.describe()` text, mappings, the stage tool never sends `dealType`); the migration unit test; `dictionaryLabels` locale coverage.
@@ -518,6 +520,26 @@ Verdict: ready for implementation. Implemented 2026-12-07; the validation eviden
     - *Warm-GET organization read, child completion on promotion, #11868 kind-ownership rebase:* documented by design.
     - *Locale refresh, failed-read labeling, the label-equals-Unspecified collision, per-route bundle figures:* minor, consistent with sibling dictionaries.
     - *Red `yarn test` gate:* only `docs` fails locally, because of a docusaurus 3.9.2/3.10.2 split in `apps/docs/node_modules` that also exists on the main checkout. CI runs the full suite.
+- 2026-12-07: PR review and UI QA round reconciled. Two fresh GPT-6.2 Astra subagents ran `om-auto-review-pr` and `om-auto-qa-pr` on #11906.
+  - **Review fixes:**
+    - `DealTypeField` reports lookup failures through `reportTelemetryError`; the client telemetry guard had failed CI.
+    - All-organizations reads of the deal-type dictionary answer organization-required, and Settings turns read-only with a hint.
+    - Scalar advanced-filter tokens stay literal (`["renewal"]`, `{}`), and ANDed exclusions merge into one untyped-inclusive branch.
+    - The deal form stays clean after a type is changed and restored.
+    - Settings dictionary and sort-mode edits invalidate cached pickers.
+    - The deals list reports unexpected dictionary failures.
+    - The upgrade integration cases probe the server instead of the runner environment.
+    - `UPGRADE_NOTES.md` no longer recommends `seed:defaults` as a single-root repair.
+  - **QA fixes:**
+    - The pipeline popover is capped at the available viewport width. At 320px it measured 291px, with Close, Cancel and Apply on-screen.
+    - The detail picker's list matches the trigger width and never exceeds the viewport. At 360px, with a 150-character retired token, it measured 294px instead of 1,259px; the suffix and the check stayed visible.
+  - **Regression caught during verification:** the first all-organizations check (`!scope.selectedId`) also matched a restricted reader whose requested `organizationId` was rejected, so DT-05 got `400` instead of the fallback vocabulary. The check now requires both no selected organization and no organization filter. A context unit test covers all three scope shapes.
+  - **Integration:** with `upgrade_actions` enabled in a local build (not committed) and `UPGRADE_ACTIONS_ENABLED=true`, the API and UI specs ran 28 of 28 passed, none skipped, including DT-08 and DT-09.
+  - **Statement counts:**
+    - **Method:** `log_statement = 'all'` on the ephemeral database, as `admin`, for `GET /api/customers/dictionaries/<kind>?locale=en`.
+    - **Totals:** statuses warm 15, deal types cold 17, deal types warm 16. Every total includes the same auth, encryption-map, scope and settings statements.
+    - **Delta:** deal types adds one `organizations` chain lookup on both reads. The entries query runs once on the cold read and not on the warm read, as for statuses.
+    - **Statuses cold:** measured 24, because it was the first request after login and also loaded the RBAC cache. Without those statements it equals the deal-types cold read minus the chain lookup.
 - 2026-12-07: Grounded against `e9c0f652d2` and the #11868 precedent:
   - removed the dedicated `type-options` route;
   - switched to the route `deal_types` / stored `deal_type` kind;

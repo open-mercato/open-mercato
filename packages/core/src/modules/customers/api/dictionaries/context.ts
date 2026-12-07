@@ -260,7 +260,7 @@ export async function resolveDictionaryRouteContext(
     translate,
     em,
     organizationId,
-    allOrganizationsSelected: !scope?.selectedId,
+    allOrganizationsSelected: !scope?.selectedId && !scope?.filterIds,
     tenantId,
     readableOrganizationIds: Array.from(readableOrganizationIds),
     cache,

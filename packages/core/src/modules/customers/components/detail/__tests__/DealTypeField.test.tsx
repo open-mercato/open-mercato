@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient } from '@tanstack/react-query'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
@@ -62,6 +62,16 @@ it('offers the retained case variant first, then Unspecified and the dictionary 
   expect(onChange).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('option', { name: 'Expansion' }))
   expect(onChange).toHaveBeenCalledWith('upsell')
+})
+
+it('keeps the not-in-list suffix beside a long retired token inside a viewport-bounded list', async () => {
+  const retired = 'y'.repeat(150)
+  renderField({ value: retired, onChange: jest.fn(), mode: 'edit' })
+  await openOptions()
+  const option = screen.getByRole('option', { name: `${retired} (not in list)` })
+  expect(within(option).getByTitle(retired)).toHaveClass('min-w-0', 'truncate')
+  expect(within(option).getByText('(not in list)')).toHaveClass('shrink-0')
+  expect(screen.getByRole('listbox')).toHaveClass('max-w-[var(--radix-select-content-available-width)]')
 })
 
 it.each([

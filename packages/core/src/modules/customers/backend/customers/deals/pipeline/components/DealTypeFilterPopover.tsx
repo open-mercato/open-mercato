@@ -96,8 +96,9 @@ export function DealTypeFilterPopover({ value, onApply, loadedTokens, organizati
       </PopoverTrigger>
       <PopoverContent
         align="start"
+        collisionPadding={8}
         aria-label={label}
-        className="w-96 overflow-hidden rounded-xl border-border p-0 shadow-xl"
+        className="w-96 min-w-0 max-w-[var(--radix-popover-content-available-width)] overflow-hidden rounded-xl border-border p-0 shadow-xl"
         onKeyDown={(event) => {
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
             event.preventDefault()

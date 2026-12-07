@@ -70,10 +70,16 @@ export function DealTypeField({ id, value, onChange, organizationId, mode, disab
           {dictionary.isLoading ? <Spinner size="sm" /> : null}
           <SelectValue placeholder={unspecified} />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className="w-[var(--radix-select-trigger-width)] max-w-[var(--radix-select-content-available-width)]">
           {retained ? (
             <SelectItem value={TOKEN_PREFIX + value}>
-              {dictionary.isSuccess ? `${value} (${translate('customers.deals.dealType.notInList')})` : value}
+              <span className="min-w-0 truncate" title={value}>{value}</span>
+              {dictionary.isSuccess ? (
+                <>
+                  {' '}
+                  <span className="shrink-0">({translate('customers.deals.dealType.notInList')})</span>
+                </>
+              ) : null}
             </SelectItem>
           ) : null}
           <SelectItem value="none">{unspecified}</SelectItem>
