@@ -11,7 +11,7 @@ import { decryptWithAesGcm, encryptWithAesGcm, generateDek } from '@open-mercato
 import { EncryptionUnavailableError, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
-import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { TenantDataEncryptionService, areSealedReadsKept, isUnavailableKeyLookupKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { IntegrationCredentials } from '../../data/entities'
 import {
   buildCredentialsFilter,
@@ -429,6 +429,7 @@ describe('an unavailable key on the credentials row load (QA F3)', () => {
     ['getRaw', 'the tenant-wide fallback row', (service: ReturnType<typeof createCredentialsService>) => service.getRaw('carrier_inpost', userScope), [null, outage()]],
     ['getRowUpdatedAt', 'the strict row', (service: ReturnType<typeof createCredentialsService>) => service.getRowUpdatedAt('carrier_inpost', scope), [outage()]],
     ['getRowUpdatedAt', 'the tenant-wide fallback row', (service: ReturnType<typeof createCredentialsService>) => service.getRowUpdatedAt('carrier_inpost', userScope), [null, outage()]],
+    ['resolveById', 'the per-user row by id', (service: ReturnType<typeof createCredentialsService>) => service.resolveById('row-1', 'communication_channels_imap', userScope), [outage()]],
   ])('%s reports an EncryptionUnavailableError from loading %s as CredentialsEncryptionUnavailableError no-dek', async (_method, _row, call, outcomes) => {
     for (const outcome of outcomes) {
       if (outcome) mockFindOneWithDecryption.mockRejectedValueOnce(outcome)
@@ -582,6 +583,25 @@ describe('eraseIntegrationCredentials', () => {
     expect(em.flush).toHaveBeenCalledTimes(1)
     expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
     expect(mockCreateKmsService).not.toHaveBeenCalled()
+  })
+
+  it('runs the lookup with sealed reads kept, so an unavailable tenant key never blocks erasure', async () => {
+    const { em, managed } = createEraseEntityManager(null)
+    let keptDuringLookup = false
+    let driverOutageKept = false
+    mockFindWithDecryption.mockReset()
+    mockFindWithDecryption.mockImplementationOnce(async () => {
+      keptDuringLookup = areSealedReadsKept()
+      driverOutageKept = isUnavailableKeyLookupKept(new EncryptionUnavailableError({ retryAfterSeconds: 5 }))
+      return [{ id: 'row-1' }] as IntegrationCredentials[]
+    })
+
+    await expect(eraseIntegrationCredentials(em as never, 'gateway_test', scope)).resolves.toBe(true)
+
+    expect(keptDuringLookup).toBe(true)
+    expect(driverOutageKept).toBe(true)
+    expect(areSealedReadsKept()).toBe(false)
+    expect(managed.credentials).toEqual({})
   })
 
   it('returns false without a flush when no live row exists', async () => {

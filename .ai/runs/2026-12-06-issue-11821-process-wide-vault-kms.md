@@ -1,6 +1,6 @@
 # Execution plan — process-wide implicit KMS and single-flight Vault key reads (#11821)
 
-Source doc: `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md` (D55, Risks)
+Source doc: `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md` (D55, Risks)
 Issue: #11821
 Base: `feat/kms-phase3d-release` (#11817). Phase 3b, 3c and 3d change both files this run edits (`kms.ts`, `client.ts`, including `VaultKmsClient.resolveTenantWriteDek`), so the PR is stacked on the 3d branch like 3d is stacked on 3c.
 
