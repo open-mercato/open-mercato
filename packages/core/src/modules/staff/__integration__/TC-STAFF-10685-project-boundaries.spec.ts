@@ -1,0 +1,151 @@
+import { randomUUID } from 'node:crypto'
+import { expect, test } from '@playwright/test'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { createRoleFixture, deleteRoleIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createTestTimeProject } from './fixtures'
+import { addProjectMember, Cleanup, createStaffPerson } from './support/fixtures'
+
+export const integrationMeta = { dependsOnModules: ['staff', 'customers', 'dashboards', 'search'] }
+
+const reportsPath = '/api/staff/timesheets/reports'
+const entriesPath = '/api/staff/timesheets/time-entries'
+const widgetsPath = '/api/dashboards/widgets/data'
+
+test('project membership scopes search, dashboard counts and report operations', async ({ request }) => {
+  const admin = await getAuthToken(request, 'admin')
+  const { tenantId, organizationId } = getTokenScope(admin)
+  const stamp = randomUUID().slice(0, 8)
+  const cleanup = new Cleanup()
+  const date = new Date().toISOString().slice(0, 10)
+
+  await withCredentialIsolatedRequest(async (provisioning) => {
+    const superadmin = await getAuthToken(provisioning, 'superadmin')
+    try {
+      const roleName = `qa-staff-report-${stamp}`
+      const role = await createRoleFixture(provisioning, superadmin, { name: roleName, tenantId })
+      cleanup.add(() => deleteRoleIfExists(provisioning, superadmin, role))
+      await setRoleAclFeatures(provisioning, superadmin, {
+        roleId: role,
+        organizations: [organizationId],
+        features: [
+          'analytics.view', 'search.view', 'staff.timesheets.view', 'staff.timesheets.manage_own',
+          'staff.timesheets.projects.view', 'staff.timesheets.reports.view', 'staff.timesheets.reports.manage',
+          'staff.timesheets.reports.unlock', 'staff.timesheets.lock',
+        ],
+      })
+      const member = await createStaffPerson(request, admin, cleanup, 'report-scope', [roleName])
+      const projectA = await createTestTimeProject(request, admin, { name: `QA${stamp} Alpha`, code: `A${stamp}` })
+      cleanup.add(() => projectA.cleanup())
+      const projectB = await createTestTimeProject(request, admin, { name: `QA${stamp} Beta`, code: `B${stamp}`, customer: projectA.customer })
+      cleanup.add(() => projectB.cleanup())
+      const assignment = await addProjectMember(request, admin, projectA.id, member.staffMemberId)
+      cleanup.add(() => apiRequest(request, 'DELETE', `/api/staff/timesheets/time-projects/${projectA.id}/employees?id=${assignment}`, { token: admin }))
+
+      const projectIds = [projectA.id, projectB.id].sort()
+      const search = async (token: string) => {
+        const params = new URLSearchParams({ q: `QA${stamp}`, entityTypes: 'staff:staff_time_projects' })
+        const response = await apiRequest(request, 'GET', `/api/search/search?${params}`, { token })
+        expect(response.status()).toBe(200)
+        const results = (await readJsonSafe<{ results: { recordId: string }[] }>(response))?.results ?? []
+        return results.map(({ recordId }) => recordId).filter((id) => projectIds.includes(id)).sort()
+      }
+      await expect.poll(() => search(admin)).toEqual(projectIds)
+      expect(await search(member.token)).toEqual([projectA.id])
+
+      const makeReport = async (projectIds: string[], title: string) => {
+        const response = await apiRequest(request, 'POST', reportsPath, {
+          token: admin,
+          data: {
+            customerId: projectA.customer.id, title, timeProjectIds: projectIds,
+            periodKind: 'custom', periodFrom: date, periodTo: date,
+          },
+        })
+        expect(response.status()).toBe(201)
+        const id = expectId((await readJsonSafe<{ id: string }>(response))?.id, 'draft report')
+        cleanup.add(() => apiRequest(request, 'DELETE', `${reportsPath}?id=${id}`, { token: admin }))
+        cleanup.add(() => apiRequest(request, 'POST', `${reportsPath}/${id}/unlock`, {
+          token: admin, data: { reason: 'QA cleanup' },
+        }))
+        return id
+      }
+      const entry = await apiRequest(request, 'POST', entriesPath, {
+        token: admin,
+        data: {
+          staffMemberId: member.staffMemberId, timeProjectId: projectA.id, date,
+          durationMinutes: 60, source: 'manual', isBillable: false,
+        },
+      })
+      expect(entry.status()).toBe(201)
+      const entryId = expectId((await readJsonSafe<{ id: string }>(entry))?.id, 'time entry')
+      cleanup.add(() => apiRequest(request, 'DELETE', `${entriesPath}?id=${entryId}`, { token: admin }))
+      const own = await makeReport([projectA.id], 'QA project A')
+      const mixed = await makeReport([projectA.id, projectB.id], 'QA both projects')
+
+      const widget = (entityType: string, ids: string[]) => ({
+        entityType,
+        metric: { field: 'id', aggregate: 'count' },
+        filters: [{ field: 'id', operator: 'in', value: ids }],
+      })
+      const projectsWidget = widget('staff:staff_time_projects', [projectA.id, projectB.id])
+      const reportsWidget = widget('staff:staff_time_reports', [own, mixed])
+      for (const [token, count] of [[admin, 2], [member.token, 1]] as const) {
+        const single = await apiRequest(request, 'POST', widgetsPath, { token, data: projectsWidget })
+        expect(single.status()).toBe(200)
+        expect(await readJsonSafe(single)).toMatchObject({ value: count })
+        const batch = await apiRequest(request, 'POST', `${widgetsPath}/batch`, {
+          token,
+          data: { requests: [{ id: 'projects', request: projectsWidget }, { id: 'reports', request: reportsWidget }] },
+        })
+        expect(batch.status()).toBe(200)
+        expect(await readJsonSafe(batch)).toMatchObject({ results: [
+          { id: 'projects', ok: true, data: { value: count } },
+          { id: 'reports', ok: true, data: { value: count } },
+        ] })
+      }
+
+      for (const endpoint of ['sheet', 'export?format=csv']) {
+        expect((await apiRequest(request, 'GET', `${reportsPath}/${own}/${endpoint}`, { token: member.token })).status()).toBe(200)
+        expect((await apiRequest(request, 'GET', `${reportsPath}/${mixed}/${endpoint}`, { token: member.token })).status()).toBe(404)
+      }
+      const close = (token: string, id: string) => apiRequest(request, 'POST', `${reportsPath}/${id}/close`, { token, data: {} })
+      const unlock = (token: string, id: string) => apiRequest(request, 'POST', `${reportsPath}/${id}/unlock`, {
+        token, data: { reason: 'QA scope verification' },
+      })
+      expect((await close(member.token, mixed)).status()).toBe(404)
+      expect((await close(admin, mixed)).status()).toBe(200)
+      expect((await unlock(member.token, mixed)).status()).toBe(404)
+      expect((await unlock(admin, mixed)).status()).toBe(200)
+      const segmentPath = `${entriesPath}/${entryId}/segments`
+      const addSegment = (startedAt: string, endedAt: string) => apiRequest(request, 'POST', segmentPath, {
+        token: member.token, data: { startedAt, endedAt, segmentType: 'work' },
+      })
+      const segmentTimes = [`${date}T10:00:00.000Z`, `${date}T11:00:00.000Z`] as const
+      const segmentCount = async () => withClient(async (client) => {
+        const result = await client.query<{ total: number }>(
+          `select count(*)::int as total from staff_time_entry_segments
+           where tenant_id = $1 and organization_id = $2 and time_entry_id = $3 and deleted_at is null`,
+          [tenantId, organizationId, entryId],
+        )
+        return result.rows[0].total
+      })
+      const before = await segmentCount()
+      const [closed, segment] = await Promise.all([close(member.token, own), addSegment(...segmentTimes)])
+      expect(closed.status()).toBe(200)
+      expect([201, 409]).toContain(segment.status())
+      if (segment.status() === 409) expect(await readJsonSafe(segment)).toMatchObject({ code: 'time_entry_locked' })
+      expect(await segmentCount()).toBe(before + (segment.status() === 201 ? 1 : 0))
+
+      const whileClosed = await addSegment(`${date}T12:00:00.000Z`, `${date}T13:00:00.000Z`)
+      expect(whileClosed.status()).toBe(409)
+      expect(await readJsonSafe(whileClosed)).toMatchObject({ code: 'time_entry_locked' })
+      expect(await segmentCount()).toBe(before + (segment.status() === 201 ? 1 : 0))
+
+      expect((await unlock(member.token, own)).status()).toBe(200)
+      expect((await addSegment(`${date}T12:00:00.000Z`, `${date}T13:00:00.000Z`)).status()).toBe(201)
+    } finally {
+      await cleanup.run()
+    }
+  })
+})

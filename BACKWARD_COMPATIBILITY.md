@@ -614,3 +614,9 @@ STABLE credentials service throws for a blob no key opens, not `{}`; a bridge wo
 ## 2026-12-03 — #11603
 
 STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
+
+## Workflow milestone browser event (2026-12-07, #11886)
+
+FROZEN event payload (§5). The browser stream for `workflows.instance.milestone_reached` omits the `data` field. The field can carry private workflow output, and keeping it in the browser payload during a deprecation window would continue disclosing that output. Server subscribers retain the full event.
+
+Browser clients should use the instance identifier and milestone metadata, then fetch any details they are authorized to read from the workflow API. Operators should update custom browser listeners before deploying and review any downstream handling of previously streamed workflow data. No database or configuration changes are required. See the [upgrade notes][up] and the [batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named core-team acknowledgment of the Emergency Security Exception is pending.

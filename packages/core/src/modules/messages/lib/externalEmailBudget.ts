@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
-import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { ExternalEmailBudgetScope } from '@open-mercato/core/helpers/email/externalEmailBudget'
@@ -14,7 +13,7 @@ import {
   RATE_LIMIT_ERROR_FALLBACK,
   RATE_LIMIT_ERROR_KEY,
   RATE_LIMIT_UNAVAILABLE_FALLBACK,
-} from '@open-mercato/shared/lib/ratelimit/helpers'
+} from '@open-mercato/shared/lib/ratelimit/messages'
 import type { ModuleConfigService } from '../../configs/lib/module-config-service'
 import { MessageExternalEmailWindow, MessageExternalRecipientDay } from '../data/entities'
 
@@ -90,7 +89,7 @@ class FixedWindowLimitError extends Error {
 export class ExternalEmailBudgetError extends CrudHttpError {
   readonly headers: Headers
 
-  constructor(readonly response: NextResponse, body: Record<string, unknown> = { error: '[internal] External email budget rejected' }) {
+  constructor(readonly response: Response, body: Record<string, unknown> = { error: '[internal] External email budget rejected' }) {
     super(response.status, body)
     this.headers = response.headers
     this.name = 'ExternalEmailBudgetError'
@@ -245,7 +244,7 @@ export async function checkExternalEmailBudget(
   scope: ExternalEmailBudgetScope,
   externalEmail: string | readonly string[],
   options: ExternalEmailBudgetOptions = {},
-): Promise<NextResponse | null> {
+): Promise<Response | null> {
   const { t } = await resolveTranslations()
   const unavailableMessage = t('api.errors.rateLimitUnavailable', RATE_LIMIT_UNAVAILABLE_FALLBACK)
   try {
@@ -287,7 +286,7 @@ export async function checkExternalEmailBudget(
     return null
   } catch (error) {
     if (error instanceof FixedWindowLimitError) {
-      return NextResponse.json(
+      return Response.json(
         { error: t(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK) },
         {
           status: 429,
@@ -302,7 +301,7 @@ export async function checkExternalEmailBudget(
     }
     if (error instanceof DailyExternalRecipientLimitError) {
       const retryAfter = secondsUntilNextUtcDay(options.now ?? new Date())
-      return NextResponse.json(
+      return Response.json(
         { error: t('messages.errors.externalRecipientDailyLimit', 'Daily external recipient limit reached. Try again tomorrow.') },
         {
           status: 429,
@@ -314,7 +313,7 @@ export async function checkExternalEmailBudget(
       )
     }
     if (error instanceof ExternalEmailBudgetUnavailableError || error instanceof AdvisoryLockUnavailableError) {
-      return NextResponse.json({ error: unavailableMessage }, { status: 503 })
+      return Response.json({ error: unavailableMessage }, { status: 503 })
     }
     throw error
   }
@@ -332,6 +331,6 @@ export async function assertExternalEmailBudget(
   }
 }
 
-export function getExternalEmailBudgetErrorResponse(error: unknown): NextResponse | null {
+export function getExternalEmailBudgetErrorResponse(error: unknown): Response | null {
   return error instanceof ExternalEmailBudgetError ? error.response : null
 }

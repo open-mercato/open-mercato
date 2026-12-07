@@ -234,6 +234,35 @@ describe('GET /api/messages/[id] — response enrichers', () => {
     })
   })
 
+  it('returns a stored snapshot only when the record-aware preview authorizes the viewer', async () => {
+    const loadAuthorizedPreview = jest.fn()
+      .mockResolvedValueOnce({ title: 'My leave request' })
+      .mockResolvedValueOnce(null)
+    const loadPreview = jest.fn()
+    getMessageObjectTypeMock.mockReturnValue({ loadAuthorizedPreview, loadPreview })
+    getGrantedFeaturesMock.mockResolvedValueOnce(['staff.my_leave_requests.view'])
+    resolveMessageContextMock.mockImplementationOnce(async () => makeCtx([
+      { id: 'object-a', entityModule: 'staff', entityType: 'leave_request', entityId: 'own', entitySnapshot: { status: 'pending' } },
+      { id: 'object-b', entityModule: 'staff', entityType: 'leave_request', entityId: 'other', entitySnapshot: { status: 'approved' } },
+    ]))
+
+    const response = await GET(new Request(`http://localhost/api/messages/${messageId}`), {
+      params: { id: messageId },
+    })
+
+    expect(loadAuthorizedPreview).toHaveBeenCalledWith('own', {
+      tenantId, organizationId, userId, grantedFeatures: ['staff.my_leave_requests.view'],
+      container: expect.objectContaining({ resolve: expect.any(Function) }),
+    })
+    expect(loadPreview).not.toHaveBeenCalled()
+    await expect(response.json()).resolves.toMatchObject({
+      objects: [
+        { entityId: 'own', preview: { title: 'My leave request' }, snapshot: { status: 'pending' } },
+        { entityId: 'other', preview: null, snapshot: null },
+      ],
+    })
+  })
+
   it('withholds protected previews when it cannot resolve the viewer’s grants', async () => {
     const loadPreview = jest.fn()
     getMessageObjectTypeMock.mockReturnValue({ previewRequiredFeatures: ['sales.orders.view'], loadPreview })

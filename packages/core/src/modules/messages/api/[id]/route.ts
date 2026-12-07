@@ -7,6 +7,7 @@ import { applyResponseEnricherToRecord } from '@open-mercato/shared/lib/crud/enr
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { User } from '../../../auth/data/entities'
 import { Message, MessageObject, MessageRecipient } from '../../data/entities'
@@ -157,18 +158,29 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     const previewAllowed = authorizeFeatures(objectType?.previewRequiredFeatures ?? [], {
       grantedFeatures: grantedFeatures ?? [],
     })
+    if (!previewAllowed) return { snapshot: null, preview: null }
+
+    const previewScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
     let preview: MessageObjectPreviewPayload = null
-    if (previewAllowed && objectType?.loadPreview) {
-      try {
-        preview = await objectType.loadPreview(item.entityId, {
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-        })
-      } catch (error) {
-        logger.error('Failed to load preview', { entityModule: item.entityModule, entityType: item.entityType, entityId: item.entityId, err: error })
+    try {
+      if (objectType?.loadAuthorizedPreview) {
+        if (ctx.auth && !ctx.auth.isApiKey && grantedFeatures) {
+          preview = await objectType.loadAuthorizedPreview(item.entityId, {
+            ...previewScope,
+            userId: scope.userId,
+            grantedFeatures,
+            container: ctx.container,
+          })
+        }
+      } else if (objectType?.loadPreview) {
+        preview = await objectType.loadPreview(item.entityId, previewScope)
       }
+    } catch (error) {
+      logger.error('Failed to load preview', { entityModule: item.entityModule, entityType: item.entityType, entityId: item.entityId, err: error })
+      reportTelemetryError(error, { module: 'messages', code: 'messages.object_preview_failed' })
     }
-    return { snapshot: previewAllowed ? item.entitySnapshot : null, preview }
+    const snapshot = objectType?.loadAuthorizedPreview && !preview ? null : item.entitySnapshot
+    return { snapshot, preview }
   }))
   const allRecipients = await em.find(MessageRecipient, { messageId: params.id, deletedAt: null })
 

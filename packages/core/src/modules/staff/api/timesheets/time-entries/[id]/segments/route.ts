@@ -14,7 +14,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { StaffTimeEntry, StaffTimeEntrySegment } from '../../../../../data/entities'
 import { staffTimeEntrySegmentCreateSchema } from '../../../../../data/validators'
-import { assertTimeEntryUnlocked } from '@open-mercato/core/modules/staff/commands/timesheets-entries'
+import { assertTimeEntryUnlocked } from '../../../../../commands/timesheets-entries'
 import { getOwnStaffMemberIds } from '../../../../../lib/staffMemberResolver'
 import {
   STAFF_TIME_TRACKING_RESOURCE_KINDS,

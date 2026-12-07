@@ -48,6 +48,13 @@ Protected message object results use the existing nullable preview and snapshot 
 
 Coverage checks permitted and denied scope, ordinary valid transitions, expired invitation handling, and safe retries. Shared filter configuration can affect custom routes with virtual query fields. Provider overrides can retain tenant-wide maintenance and must explicitly implement scoped deletion to support delegated maintenance. The new SSE projection assertion exercises local delivery. The same serializer serves cross-process events, whose audience behavior is covered by the existing stream tests. Internal payloads stay available to subscribers.
 
+### Review regression coverage
+
+- The generated-app activation fixture imports the built Messages registrar with native Node. The Messages integration exercises owner and manager leave-request previews alongside the same-organization recipient boundary.
+- The workflow API integration checks retained-grant changes, original-author edits, foreign-organization edits and independent manual-advance and context-update grants.
+- The Staff API integration checks project membership through search, single and batch dashboard requests, report sheet/export/close/unlock, and a segment write concurrent with report close.
+- The fulltext integration uses Meilisearch to verify that an organization-scoped maintenance role can purge one entity and clear its organization without removing another organization's records.
+
 ## Changelog
 
 - 2026-12-07 — Implemented the server-side authorization, query filtering, and execution boundary fixes in one batch.

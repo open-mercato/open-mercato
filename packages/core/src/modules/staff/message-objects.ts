@@ -7,7 +7,11 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'staff',
     entityType: 'leave_request',
-    previewRequiredFeatures: ['staff.leave_requests.manage'],
+    loadAuthorizedPreview: async (entityId, ctx) => {
+      if (typeof window !== 'undefined') return null
+      const { loadAuthorizedLeaveRequestPreview } = await import('./lib/messageObjectPreviews')
+      return loadAuthorizedLeaveRequestPreview(entityId, ctx)
+    },
     messageTypes: ['default', 'messages.defaultWithObjects', 'staff.leave_request_approval', 'staff.leave_request_status'],
     entityId: 'staff:staff_leave_request',
     optionLabelField: 'id',

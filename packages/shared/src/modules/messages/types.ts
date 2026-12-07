@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react'
+import type { AppContainer } from '../../lib/di/container'
 
 export type MessageAction = {
   id: string
@@ -168,5 +169,9 @@ export type MessageObjectTypeDefinition = {
   DetailComponent?: ComponentType<ObjectDetailProps>
   actions: MessageObjectAction[]
   previewRequiredFeatures?: readonly string[]
+  loadAuthorizedPreview?: (
+    entityId: string,
+    ctx: LoadContext & { userId: string; grantedFeatures: readonly string[]; container: Pick<AppContainer, 'resolve'> },
+  ) => Promise<ObjectPreviewData | null>
   loadPreview?: (entityId: string, ctx: LoadContext) => Promise<ObjectPreviewData>
 }
