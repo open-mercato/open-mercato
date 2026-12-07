@@ -19,6 +19,7 @@ function createEntityManager(registered: boolean) {
       find: (Entity: unknown) => (registered && Entity === CustomerRole ? { class: CustomerRole } : undefined),
     }),
     findOne,
+    find: jest.fn(async () => []),
     flush,
     persist,
   }
