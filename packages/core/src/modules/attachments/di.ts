@@ -24,6 +24,11 @@ import {
 } from './lib/documentStructure/service'
 import { enqueueDocumentStructureExtraction } from './lib/documentStructure/queue'
 import { registerAttachmentDealMergeParticipant } from './lib/deal-merge-participant'
+import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
+import {
+  createDocumentSectionReferenceResolver,
+  DOCUMENT_SECTION_REFERENCE_RESOLVER_ID,
+} from './lib/documentStructure/referenceResolver'
 
 registerAttachmentDealMergeParticipant()
 
@@ -59,6 +64,13 @@ export function register(container: AppContainer) {
       createAttachmentDocumentStructureService({
         em,
         enqueue: (input) => enqueueDocumentStructureExtraction(container, input),
+        accessContext: () => createAttachmentAccessContext(container),
+      }),
+    )
+      .scoped()
+      .proxy()).resolve(container)),
+    [agentReferenceResolverDiKey(DOCUMENT_SECTION_REFERENCE_RESOLVER_ID)]: asScopedService((container) => (asFunction(({ em }: { em: EntityManager }) =>
+      createDocumentSectionReferenceResolver(em, {
         accessContext: () => createAttachmentAccessContext(container),
       }),
     )

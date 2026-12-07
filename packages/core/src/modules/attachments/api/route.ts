@@ -29,7 +29,6 @@ import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../lib
 import { assertAttachmentScopeInvariant } from '../lib/access'
 import { resolveAttachmentRequestScope } from '../lib/requestScope'
 import { collectAttachmentDealIds, lockLiveAttachmentDealReferences } from '../lib/dealReferenceGuard'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   mergeAttachmentMetadata,
   normalizeAttachmentAssignments,
@@ -66,6 +65,8 @@ import type { AttachmentQuotaService } from '../lib/quota-service'
 import { resolveAttachmentsUploadRateLimitConfig } from '../lib/ocrLimits'
 import { checkRateLimit, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('attachments')
 
@@ -658,7 +659,7 @@ async function uploadAttachment(req: Request) {
     } catch (cleanupError) {
       logger.error('Failed to compensate attachment persistence', { err: cleanupError })
     }
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
     return NextResponse.json({ error: 'Failed to save attachment attributes.' }, { status: 500 })
   }
 

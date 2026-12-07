@@ -3,6 +3,9 @@ import { relationOptionAccessKey, type RelationOptionAccess } from '@open-mercat
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { createGenericOptimisticLockReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
+import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
+import { StaffLeaveRequest } from './data/entities'
 import {
   resolveAvailabilityWriteAccess,
   type AvailabilityAccessContext,
@@ -49,6 +52,10 @@ import type { ScopedResolverContext } from './lib/time-tracking/registries/scope
 import { registerStaffDealMergeParticipant } from './lib/deal-merge-participant'
 
 registerStaffDealMergeParticipant()
+
+registerOptimisticLockReaders({
+  'staff.leave_request': createGenericOptimisticLockReader({ entity: StaffLeaveRequest }),
+})
 
 export type AvailabilityAccessResolver = {
   resolveAvailabilityWriteAccess(

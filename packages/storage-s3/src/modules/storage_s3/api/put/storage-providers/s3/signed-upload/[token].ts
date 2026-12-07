@@ -5,16 +5,18 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { ENCRYPTION_UNAVAILABLE_CODE } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   detectAttachmentMimeType,
   hasDangerousExecutableExtension,
   isActiveContentAttachment,
 } from '@open-mercato/core/modules/attachments/lib/security'
 import type { AttachmentQuotaService } from '@open-mercato/core/modules/attachments/lib/quota-service'
+import { credentialsErrorResponse } from '../../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../../lib/s3-driver'
 
 export const metadata = {
-  path: '/storage-providers/s3/signed-upload/:token',
+  path: '/storage-providers/s3/signed-upload/[token]',
   PUT: { requireAuth: false },
 }
 
@@ -99,10 +101,21 @@ export async function PUT(req: Request, ctx: RouteContext) {
   const credentialsService = resolve('integrationCredentialsService') as {
     resolve(integrationId: string, scope: { tenantId: string; organizationId: string }): Promise<Record<string, unknown> | null>
   }
-  const credentials = await credentialsService.resolve('storage_s3', {
-    tenantId: reservation.tenantId,
-    organizationId: reservation.organizationId,
-  })
+  let credentials: Record<string, unknown> | null
+  try {
+    credentials = await credentialsService.resolve('storage_s3', {
+      tenantId: reservation.tenantId,
+      organizationId: reservation.organizationId,
+    })
+  } catch (error) {
+    await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
+    const response = credentialsErrorResponse(error, t, reservation.tenantId, {
+      telemetryCode: 'storage_s3.signed_upload_credentials_unavailable',
+      unavailableCode: ENCRYPTION_UNAVAILABLE_CODE,
+    })
+    response.headers.delete('Retry-After')
+    return response
+  }
   if (!credentials) {
     await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
@@ -144,8 +157,10 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Upload completed', schema: z.any() }],
       errors: [
         { status: 400, description: 'Invalid upload', schema: z.object({ error: z.string() }) },
+        { status: 409, description: 'Stored storage credentials cannot be opened (code CREDENTIALS_UNDECRYPTABLE or CREDENTIALS_SEALED_WHILE_DISABLED); the reservation is released', schema: z.object({ error: z.string(), code: z.string() }) },
         { status: 410, description: 'Token invalid or expired', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Upload exceeds reserved size', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'Storage credentials temporarily unavailable; the reservation is released, so request a new signed upload', schema: z.object({ error: z.string(), code: z.string() }) },
       ],
     },
   },
