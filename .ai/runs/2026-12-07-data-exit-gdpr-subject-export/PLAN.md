@@ -24,7 +24,7 @@
 | 2 | 2.4 | Customers module privacy declaration and customersPrivacyHandler | inline | done | 1802ee6305 |
 | 2 | 2.5 | Customer accounts module privacy declaration and customerAccountsPrivacyHandler | inline | done | 9a38743f37 |
 | 3 | 3.1 | Data exit subject run schema, migration, encryption map and data_exit privacy handler | inline | done | 95b82eb2f0 |
-| 3 | 3.2 | Subject masking, registry, resolver, estimator and DSR audit logging | inline | todo | — |
+| 3 | 3.2 | Subject masking, registry, resolver, estimator and DSR audit logging | inline | done | 85ea02751e |
 | 3 | 3.3 | Subject export executor, subject.json archive layout and worker branch | inline | todo | — |
 | 3 | 3.4 | Subject API routes: identifier-kinds, resolve and estimate | inline | todo | — |
 | 3 | 3.5 | Extend data_exit runs, detail, resume and download routes for subject runs | inline | todo | — |
