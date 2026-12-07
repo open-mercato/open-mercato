@@ -73,6 +73,7 @@
   .badge-neutral { background: var(--neutral-bg); color: var(--neutral-fg); border-color: var(--neutral-bd); }
   .badge-ai { background: rgba(188, 154, 255, 0.16); color: #0c0c0c; border-color: rgba(188, 154, 255, 0.5); }
   .badge-purple { background: var(--purple-bg); color: var(--purple-fg); border-color: var(--purple-bd); }
+  .badge-teal { background: #e4fbf8; color: #0b463e; border-color: #99f6e4; }
   .chip-row { display: flex; flex-wrap: wrap; gap: 4px; }
 </style>
 </head>
@@ -142,6 +143,7 @@
                   <span class="badge badge-neutral">Screen</span>
                   <span class="badge badge-neutral">Workflow</span>
                   <span class="badge badge-ai">AI Agent</span>
+                  <span class="badge badge-teal">OM MCP</span>
                 </div>
               </td>
               <td class="mono">Support, Sales Ops</td>
@@ -149,21 +151,41 @@
             </tr>
             <tr>
               <td>
-                <div style="font-weight:600;">Shipment Status</div>
-                <div class="mono">shipment-status</div>
+                <div style="font-weight:600;">Shopify Customer Orders</div>
+                <div class="mono">shopify-customer-orders</div>
               </td>
               <td>
                 <span class="badge badge-info"><span class="dot"></span>Query</span>
-                <div class="mono" style="margin-top:4px;">DHL Parcel Express API (GET /track)</div>
+                <div class="mono" style="margin-top:4px;">Shopify Admin GraphQL (AST query)</div>
               </td>
-              <td><span class="badge badge-success">v4</span></td>
+              <td><span class="badge badge-success">v1</span></td>
+              <td>
+                <div class="chip-row">
+                  <span class="badge badge-neutral">Screen</span>
+                  <span class="badge badge-ai">AI Agent</span>
+                  <span class="badge badge-teal">OM MCP</span>
+                </div>
+              </td>
+              <td class="mono">data_sources.queries.execute</td>
+              <td><button class="btn btn-sm">Open Playground</button></td>
+            </tr>
+            <tr>
+              <td>
+                <div style="font-weight:600;">Linear Customer Issues</div>
+                <div class="mono">linear-customer-issues</div>
+              </td>
+              <td>
+                <span class="badge badge-info"><span class="dot"></span>Query</span>
+                <div class="mono" style="margin-top:4px;">Linear Remote MCP (search_issues — readOnlyHint)</div>
+              </td>
+              <td><span class="badge badge-success">v2</span></td>
               <td>
                 <div class="chip-row">
                   <span class="badge badge-neutral">Screen</span>
                   <span class="badge badge-ai">AI Agent</span>
                 </div>
               </td>
-              <td class="mono">data_sources.queries.execute</td>
+              <td class="mono">Support Agent (roleId)</td>
               <td><button class="btn btn-sm">Open Playground</button></td>
             </tr>
             <tr>
@@ -181,6 +203,7 @@
                   <span class="badge badge-neutral">Screen</span>
                   <span class="badge badge-neutral">Workflow</span>
                   <span class="badge badge-ai">AI (Approval)</span>
+                  <span class="badge badge-teal">OM MCP (Queue)</span>
                 </div>
               </td>
               <td class="mono">Support Lead + sales.orders.view</td>
@@ -244,11 +267,11 @@
             </tr>
             <tr>
               <td class="mono">14:44:10 UTC</td>
-              <td><strong>Shipment Status</strong> <span class="mono">v4</span></td>
-              <td><span class="badge badge-purple">Workflow</span></td>
-              <td>wf:order-delay-alerts</td>
-              <td><span class="badge badge-success"><span class="dot"></span>Success</span></td>
-              <td class="mono">128 ms — 1 row</td>
+              <td><strong>Retry Order Export</strong> <span class="mono">v1</span></td>
+              <td><span class="badge badge-teal">OM MCP Server</span></td>
+              <td>claude-desktop-key (via MCP)</td>
+              <td><span class="badge badge-warn"><span class="dot"></span>Pending Approval</span></td>
+              <td class="mono">Queued AiPendingAction #pa_401</td>
             </tr>
             <tr>
               <td class="mono">14:37:55 UTC</td>

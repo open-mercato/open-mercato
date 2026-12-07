@@ -50,6 +50,8 @@
   .badge-warn .dot { background: var(--warn-dot); }
   .badge-neutral { background: var(--neutral-bg); color: var(--neutral-fg); border-color: var(--neutral-bd); }
   .badge-ai { background: rgba(188, 154, 255, 0.16); color: #0c0c0c; border-color: rgba(188, 154, 255, 0.5); }
+  .badge-teal { background: #e4fbf8; color: #0b463e; border-color: #99f6e4; }
+  .btn-ai { background: rgba(188, 154, 255, 0.16); color: #0c0c0c; border-color: rgba(188, 154, 255, 0.55); font-weight: 600; }
   .content { padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; }
   .op-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--sidebar); }
   .op-title-wrap { display: flex; flex-direction: column; gap: 4px; }
@@ -104,8 +106,8 @@
       <div class="btn-row">
         <span class="badge badge-success"><span class="dot"></span>Published v2</span>
         <span class="badge badge-warn"><span class="dot"></span>Unsaved draft</span>
+        <button class="btn btn-ai">Ask AI Query Writer</button>
         <button class="btn">Run Preview (⌘↵)</button>
-        <button class="btn">Save Draft</button>
         <button class="btn btn-primary">Publish v3</button>
       </div>
     </header>
@@ -123,7 +125,8 @@
           <span class="mono">Enabled in:</span>
           <span class="badge badge-info">OM Screens</span>
           <span class="badge badge-info">Workflows</span>
-          <span class="badge badge-ai">AI Agent Tool</span>
+          <span class="badge badge-ai">AI Agent</span>
+          <span class="badge badge-teal">OM MCP Server</span>
         </div>
       </div>
 

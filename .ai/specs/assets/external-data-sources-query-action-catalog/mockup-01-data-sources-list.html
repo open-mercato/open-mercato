@@ -20,6 +20,9 @@
     --warn-bg: #fffbeb; --warn-fg: #78350f; --warn-bd: #fde68a; --warn-dot: #d97706;
     --neutral-bg: #f5f5f5; --neutral-fg: #404040; --neutral-bd: #e5e5e5; --neutral-dot: #737373;
     --purple-bg: #efebff; --purple-fg: #351a75; --purple-bd: #d8ccff;
+    --teal-bg: #e4fbf8; --teal-fg: #0b463e; --teal-bd: #99f6e4;
+    --pink-bg: #fdf2f8; --pink-fg: #9d174d; --pink-bd: #fbcfe8;
+    --ai-bg: rgba(188, 154, 255, 0.16); --ai-bd: rgba(188, 154, 255, 0.55);
     --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Consolas, Menlo, monospace;
   }
@@ -43,17 +46,18 @@
   .page-title { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
   .page-sub { font-size: 14px; color: var(--ink-muted); margin-top: 4px; }
   .btn-row { display: flex; gap: 8px; align-items: center; }
-  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-size: 14px; font-weight: 500; border: 1px solid var(--border); background: var(--bg); color: var(--ink); cursor: pointer; box-shadow: 0 1px 2px rgb(16 24 40 / 0.05); }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-size: 14px; font-weight: 500; border: 1px solid var(--border); background: var(--bg); color: var(--ink); cursor: pointer; box-shadow: 0 1px 2px rgb(16 24 40 / 0.05); white-space: nowrap; }
   .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
   .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
-  .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 368px; gap: 18px; align-items: start; }
+  .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 348px; gap: 16px; align-items: start; }
   .card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 1px 3px rgb(16 24 40 / 0.08), 0 1px 2px rgb(16 24 40 / 0.06); overflow: hidden; }
   .card-header { padding: 14px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .card-title { font-size: 14px; font-weight: 600; }
   .search-input { border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font-size: 14px; width: 240px; color: var(--ink); background: var(--bg); }
   .table { width: 100%; border-collapse: collapse; }
-  .table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--ink-muted); background: var(--muted); padding: 10px 12px; border-bottom: 1px solid var(--border); }
-  .table td { padding: 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--ink-muted); background: var(--muted); padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  .table td { padding: 11px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .url-mono { font-family: var(--font-mono); font-size: 11px; color: var(--ink-muted); max-width: 215px; overflow-wrap: anywhere; margin-top: 4px; }
   .action-stack { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
   .table tr:last-child td { border-bottom: none; }
   .table tr.selected { background: rgba(99, 102, 241, 0.05); }
@@ -70,11 +74,15 @@
   .badge-neutral { background: var(--neutral-bg); color: var(--neutral-fg); border-color: var(--neutral-bd); }
   .badge-neutral .dot { background: var(--neutral-dot); }
   .badge-purple { background: var(--purple-bg); color: var(--purple-fg); border-color: var(--purple-bd); }
+  .badge-teal { background: var(--teal-bg); color: var(--teal-fg); border-color: var(--teal-bd); }
+  .badge-pink { background: var(--pink-bg); color: var(--pink-fg); border-color: var(--pink-bd); }
+  .btn-ai { background: var(--ai-bg); color: #0c0c0c; border-color: var(--ai-bd); font-weight: 600; }
   .meta-line { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
   .drawer-section { padding: 16px; border-bottom: 1px solid var(--border); }
   .drawer-section:last-child { border-bottom: none; }
   .section-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-muted); margin-bottom: 10px; }
-  .kv-grid { display: grid; grid-template-columns: 120px 1fr; gap: 8px 12px; font-size: 12px; }
+  .kv-grid { display: grid; grid-template-columns: 102px minmax(0, 1fr); gap: 8px 10px; font-size: 12px; }
+  .kv-grid > * { min-width: 0; overflow-wrap: anywhere; }
   .kv-key { color: var(--ink-muted); }
   .tree { display: flex; flex-direction: column; gap: 8px; }
   .tree-table { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
@@ -99,7 +107,7 @@
       <div class="nav-group-label">Integrations &amp; Data</div>
       <a class="nav-item" href="#"><span>Integrations Hub</span><span class="nav-count">12</span></a>
       <a class="nav-item" href="#"><span>Data Sync</span><span class="nav-count">4</span></a>
-      <a class="nav-item active" href="#"><span>External Data Sources</span><span class="nav-count">3</span></a>
+      <a class="nav-item active" href="#"><span>External Data Sources</span><span class="nav-count">4</span></a>
       <a class="nav-item" href="#"><span>Query &amp; Action Catalog</span><span class="nav-count">20</span></a>
       <a class="nav-item" href="#"><span>Execution History</span></a>
     </div>
@@ -123,10 +131,10 @@
       <div class="page-header">
         <div>
           <h1 class="page-title">External Data Sources</h1>
-          <p class="page-sub">Connect PostgreSQL databases and REST/OpenAPI services on demand without importing rows into Open Mercato entities.</p>
+          <p class="page-sub">Connect PostgreSQL, REST/OpenAPI, GraphQL, and remote MCP services on demand without importing rows into Open Mercato entities.</p>
         </div>
         <div class="btn-row">
-          <button class="btn">Import OpenAPI JSON</button>
+          <button class="btn btn-ai">Guided Setup with AI</button>
           <button class="btn btn-primary">+ Add Data Source</button>
         </div>
       </div>
@@ -134,8 +142,8 @@
       <div class="workspace">
         <div class="card">
           <div class="card-header">
-            <span class="card-title">Configured Connections (3)</span>
-            <input class="search-input" value="Filter by name or slug..." readonly />
+            <span class="card-title">Configured Connections (4)</span>
+            <input class="search-input" value="Filter by name, slug, or protocol..." readonly />
           </div>
           <table class="table">
             <thead>
@@ -152,7 +160,7 @@
                 <td>
                   <div class="source-name">ERP Production Replica</div>
                   <div class="mono">erp-prod-replica</div>
-                  <div class="mono" style="margin-top:4px;">erp-ro.acme-internal.example:5432/erp_prod</div>
+                  <div class="url-mono">erp-ro.acme-internal.example:5432/erp_prod</div>
                   <div class="meta-line">
                     <span class="badge badge-neutral"><span class="dot"></span>Read-Only</span>
                     <span class="badge badge-info"><span class="dot"></span>TLS Required</span>
@@ -178,7 +186,7 @@
                 <td>
                   <div class="source-name">DHL Parcel Express API</div>
                   <div class="mono">dhl-parcel-api</div>
-                  <div class="mono" style="margin-top:4px;">https://api.dhl.example/parcel/v2</div>
+                  <div class="url-mono">https://api.dhl.example/parcel/v2</div>
                   <div class="meta-line">
                     <span class="badge badge-neutral"><span class="dot"></span>Read-Only</span>
                     <span class="badge badge-neutral">API Key Header</span>
@@ -202,22 +210,48 @@
               </tr>
               <tr>
                 <td>
-                  <div class="source-name">Legacy WMS Fulfillment API</div>
-                  <div class="mono">wms-fulfillment-api</div>
-                  <div class="mono" style="margin-top:4px;">https://wms.acme.example/api/v1</div>
+                  <div class="source-name">Shopify Admin GraphQL</div>
+                  <div class="mono">shopify-admin-gql</div>
+                  <div class="url-mono">https://acme.myshopify.com/admin/api/2026-07/graphql.json</div>
                   <div class="meta-line">
-                    <span class="badge badge-warn"><span class="dot"></span>Writes Enabled</span>
-                    <span class="badge badge-neutral">Bearer Token</span>
+                    <span class="badge badge-neutral"><span class="dot"></span>Read-Only</span>
+                    <span class="badge badge-neutral">AST Depth &le; 8</span>
                   </div>
                 </td>
-                <td><span class="badge badge-info">REST / OpenAPI 3.0</span></td>
+                <td><span class="badge badge-pink">GraphQL</span></td>
                 <td>
-                  <span class="badge badge-warn"><span class="dot"></span>Degraded</span>
-                  <div class="mono" style="margin-top:6px;">890 ms — 1m ago</div>
+                  <span class="badge badge-success"><span class="dot"></span>Healthy</span>
+                  <div class="mono" style="margin-top:6px;">96 ms — 3m ago</div>
                 </td>
                 <td>
-                  <div><strong>12 endpoints</strong> parsed</div>
-                  <div class="mono" style="margin-top:4px;">2 queries / 3 actions</div>
+                  <div><strong>48 queries</strong> introspected</div>
+                  <div class="mono" style="margin-top:4px;">4 saved queries</div>
+                </td>
+                <td>
+                  <div class="action-stack">
+                    <button class="btn btn-sm">Test</button>
+                    <button class="btn btn-sm">Credentials</button>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td>
+                  <div class="source-name">Linear &amp; Ops Remote MCP</div>
+                  <div class="mono">linear-ops-mcp</div>
+                  <div class="url-mono">https://mcp.linear.example/v1/mcp</div>
+                  <div class="meta-line">
+                    <span class="badge badge-warn"><span class="dot"></span>Writes Enabled</span>
+                    <span class="badge badge-neutral">Streamable HTTP</span>
+                  </div>
+                </td>
+                <td><span class="badge badge-teal">Remote MCP</span></td>
+                <td>
+                  <span class="badge badge-success"><span class="dot"></span>Healthy</span>
+                  <div class="mono" style="margin-top:6px;">118 ms — 1m ago</div>
+                </td>
+                <td>
+                  <div><strong>14 tools / 4 resources</strong></div>
+                  <div class="mono" style="margin-top:4px;">2 queries / 2 actions</div>
                 </td>
                 <td>
                   <div class="action-stack">
