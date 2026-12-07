@@ -17,7 +17,7 @@
 | 1 | 1.1 | Shared privacy data-class contract, identifiers, countSubject and normalization | inline | done | 0efdcd40ac |
 | 1 | 1.2 | Module.privacy registry collector and CLI auto-discovery generators | inline | done | 4d42864b10 |
 | 1 | 1.3 | Privacy table coverage checker, identifierKinds rule and baseline test | inline | done | 5723259bb4 |
-| 1 | 1.4 | Module decoupling test for inert privacy declarations without data_exit | inline | todo | — |
+| 1 | 1.4 | Module decoupling test for inert privacy declarations without data_exit | inline | done | cdf4c97bac |
 | 2 | 2.1 | Attachments readByIds and listByRecordRefs seam plus attachments privacy handler | inline | todo | — |
 | 2 | 2.2 | Entities privacyIdentifierKind schema, entitiesPrivacyService and decrypting identifier resolver | inline | todo | — |
 | 2 | 2.3 | Auth module privacy declaration and authPrivacyHandler | inline | todo | — |
