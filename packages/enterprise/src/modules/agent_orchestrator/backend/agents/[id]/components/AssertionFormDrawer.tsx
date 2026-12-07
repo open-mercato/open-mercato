@@ -24,6 +24,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 // runtime from GET /eval-scorers.
 import type { ScorerDescriptor, ScorerField } from '../../../../lib/eval/types'
 import type { AssertionRow } from './EvaluationTab'
+import { TargetedRubricLibraryField } from './RubricLibraryField'
 
 /** Namespaced so two scorers can expose a field of the same name. */
 const CONFIG_FIELD_PREFIX = 'cfg__'
@@ -127,7 +128,6 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
   const [agents, setAgents] = React.useState<CrudFieldOption[]>([])
   const [descriptors, setDescriptors] = React.useState<ScorerDescriptor[]>([])
   const [toolNames, setToolNames] = React.useState<string[]>([])
-  const [rubricKeys, setRubricKeys] = React.useState<string[]>([])
 
   React.useEffect(() => {
     if (!open) return
@@ -149,19 +149,16 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
   React.useEffect(() => {
     if (!open) return
     let cancelled = false
-    const query = agentId ? `?agentDefinitionId=${encodeURIComponent(agentId)}` : ''
-    void apiCall<{ scorers?: ScorerDescriptor[]; rubrics?: Array<{ key?: unknown }> }>(
-      `/api/agent_orchestrator/eval-scorers${query}`,
+    void apiCall<{ scorers?: ScorerDescriptor[] }>(
+      '/api/agent_orchestrator/eval-scorers',
       undefined,
-      { fallback: { scorers: [], rubrics: [] } },
+      { fallback: { scorers: [] } },
     ).then((call) => {
       if (cancelled || !call.ok) return
       setDescriptors(Array.isArray(call.result?.scorers) ? call.result.scorers : [])
-      const rubrics = Array.isArray(call.result?.rubrics) ? call.result.rubrics : []
-      setRubricKeys(rubrics.map((rubric) => (typeof rubric?.key === 'string' ? rubric.key : '')).filter(Boolean))
     })
     return () => { cancelled = true }
-  }, [open, agentId])
+  }, [open])
 
   React.useEffect(() => {
     if (!open) return
@@ -232,6 +229,23 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
             visibleWhen: { field: 'scorerKey', equals: descriptor.scorerKey } as const,
           }
 
+          if ('suggest' in field && field.suggest === 'rubric') {
+            return {
+              ...base,
+              type: 'custom',
+              component: ({ id: controlId, value, setValue, disabled, values }) => (
+                <TargetedRubricLibraryField
+                  id={controlId}
+                  value={value}
+                  onChange={setValue}
+                  disabled={disabled}
+                  appliesTo={values?.appliesTo}
+                  fallbackAgentId={agentId || null}
+                />
+              ),
+            }
+          }
+
           if (field.kind === 'slider') {
             return {
               ...base,
@@ -260,9 +274,7 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
             suggestions:
               'suggest' in field && field.suggest === 'tool'
                 ? toolNames
-                : 'suggest' in field && field.suggest === 'rubric'
-                  ? rubricKeys
-                  : undefined,
+                : undefined,
             options:
               field.kind === 'select'
                 ? field.options.map((option) => ({ value: option.value, label: t(option.labelKey, option.value) }))
@@ -270,7 +282,7 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
           }
         }),
       ),
-    [descriptors, t, toolNames, rubricKeys],
+    [descriptors, t, toolNames, agentId],
   )
 
   const fields = React.useMemo<CrudField[]>(

@@ -22,11 +22,11 @@
 // and `persistLog` run, so an attempt a `before` interceptor blocks is refused
 // without a row, exactly as it is for `scheduler.jobs.create`/`.update`/`.delete`.
 // =============================================================================
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { createQueue } from '@open-mercato/queue'
 import type { Queue } from '@open-mercato/queue'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/core'
@@ -113,7 +113,7 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
         (schedule.targetType === 'command' ? schedule.targetCommand : schedule.targetQueue) ?? null,
     }
 
-    const queueStrategy = (process.env.QUEUE_STRATEGY || 'local') as 'local' | 'async'
+    const queueStrategy = (resolveQueueStrategySetting()) as 'local' | 'async'
     if (queueStrategy !== 'async') {
       return { ...details, outcome: 'strategy_unsupported', queueJobId: null, error: null }
     }
@@ -193,7 +193,7 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
     let executionQueue: Queue<ExecuteSchedulePayload> | null = null
     try {
       executionQueue = createQueue<ExecuteSchedulePayload>('scheduler-execution', queueStrategy, {
-        connection: { url: getRedisUrlOrThrow('QUEUE') },
+        connection: getQueueRedisConnectionOptions(),
       })
       const queueJobId = await executionQueue.enqueue(payload)
 

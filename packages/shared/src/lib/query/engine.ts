@@ -2,7 +2,7 @@ import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredi
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { type Kysely, sql, type RawBuilder } from 'kysely'
+import { type ExpressionBuilder, type Kysely, sql, type RawBuilder } from 'kysely'
 import {
   applyJoinFilters,
   normalizeFilters,
@@ -25,7 +25,9 @@ import { tokenizeText } from '../search/tokenize'
 import { buildContainmentPatterns } from '../search/containment'
 import { buildTokenContainmentPatterns, buildTokenContainmentPredicate } from '../search/tokenContainment'
 import { fieldNameCandidates } from './encrypted-sort'
+import { buildArrayBoundListPredicate } from './array-bound-list'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
+import { isEncryptionUnavailableError } from '../encryption/encryptionUnavailableError'
 import { runBeforeQueryPipeline, runAfterQueryPipeline, type QueryExtensionContext } from './query-extension-runner'
 import {
   buildCustomFieldDefinitionIndexFromRows,
@@ -44,6 +46,7 @@ import {
   sortRowsInMemory,
 } from './encrypted-sort'
 import { resolveListCountCap } from './count-cap'
+import { getSortFields, resolveBaseSortExpression } from './sort-fields'
 import { mapWithConcurrency } from './bounded-decrypt'
 import {
   DECLINED_ENCRYPTED_SORT_LOG_MESSAGE,
@@ -324,6 +327,17 @@ function buildFilterableCustomFieldJoins(
 const NUMERIC_CF_SORT_KINDS = new Set(['integer', 'float'])
 
 /**
+ * `cf:*` operators whose answer depends on the record's whole value set rather than on one
+ * `custom_field_values` row, so the projection shape compiles them to the same correlated
+ * EXISTS predicate as the count shape instead of filtering the left-joined value rows.
+ * A multi-value field stores one row per value: filtering rows would let `ne 'a'` match a
+ * record holding `a` and `b` through its `b` row (#10168).
+ */
+function cfOpNeedsValueSetPredicate(op: string): boolean {
+  return op === 'overlap' || op === 'not_ilike' || op === 'ne' || op === 'nin'
+}
+
+/**
  * Pick the winning `kind` for a `cf:` sort key from an already-resolved
  * definition list — org-scoped beats tenant-wide beats global, same
  * precedence as the dedicated sort-kind lookup (#5674 review).
@@ -562,42 +576,13 @@ export class BasicQueryEngine implements QueryEngine {
       searchActive &&
       searchFilters.some((filter) => !String(filter.field).startsWith('cf:'))
     ) {
-      try {
-        const service = this.getEncryptionService()
-        const readEncryptedFieldNames = service?.getEncryptedFieldNames?.bind(service)
-        if (readEncryptedFieldNames) {
-          knownEncryptedLikeFields = await resolveEncryptedLikeFieldSet(
-            () => readEncryptedFieldNames(
-              String(entity),
-              opts.tenantId ?? null,
-              null,
-              { ignoreRuntimeHealth: true },
-            ),
-            String(entity),
-            opts.tenantId ?? null,
-          )
-        } else if (isTenantDataEncryptionEnabled()) {
-          // Encryption is on but the service is unreachable (a swallowed DI failure looks
-          // exactly like "no service"): treat the map as UNKNOWN and keep the token rewrite,
-          // rather than guessing "plaintext" and running ILIKE against ciphertext.
-          knownEncryptedLikeFields = null
-        } else {
-          // Encryption disabled: nothing is ciphertext at rest, exact ILIKE is always right.
-          knownEncryptedLikeFields = new Set()
-        }
-      } catch (err) {
-        // The fallback is safe (the old rewrite-everything behavior), but taking it silently
-        // would hide that the gate has stopped working.
-        logger.warn('search: encrypted-field map unavailable; keeping the token rewrite for all columns', {
-          entity: String(entity),
-          error: err instanceof Error ? err.message : String(err),
-        })
-        knownEncryptedLikeFields = null
-      }
+      knownEncryptedLikeFields = await this.resolveKnownEncryptedLikeFields(String(entity), opts.tenantId ?? null)
     }
     const encryptedLikeFields: Set<string> | null = searchConfig.useIlikeForNonEncryptedFields === true
       ? knownEncryptedLikeFields
       : null
+    const isKnownEncryptedLikeField = (fieldName: string): boolean =>
+      knownEncryptedLikeFields !== null && isEncryptedLikeField(knownEncryptedLikeFields, fieldName)
     const resolvePlaintextNarrowingPatterns = (fieldName: string, value: string): string[] => {
       if (searchConfig.useIlikeForNonEncryptedFields === true) return []
       if (knownEncryptedLikeFields === null || isEncryptedLikeField(knownEncryptedLikeFields, fieldName)) return []
@@ -724,6 +709,9 @@ export class BasicQueryEngine implements QueryEngine {
             field: fieldName,
             value,
           })
+          // A term too short to tokenize on a column the map KNOWS is encrypted: the ILIKE below
+          // would run against ciphertext, so match nothing instead of dropping the filter (#11748).
+          if (isKnownEncryptedLikeField(fieldName)) return builder.where(sql<boolean>`false`)
         }
       }
       // A PLAINTEXT base column the gate above kept off the token path: apply the declared
@@ -764,7 +752,14 @@ export class BasicQueryEngine implements QueryEngine {
       if (!searchAvailable) return { applied: false, builder }
 
       const tokens = tokenizeText(String(filter.value), searchConfig)
-      if (!tokens.hashes.length) return { applied: false, builder }
+      if (!tokens.hashes.length) {
+        // Same rule as the base columns: a joined column the joined entity's map KNOWS is
+        // encrypted cannot answer the ILIKE fallback, so the term matches nothing (#11748).
+        const joinedEncrypted = await this.resolveKnownEncryptedLikeFields(join.entityId, opts.tenantId ?? null)
+        return joinedEncrypted !== null && isEncryptedLikeField(joinedEncrypted, filter.column)
+          ? { applied: true, builder: builder.where(sql<boolean>`false`) }
+          : { applied: false, builder }
+      }
 
       const result = this.applySearchTokens(builder, {
         entity: join.entityId,
@@ -811,15 +806,21 @@ export class BasicQueryEngine implements QueryEngine {
     const resolvedSorts: Sort[] = []
     for (const s of opts.sort || []) {
       if (s.field.startsWith('cf:')) {
-        resolvedSorts.push(s)
+        resolvedSorts.push({ field: s.field, dir: s.dir })
       } else {
         const column = await this.resolveBaseColumn(table, s.field)
-        if (column) resolvedSorts.push({ ...s, field: column })
+        if (!column) continue
+        const fallbackFields = s.fallbackFields?.length
+          ? await Promise.all(s.fallbackFields.map((field) => this.resolveBaseColumn(table, field)))
+          : undefined
+        resolvedSorts.push({
+          ...s,
+          field: column,
+          fallbackFields: fallbackFields?.filter((field) => field !== null),
+        })
       }
     }
-    const plainSortFields = resolvedSorts
-      .filter((sort) => !sort.field.startsWith('cf:'))
-      .map((sort) => sort.field)
+    const plainSortFields = getSortFields(resolvedSorts.filter((sort) => !sort.field.startsWith('cf:')))
     const encryptedFieldNames = await resolveEncryptedFieldNames(
       encryptionService,
       entity,
@@ -908,6 +909,7 @@ export class BasicQueryEngine implements QueryEngine {
               withDeleted: opts.withDeleted === true,
               searchActive,
               searchConfig,
+              knownEncrypted: isKnownEncryptedLikeField(fieldName),
             })
             continue
           }
@@ -985,8 +987,8 @@ export class BasicQueryEngine implements QueryEngine {
         if (await this.columnExists(table, 'organization_id')) {
           q = q.select(sql.ref(qualify('organization_id')).as('organization_id'))
         }
-        for (const s of resolvedSorts) {
-          if (!s.field.startsWith('cf:')) q = q.select(sql.ref(qualify(s.field)).as(s.field))
+        for (const field of plainSortFields) {
+          q = q.select(sql.ref(qualify(field)).as(field))
         }
       } else if (opts.fields && opts.fields.length) {
         const cols = new Set(opts.fields.filter((f) => !f.startsWith('cf:')))
@@ -1337,7 +1339,7 @@ export class BasicQueryEngine implements QueryEngine {
             })
           }
         }
-        if (isCountProjection || f.op === 'overlap' || f.op === 'not_ilike') {
+        if (isCountProjection || cfOpNeedsValueSetPredicate(f.op)) {
           q = this.applyCfValueExistsFilter(q, {
             source: filterSource,
             qualify,
@@ -1388,7 +1390,7 @@ export class BasicQueryEngine implements QueryEngine {
               if (rf.kind === 'predicate') return rf.expression
               if (rf.kind === 'column') return this.buildColumnOpExpression(eb, rf.qualified, rf.op, rf.value)
               if (rf.kind === 'cf') {
-                if (isCountProjection || rf.op === 'overlap' || rf.op === 'not_ilike') {
+                if (isCountProjection || cfOpNeedsValueSetPredicate(rf.op)) {
                   return this.buildCfValueExistsExpression(eb, {
                     source: keySource.get(rf.key)!,
                     qualify,
@@ -1450,7 +1452,7 @@ export class BasicQueryEngine implements QueryEngine {
       // projection alias — ordering by `to_jsonb(...)` compares arrays after every
       // scalar string regardless of contents, and a numeric kind must cast to
       // numeric instead of ordering the text CASE expression lexicographically (#5674)).
-      let lastEmittedSortField: string | null = null
+      let needsIdTiebreak = false
       for (const s of isCountProjection ? [] : resolvedSorts) {
         if (s.field.startsWith('cf:')) {
           const key = s.field.slice(3)
@@ -1481,12 +1483,12 @@ export class BasicQueryEngine implements QueryEngine {
           if (!requiresPlaintextSort && cfSortAliases.includes(sortAlias)) {
             const direction = sql.raw((s.dir ?? 'asc') === 'desc' ? 'desc' : 'asc')
             q = q.orderBy(sql`${sql.ref(sortAlias)} ${direction} NULLS LAST`)
-            lastEmittedSortField = s.field
+            needsIdTiebreak = true
           }
         } else {
           if (!requiresPlaintextSort) {
-            q = q.orderBy(qualify(s.field), (s.dir ?? 'asc') as any)
-            lastEmittedSortField = s.field
+            q = q.orderBy(resolveBaseSortExpression(s, qualify), s.dir ?? 'asc')
+            needsIdTiebreak = s.field !== 'id' || Boolean(s.fallbackFields?.length)
           }
         }
       }
@@ -1494,7 +1496,7 @@ export class BasicQueryEngine implements QueryEngine {
       // (#5674). Only appended when a sort term actually made it into the ORDER
       // BY — an entirely unresolved cf sort must stay a no-op, not gain an
       // incidental `id` ordering the caller never asked for.
-      if (!isCountProjection && lastEmittedSortField !== null && lastEmittedSortField !== 'id') {
+      if (needsIdTiebreak) {
         q = q.orderBy(qualify('id'), 'asc' as any)
       }
 
@@ -1583,6 +1585,7 @@ export class BasicQueryEngine implements QueryEngine {
         const decrypted = await decryptPayload(entity, item, decision.tenantId, decision.organizationId)
         return { ...item, ...decrypted }
       } catch (err) {
+        if (isEncryptionUnavailableError(err)) throw err
         logger.error('Error decrypting entity payload', { err })
         return item
       }
@@ -1751,16 +1754,16 @@ export class BasicQueryEngine implements QueryEngine {
         // SQL (`in ()`) under Kysely/Postgres — short-circuit to a predicate that
         // never matches instead of letting the driver reject the query.
         const inValues = Array.isArray(value) ? value : [value]
-        return inValues.length === 0
-          ? builder.where(sql<boolean>`false`)
-          : builder.where(column as any, 'in', inValues)
+        if (inValues.length === 0) return builder.where(sql<boolean>`false`)
+        const arrayPredicate = buildArrayBoundListPredicate(column, 'in', inValues)
+        return arrayPredicate ? builder.where(arrayPredicate) : builder.where(column as any, 'in', inValues)
       }
       case 'nin': {
         // Mirrors 'in' above: empty means "exclude nothing".
         const ninValues = Array.isArray(value) ? value : [value]
-        return ninValues.length === 0
-          ? builder.where(sql<boolean>`true`)
-          : builder.where(column as any, 'not in', ninValues)
+        if (ninValues.length === 0) return builder.where(sql<boolean>`true`)
+        const arrayPredicate = buildArrayBoundListPredicate(column, 'nin', ninValues)
+        return arrayPredicate ? builder.where(arrayPredicate) : builder.where(column as any, 'not in', ninValues)
       }
       case 'like':
         return builder.where(column as any, 'like', value as any)
@@ -1786,7 +1789,8 @@ export class BasicQueryEngine implements QueryEngine {
    * `custom_field_values` (+ `custom_field_defs` for kind-based coercion) —
    * the count shape's equivalent of the projection path's leftJoin + WHERE.
    * A semi-join returns each base row at most once, so the count query needs
-   * no DISTINCT or GROUP BY and stays boundable by an outer LIMIT.
+   * no DISTINCT or GROUP BY and stays boundable by an outer LIMIT. The projection
+   * shape uses it too for the value-set operators (`cfOpNeedsValueSetPredicate`).
    *
    * Predicates satisfied by the *absence* of a value row (`eq null`,
    * `exists: false`) become `NOT EXISTS(value) OR EXISTS(null value)`,
@@ -1884,15 +1888,32 @@ export class BasicQueryEngine implements QueryEngine {
       ])
     }
 
+    // `ne` / `nin` hold when the field is set (some non-null value row) and no value row
+    // equals any excluded value, the same set semantics as the query-index predicate and
+    // the in-memory custom-document matcher. One row per value means a per-row `!=` /
+    // `not in` would let another stored value satisfy the predicate (#10168).
+    // A null in the list adds nothing: the field must already be set, so `nin: [null]`
+    // means the same as `ne: null`. The query-index engine applies the same rule.
+    const excludesValues = (excluded: unknown[]) => {
+      const isSet = eb.exists(buildSub(eb).where(sql<boolean>`${caseExpr} is not null`))
+      const nonNullExcluded = excluded.filter((excludedValue) => excludedValue != null)
+      if (nonNullExcluded.length === 0) return isSet
+      return eb.and([
+        isSet,
+        eb.not(eb.exists(buildSub(eb).where(
+          sql<boolean>`${caseExpr} in (${sql.join(nonNullExcluded.map((excludedValue) => sql`${excludedValue}`), sql`, `)})`,
+        ))),
+      ])
+    }
+
     let predicate: RawBuilder<boolean> | null = null
     switch (op) {
       case 'eq':
         predicate = sql<boolean>`${caseExpr} = ${value}`
         break
       case 'ne':
-        predicate = value === null
-          ? sql<boolean>`${caseExpr} is not null`
-          : sql<boolean>`${caseExpr} != ${value}`
+        if (value !== null) return excludesValues([value])
+        predicate = sql<boolean>`${caseExpr} is not null`
         break
       case 'gt':
       case 'gte':
@@ -1913,8 +1934,7 @@ export class BasicQueryEngine implements QueryEngine {
         // Empty list excludes nothing — the same always-match the projection shape's applyColumnOp yields.
         const vals = Array.isArray(value) ? value : [value]
         if (vals.length === 0) return sql<boolean>`true`
-        predicate = sql<boolean>`${caseExpr} not in (${sql.join(vals.map((v) => sql`${v}`), sql`, `)})`
-        break
+        return excludesValues(vals)
       }
       case 'like':
         predicate = sql<boolean>`${caseExpr} like ${value}`
@@ -1950,11 +1970,13 @@ export class BasicQueryEngine implements QueryEngine {
       case 'in': {
         // Mirrors the guard in applyColumnOp above (#7502).
         const inValues = Array.isArray(value) ? value : [value]
-        return inValues.length === 0 ? eb.val(false) : eb(column, 'in', inValues)
+        if (inValues.length === 0) return eb.val(false)
+        return buildArrayBoundListPredicate(column, 'in', inValues) ?? eb(column, 'in', inValues)
       }
       case 'nin': {
         const ninValues = Array.isArray(value) ? value : [value]
-        return ninValues.length === 0 ? eb.val(true) : eb(column, 'not in', ninValues)
+        if (ninValues.length === 0) return eb.val(true)
+        return buildArrayBoundListPredicate(column, 'nin', ninValues) ?? eb(column, 'not in', ninValues)
       }
       case 'like': return eb(column, 'like', value)
       case 'ilike': return eb(column, 'ilike', value)
@@ -2009,6 +2031,43 @@ export class BasicQueryEngine implements QueryEngine {
     return present
   }
 
+  // The entity's encrypted-field map, resolved whether or not OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
+  // is on. `null` = unknown (service unreachable or failing); an empty set = encryption disabled.
+  private async resolveKnownEncryptedLikeFields(entity: string, tenantId: string | null): Promise<Set<string> | null> {
+    try {
+      const service = this.getEncryptionService()
+      const readEncryptedFieldNames = service?.getEncryptedFieldNames?.bind(service)
+      if (readEncryptedFieldNames) {
+        return await resolveEncryptedLikeFieldSet(
+          () => readEncryptedFieldNames(
+            entity,
+            tenantId,
+            null,
+            { ignoreRuntimeHealth: true },
+          ),
+          entity,
+          tenantId,
+        )
+      } else if (isTenantDataEncryptionEnabled()) {
+        // Encryption is on but the service is unreachable (a swallowed DI failure looks
+        // exactly like "no service"): treat the map as UNKNOWN and keep the token rewrite,
+        // rather than guessing "plaintext" and running ILIKE against ciphertext.
+        return null
+      } else {
+        // Encryption disabled: nothing is ciphertext at rest, exact ILIKE is always right.
+        return new Set()
+      }
+    } catch (err) {
+      // The fallback is safe (the old rewrite-everything behavior), but taking it silently
+      // would hide that the gate has stopped working.
+      logger.warn('search: encrypted-field map unavailable; keeping the token rewrite for all columns', {
+        entity,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return null
+    }
+  }
+
   private applySearchTokens(
     q: AnyBuilder,
     opts: {
@@ -2043,33 +2102,35 @@ export class BasicQueryEngine implements QueryEngine {
       organizationScope: opts.organizationScope,
       combineWith: opts.combineWith ?? 'and',
     })
-    const buildSub = (eb: any) => {
-      let sub: AnyBuilder = eb
+    const buildSub = (expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => {
+      let sub = expressionBuilder
         .selectFrom(`search_tokens as ${alias}`)
-        .select(sql<number>`1`.as('one'))
+        .select(`${alias}.entity_id`)
         .where(`${alias}.entity_type`, '=', opts.entity)
         .where(`${alias}.field`, '=', opts.field)
-        .where(sql<boolean>`${sql.ref(`${alias}.entity_id`)} = ${sql.ref(opts.recordIdColumn)}::text`)
         .where(`${alias}.token_hash`, 'in', opts.hashes)
-        .groupBy([`${alias}.entity_id`, `${alias}.field`])
+        .groupBy(`${alias}.entity_id`)
         .having(sql<boolean>`count(distinct ${sql.ref(`${alias}.token_hash`)}) >= ${opts.hashes.length}`)
       if (opts.tenantId !== undefined) {
-        sub = sub.where(sql<boolean>`${sql.ref(`${alias}.tenant_id`)} is not distinct from ${opts.tenantId ?? null}`)
+        sub = opts.tenantId === null
+          ? sub.where(`${alias}.tenant_id`, 'is', null)
+          : sub.where(`${alias}.tenant_id`, '=', opts.tenantId)
       }
       if (opts.organizationScope) {
         sub = engine.applyOrganizationScope(sub, `${alias}.organization_id`, opts.organizationScope)
       }
       return sub
     }
+    const buildPredicate = (expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) =>
+      sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${buildSub(expressionBuilder)}`
     const combiner = opts.combineWith === 'or' ? 'or' : 'and'
     if (combiner === 'or') {
-      // When OR combining, caller expects a raw predicate to include in eb.or([...]).
-      // We keep the same semantics as the previous knex orWhereExists by mutating the outer builder with a WHERE EXISTS.
-      // Return the mutated builder; callers that need per-predicate control should build the sub themselves.
-      const next = q.where((eb: any) => eb.or([eb.exists(buildSub(eb))]))
+      const next = q.where((expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) =>
+        expressionBuilder.or([buildPredicate(expressionBuilder)]),
+      )
       return { applied: true, builder: next }
     }
-    const next = q.where((eb: any) => eb.exists(buildSub(eb)))
+    const next = q.where(buildPredicate)
     return { applied: true, builder: next }
   }
 
@@ -2086,6 +2147,7 @@ export class BasicQueryEngine implements QueryEngine {
       withDeleted: boolean
       searchActive: boolean
       searchConfig: ReturnType<typeof resolveSearchConfig>
+      knownEncrypted?: boolean
     }
   ): AnyBuilder {
     if ((opts.op === 'like' || opts.op === 'ilike') && opts.searchActive && typeof opts.value === 'string') {
@@ -2117,6 +2179,7 @@ export class BasicQueryEngine implements QueryEngine {
           field: opts.field,
           value: opts.value,
         })
+        if (opts.knownEncrypted) return q.where(sql<boolean>`false`)
       }
       return q
     }
