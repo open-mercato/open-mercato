@@ -1,0 +1,471 @@
+{
+  "runId": "23af4108-5158-42a9-9f51-76bd19dbfec3",
+  "mode": "pr",
+  "target": {
+    "prNumber": 11868,
+    "title": "CRM company relationship types QA and revenue locale fix",
+    "branch": "feat/7700-crm-company-relationship-types",
+    "headSha": "b5ae12dae25bb8468f906c23e2cdffed82c37c2c"
+  },
+  "verdict": "PASS",
+  "selfqa": "ineligible",
+  "environment": {
+    "baseUrl": "http://127.0.0.1:44719",
+    "role": "own tenant-scoped viewer,narrow manager,wildcard manager,admin; two distinct manager actors",
+    "startedByThisRepo": true,
+    "browserProvider": "playwright",
+    "mode": "production",
+    "runner": "local",
+    "status": "stopped"
+  },
+  "scenario": [
+    {
+      "step": 1,
+      "priority": "P1",
+      "action": "Fresh tenant company create; empty Company types",
+      "expected": "Disabled field explains empty dictionary",
+      "observed": "Real empty own tenant; disabled with localized explanation",
+      "result": "PASS",
+      "screenshot": "00-empty-owned-tenant-settled.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 2,
+      "priority": "P1",
+      "action": "PL390 company UI create 2345,67; reload; double-save types only",
+      "expected": "API2345.67, textbox2345,67; untouched overview preserved",
+      "observed": "Full before/after overview equal except types/version; both selected types persist",
+      "result": "PASS",
+      "screenshot": "26-final-pl-comma-type-save.png",
+      "headSha": "b5ae12dae25bb8468f906c23e2cdffed82c37c2c",
+      "method": "UI"
+    },
+    {
+      "step": 3,
+      "priority": "P1",
+      "action": "PL390 company list dictionary503 and Retry,10 attempts",
+      "expected": "Existing rows retained; translated error; labels recover",
+      "observed": "10/10; warning cleared, labels restored and no warning after10s",
+      "result": "PASS",
+      "screenshot": "04-pl-list-recovered.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 4,
+      "priority": "P1",
+      "action": "EN desktop list dictionary503 and Retry,10 attempts",
+      "expected": "Same recovery, English copy",
+      "observed": "10/10; rows retained, labels restored, warning cleared after10s",
+      "result": "PASS",
+      "screenshot": "06-en-list-recovered.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 5,
+      "priority": "P1",
+      "action": "Delayed options, narrow then wildcard manager,10 attempts each",
+      "expected": "Useful shell; pending picker disabled; responsive recovery",
+      "observed": "10/10 each; pending state visible, options recover",
+      "result": "PASS",
+      "screenshot": "07b-picker-delayed-loading-full-manager.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 6,
+      "priority": "P1",
+      "action": "Own tenant viewer, assigned types and empty types; direct PUT",
+      "expected": "Readonly both states; direct mutation refused; record intact",
+      "observed": "Both readonly; direct PUT403 and whole record unchanged",
+      "result": "PASS",
+      "screenshot": "08-viewer-assigned-readonly.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI + API negative guard"
+    },
+    {
+      "step": 7,
+      "priority": "P1",
+      "action": "Own narrow and wildcard manager",
+      "expected": "Authorized field editable under both feature grants",
+      "observed": "Both manager roles have editable picker",
+      "result": "PASS",
+      "screenshot": "10b-refreshed-save-preserves-overview.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 8,
+      "priority": "P1",
+      "action": "Two different manager users edit same company; stale save3times, keyboard retry; refresh and double-save",
+      "expected": "Stale actor cannot overwrite winner; intentional refreshed save only changes types",
+      "observed": "3 refusals; whole winning overview retained; refresh succeeds preserving exact9007199254740993.123456; no residual conflict after10s",
+      "result": "PASS",
+      "screenshot": "10-two-users-stale-conflict.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 9,
+      "priority": "P1",
+      "action": "390px32selected chips,150-character label; replace type and double-save; directly submit33",
+      "expected": "No document overflow;33rd disabled until removal; API33 refused, record intact",
+      "observed": "Exactly32 persist; no horizontal body overflow;33 rejected400 with whole overview unchanged",
+      "result": "PASS",
+      "screenshot": "11-max32-longlabel-mobile.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI + API boundary"
+    },
+    {
+      "step": 10,
+      "priority": "P1",
+      "action": "Dictionary edit immutable token, submit; Escape cancel",
+      "expected": "Readable rejection and original token/record preserved",
+      "observed": "400 field error; Escape cancels dialog",
+      "result": "PASS",
+      "screenshot": "12-immutable-value-ui-refused.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 11,
+      "priority": "P1",
+      "action": "Dictionary label edit: Escape cancel, Ctrl+Enter rename, reload company",
+      "expected": "Cancel preserves; rename persists/relabels without company changes",
+      "observed": "Both paths pass; full company overview unchanged",
+      "result": "PASS",
+      "screenshot": "14-settings-renamed.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 12,
+      "priority": "P1",
+      "action": "Dictionary delete: cancel then keyboard confirm; assigned company then explicit type removal double-save",
+      "expected": "Deleted option remains recognizable until explicitly removed; no other field lost",
+      "observed": "Assignment retained with localized missing-entry text; explicit removal changes only types/version, comma retained",
+      "result": "PASS",
+      "screenshot": "16-retired-type-explicitly-removed.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 13,
+      "priority": "P1",
+      "action": "Actual upgrade action and packaged native CLI with opt-in manifest/ledger",
+      "expected": "Six defaults only when required; preserve curated, intentionally empty, legacy and settings; idempotent rerun",
+      "observed": "Six defaults,3completion ledger rows; repeat no changes; all preservation checks pass",
+      "result": "PASS",
+      "screenshot": "13-upgrade-defaults-localized-pl.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "Native CLI + ORM API; UI localized defaults"
+    },
+    {
+      "step": 14,
+      "priority": "P1",
+      "action": "Classic company scalar editor Ctrl+Enter",
+      "expected": "Shared consumer omits types; full other overview/revenue preserved",
+      "observed": "Save changes requested scalar only; types and exact amount preserved",
+      "result": "PASS",
+      "screenshot": "17b-classic-save-preserves-types.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 15,
+      "priority": "P1",
+      "action": "Person create/shared form and detail",
+      "expected": "Company-only field and relationshipType payload absent",
+      "observed": "UI create201; form/detail omit field; request omits company type",
+      "result": "PASS",
+      "screenshot": "18-person-shared-form.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 16,
+      "priority": "P1",
+      "action": "PL field-level503/retry10 attempts",
+      "expected": "Selected chips survive; localized alert; no record write",
+      "observed": "10/10 recover labels; overview unchanged",
+      "result": "PASS",
+      "screenshot": "19-pl-field-error.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 17,
+      "priority": "P1",
+      "action": "EN field-level503/retry10 attempts after scope initialization",
+      "expected": "Selected chips survive; English alert; no record write",
+      "observed": "10/10 stable recovery; overview unchanged",
+      "result": "PASS",
+      "screenshot": "19c-en-field-error-stable.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 18,
+      "priority": "P1",
+      "action": "Deal UI create, list and detail",
+      "expected": "Shared consumer does not acquire company-only field/payload",
+      "observed": "UI201, list and detail render; no company type field/payload",
+      "result": "PASS",
+      "screenshot": "21b-deal-detail-adjacent.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 19,
+      "priority": "P1",
+      "action": "Generic person Edit tags and Manage tags; save legacy category assignment",
+      "expected": "Reserved builtin hidden; existing legacy kebab-case category usable",
+      "observed": "Both dialogs hide company_relationship_types; company-relationship-types remains selectable and saved",
+      "result": "PASS",
+      "screenshot": "22-legacy-tag-category-visible.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 20,
+      "priority": "P1",
+      "action": "Own two-organization manager switches20times/10cycles",
+      "expected": "Cleared selection and only destination-org options",
+      "observed": "All20 switches correct; no cross-organization options",
+      "result": "PASS",
+      "screenshot": "24-org-scope-options-cleared.png",
+      "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "method": "UI"
+    },
+    {
+      "step": 21,
+      "priority": "P1",
+      "action": "Final EN invalid number, retry with9007199254740993.123456; reload",
+      "expected": "Correct hint, no invalid write; exact valid decimal, other fields intact",
+      "observed": "Enter a valid amount. shown; no PUT for invalid; exact digits retained; full other overview equal",
+      "result": "PASS",
+      "screenshot": "27-final-en-valid-amount-hint.png",
+      "headSha": "b5ae12dae25bb8468f906c23e2cdffed82c37c2c",
+      "method": "UI"
+    },
+    {
+      "step": 22,
+      "priority": "P1",
+      "action": "Final PL invalid number, retry2345,67; reload",
+      "expected": "Polish hint, invalid emits no write; comma roundtrip",
+      "observed": "Wpisz poprawną kwotę. shown; no PUT for invalid; stored2345.67 and displayed2345,67",
+      "result": "PASS",
+      "screenshot": "28-final-pl-valid-amount-hint.png",
+      "headSha": "b5ae12dae25bb8468f906c23e2cdffed82c37c2c",
+      "method": "UI"
+    },
+    {
+      "step": 23,
+      "priority": "P1",
+      "action": "Final PL clear/null,zero,restore comma, reload each; wait10s",
+      "expected": "Blank remains blank,zero remains0,comma restored, no stale error",
+      "observed": "All distinct API/text states match; clean screen after10s",
+      "result": "PASS",
+      "screenshot": "29-final-pl-clean-reload.png",
+      "headSha": "b5ae12dae25bb8468f906c23e2cdffed82c37c2c",
+      "method": "UI"
+    },
+    {
+      "step": 24,
+      "priority": "P1",
+      "action": "Native API/isolation/UI TC-CRM-7700 suites on final head",
+      "expected": "All27 scenarios green incl direct hidden routes, scope, filtering,exports,undo/redo,cascade,legacy and hydration",
+      "observed": "27/27 in2.6min; native fixtures self-contained/teardown; hydration checks pass",
+      "result": "PASS",
+      "screenshot": null,
+      "headSha": "b5ae12dae25bb8468f906c23e2cdffed82c37c2c",
+      "method": "Native integration runner: UI + API invariants"
+    },
+    {
+      "step": 25,
+      "priority": "P1",
+      "action": "Real PG16 migration up/down/up; migration,seed,upgrade regression",
+      "expected": "Historical data preserved; intended schema and seed semantics valid",
+      "observed": "4suites21tests pass on final head",
+      "result": "PASS",
+      "screenshot": null,
+      "headSha": "b5ae12dae25bb8468f906c23e2cdffed82c37c2c",
+      "method": "Disposable database + unit tests"
+    },
+    {
+      "step": 26,
+      "priority": "P1",
+      "action": "Locale mapping,DictionarySelectField,company v2 page regressions; core typecheck",
+      "expected": "Comma/default locale,exact precision,blank/zero and existing behavior preserved",
+      "observed": "3suites95tests and core typecheck pass;11new behavioral locale cases",
+      "result": "PASS",
+      "screenshot": null,
+      "headSha": "b5ae12dae25bb8468f906c23e2cdffed82c37c2c",
+      "method": "Focused Jest + TypeScript"
+    },
+    {
+      "step": 27,
+      "priority": "P1",
+      "action": "Production prep cold build and warm reuse,final head",
+      "expected": "Correct production commit; healthy isolated app and reuse without rebuild",
+      "observed": "Build packages/generate/build packages/build app pass; TEST_ENV_REUSED=1",
+      "result": "PASS",
+      "screenshot": null,
+      "headSha": "b5ae12dae25bb8468f906c23e2cdffed82c37c2c",
+      "method": "Skill-managed production runtime"
+    },
+    {
+      "step": 28,
+      "priority": "P1",
+      "action": "Translation coverage and changed screens in EN/PL",
+      "expected": "29feature keys in all5locales; no raw feature keys; five corrected hint locales",
+      "observed": "All29keys nonempty in en/pl/de/es/ko; EN/PL UI read and photographed; translation/template commit checks pass",
+      "result": "PASS",
+      "screenshot": null,
+      "headSha": "b5ae12dae25bb8468f906c23e2cdffed82c37c2c",
+      "method": "Locale audit + UI + commit hooks"
+    }
+  ],
+  "hasUiTest": true,
+  "notes": [
+    "PASS is complex QA evidence, not human QA approval or merge authorization. risk-high and needs-human-qa retained; no labels or assignees changed, no self-signoff or merge.",
+    "Full complex and 1075-second exploratory pass ran on beee9f2025f9ea2884346d17879cc4fdb8702532. Final delta b5ae12 changes only five validation hint strings; final production rebuild,95focused+21migration/seed+27native tests,typecheck,and affected EN/PL live cases passed on b5. Parent independently approved both diffs.",
+    "Local runner chosen after compose probe found no running app. Testcontainers Ryuk disabled; only exact owned database IDs removed. Default OSS production app, Chromium390px and desktop; own tenant-scoped users/roles/orgs/records for permission and isolation checks.",
+    "Shared consumers selected after call-site search: company create/v2,classic company,person,deal,generic Edit tags/Manage tags. No new or changed background workers,subscriber algorithms,schedules,webhooks,payment/external provider paths; existing CRUD/undo/audit behavior checked by native tests.",
+    "No applicable required scenario left failed or unexercised. API-only portions and genuinely inapplicable commerce checks are explicitly scoped below."
+  ],
+  "apiOnlyAndNotApplicable": [
+    "Direct403/400/404 guards,tenant/org/ancestor/sibling IDs,32/33 boundary and immutable token negatives use API because hidden/disabled UI cannot submit those requests.",
+    "Native API assertions cover all four filter operators,IDs/totals across pages/groups/search/tags,CSV+JSON export totals,aggregate undo/redo/delete/cascade,and cross-tenant/org isolation. These invariant paths complement actual UI create/edit/list/settings exercises.",
+    "Migration rollback/reapply and seed historical-data cases require a disposable PostgreSQL16 database,not a browser. Runtime action tested real ORM transactions; packaged runUpgradeActionsCli export tested with opt-in upgrade manifest/ledger metadata in an isolated CLI process (default app does not enable upgrade_actions). Native runner produced3real ledger rows and reran idempotently; six localized defaults then viewed in PL UI.",
+    "No net/tax/gross,discount,stock,quota,document,credit/refund calculation was changed: annualRevenue is a standalone decimal scalar. Checked exact input,API and editable-detail roundtrip,clear/zero/invalid/cancel and unrelated saves. No invented revenue list/document/export display. Adjacent deal created without monetary value because own fresh tenant has no currency dictionary; no deal-money calculation claim.",
+    "No applicable required path was waived; external payment/provider/queue stress and unrelated CRM activity-date flows were not affected by this diff."
+  ],
+  "exploration": {
+    "startedAt": "2026-12-07T15:02:01.502Z",
+    "endedAt": "2026-12-07T15:19:56.289Z",
+    "durationSeconds": 1075,
+    "headSha": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+    "performanceSample": {
+      "responseStartMs": 385,
+      "domContentLoadedMs": 880,
+      "loadMs": 1071
+    },
+    "hydrationErrors": [],
+    "observed": [
+      {
+        "name": "Classic company CtrlEnter scalar save omits types and preserves full remaining overview/amount",
+        "at": "2026-12-07T15:04:49.315Z",
+        "result": "PASS",
+        "screenshot": "17b-classic-save-preserves-types.png"
+      },
+      {
+        "name": "Person create/shared form and detail omit company types; UI create201 without relationshipType",
+        "at": "2026-12-07T15:06:11.047Z",
+        "result": "PASS",
+        "screenshot": "18-person-shared-form.png"
+      },
+      {
+        "name": "Typy firm selected chips survive503 and retry restores labels without record writes",
+        "at": "2026-12-07T15:07:44.533Z",
+        "result": "PASS",
+        "attempts": 10,
+        "screenshot": "19-pl-field-error.png"
+      },
+      {
+        "name": "PL empty/zero/comma/clear/reload stay distinct; invalid input emits no write; valid retry stores0.01 and preserves types",
+        "at": "2026-12-07T15:08:36.989Z",
+        "result": "PASS",
+        "screenshot": "20-pl-invalid-number-refused.png"
+      },
+      {
+        "name": "Company types selected chips survive503 and retry restores labels without record writes",
+        "at": "2026-12-07T15:09:58.185Z",
+        "result": "PASS",
+        "attempts": 10,
+        "screenshot": "19c-en-field-error-stable.png"
+      },
+      {
+        "name": "Deal UIcreate and list remain independent,201 payload omits company types",
+        "at": "2026-12-07T15:10:08.478Z",
+        "result": "PASS",
+        "screenshot": "21-deal-adjacent.png"
+      },
+      {
+        "name": "Existing deal detail also omits company types",
+        "at": "2026-12-07T15:11:24.673Z",
+        "result": "PASS",
+        "screenshot": "21b-deal-detail-adjacent.png"
+      },
+      {
+        "name": "Generic person tag dialog hides builtin types but preserves selectable legacy kebab-case category and saved assignment",
+        "at": "2026-12-07T15:12:53.454Z",
+        "result": "PASS",
+        "screenshot": "22-legacy-tag-category-visible.png"
+      },
+      {
+        "name": "Both generic tag dialogs hide reserved builtin kind and keep existing legacy category; Escape closes management",
+        "at": "2026-12-07T15:14:30.815Z",
+        "result": "PASS",
+        "screenshot": "23-manage-tags-reservation.png"
+      },
+      {
+        "name": "Own two-organization manager switches20times: selection clears and only target organization options load",
+        "at": "2026-12-07T15:17:20.037Z",
+        "result": "PASS",
+        "attempts": 10,
+        "screenshot": "24-org-scope-options-cleared.png"
+      }
+    ]
+  },
+  "finalLiveHydrationErrors": [],
+  "tests": {
+    "focused": 95,
+    "migrationSeed": 21,
+    "native": 27,
+    "total": 143,
+    "coreTypecheck": "PASS",
+    "productionBuild": "PASS",
+    "warmReuse": "PASS"
+  },
+  "fixes": [
+    {
+      "commit": "beee9f2025f9ea2884346d17879cc4fdb8702532",
+      "change": "Locale-format exact annualRevenue when mapping API overview; optional locale defaults en; caller passes locale;11behavioral regressions."
+    },
+    {
+      "commit": "b5ae12dae25bb8468f906c23e2cdffed82c37c2c",
+      "change": "Correct false two-decimal validation hint in all5locales; numeric behavior unchanged."
+    }
+  ],
+  "diff": {
+    "base": "52a55485c5042d57a0a2cab1482b3b7caefaae74",
+    "files": 8,
+    "insertions": 56,
+    "deletions": 11,
+    "normalPushed": true,
+    "historyRewrite": false
+  },
+  "cleanup": {
+    "attempted": 72,
+    "removed": 71,
+    "alreadyAbsent": 1,
+    "failures": [],
+    "ownedRuntimeStopped": true,
+    "ownedDatabaseRemoved": true,
+    "ownedPrivateDataRemoved": true,
+    "trackedRuntimeFilesRestored": true,
+    "sourceWorktreeClean": true,
+    "sharedServicesTouched": false
+  },
+  "claim": {
+    "runId": "de72b06d-0798-4d7d-ba28-6e6e6f258049",
+    "commentId": 7483057403,
+    "ref": "refs/om-locks/pr-11868",
+    "sha": "044c5591a199b194ce7969a32f6bd819ef76c7c0",
+    "state": "retained for parent handback"
+  },
+  "ci": "Parent owns current-head GitHub CI followup; not a QA waiver."
+}
