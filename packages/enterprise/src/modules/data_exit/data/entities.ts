@@ -15,6 +15,19 @@ export type DataExitRunCheckpointState = {
   pendingPartUploads?: string[]
 }
 
+export type DataExitRunKind = 'scope' | 'subject'
+
+export type DataExitSubjectRequestSubject = {
+  kind: string
+  id: string
+  maskedLabel?: string
+}
+
+export type DataExitSubjectRequest = {
+  subjects: DataExitSubjectRequestSubject[]
+  identifiers?: Array<{ kind: string; value: string }>
+}
+
 export type DataExitEstimateSnapshot = {
   modules: Array<{
     moduleId: string
@@ -46,7 +59,10 @@ export class DataExitRun {
   organizationId?: string | null
 
   @Property({ type: 'text', default: 'scope' })
-  kind: 'scope' = 'scope'
+  kind: DataExitRunKind = 'scope'
+
+  @Property({ name: 'subject_request', type: 'jsonb', nullable: true })
+  subjectRequest?: DataExitSubjectRequest | null
 
   @Property({ type: 'text' })
   mode!: 'encrypted' | 'plain'
