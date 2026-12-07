@@ -73,6 +73,7 @@ import { POST as startVisit, openApi as quoteViewsOpenApi } from '@open-mercato/
 import { POST as objectToTracking } from '@open-mercato/core/modules/sales/api/quote-views/objections/route'
 import { POST as discardVisit } from '@open-mercato/core/modules/sales/api/quote-views/[viewId]/discard/route'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { emitSalesEvent } from '@open-mercato/core/modules/sales/events'
 import { maybeEnqueueQuoteViewPurge } from '@open-mercato/core/modules/sales/lib/quoteViewRetention'
 import {
@@ -178,6 +179,15 @@ describe('POST /api/sales/quote-views (start)', () => {
     expect(response.status).toBe(204)
     expect(emitSalesEvent).not.toHaveBeenCalled()
     expect(maybeEnqueueQuoteViewPurge).not.toHaveBeenCalled()
+  })
+
+  test('passes an encryption outage through as a retryable 503', async () => {
+    ;(startQuoteVisit as jest.Mock).mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+    const response = await startRequest()
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    expect(await response.json()).toEqual(expect.objectContaining({ code: 'ENCRYPTION_UNAVAILABLE' }))
   })
 
   test('answers 404 for a deleted quote, like the public quote page', async () => {

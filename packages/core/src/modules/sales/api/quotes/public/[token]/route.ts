@@ -104,7 +104,9 @@ export async function GET(req: Request, ctx: QuoteViewRouteContext & { params: {
     );
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status, headers: NO_STORE_HEADERS });
+      const headers = new Headers(err.headers);
+      headers.set("Cache-Control", "no-store");
+      return NextResponse.json(err.body, { status: err.status, headers });
     }
     const { translate } = await resolveTranslations();
     logger.error('sales.quotes.public failed', { err });

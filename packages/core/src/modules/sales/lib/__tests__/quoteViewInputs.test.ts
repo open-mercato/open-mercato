@@ -65,6 +65,18 @@ describe('rate limiter unavailable', () => {
     expect(response?.headers.get('Cache-Control')).toBe('no-store')
   })
 
+  test('fail-closed rules pass when rate limiting is disabled', async () => {
+    const previous = process.env.RATE_LIMIT_ENABLED
+    process.env.RATE_LIMIT_ENABLED = 'false'
+    try {
+      const response = await enforceQuoteViewRateLimits(null, startRateLimitRules({ quoteId: QUOTE_ID, clientIp: null }), translate)
+      expect(response).toBeNull()
+    } finally {
+      if (previous === undefined) delete process.env.RATE_LIMIT_ENABLED
+      else process.env.RATE_LIMIT_ENABLED = previous
+    }
+  })
+
   test('fail-open rules pass when no limiter service exists', async () => {
     const response = await enforceQuoteViewRateLimits(null, pulseRateLimitRules({ viewId: VIEW_ID, clientIp: null }), translate)
     expect(response).toBeNull()
