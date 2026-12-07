@@ -29,10 +29,10 @@ Deliver the Enterprise-only instance-level **Backups** admin panel (`Settings �
 
 ### Phase 1: Run now
 
-- [ ] 1.1 Module metadata, ACL, events, backup_runs entity and migration
-- [ ] 1.2 Environment configuration, freshness calculation, and S3/directory artifact storage with unit tests
-- [ ] 1.3 Run worker with engine facade, heartbeat single-flight, throttled progress sink, ProgressJob, and per-chunk uploader
-- [ ] 1.4 Authorization helper and status/runs/detail/manifest/delete API routes with unit tests
+- [x] 1.1 Module metadata, ACL, events, backup_runs entity and migration — fbab057d09
+- [x] 1.2 Environment configuration, freshness calculation, and S3/directory artifact storage with unit tests — a58924505a
+- [x] 1.3 Run worker with engine facade, heartbeat single-flight, throttled progress sink, ProgressJob, and per-chunk uploader — 0219ed6776
+- [x] 1.4 Authorization helper and status/runs/detail/manifest/delete API routes with unit tests — e55ee2e0f9
 
 ### Phase 2: Schedules & retention
 
