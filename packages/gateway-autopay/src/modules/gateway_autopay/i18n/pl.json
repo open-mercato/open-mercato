@@ -27,6 +27,8 @@
   "gateway_autopay.optionalRequires.scheduler": "Zaplanowane uzgadnianie statusów płatności Autopay",
   "gateway_autopay.return.done": "Możesz zamknąć to okno i wrócić do sklepu.",
   "gateway_autopay.return.doneTitle": "Status płatności został zaktualizowany",
+  "gateway_autopay.return.temporarilyUnavailable": "Nie możemy teraz sprawdzić tej płatności. Spróbuj ponownie za chwilę lub sprawdź status płatności w sklepie.",
+  "gateway_autopay.return.temporarilyUnavailableTitle": "Status płatności chwilowo niedostępny",
   "gateway_autopay.return.unavailable": "Nie udało się powiązać tego powrotu z płatnością. Wróć do sklepu, aby sprawdzić status płatności.",
   "gateway_autopay.return.unavailableTitle": "Nie rozpoznano powrotu z płatności",
   "gateway_autopay.tabs.settings": "Ustawienia Autopay",

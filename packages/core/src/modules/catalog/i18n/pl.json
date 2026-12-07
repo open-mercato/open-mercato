@@ -48,6 +48,7 @@
   "catalog.audit.variants.create": "Utwórz wariant",
   "catalog.audit.variants.delete": "Usuń wariant",
   "catalog.audit.variants.update": "Zaktualizuj wariant",
+  "catalog.bulk.errors.enqueueFailed": "Nie udało się dodać operacji zbiorczej do kolejki",
   "catalog.bulk.errors.progressUnavailable": "Operacje zbiorcze są niedostępne, ponieważ moduł postępu nie jest włączony.",
   "catalog.bulkDelete.confirm": "Usuń",
   "catalog.bulkDelete.error": "Nie udało się usunąć produktów.",

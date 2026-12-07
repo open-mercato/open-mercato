@@ -2,8 +2,9 @@
 import { MikroORM, type EntityManager, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createDerivedKeyKmsService, createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import type { Module } from '@open-mercato/shared/modules/registry'
 import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { setupInitialTenant } from '@open-mercato/core/modules/auth/lib/setup-app'
@@ -57,6 +58,7 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
   afterEach(() => {
     vault?.setMode('up')
     delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
   })
 
   afterAll(async () => {
@@ -120,6 +122,32 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
     expect(key).toEqual(expect.any(String))
     const [row] = await orm!.em.getConnection().execute('select email from users where tenant_id = ?', [result.tenantId])
     expect(row.email).not.toBe(setup.primaryUser.email)
+  }, 60_000)
+
+  it('with the env fallback key and Vault healthy, stores the key in Vault and seals the owner e-mail with it', async () => {
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'setup-fallback-secret'
+    const setup = options()
+
+    const result = await setupInitialTenant(orm!.em.fork() as EntityManager, setup)
+
+    const key = vault?.keyFor(result.tenantId)
+    expect(key).toEqual(expect.any(String))
+    const derived = await createDerivedKeyKmsService('setup-fallback-secret').getTenantDek(result.tenantId)
+    expect(key).not.toBe(derived?.key)
+    const [row] = await orm!.em.getConnection().execute('select email from users where tenant_id = ?', [result.tenantId])
+    expect(decryptWithAesGcm(String(row.email), key!)).toBe(setup.primaryUser.email)
+  }, 60_000)
+
+  it('with the env fallback key and Vault down, refuses under reject and writes no row and no derived key (Phase 3)', async () => {
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'setup-fallback-secret'
+    vault?.setMode('5xx')
+    const before = await counts()
+    const keysBefore = (vault?.keyIds() ?? []).length
+
+    await expect(setupInitialTenant(orm!.em.fork() as EntityManager, options())).rejects.toMatchObject({ status: 503 })
+
+    expect(await counts()).toEqual(before)
+    expect((vault?.keyIds() ?? []).length).toBe(keysBefore)
   }, 60_000)
 
   it('runs onTenantCreated inside the pin, so a hook still gets the key after Vault goes down', async () => {

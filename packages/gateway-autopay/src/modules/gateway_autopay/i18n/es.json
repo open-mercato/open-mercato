@@ -27,6 +27,8 @@
   "gateway_autopay.optionalRequires.scheduler": "Conciliación programada del estado de pagos de Autopay",
   "gateway_autopay.return.done": "You can close this window and return to the shop.",
   "gateway_autopay.return.doneTitle": "Payment status updated",
+  "gateway_autopay.return.temporarilyUnavailable": "Ahora no podemos comprobar este pago. Inténtelo de nuevo en breve o consulte el estado del pago en la tienda.",
+  "gateway_autopay.return.temporarilyUnavailableTitle": "Estado del pago no disponible temporalmente",
   "gateway_autopay.return.unavailable": "We could not match this return to a payment. Go back to the shop to check the payment status.",
   "gateway_autopay.return.unavailableTitle": "Payment return not recognized",
   "gateway_autopay.tabs.settings": "Autopay settings",

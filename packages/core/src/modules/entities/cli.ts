@@ -688,13 +688,15 @@ const rotateEncryptionKey: ModuleCli = {
     }
 
     const tenantMaps = getDefaultEncryptionMaps(await resolveEncryptionMapModules()).filter((map) => map.keyScope !== 'system')
+    const rotationKms = providers?.kms ?? createKmsService()
     const encryptionService = new TenantDataEncryptionService(em, {
-      kms: providers?.kms ?? createKmsService(),
+      kms: rotationKms,
       isolatedKeyCache: Boolean(providers),
       strictProvider: true,
       defaultEncryptionMaps: tenantMaps,
     })
     const oldKms = providers ? providers.previousKms : rotate && oldKey ? new DerivedKeyKmsService(oldKey) : null
+    const usesVaultWriteKeys = !providers && typeof rotationKms.resolveTenantWriteDek === 'function'
     if (!encryptionService.isEnabled()) {
       failCli('Encryption service is not enabled (KMS unhealthy or no DEK). Aborting.')
     }
@@ -776,9 +778,24 @@ const rotateEncryptionKey: ModuleCli = {
     const hasExistingDek = async (tenantId: string): Promise<boolean> => {
       const cached = dekAvailability.get(tenantId)
       if (cached !== undefined) return cached
-      const available = Boolean(await encryptionService.getWriteDek(tenantId))
+      let available = false
+      let unreachable = false
+      try {
+        available = Boolean(await encryptionService.getWriteDek(tenantId))
+      } catch (err) {
+        if (!usesVaultWriteKeys) throw err
+        unreachable = true
+      }
       dekAvailability.set(tenantId, available)
-      if (!available) {
+      if (unreachable) {
+        rotationNotice(
+          `[dry-run] Tenant ${tenantId}: no write key available (Vault unreachable or denied). Reporting the rows a real run would rewrite; the real run stops for this tenant until Vault answers.`,
+        )
+      } else if (!available && usesVaultWriteKeys) {
+        rotationNotice(
+          `[dry-run] Tenant ${tenantId} has no Vault key yet, created on the real run. Reporting the rows a real run would rewrite; no key material was provisioned.`,
+        )
+      } else if (!available) {
         rotationNotice(
           `[dry-run] Tenant ${tenantId} has no data-encryption key yet. Reporting the rows a real run would encrypt; no key material was provisioned.`,
         )
@@ -808,7 +825,7 @@ const rotateEncryptionKey: ModuleCli = {
       const committedWrites: Array<{ row: Record<string, unknown>; updates: Record<string, unknown> }> = []
       const dekAvailable = dryRun ? await hasExistingDek(scope.tenantId) : true
       // The scope pins one tenant, so the current DEK is the same for every row here.
-      const currentDek = rotate && oldKms ? await encryptionService.getWriteDek(scope.tenantId) : null
+      const currentDek = rotate && oldKms && dekAvailable ? await encryptionService.getWriteDek(scope.tenantId) : null
       for (const originalRow of batch) {
         providers?.signal?.throwIfAborted()
         const row = decodeEncryptionRow(originalRow, columns)
