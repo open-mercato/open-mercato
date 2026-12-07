@@ -1,8 +1,6 @@
 import type { InterceptorBeforeResult, InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { analyticsConfig } from '../../analytics'
-import { StaffTimeProject, StaffTimeReport, StaffTimeReportProject } from '../../data/entities'
 import { resolveFeatureAccess } from './featureAccess'
 import { resolveStaffProjectAccess } from './listProjectAccess'
 
@@ -47,32 +45,38 @@ export async function scopeStaffProjectWidget(
   if (context.organizationIds !== null && scopes.length === organizations.length
     && scopes.every(({ access }) => access.canManageAll)) return { ok: true }
 
-  const ids = new Set<string>()
+  const predicates: string[] = []
+  const params: string[] = []
   for (const { scope, access } of scopes) {
-    if (entityType === 'staff:staff_time_reports') {
-      if (access.canManageAll) {
-        const reports = await findWithDecryption(em, StaffTimeReport, { ...scope, deletedAt: null }, { fields: ['id'] }, scope)
-        reports.forEach(({ id }) => ids.add(id))
-      } else if (access.projectIds.length > 0) {
-        const projectIds = new Set(access.projectIds)
-        const candidates = await findWithDecryption(em, StaffTimeReportProject,
-          { ...scope, timeProjectId: { $in: access.projectIds } }, { fields: ['reportId'] }, scope)
-        const reportIds = [...new Set(candidates.map(({ reportId }) => reportId))]
-        if (reportIds.length === 0) continue
-        const links = await findWithDecryption(em, StaffTimeReportProject,
-          { ...scope, reportId: { $in: reportIds } }, { fields: ['reportId', 'timeProjectId'] }, scope)
-        for (const { reportId } of links) ids.add(reportId)
-        for (const { reportId, timeProjectId } of links) if (!projectIds.has(timeProjectId)) ids.delete(reportId)
-      }
+    if (access.canManageAll) {
+      predicates.push('(organization_id = ?)')
+      params.push(scope.organizationId)
       continue
     }
-
-    if (access.canManageAll) {
-      const projects = await findWithDecryption(em, StaffTimeProject, { ...scope, deletedAt: null }, { fields: ['id'] }, scope)
-      projects.forEach(({ id }) => ids.add(id))
+    if (access.projectIds.length === 0) continue
+    const projectIds = `{${[...new Set(access.projectIds)].sort().join(',')}}`
+    if (entityType === 'staff:staff_time_reports') {
+      predicates.push(`(organization_id = ? AND EXISTS (
+        SELECT 1 FROM staff_time_report_projects visible_project
+        WHERE visible_project.tenant_id = ? AND visible_project.organization_id = ?
+          AND visible_project.report_id = staff_time_reports.id
+          AND visible_project.time_project_id = ANY(?::uuid[])
+      ) AND NOT EXISTS (
+        SELECT 1 FROM staff_time_report_projects forbidden_project
+        WHERE forbidden_project.tenant_id = ? AND forbidden_project.organization_id = ?
+          AND forbidden_project.report_id = staff_time_reports.id
+          AND NOT (forbidden_project.time_project_id = ANY(?::uuid[]))
+      ))`)
+      params.push(scope.organizationId, tenantId, scope.organizationId, projectIds, tenantId, scope.organizationId, projectIds)
     } else {
-      access.projectIds.forEach((id) => ids.add(id))
+      const column = entityType === 'staff:staff_time_tasks' ? 'time_project_id' : 'id'
+      predicates.push(`(organization_id = ? AND ${column} = ANY(?::uuid[]))`)
+      params.push(scope.organizationId, projectIds)
     }
   }
-  return scopedBody([...ids].sort((left, right) => left.localeCompare(right)))
+  if (predicates.length === 0) return scopedBody([])
+  return {
+    ok: true,
+    metadata: { [ANALYTICS_WIDGET_SCOPE_FILTER]: { sql: predicates.join(' OR '), params } },
+  }
 }

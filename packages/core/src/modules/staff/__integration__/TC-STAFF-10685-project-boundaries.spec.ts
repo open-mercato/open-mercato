@@ -83,6 +83,33 @@ test('project membership scopes search, dashboard counts and report operations',
       const own = await makeReport([projectA.id], 'QA project A')
       const mixed = await makeReport([projectA.id, projectB.id], 'QA both projects')
 
+      const historyPrefix = `qa-scope-history-${stamp}-`
+      cleanup.add(() => withClient(async (client) => {
+        const scope = [tenantId, organizationId, `${historyPrefix}%`, projectA.customer.id]
+        await client.query(`DELETE FROM staff_time_report_projects
+          WHERE tenant_id = $1 AND organization_id = $2 AND report_id IN (
+            SELECT id FROM staff_time_reports
+            WHERE tenant_id = $1 AND organization_id = $2 AND reference LIKE $3 AND customer_id = $4
+          )`, scope)
+        await client.query(`DELETE FROM staff_time_reports
+          WHERE tenant_id = $1 AND organization_id = $2 AND reference LIKE $3 AND customer_id = $4`, scope)
+      }))
+      await withClient(async (client) => {
+        await client.query(`WITH history AS (
+          SELECT gen_random_uuid() AS id FROM generate_series(1, 20001)
+        ), inserted AS (
+          INSERT INTO staff_time_reports
+          SELECT (jsonb_populate_record(NULL::staff_time_reports,
+            to_jsonb(template) || jsonb_build_object('id', history.id, 'reference', $4::text || history.id::text))).*
+          FROM staff_time_reports template CROSS JOIN history
+          WHERE template.id = $1 AND template.tenant_id = $2 AND template.organization_id = $3
+          RETURNING id
+        )
+        INSERT INTO staff_time_report_projects (id, tenant_id, organization_id, report_id, time_project_id, created_at)
+        SELECT gen_random_uuid(), $2::uuid, $3::uuid, inserted.id, $5::uuid, now() FROM inserted`,
+        [own, tenantId, organizationId, historyPrefix, projectA.id])
+      })
+
       const widget = (entityType: string, ids: string[]) => ({
         entityType,
         metric: { field: 'id', aggregate: 'count' },
@@ -94,6 +121,9 @@ test('project membership scopes search, dashboard counts and report operations',
         const single = await apiRequest(request, 'POST', widgetsPath, { token, data: projectsWidget })
         expect(single.status()).toBe(200)
         expect(await readJsonSafe(single)).toMatchObject({ value: count })
+        const singleReport = await apiRequest(request, 'POST', widgetsPath, { token, data: reportsWidget })
+        expect(singleReport.status()).toBe(200)
+        expect(await readJsonSafe(singleReport)).toMatchObject({ value: count })
         const batch = await apiRequest(request, 'POST', `${widgetsPath}/batch`, {
           token,
           data: { requests: [{ id: 'projects', request: projectsWidget }, { id: 'reports', request: reportsWidget }] },

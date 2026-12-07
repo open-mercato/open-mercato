@@ -223,6 +223,28 @@ describe('widget data set filter bound (#4852)', () => {
     expect(fetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({ filters: [expect.anything(), authorizationFilter] }))
   })
 
+  test('accepts a bound server predicate without exposing raw predicates to clients', async () => {
+    const predicate = { sql: 'organization_id = ?', params: [organizationId] }
+    jest.mocked(runApiInterceptorsBefore).mockImplementationOnce(async ({ request }) => ({
+      ok: true,
+      request,
+      metadataByInterceptor: { permittedRows: { [ANALYTICS_WIDGET_SCOPE_FILTER]: predicate } },
+    }))
+
+    expect((await POST(buildSetFilterRequest(2))).status).toBe(200)
+    expect(fetchWidgetData).toHaveBeenLastCalledWith(expect.objectContaining({
+      authorizationPredicate: { sql: '(organization_id = ?)', params: [organizationId] },
+    }))
+
+    fetchWidgetData.mockClear()
+    expect((await POST(buildRequest({
+      entityType: 'sales:orders',
+      metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' },
+      authorizationPredicate: { sql: 'TRUE', params: [] },
+    }))).status).toBe(200)
+    expect(fetchWidgetData.mock.calls[0][0]).not.toHaveProperty('authorizationPredicate')
+  })
+
   test('publishes the bound in the generated OpenAPI schema so integrators can discover it', () => {
     const modules: Module[] = [
       {
