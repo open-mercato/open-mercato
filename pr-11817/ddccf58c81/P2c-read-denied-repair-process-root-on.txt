@@ -1,0 +1,20 @@
+# P2c: read-denied token, repair, OM_PROCESS_CONTAINER_ROOT=on, default 30 s cooldown
+## 07:12:03 policy om-repairable now grants NOTHING on secret/data/* (reads of tenant keys denied, 403)
+login a HTTP 200
+## A writes (A has a Vault key; this process has not cached it)
+HTTP 503 retry-after=30 time=0.055669s  [POST /api/customers/people as a at 07:12:04]
+HTTP 503 retry-after=30 time=0.013720s  [POST /api/customers/people as a at 07:12:04]
+HTTP 503 retry-after=30 time=0.013982s  [POST /api/customers/people as a at 07:12:04]
+   Vault requests:
+2026-12-07T07:12:04.289202763Z read secret/data/tenant_key_<A> -> DENIED
+2026-12-07T07:12:04.343903554Z read secret/data/tenant_key_<A> -> DENIED
+2026-12-07T07:12:04.397176721Z read secret/data/tenant_key_<A> -> DENIED
+## REPAIRED at 07:12:04.525 (same token, no restart)
+HTTP 201 retry-after=none time=0.061101s  [POST /api/customers/people as a at 07:12:04]
+   Vault requests since repair:
+2026-12-07T07:12:04.289202763Z read secret/data/tenant_key_<A> -> DENIED
+2026-12-07T07:12:04.343903554Z read secret/data/tenant_key_<A> -> DENIED
+2026-12-07T07:12:04.397176721Z read secret/data/tenant_key_<A> -> DENIED
+2026-12-07T07:12:04.564838096Z read secret/data/tenant_key_<A> -> ok
+## kms/vault log lines since the first write
+## listener pid 9598, started Mon  7 Dec 08:11:20 2026    
