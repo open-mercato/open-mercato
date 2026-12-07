@@ -1,5 +1,14 @@
 # Upgrade Notes
 
+## Encryption compatibility check: five-minute, configurable time budget (#11815)
+
+No database migration.
+
+- The check that runs before init, migrations and the role ACL sync no longer stops a query after 10 seconds (client 15 s, whole check 60 s). One budget of five minutes now applies, so large databases can start.
+- New optional `OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS` (milliseconds, 1000-3600000). An invalid value blocks setup with exit status 78.
+- **Behaviour change.** A genuinely stuck check (for example a held table lock) now reports after about five minutes instead of 10 seconds.
+- What the check verifies is unchanged. Existing standalone apps pick it up by refreshing `scripts/dev-encryption-preflight.mjs` (dev and setup) and rebuilding their image; copy the new line into custom Compose environment blocks to override it.
+
 ## Customer group terms gain four Release 5 fields (#10005)
 
 **Additive, with an override note (`customer_groups`).** `customer_group_terms` gains four nullable columns (null = inherit from the parent group, then the tenant default; no backfill): `terms_currency_code` (ISO 4217, three uppercase letters; `eur` is refused with `400`), `approval_policy` (`buyer` \| `merchant` \| `both`), `allow_quote_requests` and `requires_po_number`. `customerGroupsService.resolveTerms` now also resolves `termsCurrencyCode` (`string | null`), `approvalPolicy` (default `'buyer'`), `allowQuoteRequests` and `requiresPoNumber` (default `false`), each with its `sources` entry. On the existing `ResolvedTerms` / `ResolvedTermsSources` types these four fields are optional, so code written against the previous shape keeps compiling; the new `NormalizedResolvedTerms` / `NormalizedResolvedTermsSources` types carry all of them as required. `resolveTerms` accepts an optional `organizationId`: when no group sets `terms_currency_code`, it returns the organization's base currency and sets `sources.termsCurrencyCode` to the sentinel `'base_currency'`, which is not a group id. Explain-terms returns rows for the four fields and an additive per-field `source` (`group` \| `tenant_default` \| `base_currency`). Nothing reads the four fields yet; cart, checkout and the approval service start using them in later Release 5 steps.
