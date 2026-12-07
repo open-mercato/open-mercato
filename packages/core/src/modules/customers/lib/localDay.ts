@@ -19,7 +19,7 @@ export function getUserTimeZone(): string {
 }
 
 /**
- * @deprecated Since 0.10.0; scheduled for removal in 0.12.0. Evaluated once at import, before the
+ * @deprecated Since 0.10.0; earliest-removal=0.12.0. Evaluated once at import, before the
  * configured display timezone is known. Use `getUserTimeZone()`.
  */
 export const USER_TIMEZONE = getUserTimeZone()
