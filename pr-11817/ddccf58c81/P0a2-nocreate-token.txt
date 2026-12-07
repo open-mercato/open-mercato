@@ -1,0 +1,55 @@
+# P0-a (2) vault+env-fallback, reject, token policy om-repairable = read only on secret/data/* (no create). Default VAULT_RECOVERY_COOLDOWN_MS (30 s). Boot 2026-12-07T07:08:34Z. Server pid group 96380
+## KMS / capability log lines
+2026-12-07T07:08:42.564Z INFO pid=96995 {"name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+2026-12-07T07:08:45.941Z WARN pid=96995 {"name":"shared","component":"kms","snapshot":"boot-time snapshot; not re-checked while the process runs","check":"capabilities","code":"denied","status":200,"missingCapabilities":["create"],"msg":"Vault capability check failed: the token cannot read and create tenant keys under VAULT_KV_PATH. Encrypted writes for a tenant without a Vault key follow OM_ENCRYPTION_UNAVAILABLE_POLICY (503 under reject) until the token policy grants them."}
+## Vault audit since boot (capability check)
+2026-12-07T07:08:45.931221712Z request token-omnocreate read auth/token/lookup-self 
+2026-12-07T07:08:45.931808837Z response token-omnocreate read auth/token/lookup-self ok
+2026-12-07T07:08:45.937292004Z request token-omnocreate update sys/capabilities-self 
+2026-12-07T07:08:45.937910837Z response token-omnocreate update sys/capabilities-self ok
+login e HTTP 200
+## DB/Vault before the write: customer_entities=1 customer_people=1 action_logs=1 vault_key=absent
+## E read (derived-sealed row, cold tenant)
+HTTP 200 retry-after=none time=0.097491s  [GET /api/customers/people/ab020209-c057-44fc-ac72-98d28f5e0da6 as e at 07:09:03]
+{"interactionMode":"legacy","canViewCompanies":true,"person":{"id":"ab020209-c057-44fc-ac72-98d28f5e0da6","displayName":"Edna Cold","description":null,"ownerUserId":null,"createdByUserId":"4d11d548-abb4-414e-a390-6c622492a3ce","primaryEmail":"edna.cold@qa.local","primaryPhone":null,"status":null,"li
+   ciphertext-like tokens in body: 0
+## E encrypted write (create person) — cold tenant, no Vault key
+HTTP 503 retry-after=30 time=0.053151s  [POST /api/customers/people as e at 07:09:03]
+{"error":"Service temporarily unavailable. Please try again in a moment.","code":"ENCRYPTION_UNAVAILABLE"}
+   ciphertext-like tokens in body: 0
+## E encrypted update of the existing derived row
+HTTP 503 retry-after=30 time=0.026478s  [PUT /api/customers/people as e at 07:09:03]
+{"error":"Service temporarily unavailable. Please try again in a moment.","code":"ENCRYPTION_UNAVAILABLE"}
+   ciphertext-like tokens in body: 0
+## DB/Vault after: customer_entities=1 customer_people=1 action_logs=1 vault_key=absent
+## Vault audit for the E read + writes (since 07:08:50, i.e. after the capability check)
+2026-12-07T07:09:02.82588097Z request token-omnocreate read secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 
+2026-12-07T07:09:02.826121387Z response token-omnocreate read secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 ok
+2026-12-07T07:09:03.279816346Z request token read sys/internal/ui/mounts/secret/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 
+2026-12-07T07:09:03.280010929Z response token read sys/internal/ui/mounts/secret/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 ok
+2026-12-07T07:09:03.280433971Z request token read secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 
+2026-12-07T07:09:03.280551512Z response token read secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 ok
+2026-12-07T07:09:03.514984262Z request token-omnocreate read secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 
+2026-12-07T07:09:03.515283637Z response token-omnocreate read secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 ok
+2026-12-07T07:09:03.518641054Z request token-omnocreate create secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 
+2026-12-07T07:09:03.518820179Z response token-omnocreate create secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 1 error occurred:
+	* permission denied
+
+
+2026-12-07T07:09:03.585210054Z request token-omnocreate read secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 
+2026-12-07T07:09:03.585581304Z response token-omnocreate read secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 ok
+2026-12-07T07:09:03.587843846Z request token-omnocreate create secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 
+2026-12-07T07:09:03.588044929Z response token-omnocreate create secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 1 error occurred:
+	* permission denied
+
+
+2026-12-07T07:09:03.844666429Z request token read sys/internal/ui/mounts/secret/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 
+2026-12-07T07:09:03.844835429Z response token read sys/internal/ui/mounts/secret/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 ok
+2026-12-07T07:09:03.845216929Z request token read secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 
+2026-12-07T07:09:03.845311179Z response token read secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919 ok
+## server JSON log lines after the capability check (warn/info from kms, vault, encryption)
+2026-12-07T07:09:02.827Z WARN pid=96995 {"name":"shared","component":"kms","tenantId":"bbb7eeae-cef6-487e-9435-c2264fb90919","path":"secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919","msg":"No tenant DEK found in Vault"}
+2026-12-07T07:09:03.519Z WARN pid=96995 {"name":"shared","component":"kms","path":"secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919","status":403,"msg":"Vault write failed"}
+2026-12-07T07:09:03.519Z WARN pid=96995 {"name":"shared","component":"kms","tenantId":"bbb7eeae-cef6-487e-9435-c2264fb90919","path":"secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919","msg":"Failed to store tenant DEK in Vault"}
+2026-12-07T07:09:03.589Z WARN pid=96995 {"name":"shared","component":"kms","path":"secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919","status":403,"msg":"Vault write failed"}
+2026-12-07T07:09:03.589Z WARN pid=96995 {"name":"shared","component":"kms","tenantId":"bbb7eeae-cef6-487e-9435-c2264fb90919","path":"secret/data/tenant_key_bbb7eeae-cef6-487e-9435-c2264fb90919","msg":"Failed to store tenant DEK in Vault"}
