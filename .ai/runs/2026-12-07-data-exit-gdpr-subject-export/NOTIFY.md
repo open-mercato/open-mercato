@@ -7,3 +7,8 @@
 - Engine: om-auto-create-pr-loop (steps: 21, --loop: no)
 - Validation runner: local mode (no compose `app` container running)
 - External skill URLs: none
+
+## 2026-12-07T14:57:00Z — checkpoint 1 (Steps 1.1..1.4)
+- Range: c070c45fc3..118780492f
+- Result: PASS — shared build/typecheck/17 tests, cli build/typecheck/124 tests, core coverage + decoupling 23 tests.
+- UI verification skipped: Phase 1 touches contract, registry generators, and unit tests only.
