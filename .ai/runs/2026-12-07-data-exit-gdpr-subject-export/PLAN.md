@@ -28,7 +28,7 @@
 | 3 | 3.3 | Subject export executor, subject.json archive layout and worker branch | inline | done | 2c2e408631 |
 | 3 | 3.4 | Subject API routes: identifier-kinds, resolve and estimate | inline | done | 2df1641b93 |
 | 3 | 3.5 | Extend data_exit runs, detail, resume and download routes for subject runs | inline | done | aa61812cb3 |
-| 3 | 3.6 | Data exit list and detail page support for subject runs | inline | todo | — |
+| 3 | 3.6 | Data exit list and detail page support for subject runs | inline | done | 2dd4d87073 |
 | 4 | 4.1 | Entities FieldDefinitionsEditor injection spot for custom field definition fields | inline | todo | — |
 | 4 | 4.2 | Data exit injection widget for custom field privacyIdentifierKind | inline | todo | — |
 | 4 | 4.3 | GDPR subject export page with identifier lookup, confirmation and dry run | inline | todo | — |

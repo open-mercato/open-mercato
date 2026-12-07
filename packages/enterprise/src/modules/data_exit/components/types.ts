@@ -18,10 +18,17 @@ export type DataExitEstimate = {
   skippedTables?: number
 }
 
+export type DataExitSubjectSummary = {
+  count: number
+  maskedLabels: string[]
+  identifierKinds: string[]
+}
+
 export type DataExitRunRow = {
   id: string
   tenantId: string
   organizationId: string | null
+  kind?: 'scope' | 'subject'
   mode: 'encrypted' | 'plain'
   includeFiles: boolean
   partSizeBytes: number
@@ -38,6 +45,7 @@ export type DataExitRunRow = {
   progressJobId: string | null
   totals: DataExitTotals
   estimate: DataExitEstimate | null
+  subjectSummary?: DataExitSubjectSummary | null
   attempt: number
   lastHeartbeatAt: string | null
   errorCode: string | null
@@ -61,7 +69,14 @@ export type DataExitOptions = {
   isSuperAdmin: boolean
   tenants: NamedRef[]
   organizations: NamedRef[]
-  capabilities: { exportOrganization: boolean; exportTenant: boolean; exportPlain: boolean; download: boolean }
+  capabilities: {
+    exportOrganization: boolean
+    exportTenant: boolean
+    exportPlain: boolean
+    download: boolean
+    subjectExport?: boolean
+    subjectExportTenantWide?: boolean
+  }
   modules: string[]
   schedulerAvailable: boolean
   retention: { days: number; plainHours: number }

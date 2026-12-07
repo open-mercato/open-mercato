@@ -79,6 +79,7 @@ export default function DataExitRunsPage() {
 
   const { cancelRun, resumeRun, ConfirmDialogElement } = useRunActions('data-exit-runs', load)
   const canStart = Boolean(options && (options.capabilities.exportOrganization || options.capabilities.exportTenant))
+  const canSubjectExport = Boolean(options?.capabilities.subjectExport)
   const organizationNames = React.useMemo(
     () => new Map((options?.organizations ?? []).map((organization) => [organization.id, organization.name])),
     [options],
@@ -89,10 +90,21 @@ export default function DataExitRunsPage() {
       {
         accessorKey: 'organizationId',
         header: t('data_exit.list.columns.scope', 'Scope'),
-        cell: ({ row }) =>
-          row.original.organizationId
+        cell: ({ row }) => {
+          const scopeLabel = row.original.organizationId
             ? organizationNames.get(row.original.organizationId) ?? row.original.organizationId
-            : t('data_exit.scope.tenant', 'Whole tenant'),
+            : t('data_exit.scope.tenant', 'Whole tenant')
+          if (row.original.kind !== 'subject') return scopeLabel
+          const count = row.original.subjectSummary?.count ?? 0
+          return (
+            <div className="flex flex-col gap-0.5">
+              <span className="font-medium">
+                {t('data_exit.list.subjectBadge', 'GDPR subject ({count})', { count: formatNumber(count) })}
+              </span>
+              <span className="text-xs text-muted-foreground">{scopeLabel}</span>
+            </div>
+          )
+        },
       },
       {
         accessorKey: 'mode',
@@ -177,10 +189,21 @@ export default function DataExitRunsPage() {
           title={t('data_exit.title', 'Data exit')}
           titleHeadingLevel={1}
           actions={
-            canStart ? (
-              <Button asChild size="sm">
-                <Link href="/backend/config/data-exit/new">{t('data_exit.list.new', 'New data exit')}</Link>
-              </Button>
+            canStart || canSubjectExport ? (
+              <div className="flex items-center gap-2">
+                {canSubjectExport ? (
+                  <Button asChild size="sm" variant="outline">
+                    <Link href="/backend/config/data-exit/subject">
+                      {t('data_exit.subject.nav', 'GDPR subject export')}
+                    </Link>
+                  </Button>
+                ) : null}
+                {canStart ? (
+                  <Button asChild size="sm">
+                    <Link href="/backend/config/data-exit/new">{t('data_exit.list.new', 'New data exit')}</Link>
+                  </Button>
+                ) : null}
+              </div>
             ) : undefined
           }
           columns={columns}

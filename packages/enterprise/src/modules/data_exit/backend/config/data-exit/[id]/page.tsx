@@ -154,7 +154,11 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
               <Link href="/backend/config/data-exit" className="text-sm text-muted-foreground hover:underline">
                 {t('data_exit.detail.back', 'Back to data exits')}
               </Link>
-              <h1 className="text-2xl font-semibold">{t('data_exit.detail.heading', 'Data exit: {scope}', { scope: organizationName })}</h1>
+              <h1 className="text-2xl font-semibold">
+                {run.kind === 'subject'
+                  ? t('data_exit.detail.subjectHeading', 'GDPR subject export: {scope}', { scope: organizationName })
+                  : t('data_exit.detail.heading', 'Data exit: {scope}', { scope: organizationName })}
+              </h1>
               <div className="flex items-center gap-2">
                 <DataExitStatusBadge status={run.status} abandoned={run.abandoned} cancelRequested={run.cancelRequested} />
                 {run.errorCode ? <span className="text-sm text-muted-foreground">{t(`data_exit.errorCodes.${run.errorCode}`, run.errorCode)}</span> : null}
@@ -214,6 +218,20 @@ export default function DataExitRunPage({ params }: { params?: { id?: string } }
               <Fact label={t('data_exit.detail.startedAt', 'Started')}>{formatDateTime(run.startedAt)}</Fact>
               <Fact label={t('data_exit.detail.finishedAt', 'Finished')}>{formatDateTime(run.finishedAt)}</Fact>
               <Fact label={t('data_exit.detail.expiresAt', 'Archives deleted')}>{formatDateTime(run.retentionExpiresAt)}</Fact>
+              {run.kind === 'subject' && run.subjectSummary ? (
+                <>
+                  <Fact label={t('data_exit.detail.subjects', 'Data subjects')}>
+                    {run.subjectSummary.maskedLabels.length > 0
+                      ? run.subjectSummary.maskedLabels.join('; ')
+                      : formatNumber(run.subjectSummary.count)}
+                  </Fact>
+                  <Fact label={t('data_exit.detail.identifierKinds', 'Identifier kinds')}>
+                    {run.subjectSummary.identifierKinds.length > 0
+                      ? run.subjectSummary.identifierKinds.join(', ')
+                      : '—'}
+                  </Fact>
+                </>
+              ) : null}
             </dl>
             {detail.failedFiles > 0 ? (
               <p className="mt-4 text-sm text-muted-foreground">
