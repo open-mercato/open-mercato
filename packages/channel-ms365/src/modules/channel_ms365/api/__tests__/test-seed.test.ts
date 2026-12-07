@@ -77,21 +77,26 @@ import { POST, metadata } from '../test-seed/route'
 const SEED_ENV = 'OM_ENABLE_TEST_CHANNEL_SEEDING'
 const CREDENTIALS_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 
-type SetupResult = { fake: FakeEm; save: jest.Mock; nativeUpdate: jest.Mock; createJob: jest.Mock }
+type SetupResult = { fake: FakeEm; saveInstance: jest.Mock; nativeUpdate: jest.Mock; createJob: jest.Mock }
+type ConnectArgs = {
+  persistCredentials?: (target: { channelId: string; organizationId: string | null; em: unknown }) => Promise<string | null>
+  scope: { organizationId: string | null }
+}
+const transactionalEm = { transactional: async <T>(work: () => Promise<T>) => work() }
 
 function setup(responder?: Parameters<typeof createFakeEm>[0]): SetupResult {
   const fake = createFakeEm(responder)
   const nativeUpdate = jest.fn(async () => 1)
   ;(fake.em as unknown as { nativeUpdate: jest.Mock }).nativeUpdate = nativeUpdate
-  const save = jest.fn(async () => undefined)
+  const saveInstance = jest.fn(async (..._args: unknown[]) => CREDENTIALS_ID)
   const createJob = jest.fn(async () => ({ id: JOB_ID }))
   container = createContainer({
     em: fake.em,
     rbacService: createRbac(['channel_ms365.contacts.import']),
-    integrationCredentialsService: { resolve: jest.fn(), save },
+    integrationCredentialsService: { resolve: jest.fn(), saveInstance },
     progressService: { createJob },
   })
-  return { fake, save, nativeUpdate, createJob }
+  return { fake, saveInstance, nativeUpdate, createJob }
 }
 
 function request(body: unknown): Request {
@@ -110,7 +115,10 @@ describe('POST /api/channel_ms365/test-seed', () => {
     process.env[SEED_ENV] = '1'
     selectedOrg = ORG
     findOneWithDecryptionMock.mockResolvedValue({ id: CREDENTIALS_ID })
-    createConnectedChannelRowMock.mockResolvedValue({ id: CHANNEL_ID })
+    createConnectedChannelRowMock.mockImplementation(async (args: ConnectArgs) => {
+      await args.persistCredentials?.({ channelId: CHANNEL_ID, organizationId: args.scope.organizationId, em: transactionalEm })
+      return { id: CHANNEL_ID }
+    })
   })
 
   afterAll(() => {
@@ -124,16 +132,16 @@ describe('POST /api/channel_ms365/test-seed', () => {
 
   it('answers 404 when test seeding is disabled', async () => {
     delete process.env[SEED_ENV]
-    const { save } = setup()
+    const { saveInstance } = setup()
     const response = await POST(request({ action: 'connect-contacts-channel', email: 'alice@contoso.com' }), routeContext())
     expect(response.status).toBe(404)
     expect(await readJson(response)).toEqual({ error: 'Not found' })
-    expect(save).not.toHaveBeenCalled()
+    expect(saveInstance).not.toHaveBeenCalled()
   })
 
   it('connects a network-free channel in the selected organization', async () => {
     selectedOrg = OTHER_ORG
-    const { save, fake } = setup()
+    const { saveInstance, fake } = setup()
     const testContacts = [{ id: 'c-1', displayName: 'Jan Kowalski', emailAddresses: [{ address: 'jan@acme.com' }] }]
     const response = await POST(
       request({ action: 'connect-contacts-channel', email: 'Alice@Contoso.com', testContacts, scopes: ['Mail.ReadWrite'] }),
@@ -146,8 +154,9 @@ describe('POST /api/channel_ms365/test-seed', () => {
       credentialsId: CREDENTIALS_ID,
       organizationId: OTHER_ORG,
     })
-    expect(save).toHaveBeenCalledWith(
+    expect(saveInstance).toHaveBeenCalledWith(
       'channel_ms365',
+      CHANNEL_ID,
       expect.objectContaining({
         accessToken: expect.any(String),
         scopes: ['Mail.ReadWrite'],
@@ -157,7 +166,7 @@ describe('POST /api/channel_ms365/test-seed', () => {
       }),
       { tenantId: TENANT, organizationId: OTHER_ORG, userId: USER },
     )
-    const saved = (save.mock.calls[0] as unknown as [string, { expiresAt: string; refreshToken?: string }])[1]
+    const saved = (saveInstance.mock.calls[0] as unknown as [string, string, { expiresAt: string; refreshToken?: string }])[2]
     expect(new Date(saved.expiresAt).getTime()).toBeGreaterThan(Date.now() + 30 * 24 * 60 * 60 * 1000)
     expect(saved.refreshToken).toBeUndefined()
     expect(createConnectedChannelRowMock).toHaveBeenCalledWith(
@@ -165,7 +174,8 @@ describe('POST /api/channel_ms365/test-seed', () => {
         em: fake.em,
         providerKey: 'ms365',
         externalIdentifier: 'alice@contoso.com',
-        credentialsRefId: CREDENTIALS_ID,
+        credentialsRefId: null,
+        persistCredentials: expect.any(Function),
         userId: USER,
         scope: { tenantId: TENANT, organizationId: OTHER_ORG },
         pollIntervalSeconds: null,
@@ -175,49 +185,59 @@ describe('POST /api/channel_ms365/test-seed', () => {
   })
 
   it('defaults the granted scopes to include Contacts.Read', async () => {
-    const { save } = setup()
+    const { saveInstance } = setup()
     await POST(request({ action: 'connect-contacts-channel', email: 'alice@contoso.com' }), routeContext())
-    const saved = (save.mock.calls[0] as unknown as [string, { scopes: string[]; testContacts: unknown[] }])[1]
+    const saved = (saveInstance.mock.calls[0] as unknown as [string, string, { scopes: string[]; testContacts: unknown[] }])[2]
     expect(saved.scopes).toContain('Contacts.Read')
     expect(saved.testContacts).toEqual([])
   })
 
   it('stores testGraphStatus and testGraphDelayMs and defaults the mailbox', async () => {
-    const { save } = setup()
+    const { saveInstance } = setup()
     const response = await POST(
       request({ action: 'connect-contacts-channel', testGraphStatus: 401, testGraphDelayMs: 500 }),
       routeContext(),
     )
     expect(response.status).toBe(200)
-    const saved = (save.mock.calls[0] as unknown as [string, Record<string, unknown>])[1]
+    const saved = (saveInstance.mock.calls[0] as unknown as [string, string, Record<string, unknown>])[2]
     expect(saved).toMatchObject({ testGraphStatus: 401, testGraphDelayMs: 500, email: `mailbox-${USER}@contacts-seed.test` })
   })
 
   it('connects a channel without an organization, with credentials under the tenant id', async () => {
-    const { save } = setup()
+    const { saveInstance } = setup()
     const response = await POST(
       request({ action: 'connect-contacts-channel', email: 'alice@contoso.com', withoutOrganization: true }),
       routeContext(),
     )
     expect(response.status).toBe(200)
     expect(await readJson(response)).toMatchObject({ organizationId: null })
-    expect(save.mock.calls[0][2]).toEqual({ tenantId: TENANT, organizationId: TENANT, userId: USER })
+    expect(saveInstance.mock.calls[0][3]).toEqual({ tenantId: TENANT, organizationId: TENANT, userId: USER })
     expect(createConnectedChannelRowMock).toHaveBeenCalledWith(
       expect.objectContaining({ scope: { tenantId: TENANT, organizationId: null } }),
     )
   })
 
   it('points a channel without user credentials at the client-config row', async () => {
-    const { save } = setup()
+    const { saveInstance } = setup()
     findOneWithDecryptionMock.mockResolvedValue({ id: 'client-config-row' })
     const response = await POST(
       request({ action: 'connect-contacts-channel', email: 'alice@contoso.com', withoutUserCredentials: true }),
       routeContext(),
     )
     expect(response.status).toBe(200)
-    expect(save).not.toHaveBeenCalled()
+    expect(saveInstance).not.toHaveBeenCalled()
     expect(findOneWithDecryptionMock.mock.calls[0][2]).toMatchObject({ userId: null, organizationId: ORG })
-    expect(createConnectedChannelRowMock).toHaveBeenCalledWith(expect.objectContaining({ credentialsRefId: 'client-config-row' }))
+    expect(createConnectedChannelRowMock).toHaveBeenCalledWith(
+      expect.objectContaining({ credentialsRefId: 'client-config-row', persistCredentials: undefined }),
+    )
+  })
+
+  it('fails the connect when the channel credentials cannot be stored', async () => {
+    const { saveInstance } = setup()
+    saveInstance.mockRejectedValueOnce(new Error('db down'))
+    const response = await POST(request({ action: 'connect-contacts-channel', email: 'alice@contoso.com' }), routeContext())
+    expect(response.status).toBe(500)
+    expect(reportErrorMock).toHaveBeenCalled()
   })
 
   it('flags the connected channel requires_reauth', async () => {

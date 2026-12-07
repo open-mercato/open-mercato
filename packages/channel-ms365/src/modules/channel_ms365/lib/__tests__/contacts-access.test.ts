@@ -71,12 +71,17 @@ type Setup = {
 
 function buildDeps(setup: Setup) {
   findWithDecryptionMock.mockResolvedValue((setup.channels ?? []) as never)
-  const resolveCalls: Array<{ integrationId: string; scope: Record<string, unknown> }> = []
+  const resolveCalls: Array<{ rowId?: string; integrationId: string; scope: Record<string, unknown> }> = []
+  type CredentialsScope = { tenantId: string; organizationId: string; userId?: string | null }
   const credentialsService = {
-    resolve: jest.fn(async (integrationId: string, scope: { tenantId: string; organizationId: string; userId?: string | null }) => {
+    resolve: jest.fn(async (integrationId: string, scope: CredentialsScope) => {
       resolveCalls.push({ integrationId, scope })
-      if (scope.userId) return setup.userCredentials === undefined ? grantedUserCredentials : setup.userCredentials
+      if (scope.userId) return null
       return setup.clientConfig === undefined ? { clientId: 'cid', clientSecret: 'sec', contactsImportEnabled: true } : setup.clientConfig
+    }),
+    resolveById: jest.fn(async (rowId: string, integrationId: string, scope: CredentialsScope) => {
+      resolveCalls.push({ rowId, integrationId, scope })
+      return setup.userCredentials === undefined ? grantedUserCredentials : setup.userCredentials
     }),
     save: jest.fn(async () => undefined),
   }
@@ -272,7 +277,7 @@ describe('resolveContactsImportEnabled', () => {
 })
 
 describe('resolveContactsAccess granted', () => {
-  it('resolves credentials and refreshes them on the channel organization\'s per-user row', async () => {
+  it('resolves credentials from the channel\'s own row and refreshes them into it', async () => {
     const { deps, resolveCalls, refreshCalls, clients } = buildDeps({ channels: [channel()] })
     const result = await resolveContactsAccess(scope, deps)
     expect(result.ok).toBe(true)
@@ -280,26 +285,31 @@ describe('resolveContactsAccess granted', () => {
     expect(granted.channel).toEqual({ id: 'channel-1', email: 'alice@contoso.com', status: 'connected', organizationId: HOME_ORG })
     expect(granted.credentialsScope).toEqual({ tenantId: TENANT, organizationId: HOME_ORG, userId: USER })
     expect(userCredentialReads(resolveCalls)).toEqual([
-      { integrationId: 'channel_ms365', scope: { tenantId: TENANT, organizationId: HOME_ORG, userId: USER } },
+      { rowId: 'credentials-1', integrationId: 'channel_ms365', scope: { tenantId: TENANT, organizationId: HOME_ORG, userId: USER } },
     ])
     expect(refreshCalls).toHaveLength(1)
-    expect(refreshCalls[0]).toMatchObject({ channelId: 'channel-1', scope: { tenantId: TENANT, organizationId: HOME_ORG, userId: USER } })
+    expect(refreshCalls[0]).toMatchObject({
+      channelId: 'channel-1',
+      credentialsRef: 'credentials-1',
+      scope: { tenantId: TENANT, organizationId: HOME_ORG, userId: USER },
+    })
     expect(refreshCalls[0].force).toBeUndefined()
     expect(clients[0].credentials.accessToken).toBe('access-1')
     expect(granted.mailboxEmails).toEqual(['alice@contoso.com'])
   })
 
-  it('picks the channel whose mailbox holds the stored token, else (no stored email) the most recently connected one', async () => {
-    const older = channel({ id: 'older', externalIdentifier: 'Alice@Contoso.com', connectedAt: new Date('2026-01-01T00:00:00.000Z') })
-    const newer = channel({ id: 'newer', externalIdentifier: 'sales@contoso.com', connectedAt: new Date('2026-11-30T00:00:00.000Z') })
-    const byMailbox = buildDeps({ channels: [newer, older] })
-    expect(await resolveContactsAccess(scope, byMailbox.deps)).toMatchObject({ ok: true, channel: { id: 'older' } })
-
-    const withoutEmail = { ...grantedUserCredentials, email: undefined }
-    const byRecency = buildDeps({ channels: [older, newer], userCredentials: withoutEmail })
+  it('reads the own credentials row of the most recently connected channel in the organization', async () => {
+    const older = channel({ id: 'older', externalIdentifier: 'Alice@Contoso.com', credentialsRef: 'ref-older', connectedAt: new Date('2026-01-01T00:00:00.000Z') })
+    const newer = channel({ id: 'newer', externalIdentifier: 'sales@contoso.com', credentialsRef: 'ref-newer', connectedAt: new Date('2026-11-30T00:00:00.000Z') })
+    const byRecency = buildDeps({ channels: [older, newer], userCredentials: { ...grantedUserCredentials, email: 'sales@contoso.com' } })
     const result = await resolveContactsAccess(scope, byRecency.deps)
     expect(result).toMatchObject({ ok: true, channel: { id: 'newer' } })
+    expect(userCredentialReads(byRecency.resolveCalls).map((call) => call.rowId)).toEqual(['ref-newer'])
+    expect(byRecency.refreshCalls[0]).toMatchObject({ channelId: 'newer', credentialsRef: 'ref-newer' })
     expect(result.mailboxEmails.sort()).toEqual(['alice@contoso.com', 'sales@contoso.com'])
+
+    const withoutEmail = buildDeps({ channels: [older, newer], userCredentials: { ...grantedUserCredentials, email: undefined } })
+    expect(await resolveContactsAccess(scope, withoutEmail.deps)).toMatchObject({ ok: true, channel: { id: 'newer' } })
   })
 
   it('prefers a channel in the selected organization over one elsewhere', async () => {
@@ -419,13 +429,13 @@ describe('verifyContactsImportChannel', () => {
   const input = { tenantId: TENANT, organizationId: HOME_ORG, userId: USER, channelId: 'channel-1' }
 
   function verifyDeps(userCredentials: Record<string, unknown> | null = grantedUserCredentials) {
-    const resolve = jest.fn(async () => userCredentials)
-    return { deps: { em: {} as EntityManager, credentialsService: { resolve } }, resolve }
+    const resolveById = jest.fn(async () => userCredentials)
+    return { deps: { em: {} as EntityManager, credentialsService: { resolve: jest.fn(async () => null), resolveById } }, resolveById }
   }
 
   it('re-reads the import channel by id and returns the credentials of its mailbox', async () => {
     findOneWithDecryptionMock.mockResolvedValue(channel() as never)
-    const { deps, resolve } = verifyDeps()
+    const { deps, resolveById } = verifyDeps()
     const result = await verifyContactsImportChannel(input, deps)
     expect(result).toEqual({
       ok: true,
@@ -440,7 +450,7 @@ describe('verifyContactsImportChannel', () => {
       undefined,
       { tenantId: TENANT, organizationId: HOME_ORG },
     )
-    expect(resolve).toHaveBeenCalledWith('channel_ms365', { tenantId: TENANT, organizationId: HOME_ORG, userId: USER })
+    expect(resolveById).toHaveBeenCalledWith('credentials-1', 'channel_ms365', { tenantId: TENANT, organizationId: HOME_ORG, userId: USER })
   })
 
   it('channel_not_connected when the channel is gone, deleted, inactive, disconnected or lost its credentials_ref', async () => {
@@ -452,13 +462,13 @@ describe('verifyContactsImportChannel', () => {
       channel({ credentialsRef: null }),
     ]) {
       findOneWithDecryptionMock.mockResolvedValueOnce(row as never)
-      const { deps, resolve } = verifyDeps()
+      const { deps, resolveById } = verifyDeps()
       expect(await verifyContactsImportChannel(input, deps)).toEqual({ ok: false, code: 'channel_not_connected' })
-      expect(resolve).not.toHaveBeenCalled()
+      expect(resolveById).not.toHaveBeenCalled()
     }
   })
 
-  it('channel_changed when the shared credentials row now holds another mailbox, compared case-insensitively', async () => {
+  it('channel_changed when the channel credentials row holds another mailbox, compared case-insensitively', async () => {
     findOneWithDecryptionMock.mockResolvedValue(channel({ externalIdentifier: 'Alice@Contoso.com' }) as never)
     expect(await verifyContactsImportChannel(input, verifyDeps({ ...grantedUserCredentials, email: 'sales@contoso.com' }).deps))
       .toEqual({ ok: false, code: 'channel_changed' })

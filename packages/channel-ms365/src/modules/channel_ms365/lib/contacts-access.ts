@@ -8,6 +8,10 @@
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ChannelAdapter } from '@open-mercato/core/modules/communication_channels/lib/adapter'
+import {
+  resolveChannelCredentials,
+  type ChannelCredentialsService,
+} from '@open-mercato/core/modules/communication_channels/lib/channel-credentials'
 import { refreshCredentialsIfNeeded } from '@open-mercato/core/modules/communication_channels/lib/credential-refresh'
 import { resolveOAuthClientCredentials } from '@open-mercato/core/modules/communication_channels/lib/oauth-client-config'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
@@ -61,17 +65,7 @@ export type ContactsChannelSummary = {
   organizationId: string | null
 }
 
-type CredentialsServiceLike = {
-  resolve: (
-    integrationId: string,
-    scope: { tenantId: string; organizationId: string; userId?: string | null },
-  ) => Promise<Record<string, unknown> | null>
-  save?: (
-    integrationId: string,
-    credentials: Record<string, unknown>,
-    scope: { tenantId: string; organizationId: string; userId?: string | null },
-  ) => Promise<void>
-}
+type CredentialsServiceLike = ChannelCredentialsService
 
 export type ContactsAccessDeps = {
   em: EntityManager
@@ -211,12 +205,18 @@ async function loadCallerChannels(em: EntityManager, scope: ContactsAccessScope)
   return rows.filter(isLiveChannel).sort((left, right) => connectedTime(right) - connectedTime(left))
 }
 
-async function readUserCredentials(
+/** The channel's own credentials row (its `credentialsRef`), never another mailbox's. */
+async function readChannelCredentials(
   credentialsService: CredentialsServiceLike | null,
+  channel: CommunicationChannel,
   scope: ContactsCredentialsScope,
 ): Promise<Record<string, unknown> | null> {
   if (!credentialsService) return null
-  const row = await credentialsService.resolve(MS365_INTEGRATION_ID, scope)
+  const row = await resolveChannelCredentials(
+    credentialsService,
+    { providerKey: MS365_PROVIDER_KEY, userId: scope.userId, credentialsRef: channel.credentialsRef },
+    scope,
+  )
   return row && typeof row === 'object' ? row : null
 }
 
@@ -236,15 +236,12 @@ function isScopeGranted(credentials: Ms365UserCredentials): boolean {
 }
 
 /**
- * The channel whose mailbox holds the stored token. A stored email that
- * matches no kept channel means the token belongs to a mailbox that is gone
- * (`null` → `reauth_required`); only credentials without an email fall back to
- * the most recently connected channel.
+ * A stored email that differs from the channel's mailbox means the row holds
+ * another mailbox's token; credentials without an email are accepted.
  */
-function pickChannel(channels: CommunicationChannel[], credentials: Ms365UserCredentials): CommunicationChannel | null {
+function credentialsMatchChannel(channel: CommunicationChannel, credentials: Ms365UserCredentials): boolean {
   const mailbox = normalizeEmail(credentials.email)
-  if (!mailbox) return channels[0] ?? null
-  return channels.find((channel) => normalizeEmail(channel.externalIdentifier) === mailbox) ?? null
+  return !mailbox || mailbox === normalizeEmail(channel.externalIdentifier)
 }
 
 /** The tenant opt-in flag for the organization, read from the OAuth client config. */
@@ -263,10 +260,12 @@ export async function resolveContactsImportEnabled(
  * Resolve the caller's contacts access. Gates, in order (the route checks
  * `crm_unavailable` before calling this): `contacts_import_disabled` →
  * `channel_not_connected` → `channel_without_organization` →
- * `channel_in_other_organization` → `reauth_required` (no usable token, a
- * token of a mailbox that is no longer connected, or a channel the hub
- * flagged) → `contacts_scope_missing`. Tokens are refreshed only when every
- * gate passes; the channel status itself is left to the hub poller.
+ * `channel_in_other_organization` → `reauth_required` (no usable token on the
+ * most recently connected channel in the organization, a stored token of
+ * another mailbox, or a channel the hub flagged) → `contacts_scope_missing`.
+ * Tokens are read from and refreshed into that channel's own credentials row
+ * (`credentialsRef`) only when every gate passes; the channel status itself is
+ * left to the hub poller.
  */
 export async function resolveContactsAccess(
   scope: ContactsAccessScope,
@@ -297,11 +296,11 @@ export async function resolveContactsAccess(
     organizationId: scope.organizationId,
     userId: scope.userId,
   }
-  const rawCredentials = await readUserCredentials(deps.credentialsService, credentialsScope)
+  const channel = inOrganization[0]
+  const rawCredentials = await readChannelCredentials(deps.credentialsService, channel, credentialsScope)
   const storedCredentials = parseUserCredentials(rawCredentials)
   if (!rawCredentials || !storedCredentials) return { ...facts, ok: false, code: 'reauth_required' }
-  const channel = pickChannel(inOrganization, storedCredentials)
-  if (!channel) return { ...facts, ok: false, code: 'reauth_required' }
+  if (!credentialsMatchChannel(channel, storedCredentials)) return { ...facts, ok: false, code: 'reauth_required' }
   const resolvedFacts: ContactsAccessFacts = {
     ...facts,
     channel: toSummary(channel),
@@ -315,7 +314,7 @@ export async function resolveContactsAccess(
   const createClient = deps.createClient ?? getGraphContactsClient
   const refreshDeps = { credentialsService: deps.credentialsService, logger: deps.logger }
 
-  const initial = await refresh({ adapter, channelId: channel.id, credentials: rawCredentials, scope: credentialsScope }, refreshDeps)
+  const initial = await refresh({ adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials: rawCredentials, scope: credentialsScope }, refreshDeps)
   let currentRaw = initial.credentials
   const current = parseUserCredentials(currentRaw)
   if (!current) return { ...resolvedFacts, ok: false, code: 'reauth_required' }
@@ -335,7 +334,7 @@ export async function resolveContactsAccess(
           throw error
         }
         const forced = await refresh(
-          { adapter, channelId: channel.id, credentials: currentRaw, scope: credentialsScope, force: true },
+          { adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials: currentRaw, scope: credentialsScope, force: true },
           refreshDeps,
         )
         const next = forced.refreshed ? parseUserCredentials(forced.credentials) : null
@@ -348,7 +347,7 @@ export async function resolveContactsAccess(
     },
     async renewCredentials(raw: Record<string, unknown>): Promise<boolean> {
       const renewed = await refresh(
-        { adapter, channelId: channel.id, credentials: raw, scope: credentialsScope },
+        { adapter, channelId: channel.id, credentialsRef: channel.credentialsRef, credentials: raw, scope: credentialsScope },
         refreshDeps,
       )
       const next = parseUserCredentials(renewed.credentials)
@@ -377,10 +376,10 @@ export type ContactsImportChannelCheck =
 /**
  * Per-item re-check for the import worker (spec § Import flow): re-read the
  * import's channel by id (deleted, inactive, disconnected or without
- * `credentials_ref` → `channel_not_connected`), then resolve the per-user
- * credentials exactly as the fetch flow does. Credentials whose stored email
- * differs from the channel's mailbox (another mailbox was connected while the
- * job ran) → `channel_changed`; no usable user credentials → `reauth_required`.
+ * `credentials_ref` → `channel_not_connected`), then read that channel's own
+ * credentials row exactly as the fetch flow does. Credentials whose stored
+ * email differs from the channel's mailbox → `channel_changed`; no usable user
+ * credentials → `reauth_required`.
  */
 export async function verifyContactsImportChannel(
   input: ContactsAccessScope & { channelId: string },
@@ -405,13 +404,10 @@ export async function verifyContactsImportChannel(
     organizationId: channel.organizationId ?? input.tenantId,
     userId: input.userId,
   }
-  const rawCredentials = await readUserCredentials(deps.credentialsService, credentialsScope)
+  const rawCredentials = await readChannelCredentials(deps.credentialsService, channel, credentialsScope)
   const storedCredentials = parseUserCredentials(rawCredentials)
   if (!rawCredentials || !storedCredentials) return { ok: false, code: 'reauth_required' }
-  const storedMailbox = normalizeEmail(storedCredentials.email)
-  if (storedMailbox && storedMailbox !== normalizeEmail(channel.externalIdentifier)) {
-    return { ok: false, code: 'channel_changed' }
-  }
+  if (!credentialsMatchChannel(channel, storedCredentials)) return { ok: false, code: 'channel_changed' }
   return { ok: true, channel: toSummary(channel), credentials: rawCredentials, credentialsScope }
 }
 

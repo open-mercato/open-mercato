@@ -5,6 +5,8 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isTestChannelSeedingEnabled } from '@open-mercato/core/modules/communication_channels/lib/test-seed'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { persistChannelCredentials } from '@open-mercato/core/modules/communication_channels/lib/channel-credentials'
 import { createConnectedChannelRow } from '@open-mercato/core/modules/communication_channels/lib/connect-channel'
 import { IntegrationCredentials } from '@open-mercato/core/modules/integrations/data/entities'
 import { ProgressJob } from '@open-mercato/core/modules/progress/data/entities'
@@ -167,46 +169,45 @@ async function findClientConfigRow(ctx: ContactsRouteContext): Promise<Integrati
   )
 }
 
-async function saveUserCredentials(
+type ConnectTarget = { channelId: string; organizationId: string | null; em: EntityManager }
+
+/**
+ * Stores the seeded token in the connected channel's own credentials row, like
+ * the OAuth callback does, and returns its id. A failed write aborts the connect.
+ */
+function userCredentialsPersister(
   ctx: ContactsRouteContext,
   input: z.infer<typeof connectContactsChannelSchema>,
   email: string,
-): Promise<string | null | Response> {
+): ((target: ConnectTarget) => Promise<string>) | Response {
   const credentialsService = resolveCredentialsService(ctx.container)
-  if (!credentialsService?.save) {
+  if (!credentialsService?.saveInstance) {
     return jsonNoStore(
       { error: ctx.translate('api.errors.serviceUnavailable', 'Service temporarily unavailable') },
       503,
     )
   }
-  const scope = {
-    tenantId: ctx.tenantId,
-    organizationId: input.withoutOrganization ? ctx.tenantId : ctx.organizationId,
-    userId: ctx.userId,
+  return async (target) => {
+    const credentialsRef = await persistChannelCredentials(credentialsService, {
+      providerKey: MS365_PROVIDER_KEY,
+      channelId: target.channelId,
+      em: target.em,
+      credentials: {
+        accessToken: TEST_SEED_ACCESS_TOKEN,
+        expiresAt: new Date(Date.now() + TEST_SEED_TOKEN_LIFETIME_MS).toISOString(),
+        scopes: input.scopes ?? DEFAULT_TEST_SEED_SCOPES,
+        email,
+        displayName: input.displayName ?? email,
+        testContacts: input.testContacts,
+        ...(input.testGraphStatus !== undefined ? { testGraphStatus: input.testGraphStatus } : {}),
+        ...(input.testGraphDelayMs !== undefined ? { testGraphDelayMs: input.testGraphDelayMs } : {}),
+        userId: ctx.userId,
+      },
+      scope: { tenantId: ctx.tenantId, organizationId: target.organizationId ?? ctx.tenantId, userId: ctx.userId },
+    })
+    if (!credentialsRef) throw new Error('[internal] test seed could not store the channel credentials')
+    return credentialsRef
   }
-  await credentialsService.save(
-    MS365_INTEGRATION_ID,
-    {
-      accessToken: TEST_SEED_ACCESS_TOKEN,
-      expiresAt: new Date(Date.now() + TEST_SEED_TOKEN_LIFETIME_MS).toISOString(),
-      scopes: input.scopes ?? DEFAULT_TEST_SEED_SCOPES,
-      email,
-      displayName: input.displayName ?? email,
-      testContacts: input.testContacts,
-      ...(input.testGraphStatus !== undefined ? { testGraphStatus: input.testGraphStatus } : {}),
-      ...(input.testGraphDelayMs !== undefined ? { testGraphDelayMs: input.testGraphDelayMs } : {}),
-      userId: ctx.userId,
-    },
-    scope,
-  )
-  const credentialsRow = await findOneWithDecryption(
-    ctx.em.fork(),
-    IntegrationCredentials,
-    { integrationId: MS365_INTEGRATION_ID, ...scope, deletedAt: null },
-    undefined,
-    scope,
-  )
-  return credentialsRow?.id ?? null
 }
 
 async function connectContactsChannel(
@@ -214,15 +215,16 @@ async function connectContactsChannel(
   input: z.infer<typeof connectContactsChannelSchema>,
 ): Promise<Response> {
   const email = (input.email ?? defaultMailbox(ctx)).trim().toLowerCase()
-  let credentialsId: string | null
+  let credentialsId: string | null = null
+  let persistCredentials: ((target: ConnectTarget) => Promise<string>) | undefined
   if (input.withoutUserCredentials) {
     const clientConfig = await findClientConfigRow(ctx)
     if (!clientConfig) return notFoundResponse(ctx.translate)
     credentialsId = clientConfig.id
   } else {
-    const saved = await saveUserCredentials(ctx, input, email)
-    if (saved instanceof Response) return saved
-    credentialsId = saved
+    const persister = userCredentialsPersister(ctx, input, email)
+    if (persister instanceof Response) return persister
+    persistCredentials = async (target) => (credentialsId = await persister(target))
   }
   const organizationId = input.withoutOrganization ? null : ctx.organizationId
   const channel = await createConnectedChannelRow({
@@ -232,6 +234,7 @@ async function connectContactsChannel(
     displayName: input.displayName ?? email,
     externalIdentifier: email,
     credentialsRefId: credentialsId,
+    persistCredentials,
     userId: ctx.userId,
     scope: { tenantId: ctx.tenantId, organizationId },
     pollIntervalSeconds: null,
