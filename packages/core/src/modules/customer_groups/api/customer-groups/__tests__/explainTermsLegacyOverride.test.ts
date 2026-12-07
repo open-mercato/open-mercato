@@ -25,11 +25,11 @@ jest.mock('../../../lib/customerScope', () => ({
 }))
 
 import { GET } from '../explain-terms/route'
-import type { CustomerGroupsService, LegacyResolvedTerms } from '../../../services/customerGroupsService'
+import type { CustomerGroupsService, ResolvedTerms } from '../../../services/customerGroupsService'
 
 // A `customerGroupsService` DI override written before Release 5: `resolveTerms`
 // returns none of the four Release 5 fields nor their `sources` entries.
-const legacyTerms: LegacyResolvedTerms = {
+const legacyTerms: ResolvedTerms = {
   priceKindId: null,
   paymentTermsDays: 30,
   allowPurchaseOnAccount: true,

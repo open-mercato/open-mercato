@@ -39,6 +39,14 @@ const TERMS_FIELD_NAMES = [
 ] as const
 type TermsFieldName = (typeof TERMS_FIELD_NAMES)[number]
 
+const RELEASE_5_TERMS_FIELD_NAMES = [
+  'approvalPolicy',
+  'termsCurrencyCode',
+  'allowQuoteRequests',
+  'requiresPoNumber',
+] as const satisfies readonly TermsFieldName[]
+type Release5TermsFieldName = (typeof RELEASE_5_TERMS_FIELD_NAMES)[number]
+
 // Spec §6.1's illustrative type sketch shows a single shared `sourceGroupId` on
 // `ResolvedTerms`, but its own acceptance criteria (US-C2: "each resolved scalar
 // field... shows its value and the group it came from") require independent
@@ -48,9 +56,19 @@ type TermsFieldName = (typeof TERMS_FIELD_NAMES)[number]
 // the resolution loop can write `result.sources[field] = groupId` generically instead
 // of a per-field switch, and so a future terms field only needs adding to
 // `TERMS_FIELD_NAMES` instead of a new parallel field everywhere.
-export type ResolvedTermsSources = Record<TermsFieldName, string | null>
+/**
+ * Per-field provenance of a fully normalized `resolveTerms` result: every terms field,
+ * including the four Release 5 ones, carries its source group id (or a sentinel such as
+ * `TERMS_CURRENCY_SOURCE_BASE_CURRENCY`, or `null` for the tenant default).
+ */
+export type NormalizedResolvedTermsSources = Record<TermsFieldName, string | null>
 
-export type ResolvedTerms = {
+/**
+ * The complete terms result: what `DefaultCustomerGroupsService.resolveTerms` and
+ * `normalizeResolvedTerms` return. New consumers that read the Release 5 fields use
+ * this type.
+ */
+export type NormalizedResolvedTerms = {
   priceKindId: string | null
   paymentTermsDays: number | null
   allowPurchaseOnAccount: boolean
@@ -65,28 +83,22 @@ export type ResolvedTerms = {
   allowQuoteRequests: boolean
   // Tenant default `false` (D-R5-28). Gates checkout's PO-number precondition.
   requiresPoNumber: boolean
-  sources: ResolvedTermsSources
+  sources: NormalizedResolvedTermsSources
 }
 
-const RELEASE_5_TERMS_FIELD_NAMES = [
-  'approvalPolicy',
-  'termsCurrencyCode',
-  'allowQuoteRequests',
-  'requiresPoNumber',
-] as const satisfies readonly TermsFieldName[]
-type Release5TermsFieldName = (typeof RELEASE_5_TERMS_FIELD_NAMES)[number]
-
 /**
- * The `resolveTerms` result a `customerGroupsService` DI override written before Release 5
- * returns: the four Release 5 fields and their `sources` entries may be missing. Accepted
- * by the `CustomerGroupsService` contract so such an override keeps type-checking
- * (BACKWARD_COMPATIBILITY.md §9); consumers pass the result through
+ * The `CustomerGroupsService.resolveTerms` contract. It keeps accepting the pre-Release 5
+ * shape (BACKWARD_COMPATIBILITY.md §§2/3/9): the four Release 5 fields and their
+ * `sources` entries are optional, so an existing `customerGroupsService` DI override and
+ * existing `ResolvedTerms` annotations keep type-checking. Pass a value through
  * `normalizeResolvedTerms` before reading the Release 5 fields.
  */
-export type LegacyResolvedTerms = Omit<ResolvedTerms, Release5TermsFieldName | 'sources'> &
-  Partial<Pick<ResolvedTerms, Release5TermsFieldName>> & {
-    sources: Omit<ResolvedTermsSources, Release5TermsFieldName> &
-      Partial<Pick<ResolvedTermsSources, Release5TermsFieldName>>
+export type ResolvedTermsSources = Omit<NormalizedResolvedTermsSources, Release5TermsFieldName> &
+  Partial<Pick<NormalizedResolvedTermsSources, Release5TermsFieldName>>
+
+export type ResolvedTerms = Omit<NormalizedResolvedTerms, Release5TermsFieldName | 'sources'> &
+  Partial<Pick<NormalizedResolvedTerms, Release5TermsFieldName>> & {
+    sources: ResolvedTermsSources
   }
 
 // Ancestor-walk depth cap — the group hierarchy's own depth cap (spec §5.1, enforced at
@@ -151,7 +163,7 @@ export type ResolvedAssortmentScope = {
 
 export interface CustomerGroupsService {
   resolveGroups(input: ResolveGroupsInput): Promise<GroupResolution>
-  resolveTerms(input: ResolveTermsInput): Promise<ResolvedTerms | LegacyResolvedTerms>
+  resolveTerms(input: ResolveTermsInput): Promise<ResolvedTerms>
   resolveAssortmentScope(input: ResolveAssortmentScopeInput): Promise<ResolvedAssortmentScope>
 }
 
@@ -247,7 +259,7 @@ export function isMembershipValidAt(
   return true
 }
 
-function tenantDefaultTerms(): ResolvedTerms {
+function tenantDefaultTerms(): NormalizedResolvedTerms {
   return {
     priceKindId: null,
     paymentTermsDays: null,
@@ -276,9 +288,9 @@ function tenantDefaultTerms(): ResolvedTerms {
  * Fills the Release 5 fields a legacy override omits with their tenant defaults and a
  * `null` (tenant default) source; a complete result is returned with the same values.
  */
-export function normalizeResolvedTerms(terms: ResolvedTerms | LegacyResolvedTerms): ResolvedTerms {
+export function normalizeResolvedTerms(terms: ResolvedTerms): NormalizedResolvedTerms {
   const defaults = tenantDefaultTerms()
-  const normalized: ResolvedTerms = {
+  const normalized: NormalizedResolvedTerms = {
     ...terms,
     approvalPolicy: terms.approvalPolicy ?? defaults.approvalPolicy,
     termsCurrencyCode: terms.termsCurrencyCode ?? defaults.termsCurrencyCode,
@@ -325,7 +337,7 @@ function termsFieldIsSet(terms: CustomerGroupTerms, field: TermsFieldName): bool
 }
 
 function applyTermsField(
-  result: ResolvedTerms,
+  result: NormalizedResolvedTerms,
   field: TermsFieldName,
   terms: CustomerGroupTerms,
   sourceGroupId: string,
@@ -432,7 +444,7 @@ export class DefaultCustomerGroupsService implements CustomerGroupsService {
     return { groupIds: [defaultGroup.id], groups: [toGroupSummary(defaultGroup)] }
   }
 
-  async resolveTerms(input: ResolveTermsInput): Promise<ResolvedTerms> {
+  async resolveTerms(input: ResolveTermsInput): Promise<NormalizedResolvedTerms> {
     const groupIds = input.groupIds
       ?? (
         await this.resolveGroups({
@@ -487,7 +499,7 @@ export class DefaultCustomerGroupsService implements CustomerGroupsService {
   // Runs after the per-field walk, so a group-level `terms_currency_code` always wins.
   // Never throws: without `currencies`, without `organizationId`, or with a missing or
   // ambiguous base currency the value stays `null`, D-R5-4's fail-closed baseline.
-  private async applyTermsCurrencyFallback(result: ResolvedTerms, input: ResolveTermsInput): Promise<void> {
+  private async applyTermsCurrencyFallback(result: NormalizedResolvedTerms, input: ResolveTermsInput): Promise<void> {
     if (result.termsCurrencyCode != null) return
     if (!input.organizationId || !this.baseCurrencyService) return
     const resolution = await this.baseCurrencyService.resolveBaseCurrency({

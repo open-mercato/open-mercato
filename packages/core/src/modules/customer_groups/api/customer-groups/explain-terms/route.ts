@@ -16,8 +16,8 @@ import {
   normalizeResolvedTerms,
   TERMS_CURRENCY_SOURCE_BASE_CURRENCY,
   type CustomerGroupsService,
-  type ResolvedTerms,
-  type ResolvedTermsSources,
+  type NormalizedResolvedTerms,
+  type NormalizedResolvedTermsSources,
 } from '../../../services/customerGroupsService'
 
 const logger = createLogger('customer_groups')
@@ -28,7 +28,7 @@ export const metadata = {
 }
 
 // Local duplicate of the service's own (unexported) `TERMS_FIELD_NAMES` — `satisfies`
-// pins it to `ResolvedTermsSources`'s keys so a future terms field addition fails this
+// pins it to `NormalizedResolvedTermsSources`'s keys so a future terms field addition fails this
 // file's typecheck instead of silently omitting itself from the explain-terms response.
 const TERMS_FIELDS = [
   'priceKindId',
@@ -40,7 +40,7 @@ const TERMS_FIELDS = [
   'approvalPolicy',
   'allowQuoteRequests',
   'requiresPoNumber',
-] as const satisfies readonly (keyof ResolvedTermsSources)[]
+] as const satisfies readonly (keyof NormalizedResolvedTermsSources)[]
 
 type TermsField = (typeof TERMS_FIELDS)[number]
 
@@ -123,7 +123,7 @@ export async function GET(req: Request) {
     const groupResolution = await customerGroupsService.resolveGroups({ customerId, tenantId })
     // A DI override written before Release 5 may omit the four Release 5 fields; the
     // response still carries a `value` and `sourceGroupId` for each of them.
-    const resolvedTerms: ResolvedTerms = normalizeResolvedTerms(
+    const resolvedTerms: NormalizedResolvedTerms = normalizeResolvedTerms(
       await customerGroupsService.resolveTerms({
         customerId,
         tenantId,
