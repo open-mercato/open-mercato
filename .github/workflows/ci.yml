@@ -844,7 +844,7 @@ jobs:
       - name: Guard against deprecations without a removal version
         # First on purpose: needs no install, so it fails before the slow steps.
         # Tags older than the rule are pinned in scripts/deprecation-allowlist.json.
-        run: node scripts/check-deprecations.mjs
+        run: node scripts/check-deprecations.mts
 
       - name: Enable Corepack
         run: corepack enable

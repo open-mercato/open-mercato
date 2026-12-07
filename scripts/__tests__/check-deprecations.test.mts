@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import path from 'node:path'
 import test from 'node:test'
-import { evaluate, findDeprecations } from '../check-deprecations.mjs'
+import { IGNORED, SOURCE_PATHSPECS, evaluate, findDeprecations } from '../check-deprecations.mts'
 
 const tag = '@' + 'deprecated'
 
@@ -45,4 +47,23 @@ test('allowlist survives moved code, rejects new or duplicated tags and reports 
   assert.equal(evaluate([{ file: 'a.ts', content: `${old}\n${old}` }], allowlist).violations.length, 1)
   assert.equal(evaluate([{ file: 'b.ts', content: old }], allowlist).violations.length, 1)
   assert.equal(evaluate([{ file: 'a.ts', content: '' }], allowlist).stale.length, 1)
+})
+
+test('scans .mts and .cts sources while ignoring declaration and test files', () => {
+  for (const spec of ['packages/**/*.mts', 'packages/**/*.cts', 'apps/**/*.mts', 'apps/**/*.cts']) {
+    assert.ok(SOURCE_PATHSPECS.includes(spec), spec)
+  }
+  assert.equal(IGNORED.test('packages/core/src/helper.mts'), false)
+  assert.equal(IGNORED.test('packages/core/src/helper.cts'), false)
+  assert.equal(IGNORED.test('packages/core/src/helper.d.ts'), true)
+  assert.equal(IGNORED.test('packages/core/src/helper.d.mts'), true)
+  assert.equal(IGNORED.test('packages/core/src/helper.d.cts'), true)
+  assert.equal(IGNORED.test('packages/core/src/helper.test.mts'), true)
+  assert.equal(IGNORED.test('packages/core/src/helper.spec.cts'), true)
+})
+
+test('the deprecation check typechecks under strict, erasable-only TypeScript', () => {
+  const tsc = path.resolve('node_modules/.bin/tsc')
+  const output = execFileSync(tsc, ['-p', path.resolve('scripts/tsconfig.deprecations.json')], { encoding: 'utf8' })
+  assert.equal(output.trim(), '')
 })

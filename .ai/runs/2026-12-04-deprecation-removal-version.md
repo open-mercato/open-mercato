@@ -5,7 +5,7 @@ Make deprecated code findable by release: every new `@deprecated` tag states `ea
 
 ## Scope
 - `BACKWARD_COMPATIBILITY.md` Deprecation Protocol step 2
-- `scripts/check-deprecations.mjs`, tests, allowlist of older tags
+- `scripts/check-deprecations.mts`, tests, allowlist of older tags
 - First step of the CI `lint` job
 - Marker added to tags that already name a removal version (comments only)
 
