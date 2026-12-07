@@ -74,7 +74,7 @@ test('selected organization metadata survives a label-only editor save', async (
     await expect(page.getByLabel('Description', { exact: true })).toHaveValue(metadata[1].description)
     await fillControlledInput(labelInput, 'Selected label changed')
     const saved = page.waitForResponse((response) => response.url().includes('/api/entities/definitions.batch') && response.request().method() === 'POST')
-    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await page.getByRole('button', { name: 'Save', exact: true }).first().click()
     expect((await saved).status()).toBe(200)
 
     const inspected = await apiRequest(request, 'GET', '/api/entities/entities', { token: tokens[1] })
