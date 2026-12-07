@@ -796,7 +796,7 @@
   "customers.companies.detail.title": "Unternehmensdetails",
   "customers.companies.detail.untitled": "Untitled",
   "customers.companies.entityPlural": "Firmen",
-  "customers.companies.form.annualRevenue.error": "Geben Sie einen gültigen Betrag mit bis zu zwei Dezimalstellen ein.",
+  "customers.companies.form.annualRevenue.error": "Geben Sie einen gültigen Betrag ein.",
   "customers.companies.form.dictionary.addIndustry": "Branche hinzufuegen",
   "customers.companies.form.dictionary.addLifecycleStage": "Lebenszyklusphase hinzufügen",
   "customers.companies.form.dictionary.addSource": "Quelle hinzufügen",

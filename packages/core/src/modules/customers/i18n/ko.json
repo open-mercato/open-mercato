@@ -796,7 +796,7 @@
   "customers.companies.detail.title": "회사 상세 정보",
   "customers.companies.detail.untitled": "제목 없음",
   "customers.companies.entityPlural": "회사",
-  "customers.companies.form.annualRevenue.error": "소수점 둘째 자리까지 유효한 금액을 입력하세요.",
+  "customers.companies.form.annualRevenue.error": "유효한 금액을 입력하세요.",
   "customers.companies.form.dictionary.addIndustry": "업종 추가",
   "customers.companies.form.dictionary.addLifecycleStage": "라이프사이클 단계 추가",
   "customers.companies.form.dictionary.addSource": "출처 추가",

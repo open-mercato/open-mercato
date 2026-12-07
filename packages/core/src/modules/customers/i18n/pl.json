@@ -796,7 +796,7 @@
   "customers.companies.detail.title": "Szczegóły firmy",
   "customers.companies.detail.untitled": "Bez nazwy",
   "customers.companies.entityPlural": "firm",
-  "customers.companies.form.annualRevenue.error": "Wpisz poprawną kwotę (do dwóch miejsc po przecinku).",
+  "customers.companies.form.annualRevenue.error": "Wpisz poprawną kwotę.",
   "customers.companies.form.dictionary.addIndustry": "Dodaj branze",
   "customers.companies.form.dictionary.addLifecycleStage": "Dodaj etap cyklu życia",
   "customers.companies.form.dictionary.addSource": "Dodaj źródło",
