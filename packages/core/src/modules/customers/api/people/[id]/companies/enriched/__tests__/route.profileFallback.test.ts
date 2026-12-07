@@ -121,6 +121,7 @@ async function callRoute() {
 describe('GET /api/customers/people/[id]/companies/enriched profile company fallback (#8380)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockGetGrantedFeatures.mockResolvedValue(['customers.*'])
     em.fork.mockReturnValue(em)
     mockGetGrantedFeatures.mockResolvedValue(['customers.*'])
   })

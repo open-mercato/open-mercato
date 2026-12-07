@@ -1,3 +1,4 @@
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import { createHash } from 'crypto'
 import type {
   SearchStrategy,
@@ -140,7 +141,7 @@ export class VectorSearchStrategy implements SearchStrategy {
         links: hit.links ?? null,
         payload: hit.payload ?? null,
       }, this.encryptionService)
-      const presenter = this.encryptionService?.isEnabled?.()
+      const presenter = isEncryptedReadEnabled(this.encryptionService)
         ? {
           title: fields.resultTitle,
           subtitle: fields.resultSubtitle ?? undefined,

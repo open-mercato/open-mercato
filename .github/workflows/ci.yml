@@ -55,6 +55,7 @@ env:
   OM_ENABLE_ENTERPRISE_MODULES_SSO: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_SECURITY: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'true'
+  OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT: 'true'
   # turbo 2.x defaults to `envMode: "strict"`, and turbo.json declares only
   # `globalEnv: ["NODE_ENV"]`. Both `yarn generate` and `yarn build:app` run
   # through `turbo run`, so in strict mode turbo STRIPS every OM_* variable
@@ -841,6 +842,11 @@ jobs:
         with:
           node-version: 24.19.0
 
+      - name: Guard against deprecations without a removal version
+        # First on purpose: needs no install, so it fails before the slow steps.
+        # Tags older than the rule are pinned in scripts/deprecation-allowlist.json.
+        run: node scripts/check-deprecations.mts
+
       - name: Enable Corepack
         run: corepack enable
 
@@ -888,6 +894,11 @@ jobs:
         # Intentional stdout (CLI output, module cli.ts) is allowlisted in
         # scripts/logger-console-allowlist.json.
         run: yarn logger:check-console:ci
+
+      - name: Guard against client-side telemetry runtime reporting
+        # The browser registers no telemetry runtime, so a "use client" file calling
+        # getTelemetryRuntime()?.reportError silently drops the error.
+        run: yarn telemetry:check-client
 
   # ── DS lint (advisory) ──────────────────────────────────────────────────────
   # Reports per-rule DS lint counts and the delta vs the base branch on every
@@ -1181,6 +1192,15 @@ jobs:
 
       - name: Check i18n sync
         run: yarn tsx scripts/i18n-check-sync.ts
+
+      - name: Check i18n translation debt
+        run: |
+          if git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null; then
+            yarn i18n:check-values --baseline --base-ref HEAD^1
+          else
+            echo "::warning::PR base commit HEAD^1 is not in the checkout; checking i18n baseline without base-ref comparison"
+            yarn i18n:check-values --baseline
+          fi
 
       - name: Check i18n usage
         run: yarn i18n:check-usage
@@ -1753,7 +1773,7 @@ jobs:
       matrix:
         shard: ${{ fromJson(needs.prepare.outputs.shard_matrix) }}
     env:
-      # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS} are set at the
+      # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS,_DATA_EXIT} are set at the
       # WORKFLOW level (top of this file), not here. They were job-level until
       # the build/runtime split was found: `prepare` never saw them, so the app
       # these shards boot was built without any enterprise module while this job

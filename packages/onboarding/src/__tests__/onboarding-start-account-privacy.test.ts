@@ -7,16 +7,24 @@ const deleteRateLimitKey = jest.fn()
 const resolveRateLimiterService = jest.fn()
 const loadDictionary = jest.fn(async (_locale: string) => ({} as Record<string, string>))
 
+const mockReportError = jest.fn()
+let mockEncryptionService: unknown = undefined
+
 const originalSelfServiceOnboardingEnabled = process.env.SELF_SERVICE_ONBOARDING_ENABLED
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (name: string) => {
       if (name === 'em') return { flush: jest.fn() }
+      if (name === 'tenantEncryptionService') return mockEncryptionService
       if (name === 'rateLimiterService') return resolveRateLimiterService()
       throw new Error(`[internal] unexpected resolve(${name})`)
     },
   })),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -56,6 +64,8 @@ jest.mock('@open-mercato/core/modules/auth/data/entities', () => ({
 
 import { clearRegisteredLocales, registerLocales, restrictLocales } from '@open-mercato/shared/lib/i18n/locale-registry'
 import { POST } from '../modules/onboarding/api/post/onboarding'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { OnboardingStartInput } from '../modules/onboarding/data/validators'
 
 type UserLookup = { $or?: Array<{ email?: string }> }
@@ -308,5 +318,72 @@ describe('onboarding start handles the existing account out of band', () => {
 
     expect(noticeEmailCall()?.[0].to).toBe(EXISTING_EMAIL)
     expect(existing.status).toBe(200)
+  })
+
+  describe('during a key outage (D38)', () => {
+    const originalEnv = { ...process.env }
+    const keyBytes = Buffer.alloc(32, 7).toString('base64')
+    const requestedKeys: string[] = []
+
+    function useEncryption(keyAvailable: boolean) {
+      const dek = (keyId: string) => {
+        requestedKeys.push(keyId)
+        return keyAvailable ? { tenantId: keyId, key: keyBytes, fetchedAt: Date.now() } : null
+      }
+      const kms: KmsService = {
+        isHealthy: () => keyAvailable,
+        getTenantDek: async (keyId: string) => dek(keyId),
+        createTenantDek: async (keyId: string) => dek(keyId),
+        getCachedTenantDek: () => null,
+      }
+      mockEncryptionService = new TenantDataEncryptionService({ execute: async () => [] } as never, { kms, isolatedKeyCache: true })
+    }
+
+    beforeEach(() => {
+      process.env = { ...originalEnv, SELF_SERVICE_ONBOARDING_ENABLED: 'true', TENANT_DATA_ENCRYPTION: 'yes' }
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+      delete process.env.OM_KMS_DRIVER
+      requestedKeys.length = 0
+    })
+
+    afterEach(() => {
+      mockEncryptionService = undefined
+      process.env = { ...originalEnv }
+    })
+
+    it('answers an existing and a new e-mail with the same generic error before the account lookup', async () => {
+      useEncryption(false)
+
+      const existing = await probe(EXISTING_EMAIL)
+      const fresh = await probe(NEW_EMAIL)
+
+      expect(existing).toEqual(fresh)
+      expect(existing.status).toBe(500)
+      expect(existing.body).toEqual({ ok: false, error: 'Something went wrong. Please try again later.' })
+      expect(findOneWithDecryption).not.toHaveBeenCalled()
+      expect(createOrUpdateRequest).not.toHaveBeenCalled()
+      expect(sendEmail).not.toHaveBeenCalled()
+      expect(requestedKeys.every((keyId) => keyId === 'system:onboarding:onboarding_request')).toBe(true)
+      expect(mockReportError).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 503 }),
+        expect.objectContaining({ code: 'onboarding.start_encryption_unavailable' }),
+      )
+    })
+
+    it('proceeds for both e-mails when the system key is available', async () => {
+      useEncryption(true)
+
+      expect((await probe(EXISTING_EMAIL)).status).toBe(200)
+      expect((await probe(NEW_EMAIL)).status).toBe(200)
+      expect(createOrUpdateRequest).toHaveBeenCalledTimes(1)
+    })
+
+    it('proceeds under the plaintext policy', async () => {
+      process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+      useEncryption(false)
+
+      expect((await probe(NEW_EMAIL)).status).toBe(200)
+      expect(mockReportError).not.toHaveBeenCalled()
+    })
   })
 })
