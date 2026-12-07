@@ -7,6 +7,10 @@
  */
 
 import { NextRequest } from 'next/server'
+import { LockMode } from '@mikro-orm/core'
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { POST as customizeDefinition } from '../definitions/[id]/customize/route'
 import { POST as resetDefinitionToCode } from '../definitions/[id]/reset-to-code/route'
 import { PUT as updateDefinition } from '../definitions/[id]/route'
@@ -43,9 +47,11 @@ describe('Workflow Definition customize/reset event emissions', () => {
   let mockEventBus: { emitEvent: jest.Mock }
   let mockRbacService: { userHasAllFeatures: jest.Mock }
   let mockContainer: any
+  const mockActionLogService = { log: jest.fn(async (_entry: unknown) => null) }
 
   beforeEach(() => {
     clearCodeWorkflowRegistry()
+    mockActionLogService.log.mockClear()
 
     registerCodeWorkflows([
       {
@@ -75,6 +81,8 @@ describe('Workflow Definition customize/reset event emissions', () => {
     }
 
     mockEm = {
+      fork: jest.fn(() => mockEm),
+      transactional: jest.fn(async (write: (em: unknown) => Promise<unknown>) => write(mockEm)),
       findOne: jest.fn(),
       find: jest.fn(),
       count: jest.fn().mockResolvedValue(0),
@@ -89,9 +97,12 @@ describe('Workflow Definition customize/reset event emissions', () => {
       remove: jest.fn(),
     }
 
+    const commandBus = new CommandBus()
     mockContainer = {
       resolve: jest.fn((name: string) => {
         if (name === 'em') return mockEm
+        if (name === 'commandBus') return commandBus
+        if (name === 'actionLogService') return mockActionLogService
         if (name === 'rbacService') return mockRbacService
         if (name === 'eventBus') return mockEventBus
         return null
@@ -186,32 +197,110 @@ describe('Workflow Definition customize/reset event emissions', () => {
   })
 
   describe('PUT /api/workflows/definitions/[id] (code: branch)', () => {
-    test('emits workflows.definition.customized when PUTing a code: id', async () => {
+    const id = `code:${codeWorkflowId}`
+    const context = { params: Promise.resolve({ id }) }
+
+    function putOverride() {
+      return updateDefinition(new NextRequest(
+        `http://localhost/api/workflows/definitions/${id}`,
+        { method: 'PUT', body: JSON.stringify({ enabled: false }) },
+      ), context)
+    }
+
+    function registerTestGuard(guard: Pick<MutationGuard, 'validate' | 'afterSuccess'>) {
+      registerMutationGuards([{
+        moduleId: 'test',
+        guards: [{
+          id: 'test.code-workflow-override',
+          targetEntity: 'workflows.definition',
+          operations: ['update'],
+          ...guard,
+        }],
+      }])
+    }
+
+    afterEach(() => registerMutationGuards([]))
+
+    test('enforces a registered mutation guard before starting the override write', async () => {
+      const validate = jest.fn(async () => ({ ok: false, status: 409, body: { error: 'Guard rejected the write' } }))
+      registerTestGuard({ validate })
+
+      const response = await putOverride()
+
+      expect(response.status).toBe(409)
+      expect(validate).toHaveBeenCalledWith(expect.objectContaining({ resourceId: id, operation: 'update', tenantId, organizationId }))
+      expect(mockEm.transactional).not.toHaveBeenCalled()
+      expect(mockActionLogService.log).not.toHaveBeenCalled()
+      expect(mockEventBus.emitEvent).not.toHaveBeenCalled()
+    })
+
+    test('refuses a rejected organization selection before the override write', async () => {
+      const { resolveOrganizationScopeForRequest } = require('@open-mercato/core/modules/directory/utils/organizationScope')
+      resolveOrganizationScopeForRequest.mockResolvedValueOnce({ selectedId: organizationId, selectionRejected: true })
+
+      expect((await putOverride()).status).toBe(403)
+
+      expect(mockEm.transactional).not.toHaveBeenCalled()
+      expect(mockActionLogService.log).not.toHaveBeenCalled()
+    })
+
+    test('validates the guard-modified definition before starting the override write', async () => {
+      registerTestGuard({ validate: async () => ({ ok: true, modifiedPayload: { definition: { steps: [] } } }) })
+
+      expect((await putOverride()).status).toBe(400)
+
+      expect(mockEm.transactional).not.toHaveBeenCalled()
+      expect(mockActionLogService.log).not.toHaveBeenCalled()
+    })
+
+    test('persists and audits the guarded override before emitting its customization event', async () => {
+      const afterSuccess = jest.fn()
+      registerTestGuard({
+        validate: async () => ({ ok: true, modifiedPayload: { enabled: true }, shouldRunAfterSuccess: true }),
+        afterSuccess,
+      })
       mockEm.findOne.mockResolvedValueOnce(null)
 
-      const request = new NextRequest(
-        `http://localhost/api/workflows/definitions/code:${codeWorkflowId}`,
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled: false }),
-        },
-      )
-      const response = await updateDefinition(request, {
-        params: Promise.resolve({ id: `code:${codeWorkflowId}` }),
-      })
+      const response = await putOverride()
 
       expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ data: { enabled: true, workflowId: codeWorkflowId } })
+      expect(mockEm.findOne).toHaveBeenCalledWith(
+        WorkflowDefinition,
+        { tenantId, organizationId, workflowId: codeWorkflowId },
+        expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE }),
+      )
+      expect(mockActionLogService.log).toHaveBeenCalledTimes(1)
+      expect(mockActionLogService.log).toHaveBeenCalledWith(expect.objectContaining({
+        commandId: 'workflows.definitions.update', resourceId: 'def-new', tenantId, organizationId,
+      }))
+      expect(mockEventBus.emitEvent).toHaveBeenCalledTimes(1)
       expect(mockEventBus.emitEvent).toHaveBeenCalledWith(
         'workflows.definition.customized',
-        expect.objectContaining({
-          workflowId: codeWorkflowId,
-          codeWorkflowId,
-          tenantId,
-          organizationId,
-        }),
+        expect.objectContaining({ workflowId: codeWorkflowId, codeWorkflowId, tenantId, organizationId }),
         expect.objectContaining({ tenantId, organizationId, persistent: true }),
       )
+      expect(afterSuccess).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'def-new', organizationId, tenantId }))
+      expect(afterSuccess.mock.invocationCallOrder[0]).toBeGreaterThan(mockActionLogService.log.mock.invocationCallOrder[0])
+    })
+
+    test('updates an existing override in the approved organization', async () => {
+      const existing = Object.assign(new WorkflowDefinition(), {
+        id: 'existing-override',
+        workflowId: codeWorkflowId,
+        codeWorkflowId,
+        tenantId,
+        organizationId,
+        deletedAt: new Date('2026-01-01'),
+      })
+      mockEm.findOne.mockResolvedValueOnce(existing)
+
+      expect((await putOverride()).status).toBe(200)
+
+      expect(mockEm.create).not.toHaveBeenCalled()
+      expect(mockEm.persist).toHaveBeenCalledWith(existing)
+      expect(existing).toMatchObject({ organizationId, enabled: false, deletedAt: null, updatedBy: userId })
+      expect(mockActionLogService.log).toHaveBeenCalledWith(expect.objectContaining({ resourceId: existing.id }))
     })
   })
 
@@ -274,6 +363,8 @@ describe('Workflow Definition customize/reset event emissions', () => {
     test('does not throw when eventBus is not available', async () => {
       mockContainer.resolve = jest.fn((name: string) => {
         if (name === 'em') return mockEm
+        if (name === 'commandBus') return commandBus
+        if (name === 'actionLogService') return mockActionLogService
         if (name === 'rbacService') return mockRbacService
         return null
       })

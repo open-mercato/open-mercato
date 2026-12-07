@@ -25,7 +25,6 @@ import {
   workflowDefinitionDeleteResponseSchema,
   workflowErrorSchema,
 } from '../../openapi'
-import { invalidateTriggerCache } from '../../../lib/event-trigger-service'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -36,8 +35,6 @@ import { codeWorkflowUuid } from '../../../lib/find-definition'
 import { DELETE_WORKFLOW_DEFINITION_COMMAND, UPDATE_WORKFLOW_DEFINITION_COMMAND, type UpdateDefinitionCommandInput } from '../../../commands/definitions'
 import { createGenericOptimisticLockReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaderIfAbsent } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { collectAgentInvokeGrantWarnings } from '../../../lib/agent-invoke-grant-warnings'
@@ -167,6 +164,15 @@ export async function PUT(
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
     const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const customized = params.id.startsWith('code:')
+    if (customized && (
+      scope.selectionRejected
+      || (scope.tenantId && scope.tenantId !== tenantId)
+      || (organizationId && scope.allowedIds && !scope.allowedIds.includes(organizationId))
+      || (organizationId && scope.filterIds && !scope.filterIds.includes(organizationId))
+    )) {
+      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
+    }
 
     // Check edit permission
     const rbacService = container.resolve('rbacService')
@@ -187,140 +193,6 @@ export async function PUT(
     }
 
     const input = await parseDefinitionMutation(updateWorkflowDefinitionInputCheckedSchema, await request.json())
-
-    // Handle customizing a code-based workflow definition
-    if (params.id.startsWith('code:')) {
-      const guardResult = await validateCrudMutationGuard(container, {
-        tenantId: tenantId ?? '',
-        organizationId: organizationId ?? null,
-        userId: auth.sub ?? '',
-        resourceKind: 'workflows.definition',
-        resourceId: params.id,
-        operation: 'update',
-        requestMethod: 'PUT',
-        requestHeaders: request.headers,
-        mutationPayload: input as Record<string, unknown>,
-      })
-      if (guardResult && !guardResult.ok) {
-        return NextResponse.json(guardResult.body, { status: guardResult.status })
-      }
-
-      const em = container.resolve('em')
-      const workflowId = params.id.slice(5)
-      const codeDef = getCodeWorkflow(workflowId)
-      if (!codeDef) {
-        return NextResponse.json(
-          { error: 'Workflow definition not found' },
-          { status: 404 }
-        )
-      }
-
-      // Check if an override already exists. Pin to the latest version so the
-      // override update targets a deterministic row now that versions coexist.
-      const existingOverride = await em.findOne(WorkflowDefinition, {
-        workflowId: codeDef.workflowId,
-        tenantId,
-      }, { orderBy: { version: 'DESC' } })
-
-      let savedOverride: WorkflowDefinition
-      if (existingOverride) {
-        try {
-          await enforceCommandOptimisticLockWithGuards(container, {
-            resourceKind: 'workflows.definition',
-            resourceId: existingOverride.id,
-            current: existingOverride.updatedAt ?? null,
-            request,
-          })
-        } catch (lockError) {
-          if (isCrudHttpError(lockError)) {
-            return NextResponse.json(lockError.body, { status: lockError.status })
-          }
-          throw lockError
-        }
-        // Revive if soft-deleted, then apply updates
-        existingOverride.deletedAt = null
-        existingOverride.workflowName = codeDef.workflowName
-        existingOverride.description = codeDef.description
-        existingOverride.version = codeDef.version
-        existingOverride.definition = input.definition ?? codeDef.definition
-        existingOverride.metadata = codeDef.metadata ?? null
-        existingOverride.enabled = input.enabled ?? codeDef.enabled
-        existingOverride.codeWorkflowId = codeDef.workflowId
-        existingOverride.updatedBy = auth.sub
-        existingOverride.updatedAt = new Date()
-        await em.flush()
-        savedOverride = existingOverride
-      } else {
-        // Create DB override row from code definition + user changes
-        const override = em.create(WorkflowDefinition, {
-          workflowId: codeDef.workflowId,
-          workflowName: codeDef.workflowName,
-          description: codeDef.description,
-          version: codeDef.version,
-          definition: input.definition ?? codeDef.definition,
-          metadata: codeDef.metadata,
-          enabled: input.enabled ?? codeDef.enabled,
-          codeWorkflowId: codeDef.workflowId,
-          tenantId,
-          organizationId,
-          createdBy: auth.sub,
-          updatedBy: auth.sub,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        })
-
-        em.persist(override)
-        await em.flush()
-        savedOverride = override
-      }
-
-      try {
-        const eventBus = container.resolve('eventBus') as
-          | { emitEvent(event: string, payload: unknown, options?: unknown): Promise<void> }
-          | undefined
-        if (eventBus && typeof eventBus.emitEvent === 'function') {
-          await eventBus.emitEvent(
-            'workflows.definition.customized',
-            {
-              id: savedOverride.id,
-              workflowId: savedOverride.workflowId,
-              codeWorkflowId: savedOverride.codeWorkflowId ?? null,
-              tenantId: savedOverride.tenantId,
-              organizationId: savedOverride.organizationId,
-              userId: auth.sub ?? null,
-            },
-            { tenantId: savedOverride.tenantId, organizationId: savedOverride.organizationId, persistent: true },
-          )
-        }
-      } catch (eventError) {
-        logger.error('Failed to emit workflows.definition.customized event', { err: eventError })
-      }
-
-      if (guardResult?.shouldRunAfterSuccess) {
-        await runCrudMutationGuardAfterSuccess(container, {
-          tenantId: tenantId ?? '',
-          organizationId: organizationId ?? null,
-          userId: auth.sub ?? '',
-          resourceKind: 'workflows.definition',
-          resourceId: String(savedOverride.id),
-          operation: 'update',
-          requestMethod: 'PUT',
-          requestHeaders: request.headers,
-          metadata: guardResult.metadata,
-        })
-      }
-
-      const overrideWarnings = await collectAgentInvokeGrantWarnings(container, {
-        definition: savedOverride.definition,
-        grantedFeatures: savedOverride.grantedFeatures,
-      })
-
-      return NextResponse.json({
-        data: serializeWorkflowDefinition(savedOverride),
-        message: 'Workflow definition customized successfully',
-        ...(overrideWarnings.length ? { warnings: overrideWarnings } : {}),
-      })
-    }
 
     if (!tenantId || !organizationId) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
@@ -352,7 +224,33 @@ export async function PUT(
       UPDATE_WORKFLOW_DEFINITION_COMMAND,
       { input: { id: params.id, changes: { ...input, ...guarded.modifiedPayload } }, ctx },
     )
-    await guarded.runAfterSuccess()
+    if (customized) {
+      try {
+        const eventBus = container.resolve('eventBus') as
+          | { emitEvent(event: string, payload: unknown, options?: unknown): Promise<void> }
+          | undefined
+        if (eventBus && typeof eventBus.emitEvent === 'function') {
+          await eventBus.emitEvent(
+            'workflows.definition.customized',
+            {
+              id: definition.id,
+              workflowId: definition.workflowId,
+              codeWorkflowId: definition.codeWorkflowId ?? null,
+              tenantId: definition.tenantId,
+              organizationId: definition.organizationId,
+              userId: auth.sub ?? null,
+            },
+            { tenantId: definition.tenantId, organizationId: definition.organizationId, persistent: true },
+          )
+        }
+      } catch (eventError) {
+        logger.error('Failed to emit workflows.definition.customized event', { err: eventError })
+        getTelemetryRuntime()?.reportError(eventError, { module: 'workflows', code: 'definition_customize_event_failed' })
+      }
+      await guarded.runAfterSuccess(definition.id)
+    } else {
+      await guarded.runAfterSuccess()
+    }
 
     const warnings = await collectAgentInvokeGrantWarnings(container, {
       definition: definition.definition,
@@ -361,7 +259,7 @@ export async function PUT(
 
     return NextResponse.json({
       data: serializeWorkflowDefinition(definition),
-      message: 'Workflow definition updated successfully',
+      message: customized ? 'Workflow definition customized successfully' : 'Workflow definition updated successfully',
       ...(warnings.length ? { warnings } : {}),
     })
   } catch (error) {

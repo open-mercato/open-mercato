@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
@@ -20,6 +20,7 @@ import { authorizeWorkflowGrantChange, normalizeGrantedFeatures, syncWorkflowDef
 import { parseDefinitionMutation } from '../lib/definition-mutation-validation'
 import { ACTIVE_WORKFLOW_INSTANCE_STATUSES, buildStructuralEditConflictBody, diffDefinitionStructure } from '../lib/definition-edit-safety'
 import { invalidateTriggerCache } from '../lib/event-trigger-service'
+import { getCodeWorkflow } from '../lib/code-registry'
 
 export const CREATE_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.create'
 export const UPDATE_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.update'
@@ -152,12 +153,80 @@ const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, Workflo
   buildLog: logDefinition,
 }
 
+async function writeCodeOverride(
+  trx: EntityManager,
+  workflowId: string,
+  input: UpdateWorkflowDefinitionApiInput,
+  scope: DefinitionScope,
+  userId: string,
+  ctx: CommandRuntimeContext,
+) {
+  const codeDefinition = getCodeWorkflow(workflowId)
+  if (!codeDefinition) throw new CrudHttpError(404, { error: 'Workflow definition not found' })
+
+  const existing = await findOneWithDecryption(
+    trx,
+    WorkflowDefinition,
+    { workflowId, ...scope },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { version: 'DESC' } },
+    scope,
+  )
+  if (existing) {
+    await enforceCommandOptimisticLockWithGuards(ctx.container, {
+      resourceKind,
+      resourceId: existing.id,
+      current: existing.updatedAt,
+      request: ctx.request,
+    })
+  }
+
+  const now = new Date()
+  const changes = {
+    codeWorkflowId: workflowId,
+    workflowName: codeDefinition.workflowName,
+    description: codeDefinition.description,
+    version: codeDefinition.version,
+    definition: input.definition ?? (codeDefinition.definition as WorkflowDefinition['definition']),
+    metadata: codeDefinition.metadata ?? null,
+    enabled: input.enabled ?? codeDefinition.enabled,
+    updatedBy: userId,
+    updatedAt: now,
+    deletedAt: null,
+  }
+  const override = existing ? Object.assign(existing, changes) : trx.create(WorkflowDefinition, {
+    workflowId,
+    ...scope,
+    ...changes,
+    createdBy: userId,
+    createdAt: now,
+  })
+
+  await trx.persist(override).flush()
+  return override
+}
+
 const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDefinition> = {
   id: UPDATE_WORKFLOW_DEFINITION_COMMAND,
   async execute({ id: rawId, changes }, ctx) {
     const id = definitionIdSchema.parse(rawId)
     const input = await parseDefinitionMutation(updateWorkflowDefinitionInputCheckedSchema, changes)
     const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.edit')
+    if (id.startsWith('code:')) {
+      try {
+        const override = await runDefinitionTransaction(ctx, em, async (trx) => {
+          await ctx.beforeTransactionalWrite?.(trx, { id, changes: input })
+          return writeCodeOverride(trx, id.slice('code:'.length), input, scope, userId, ctx)
+        })
+        invalidateTriggerCache(scope.tenantId, scope.organizationId)
+        return override
+      } catch (error) {
+        if (error instanceof UniqueConstraintViolationException) {
+          throw new CrudHttpError(409, { error: 'Workflow definition already exists' })
+        }
+        throw error
+      }
+    }
+
     const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
       await ctx.beforeTransactionalWrite?.(trx, { id, changes: input })
       const record = await findDefinitionForWrite(trx, id, scope, ctx)
