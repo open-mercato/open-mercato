@@ -260,11 +260,16 @@ describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no 
       firstName: 'Delta', lastName: 'Legacy', displayName: 'Delta Legacy', primaryEmail: 'delta@example.com', cf_protected: 'legacy secret',
     })
     const controlId = await createPerson({
-      firstName: 'Echo', lastName: 'Control', displayName: 'Echo Control', primaryEmail: 'echo@example.com',
+      firstName: 'Echo', lastName: 'Control', displayName: 'Echo Control', primaryEmail: 'echo@example.com', cf_protected: 'control secret',
     })
     await startAppProcess()
     expect(await readPersonDetail(controlId)).toMatchObject({ displayName: 'Echo Control' })
-    await PUT(request('PUT', { id: controlId, displayName: 'Echo Control Vault' }))
+    await PUT(request('PUT', {
+      id: controlId,
+      displayName: 'Echo Control Vault',
+      firstName: 'Echo Vault',
+      cf_protected: 'control secret vault',
+    }))
 
     vault?.setMode('hang')
     const duringOutage = await startAppProcess()
