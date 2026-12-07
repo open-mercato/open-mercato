@@ -11,7 +11,7 @@ import { checkRateLimit, rateLimitErrorSchema } from '@open-mercato/shared/lib/r
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { portalQuoteIdParamsSchema } from '../../../../../data/validators'
-import { quoteViewCrudErrorJson } from '../../../../../lib/quoteViewRoutes'
+import { quoteViewCrudErrorJson, quoteViewEncryptionUnavailableResponse } from '../../../../../lib/quoteViewRoutes'
 import { acceptSentQuote, finishQuoteAcceptance } from '../../../../../lib/quoteAcceptance'
 import {
   PORTAL_QUOTES_ACCEPT_FEATURE,
@@ -78,6 +78,8 @@ export async function POST(req: Request, routeContext?: PortalQuoteRouteContext)
     })
     return NextResponse.json({ orderId, orderNumber }, { headers: NO_STORE_HEADERS })
   } catch (err) {
+    const unavailable = quoteViewEncryptionUnavailableResponse(err, translate, 'sales.portal_quotes_accept_encryption_unavailable')
+    if (unavailable) return unavailable
     if (isCrudHttpError(err)) return quoteViewCrudErrorJson(err, translate)
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

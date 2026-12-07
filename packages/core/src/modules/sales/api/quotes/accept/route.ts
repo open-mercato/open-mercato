@@ -5,6 +5,8 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -81,6 +83,9 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ orderId, orderNumber })
   } catch (err) {
+    if (isEncryptionUnavailableError(err)) {
+      getTelemetryRuntime()?.reportError(err, { module: 'sales', code: 'sales.quotes_accept_encryption_unavailable' })
+    }
     if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

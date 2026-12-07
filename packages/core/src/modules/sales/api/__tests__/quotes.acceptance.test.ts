@@ -3,6 +3,7 @@ import { POST as sendQuote } from '@open-mercato/core/modules/sales/api/quotes/s
 import { GET as getPublicQuote } from '@open-mercato/core/modules/sales/api/quotes/public/[token]/route'
 import { POST as acceptQuote } from '@open-mercato/core/modules/sales/api/quotes/accept/route'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { SalesOrder, SalesQuote, SalesSettings } from '@open-mercato/core/modules/sales/data/entities'
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
@@ -618,6 +619,14 @@ describe('quote send + accept flow', () => {
       'sales.quotes.convert_to_order',
       expect.objectContaining({ input: { quoteId: quote.id, acceptance: { via: 'public_link' } } })
     )
+  })
+
+  test('accept passes an encryption outage through as a retryable 503', async () => {
+    mockEm.findOne.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+    const res = await acceptQuote(makeAcceptRequest({ token: '00000000-0000-4000-8000-000000000000' }))
+    expect(res.status).toBe(503)
+    expect(res.headers.get('Retry-After')).toBe('30')
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
 
   test('accept rejects cross-site browser POSTs', async () => {
