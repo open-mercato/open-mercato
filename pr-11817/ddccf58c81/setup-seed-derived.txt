@@ -1,0 +1,11 @@
+# seed derived-only rows for C, D (env-key profile: no VAULT_ADDR, fallback key set) 2026-12-07T07:04:14Z
+login c HTTP 200
+login d HTTP 200
+HTTP 201 retry-after=none time=0.126496s  [POST /api/customers/people as c at 07:04:15]
+{"id":"94ffba4e-dce9-41c9-b3ea-71e113280ff3","personId":"b8d534a0-7a40-4bac-93e4-791857666bd7"}
+HTTP 201 retry-after=none time=0.065344s  [POST /api/customers/people as d at 07:04:15]
+{"id":"5e12e4f0-15dd-45f2-9224-8ada620539b1","personId":"f538d0d2-4995-4503-baf1-4d7a11e6eeb9"}
+## which key opens each seeded row
+{"tenant_id":"3a3a3cb7-096e-4c41-a949-cde177a46246","vaultKeyExists":false,"id":{"stored":"PLAINTEXT_OR_NON_ENVELOPE","value":"94ffba4e-dce9-41c9-b3ea-71e113280ff3"},"display_name":{"stored":"ENVELOPE","opensWith":"derived","value":"Cora Cold","ciphertextPrefix":"rv8Ex1wsULjyQKtH"},"primary_email":{"stored":"ENVELOPE","opensWith":"derived","value":"cora.cold@qa.local","ciphertextPrefix":"HNL4a7SeUH5lFup+"}}
+{"tenant_id":"1ec3d7cd-c693-4ff5-8090-118a175640c2","vaultKeyExists":false,"id":{"stored":"PLAINTEXT_OR_NON_ENVELOPE","value":"5e12e4f0-15dd-45f2-9224-8ada620539b1"},"display_name":{"stored":"ENVELOPE","opensWith":"derived","value":"Dan Derived","ciphertextPrefix":"D7O05WEg2DmUg3QK"},"primary_email":{"stored":"ENVELOPE","opensWith":"derived","value":"dan.derived@qa.local","ciphertextPrefix":"8v9PtQ2bCXwJbbln"}}
+## Vault keys: ["tenant_key_f5667e09-a674-42c7-bc70-642c9c99d44d"]
