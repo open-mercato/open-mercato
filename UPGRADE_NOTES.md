@@ -1,5 +1,14 @@
 # Upgrade Notes
 
+## Encryption compatibility check: five-minute, configurable time budget (#11815)
+
+No database migration.
+
+- The check that runs before init, migrations and the role ACL sync no longer stops a query after 10 seconds (client 15 s, whole check 60 s). One budget of five minutes now applies, so large databases can start.
+- New optional `OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS` (milliseconds, 1000-3600000). An invalid value blocks setup with exit status 78.
+- **Behaviour change.** A genuinely stuck check (for example a held table lock) now reports after about five minutes instead of 10 seconds.
+- What the check verifies is unchanged. Existing standalone apps pick it up by refreshing `scripts/dev-encryption-preflight.mjs` (dev and setup) and rebuilding their image; copy the new line into custom Compose environment blocks to override it.
+
 ## Integration credentials that cannot be read: status fields, error code and replacement rule (#11585)
 
 No database migration.
