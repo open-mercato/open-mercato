@@ -27,6 +27,7 @@ import {
   MessageDetailObjectsSection,
 } from './message-detail/detail-panels'
 import type { MessageDetailDeletion } from './message-detail/types'
+import { parseObjectActionId } from './message-detail/utils'
 import { useMessageDetails } from './message-detail/hooks/useMessageDetails'
 
 function MessageConversationDetailItem({
@@ -75,6 +76,8 @@ function MessageConversationDetailItem({
   const ActionsComponent = state.actionsComponentKey
     ? messageUiRegistry.actionsComponents[state.actionsComponentKey] ?? null
     : null
+  const pendingAction = state.pendingActionConfirmation
+  const showActionConfirmation = pendingAction && (canExecuteActions || parseObjectActionId(pendingAction.action.id))
 
   return (
     <section className="py-3">
@@ -131,7 +134,6 @@ function MessageConversationDetailItem({
 
         <MessageDetailObjectsSection
           detail={state.detail}
-          canExecuteActions={canExecuteActions}
           objectActionsByObjectId={state.objectActionsByObjectId}
           onExecuteAction={state.handleExecuteAction}
         />
@@ -152,7 +154,7 @@ function MessageConversationDetailItem({
       />
 
       <MessageDetailDialogs
-        pendingActionConfirmation={canExecuteActions ? state.pendingActionConfirmation : null}
+        pendingActionConfirmation={showActionConfirmation ? pendingAction : null}
         setPendingActionConfirmation={state.setPendingActionConfirmation}
         executingActionId={state.executingActionId}
         handleConfirmPendingAction={state.handleConfirmPendingAction}
