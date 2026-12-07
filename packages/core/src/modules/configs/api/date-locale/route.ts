@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { format as formatDateFns } from 'date-fns/format'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -52,9 +52,11 @@ const responseSchema = z.object({
   updatedAt: z.string().nullable(),
 })
 
+type HandlerContext = { auth: AuthContext }
+
 type RouteContext = {
   container: Awaited<ReturnType<typeof createRequestContainer>>
-  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+  auth: NonNullable<AuthContext>
   tenantId: string
   organizationId: string | null
   actorId: string
@@ -62,13 +64,12 @@ type RouteContext = {
   translate: Awaited<ReturnType<typeof resolveTranslations>>['translate']
 }
 
-async function resolveRouteContext(req: Request): Promise<RouteContext> {
-  const container = await createRequestContainer()
-  const auth = await getAuthFromRequest(req)
+async function resolveRouteContext(auth: AuthContext): Promise<RouteContext> {
   const { translate } = await resolveTranslations()
   if (!auth || !auth.tenantId) {
     throw new CrudHttpError(401, { error: translate('configs.errors.unauthorized', 'Unauthorized') })
   }
+  const container = await createRequestContainer()
   const principal = typeof auth.sub === 'string' && auth.sub.trim().length > 0 ? auth.sub : null
   const userId = !auth.isApiKey ? principal : null
   // Mutation guards resolve features for the canonical RBAC principal: `api_key:<id>` for an API
@@ -112,18 +113,18 @@ function assertPatternsRender(settings: NormalizedDateLocaleSettingsRecord, tran
   }
 }
 
-async function GET(req: Request) {
+async function GET(_req: Request, handlerContext: HandlerContext) {
   try {
-    const context = await resolveRouteContext(req)
+    const context = await resolveRouteContext(handlerContext?.auth ?? null)
     return NextResponse.json(await buildResponse(context))
   } catch (err) {
     return await errorResponse(err, 'GET')
   }
 }
 
-async function PUT(req: Request) {
+async function PUT(req: Request, handlerContext: HandlerContext) {
   try {
-    const context = await resolveRouteContext(req)
+    const context = await resolveRouteContext(handlerContext?.auth ?? null)
     const raw = await readJsonSafe<unknown>(req)
     const parsed = dateLocaleSettingsInputSchema.safeParse(raw)
     if (!parsed.success) return invalidSettingsResponse(parsed.error.issues, context.translate)

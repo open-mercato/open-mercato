@@ -28,14 +28,14 @@ const container = {
 
 let validationLocale: 'en' | 'pl' | undefined
 
-let authValue: Record<string, unknown> | null = { tenantId, sub: userId, orgId: organizationId }
+let authValue: AuthContext = { tenantId, sub: userId, orgId: organizationId }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: jest.fn(async () => authValue),
+  getAuthFromRequest: jest.fn(async () => null),
   getAuthFromCookies: jest.fn(async () => authValue),
 }))
 
@@ -51,6 +51,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportErrorMock(...args) }),
 }))
 
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { commandRegistry, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
@@ -59,6 +60,9 @@ import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translat
 import englishMessages from '../../../i18n/en.json'
 import polishMessages from '../../../i18n/pl.json'
 import { GET, PUT } from '../route'
+
+const get = (request: Request) => GET(request, { auth: authValue })
+const put = (request: Request) => PUT(request, { auth: authValue })
 
 const guardValidateMock = jest.fn()
 const guardAfterSuccessMock = jest.fn()
@@ -114,6 +118,10 @@ describe('configs date-locale route', () => {
     getGrantedFeaturesMock.mockResolvedValue([])
   })
 
+  afterEach(() => {
+    expect(getAuthFromRequest).not.toHaveBeenCalled()
+  })
+
   afterAll(() => {
     process.env = originalEnv
     registerMutationGuards([])
@@ -121,7 +129,7 @@ describe('configs date-locale route', () => {
 
   it('returns empty settings and env defaults when nothing is stored', async () => {
     process.env.OM_DEFAULT_TIMEZONE = 'UTC'
-    const response = await GET(new Request('http://localhost/api/configs/date-locale'))
+    const response = await get(new Request('http://localhost/api/configs/date-locale'))
     expect(response.status).toBe(200)
     const body = await response.json()
     expect(body.settings).toEqual({
@@ -144,7 +152,7 @@ describe('configs date-locale route', () => {
     getRecordMock.mockResolvedValue(storedRecord({ timeZone: 'Europe/Warsaw', dateFormat: 'dd.MM.yyyy' }))
     userTimeZoneLookupMock.mockResolvedValue('Asia/Tokyo')
 
-    const body = await (await GET(new Request('http://localhost/api/configs/date-locale'))).json()
+    const body = await (await get(new Request('http://localhost/api/configs/date-locale'))).json()
 
     expect(body.settings.timeZone).toBe('Europe/Warsaw')
     expect(body.effective.timeZone).toBe('Asia/Tokyo')
@@ -156,14 +164,14 @@ describe('configs date-locale route', () => {
 
   it('ignores the instance-level row so one tenant never inherits a global blob as its own', async () => {
     getRecordMock.mockResolvedValue({ ...storedRecord({ timeZone: 'Europe/Warsaw' }), source: 'instance' })
-    const body = await (await GET(new Request('http://localhost/api/configs/date-locale'))).json()
+    const body = await (await get(new Request('http://localhost/api/configs/date-locale'))).json()
     expect(body.settings.timeZone).toBeNull()
   })
 
   it('answers 500 and reports the error when the settings cannot be read', async () => {
     const failure = new Error('database unavailable')
     getRecordMock.mockRejectedValue(failure)
-    const response = await GET(new Request('http://localhost/api/configs/date-locale'))
+    const response = await get(new Request('http://localhost/api/configs/date-locale'))
     expect(response.status).toBe(500)
     expect(await response.json()).toEqual({ error: 'Internal error' })
     expect(reportErrorMock).toHaveBeenCalledWith(failure, { module: 'configs', code: 'configs.date_locale.unexpected' })
@@ -175,7 +183,7 @@ describe('configs date-locale route', () => {
   ] as const)('localizes date-locale field errors in %s', async (locale, error, form, firstDayOfWeek, dateFormat) => {
     validationLocale = locale
     for (const invalidWeekday of ['x', -1, 7]) {
-      const response = await PUT(makePut({ foo: 1, firstDayOfWeek: invalidWeekday, dateFormat: false }))
+      const response = await put(makePut({ foo: 1, firstDayOfWeek: invalidWeekday, dateFormat: false }))
 
       expect(response.status).toBe(400)
       expect(await response.json()).toEqual({ error, fieldErrors: { form, firstDayOfWeek, dateFormat } })
@@ -184,18 +192,18 @@ describe('configs date-locale route', () => {
   })
 
   it('does not report expected client errors', async () => {
-    await PUT(makePut({ timeZone: 'Mars/Olympus' }))
+    await put(makePut({ timeZone: 'Mars/Olympus' }))
     expect(reportErrorMock).not.toHaveBeenCalled()
   })
 
   it('rejects unauthenticated requests', async () => {
     authValue = null
-    const response = await GET(new Request('http://localhost/api/configs/date-locale'))
+    const response = await get(new Request('http://localhost/api/configs/date-locale'))
     expect(response.status).toBe(401)
   })
 
   it('normalizes and stores tenant-scoped settings through the registry guards and the update command', async () => {
-    const response = await PUT(makePut({ dateFormat: 'DD.MM.YYYY', timeZone: 'europe/warsaw', firstDayOfWeek: 1, locale: 'auto' }))
+    const response = await put(makePut({ dateFormat: 'DD.MM.YYYY', timeZone: 'europe/warsaw', firstDayOfWeek: 1, locale: 'auto' }))
 
     expect(response.status).toBe(200)
     expect(setValueMock).toHaveBeenCalledWith(
@@ -223,27 +231,30 @@ describe('configs date-locale route', () => {
     )
     expect(commandBusExecuteMock).toHaveBeenCalledWith(
       'configs.date_locale.update',
-      expect.objectContaining({ input: expect.objectContaining({ tenantId }) }),
+      expect.objectContaining({
+        input: expect.objectContaining({ tenantId }),
+        ctx: expect.objectContaining({ auth: authValue }),
+      }),
     )
     expect(guardAfterSuccessMock).toHaveBeenCalledWith(expect.objectContaining({ resourceKind: 'configs.date_locale' }))
   })
 
   it('stores the payload a registry guard rewrote, after validating it again', async () => {
     guardValidateMock.mockResolvedValue({ ok: true, modifiedPayload: { timeZone: 'asia/tokyo' } })
-    const response = await PUT(makePut({ timeZone: 'UTC' }))
+    const response = await put(makePut({ timeZone: 'UTC' }))
     expect(response.status).toBe(200)
     expect(setValueMock).toHaveBeenCalledWith('configs', 'date_locale', expect.objectContaining({ timeZone: 'Asia/Tokyo' }), { tenantId })
   })
 
   it('rejects a guard rewrite that no longer validates', async () => {
     guardValidateMock.mockResolvedValue({ ok: true, modifiedPayload: { dateFormat: 'dd<MM' } })
-    const response = await PUT(makePut({ timeZone: 'UTC' }))
+    const response = await put(makePut({ timeZone: 'UTC' }))
     expect(response.status).toBe(400)
     expect(setValueMock).not.toHaveBeenCalled()
   })
 
   it('returns field errors for an invalid zone or pattern and does not write', async () => {
-    const response = await PUT(makePut({ timeZone: 'Mars/Olympus', dateFormat: 'dd<MM' }))
+    const response = await put(makePut({ timeZone: 'Mars/Olympus', dateFormat: 'dd<MM' }))
     expect(response.status).toBe(400)
     const body = await response.json()
     expect(Object.keys(body.fieldErrors)).toEqual(expect.arrayContaining(['timeZone', 'dateFormat']))
@@ -253,7 +264,7 @@ describe('configs date-locale route', () => {
   it.each([undefined, 'plain text', '{"timeZone":', 'timeZone=UTC', 'null'])(
     'rejects a non-object request body (%s) without updating settings',
     async (body) => {
-      const response = await PUT(new Request('http://localhost/api/configs/date-locale', {
+      const response = await put(new Request('http://localhost/api/configs/date-locale', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body,
@@ -270,7 +281,7 @@ describe('configs date-locale route', () => {
   )
 
   it('accepts an explicit empty object as a reset', async () => {
-    const response = await PUT(makePut({}))
+    const response = await put(makePut({}))
 
     expect(response.status).toBe(200)
     expect(setValueMock).toHaveBeenCalledWith('configs', 'date_locale', {
@@ -284,14 +295,14 @@ describe('configs date-locale route', () => {
   })
 
   it('rejects unknown fields', async () => {
-    const response = await PUT(makePut({ currency: 'EUR' }))
+    const response = await put(makePut({ currency: 'EUR' }))
     expect(response.status).toBe(400)
     expect(setValueMock).not.toHaveBeenCalled()
   })
 
   it('returns 409 when the settings changed since they were loaded', async () => {
     getRecordMock.mockResolvedValue(storedRecord({ timeZone: 'UTC' }, '2026-11-02T09:00:00.000Z'))
-    const response = await PUT(
+    const response = await put(
       makePut({ timeZone: 'Europe/Warsaw' }, { 'x-om-ext-optimistic-lock-expected-updated-at': '2026-11-01T10:00:00.000Z' }),
     )
     expect(response.status).toBe(409)
@@ -300,7 +311,7 @@ describe('configs date-locale route', () => {
 
   it('stops when a registered mutation guard blocks the write', async () => {
     guardValidateMock.mockResolvedValue({ ok: false, status: 423, body: { error: 'Locked' } })
-    const response = await PUT(makePut({ timeZone: 'UTC' }))
+    const response = await put(makePut({ timeZone: 'UTC' }))
     expect(response.status).toBe(423)
     expect(await response.json()).toEqual({ error: 'Locked' })
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
@@ -312,7 +323,7 @@ describe('configs date-locale route', () => {
     commandBusExecuteMock.mockRejectedValue(
       new CommandInterceptorError('Blocked', { status: 422, body: { error: 'Settings are frozen' } }),
     )
-    const response = await PUT(makePut({ timeZone: 'UTC' }))
+    const response = await put(makePut({ timeZone: 'UTC' }))
     expect(response.status).toBe(422)
     expect(await response.json()).toEqual({ error: 'Settings are frozen' })
     expect(guardAfterSuccessMock).not.toHaveBeenCalled()
@@ -336,11 +347,19 @@ describe('configs date-locale route', () => {
       gatedGuardValidateMock.mockResolvedValue({ ok: false, status: 423, body: { error: 'Locked by policy' } })
     })
 
+    it('reads tenant settings without looking up the key owner’s personal time zone', async () => {
+      const response = await get(new Request('http://localhost/api/configs/date-locale'))
+
+      expect(response.status).toBe(200)
+      expect(getRecordMock).toHaveBeenCalledWith('configs', 'date_locale', { tenantId })
+      expect(userTimeZoneLookupMock).not.toHaveBeenCalled()
+    })
+
     it('evaluates mutation guards as the key principal, not its owner', async () => {
       getGrantedFeaturesMock.mockImplementation(async (principal: string) =>
         principal === `api_key:${keyId}` ? ['policy.date_locale.lock'] : [],
       )
-      const response = await PUT(makePut({ timeZone: 'UTC' }))
+      const response = await put(makePut({ timeZone: 'UTC' }))
 
       expect(getGrantedFeaturesMock).toHaveBeenCalledWith(`api_key:${keyId}`, { tenantId, organizationId })
       expect(getGrantedFeaturesMock).not.toHaveBeenCalledWith(ownerId, expect.anything())
@@ -355,7 +374,7 @@ describe('configs date-locale route', () => {
       getGrantedFeaturesMock.mockImplementation(async (principal: string) =>
         principal === ownerId ? ['policy.date_locale.lock'] : [],
       )
-      const response = await PUT(makePut({ timeZone: 'UTC' }))
+      const response = await put(makePut({ timeZone: 'UTC' }))
 
       expect(response.status).toBe(200)
       expect(gatedGuardValidateMock).not.toHaveBeenCalled()
