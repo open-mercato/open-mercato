@@ -30,35 +30,12 @@ with defaults(slug, name, description, is_default, customer_assignable, is_porta
         and existing.slug in (defaults.slug, defaults.slug || ':' || org.id)
     )
   on conflict (tenant_id, slug) do nothing
-  returning id, tenant_id, organization_id, slug, is_default
-), inserted_acls as (
-  insert into customer_role_acls (role_id, tenant_id, features_json, is_portal_admin, created_at)
-  select role.id, role.tenant_id, defaults.features, defaults.is_portal_admin, now()
-  from inserted role
-  join defaults on role.slug = defaults.slug || ':' || role.organization_id
-  returning role_id
+  returning id, tenant_id, organization_id, slug
 )
-update customer_user_roles link
-set role_id = local_buyer.id
-from customer_users customer, customer_roles foreign_buyer, inserted local_buyer
-join inserted_acls acl on acl.role_id = local_buyer.id
-where link.user_id = customer.id and link.role_id = foreign_buyer.id
-  and link.deleted_at is null and customer.deleted_at is null
-  and customer.tenant_id = local_buyer.tenant_id
-  and customer.organization_id = local_buyer.organization_id
-  and local_buyer.is_default and local_buyer.slug = 'buyer:' || customer.organization_id
-  and foreign_buyer.tenant_id = customer.tenant_id
-  and foreign_buyer.organization_id <> customer.organization_id
-  and foreign_buyer.slug = 'buyer' and foreign_buyer.is_system and foreign_buyer.is_default
-  and foreign_buyer.deleted_at is null
-  and not exists (
-    select 1 from customer_user_roles other_link
-    where other_link.user_id = customer.id and other_link.id <> link.id
-  )
-  and not exists (
-    select 1 from customer_user_acls user_acl
-    where user_acl.user_id = customer.id and user_acl.tenant_id = customer.tenant_id
-  );
+insert into customer_role_acls (role_id, tenant_id, features_json, is_portal_admin, created_at)
+select role.id, role.tenant_id, defaults.features, defaults.is_portal_admin, now()
+from inserted role
+join defaults on role.slug = defaults.slug || ':' || role.organization_id;
 `;
 
 export class Migration20261207120000_customer_accounts extends Migration {

@@ -84,7 +84,7 @@ describeWithPostgres('default customer roles by organization', () => {
     })
   })
 
-  it('backfills missing roles, remaps a legacy buyer assignment and preserves local choices', async () => {
+  it('backfills missing roles while preserving existing assignments and ACLs', async () => {
     const { em, first, second } = await createOrganizations('Upgrade')
     const legacy = em.create(CustomerRole, {
       ...first, slug: 'buyer', name: 'Buyer', isDefault: true, isSystem: true,
@@ -117,22 +117,21 @@ describeWithPostgres('default customer roles by organization', () => {
     const roles = await em.find(CustomerRole, second)
     expect(roles.map((role) => role.name).sort()).toEqual(['Buyer', 'Edited viewer', 'Portal Admin'])
     const buyer = await em.findOneOrFail(CustomerRole, { ...second, isDefault: true })
-    expect(await em.findOneOrFail(CustomerUserRole, { user: customer.id, role: buyer.id })).toBeDefined()
+    expect(await em.findOneOrFail(CustomerUserRole, { user: customer.id, role: legacy.id })).toBeDefined()
+    expect(await em.count(CustomerUserRole, { user: customer.id, role: buyer.id })).toBe(0)
     expect(await em.findOneOrFail(CustomerRoleAcl, editedAcl.id)).toMatchObject({ featuresJson: ['portal.custom.view'] })
     expect(await em.findOneOrFail(CustomerRoleAcl, viewerAcl.id)).toMatchObject({ featuresJson: ['portal.custom.viewer'] })
 
     const rbac = new CustomerRbacService(em)
-    const loaded = await rbac.loadAcl(customer.id, second)
-    expect(loaded.isPortalAdmin).toBe(false)
-    expect(loaded.features).toContain('portal.orders.view')
-    expect(loaded.features).not.toContain('portal.custom.view')
-    expect(await rbac.loadAcl(customer.id, first)).toEqual({ features: [], isPortalAdmin: false })
+    expect(await rbac.loadAcl(customer.id, second)).toEqual({ features: [], isPortalAdmin: false })
     expect(await rbac.loadAcl(editedCustomer.id, second)).toEqual({
       features: ['portal.custom.viewer'],
       isPortalAdmin: false,
     })
 
     await syncDefaultCustomerRoleAcls(em, second.tenantId, modules)
-    expect((await rbac.loadAcl(customer.id, second)).features).toContain('portal.example.view')
+    const buyerAcl = await em.findOneOrFail(CustomerRoleAcl, { tenantId: second.tenantId, role: buyer.id })
+    expect(buyerAcl.featuresJson).toEqual(expect.arrayContaining(['portal.orders.view', 'portal.example.view']))
+    expect(await rbac.loadAcl(customer.id, second)).toEqual({ features: [], isPortalAdmin: false })
   })
 })
