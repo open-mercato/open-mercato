@@ -229,7 +229,7 @@ describeWithPostgres('staff login on a Vault-only instance during a Vault outage
     expect(response.status).toBe(200)
     const cookie = response.headers.getSetCookie().find((entry) => entry.startsWith('auth_token='))
     const claims = verifyJwt(decodeURIComponent(cookie!.split(';')[0].slice('auth_token='.length))) as AuthContext
-    expect(claims?.email).not.toBe(EMAIL)
+    expect(claims?.email).toBe(EMAIL)
 
     vault?.setMode('up')
     clearSharedKeyCaches()
