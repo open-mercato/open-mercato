@@ -54,7 +54,7 @@ export async function scopeStaffProjectWidget(
       continue
     }
     if (access.projectIds.length === 0) continue
-    const projectIds = `{${[...new Set(access.projectIds)].sort().join(',')}}`
+    const projectIds = `{${[...new Set(access.projectIds)].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)).join(',')}}`
     if (entityType === 'staff:staff_time_reports') {
       predicates.push(`(organization_id = ? AND EXISTS (
         SELECT 1 FROM staff_time_report_projects visible_project
