@@ -46,7 +46,7 @@ export function BackupHistoryTable({
         header: t('backups.ui.history.columns.started', 'Started'),
         cell: ({ row }) => (
           <div className="flex flex-col">
-            <span className="text-sm font-medium text-foreground">
+            <span className="whitespace-nowrap text-sm font-medium text-foreground">
               {formatUtcTimestamp(row.original.startedAt ?? row.original.createdAt)}
             </span>
             {row.original.label ? (
@@ -99,7 +99,7 @@ export function BackupHistoryTable({
         id: 'size',
         header: t('backups.ui.history.columns.size', 'Size'),
         cell: ({ row }) => (
-          <span className="text-sm text-foreground">{formatBytes(row.original.sizeBytes)}</span>
+          <span className="whitespace-nowrap text-sm text-foreground">{formatBytes(row.original.sizeBytes)}</span>
         ),
       },
       {
