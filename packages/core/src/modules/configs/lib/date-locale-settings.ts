@@ -20,7 +20,9 @@ export const DATE_LOCALE_CONFIG_NAME = 'date_locale'
 export function reportDateLocaleError(err: unknown, code: string): void {
   try {
     getTelemetryRuntime()?.reportError(err, { module: 'configs', code })
-  } catch {}
+  } catch {
+    logger.warn('Date/locale error reporting failed', { code })
+  }
 }
 
 type Resolver = { resolve: <T = unknown>(name: string) => T; hasRegistration?: (name: string) => boolean }

@@ -1,6 +1,7 @@
 const getRecordMock = jest.fn()
 const lookupMock = jest.fn()
 const reportErrorMock = jest.fn()
+const warnMock = jest.fn()
 
 const container = {
   hasRegistration: jest.fn((name: string) => name === 'userTimeZoneLookup'),
@@ -11,6 +12,14 @@ const container = {
   }),
 }
 
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({
+    child: () => ({
+      warn: (...args: unknown[]) => warnMock(...args),
+    }),
+  }),
+}))
+
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportErrorMock(...args) }),
 }))
@@ -18,6 +27,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 import { getCurrentCacheTenant } from '@open-mercato/cache'
 import {
   normalizeStoredDateLocaleSettings,
+  reportDateLocaleError,
   resolveDateLocaleSettingsForScopeWithReporting,
 } from '../date-locale-settings'
 
@@ -104,6 +114,24 @@ describe('resolveDateLocaleSettingsForScopeWithReporting', () => {
     getRecordMock.mockRejectedValue(failure)
     await expect(resolveDateLocaleSettingsForScopeWithReporting(container, { tenantId })).rejects.toBe(failure)
     expect(reportErrorMock).toHaveBeenCalledWith(failure, { module: 'configs', code: 'configs.date_locale.scope_resolve_failed' })
+  })
+})
+
+describe('reportDateLocaleError', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('degrades to a safe warning without throwing when telemetry reporting fails', () => {
+    reportErrorMock.mockImplementation(() => {
+      throw new Error('telemetry sink offline')
+    })
+
+    expect(() => reportDateLocaleError(new Error('secret payload'), 'configs.date_locale.scope_resolve_failed')).not.toThrow()
+    expect(reportErrorMock).toHaveBeenCalledTimes(1)
+    expect(warnMock).toHaveBeenCalledWith('Date/locale error reporting failed', {
+      code: 'configs.date_locale.scope_resolve_failed',
+    })
   })
 })
 
