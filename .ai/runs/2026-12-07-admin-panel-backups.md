@@ -41,7 +41,7 @@ Deliver the Enterprise-only instance-level **Backups** admin panel (`Settings â†
 
 ### Phase 3: Verify & resume
 
-- [ ] 3.1 Verify worker (offline verifyBackup) and verify/resume API endpoints with unit tests
+- [x] 3.1 Verify worker (offline verifyBackup) and verify/resume API endpoints with unit tests â€” b26c5aa82d
 
 ### Phase 4: UI, docs, tests & verification
 
