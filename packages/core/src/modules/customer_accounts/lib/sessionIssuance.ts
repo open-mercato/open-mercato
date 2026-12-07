@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
@@ -28,6 +29,7 @@ export type IssueCustomerSessionResponseInput = {
   services?: CustomerSessionIssuanceServices
   status?: number
   emailVerified?: boolean
+  fallbackEmail?: string
   emitLoginSuccess?: boolean
   onEventError?: (error: unknown) => void
   onSessionCreated?: (session: IssuedCustomerSession) => Promise<void>
@@ -62,10 +64,15 @@ export async function issueCustomerSessionResponse(input: IssueCustomerSessionRe
     await input.onSessionCreated({ ...session, resolvedFeatures })
   }
 
+  const presentedEmail = isEncryptedPayloadShape(user.email)
+    ? (input.fallbackEmail ?? user.email)
+    : user.email
+  const presentedDisplayName = isEncryptedPayloadShape(user.displayName) ? '' : user.displayName
+
   if (input.emitLoginSuccess !== false) {
     await emitCustomerAccountsEvent('customer_accounts.login.success', {
       id: user.id,
-      email: user.email,
+      email: presentedEmail,
       tenantId,
       organizationId: user.organizationId,
     }).catch((error: unknown) => input.onEventError?.(error))
@@ -75,8 +82,8 @@ export async function issueCustomerSessionResponse(input: IssueCustomerSessionRe
     ok: true,
     user: {
       id: user.id,
-      email: user.email,
-      displayName: user.displayName,
+      email: presentedEmail,
+      displayName: presentedDisplayName,
       emailVerified: input.emailVerified ?? !!user.emailVerifiedAt,
     },
     resolvedFeatures,

@@ -65,6 +65,7 @@ export async function findSidebarPreference(
  * layer underneath it, because `applySidebarPreference` overwrites `hidden` rather than merging.
  * Migration: `(await findSidebarPreference(em, scope)) ?? normalizeSidebarSettings(null)`
  * reproduces this exact return value if you genuinely want the defaults.
+ * earliest-removal=0.9.0
  */
 export async function loadSidebarPreference(
   em: EntityManager,

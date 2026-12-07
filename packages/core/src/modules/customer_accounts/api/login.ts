@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { getPasswordHasher, isPasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordHasher'
-import { passwordHasherBusyResponse } from '@open-mercato/core/modules/auth/api/routeError'
+import { handleAuthRouteError, passwordHasherBusyResponse } from '@open-mercato/core/modules/auth/api/routeError'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { loginSchema, mfaRequiredResponseSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
@@ -40,6 +41,13 @@ export async function POST(req: Request) {
     if (isPasswordHasherBusyError(error)) {
       const { translate } = await resolveTranslations()
       return passwordHasherBusyResponse(translate('auth.login.errors.invalidCredentials', 'Invalid email or password'))
+    }
+    if (isEncryptionUnavailableError(error)) {
+      const { translate } = await resolveTranslations()
+      return handleAuthRouteError(error, {
+        scope: 'customer_accounts.login',
+        message: translate('auth.login.errors.generic', 'An error occurred. Please try again.'),
+      })
     }
     throw error
   }
@@ -164,6 +172,7 @@ async function handlePortalLoginRequest(req: Request) {
         user,
         tenantId,
         container: tenantContainer,
+        fallbackEmail: email,
         onEventError: reportLoginEventError,
       })
     } finally {
@@ -204,6 +213,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Invalid credentials', schema: errorSchema },
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
     { status: 429, description: 'Too many login attempts', schema: rateLimitErrorSchema },
+    { status: 500, description: 'The tenant encryption key is unavailable; generic error without a code', schema: errorSchema },
     { status: 503, description: 'Password hashing capacity temporarily exhausted (retry after the Retry-After interval), or the second-factor check is unavailable', schema: errorSchema },
   ],
 }
