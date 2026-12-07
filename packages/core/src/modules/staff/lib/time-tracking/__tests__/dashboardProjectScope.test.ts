@@ -1,0 +1,78 @@
+import { asValue, createContainer } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { scopeStaffProjectWidget } from '../dashboardProjectScope'
+import { resolveStaffProjectAccess } from '../listProjectAccess'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
+jest.mock('../listProjectAccess', () => ({ resolveStaffProjectAccess: jest.fn() }))
+
+const resolveProjectAccess = jest.mocked(resolveStaffProjectAccess)
+const loadRows = jest.mocked(findWithDecryption)
+const tenantId = 'tenant'
+const organizationId = 'organization'
+const otherOrganizationId = 'another-organization'
+const userId = 'user'
+
+function context(organizationIds = [organizationId]) {
+  const rbacService = {
+    userHasAllFeatures: jest.fn(async () => true),
+    getGrantedFeatures: jest.fn(async () => []),
+  }
+  return {
+    userId, tenantId, organizationId, organizationIds,
+    em: {} as EntityManager,
+    container: createContainer().register('rbacService', asValue(rbacService)),
+  }
+}
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  resolveProjectAccess.mockResolvedValue({ canManageAll: false, projectIds: ['visible-project'], staffMemberId: 'member' })
+})
+
+it.each([
+  ['staff:staff_time_projects', 'id'],
+  ['staff:staff_time_tasks', 'timeProjectId'],
+])('conjoins the project scope with existing filters for %s', async (entityType, field) => {
+  const filters = [{ field, operator: 'eq', value: 'another-project' }]
+  await expect(scopeStaffProjectWidget({ entityType, filters }, context())).resolves.toEqual({
+    ok: true,
+    metadata: { [ANALYTICS_WIDGET_SCOPE_FILTER]: { field, operator: 'in', value: ['visible-project'] } },
+  })
+})
+
+it('filters mixed-project reports before aggregation', async () => {
+  loadRows.mockResolvedValueOnce([{ reportId: 'visible-report' }, { reportId: 'mixed-report' }] as never)
+  loadRows.mockResolvedValueOnce([
+    { reportId: 'visible-report', timeProjectId: 'visible-project' },
+    { reportId: 'mixed-report', timeProjectId: 'visible-project' },
+    { reportId: 'mixed-report', timeProjectId: 'unavailable-project' },
+  ] as never)
+  const entityType = 'staff:staff_time_reports'
+  await expect(scopeStaffProjectWidget({ entityType }, context())).resolves.toEqual({
+    ok: true,
+    metadata: { [ANALYTICS_WIDGET_SCOPE_FILTER]: { field: 'id', operator: 'in', value: ['visible-report'] } },
+  })
+})
+
+it('does not widen the second organization when the actor manages only the first', async () => {
+  resolveProjectAccess.mockResolvedValueOnce({ canManageAll: true, projectIds: [], staffMemberId: null })
+  loadRows.mockResolvedValueOnce([{ id: 'manager-project' }] as never)
+  const entityType = 'staff:staff_time_projects'
+  await expect(scopeStaffProjectWidget({ entityType }, context([organizationId, otherOrganizationId]))).resolves.toEqual({
+    ok: true,
+    metadata: { [ANALYTICS_WIDGET_SCOPE_FILTER]: { field: 'id', operator: 'in', value: ['manager-project', 'visible-project'] } },
+  })
+  expect(resolveProjectAccess).toHaveBeenNthCalledWith(2, expect.anything(), userId, tenantId, otherOrganizationId)
+})
+
+it('adds an empty scope when a caller has no project memberships', async () => {
+  resolveProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [], staffMemberId: null })
+  const entityType = 'staff:staff_time_projects'
+  await expect(scopeStaffProjectWidget({ entityType }, context())).resolves.toEqual({
+    ok: true,
+    metadata: { [ANALYTICS_WIDGET_SCOPE_FILTER]: { field: 'id', operator: 'in', value: [] } },
+  })
+})

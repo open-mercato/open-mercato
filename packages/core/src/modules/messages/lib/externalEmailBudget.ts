@@ -4,6 +4,7 @@ import { sql } from 'kysely'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { ExternalEmailBudgetScope } from '@open-mercato/core/helpers/email/externalEmailBudget'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { withAdvisoryXactLock, AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
@@ -35,11 +36,6 @@ const dailyRecipientLimitSchema = z.number().int().min(0).max(100000)
 
 type ResolvableContainer = {
   resolve<T>(name: string): T
-}
-
-type ExternalEmailBudgetScope = {
-  tenantId: string
-  userId: string
 }
 
 type ExternalEmailBudgetOptions = {

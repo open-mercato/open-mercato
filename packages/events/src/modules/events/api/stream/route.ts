@@ -12,7 +12,7 @@ import { resolveRequestContext } from '@open-mercato/shared/lib/api/context'
 import type { OrganizationScopeService } from '@open-mercato/shared/lib/auth/principal-service'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveSseConnectionBounds } from '@open-mercato/shared/lib/sse/connectionBounds'
-import { isBroadcastEvent } from '@open-mercato/shared/modules/events'
+import { getDeclaredEvent } from '@open-mercato/shared/modules/events'
 import {
   CROSS_PROCESS_EVENT_INSTANCE_ID,
   registerCrossProcessEventListener,
@@ -222,10 +222,16 @@ async function broadcastEventToConnections(
 ): Promise<void> {
   if (!eventName || connections.size === 0) return
 
-  if (!isBroadcastEvent(eventName)) return
+  const definition = getDeclaredEvent(eventName)
+  if (!definition?.clientBroadcast) return
 
-  const data = payload ?? {}
-  const audience = normalizeAudience(data, options)
+  const source = payload ?? {}
+  const audience = normalizeAudience(source, options)
+  const data = definition.clientPayloadFields
+    ? Object.fromEntries(definition.clientPayloadFields
+      .filter((field) => Object.hasOwn(source, field))
+      .map((field) => [field, source[field]]))
+    : source
 
   const organizationId = audience.organizationScopes[0] ?? ''
   let ssePayload = buildSsePayload(eventName, data, organizationId)

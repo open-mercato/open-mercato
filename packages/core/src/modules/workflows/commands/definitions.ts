@@ -16,9 +16,9 @@ import {
   type CreateWorkflowDefinitionApiInput,
   type UpdateWorkflowDefinitionApiInput,
 } from '../data/validators'
-import { authorizeWorkflowGrantChange, normalizeGrantedFeatures, syncWorkflowDefinitionPrincipal } from '../lib/definition-grant'
-import { parseDefinitionMutation } from '../lib/definition-mutation-validation'
-import { ACTIVE_WORKFLOW_INSTANCE_STATUSES, buildStructuralEditConflictBody, diffDefinitionStructure } from '../lib/definition-edit-safety'
+import { authorizeWorkflowDefinitionEdit, authorizeWorkflowGrantChange, normalizeGrantedFeatures, syncWorkflowDefinitionPrincipal } from '../lib/definition-grant'
+import { assertNoRecursiveSubWorkflow, parseDefinitionMutation } from '../lib/definition-mutation-validation'
+import { ACTIVE_WORKFLOW_INSTANCE_STATUSES, buildStructuralEditConflictBody, changesWorkflowExecution, diffDefinitionStructure } from '../lib/definition-edit-safety'
 import { invalidateTriggerCache } from '../lib/event-trigger-service'
 
 export const CREATE_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.create'
@@ -104,6 +104,7 @@ const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, Workflo
   id: CREATE_WORKFLOW_DEFINITION_COMMAND,
   async execute(rawInput, ctx) {
     const input = await parseDefinitionMutation(createWorkflowDefinitionInputCheckedSchema, rawInput)
+    await assertNoRecursiveSubWorkflow(input.definition, input.workflowId)
     const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.create')
     const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
       await ctx.beforeTransactionalWrite?.(trx, input)
@@ -163,6 +164,7 @@ const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDef
       const record = await findDefinitionForWrite(trx, id, scope, ctx)
 
       if (input.definition !== undefined) {
+        await assertNoRecursiveSubWorkflow(input.definition, record.workflowId)
         const structuralChanges = diffDefinitionStructure(record.definition, input.definition)
         if (structuralChanges.length) {
           const activeInstanceCount = await trx.count(WorkflowInstance, {
@@ -182,12 +184,19 @@ const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDef
       }
 
       const previousGrant = normalizeGrantedFeatures(record.grantedFeatures)
+      const requestedGrant = input.grantedFeatures === undefined
+        ? previousGrant
+        : normalizeGrantedFeatures(input.grantedFeatures)
+      const executionChanged = (input.definition !== undefined && changesWorkflowExecution(record.definition, input.definition))
+        || (input.enabled === true && !record.enabled)
+        || (input.version !== undefined && input.version !== record.version)
+        || (input.effectiveFrom !== undefined && input.effectiveFrom?.getTime() !== record.effectiveFrom?.getTime())
+        || (input.effectiveTo !== undefined && input.effectiveTo?.getTime() !== record.effectiveTo?.getTime())
+      const grantFailure = await authorizeWorkflowDefinitionEdit(rbac, {
+        userId, scope, current: record, requested: requestedGrant, executionChanged,
+      })
+      if (grantFailure) throw new CrudHttpError(grantFailure.status, grantFailure.body)
       if (input.grantedFeatures !== undefined) {
-        const requestedGrant = normalizeGrantedFeatures(input.grantedFeatures)
-        const grantFailure = await authorizeWorkflowGrantChange(rbac, {
-          userId, scope, requested: requestedGrant, current: previousGrant,
-        })
-        if (grantFailure) throw new CrudHttpError(grantFailure.status, grantFailure.body)
         record.grantedFeatures = requestedGrant.length ? requestedGrant : null
       }
 

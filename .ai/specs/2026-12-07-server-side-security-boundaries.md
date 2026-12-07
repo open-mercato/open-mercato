@@ -1,0 +1,53 @@
+# Enforce server-side security boundaries
+
+**Status**: Implementation under review
+
+**Date**: 2026-12-07
+
+## TLDR
+
+Enforce the existing authorization and scope decisions at each database read, state change, notification delivery, and workflow execution boundary. Keep request formats, the database schema, and the trusted server event contract. Return the existing refusal semantics or documented status codes when an operation exceeds its scope.
+
+## Overview and problem
+
+Several sibling paths perform the same operation with different authorization or validation. A message recipient does not automatically inherit access to another module's record. Project access applies to search and aggregate results as well as direct record reads. Workflow editing and validation are separate from executing a step under a grant.
+
+## Proposed solution
+
+| Issues | Server behavior | Regression evidence |
+| --- | --- | --- |
+| #10597 | Revalidate retained grants on execution-changing edits. Preserve the creator as the unattended actor for ungranted definitions and require the editor to be that creator or use a grant they can assign. | Definition edit and grant authorization suites |
+| #9147, #10617 | Require the advance feature for manual transitions and the update-context feature for context changes. Check the current phase before advancing. Evaluate start rules in validation mode with actions disabled. | Advance route, validate-start, and workflow-step integration coverage |
+| #10618, #10608 | Project published milestone data at the browser SSE boundary. Propagate internal ancestry for child workflows, with cycle rejection and a maximum depth of 16. | SSE stream and workflow step handler suites |
+| #10607 | Resolve structured JSON template values without letting interpolated values modify the request structure. | Business rules action executor suite |
+| #10622, #10691 | Check the record type's declared viewer permissions before resolving its preview or returning a stored snapshot. | Message detail route and recipient permission integration |
+| #10619, #10685, #10600 | Check the locked entry for report closure before segment changes. Check linked projects in report operations. Apply live project access to aggregate widgets and search results. | Staff project access, report, segment, dashboard, and search coverage |
+| #10616 | Restrict advanced filters and unmapped client sorts to projected and explicitly permitted fields. Keep custom-field dispatch and protect native columns from custom-field aliases. Apply authorization inside routes that consume filter trees themselves. | CRUD factory and module route tests, Staff time-entry permissions integration |
+| #10610 | Restrict index clear and purge to permitted organizations. Require unrestricted authority to recreate the whole index. | Reindex route and indexer scope suites, maintenance role integration |
+| #10611 | Resolve new Sales status entries in the owning tenant and organization, including cached values. Reject invalid selections before they replace a stored value. | Sales command and lookup suites, order status integration |
+| #7828 | Recheck the invitation deadline at runtime and cap token issuance and renewal at that deadline. | Public Forms principal and invitation integration |
+| #10613 | Reserve the existing external email quota before provider delivery, with a refusal that releases the send claim. | Quota and Inbox Ops send route suites |
+
+## Architecture and data models
+
+The batch reuses the existing RBAC service, scoped record reads, report locks, and Messages quota store. Purpose-specific field policy and provider capabilities are additive. Workflow ancestry is internal optional instance metadata. No schema migration or backfill is required.
+
+## API contracts
+
+Protected message object results use the existing nullable preview and snapshot fields. Search clear and purge use an explicit scoped provider capability, and tenant index recreation returns 403 to organization-restricted actors. The CRUD factory rejects advanced filters on unavailable fields with 400 and falls back to the configured sort when the requested field is unavailable. Full exports continue honoring the route's visibility predicate.
+
+## Migration & Backward Compatibility
+
+- Review custom workflows and roles. Grant `workflows.instances.advance` only to roles that may progress manual steps, and retain the separate context-update permission. Approval, task completion, and signal flows use their existing dedicated paths. Have the creator update older ungranted workflows, or assign a grant through an authorized editor.
+- Browser milestone listeners can use the instance identifier and milestone metadata. Load authorized details through the workflow API. Internal persistent handlers retain full milestone data.
+- Integrators can configure `list.advancedFilterFields` to admit additional public fields outside the projection. Declared `sortFieldMap` selectors remain available. Fulltext providers can add `clearOrganization` for org-scoped maintenance.
+- Use status entries belonging to the target Sales organization and redeem a new Forms token after extending an expired invitation. Enable the Messages quota provider for outbound Inbox Ops replies and handle 429 for budget exhaustion and 503 for provider unavailability.
+- Treat message previews and snapshots as nullable and verify that custom linked record types declare their viewer requirements.
+
+## Risks and verification
+
+Coverage checks permitted and denied scope, ordinary valid transitions, expired invitation handling, and safe retries. Shared filter configuration can affect custom routes with virtual query fields. Provider overrides can retain tenant-wide maintenance and must explicitly implement scoped deletion to support delegated maintenance. The new SSE projection assertion exercises local delivery. The same serializer serves cross-process events, whose audience behavior is covered by the existing stream tests. Internal payloads stay available to subscribers.
+
+## Changelog
+
+- 2026-12-07 — Implemented the server-side authorization, query filtering, and execution boundary fixes in one batch.

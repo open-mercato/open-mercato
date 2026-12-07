@@ -5,8 +5,61 @@ import {
   flatToTree,
   convertAdvancedFilterToWhere,
 } from '../query/advanced-filter'
-import { compileTreeToWhere, type AdvancedFilterTree } from '../query/advanced-filter-tree'
+import { compileTreeToWhere, type AdvancedFilterTree, type FilterGroup } from '../query/advanced-filter-tree'
 import { createLogger } from '../logger'
+import { resolveTranslations } from '../i18n/server'
+import { CrudHttpError } from './errors'
+
+function normalizeFilterField(field: string): string {
+  return field.trim().replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+}
+
+export function buildAdvancedFilterFieldPolicy(
+  fields: readonly unknown[] | undefined,
+  explicitFields: readonly string[] | undefined,
+  options: { allowCustomFields: boolean; nativeFields?: readonly unknown[] },
+): (field: string) => boolean {
+  const allowed = new Set([...(fields ?? []), ...(explicitFields ?? [])]
+    .filter((field): field is string => typeof field === 'string').map(normalizeFilterField))
+  const nativeFields = new Set((options.nativeFields ?? [])
+    .filter((field): field is string => typeof field === 'string').map(normalizeFilterField))
+  return (field) => {
+    const normalized = normalizeFilterField(field)
+    if (allowed.has(normalized)) return true
+    const translationField = /^l10n:[a-z0-9]+(?:-[a-z0-9]+)*:(.+)$/.exec(normalized)?.[1]
+    if (translationField) return options.allowCustomFields && allowed.has(translationField)
+    const customField = /^cf[:_]([a-z0-9_]+)$/.exec(normalized)?.[1]
+    if (!options.allowCustomFields || !customField) return false
+    return !nativeFields.has(customField) || allowed.has(customField)
+  }
+}
+
+function hasDisallowedRule(group: FilterGroup, isAllowed: (field: string) => boolean): boolean {
+  return group.children.some((child) => child.type === 'group'
+    ? hasDisallowedRule(child, isAllowed)
+    : !isAllowed(child.field))
+}
+
+export function hasDisallowedAdvancedFilterField(
+  query: Record<string, unknown>,
+  isAllowed: (field: string) => boolean,
+): boolean {
+  const tree = deserializeTree(query)
+  if (tree) return hasDisallowedRule(tree.root, isAllowed)
+  return deserializeAdvancedFilter(query)?.conditions.some(({ field }) => !isAllowed(field)) ?? false
+}
+
+export async function consumeAuthorizedAdvancedFilterState(
+  query: Record<string, unknown>,
+  isAllowed: (field: string) => boolean,
+): Promise<AdvancedFilterTree | null> {
+  const tree = consumeAdvancedFilterState(query)
+  if (tree && hasDisallowedRule(tree.root, isAllowed)) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(400, { code: 'invalid_advanced_filter', error: translate('errors.invalid_input', 'Invalid input') })
+  }
+  return tree
+}
 
 const logger = createLogger('shared').child({ component: 'crud' })
 

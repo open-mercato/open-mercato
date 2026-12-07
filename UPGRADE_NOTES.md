@@ -1,5 +1,16 @@
 # Upgrade Notes
 
+## Server-side authorization and execution checks
+
+No database migration. [Batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md).
+
+- Manual workflow transitions require `workflows.instances.advance`. Context changes also require `workflows.instances.update_context`. Continue to use the task and signal endpoints for the corresponding waits. Execution-changing edits must reauthorize retained grants. An ungranted workflow remains tied to its creator for unattended execution. Child workflows are limited to 16 levels and cannot revisit an ancestor.
+- Browser listeners for `workflows.instance.milestone_reached` receive milestone metadata. Read details using an authorized workflow API. Server subscribers still receive the full event.
+- CRUD filters outside the route projection now return 400, and an unavailable unmapped sort falls back to the configured default. Downstream routes can declare public filter-only fields in `list.advancedFilterFields`. Custom fields remain supported where enabled.
+- Search index recreation requires access to the whole tenant. Organization-scoped clear and purge require provider support for `clearOrganization`. Sales clients must send status entries belonging to the target organization.
+- Message object data can be null when the viewer lacks the linked record type's permission. Form submission tokens stop authorizing access when the invitation expires. If the owner extends an expired invitation, redeem it again.
+- Inbox Ops outbound replies share the Messages quota and can return 429. If the Messages quota provider is unavailable, the route returns 503. Enable Messages for these deployments before using outbound replies.
+
 ## Encryption compatibility check: five-minute, configurable time budget (#11815)
 
 No database migration.

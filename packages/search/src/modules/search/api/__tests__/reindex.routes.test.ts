@@ -14,6 +14,13 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
+const mockResolveFeatureScopedOrganizationIds = jest.fn()
+const mockResolveOrganizationScope = jest.fn()
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveFeatureScopedOrganizationIds: (...args: unknown[]) => mockResolveFeatureScopedOrganizationIds(...args),
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScope(...args),
+}))
+
 const mockRecordIndexerLog = jest.fn().mockResolvedValue(undefined)
 const mockRecordIndexerError = jest.fn().mockResolvedValue(undefined)
 jest.mock('@open-mercato/shared/lib/indexers/status-log', () => ({
@@ -75,6 +82,10 @@ describe('POST /api/search/reindex', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockAuth()
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(null)
+    mockResolveOrganizationScope.mockResolvedValue({
+      tenantId: 'tenant-123', selectedId: null, filterIds: null,
+    })
     mockGetReindexLockStatus.mockResolvedValue(null)
     mockAcquireReindexLock.mockResolvedValue({ acquired: true })
     mockClearReindexLock.mockResolvedValue(undefined)
@@ -84,11 +95,80 @@ describe('POST /api/search/reindex', () => {
     }))
   })
 
+  test.each([
+    [{ action: 'clear' }, undefined],
+    [{ action: 'clear', entityId: 'catalog:catalog_product' }, 'catalog:catalog_product'],
+  ])('clears only authorized organizations for %j', async (body, entityId) => {
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(['org-456', 'org-457'])
+    const strategy = {
+      id: 'fulltext',
+      isAvailable: jest.fn().mockResolvedValue(true),
+      clearIndex: jest.fn(),
+      purge: jest.fn(),
+      clearOrganization: jest.fn().mockResolvedValue(undefined),
+      getIndexStats: jest.fn(),
+    }
+    const services: Record<string, unknown> = {
+      em: { getKysely: () => ({}) }, rbacService: {}, searchStrategies: [strategy],
+    }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => services[name], dispose: jest.fn(),
+    })
+
+    const response = await fulltextReindexPost(makeRequest(body))
+
+    expect(response.status).toBe(200)
+    expect(strategy.clearOrganization.mock.calls).toEqual([
+      ['tenant-123', 'org-456', entityId],
+      ['tenant-123', 'org-457', entityId],
+    ])
+    expect(strategy.clearIndex).not.toHaveBeenCalled()
+    expect(strategy.purge).not.toHaveBeenCalled()
+    expect(strategy.getIndexStats).not.toHaveBeenCalled()
+  })
+
+  test('honors an explicit organization selection even with unrestricted feature access', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      tenantId: 'tenant-123', selectedId: 'org-457', filterIds: ['org-457'],
+    })
+    const strategy = {
+      id: 'fulltext',
+      isAvailable: jest.fn().mockResolvedValue(true),
+      clearIndex: jest.fn(),
+      clearOrganization: jest.fn().mockResolvedValue(undefined),
+    }
+    const services: Record<string, unknown> = {
+      em: { getKysely: () => ({}) }, rbacService: {}, searchStrategies: [strategy],
+    }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => services[name], dispose: jest.fn(),
+    })
+
+    const response = await fulltextReindexPost(makeRequest({ action: 'clear' }))
+
+    expect(response.status).toBe(200)
+    expect(strategy.clearOrganization).toHaveBeenCalledWith('tenant-123', 'org-457', undefined)
+    expect(strategy.clearIndex).not.toHaveBeenCalled()
+  })
+
+  test('denies whole-index recreation before acquiring a lock for an organization-scoped actor', async () => {
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(['org-456'])
+    const dispose = jest.fn()
+    mockCreateRequestContainer.mockResolvedValue({ resolve: () => ({}), dispose })
+
+    const response = await fulltextReindexPost(makeRequest({ action: 'recreate' }))
+
+    expect(response.status).toBe(403)
+    expect(mockAcquireReindexLock).not.toHaveBeenCalled()
+    expect(dispose).toHaveBeenCalled()
+  })
+
   test('clears the fulltext lock when no indexable strategy is configured', async () => {
     const mockDb = { db: true }
     const mockEm = { getKysely: jest.fn(() => mockDb) }
     const mockContainer = {
       resolve: jest.fn((name: string) => {
+        if (name === 'rbacService') return {}
         if (name === 'em') return mockEm
         if (name === 'progressService') return mockProgressService
         if (name === 'searchStrategies') return []
@@ -126,6 +206,7 @@ describe('POST /api/search/reindex', () => {
     }
     const mockContainer = {
       resolve: jest.fn((name: string) => {
+        if (name === 'rbacService') return {}
         if (name === 'em') return mockEm
         if (name === 'progressService') return mockProgressService
         if (name === 'searchStrategies') return [mockStrategy]
@@ -211,6 +292,7 @@ describe('POST /api/search/reindex', () => {
     )
     const mockContainer = {
       resolve: jest.fn((name: string) => {
+        if (name === 'rbacService') return {}
         if (name === 'em') return mockEm
         if (name === 'progressService') return mockProgressService
         if (name === 'searchStrategies') return [strategy]
@@ -282,6 +364,7 @@ describe('POST /api/search/reindex', () => {
     )
     const mockContainer = {
       resolve: jest.fn((name: string) => {
+        if (name === 'rbacService') return {}
         if (name === 'em') return mockEm
         if (name === 'progressService') return mockProgressService
         if (name === 'searchStrategies') return [strategy]
@@ -355,6 +438,7 @@ describe('POST /api/search/reindex', () => {
     )
     const mockContainer = {
       resolve: jest.fn((name: string) => {
+        if (name === 'rbacService') return {}
         if (name === 'em') return mockEm
         if (name === 'progressService') return mockProgressService
         if (name === 'searchStrategies') return [strategy]
@@ -393,6 +477,7 @@ describe('POST /api/search/reindex', () => {
     const mockProgressService = { progress: true }
     const mockContainer = {
       resolve: jest.fn((name: string) => {
+        if (name === 'rbacService') return {}
         if (name === 'em') return mockEm
         if (name === 'progressService') return mockProgressService
         if (name === 'fulltextIndexQueue') return mockQueue
@@ -444,6 +529,7 @@ describe('POST /api/search/reindex', () => {
     }
     const mockContainer = {
       resolve: jest.fn((name: string) => {
+        if (name === 'rbacService') return {}
         if (name === 'em') return mockEm
         if (name === 'progressService') return { progress: true }
         if (name === 'fulltextIndexQueue') return mockQueue
@@ -492,6 +578,7 @@ describe('fulltext reindex routes when the progress module is disabled', () => {
   function makeContainer(services: Record<string, unknown>) {
     return {
       resolve: jest.fn((name: string) => {
+        if (name === 'rbacService') return {}
         if (name === 'progressService') throw progressDisabledError
         if (name in services) return services[name]
         throw new Error(`Unknown service: ${name}`)

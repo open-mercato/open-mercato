@@ -98,7 +98,7 @@
   "data_exit.form.scope": "Zakres",
   "data_exit.form.submit": "Rozpocznij eksport",
   "data_exit.form.submitFailed": "Nie udało się rozpocząć eksportu danych.",
-  "data_exit.form.tenant": "Tenant",
+  "data_exit.form.tenant": "Najemca",
   "data_exit.form.title": "Nowy eksport danych",
   "data_exit.form.when": "Kiedy",
   "data_exit.form.whenNow": "Dodaj do kolejki teraz",

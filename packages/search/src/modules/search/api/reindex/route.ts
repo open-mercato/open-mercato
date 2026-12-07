@@ -1,5 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import type { AwilixContainer } from 'awilix'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveFeatureScopedOrganizationIds, resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { SearchStrategy } from '@open-mercato/shared/modules/search'
@@ -30,6 +33,8 @@ import { reindexOpenApi } from '../openapi'
 type StrategyWithStats = SearchStrategy & {
   getIndexStats?: (tenantId: string) => Promise<Record<string, unknown> | null>
   clearIndex?: (tenantId: string) => Promise<void>
+  canClearOrganization?: () => boolean
+  clearOrganization?: (tenantId: string, organizationId: string, entityId?: EntityId) => Promise<void>
   recreateIndex?: (tenantId: string) => Promise<void>
 }
 
@@ -70,7 +75,7 @@ const unauthorized = async () => {
 export async function POST(req: Request) {
   const { t } = await resolveTranslations()
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
+  if (!auth?.tenantId || !auth.sub) {
     return await unauthorized()
   }
 
@@ -90,9 +95,63 @@ export async function POST(req: Request) {
   const entityId = typeof payload.entityId === 'string' ? payload.entityId : undefined
   // Use queue by default (requires queue workers to be running), can be disabled with useQueue: false
   const useQueue = payload.useQueue !== false
-  let keepLockForQueuedWorkers = false
-
   const container = await createRequestContainer()
+  try {
+    const em = container.resolve<EntityManager>('em')
+    const rbac = tryResolve<RbacService>(container, 'rbacService')
+    if (!rbac) {
+      return toJson({ error: t('search.api.errors.serviceUnavailable', 'Search service unavailable') }, { status: 503 })
+    }
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req, tenantId })
+    const forbidden = () => toJson({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+    if (scope.selectionRejected || scope.tenantId !== tenantId || scope.filterIds?.length === 0) return forbidden()
+    const featureOrganizationIds = await resolveFeatureScopedOrganizationIds({
+      em,
+      rbac,
+      subject: auth.sub,
+      tenantId,
+      organizationIds: scope.filterIds,
+      requiredFeatures: metadata.POST.requireFeatures,
+    })
+    const recreatingWholeIndex = action === 'recreate' && !entityId
+    if (recreatingWholeIndex && featureOrganizationIds !== null) return forbidden()
+    const organizationIds = recreatingWholeIndex ? null : featureOrganizationIds ?? scope.filterIds
+    if (organizationIds?.length === 0) return forbidden()
+
+    const selectedOrganizationId = scope.selectedId ?? auth.orgId ?? null
+    const scopedOrganizationId = selectedOrganizationId
+      && (organizationIds === null || organizationIds.includes(selectedOrganizationId))
+      ? selectedOrganizationId
+      : organizationIds?.length === 1 ? organizationIds[0] : null
+    const organizationId = action === 'reindex' || organizationIds !== null ? scopedOrganizationId : null
+    if (action === 'reindex' && organizationIds !== null && organizationId === null) return forbidden()
+
+    return await runReindex(container, { tenantId, organizationIds, organizationId, userId: auth.sub, action, entityId, useQueue, t })
+  } finally {
+    await container.dispose?.()
+  }
+}
+
+async function runReindex(container: AwilixContainer, {
+  tenantId,
+  organizationIds,
+  organizationId,
+  userId,
+  action,
+  entityId,
+  useQueue,
+  t,
+}: {
+  tenantId: string
+  organizationIds: string[] | null
+  organizationId: string | null
+  userId: string
+  action: ReindexAction
+  entityId: string | undefined
+  useQueue: boolean
+  t: Awaited<ReturnType<typeof resolveTranslations>>['t']
+}) {
+  let keepLockForQueuedWorkers = false
   const em = container.resolve('em') as EntityManager
   const progressService = tryResolve<ProgressService>(container, 'progressService')
   const db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
@@ -101,17 +160,19 @@ export async function POST(req: Request) {
   const existingLock = await getReindexLockStatus(db, tenantId, { type: 'fulltext' })
   if (existingLock) {
     const startedAt = new Date(existingLock.startedAt)
+    const canReadProgress = organizationIds === null
+      || (existingLock.organizationId != null && organizationIds.includes(existingLock.organizationId))
     return NextResponse.json(
       {
         error: t('search.api.errors.reindexInProgress', 'A reindex operation is already in progress'),
-        lock: {
+        ...(canReadProgress ? { lock: {
           type: existingLock.type,
           action: existingLock.action,
           startedAt: existingLock.startedAt,
           elapsedMinutes: Math.round((Date.now() - startedAt.getTime()) / 60000),
           processedCount: existingLock.processedCount,
           totalCount: existingLock.totalCount,
-        },
+        } } : {}),
       },
       { status: 409 }
     )
@@ -122,7 +183,7 @@ export async function POST(req: Request) {
     type: 'fulltext',
     action,
     tenantId: tenantId,
-    organizationId: auth.orgId ?? null,
+    organizationId: organizationId,
   })
 
   if (!lockAcquired) {
@@ -169,11 +230,11 @@ export async function POST(req: Request) {
       }
 
       let result
-      const orgId = typeof auth.orgId === 'string' ? auth.orgId : null
+      const orgId = organizationId
       const progressScope = {
         tenantId,
-        organizationId: auth.orgId ?? null,
-        userId: auth.sub ?? null,
+        organizationId: organizationId,
+        userId: userId,
       }
       const progressJobId = await startReindexProgressJob({
         em,
@@ -332,7 +393,7 @@ export async function POST(req: Request) {
       }
       const jobsEnqueued = result.jobsEnqueued ?? 0
       const lockCounts = useQueue && jobsEnqueued > 0
-        ? await setReindexLockTotal(db, tenantId, 'fulltext', result.recordsIndexed, auth.orgId ?? null)
+        ? await setReindexLockTotal(db, tenantId, 'fulltext', result.recordsIndexed, organizationId)
         : null
       if (useQueue && jobsEnqueued > 0 && !isReindexLockDrained(lockCounts)) {
         keepLockForQueuedWorkers = true
@@ -342,7 +403,7 @@ export async function POST(req: Request) {
           progressService,
           type: 'fulltext',
           tenantId,
-          organizationId: auth.orgId ?? null,
+          organizationId: organizationId,
           errorMessage: result.errors[0]?.error ?? t('search.api.errors.reindexFailed', 'Reindex operation failed.'),
         })
       } else {
@@ -351,7 +412,7 @@ export async function POST(req: Request) {
           progressService,
           type: 'fulltext',
           tenantId,
-          organizationId: auth.orgId ?? null,
+          organizationId: organizationId,
           resultSummary: {
             entitiesProcessed: result.entitiesProcessed,
             recordsIndexed: result.recordsIndexed,
@@ -362,7 +423,7 @@ export async function POST(req: Request) {
       }
 
       // Get updated stats from all strategies
-      const stats = await collectStrategyStats(searchStrategies, tenantId)
+      const stats = organizationIds === null ? await collectStrategyStats(searchStrategies, tenantId) : {}
 
       return toJson({
         ok: result.success,
@@ -380,6 +441,24 @@ export async function POST(req: Request) {
         },
         stats,
       })
+    } else if (organizationIds !== null) {
+      if (!indexableStrategy.clearOrganization || indexableStrategy.canClearOrganization?.() === false) {
+        return toJson({ error: t('search.api.errors.strategyUnavailable', 'Search strategy is not available') }, { status: 503 })
+      }
+      for (const scopedOrganizationId of organizationIds) {
+        await indexableStrategy.clearOrganization(tenantId, scopedOrganizationId, entityId as EntityId | undefined)
+      }
+      await recordIndexerLog(
+        { em },
+        {
+          source: 'fulltext',
+          handler: 'api:search.reindex',
+          message: entityId ? 'Purged entity from authorized organizations' : 'Cleared authorized organizations from search index',
+          entityType: entityId ?? null,
+          tenantId,
+          organizationId,
+        },
+      )
     } else if (entityId) {
       // Purge specific entity
       await indexableStrategy.purge?.(entityId as EntityId, tenantId)
@@ -393,7 +472,7 @@ export async function POST(req: Request) {
           message: `Purged entity ${entityId} from Meilisearch`,
           entityType: entityId,
           tenantId: tenantId,
-          organizationId: auth.orgId ?? null,
+          organizationId: organizationId,
         },
       )
     } else if (action === 'clear') {
@@ -409,7 +488,7 @@ export async function POST(req: Request) {
             handler: 'api:search.reindex',
             message: 'Cleared all documents from Meilisearch index',
             tenantId: tenantId,
-            organizationId: auth.orgId ?? null,
+            organizationId: organizationId,
           },
         )
       }
@@ -426,14 +505,14 @@ export async function POST(req: Request) {
             handler: 'api:search.reindex',
             message: 'Recreated Meilisearch index',
             tenantId: tenantId,
-            organizationId: auth.orgId ?? null,
+            organizationId: organizationId,
           },
         )
       }
     }
 
     // Get updated stats from all strategies
-    const stats = await collectStrategyStats(searchStrategies, tenantId)
+    const stats = organizationIds === null ? await collectStrategyStats(searchStrategies, tenantId) : {}
 
     return toJson({
       ok: true,
@@ -458,7 +537,7 @@ export async function POST(req: Request) {
         error,
         entityType: entityId ?? null,
         tenantId: tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId: organizationId,
         payload: { action, entityId, useQueue },
       },
     )
@@ -468,7 +547,7 @@ export async function POST(req: Request) {
       progressService,
       type: 'fulltext',
       tenantId,
-      organizationId: auth.orgId ?? null,
+      organizationId: organizationId,
       errorMessage: error instanceof Error ? error.message : 'Fulltext reindex failed',
     })
 
@@ -481,12 +560,7 @@ export async function POST(req: Request) {
     // Only clear lock immediately if NOT using queue mode
     // When using queue mode, workers update heartbeat and stale detection handles cleanup
     if (!keepLockForQueuedWorkers) {
-      await clearReindexLock(db, tenantId, 'fulltext', auth.orgId ?? null)
-    }
-
-    const disposable = container as unknown as { dispose?: () => Promise<void> }
-    if (typeof disposable.dispose === 'function') {
-      await disposable.dispose()
+      await clearReindexLock(db, tenantId, 'fulltext', organizationId)
     }
   }
 }

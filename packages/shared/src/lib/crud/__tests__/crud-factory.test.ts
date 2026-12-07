@@ -971,14 +971,43 @@ describe('CRUD Factory', () => {
     },
   )
 
-  it('GET preserves raw ordinary sort fields when no map is configured', async () => {
-    await makeSortedRoute({ sortFieldMap: undefined }).GET(
+  it('GET uses an explicitly admitted sort field when no map is configured', async () => {
+    await makeSortedRoute({ sortFieldMap: undefined, advancedFilterFields: ['created_at'] }).GET(
       new Request('http://x/api/example/todos?sortField=created_at&sortDir=desc'),
     )
 
     expect(queryEngine.query.mock.calls.at(-1)?.[1]?.sort).toEqual([
       { field: 'created_at', dir: 'desc' },
     ])
+  })
+
+  it('GET falls back to the default sort for an unprojected column', async () => {
+    await makeSortedRoute({ sortFieldMap: undefined }).GET(
+      new Request('http://x/api/example/todos?sortField=internal_note'),
+    )
+
+    expect(queryEngine.query.mock.calls.at(-1)?.[1]?.sort).toEqual([{ field: 'id', dir: 'asc' }])
+  })
+
+  it.each([undefined, 'example.todo'])('GET checks the route projection before filtering %s', async (entityId) => {
+    const projectedRoute = makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+      list: { schema: sortableQuerySchema.passthrough(), entityId, fields: ['id', 'title'] },
+    })
+    const params = new URLSearchParams({
+      'filter[conditions][0][field]': 'internal_note',
+      'filter[conditions][0][op]': 'is',
+      'filter[conditions][0][value]': 'sample',
+    })
+    const denied = await projectedRoute.GET(new Request(`http://x/api/example/todos?${params}`))
+    expect(denied.status).toBe(400)
+    expect(await denied.json()).toMatchObject({ code: 'CRUD_FILTER_FIELD_UNAVAILABLE' })
+    expect(queryEngine.query).not.toHaveBeenCalled()
+
+    params.set('filter[conditions][0][field]', 'title')
+    const allowed = await projectedRoute.GET(new Request(`http://x/api/example/todos?${params}`))
+    expect(allowed.status).toBe(200)
   })
 
   it('GET forwards fallback columns only for the sort key configured with them', async () => {

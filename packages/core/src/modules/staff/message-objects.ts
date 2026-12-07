@@ -7,6 +7,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'staff',
     entityType: 'leave_request',
+    previewRequiredFeatures: ['staff.leave_requests.manage'],
     messageTypes: ['default', 'messages.defaultWithObjects', 'staff.leave_request_approval', 'staff.leave_request_status'],
     entityId: 'staff:staff_leave_request',
     optionLabelField: 'id',
@@ -53,6 +54,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'staff',
     entityType: 'team',
+    previewRequiredFeatures: ['staff.view'],
     messageTypes: ['default', 'messages.defaultWithObjects'],
     entityId: 'staff:staff_team',
     optionLabelField: 'name',
@@ -85,6 +87,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'staff',
     entityType: 'team_member',
+    previewRequiredFeatures: ['staff.view'],
     messageTypes: ['default', 'messages.defaultWithObjects'],
     entityId: 'staff:staff_team_member',
     optionLabelField: 'displayName',
@@ -117,6 +120,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'staff',
     entityType: 'team_role',
+    previewRequiredFeatures: ['staff.view'],
     messageTypes: ['default', 'messages.defaultWithObjects'],
     entityId: 'staff:staff_team_role',
     optionLabelField: 'name',
@@ -144,6 +148,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'staff',
     entityType: 'my_availability',
+    previewRequiredFeatures: ['planner.view'],
     messageTypes: ['default', 'messages.defaultWithObjects'],
     entityId: 'planner:planner_availability_rule_set',
     optionLabelField: 'name',

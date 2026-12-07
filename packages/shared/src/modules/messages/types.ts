@@ -167,5 +167,6 @@ export type MessageObjectTypeDefinition = {
   PreviewComponent?: ComponentType<ObjectPreviewProps>
   DetailComponent?: ComponentType<ObjectDetailProps>
   actions: MessageObjectAction[]
+  previewRequiredFeatures?: readonly string[]
   loadPreview?: (entityId: string, ctx: LoadContext) => Promise<ObjectPreviewData>
 }

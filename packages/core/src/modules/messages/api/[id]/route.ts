@@ -7,6 +7,7 @@ import { applyResponseEnricherToRecord } from '@open-mercato/shared/lib/crud/enr
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { User } from '../../../auth/data/entities'
 import { Message, MessageObject, MessageRecipient } from '../../data/entities'
 import { updateDraftSchema } from '../../data/validators'
@@ -150,21 +151,25 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   const readAt = autoMarkRead ? new Date() : recipient?.readAt ?? null
 
   const objects = await em.find(MessageObject, { messageId: params.id })
-  const objectPreviews = await Promise.all(
-    objects.map(async (item): Promise<MessageObjectPreviewPayload> => {
-      const objectType = getMessageObjectType(item.entityModule, item.entityType)
-      if (!objectType?.loadPreview) return null
+  const grantedFeatures = await resolveGrantedFeatures(ctx.container, scope)
+  const objectPreviews = await Promise.all(objects.map(async (item) => {
+    const objectType = getMessageObjectType(item.entityModule, item.entityType)
+    const previewAllowed = authorizeFeatures(objectType?.previewRequiredFeatures ?? [], {
+      grantedFeatures: grantedFeatures ?? [],
+    })
+    let preview: MessageObjectPreviewPayload = null
+    if (previewAllowed && objectType?.loadPreview) {
       try {
-        return await objectType.loadPreview(item.entityId, {
+        preview = await objectType.loadPreview(item.entityId, {
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
         })
       } catch (error) {
         logger.error('Failed to load preview', { entityModule: item.entityModule, entityType: item.entityType, entityId: item.entityId, err: error })
-        return null
       }
-    }),
-  )
+    }
+    return { snapshot: previewAllowed ? item.entitySnapshot : null, preview }
+  }))
   const allRecipients = await em.find(MessageRecipient, { messageId: params.id, deletedAt: null })
 
   const threadMessages = await findWithDecryption(
@@ -326,8 +331,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       actionRequired: item.actionRequired,
       actionType: item.actionType,
       actionLabel: item.actionLabel,
-      snapshot: item.entitySnapshot,
-      preview: objectPreviews[index] ?? null,
+      ...objectPreviews[index],
     })),
     thread: actorVisibleThreadMessages.map((threadMessage) => {
       const sender = threadSenderMap.get(threadMessage.senderUserId)
@@ -364,7 +368,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     userId: scope.userId,
     em,
     container: ctx.container,
-    userFeatures: await resolveGrantedFeatures(ctx.container, scope),
+    userFeatures: grantedFeatures,
   })
 
   if (enriched._meta.enrichedBy.length > 0 || enriched._meta.enricherErrors?.length) {

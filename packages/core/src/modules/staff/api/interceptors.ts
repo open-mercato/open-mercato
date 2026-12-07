@@ -2,6 +2,7 @@ import type { ApiInterceptor, InterceptorContext } from '@open-mercato/shared/li
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getStaffMembersByUserId, spansSeveralOrganizations } from '../lib/staffMemberResolver'
+import { scopeStaffProjectWidget } from '../lib/time-tracking/dashboardProjectScope'
 import { resolveMoneyVisibility } from '../lib/time-tracking/moneyVisibility'
 import { hasReportMoneySort } from '../lib/timesheets-reports/reportListVisibility'
 
@@ -110,6 +111,9 @@ export const interceptors: ApiInterceptor[] = [
     methods: ['POST'],
     priority: 70,
     async before(request, context) {
+      const scopedWidget = request.body ? await scopeStaffProjectWidget(request.body, context) : null
+      if (scopedWidget) return scopedWidget
+
       const entityType = request.body?.entityType
       if (entityType !== 'staff:staff_time_entries') {
         return { ok: true }

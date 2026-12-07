@@ -51,6 +51,12 @@ jest.mock('../../events', () => ({
   emitStaffEvent: (...args: unknown[]) => mockEmitStaffEvent(...args),
 }))
 
+const mockProjectAccess = jest.fn(async () => ({ canManageAll: true, projectIds: [], staffMemberId: null }))
+
+jest.mock('../../lib/time-tracking/listProjectAccess', () => ({
+  resolveStaffProjectAccess: (...args: []) => mockProjectAccess(...args),
+}))
+
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const CUSTOMER_ID = '33333333-3333-4333-8333-333333333333'
@@ -423,6 +429,16 @@ describe('staff.timesheets.reports.close (US-G3)', () => {
       return { commands, entities, reportRow, rows, ...fake }
     }
   }
+
+  it('refuses closing a report outside the actor’s project access before freezing entries', async () => {
+    const { commands, reportRow, em, persisted } = await closeFixture([entry({ id: 'e1' })])()
+    mockProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [], staffMemberId: null })
+
+    await expect(commands['staff.timesheets.reports.close'].execute({ id: REPORT_ID }, createCtx(em)))
+      .rejects.toMatchObject({ status: 404 })
+    expect(reportRow.status).toBe('draft')
+    expect(persisted).toHaveLength(0)
+  })
 
   it('freezes one snapshot per entry at the D-7 amount, locks them, and totals exactly', async () => {
     const { commands, entities, reportRow, em, persisted } = await closeFixture([
@@ -886,13 +902,23 @@ describe('staff.timesheets.reports.unlock — an hour another closed report re-i
     expect(entryLock?.order).toBeLessThan(otherReportsRead?.order ?? 0)
   })
 
+  it('refuses to unlock a report outside the actor’s projects without changing existing entry locks', async () => {
+    const fixture = await sharedFixture()
+    mockProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [], staffMemberId: null })
+
+    await expect(unlock(fixture)).rejects.toMatchObject({ status: 404 })
+    expect(fixture.entries[0].lockedReportId).toBe(REPORT_ID)
+    expect(fixture.removed).toHaveLength(0)
+  })
+
   it('refuses when the report stopped being closed before the transaction took its lock', async () => {
     const fixture = await sharedFixture()
     const originalFind = fixture.em.find.getMockImplementation()
     fixture.em.find.mockImplementation(async (cls: unknown, where: Record<string, unknown>, findOptions?: unknown) => {
-      // A concurrent unlock of the same report committed between the status check and the lock.
-      if (cls === fixture.entities.StaffTimeReport && where.id === REPORT_ID && where.status === 'closed') return []
-      return originalFind?.(cls, where, findOptions)
+      const rows = await originalFind?.(cls, where, findOptions)
+      if (cls !== fixture.entities.StaffTimeReport || where.id !== REPORT_ID) return rows
+      expect(findOptions).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+      return rows?.map((row: Record<string, unknown>) => ({ ...row, status: 'draft' }))
     })
 
     await expect(unlock(fixture)).rejects.toMatchObject({

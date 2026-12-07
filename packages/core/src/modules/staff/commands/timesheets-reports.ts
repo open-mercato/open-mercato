@@ -60,6 +60,7 @@ import {
   withReportReferenceRetry,
 } from '../lib/timesheets-reports/reportReference'
 import { loadClosedReportFreezes, loadReportData } from '../lib/timesheets-reports/loadReportData'
+import { assertReportProjectAccess } from '../lib/timesheets-reports/reportProjectAccess'
 import { reportSheetLabels } from '../lib/timesheets-reports/reportLabels'
 import {
   computeReportTotals,
@@ -916,15 +917,14 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
 
-    const report = await em.findOne(
+    const reportForScope = await em.findOne(
       StaffTimeReport,
       applyScopeToWhere<StaffTimeReport>({ id: parsed.id, deletedAt: null }, scope),
     )
-    if (!report) throw reportNotFoundError(translate)
+    if (!reportForScope) throw reportNotFoundError(translate)
+    let report = reportForScope
     ensureTenantScope(ctx, report.tenantId)
     ensureOrganizationScope(ctx, report.organizationId)
-    if (report.status === 'closed') throw reportClosedError(translate, report.reference)
-
     const dataScope = { tenantId: report.tenantId, organizationId: report.organizationId }
     const rounding = await readRoundingSnapshot(ctx, report.tenantId)
     const actorId = actorUserId(ctx)
@@ -951,7 +951,16 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
       em,
       [
         async () => {
+          const lockedReport = await em.findOne(
+            StaffTimeReport,
+            { id: report.id, ...dataScope, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+          )
+          if (!lockedReport) throw reportNotFoundError(translate)
+          report = lockedReport
           const timeProjectIds = await loadReportProjectIds(em, report.id, dataScope)
+          await assertReportProjectAccess(ctx.container, actorId, dataScope, timeProjectIds, translate)
+          if (report.status === 'closed') throw reportClosedError(translate, report.reference)
           const data = await loadReportData({
             em,
             scope: dataScope,
@@ -1217,8 +1226,6 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
     if (!report) throw reportNotFoundError(translate)
     ensureTenantScope(ctx, report.tenantId)
     ensureOrganizationScope(ctx, report.organizationId)
-    if (report.status !== 'closed') throw reportNotClosedError(translate)
-
     const actorId = actorUserId(ctx)
     let unlockedEntryCount = 0
     let transferredLockCount = 0
@@ -1235,21 +1242,22 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
       em,
       [
         async () => {
-          // The status was checked before the transaction opened; a concurrent
-          // unlock of this same report may have won since.
-          const stillClosed = await em.find(
+          const matchingReports = await em.find(
             StaffTimeReport,
             {
               id: report.id,
               tenantId: report.tenantId,
               organizationId: report.organizationId,
-              status: 'closed',
               deletedAt: null,
             },
-            { lockMode: LockMode.PESSIMISTIC_WRITE },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
           )
-          const [lockedReport] = stillClosed
-          if (!lockedReport) throw reportNotClosedError(translate)
+          const [lockedReport] = matchingReports
+          if (!lockedReport) throw reportNotFoundError(translate)
+          const reportScope = { tenantId: lockedReport.tenantId, organizationId: lockedReport.organizationId }
+          const projectIds = await loadReportProjectIds(em, report.id, reportScope)
+          await assertReportProjectAccess(ctx.container, actorId, reportScope, projectIds, translate)
+          if (lockedReport.status !== 'closed') throw reportNotClosedError(translate)
           // Read under the row lock, copied before the report goes back to draft.
           frozenTotals = {
             totalAmount: lockedReport.totalAmount ?? null,

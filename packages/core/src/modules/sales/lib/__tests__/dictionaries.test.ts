@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import { resolveDictionaryEntryValue, resolveCachedDictionaryEntryValue } from '../dictionaries'
+import { resolveDictionaryEntryValue, resolveCachedDictionaryEntryValue, resolveSalesStatusValue } from '../dictionaries'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { buildRecordTag } from '@open-mercato/shared/lib/crud/cache'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -15,6 +15,10 @@ jest.mock('@open-mercato/core/modules/dictionaries/data/entities', () => ({
 
 // The tenant scoping of the cache key is the cache service's job (runWithCacheTenant); here we only
 // need it to run the callback, and we assert it is invoked with the caller's tenant id.
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
+}))
+
 jest.mock('@open-mercato/cache', () => ({
   runWithCacheTenant: jest.fn((_tenantId: string | null, fn: () => unknown) => fn()),
 }))
@@ -162,5 +166,22 @@ describe('resolveCachedDictionaryEntryValue', () => {
     expect(second).toBeNull()
     expect(findOne).toHaveBeenCalledTimes(2)
     expect(cache.set).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('resolveSalesStatusValue', () => {
+  const orgA = { tenantId: TENANT_A, organizationId: 'org-a' }
+  const siblingOrg = { tenantId: TENANT_A, organizationId: 'org-b' }
+
+  it('only accepts status entries in the document organization even after a cache hit for a sibling', async () => {
+    const { em } = createEntityManager([
+      { id: 'status-a', ...orgA, value: 'Approved' },
+    ])
+    const cache = createCache() as unknown as import('@open-mercato/cache').CacheStrategy
+
+    await expect(resolveSalesStatusValue(em, 'status-a', orgA, cache)).resolves.toBe('Approved')
+    await expect(resolveSalesStatusValue(em, 'status-a', siblingOrg, cache)).rejects.toMatchObject({ status: 400 })
+    await expect(resolveSalesStatusValue(em, null, siblingOrg, cache)).resolves.toBeNull()
   })
 })

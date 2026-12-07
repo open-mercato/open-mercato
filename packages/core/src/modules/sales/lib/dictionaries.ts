@@ -8,6 +8,8 @@ import {
 import { runWithCacheTenant } from '@open-mercato/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { buildRecordTag } from '@open-mercato/shared/lib/crud/cache'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   backfillDealLossReasonDictionary as backfillDealLossReasonDictionaryFromCustomers,
@@ -142,7 +144,8 @@ export async function resolveDictionaryEntryValue(
 // Callers pass the (soft-resolved) cache; `undefined` reads straight through.
 const DICTIONARY_ENTRY_VALUE_CACHE_TTL_MS = 60_000
 const DICTIONARY_ENTRY_RESOURCE_KIND = 'dictionaries.entry'
-const dictionaryEntryValueCacheKey = (entryId: string): string => `sales:dictionary-entry-value:${entryId}`
+const dictionaryEntryValueCacheKey = (entryId: string, organizationId?: string): string =>
+  organizationId ? `sales:dictionary-entry-value:${organizationId}:${entryId}` : `sales:dictionary-entry-value:${entryId}`
 const dictionaryEntryValueCacheTags = (entryId: string, tenantId: string): string[] => [
   buildRecordTag(DICTIONARY_ENTRY_RESOURCE_KIND, tenantId, entryId),
 ]
@@ -150,13 +153,13 @@ const dictionaryEntryValueCacheTags = (entryId: string, tenantId: string): strin
 export async function resolveCachedDictionaryEntryValue(
   em: EntityManager,
   entryId: string | null | undefined,
-  scope: { tenantId: string },
+  scope: { tenantId: string; organizationId?: string },
   cache: CacheStrategy | undefined
 ): Promise<string | null> {
   if (!entryId) return null
   if (!cache) return resolveDictionaryEntryValue(em, entryId, scope)
   return runWithCacheTenant(scope.tenantId, async () => {
-    const cacheKey = dictionaryEntryValueCacheKey(entryId)
+    const cacheKey = dictionaryEntryValueCacheKey(entryId, scope.organizationId)
     const cached = await cache.get(cacheKey)
     if (typeof cached === 'string') return cached
     const value = await resolveDictionaryEntryValue(em, entryId, scope)
@@ -168,6 +171,28 @@ export async function resolveCachedDictionaryEntryValue(
     }
     return value
   })
+}
+
+export async function resolveSalesStatusValue(
+  em: EntityManager,
+  entryId: string | null | undefined,
+  scope: { tenantId: string; organizationId: string },
+  cache?: CacheStrategy,
+): Promise<string | null> {
+  return requireSalesStatusValue(entryId, await resolveCachedDictionaryEntryValue(em, entryId, scope, cache))
+}
+
+export async function requireSalesStatusValue(
+  entryId: string | null | undefined,
+  value: string | null,
+): Promise<string | null> {
+  if (entryId && !value) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(400, {
+      error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
+    })
+  }
+  return value
 }
 
 export { normalizeDictionaryValue, sanitizeDictionaryColor, sanitizeDictionaryIcon }
