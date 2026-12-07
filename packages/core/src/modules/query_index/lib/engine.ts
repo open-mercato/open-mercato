@@ -1932,7 +1932,7 @@ export class HybridQueryEngine implements QueryEngine {
 
     return {
       applied: true,
-      builder: q.where((expressionBuilder: ExpressionBuilder<Record<string, unknown>, string>) =>
+      builder: q.where((expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) =>
         this.buildSearchTokensPredicate(expressionBuilder, opts)),
     }
   }
@@ -2152,7 +2152,7 @@ export class HybridQueryEngine implements QueryEngine {
 
   /** Build an uncorrelated `<recordIdColumn>::text IN (SELECT entity_id ...)` search-token predicate. */
   private buildSearchTokensPredicate(
-    eb: any,
+    eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>,
     opts: {
       entity: string
       field: string
@@ -2169,7 +2169,7 @@ export class HybridQueryEngine implements QueryEngine {
 
   /** Construct an uncorrelated search-token `SELECT entity_id` subquery using the given ExpressionBuilder. */
   private buildSearchTokensSub(
-    eb: any,
+    eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>,
     opts: {
       entity: string
       field: string
@@ -2179,7 +2179,7 @@ export class HybridQueryEngine implements QueryEngine {
       organizationScope?: { ids: string[]; includeNull: boolean } | null
       mintAlias: () => string
     }
-  ): any {
+  ) {
     const alias = opts.mintAlias()
     let sub = eb
       .selectFrom(`search_tokens as ${alias}`)
@@ -2217,7 +2217,7 @@ export class HybridQueryEngine implements QueryEngine {
       const tokens = tokenizeText(String(value), search.config)
       const hashes = tokens.hashes
       if (hashes.length) {
-        const applied = q.where((eb: any) => this.buildSearchTokensPredicate(eb, {
+        const applied = q.where((expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => this.buildSearchTokensPredicate(expressionBuilder, {
           entity: entityType, field: key, hashes,
           recordIdColumn: `${alias}.entity_id`,
           tenantId: search.tenantId ?? null,
@@ -2320,7 +2320,7 @@ export class HybridQueryEngine implements QueryEngine {
       const tokens = tokenizeText(String(value), search.config)
       const hashes = tokens.hashes
       if (hashes.length) {
-        const applied = q.where((eb: any) => this.buildSearchTokensPredicate(eb, {
+        const applied = q.where((expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => this.buildSearchTokensPredicate(expressionBuilder, {
           entity: entityType, field: key, hashes, recordIdColumn,
           tenantId: search.tenantId ?? null,
           organizationScope: search.organizationScope ?? null,

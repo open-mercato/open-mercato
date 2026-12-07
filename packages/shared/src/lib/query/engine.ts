@@ -2,7 +2,7 @@ import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredi
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { type Kysely, sql, type RawBuilder } from 'kysely'
+import { type ExpressionBuilder, type Kysely, sql, type RawBuilder } from 'kysely'
 import {
   applyJoinFilters,
   normalizeFilters,
@@ -2102,8 +2102,8 @@ export class BasicQueryEngine implements QueryEngine {
       organizationScope: opts.organizationScope,
       combineWith: opts.combineWith ?? 'and',
     })
-    const buildSub = (eb: any) => {
-      let sub: AnyBuilder = eb
+    const buildSub = (expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => {
+      let sub = expressionBuilder
         .selectFrom(`search_tokens as ${alias}`)
         .select(`${alias}.entity_id`)
         .where(`${alias}.entity_type`, '=', opts.entity)
@@ -2121,14 +2121,16 @@ export class BasicQueryEngine implements QueryEngine {
       }
       return sub
     }
-    const buildPredicate = (eb: any) =>
-      sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${buildSub(eb)}`
+    const buildPredicate = (expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) =>
+      sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${buildSub(expressionBuilder)}`
     const combiner = opts.combineWith === 'or' ? 'or' : 'and'
     if (combiner === 'or') {
-      const next = q.where((eb: any) => eb.or([buildPredicate(eb)]))
+      const next = q.where((expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) =>
+        expressionBuilder.or([buildPredicate(expressionBuilder)]),
+      )
       return { applied: true, builder: next }
     }
-    const next = q.where((eb: any) => buildPredicate(eb))
+    const next = q.where(buildPredicate)
     return { applied: true, builder: next }
   }
 
