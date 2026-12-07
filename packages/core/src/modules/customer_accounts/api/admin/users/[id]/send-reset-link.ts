@@ -8,6 +8,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerTokenService } from '@open-mercato/core/modules/customer_accounts/services/customerTokenService'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminCustomerUserLookup'
+import { resolveCustomerPortalRoot } from '@open-mercato/core/modules/customer_accounts/lib/customerUrl'
 
 export const metadata = {}
 
@@ -37,10 +38,14 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   if (!lookup.ok) return lookup.response
   const user = lookup.user
 
+  const portalRoot = await resolveCustomerPortalRoot(user.organizationId, { container, allowRelative: true })
   const customerTokenService = container.resolve('customerTokenService') as CustomerTokenService
   const rawToken = await customerTokenService.createPasswordReset(user.id, user.tenantId)
 
   const resetLink = `/portal/reset-password?token=${rawToken}`
+  const resolvedResetLink = portalRoot
+    ? `${portalRoot}/reset-password?token=${encodeURIComponent(rawToken)}`
+    : undefined
 
   void emitCustomerAccountsEvent('customer_accounts.password.reset', {
     id: user.id,
@@ -51,15 +56,15 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     resetBy: auth.sub,
   }).catch(() => undefined)
 
-  return NextResponse.json({ ok: true, resetLink })
+  return NextResponse.json({ ok: true, resetLink, resolvedResetLink })
 }
 
-const successSchema = z.object({ ok: z.literal(true), resetLink: z.string() })
+const successSchema = z.object({ ok: z.literal(true), resetLink: z.string(), resolvedResetLink: z.string().optional() })
 const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Send password reset link for customer user (admin)',
-  description: 'Creates a password reset token for a customer user and returns a reset link URL. The admin must prepend the appropriate portal domain/slug to the relative URL.',
+  description: 'Creates a password reset token and returns the legacy relative resetLink. When the organization portal address is available, resolvedResetLink provides the complete portal path or an absolute URL.',
   tags: ['Customer Accounts Admin'],
   responses: [{ status: 200, description: 'Reset link generated', schema: successSchema }],
   errors: [

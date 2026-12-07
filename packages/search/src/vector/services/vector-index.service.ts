@@ -254,7 +254,7 @@ export class VectorIndexService {
     payload: Record<string, unknown> | string | null
   }> {
     const service = this.resolveEncryptionService()
-    if (!service || !service.isEnabled?.()) {
+    if (!service) {
       return {
         resultTitle: args.resultTitle,
         resultSubtitle: args.resultSubtitle,
@@ -1012,7 +1012,11 @@ export class VectorIndexService {
       if (args.tenantId !== undefined) payload.tenantId = args.tenantId
       else payload.allowAllTenants = true
       if (args.organizationId !== undefined) payload.organizationId = args.organizationId
-      await this.opts.eventBus.emitEvent('query_index.reindex', payload)
+      await this.opts.eventBus.emitEvent('query_index.reindex', payload, {
+        tenantId: args.tenantId ?? null,
+        organizationId: args.organizationId,
+        ...(args.tenantId === undefined ? { allowAllTenants: true } : {}),
+      })
       return
     }
 

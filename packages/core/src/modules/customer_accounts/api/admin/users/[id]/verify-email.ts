@@ -4,9 +4,9 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
-import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminCustomerUserLookup'
+import type { CustomerSessionService } from '../../../../services/customerSessionService'
+import { emitCustomerEmailVerified, verifyCustomerEmail } from '../../../../lib/verifyCustomerEmail'
 
 export const metadata = {}
 
@@ -35,26 +35,18 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     mutation: true,
   })
   if (!lookup.ok) return lookup.response
-  const user = lookup.user
+  const target = lookup.user
 
-  if (user.emailVerifiedAt) {
+  const scope = { userId: target.id, tenantId: target.tenantId, organizationId: target.organizationId }
+  const sessions = container.resolve<CustomerSessionService>('customerSessionService')
+  const result = await em.transactional((tx) => verifyCustomerEmail(tx, scope, sessions))
+  if (!result) {
+    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
+  }
+  if (!result.newlyVerified) {
     return NextResponse.json({ ok: true, alreadyVerified: true })
   }
-
-  await em.nativeUpdate(CustomerUser, {
-    id: user.id,
-    tenantId: user.tenantId,
-    organizationId: user.organizationId,
-  }, { emailVerifiedAt: new Date() })
-
-  void emitCustomerAccountsEvent('customer_accounts.email.verified', {
-    id: user.id,
-    recipientUserId: user.id,
-    email: user.email,
-    tenantId: user.tenantId,
-    organizationId: user.organizationId,
-    verifiedBy: auth.sub,
-  }).catch(() => undefined)
+  emitCustomerEmailVerified(result.user, auth.sub)
 
   return NextResponse.json({ ok: true })
 }

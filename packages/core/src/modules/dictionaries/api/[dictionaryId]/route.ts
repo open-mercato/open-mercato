@@ -49,6 +49,19 @@ function isProtectedCurrencyDictionary(dictionary: Dictionary) {
   return key === 'currency' || key === 'currencies'
 }
 
+function getSystemDictionaryProtectionMessage(
+  dictionary: Dictionary,
+  translate: Awaited<ReturnType<typeof resolveDictionariesRouteContext>>['translate'],
+): string | null {
+  if (isProtectedCurrencyDictionary(dictionary)) {
+    return translate('dictionaries.errors.currency_protected', 'The currency dictionary cannot be modified or deleted.')
+  }
+  if (dictionary.isSystem) {
+    return translate('dictionaries.errors.system_protected', 'System dictionary keys cannot be changed and system dictionaries cannot be disabled or deleted.')
+  }
+  return null
+}
+
 async function loadDictionary(
   context: Awaited<ReturnType<typeof resolveDictionariesRouteContext>>,
   id: string,
@@ -139,37 +152,34 @@ export async function PATCH(req: Request, ctx: { params?: { dictionaryId?: strin
       return NextResponse.json(guardResult.body, { status: guardResult.status })
     }
 
-    if (isProtectedCurrencyDictionary(dictionary)) {
-      if (payload.key && payload.key.trim().toLowerCase() !== dictionary.key) {
-        throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.currency_protected', 'The currency dictionary cannot be modified or deleted.') })
-      }
-      if (payload.isActive === false) {
-        throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.currency_protected', 'The currency dictionary cannot be modified or deleted.') })
-      }
+    const protection = getSystemDictionaryProtectionMessage(dictionary, context.translate)
+    const key = dictionary.isSystem && payload.key === dictionary.key
+      ? dictionary.key
+      : payload.key?.trim().toLowerCase()
+    const changesKey = key !== undefined && key !== dictionary.key
+    if (protection && (changesKey || payload.isActive === false)) {
+      throw new CrudHttpError(400, { error: protection })
     }
 
-    if (payload.key) {
-      const key = payload.key.trim().toLowerCase()
-      if (key !== dictionary.key) {
-        const strictKey = dictionaryKeySchema.safeParse(key)
-        if (!strictKey.success) {
-          throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.invalid_key', 'Use lowercase letters, numbers, hyphen, or underscore.') })
-        }
-        const organizationId = context.organizationId
-        if (!organizationId) {
-          throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.organization_required', 'Organization context is required') })
-        }
-        const existing = await context.em.findOne(Dictionary, {
-          key,
-          organizationId,
-          tenantId: context.tenantId,
-          deletedAt: null,
-        })
-        if (existing) {
-          throw new CrudHttpError(409, { error: context.translate('dictionaries.errors.duplicate', 'A dictionary with this key already exists') })
-        }
-        dictionary.key = key
+    if (key !== undefined && changesKey) {
+      const strictKey = dictionaryKeySchema.safeParse(key)
+      if (!strictKey.success) {
+        throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.invalid_key', 'Use lowercase letters, numbers, hyphen, or underscore.') })
       }
+      const organizationId = context.organizationId
+      if (!organizationId) {
+        throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.organization_required', 'Organization context is required') })
+      }
+      const existing = await context.em.findOne(Dictionary, {
+        key,
+        organizationId,
+        tenantId: context.tenantId,
+        deletedAt: null,
+      })
+      if (existing) {
+        throw new CrudHttpError(409, { error: context.translate('dictionaries.errors.duplicate', 'A dictionary with this key already exists') })
+      }
+      dictionary.key = key
     }
 
     if (payload.name) {
@@ -267,8 +277,9 @@ export async function DELETE(req: Request, ctx: { params?: { dictionaryId?: stri
       return NextResponse.json(guardResult.body, { status: guardResult.status })
     }
 
-    if (isProtectedCurrencyDictionary(dictionary)) {
-      throw new CrudHttpError(400, { error: context.translate('dictionaries.errors.currency_protected', 'The currency dictionary cannot be modified or deleted.') })
+    const protection = getSystemDictionaryProtectionMessage(dictionary, context.translate)
+    if (protection) {
+      throw new CrudHttpError(400, { error: protection })
     }
 
     dictionary.isActive = false

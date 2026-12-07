@@ -9,6 +9,8 @@ import {
   uniqueScheduleName,
 } from './helpers/scheduler'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 const TRIGGER_COMMAND_ID = 'scheduler.jobs.trigger'
 
 type ActionLogItem = {

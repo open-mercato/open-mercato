@@ -15,11 +15,6 @@ jest.mock('../events', () => ({
 jest.mock('../lib/disposition/resume', () => ({
   resumeWorkflowForProposal: jest.fn(async () => {}),
 }))
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => null),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => {}),
-}))
-
 import { disposeProposalCommand } from '../commands/dispose'
 import { createCorrectionCommand } from '../commands/corrections'
 

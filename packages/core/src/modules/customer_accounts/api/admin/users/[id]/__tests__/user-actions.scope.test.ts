@@ -3,16 +3,23 @@
 const mockGetAuth = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
 const mockCreatePasswordReset = jest.fn()
+const mockFindOrganization = jest.fn()
+const mockResolveActiveDomain = jest.fn()
 const mockEmFindOne = jest.fn()
 const mockEmNativeUpdate = jest.fn()
+const mockRevoke = jest.fn()
+const mockTx = { findOne: mockEmFindOne, nativeUpdate: mockEmNativeUpdate }
 const mockEmit = jest.fn(async () => undefined)
 const mockResolveOrganizationScope = jest.fn()
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
+    if (token === 'orgService') return { findById: mockFindOrganization }
+    if (token === 'domainMappingService') return { resolveActiveByOrg: mockResolveActiveDomain }
     if (token === 'customerTokenService') return { createPasswordReset: mockCreatePasswordReset }
-    if (token === 'em') return { findOne: mockEmFindOne, nativeUpdate: mockEmNativeUpdate }
+    if (token === 'customerSessionService') return { revokeAllUserSessions: mockRevoke }
+    if (token === 'em') return { ...mockTx, transactional: (operation: (tx: typeof mockTx) => unknown) => operation(mockTx) }
     return null
   }),
 }
@@ -52,7 +59,11 @@ const foreignUser = {
   organizationId: foreignOrgId,
   email: 'foreign@example.com',
   emailVerifiedAt: null,
+  isActive: true,
+  createdAt: new Date(),
 }
+
+const localUser = { ...foreignUser, organizationId: orgId }
 
 function grantFeaturesOnlyIn(grantedOrganizationId: string) {
   return async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
@@ -84,12 +95,77 @@ describe('admin customer-user actions — target organization scope', () => {
     mockUserHasAllFeatures.mockResolvedValue(true)
     mockCreatePasswordReset.mockResolvedValue('raw-reset-token')
     mockResolveOrganizationScope.mockResolvedValue(organizationScope([orgId]))
+    mockFindOrganization.mockResolvedValue({ id: orgId, slug: 'acme-corp' })
+    mockResolveActiveDomain.mockResolvedValue(null)
     mockEmFindOne.mockImplementation(async (
       _entity: unknown,
       where: Record<string, unknown>,
     ) => where.id === userId && where.tenantId === tenantId && matchesOrganizationFilter(where.organizationId, foreignOrgId)
       ? foreignUser
       : null)
+  })
+
+  describe('password reset links for a local user', () => {
+    beforeEach(() => {
+      jest.replaceProperty(process, 'env', { ...process.env, PLATFORM_PORTAL_BASE_URL: '' })
+      mockEmFindOne.mockResolvedValueOnce(localUser)
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    function issueResetLink() {
+      const req = new Request(`http://localhost:3600/api/customer_accounts/admin/users/${userId}/send-reset-link`, {
+        method: 'POST',
+        headers: { 'x-forwarded-host': 'untrusted.example' },
+      })
+      return sendResetLink(req, { params: { id: userId } })
+    }
+
+    it.each([
+      ['', '/acme-corp/portal/reset-password?token=raw-reset-token'],
+      ['https://portal.example.com/', 'https://portal.example.com/acme-corp/portal/reset-password?token=raw-reset-token'],
+    ])('builds the organization reset URL with platform base %j', async (baseUrl, expected) => {
+      process.env.PLATFORM_PORTAL_BASE_URL = baseUrl
+
+      const res = await issueResetLink()
+
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({
+        ok: true,
+        resetLink: '/portal/reset-password?token=raw-reset-token',
+        resolvedResetLink: expected,
+      })
+      expect(mockFindOrganization).toHaveBeenCalledWith(orgId)
+      expect(mockCreatePasswordReset).toHaveBeenCalledWith(userId, tenantId)
+    })
+
+    it('prefers the customer organization custom domain', async () => {
+      process.env.PLATFORM_PORTAL_BASE_URL = 'https://portal.example.com'
+      mockResolveActiveDomain.mockResolvedValue({ hostname: 'customers.example.com' })
+
+      const res = await issueResetLink()
+
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({
+        ok: true,
+        resetLink: '/portal/reset-password?token=raw-reset-token',
+        resolvedResetLink: 'https://customers.example.com/reset-password?token=raw-reset-token',
+      })
+      expect(mockResolveActiveDomain).toHaveBeenCalledWith(orgId)
+    })
+
+    it('issues a legacy reset link when the portal has no address', async () => {
+      mockFindOrganization.mockResolvedValue({ id: orgId, slug: null })
+
+      const res = await issueResetLink()
+
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ ok: true, resetLink: '/portal/reset-password?token=raw-reset-token' })
+      expect(mockCreatePasswordReset).toHaveBeenCalledWith(userId, tenantId)
+      expect(mockEmit).toHaveBeenCalled()
+    })
   })
 
   it('returns 404 before creating a reset token for a same-tenant user outside the caller organization scope', async () => {
@@ -177,5 +253,16 @@ describe('admin customer-user actions — target organization scope', () => {
     expect(mockEmFindOne).not.toHaveBeenCalled()
     expect(mockEmNativeUpdate).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('clears the pending password and revokes sessions when staff verifies a local account', async () => {
+    mockEmFindOne.mockResolvedValue(localUser)
+
+    expect((await verifyEmail(buildRequest('verify-email'), { params: { id: userId } })).status).toBe(200)
+    expect(mockEmNativeUpdate).toHaveBeenCalledWith(expect.anything(), {
+      id: userId, tenantId, organizationId: orgId,
+    }, { emailVerifiedAt: expect.any(Date), passwordHash: null })
+    expect(mockRevoke).toHaveBeenCalledWith(userId, mockTx)
+    expect(mockEmit).toHaveBeenCalledWith('customer_accounts.email.verified', expect.objectContaining({ userId, verifiedBy: adminId }))
   })
 })

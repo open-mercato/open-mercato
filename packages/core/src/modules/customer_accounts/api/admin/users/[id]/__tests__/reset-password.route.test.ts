@@ -7,6 +7,7 @@ const mockUpdatePassword = jest.fn()
 const mockRevokeAllUserSessions = jest.fn()
 const mockTransactional = jest.fn(async (cb: (trx: unknown) => Promise<unknown>) => cb({}))
 const mockEmit = jest.fn(async () => undefined)
+const mockTranslate = jest.fn()
 
 const rbacService = { userHasAllFeatures: mockUserHasAllFeatures }
 
@@ -43,16 +44,16 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: mockTranslate }),
+}))
+
 jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: (...args: unknown[]) => mockEmit(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScope(args)),
-}))
-
-jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/admin/users/[id]/reset-password'
@@ -75,6 +76,7 @@ describe('admin /api/customer_accounts/admin/users/[id]/reset-password — atomi
   beforeEach(() => {
     jest.clearAllMocks()
     mockGetAuth.mockResolvedValue({ sub: adminId, tenantId, orgId })
+    mockTranslate.mockReturnValue('Check the password requirements and try again.')
     mockUserHasAllFeatures.mockResolvedValue(true)
     mockResolveOrganizationScope.mockResolvedValue({ selectedId: orgId, filterIds: [orgId], allowedIds: [orgId], tenantId })
     mockEmFindOne.mockResolvedValue({ id: userId, tenantId, organizationId: orgId, email: 'user@example.com' })
@@ -82,6 +84,32 @@ describe('admin /api/customer_accounts/admin/users/[id]/reset-password — atomi
     mockRevokeAllUserSessions.mockResolvedValue(undefined)
     mockTransactional.mockImplementation(async (cb) => cb({}))
     mockEmit.mockResolvedValue(undefined)
+  })
+
+  it.each(['longpassword', 'LongPassword1', 'long-password-1!', 'Long-password!'])(
+    'rejects a sub-policy credential before mutation: %s',
+    async (password) => {
+      const response = await POST(makeRequest({ newPassword: password }), { params: { id: userId } })
+      expect(response.status).toBe(400)
+      expect(mockUpdatePassword).not.toHaveBeenCalled()
+      expect(mockTransactional).not.toHaveBeenCalled()
+      expect(mockEmit).not.toHaveBeenCalled()
+    },
+  )
+
+  it('localizes policy rejection before user lookup or mutation', async () => {
+    mockTranslate.mockReturnValueOnce('Sprawdź wymagania dotyczące hasła i spróbuj ponownie.')
+    const response = await POST(makeRequest({ newPassword: 'longpassword' }), { params: { id: userId } })
+    const body = await response.json()
+
+    expect(response.status).toBe(400)
+    expect(body.error).toBe('Sprawdź wymagania dotyczące hasła i spróbuj ponownie.')
+    expect(body.details).toHaveProperty('newPassword')
+    expect(mockTranslate).toHaveBeenCalledWith('customer_accounts.admin.detail.resetPassword.error.validation')
+    expect(mockResolveOrganizationScope).not.toHaveBeenCalled()
+    expect(mockEmFindOne).not.toHaveBeenCalled()
+    expect(mockTransactional).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 
   it('runs updatePassword + revokeAllUserSessions inside em.transactional and emits both password.reset and password.changed after commit', async () => {
