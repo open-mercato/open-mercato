@@ -1,24 +1,24 @@
 # Handoff — 2026-12-07-data-exit-gdpr-subject-export
 
-**Last updated:** 2026-12-07T14:57:00Z
+**Last updated:** 2026-12-07T15:09:00Z
 **Branch:** feat/data-exit-gdpr-subject-export
 **PR:** https://github.com/open-mercato/open-mercato/pull/11885
-**Current phase/step:** Phase 2 Step 2.1
-**Last commit:** 118780492f — test(core): assert inert privacy declarations boot without data_exit
+**Current phase/step:** Phase 3 Step 3.1
+**Last commit:** Phase 2 complete + Checkpoint 2
 
 ## What just happened
-- Completed Phase 1 (Steps 1.1–1.4): `@open-mercato/shared/modules/privacy`, `Module.privacy` + CLI auto-discovery across all emitters, `checkPrivacyCoverage` + baseline (398 tables) + `identifierKinds` rule, and module-decoupling test.
-- Checkpoint 1 validation passed (`shared` build/typecheck/17 tests, `cli` build/typecheck/124 tests, `core` coverage + decoupling 23 tests).
+- Completed Phase 2 (Steps 2.1–2.5): `attachments` `readByIds`/`listByRecordRefs` seam & privacy handler, `entities` `privacyIdentifierKind` + `entitiesPrivacyService` + decrypting keyset identifier resolver, and root privacy handlers for `auth`, `customers`, and `customer_accounts`.
+- Baseline shrunk from 398 → 339 tables; `yarn build:packages`, `yarn generate`, `@open-mercato/core typecheck`, and 36 tests passed.
 
 ## Next concrete action
-- Implement Phase 2 Step 2.1: add `readByIds` and `listByRecordRefs` seam on `DefaultAttachmentService`, add `attachments/privacy.ts` + `attachmentsPrivacyHandler`, and shrink baseline.
+- Implement Phase 3 Step 3.1: `data_exit` `kind = 'subject'` schema + `subject_request` column migration + snapshot + `data_exit/encryption.ts` + `data_exit/privacy.ts` & `dataExitPrivacyHandler`.
 
 ## Blockers / open questions
-- None. Spec Q1 & Q2 documented in PR body under Decision needed.
+- None.
 
 ## Environment caveats
-- Dev runtime runnable: yes (Docker postgres/redis/meilisearch running; validation runner: local mode).
-- Browser / UI checks: enabled (Playwright); UI screenshots will start at Phase 4 / Checkpoint 4.
+- Dev runtime runnable: yes (validation runner: local mode).
+- Browser / UI checks: enabled (Playwright); UI screenshots will land at Checkpoint 4 & Final Gate.
 - Database/migration state: clean.
 
 ## Worktree

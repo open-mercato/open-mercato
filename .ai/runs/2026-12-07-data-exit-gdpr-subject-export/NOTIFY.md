@@ -12,3 +12,8 @@
 - Range: c070c45fc3..118780492f
 - Result: PASS — shared build/typecheck/17 tests, cli build/typecheck/124 tests, core coverage + decoupling 23 tests.
 - UI verification skipped: Phase 1 touches contract, registry generators, and unit tests only.
+
+## 2026-12-07T15:09:00Z — checkpoint 2 (Steps 2.1..2.5)
+- Range: 2b75d90600..a5366ef98e (plus typecheck fix for customers/attachments)
+- Result: PASS — build:packages, yarn generate (440 artifacts), @open-mercato/core typecheck (0 errors), 36 tests across 7 suites; baseline 398 → 339.
+- UI verification skipped: Phase 2 touches backend privacy seams and root handlers only.
