@@ -1,0 +1,43 @@
+# P0-b (1) wrong VAULT_ADDR (http://localhost:58299, nothing listens: connection refused). vault+env-fallback, reject, om-app token. Boot 2026-12-07T07:13:10Z
+## start: up after 5s pid 17468 real 5.59 user 0.05 sys 0.06 
+## Vault reachable from host? 000unreachable
+## kms / vault log lines (boot + capability check)
+2026-12-07T07:13:15.958Z INFO pid=17526 {"name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+2026-12-07T07:13:19.633Z WARN pid=17526 {"name":"shared","component":"kms","path":"sys/health?standbyok=true&perfstandbyok=true","err":{"type":"TypeError","message":"fetch failed: ","stack":"TypeError: fetch failed\ncaused by: AggregateError: \n    at internalConnectMultiple (node:net:1492:18)\n    at afterConnectMultiple (node:net:2161:7)"},"timeoutMs":1000,"msg":"Vault preflight request error"}
+2026-12-07T07:13:19.633Z WARN pid=17526 {"name":"shared","component":"kms","snapshot":"boot-time snapshot; not re-checked while the process runs","check":"health","code":"unavailable","msg":"Vault capability check skipped: Vault unreachable. Run the manual token capability check from UPGRADE_NOTES.md (vault token capabilities)."}
+## server serves requests
+healthz: HTTP 200 0.014762s
+login page: HTTP 200 0.184611s
+login c HTTP 200
+login d HTTP 200
+login f HTTP 200
+login a HTTP 200
+## derived-sealed rows (written by the env-key profile before Vault was configured) stay readable
+### F (tenant with NO Vault key, pure derived)
+HTTP 200 retry-after=none time=0.071753s  [GET /api/customers/people/3a3e5d8e-d72a-4940-bdcb-492f5d5ffc31 as f at 07:13:57]
+{"interactionMode":"legacy","canViewCompanies":true,"person":{"id":"3a3e5d8e-d72a-4940-bdcb-492f5d5ffc31","displayName":"Fred Derived","description":null,"ownerUserId":null,"createdByUserId":"16533aad-4fc9-455d-b306-d3e1398d72d1","primaryEmail":"fred.derived@qa.local","primaryPhone":null,"status":nu
+   ciphertext-like tokens in body: 0
+### C (seed row derived-sealed; C got a Vault key later)
+HTTP 200 retry-after=none time=0.044979s  [GET /api/customers/people/94ffba4e-dce9-41c9-b3ea-71e113280ff3 as c at 07:13:57]
+{"interactionMode":"legacy","canViewCompanies":true,"person":{"id":"94ffba4e-dce9-41c9-b3ea-71e113280ff3","displayName":"Cora Cold","description":null,"ownerUserId":null,"createdByUserId":"6b3e7e9e-1b40-4a3b-bb30-83c34ee1f7cf","primaryEmail":"cora.cold@qa.local","primaryPhone":null,"status":null,"li
+   ciphertext-like tokens in body: 0
+### D (same as C)
+HTTP 200 retry-after=none time=0.048025s  [GET /api/customers/people/5e12e4f0-15dd-45f2-9224-8ada620539b1 as d at 07:13:57]
+{"interactionMode":"legacy","canViewCompanies":true,"person":{"id":"5e12e4f0-15dd-45f2-9224-8ada620539b1","displayName":"Dan Derived","description":null,"ownerUserId":null,"createdByUserId":"04142ce7-6b73-4c04-8952-df7e3e0af681","primaryEmail":"dan.derived@qa.local","primaryPhone":null,"status":null
+   ciphertext-like tokens in body: 0
+### F list
+HTTP 503 retry-after=30 time=0.038665s  [GET /api/customers/people?pageSize=10 as f at 07:13:57]
+jq: error (at <stdin>:1): Cannot iterate over null (null)
+   names: 
+## (context) A list: A's rows are sealed with its Vault key, which this process cannot fetch
+HTTP 503 retry-after=30 time=0.035250s  [GET /api/customers/people?pageSize=3 as a at 07:13:57]
+{"error":"Service temporarily unavailable. Please try again in a moment.","code":"ENCRYPTION_UNAVAILABLE"}
+   ciphertext-like tokens in body: 0
+## (context) cold-tenant encrypted write during the outage, F
+HTTP 503 retry-after=30 time=0.032444s  [POST /api/customers/people as f at 07:13:57]
+{"error":"Service temporarily unavailable. Please try again in a moment.","code":"ENCRYPTION_UNAVAILABLE"}
+## counts F: customer_entities=1 customer_people=1 action_logs=1
+## 'Vault capability check' lines: 1
+## UI during the outage (wrong VAULT_ADDR), 07:15:18
+{"url":"http://localhost:5095/backend/customers/people/3a3e5d8e-d72a-4940-bdcb-492f5d5ffc31","text":"← Back to people Fred Derived Delete COMPANY No company assigned Edit PRIMARY EMAIL fred.derived@qa.local PRIMARY PHONE Not set STATUS Not set NEXT INTERACTION Not set CREATED BY Unknown creator Notes Activities Deals Addresses Tasks No notes yet. Write the first note Details DISPLAY NAME Fred Derived FIRST NAME Fred LAST NAME Derived JOB TITLE Not set LIFECYCLE STAGE Not set SOURCE Not set DESCRIPTION Not set DEPARTMENT Not set LINKEDIN Not set TWITTER Not set Related documents 0 Failed to load related documents. Retry Customer priority Set priority for this customer record. Normal Custom dat"}
+{"url":"http://localhost:5095/backend/customers/people","text":"People Refresh Customize columns Export New Person AI Filters Views All views Set normal priority Name Email Status Lifecycle stage Next interaction Created Source Buying role Preferred pronouns Newsletter opt-in Example priority Actions Service temporarily unavailable. Please try again in a moment."}
