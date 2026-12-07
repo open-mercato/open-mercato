@@ -4,6 +4,7 @@ import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-m
 import { createRoleFixture, deleteRoleIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { STAFF_TIME_PROJECT_ENTITY_ID } from '../lib/recordLinks'
 import { createTestTimeProject } from './fixtures'
 import { addProjectMember, Cleanup, createStaffPerson } from './support/fixtures'
 
@@ -45,7 +46,7 @@ test('project membership scopes search, dashboard counts and report operations',
 
       const projectIds = [projectA.id, projectB.id].sort()
       const search = async (token: string) => {
-        const params = new URLSearchParams({ q: `QA${stamp}`, entityTypes: 'staff:staff_time_projects' })
+        const params = new URLSearchParams({ q: `QA${stamp}`, entityTypes: STAFF_TIME_PROJECT_ENTITY_ID })
         const response = await apiRequest(request, 'GET', `/api/search/search?${params}`, { token })
         expect(response.status()).toBe(200)
         const results = (await readJsonSafe<{ results: { recordId: string }[] }>(response))?.results ?? []
