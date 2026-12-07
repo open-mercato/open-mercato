@@ -17,7 +17,7 @@ import { isOwnedCompanyEntity } from '@open-mercato/core/modules/customer_accoun
 import { resolveAdminTargetOrganization } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { E } from '#generated/entities.ids.generated'
-import { findEntityIdsBySearchTokensCompat } from '@open-mercato/shared/lib/search/tokenLookup'
+import { findEntityIdsBySearchTokensCompat, type SearchTokenDatabase } from '@open-mercato/shared/lib/search/tokenLookup'
 
 const EMAIL_LIKE_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -91,7 +91,7 @@ export async function GET(req: Request) {
 
     // Search encrypted fields via search_tokens
     const matchedIds = await findEntityIdsBySearchTokensCompat({
-      db: (em as any).getKysely(),
+      db: em.getKysely<SearchTokenDatabase>(),
       entityType: E.customer_accounts.customer_user,
       query: trimmedSearch,
       scope: { tenantId: auth.tenantId },
