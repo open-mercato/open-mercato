@@ -1414,6 +1414,7 @@
   "sales.quotes.public.tax": "세금",
   "sales.quotes.public.total": "합계",
   "sales.quotes.public.totals": "합계",
+  "sales.quotes.public.unavailable": "이 견적은 더 이상 이용할 수 없습니다.",
   "sales.quotes.public.validUntil": "{{date}}까지 유효",
   "sales.quotes.send.action": "고객에게 전송",
   "sales.quotes.send.cancel": "취소",

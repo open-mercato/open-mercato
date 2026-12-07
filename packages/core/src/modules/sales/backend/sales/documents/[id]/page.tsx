@@ -247,8 +247,8 @@ function CurrencyInlineEditor({
                 colorClassName="h-2.5 w-2.5 rounded-full border border-border/70"
               />
               {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              <div className="flex items-center gap-2">
-                <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void handleSave()} disabled={saving}>
                   {saving ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
                   {t('customers.people.detail.inline.saveShortcut')}
                 </Button>
@@ -595,8 +595,8 @@ function CustomerInlineEditor({
               </p>
             ) : null}
             {error ? <p className="text-xs text-destructive">{error}</p> : null}
-            <div className="flex items-center gap-2">
-              <Button type="button" size="sm" onClick={() => void handleSaveSelection()} disabled={saving}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void handleSaveSelection()} disabled={saving}>
                 {saving ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
                 {t('customers.people.detail.inline.saveShortcut')}
               </Button>
@@ -758,8 +758,8 @@ function CustomerInlineEditor({
 
           {error ? <p className="text-xs text-destructive">{error}</p> : null}
 
-          <div className="flex items-center gap-2">
-            <Button type="button" size="sm" onClick={() => void handleSaveSnapshot()} disabled={saving || !phoneIsValid}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void handleSaveSnapshot()} disabled={saving || !phoneIsValid}>
               {saving ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
               {t('customers.people.detail.inline.saveShortcut')}
             </Button>
@@ -921,7 +921,7 @@ type DocumentRecord = {
   grandTotalNetAmountExact?: string | null
   grandTotalGrossAmount?: number | null
   grandTotalGrossAmountExact?: string | null
-  recurrence?: { frequency: SalesRecurrenceFrequency } | null
+  recurrence?: { frequency: SalesRecurrenceFrequency; locked?: boolean } | null
   paidTotalAmount?: number | null
   paidTotalAmountExact?: string | null
   refundedTotalAmount?: number | null
@@ -1249,8 +1249,8 @@ function ContactEmailInlineEditor({
               {!error && !duplicate && checking ? (
                 <p className="text-xs text-muted-foreground">{t('customers.people.detail.inline.emailChecking')}</p>
               ) : null}
-              <div className="flex items-center gap-2">
-                <Button type="submit" size="sm" disabled={saving}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="submit" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" disabled={saving}>
                   {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
                   {t('customers.people.detail.inline.saveShortcut', 'Save ⌘⏎ / Ctrl+Enter')}
                 </Button>
@@ -1443,8 +1443,8 @@ function ChannelInlineEditor({
                 </p>
               ) : null}
               {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              <div className="flex items-center gap-2">
-                <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left" onClick={() => void handleSave()} disabled={saving}>
                   {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
                   {saveLabel}
                 </Button>
@@ -1866,77 +1866,8 @@ function StatusInlineEditor({
         }
       }}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex-1 min-w-0">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
-          {editing ? (
-            <div
-              className="mt-2 space-y-2"
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  setEditing(false)
-                  setDraft(value ?? undefined)
-                  setError(null)
-                  return
-                }
-                if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                  event.preventDefault()
-                  if (!saving) void handleSave()
-                }
-              }}
-            >
-              <DictionaryEntrySelect
-                value={draft && isEditableStatus(draft) ? draft : undefined}
-                onChange={(next) => setDraft(next ?? undefined)}
-                fetchOptions={fetchStatusOptions}
-                allowInlineCreate={false}
-                manageHref={manageHref}
-                sortOptions="none"
-                labels={labels}
-              />
-              {loading ? (
-                <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Spinner className="h-3.5 w-3.5 animate-spin" />
-                  {labels.loadingLabel}
-                </p>
-              ) : null}
-              {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              <div className="flex items-center gap-2">
-                <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
-                  {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
-                  {saveLabel}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setEditing(false)
-                    setDraft(value ?? undefined)
-                    setError(null)
-                  }}
-                  disabled={saving}
-                >
-                  {t('ui.detail.inline.cancel', 'Cancel')}
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="mt-1 text-sm">
-              <DictionaryValue
-                value={value}
-                map={dictionaryMap}
-                appearance={appearance}
-                fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
-                className="text-sm"
-                iconWrapperClassName="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card"
-                iconClassName="h-4 w-4"
-                colorClassName="h-3 w-3 rounded-full"
-              />
-            </div>
-          )}
-        </div>
+      <div className="flex items-center justify-between gap-2">
+        <p className="min-w-0 flex-1 text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
         <Button
           type="button"
           variant="ghost"
@@ -1956,6 +1887,80 @@ function StatusInlineEditor({
           {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
         </Button>
       </div>
+      {editing ? (
+        <div
+          className="mt-2 min-w-0 space-y-2"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              setEditing(false)
+              setDraft(value ?? undefined)
+              setError(null)
+              return
+            }
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault()
+              if (!saving) void handleSave()
+            }
+          }}
+        >
+          <DictionaryEntrySelect
+            value={draft && isEditableStatus(draft) ? draft : undefined}
+            onChange={(next) => setDraft(next ?? undefined)}
+            fetchOptions={fetchStatusOptions}
+            allowInlineCreate={false}
+            manageHref={manageHref}
+            selectClassName="w-full"
+            sortOptions="none"
+            labels={labels}
+          />
+          {loading ? (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Spinner className="h-3.5 w-3.5 animate-spin" />
+              {labels.loadingLabel}
+            </p>
+          ) : null}
+          {error ? <p className="text-xs text-destructive">{error}</p> : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left"
+              onClick={() => void handleSave()}
+              disabled={saving}
+            >
+              {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
+              {saveLabel}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setEditing(false)
+                setDraft(value ?? undefined)
+                setError(null)
+              }}
+              disabled={saving}
+            >
+              {t('ui.detail.inline.cancel', 'Cancel')}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="mt-1 text-sm">
+          <DictionaryValue
+            value={value}
+            map={dictionaryMap}
+            appearance={appearance}
+            fallback={<span className="text-sm text-muted-foreground">{emptyLabel}</span>}
+            className="text-sm"
+            iconWrapperClassName="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card"
+            iconClassName="h-4 w-4"
+            colorClassName="h-3 w-3 rounded-full"
+          />
+        </div>
+      )}
     </div>
   )
 }
@@ -4465,6 +4470,7 @@ export default function SalesDocumentDetailPage({
           orderId={record.id}
           currencyCode={record.currencyCode ?? null}
           documentUpdatedAt={record.updatedAt}
+          recurrenceLocked={Boolean(record.recurrence?.locked)}
         />
       )
     }

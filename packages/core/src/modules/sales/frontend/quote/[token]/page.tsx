@@ -82,6 +82,12 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
         if (!mounted) return
         setData(call.result ?? null)
       } catch (err) {
+        const status = err && typeof err === 'object' && 'status' in err ? (err as { status?: unknown }).status : undefined
+        if (status === 404) {
+          if (!mounted) return
+          setError(t('sales.quotes.public.unavailable', 'This quote is no longer available.'))
+          return
+        }
         logger.error('sales.quotes.public.load', { err })
         if (!mounted) return
         setError(t('sales.quotes.public.failed'))

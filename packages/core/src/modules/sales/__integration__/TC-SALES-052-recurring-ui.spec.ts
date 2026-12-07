@@ -293,4 +293,95 @@ test.describe('TC-SALES-052 recurring billing UI', () => {
       await deleteRoleIfExists(request, token, roleId)
     }
   })
+
+  test('reopening an accepted quote link shows the unavailable message instead of a generic load error', async ({ page, request }) => {
+    test.slow()
+    const token = await getAuthToken(request, 'admin')
+    const publicToken = randomUUID()
+    let quoteId: string | null = null
+    let acceptedOrderId: string | null = null
+    try {
+      quoteId = await createDocument(request, token, 'quotes', {
+        currencyCode: 'USD',
+        recurrence: { frequency: 'monthly', startsOn: isoDayFromToday(15), periodCount: 3 },
+      })
+      const lineResponse = await apiRequest(request, 'POST', '/api/sales/quote-lines', { token, data: { quoteId, ...line } })
+      expect(lineResponse.status()).toBe(201)
+      await withClient(async (client) => {
+        const result = await client.query(
+          `update sales_quotes set acceptance_token = $2, status = 'sent', updated_at = now() where id = $1`,
+          [quoteId, hashAuthToken(publicToken)],
+        )
+        expect(result.rowCount).toBe(1)
+      })
+
+      const acceptResponse = await request.post('/api/sales/quotes/accept', {
+        data: { token: publicToken },
+      })
+      expect(acceptResponse.status()).toBe(200)
+      acceptedOrderId = ((await readJson(acceptResponse)).orderId as string | undefined) ?? null
+
+      await page.goto(`/quote/${publicToken}`, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByText('This quote is no longer available.')).toBeVisible({ timeout: 60_000 })
+      await expect(page.getByText('Failed to load quote.')).toHaveCount(0)
+    } finally {
+      await deleteSalesEntityIfExists(request, token, '/api/sales/orders', acceptedOrderId)
+      await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
+    }
+  })
+
+  test('invoiced recurring order Returns tab shows credit-memo refusal and Status editor stays inside its card at 1200px', async ({ page, request }) => {
+    test.slow()
+    const token = await getAuthToken(request, 'admin')
+    let orderId: string | null = null
+    try {
+      const startsOn = isoDayFromToday(10)
+      orderId = await createDocument(request, token, 'orders', {
+        currencyCode: 'USD',
+        lines: [line],
+        recurrence: { frequency: 'monthly', startsOn, periodCount: 3 },
+      })
+      await withClient(async (client) => {
+        const result = await client.query(
+          `insert into sales_recurring_periods
+             (organization_id, tenant_id, order_id, period_index, period_start, period_end, created_at, updated_at)
+           select organization_id, tenant_id, id, 0, $2::date, ($2::date + interval '1 month' - interval '1 day')::date, now(), now()
+             from sales_orders where id = $1`,
+          [orderId, startsOn],
+        )
+        expect(result.rowCount).toBe(1)
+      })
+
+      await page.setViewportSize({ width: 1200, height: 900 })
+      await login(page, 'admin')
+      await page.goto(`/backend/sales/documents/${orderId}?kind=order`, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByTestId('sales-recurrence-section')).toBeVisible({ timeout: 60_000 })
+
+      // F-05 (#11723): Status inline editor buttons remain inside the Status card at 1200px
+      const statusCard = page.locator('div.rounded-lg.border.bg-card').filter({
+        has: page.locator('p', { hasText: /^Status$/i }),
+      }).first()
+      await statusCard.getByRole('button', { name: 'Edit' }).click()
+      const cancelButton = statusCard.getByRole('button', { name: 'Cancel', exact: true })
+      await expect(cancelButton).toBeVisible()
+      const cardBox = await statusCard.boundingBox()
+      const cancelBox = await cancelButton.boundingBox()
+      expect(cardBox).not.toBeNull()
+      expect(cancelBox).not.toBeNull()
+      expect(cancelBox!.x + cancelBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width + 1)
+      await cancelButton.click()
+
+      // F-04 UI: Returns tab shows localized credit-memo refusal and hides Create return
+      await page.locator('button[data-tab-id="returns"]').click()
+      await expect(page.getByTestId('sales-returns-recurrence-locked')).toContainText('credit memo')
+      await expect(page.getByRole('button', { name: 'Create return' })).toHaveCount(0)
+    } finally {
+      if (orderId) {
+        await withClient(async (client) => {
+          await client.query('delete from sales_recurring_periods where order_id = $1', [orderId])
+        })
+      }
+      await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
+    }
+  })
 })

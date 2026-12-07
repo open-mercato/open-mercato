@@ -1414,6 +1414,7 @@
   "sales.quotes.public.tax": "Podatek",
   "sales.quotes.public.total": "Suma",
   "sales.quotes.public.totals": "Sumy",
+  "sales.quotes.public.unavailable": "Ta oferta nie jest już dostępna.",
   "sales.quotes.public.validUntil": "Ważna do {{date}}",
   "sales.quotes.send.action": "Wyślij do klienta",
   "sales.quotes.send.cancel": "Anuluj",

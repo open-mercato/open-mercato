@@ -1414,6 +1414,7 @@
   "sales.quotes.public.tax": "Impuesto",
   "sales.quotes.public.total": "Total",
   "sales.quotes.public.totals": "Totales",
+  "sales.quotes.public.unavailable": "Esta cotización ya no está disponible.",
   "sales.quotes.public.validUntil": "Válida hasta {{date}}",
   "sales.quotes.send.action": "Enviar al cliente",
   "sales.quotes.send.cancel": "Cancelar",

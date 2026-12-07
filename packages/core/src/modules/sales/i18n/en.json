@@ -1414,6 +1414,7 @@
   "sales.quotes.public.tax": "Tax",
   "sales.quotes.public.total": "Total",
   "sales.quotes.public.totals": "Totals",
+  "sales.quotes.public.unavailable": "This quote is no longer available.",
   "sales.quotes.public.validUntil": "Valid until {{date}}",
   "sales.quotes.send.action": "Send to customer",
   "sales.quotes.send.cancel": "Cancel",

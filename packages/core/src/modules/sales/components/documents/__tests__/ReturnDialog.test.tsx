@@ -149,4 +149,25 @@ describe('ReturnDialog error surfacing', () => {
     expect(mockFlash).not.toHaveBeenCalledWith(SERVER_MESSAGE, 'error')
     expect(mockFlash).not.toHaveBeenCalledWith(GENERIC_FALLBACK, 'error')
   })
+
+  it('shows the credit-memo refusal instead of an empty-lines notice when the recurring order is locked', () => {
+    render(
+      <ReturnDialog
+        open
+        orderId="order-1"
+        lines={[]}
+        documentUpdatedAt={null}
+        recurrenceLocked
+        onClose={jest.fn()}
+        onSaved={jest.fn().mockResolvedValue(undefined)}
+      />,
+    )
+
+    expect(screen.getByTestId('sales-return-dialog-recurrence-locked')).toHaveTextContent(
+      'Returns cannot change an invoiced recurring order. Issue a credit memo to refund the customer.',
+    )
+    expect(screen.queryByText('No items available to return.')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /create return/i })).toBeDisabled()
+    expect(mockApiCallOrThrow).not.toHaveBeenCalled()
+  })
 })
