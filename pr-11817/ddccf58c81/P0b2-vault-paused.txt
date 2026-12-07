@@ -1,0 +1,54 @@
+# P0-b (2) Vault container paused before boot (docker pause: TCP accepted, no answer, requests time out). vault+env-fallback, reject, om-app token. Boot 2026-12-07T07:15:41Z
+## docker pause qa8748-vault done before boot
+## start: up after 6s pid 25693 real 6.29 user 0.05 sys 0.06 
+## Vault reachable from host? 000unreachable
+## kms / vault log lines (boot + capability check)
+2026-12-07T07:15:47.344Z INFO pid=25779 {"name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+2026-12-07T07:15:51.833Z WARN pid=25779 {"name":"shared","component":"kms","path":"sys/health?standbyok=true&perfstandbyok=true","err":{"type":"VaultRequestTimeoutError","message":"Vault request timed out after 1000ms","stack":"FetchTimeoutError: Vault request timed out after 1000ms","name":"FetchTimeoutError"},"timeoutMs":1000,"msg":"Vault preflight request error"}
+2026-12-07T07:15:51.833Z WARN pid=25779 {"name":"shared","component":"kms","snapshot":"boot-time snapshot; not re-checked while the process runs","check":"health","code":"unavailable","msg":"Vault capability check skipped: Vault unreachable. Run the manual token capability check from UPGRADE_NOTES.md (vault token capabilities)."}
+## server serves requests
+healthz: HTTP 200 0.013744s
+login page: HTTP 200 0.152882s
+login c HTTP 200
+login d HTTP 200
+login f HTTP 200
+login a HTTP 200
+## derived-sealed rows (written by the env-key profile before Vault was configured) stay readable
+### F (tenant with NO Vault key, pure derived)
+HTTP 200 retry-after=none time=0.069123s  [GET /api/customers/people/3a3e5d8e-d72a-4940-bdcb-492f5d5ffc31 as f at 07:16:35]
+{"interactionMode":"legacy","canViewCompanies":true,"person":{"id":"3a3e5d8e-d72a-4940-bdcb-492f5d5ffc31","displayName":"Fred Derived","description":null,"ownerUserId":null,"createdByUserId":"16533aad-4fc9-455d-b306-d3e1398d72d1","primaryEmail":"fred.derived@qa.local","primaryPhone":null,"status":nu
+   ciphertext-like tokens in body: 0
+### C (seed row derived-sealed; C got a Vault key later)
+HTTP 200 retry-after=none time=0.046118s  [GET /api/customers/people/94ffba4e-dce9-41c9-b3ea-71e113280ff3 as c at 07:16:35]
+{"interactionMode":"legacy","canViewCompanies":true,"person":{"id":"94ffba4e-dce9-41c9-b3ea-71e113280ff3","displayName":"Cora Cold","description":null,"ownerUserId":null,"createdByUserId":"6b3e7e9e-1b40-4a3b-bb30-83c34ee1f7cf","primaryEmail":"cora.cold@qa.local","primaryPhone":null,"status":null,"li
+   ciphertext-like tokens in body: 0
+### D (same as C)
+HTTP 200 retry-after=none time=0.044101s  [GET /api/customers/people/5e12e4f0-15dd-45f2-9224-8ada620539b1 as d at 07:16:35]
+{"interactionMode":"legacy","canViewCompanies":true,"person":{"id":"5e12e4f0-15dd-45f2-9224-8ada620539b1","displayName":"Dan Derived","description":null,"ownerUserId":null,"createdByUserId":"04142ce7-6b73-4c04-8952-df7e3e0af681","primaryEmail":"dan.derived@qa.local","primaryPhone":null,"status":null
+   ciphertext-like tokens in body: 0
+### F list
+HTTP 503 retry-after=30 time=1.049938s  [GET /api/customers/people?pageSize=10 as f at 07:16:36]
+jq: error (at <stdin>:1): Cannot iterate over null (null)
+   names: 
+## (context) A list: A's rows are sealed with its Vault key, which this process cannot fetch
+HTTP 503 retry-after=30 time=0.035612s  [GET /api/customers/people?pageSize=3 as a at 07:16:36]
+{"error":"Service temporarily unavailable. Please try again in a moment.","code":"ENCRYPTION_UNAVAILABLE"}
+   ciphertext-like tokens in body: 0
+## (context) cold-tenant encrypted write during the outage, F
+HTTP 503 retry-after=30 time=1.032425s  [POST /api/customers/people as f at 07:16:38]
+{"error":"Service temporarily unavailable. Please try again in a moment.","code":"ENCRYPTION_UNAVAILABLE"}
+## counts F: customer_entities=1 customer_people=1 action_logs=1
+## 'Vault capability check' lines: 1
+## RECOVERY: docker unpause at 07:16:49 — same server process, no restart
+### A list (Vault-key tenant)
+HTTP 200 retry-after=none time=0.061251s  [GET /api/customers/people?pageSize=3 as a at 07:17:21]
+### F list
+HTTP 200 retry-after=none time=0.041165s  [GET /api/customers/people?pageSize=10 as f at 07:17:21]
+   names: Fred Derived
+### F write
+HTTP 201 retry-after=none time=0.098353s  [POST /api/customers/people as f at 07:17:21]
+{"id":"611bb959-07b1-4152-8557-8c04eb6d682f","personId":"b7b78bff-c8d5-4169-a19a-f10288e33dd6"}
+### which key opens each F row (Fred stays derived-sealed until rewritten)
+{"tenant_id":"409c8fb1-b169-4bdc-a963-8ba3558a0ac4","vaultKeyExists":true,"id":{"stored":"PLAINTEXT_OR_NON_ENVELOPE","value":"3a3e5d8e-d72a-4940-bdcb-492f5d5ffc31"},"display_name":{"stored":"ENVELOPE","opensWith":"derived","value":"Fred Derived","ciphertextPrefix":"kUPgPm6P2Ifg2wP2"}}
+{"tenant_id":"409c8fb1-b169-4bdc-a963-8ba3558a0ac4","vaultKeyExists":true,"id":{"stored":"PLAINTEXT_OR_NON_ENVELOPE","value":"611bb959-07b1-4152-8557-8c04eb6d682f"},"display_name":{"stored":"ENVELOPE","opensWith":"vault","value":"Back Up","ciphertextPrefix":"z+IAKQQjEYlSWqU8"}}
+## 'Vault capability check' lines after recovery: 1 (boot-time snapshot, not re-run); listener pid 25779
