@@ -1198,9 +1198,9 @@ function ContactEmailInlineEditor({
       : {}
 
   return (
-    <div className={cn('group rounded-lg border bg-card p-4', !editing ? 'cursor-pointer' : null)}>
+    <div className={cn('group rounded-lg border bg-card p-4', !editing ? 'cursor-pointer' : null)} {...interactiveProps}>
       <div className="flex items-start justify-between gap-2">
-        <p className="min-w-0 flex-1 text-xs uppercase tracking-wide text-muted-foreground" {...interactiveProps}>
+        <p className="min-w-0 flex-1 text-xs uppercase tracking-wide text-muted-foreground">
           {label}
         </p>
         <Button
@@ -1288,7 +1288,7 @@ function ContactEmailInlineEditor({
           </div>
         </form>
       ) : (
-        <div className="mt-1 min-w-0" {...interactiveProps}>{renderDisplay({ value, emptyLabel })}</div>
+        <div className="mt-1 min-w-0">{renderDisplay({ value, emptyLabel })}</div>
       )}
     </div>
   )

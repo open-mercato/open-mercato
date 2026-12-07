@@ -370,7 +370,7 @@ test.describe('TC-SALES-052 recurring billing UI', () => {
       }).first()
       await statusCard.getByRole('button', { name: 'Edit' }).click()
       const saveButton = statusCard.getByRole('button', { name: /Save/i })
-      const cancelButton = statusCard.getByRole('button', { name: 'Cancel', exact: true })
+      const cancelButton = statusCard.locator('button', { hasText: /^Cancel$/ })
       await expect(saveButton).toBeVisible()
       await expect(cancelButton).toBeVisible()
       const cardBox = await statusCard.boundingBox()
