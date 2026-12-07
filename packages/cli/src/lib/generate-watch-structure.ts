@@ -67,7 +67,7 @@ export function createGenerateWatchStructureCache(): GenerateWatchStructureCache
 }
 
 const REGISTRY_CONVENTIONS = [
-  'index', 'acl', 'setup', 'runtime', 'encryption', 'ce', 'integration', 'vector',
+  'index', 'acl', 'setup', 'runtime', 'encryption', 'data-exit', 'ce', 'integration', 'vector',
   'data/extensions', 'data/fields',
 ]
 const EXTENSION_CONVENTIONS: Readonly<Record<string, string>> = {
