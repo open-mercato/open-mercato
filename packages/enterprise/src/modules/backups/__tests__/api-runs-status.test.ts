@@ -1,0 +1,230 @@
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { BackupRun } from '../data/entities'
+import { generateX25519Identity, identityToRecipient } from '../lib/engine/crypto'
+
+const mockAuth = {
+  sub: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  orgId: null as string | null,
+  isApiKey: false,
+}
+
+let mockContainer: Record<string, unknown> = {}
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: jest.fn(async () => mockAuth),
+}))
+jest.mock('@open-mercato/shared/lib/di/request-scope', () => ({
+  getRequestScopeContainer: jest.fn(() => mockContainer),
+}))
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(async () => mockContainer),
+}))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
+}))
+jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
+  runRouteMutationGuards: jest.fn(async () => ({
+    ok: true,
+    modifiedPayload: {},
+    runAfterSuccess: async () => undefined,
+  })),
+}))
+jest.mock('../lib/runService', () => {
+  const actual = jest.requireActual('../lib/runService')
+  return {
+    ...actual,
+    enqueueBackupRun: jest.fn().mockResolvedValue(undefined),
+  }
+})
+
+import { POST as postRun } from '../api/runs/route'
+import { DELETE as deleteRun } from '../api/runs/[id]/route'
+import { GET as getStatus } from '../api/status/route'
+import { enqueueBackupRun } from '../lib/runService'
+
+function buildMockEm(rows: BackupRun[]) {
+  const list = [...rows]
+  let seq = 1
+  const em = {
+    fork: () => em,
+    create: (_entity: unknown, data: Partial<BackupRun>) =>
+      Object.assign(new BackupRun(), {
+        id: data.id ?? `99999999-9999-4999-8999-${String(seq++).padStart(12, '0')}`,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        resumable: false,
+        verifyStatus: 'none',
+        ...data,
+      }),
+    persist: (row: BackupRun) => {
+      list.push(row)
+    },
+    flush: async () => undefined,
+    find: async (_entity: unknown, where: { status?: string | { $in?: string[] } } = {}) => {
+      if (typeof where.status === 'string') return list.filter((r) => r.status === where.status)
+      if (where.status && typeof where.status === 'object' && Array.isArray(where.status.$in)) {
+        return list.filter((r) => where.status && typeof where.status === 'object' && where.status.$in?.includes(r.status))
+      }
+      return [...list]
+    },
+    findOne: async (_entity: unknown, where: { id?: string; status?: string; verifyStatus?: string } = {}) => {
+      const filtered = list.filter((r) => {
+        if (where.id && r.id !== where.id) return false
+        if (where.status && r.status !== where.status) return false
+        if (where.verifyStatus && r.verifyStatus !== where.verifyStatus) return false
+        return true
+      })
+      filtered.sort((a, b) => (b.finishedAt?.getTime() ?? b.createdAt.getTime()) - (a.finishedAt?.getTime() ?? a.createdAt.getTime()))
+      return filtered[0] ?? null
+    },
+    list,
+  }
+  return em as unknown as EntityManager & { list: BackupRun[] }
+}
+
+describe('backups status & runs API', () => {
+  const originalEnv = { ...process.env }
+  let tempDir: string
+  let recipientsFile: string
+  let outputDir: string
+  let workspaceDir: string
+
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    tempDir = await mkdtemp(join(tmpdir(), 'om-backups-api-'))
+    await chmod(tempDir, 0o700)
+    const id = await generateX25519Identity()
+    const recipient = await identityToRecipient(id)
+    recipientsFile = join(tempDir, 'recipients.txt')
+    await writeFile(recipientsFile, `${recipient}\n`, { mode: 0o600 })
+    outputDir = join(tempDir, 'output')
+    workspaceDir = join(tempDir, 'workspace')
+  })
+
+  afterEach(async () => {
+    process.env = { ...originalEnv }
+    await rm(tempDir, { recursive: true, force: true })
+  })
+
+  function wireContainer(em: EntityManager, allowed = true) {
+    mockContainer = {
+      resolve: (name: string, opts?: { allowUnregistered?: boolean }) => {
+        if (name === 'em') return em
+        if (name === 'rbacService') {
+          return { userHasAllFeatures: async () => allowed }
+        }
+        if (name === 'progressService') {
+          return {
+            createJob: async () => ({ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }),
+          }
+        }
+        if (opts?.allowUnregistered) return undefined
+        return undefined
+      },
+    }
+  }
+
+  it('returns 412 when unconfigured on POST /api/backups/runs', async () => {
+    delete process.env.OM_BACKUP_RECIPIENTS_FILE
+    delete process.env.OM_BACKUP_OUTPUT_DIR
+    delete process.env.OM_BACKUP_S3_BUCKET
+    delete process.env.OM_BACKUP_WORKSPACE
+    const em = buildMockEm([])
+    wireContainer(em)
+
+    const res = await postRun(new Request('http://localhost/api/backups/runs', { method: 'POST', body: '{}' }))
+    expect(res.status).toBe(412)
+    const body = await res.json()
+    expect(body.code).toBe('backup_not_configured')
+    expect(body.missing).toContain('OM_BACKUP_RECIPIENTS_FILE')
+  })
+
+  it('returns 409 single-flight when another run has a fresh heartbeat', async () => {
+    process.env.OM_BACKUP_RECIPIENTS_FILE = recipientsFile
+    process.env.OM_BACKUP_OUTPUT_DIR = outputDir
+    process.env.OM_BACKUP_WORKSPACE = workspaceDir
+
+    const running = Object.assign(new BackupRun(), {
+      id: '11111111-1111-4111-8111-111111111111',
+      status: 'running',
+      trigger: 'manual',
+      startedAt: new Date(),
+      lastHeartbeatAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      resumable: false,
+      verifyStatus: 'none',
+    })
+    const em = buildMockEm([running])
+    wireContainer(em)
+
+    const res = await postRun(new Request('http://localhost/api/backups/runs', { method: 'POST', body: '{}' }))
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body.code).toBe('backup_running')
+    expect(body.activeRunId).toBe(running.id)
+  })
+
+  it('queues a manual backup and returns 202 with runId and progressJobId', async () => {
+    process.env.OM_BACKUP_RECIPIENTS_FILE = recipientsFile
+    process.env.OM_BACKUP_OUTPUT_DIR = outputDir
+    process.env.OM_BACKUP_WORKSPACE = workspaceDir
+
+    const em = buildMockEm([])
+    wireContainer(em)
+
+    const res = await postRun(
+      new Request('http://localhost/api/backups/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ label: 'Pre-deploy backup' }),
+      }),
+    )
+    expect(res.status).toBe(202)
+    const body = await res.json()
+    expect(body.runId).toMatch(/^[a-f0-9-]{36}$/)
+    expect(body.progressJobId).toBe('cccccccc-cccc-4ccc-8ccc-cccccccccccc')
+    expect(enqueueBackupRun).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses DELETE on the newest completed backup with 409', async () => {
+    process.env.OM_BACKUP_RECIPIENTS_FILE = recipientsFile
+    process.env.OM_BACKUP_OUTPUT_DIR = outputDir
+    process.env.OM_BACKUP_WORKSPACE = workspaceDir
+
+    const newest = Object.assign(new BackupRun(), {
+      id: '22222222-2222-4222-8222-222222222222',
+      status: 'completed',
+      trigger: 'schedule',
+      finishedAt: new Date('2026-12-07T02:00:00.000Z'),
+      createdAt: new Date('2026-12-07T02:00:00.000Z'),
+      updatedAt: new Date('2026-12-07T02:00:00.000Z'),
+      resumable: false,
+      verifyStatus: 'passed',
+    })
+    const em = buildMockEm([newest])
+    wireContainer(em)
+
+    const res = await deleteRun(
+      new Request(`http://localhost/api/backups/runs/${newest.id}`, { method: 'DELETE' }),
+      { params: Promise.resolve({ id: newest.id }) },
+    )
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body.code).toBe('cannot_delete_newest_completed')
+  })
+
+  it('returns 403 on GET /api/backups/status when caller lacks backups.view', async () => {
+    const em = buildMockEm([])
+    wireContainer(em, false)
+
+    const res = await getStatus(new Request('http://localhost/api/backups/status'))
+    expect(res.status).toBe(403)
+  })
+})
