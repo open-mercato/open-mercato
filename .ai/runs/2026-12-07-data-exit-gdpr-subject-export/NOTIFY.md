@@ -22,3 +22,7 @@
 - Range: 95b82eb2f0..2dd4d87073
 - Result: PASS — @open-mercato/enterprise typecheck (0 errors), 25 data_exit test suites (190 passed, 1 pre-existing live-PG skipped); baseline 339 → 335.
 - UI verification skipped: full browser verification & screenshots land at Checkpoint 4 after `/backend/config/data-exit/subject` and the custom-field injection widget are implemented.
+
+## 2026-12-07T15:52:00Z — checkpoint 4 (Steps 4.1..4.4)
+- Range: 8f579b1d96..bb24d72993
+- Result: PASS — build:packages + yarn generate + 5-locale i18n sync/values + eslint DS check + 205 unit tests + 6 live browser screenshots verified and uploaded to `qa-evidence-pr-11885` and posted inline on PR #11885.
