@@ -90,7 +90,7 @@ async function fetchDirectoryTenants(status: 'all' | 'active' | 'inactive', erro
     if (status === 'inactive') search.set('isActive', 'false')
     const json = await readApiResultOrThrow<{ items?: unknown[]; totalPages?: unknown }>(
       `/api/directory/tenants?${search.toString()}`,
-      undefined,
+      { headers: { 'x-om-forbidden-redirect': '0' } },
       { errorMessage, allowNullResult: true },
     )
     const items = Array.isArray(json?.items) ? json.items : []

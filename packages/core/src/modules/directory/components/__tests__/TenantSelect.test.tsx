@@ -59,6 +59,12 @@ describe('TenantSelect', () => {
     await waitFor(() => {
       expect(screen.getByRole('option', { name: /Tenant Three \(inactive\)/ })).toBeInTheDocument()
     })
+    expect(readApiResultOrThrow).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('/api/directory/tenants?'),
+      { headers: { 'x-om-forbidden-redirect': '0' } },
+      expect.objectContaining({ allowNullResult: true }),
+    )
   })
 
   it('requests only one page when the first page is not full', async () => {

@@ -55,11 +55,12 @@ test.describe('TC-SEC-PORTAL-021: portal MFA manager enforcement UI and tenant f
       const scopeSelect = page.locator('select').filter({ has: page.locator('option[value="organisation"]') })
       await scopeSelect.selectOption('organisation')
 
-      // Tenant dropdown must populate via fallback (not empty) and organization select must unlock (#11730).
+      // Tenant dropdown must populate via fallback (not empty) and organization select must unlock without a forbidden toast (#11730).
       const tenantSelect = page.locator('#enforcement-tenant-id')
       await expect(tenantSelect).toHaveValue(organization.tenantId, { timeout: 15_000 })
       const orgSelect = page.locator('#enforcement-organization-id')
       await expect(orgSelect).toBeEnabled({ timeout: 15_000 })
+      await expect(page.getByText(/directory\.tenants\.view/i)).toHaveCount(0)
       await orgSelect.selectOption(organization.organizationId)
 
       const createResponse = page.waitForResponse((response) =>
