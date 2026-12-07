@@ -17,7 +17,7 @@ function findKey(target: Record<string, unknown>, field: string): string | null 
  * Applies the declared fields to one response item, matching each field on the item and record independently.
  *
  * @deprecated Use `createDecryptedFieldsOverlay` for pages with uniform response keys
- * and matching record keys. Target removal: 0.12.0 at the earliest.
+ * and matching record keys. earliest-removal=0.12.0
  */
 export function applyDecryptedFields<T extends Record<string, unknown>>(
   item: T,
