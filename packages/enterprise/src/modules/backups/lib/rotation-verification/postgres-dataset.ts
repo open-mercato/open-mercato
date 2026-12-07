@@ -233,7 +233,12 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
     else tables.set(name, { name, columns: [], primaryKeys: ['id'], rules: [], custom: false, unmappedColumns: store.textColumns })
   }
   if (!tables.size || tables.size > 1000) throw new Error('[internal] ROTATION_COVERAGE_UNSUPPORTED')
-  const scopeSql = (table: Table) => table.systemKeyId ? 'TRUE' : `${context.tenantId ? 'tenant_id = ?' : 'tenant_id IS NOT NULL'}${context.organizationId ? ' AND organization_id = ?' : ''}`
+  const scopeSql = (table: Table) => {
+    const scope = table.systemKeyId ? 'TRUE' : `${context.tenantId ? 'tenant_id = ?' : 'tenant_id IS NOT NULL'}${context.organizationId ? ' AND organization_id = ?' : ''}`
+    return table.name === 'public.module_configs' && table.unmappedColumns && table.rules.length === 0
+      ? `${scope} AND module_id = 'agent_orchestrator' AND name = 'web_search'`
+      : scope
+  }
   const scopeParameters = () => [...(context.tenantId ? [context.tenantId] : []), ...(context.organizationId ? [context.organizationId] : [])]
   const tableSql = (table: Table) => table.name.split('.').map(quote).join('.')
   await assertFence()

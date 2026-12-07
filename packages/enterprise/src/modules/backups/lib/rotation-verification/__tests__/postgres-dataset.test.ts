@@ -127,6 +127,12 @@ native('native PostgreSQL persisted verification', () => {
       randomUUID(), tenantId, 'agent_orchestrator', 'web_search',
       `{"adapterOptions":{"example":{"credential":${JSON.stringify(envelope)},"precision":9007199254740993}}}`,
     ])
+    const unrelated = JSON.stringify({ fixture: 'x'.repeat(1024 * 1024 + 128) })
+    const unrelatedIds = [randomUUID(), randomUUID()]
+    await client.query('INSERT INTO module_configs VALUES ($1,$2,NULL,$3,$4,$5),($6,$2,NULL,$7,$8,$5)', [
+      unrelatedIds[0], tenantId, 'unrelated_module', 'web_search', unrelated,
+      unrelatedIds[1], 'agent_orchestrator', 'unrelated_setting',
+    ])
     const context = await inputContext()
     const options = {
       scope: { tenantId, organizationId: null },
@@ -145,6 +151,9 @@ native('native PostgreSQL persisted verification', () => {
     await expect(rotateUnmappedStores({ ...options, dryRun: false })).resolves.toBe(3)
     await expect(rotateUnmappedStores({ ...options, dryRun: false })).resolves.toBe(0)
     await expect(verifyRotationData(verification, reader, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '22' })
+    const unrelatedAfter = await client.query('SELECT value_json::text AS value FROM module_configs WHERE id = ANY($1::uuid[])', [unrelatedIds])
+    expect(unrelatedAfter.rows).toHaveLength(2)
+    expect(unrelatedAfter.rows.every(row => row.value === unrelated)).toBe(true)
     const unaffected = await client.query('SELECT value_text FROM custom_field_values WHERE tenant_id = $1', [otherTenant])
     expect(unaffected.rows[0].value_text).toBe(envelope)
     await client.query('UPDATE api_keys SET session_secret_encrypted=$1 WHERE tenant_id=$2', [envelope, tenantId])

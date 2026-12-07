@@ -31,6 +31,7 @@ export async function* readMaintenanceBatches(
   scope: MaintenanceScope,
   batchSize = MAINTENANCE_BATCH_SIZE,
   initialCursor?: string[] | null,
+  rowFilters: Readonly<Record<string, string>> = {},
 ): AsyncGenerator<MaintenanceRow[]> {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 500) throw new Error('[internal] Invalid maintenance batch size')
   if (!primaryKeys.length) throw new Error('[internal] Maintenance requires a complete primary key')
@@ -43,8 +44,9 @@ export async function* readMaintenanceBatches(
     return primaryKeys.includes(name) || columnTypes?.get(name) ? `${value}::text AS ${column}` : value
   }).join(', ')
   const keys = primaryKeys.map((key) => `maintenance_rows.${quoteMaintenanceIdentifier(key)}`)
-  const scopeSql = `${tenantScopeSql(scope)} AND organization_id IS NOT DISTINCT FROM ?`
-  const scopeValues = [scope.tenantId, scope.organizationId]
+  const filters = Object.entries(rowFilters)
+  const scopeSql = `${tenantScopeSql(scope)} AND organization_id IS NOT DISTINCT FROM ?${filters.map(([column]) => ` AND ${quoteMaintenanceIdentifier(column)} = ?`).join('')}`
+  const scopeValues = [scope.tenantId, scope.organizationId, ...filters.map(([, value]) => value)]
   const oversized = await connection.execute(
     `SELECT 1 FROM ${table} WHERE ${scopeSql} AND octet_length(convert_to(jsonb_build_array(${projection})::text, 'UTF8')) > ? LIMIT 1`,
     [...scopeValues, MAINTENANCE_ROW_BYTES],

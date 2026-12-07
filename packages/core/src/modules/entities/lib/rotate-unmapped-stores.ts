@@ -88,7 +88,8 @@ export async function rotateUnmappedStores(options: Options): Promise<number> {
       const previous = await options.previousKey(rowScope.tenantId)
       const cursor = await providers?.resumeCursor?.(operationId)
       await options.beforeBatch()
-      for await (const batch of readMaintenanceBatches(connection, name, columns, ['id'], rowScope, providers?.batchSize, cursor)) {
+      const rowFilters = config ? { module_id: 'agent_orchestrator', name: 'web_search' } : undefined
+      for await (const batch of readMaintenanceBatches(connection, name, columns, ['id'], rowScope, providers?.batchSize, cursor, rowFilters)) {
         await options.beforeBatch()
         const writes: Array<{ row: MaintenanceRow; updates: MaintenanceRow }> = []
         for (const row of batch) {

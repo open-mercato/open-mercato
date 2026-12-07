@@ -88,7 +88,11 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     }
     const credentialsMeta = {
       ...metadata, className: 'IntegrationCredentials', name: 'IntegrationCredentials', tableName: 'integration_credentials',
-      properties: { credentials: { name: 'credentials', fieldNames: ['credentials'], columnTypes: ['json'] } },
+      properties: {
+        credentials: { name: 'credentials', fieldNames: ['credentials'], columnTypes: ['json'] },
+        tenantId: { name: 'tenantId', fieldNames: ['tenant_id'] },
+        organizationId: { name: 'organizationId', fieldNames: ['organization_id'] },
+      },
     }
     const salesMeta = {
       ...metadata,
@@ -171,6 +175,41 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     const restored = await pool.query('SELECT comments FROM mapless_sales_orders')
     expect(decryptWithAesGcm(restored.rows[0].comments, mockKey)).toBe('fixture sale')
     await pool.query("DELETE FROM encryption_maps WHERE id = 'restored-map'")
+  })
+
+  test('refuses inner-only credentials without active scoped map coverage before writing', async () => {
+    mockDeclaredMaps = [{ entityId: 'integrations:integration_credentials', fields: [{ field: 'credentials' }] }]
+    await pool.query('CREATE TABLE integration_credentials(id text PRIMARY KEY, tenant_id uuid, organization_id uuid, credentials json)')
+    const previousKey = pbkdf2Sync(createHash('sha256').update(oldRoot).digest(), tenantId, 310_000, 32, 'sha512').toString('base64')
+    const original = { [ENCRYPTED_CREDENTIALS_BLOB_KEY]: encryptWithAesGcm('{"fixture":true}', previousKey).raw }
+    await pool.query('INSERT INTO integration_credentials VALUES ($1,$2,$3,$4)', ['mapless-inner', tenantId, organizationId, JSON.stringify(original)])
+    const flags = ['--acknowledge-unprotected-key-rotation', '--allow-unsafe-old-key', '--old-key', oldRoot]
+    const fieldsJson = [{ field: 'credentials' }]
+    const readCredential = async () => (await pool.query('SELECT credentials FROM integration_credentials')).rows[0].credentials
+    try {
+      for (const coverage of [null, 'deleted', 'inactive', 'other-field', 'other-tenant', 'other-organization']) {
+        await pool.query('DELETE FROM encryption_maps WHERE id = $1', ['credential-map'])
+        if (coverage) {
+          await pool.query('INSERT INTO encryption_maps VALUES ($1,$2,$3,$4,$5,$6,$7,now())', [
+            'credential-map', 'integrations:integration_credentials', coverage === 'other-tenant' ? randomUUID() : tenantId,
+            coverage === 'other-organization' ? randomUUID() : organizationId,
+            JSON.stringify(coverage === 'other-field' ? [{ field: 'unrelated' }] : fieldsJson),
+            coverage !== 'inactive', coverage === 'deleted' ? new Date() : null,
+          ])
+        }
+        await expect(run('rotate-encryption-key', flags)).rejects.toThrow('lack a tenant encryption map')
+        expect(await readCredential()).toEqual(original)
+      }
+      await pool.query('UPDATE encryption_maps SET tenant_id=$1, organization_id=NULL, fields_json=$2, is_active=true, deleted_at=NULL WHERE id=$3', [tenantId, JSON.stringify(fieldsJson), 'credential-map'])
+      stockMaps.push(Object.assign(new EncryptionMap(), { id: 'credential-map', entityId: 'integrations:integration_credentials', tenantId, organizationId: null, fieldsJson }))
+      await run('rotate-encryption-key', flags)
+      const wrapper = JSON.parse(decryptWithAesGcm(await readCredential(), mockKey)!)
+      expect(decryptWithAesGcm(wrapper[ENCRYPTED_CREDENTIALS_BLOB_KEY], mockKey)).toBe('{"fixture":true}')
+      expect(decryptWithAesGcm(wrapper[ENCRYPTED_CREDENTIALS_BLOB_KEY], previousKey)).toBeNull()
+    } finally {
+      await pool.query('DELETE FROM encryption_maps WHERE id = $1', ['credential-map'])
+      await pool.query('DROP TABLE integration_credentials')
+    }
   })
 
   test('repairs persisted stock maps and rotates every supported credential envelope layout', async () => {

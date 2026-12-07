@@ -1,5 +1,6 @@
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import { parseRotationFieldValue } from '@open-mercato/shared/lib/encryption/rotationJson'
+import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 import { getCliModules, getDefaultEncryptionMaps, type Module, type ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CacheStrategy } from '@open-mercato/cache/types'
@@ -1096,12 +1097,18 @@ async function findRotationMapGaps(
       if (!columnName) continue
       const names = [...new Set([rule.field, columnName, prop?.name].filter((name): name is string => typeof name === 'string'))]
       const column = quoteMaintenanceIdentifier(columnName)
+      const ciphertextPredicates = [`trim(both '"' from candidate.${column}::text) ~ ?`]
+      const ciphertextParameters = [envelope]
+      if (map.entityId === 'integrations:integration_credentials' && columnName === 'credentials') {
+        ciphertextPredicates.push(`candidate.${column}::jsonb ->> ? ~ ?`)
+        ciphertextParameters.push(ENCRYPTED_CREDENTIALS_BLOB_KEY, envelope)
+      }
       const candidates = await connection.execute(
         `SELECT 1 FROM ${table} AS candidate
           WHERE candidate.tenant_id IS NOT NULL
             AND (?::uuid IS NULL OR candidate.tenant_id = ?::uuid)
             AND (?::uuid IS NULL OR candidate.organization_id = ?::uuid)
-            AND trim(both '"' from candidate.${column}::text) ~ ?
+            AND (${ciphertextPredicates.join(' OR ')})
             AND NOT EXISTS (
               SELECT 1 FROM encryption_maps AS map
               WHERE map.entity_id = ? AND map.tenant_id = candidate.tenant_id
@@ -1110,7 +1117,7 @@ async function findRotationMapGaps(
                 AND EXISTS (SELECT 1 FROM jsonb_array_elements(map.fields_json) rule WHERE rule->>'field' IN (SELECT jsonb_array_elements_text(?::jsonb)))
             )
           LIMIT 1`,
-        [tenantId, tenantId, organizationId, organizationId, envelope, map.entityId, JSON.stringify(names)],
+        [tenantId, tenantId, organizationId, organizationId, ...ciphertextParameters, map.entityId, JSON.stringify(names)],
       )
       if (!Array.isArray(candidates)) throw new Error('[internal] Invalid encryption map coverage result')
       if (candidates.length) missing.push(`${map.entityId}.${rule.field}`)
