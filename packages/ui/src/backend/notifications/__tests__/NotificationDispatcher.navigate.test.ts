@@ -107,3 +107,30 @@ it('replays only handlers that were blocked while grants were pending', () => {
     registerNotificationHandlers([])
   }
 })
+
+it('delivers an effect registered after the first feature-blocked dispatch', () => {
+  __resetNotificationDispatcherForTests()
+  const gated = jest.fn()
+  const listener = jest.fn()
+  registerNotificationHandlers([{
+    moduleId: 'test',
+    handlers: [{ id: 'gated', notificationType: TYPE, features: ['test.view'], handle: gated }],
+  }])
+  const notifications = [makeNotification('late-listener', '/backend/notifications')]
+  const pendingRuntime = { ...runtime(), featuresPending: true }
+  dispatchNotificationHandlers(notifications, pendingRuntime)
+  const unsubscribe = subscribeNotificationEffects(TYPE, listener)
+  try {
+    dispatchNotificationHandlers(notifications, pendingRuntime)
+    expect(gated).not.toHaveBeenCalled()
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    const recoveredRuntime = { ...runtime(), features: ['test.view'] }
+    dispatchNotificationHandlers(notifications, recoveredRuntime)
+    expect(gated).toHaveBeenCalledTimes(1)
+    expect(listener).toHaveBeenCalledTimes(1)
+  } finally {
+    unsubscribe()
+    registerNotificationHandlers([])
+  }
+})

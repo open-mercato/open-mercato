@@ -145,7 +145,7 @@ class NotificationDispatcher {
       }
 
       if (hadFeatureBlockedHandler && runtime.featuresPending) {
-        this.markHandled(notification.id, completedHandlers)
+        if (handlerRan || previousHandlers) this.markHandled(notification.id, completedHandlers)
       } else if (handlerRan || previousHandlers || !hadFeatureBlockedHandler) {
         this.markHandled(notification.id, null)
       }
