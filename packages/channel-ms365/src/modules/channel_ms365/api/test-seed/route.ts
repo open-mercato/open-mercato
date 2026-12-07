@@ -44,11 +44,11 @@ import {
  * action acts on the caller's own rows in the selected organization; mutation
  * guards are deliberately not run, as for the hub's test seam.
  *
- *   - `connect-contacts-channel`: saves the caller's `channel_ms365` credentials
- *     with a fake access token and no refresh token, the granted scopes under
- *     test, `testContacts` and the optional `testGraphStatus` /
- *     `testGraphDelayMs`, then connects a Microsoft 365 channel with polling
- *     disabled, so no call ever reaches Microsoft. Options:
+ *   - `connect-contacts-channel`: connects a Microsoft 365 channel with polling
+ *     disabled and stores, in that channel's own credentials row (as the OAuth
+ *     callback does), a fake access token and no refresh token, the granted
+ *     scopes under test, `testContacts` and the optional `testGraphStatus` /
+ *     `testGraphDelayMs`, so no call ever reaches Microsoft. Options:
  *     `status: 'requires_reauth'`, `withoutUserCredentials` (the channel points
  *     at the tenant's client-config row) and `withoutOrganization` (a channel
  *     with a null organization and credentials under the tenant id).

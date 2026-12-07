@@ -2,10 +2,10 @@
 
 Some integration specs require a provider key, a non-default app mode, or a disposable identity
 provider. Standard CI enables the enterprise agents module, while the other prerequisites below
-require an explicit test run. Check the report for skipped cases.
-Exception: the MS365 contacts rows whose Needs column says CI or the ephemeral runner provides the setting
-(the test seam, managed workers and encryption) are covered by CI; those rows matter only for an
-app you start yourself.
+require an explicit test run. Check the report for skipped cases. Exception: the MS365 contacts
+rows whose Needs column says CI or the ephemeral runner provides the setting (the test seam,
+managed workers and encryption) are covered by CI; those rows matter only for an app you start
+yourself.
 
 **When you change a path in the "Run when you change" column, run that group locally before you
 push and report the pass/skip counts in the PR.** A run where the specs skipped does not count as
