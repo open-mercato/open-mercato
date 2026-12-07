@@ -77,7 +77,7 @@ This replaces the unsafe prototype that shared one initialized container per HTT
 
 ## Tenant data encryption: no writes with the env fallback key while Vault is configured
 
-Phase 3 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No database migration. Compatibility record: [KMS-Unavailable Policy Phase 3](#kms-unavailable-policy-phase-3-2026-12-06).
+Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No database migration. Compatibility record: [KMS-Unavailable Policy Phase 3](#kms-unavailable-policy-phase-3-2026-12-06).
 
 **Behaviour change.** With Vault configured (a non-empty `VAULT_ADDR`) and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (or `TENANT_DATA_ENCRYPTION_KEY`) set, new values are sealed only with the tenant's Vault key. The key derived from the env fallback secret is now **read-only**: values sealed with it stay readable, but nothing new is sealed with it. Before, a write used the derived key whenever Vault was down, refused the token, or had no key for the tenant, and `OM_ENCRYPTION_UNAVAILABLE_POLICY` never engaged on these installs. Now:
 
@@ -122,7 +122,7 @@ Phase 3 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. N
 
 ## Tenant data encryption: no silent plaintext when no key is available
 
-Phase 2 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No database migration.
+Phase 2 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No database migration.
 
 **Behaviour change.** With tenant data encryption on and no usable tenant key (Vault unreachable, sealed or refusing the token, or no key configured), a write of an encrypted field used to store the value in plaintext. It is now refused: CRUD routes answer `503` with `code: ENCRYPTION_UNAVAILABLE` and, while Vault is configured but down, `Retry-After`. Commands are refused before their handler runs, so nothing is written. A tenant whose key is already cached keeps working during an outage. Reads with no cached key answer `503` instead of returning ciphertext, for any read that finds a value still sealed (detail routes and ORM loads included), under either policy; a signed-in staff session keeps working and each page shows its own error. Rows with no tenant and ops CLIs that already abort when the KMS is unhealthy are unchanged. Public sign-in routes keep a generic error: staff login, staff password reset, customer portal login and customer signup answer 500 `{ ok: false, error }` with the generic sign-in message and no `code` (never 503 `ENCRYPTION_UNAVAILABLE`); signup now uses that shared message instead of its own. Onboarding start keeps its own generic 500. Under a selected driver with a cold tenant key, staff login, portal login, staff reset and onboarding start still answer an existing account differently from an unknown one (documented residual). Search (`/api/search`, `/api/search/global`) answers 503 with no partial results when any strategy or visibility filter lacks a key. The action log, user e-mail resolution, the interactions list, the people and companies exclusion filters, the timesheets support filter and customer AI citations answer 503 instead of ciphertext or a silently changed result. A user-backed API key whose tenant key is unavailable gets the retryable 503 instead of 401. The index rebuild CLI keeps a record whose key is unavailable, indexes no search tokens for it and counts it in its summary.
 
@@ -138,7 +138,7 @@ Phase 2 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. N
 - Monorepo: `turbo.json` now passes `TENANT_DATA_ENCRYPTION*`, `VAULT_*`, `OM_KMS_*`, `OM_ENCRYPTION_*`, `ALLOW_DERIVED_KMS_FALLBACK` and `LOOKUP_HASH_PEPPER` to `initialize`, `reinstall` and `db:migrate`. If your shell or CI sets a key that differs from `apps/mercato/.env`, `init` now uses the shell value, the same one the server uses.
 - `yarn dev:ephemeral` uses a generated in-memory key when the developer `.env` has none and never writes that file. The devcontainer keeps `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `TENANT_DATA_ENCRYPTION_KEY` and `LOOKUP_HASH_PEPPER` across rebuilds; set the key in `.env`, not `.env.local`.
 - Customer signup's `customer_accounts.user.created` subscribers run in a worker outside the write-key pin; during an outage under `reject` they fail after the 202 and follow the queue's retry.
-- Background jobs that write encrypted data in a process that does not hold the tenant's Vault key fail during an outage and follow the queue's retry; a short outage can exhaust it. With Vault+fallback this is new in Phase 3, because writes no longer fall back to the derived key. Example: a channel message accepted with 202 during an outage can stay `pending` and never be sent (#11842).
+- Background jobs that write encrypted data in a process that does not hold the tenant's Vault key fail during an outage and follow the queue's retry; a short outage can exhaust it. With Vault+fallback this is new in Phase 3, because writes no longer fall back to the derived key. Channel outbound delivery is the exception (#11842): it retries a key outage every 60 s for up to an hour, then gives up and the message stays `pending`.
 - Custom API routes that let the error escape answer `503` with the untranslated message key and no `Retry-After` (the API dispatcher does not forward error headers).
 - Clearing an encrypted value (an empty string, `{}` or `[]`) needs no key, so erasing integration credentials or disconnecting OAuth still works during an outage.
 - First-tenant setup (`mercato init`, onboarding verification) provisions the tenant key before it writes anything. With no usable key under `reject` it throws `ENCRYPTION_UNAVAILABLE` and leaves no tenant, organization or user row; onboarding redirects to its error page as before and can be retried after the key store recovers.
@@ -157,7 +157,7 @@ Phase 2 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. N
 
 ## Tenant data encryption: every read key opens stored data; unreadable credentials raise instead of `{}`
 
-Phase 1 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No migration. With Vault and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` both configured, values sealed with the fallback-derived key during a Vault outage are readable again after recovery and are re-sealed under the current key on their next write. Write-key selection is unchanged in this release.
+Phase 1 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No migration. With Vault and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` both configured, values sealed with the fallback-derived key during a Vault outage are readable again after recovery and are re-sealed under the current key on their next write. Write-key selection is unchanged in this release.
 
 **Integration credentials (behaviour change).** `IntegrationCredentialsService.getRaw`, `resolve` and `saveField` throw `CredentialsEncryptionUnavailableError` where they returned `{}` for a sealed blob no key opens. Reason `undecryptable`: the current key was available but does not open the blob (changed or wrong key). Reason `no-dek`: the current key is unavailable, for example during a Vault outage (503).
 
@@ -8489,7 +8489,7 @@ API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` r
 
 ### KMS-Unavailable Policy Phase 2 (2026-12-04)
 
-[#11616](https://github.com/open-mercato/open-mercato/pull/11616) implements Phase 2 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. It supersedes the classification of the 2026-11-25 "Encrypted custom field writes" entry in `BACKWARD_COMPATIBILITY.md`. Operator and module-author steps: [Tenant data encryption: no silent plaintext when no key is available](#kms-unavailable-phase2-policy).
+[#11616](https://github.com/open-mercato/open-mercato/pull/11616) implements Phase 2 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. It supersedes the classification of the 2026-11-25 "Encrypted custom field writes" entry in `BACKWARD_COMPATIBILITY.md`. Operator and module-author steps: [Tenant data encryption: no silent plaintext when no key is available](#kms-unavailable-phase2-policy).
 
 |Surface|Change|Classification|
 |---|---|---|
@@ -8508,7 +8508,7 @@ API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` r
 
 ### KMS-Unavailable Policy Phase 3 (2026-12-06)
 
-Phase 3 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md` ([#11800](https://github.com/open-mercato/open-mercato/pull/11800) Vault response classification, [#11799](https://github.com/open-mercato/open-mercato/pull/11799) raw writers through the encryption service, [#11803](https://github.com/open-mercato/open-mercato/pull/11803) strict write resolver, and the release PR). While Vault is configured (a non-empty `VAULT_ADDR`) no write is sealed with the env-derived key. Not an Emergency Security Exception: the bridge for the write default stays `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext`, which on Vault + fallback installs now stores plaintext during an outage instead of derived ciphertext (D63). Operator and module-author steps: [Tenant data encryption: no writes with the env fallback key while Vault is configured](#kms-unavailable-phase3-vault-writes).
+Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md` ([#11800](https://github.com/open-mercato/open-mercato/pull/11800) Vault response classification, [#11799](https://github.com/open-mercato/open-mercato/pull/11799) raw writers through the encryption service, [#11803](https://github.com/open-mercato/open-mercato/pull/11803) strict write resolver, and the release PR). While Vault is configured (a non-empty `VAULT_ADDR`) no write is sealed with the env-derived key. Not an Emergency Security Exception: the bridge for the write default stays `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext`, which on Vault + fallback installs now stores plaintext during an outage instead of derived ciphertext (D63). Operator and module-author steps: [Tenant data encryption: no writes with the env fallback key while Vault is configured](#kms-unavailable-phase3-vault-writes).
 
 |Surface|Change|Classification|
 |---|---|---|
