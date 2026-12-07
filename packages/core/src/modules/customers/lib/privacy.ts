@@ -163,12 +163,12 @@ export function createCustomersPrivacyHandler(
               opts?.markScanIncomplete?.()
               break
             }
-            const batch = await findWithDecryption(
+            const batch: CustomerEntity[] = await findWithDecryption(
               em,
               CustomerEntity,
               {
                 ...baseScope,
-                kind: 'person',
+                kind: 'person' as const,
                 primaryPhone: { $ne: null },
                 ...(lastId ? { id: { $gt: lastId } } : {}),
               },
@@ -197,7 +197,7 @@ export function createCustomersPrivacyHandler(
             opts?.markScanIncomplete?.()
             break
           }
-          const batch = await findWithDecryption(
+          const batch: CustomerCompanyProfile[] = await findWithDecryption(
             em,
             CustomerCompanyProfile,
             {
@@ -499,8 +499,8 @@ export function createCustomersPrivacyHandler(
             companyId: typeof link.company === 'string' ? link.company : link.company?.id ?? null,
             companyDisplayName:
               typeof link.company === 'object' && link.company ? link.company.displayName ?? null : null,
-            jobTitle: link.jobTitle ?? null,
-            department: link.department ?? null,
+            employmentStatus: link.employmentStatus,
+            employmentEndedOn: link.employmentEndedOn ?? null,
             isPrimary: link.isPrimary,
             createdAt: toIso(link.createdAt),
           })),
@@ -512,7 +512,7 @@ export function createCustomersPrivacyHandler(
           key: 'company_roles',
           records: companyRoles.map((role) => ({
             id: role.id,
-            roleType: role.roleType,
+            roleValue: role.roleValue,
             createdAt: toIso(role.createdAt),
           })),
         })
@@ -524,7 +524,8 @@ export function createCustomersPrivacyHandler(
           records: entityRoles.map((role) => ({
             id: role.id,
             entityType: role.entityType,
-            roleCode: role.roleCode,
+            userId: role.userId,
+            roleType: role.roleType,
             createdAt: toIso(role.createdAt),
           })),
         })
@@ -547,8 +548,10 @@ export function createCustomersPrivacyHandler(
           key: 'email_conversation_shares',
           records: conversationShares.map((share) => ({
             id: share.id,
-            conversationKey: share.conversationKey,
+            ownerUserId: share.ownerUserId,
+            sharedByUserId: share.sharedByUserId,
             createdAt: toIso(share.createdAt),
+            deletedAt: toIso(share.deletedAt),
           })),
         })
       }

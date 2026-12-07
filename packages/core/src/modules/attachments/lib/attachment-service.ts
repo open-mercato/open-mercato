@@ -870,10 +870,11 @@ export class DefaultAttachmentService implements AttachmentService {
       organizationId: row.organizationId ?? null,
       tenantId: row.tenantId ?? null,
       openStream: async (): Promise<Readable> => {
-        const driver = await this.storageDriverFactory.resolveForPartition(row.partitionCode, {
-          tenantId: scope.tenantId,
-          organizationId: row.organizationId ?? scope.organizationId ?? null,
-        })
+        const resolvedOrgId = row.organizationId ?? scope.organizationId ?? null
+        const driver = await this.storageDriverFactory.resolveForPartition(
+          row.partitionCode,
+          resolvedOrgId ? { tenantId: scope.tenantId, organizationId: resolvedOrgId } : undefined,
+        )
         if (typeof driver.readStream === 'function') {
           return driver.readStream(row.partitionCode, row.storagePath)
         }
