@@ -5,12 +5,18 @@ description: Export all data of one organization or a whole tenant as standalone
 
 Data exit is an Enterprise module, `data_exit`. It exports everything a tenant or one organization stores — every module's records and the stored attachment files — into a set of standalone ZIP archives you can keep, audit or import elsewhere.
 
-It is off by default. Turn it on with both flags, then run `yarn generate` and restart the app and the workers:
+It is enabled by default whenever Enterprise modules are turned on. Enable Enterprise, regenerate module registries, apply migrations, and restart the app and workers:
 
 ```sh
 OM_ENABLE_ENTERPRISE_MODULES=true
-OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT=true
 ```
+
+```sh
+yarn generate
+yarn db:migrate
+```
+
+To turn Data exit off while keeping other Enterprise modules enabled, set `OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT=false`, run `yarn generate`, and restart. When disabled (or when `OM_ENABLE_ENTERPRISE_MODULES` is `false`), `data_exit` is omitted from the module registry and does not appear in the **Settings** menu, API routes, CLI, or workers.
 
 Exports run in the background on the `data-exit-run` queue, so a worker process must be running.
 
