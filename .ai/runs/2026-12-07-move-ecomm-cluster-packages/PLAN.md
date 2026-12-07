@@ -19,7 +19,7 @@
 | 1 | 1.3 | Repoint imports, generated ids and package dependencies after the move | dispatch:capable | done | 7217f30a2e |
 | 2 | 2.1 | Add deprecated core compatibility shims, manifest and compat test | dispatch | done | a3d8e784fc |
 | 2 | 2.2 | Redirect legacy core activation of moved modules in the CLI resolver | dispatch | done | e4c10af5fc |
-| 3 | 3.1 | Activate the packages in the app and the create-app template | inline | todo | — |
+| 3 | 3.1 | Activate the packages in the app and the create-app template | inline | done | pending |
 | 3 | 3.2 | Update Docker, CI, kernel-package lists and path allowlists | dispatch | todo | — |
 | 3 | 3.3 | Repoint cross-package tests and path tables to the new packages | dispatch | todo | — |
 | 4 | 4.1 | Document the move: AGENTS router, docs, UPGRADE_NOTES and spec changelog | inline | todo | — |

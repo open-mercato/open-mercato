@@ -244,7 +244,12 @@ const SYNC_DEPENDENCY_KEYS = [
   '@stripe/stripe-js',
 ] as const
 const SYNC_INTERNAL_PACKAGE_KEYS = [
+  '@open-mercato/assisted-selling',
+  '@open-mercato/availability',
+  '@open-mercato/cart',
   '@open-mercato/checkout',
+  '@open-mercato/customer-groups',
+  '@open-mercato/ecommerce',
   // The template enables `agent_orchestrator` behind OM_ENABLE_ENTERPRISE_MODULES_AGENTS,
   // so the dependency must track the monorepo version or a scaffolded app fails
   // module resolution the moment the flag is flipped.
@@ -253,6 +258,7 @@ const SYNC_INTERNAL_PACKAGE_KEYS = [
   '@open-mercato/gateway-stripe',
   '@open-mercato/gateway-tpay',
   '@open-mercato/gus-regon',
+  '@open-mercato/promotions',
   '@open-mercato/sync-akeneo',
 ] as const
 // Modules whose source ships in every scaffold but must stay runtime-disabled there.
@@ -355,7 +361,7 @@ function stripTemplateDisabledModules(content: string, rel: string): string {
 // read as a String.replace substitution pattern.
 export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; template: string }> = {
   customer_groups: {
-    source: `  { id: 'customer_groups', from: '@open-mercato/core' },`,
+    source: `  { id: 'customer_groups', from: '@open-mercato/customer-groups' },`,
     template: `  // customer_groups (Release 2 part 1 — .ai/specs/2026-08-14-customer-groups-and-b2b-terms.md
   // §14 Phase 1-2). The package ships with the scaffold but stays disabled by default:
   // enabling it here makes the scaffold ship the module's fact-sheet, which the
@@ -366,7 +372,7 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // evaluation, a knowledge-change manifest, etc.), which is its own explicitly-authorized
   // task, not a one-line edit. Enabling is therefore a maintainer call about that harness
   // work, like the other opt-in modules below.
-  // { id: 'customer_groups', from: '@open-mercato/core' },`,
+  // { id: 'customer_groups', from: '@open-mercato/customer-groups' },`,
   },
   gateway_tpay: {
     source: `  { id: 'gateway_tpay', from: '@open-mercato/gateway-tpay' },`,
@@ -466,7 +472,7 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // module fact-sheet a scaffold ships is required by at least one catalog
   // case'). Run the om-refresh-standalone-harness skill to add that coverage,
   // then enable it in the template.
-  { id: 'availability', from: '@open-mercato/core' },`,
+  { id: 'availability', from: '@open-mercato/availability' },`,
     template: `  // Availability contract, policy module, and provider registry (Phase 1+2).
   // Ships with the scaffold but stays commented out in the template until
   // standalone-harness coverage lands: no case in
@@ -476,22 +482,22 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // module fact-sheet a scaffold ships is required by at least one catalog
   // case'). Run the om-refresh-standalone-harness skill to add that coverage,
   // then enable it in the template.
-  // { id: 'availability', from: '@open-mercato/core' },`,
+  // { id: 'availability', from: '@open-mercato/availability' },`,
   },
   ecommerce: {
     source: `  // Ecommerce store module (SPEC-029): store, hostname and channel binding,
   // buyer-context resolution and the public storefront read API.
-  { id: 'ecommerce', from: '@open-mercato/core' },`,
+  { id: 'ecommerce', from: '@open-mercato/ecommerce' },`,
     template: `  // Ecommerce store module (.ai/specs/SPEC-029-2026-02-17-ecommerce-storefront-module.md).
   // Stays commented out with customer_groups, which it requires, and availability, which it
   // integrates with when enabled, until
   // the module-sets \`commerce\` preset (.ai/specs/2026-09-29-module-sets-for-standalone-apps.md
   // Phase 3) enables the suite together with its standalone-harness coverage.
-  // { id: 'ecommerce', from: '@open-mercato/core' },`,
+  // { id: 'ecommerce', from: '@open-mercato/ecommerce' },`,
   },
   promotions: {
     source: `  // Promotions engine (SPEC-055): rule-condition trees, codes, cart effect resolution.
-  { id: 'promotions', from: '@open-mercato/core' },`,
+  { id: 'promotions', from: '@open-mercato/promotions' },`,
     template: `  // Promotions engine (.ai/specs/SPEC-055-2026-02-23-promotions-module.md Phases 1-3):
   // rule-condition trees, promotional codes, and cart effect resolution. Stays commented out
   // with customer_groups and ecommerce above until
@@ -502,15 +508,15 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // packages/create-app/src/lib/module-facts-build.test.ts ('every module fact-sheet a
   // scaffold ships is required by at least one catalog case'). Run the
   // om-refresh-standalone-harness skill to add that coverage, then enable it in the template.
-  // { id: 'promotions', from: '@open-mercato/core' },`,
+  // { id: 'promotions', from: '@open-mercato/promotions' },`,
   },
   cart: {
     source: `  // Channel-agnostic basket module (cart-module spec): priced lines, promotions,
   // totals, token-bound public access. Requires catalog, sales and customer_groups.
-  { id: 'cart', from: '@open-mercato/core' },`,
+  { id: 'cart', from: '@open-mercato/cart' },`,
     template: `  // Channel-agnostic basket module (.ai/specs/2026-08-14-cart-module.md Phases 1-3): priced
   // lines, promotions, totals, and token-bound public access. Requires catalog, sales,
-  // customer_groups and promotions (packages/core/src/modules/cart/index.ts's own
+  // customer_groups and promotions (packages/cart/src/modules/cart/index.ts's own
   // \`requires\`). Stays commented out with customer_groups and promotions above until
   // the module-sets \`commerce\` preset (.ai/specs/2026-09-29-module-sets-for-standalone-apps.md
   // Phase 3) enables the suite together with its standalone-harness coverage: no case in
@@ -519,12 +525,12 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // packages/create-app/src/lib/module-facts-build.test.ts ('every module fact-sheet a
   // scaffold ships is required by at least one catalog case'). Run the
   // om-refresh-standalone-harness skill to add that coverage, then enable it in the template.
-  // { id: 'cart', from: '@open-mercato/core' },`,
+  // { id: 'cart', from: '@open-mercato/cart' },`,
   },
   assisted_selling: {
     source: `  // Staff-authored priced proposals on a buyer's basket, accepted as a cart merge
   // (.ai/specs/2026-09-22-assisted-selling.md). Requires cart.
-  { id: 'assisted_selling', from: '@open-mercato/core' },`,
+  { id: 'assisted_selling', from: '@open-mercato/assisted-selling' },`,
     template: `  // Staff-authored priced proposals on a buyer's basket, accepted as a cart merge
   // (.ai/specs/2026-09-22-assisted-selling.md). Requires cart. Stays commented out with cart
   // above until the module-sets \`commerce\` preset enables the suite together with its
@@ -534,7 +540,7 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // trips packages/create-app/src/lib/module-facts-build.test.ts ('every module fact-sheet a
   // scaffold ships is required by at least one catalog case'). Run the
   // om-refresh-standalone-harness skill to add that coverage, then enable it in the template.
-  // { id: 'assisted_selling', from: '@open-mercato/core' },`,
+  // { id: 'assisted_selling', from: '@open-mercato/assisted-selling' },`,
   },
 }
 

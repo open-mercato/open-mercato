@@ -9559,8 +9559,11 @@ __metadata:
     "@mikro-orm/postgresql": "npm:^7.1.14"
     "@napi-rs/canvas": "npm:^1.0.8"
     "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/assisted-selling": "workspace:*"
+    "@open-mercato/availability": "workspace:*"
     "@open-mercato/cache": "workspace:*"
     "@open-mercato/carrier-inpost": "workspace:*"
+    "@open-mercato/cart": "workspace:*"
     "@open-mercato/channel-apns": "workspace:*"
     "@open-mercato/channel-discord": "workspace:*"
     "@open-mercato/channel-expo": "workspace:*"
@@ -9575,7 +9578,9 @@ __metadata:
     "@open-mercato/cli": "workspace:*"
     "@open-mercato/content": "workspace:*"
     "@open-mercato/core": "workspace:*"
+    "@open-mercato/customer-groups": "workspace:*"
     "@open-mercato/documents": "workspace:*"
+    "@open-mercato/ecommerce": "workspace:*"
     "@open-mercato/enterprise": "workspace:*"
     "@open-mercato/events": "workspace:*"
     "@open-mercato/gateway-autopay": "workspace:*"
@@ -9585,6 +9590,7 @@ __metadata:
     "@open-mercato/kms-driver-vault": "workspace:*"
     "@open-mercato/marketing-automation": "workspace:*"
     "@open-mercato/onboarding": "workspace:*"
+    "@open-mercato/promotions": "workspace:*"
     "@open-mercato/queue": "workspace:*"
     "@open-mercato/queue-provider-bullmq": "workspace:*"
     "@open-mercato/queue-provider-local": "workspace:*"
@@ -9662,7 +9668,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@open-mercato/assisted-selling@workspace:packages/assisted-selling":
+"@open-mercato/assisted-selling@workspace:*, @open-mercato/assisted-selling@workspace:packages/assisted-selling":
   version: 0.0.0-use.local
   resolution: "@open-mercato/assisted-selling@workspace:packages/assisted-selling"
   dependencies:
@@ -10063,7 +10069,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@open-mercato/cart@workspace:packages/cart":
+"@open-mercato/cart@workspace:*, @open-mercato/cart@workspace:packages/cart":
   version: 0.0.0-use.local
   resolution: "@open-mercato/cart@workspace:packages/cart"
   dependencies:

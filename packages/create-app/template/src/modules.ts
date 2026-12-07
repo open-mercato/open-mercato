@@ -85,7 +85,7 @@ export const enabledModules: ModuleEntry[] = [
   // evaluation, a knowledge-change manifest, etc.), which is its own explicitly-authorized
   // task, not a one-line edit. Enabling is therefore a maintainer call about that harness
   // work, like the other opt-in modules below.
-  // { id: 'customer_groups', from: '@open-mercato/core' },
+  // { id: 'customer_groups', from: '@open-mercato/customer-groups' },
   { id: 'perspectives', from: '@open-mercato/core' },
   { id: 'entities', from: '@open-mercato/core' },
   { id: 'configs', from: '@open-mercato/core' },
@@ -105,13 +105,13 @@ export const enabledModules: ModuleEntry[] = [
   // module fact-sheet a scaffold ships is required by at least one catalog
   // case'). Run the om-refresh-standalone-harness skill to add that coverage,
   // then enable it in the template.
-  // { id: 'availability', from: '@open-mercato/core' },
+  // { id: 'availability', from: '@open-mercato/availability' },
   // Ecommerce store module (.ai/specs/SPEC-029-2026-02-17-ecommerce-storefront-module.md).
   // Stays commented out with customer_groups, which it requires, and availability, which it
   // integrates with when enabled, until
   // the module-sets `commerce` preset (.ai/specs/2026-09-29-module-sets-for-standalone-apps.md
   // Phase 3) enables the suite together with its standalone-harness coverage.
-  // { id: 'ecommerce', from: '@open-mercato/core' },
+  // { id: 'ecommerce', from: '@open-mercato/ecommerce' },
   // Promotions engine (.ai/specs/SPEC-055-2026-02-23-promotions-module.md Phases 1-3):
   // rule-condition trees, promotional codes, and cart effect resolution. Stays commented out
   // with customer_groups and ecommerce above until
@@ -122,10 +122,10 @@ export const enabledModules: ModuleEntry[] = [
   // packages/create-app/src/lib/module-facts-build.test.ts ('every module fact-sheet a
   // scaffold ships is required by at least one catalog case'). Run the
   // om-refresh-standalone-harness skill to add that coverage, then enable it in the template.
-  // { id: 'promotions', from: '@open-mercato/core' },
+  // { id: 'promotions', from: '@open-mercato/promotions' },
   // Channel-agnostic basket module (.ai/specs/2026-08-14-cart-module.md Phases 1-3): priced
   // lines, promotions, totals, and token-bound public access. Requires catalog, sales,
-  // customer_groups and promotions (packages/core/src/modules/cart/index.ts's own
+  // customer_groups and promotions (packages/cart/src/modules/cart/index.ts's own
   // `requires`). Stays commented out with customer_groups and promotions above until
   // the module-sets `commerce` preset (.ai/specs/2026-09-29-module-sets-for-standalone-apps.md
   // Phase 3) enables the suite together with its standalone-harness coverage: no case in
@@ -134,7 +134,7 @@ export const enabledModules: ModuleEntry[] = [
   // packages/create-app/src/lib/module-facts-build.test.ts ('every module fact-sheet a
   // scaffold ships is required by at least one catalog case'). Run the
   // om-refresh-standalone-harness skill to add that coverage, then enable it in the template.
-  // { id: 'cart', from: '@open-mercato/core' },
+  // { id: 'cart', from: '@open-mercato/cart' },
   // Staff-authored priced proposals on a buyer's basket, accepted as a cart merge
   // (.ai/specs/2026-09-22-assisted-selling.md). Requires cart. Stays commented out with cart
   // above until the module-sets `commerce` preset enables the suite together with its
@@ -144,7 +144,7 @@ export const enabledModules: ModuleEntry[] = [
   // trips packages/create-app/src/lib/module-facts-build.test.ts ('every module fact-sheet a
   // scaffold ships is required by at least one catalog case'). Run the
   // om-refresh-standalone-harness skill to add that coverage, then enable it in the template.
-  // { id: 'assisted_selling', from: '@open-mercato/core' },
+  // { id: 'assisted_selling', from: '@open-mercato/assisted-selling' },
   { id: 'api_keys', from: '@open-mercato/core' },
   { id: 'devices', from: '@open-mercato/core' },
   { id: 'dictionaries', from: '@open-mercato/core' },
