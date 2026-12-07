@@ -4001,6 +4001,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     const dashboardWidgets: string[] = []
     let setupImportName: string | null = null
     let encryptionImportName: string | null = null
+    let dataExitImportName: string | null = null
     let integrationImportName: string | null = null
 
     // === Processing order MUST match original import ID sequence ===
@@ -4119,6 +4120,11 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     {
       const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports, runtimeImports)
       if (encryption) encryptionImportName = encryption.importName
+    }
+
+    {
+      const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports, runtimeImports)
+      if (dataExit) dataExitImportName = dataExit.importName
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -4334,6 +4340,15 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
           members: ['default', 'defaultEncryptionMaps'],
           castType: "import('@open-mercato/shared/modules/encryption').ModuleEncryptionMap[]",
         }),
+      })
+    }
+    if (dataExitImportName) {
+      setupAndBeyondEntries.push({
+        name: 'dataExit',
+        value: logicalOr([
+          legacyNamespaceMemberFallback(dataExitImportName, ['default', 'dataExit']),
+          identifier('undefined'),
+        ]),
       })
     }
     if (upgradeActionsImportName) {
@@ -4702,6 +4717,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
     let dashboardWidgetsValue: WriterFunction = emptyArray()
     let setupImportName: string | null = null
     let encryptionImportName: string | null = null
+    let dataExitImportName: string | null = null
     let integrationImportName: string | null = null
 
     const indexResolved = discovered.resolve('index.ts')
@@ -4725,6 +4741,12 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports)
       if (encryption) bootstrapImports.push(buildImportStatement(`* as ${encryption.importName}`, encryption.importPath))
       if (encryption) encryptionImportName = encryption.importName
+    }
+
+    {
+      const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
+      if (dataExit) bootstrapImports.push(buildImportStatement(`* as ${dataExit.importName}`, dataExit.importPath))
+      if (dataExit) dataExitImportName = dataExit.importName
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -4928,6 +4950,17 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
         }),
       })
     }
+    if (dataExitImportName) {
+      moduleEntries.push({
+        name: 'dataExit',
+        value: namespaceFallback({
+          importName: dataExitImportName,
+          members: ['default', 'dataExit'],
+          fallback: identifier('undefined'),
+          castType: "Module['dataExit']",
+        }),
+      })
+    }
     if (upgradeActionsImportName) {
       moduleEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
     }
@@ -5091,6 +5124,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     let dashboardWidgetsValue: WriterFunction = emptyArray()
     let setupImportName: string | null = null
     let encryptionImportName: string | null = null
+    let dataExitImportName: string | null = null
     let integrationImportName: string | null = null
 
     // Module metadata: index.ts (overrideable)
@@ -5114,6 +5148,11 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     {
       const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports)
       if (encryption) encryptionImportName = encryption.importName
+    }
+
+    {
+      const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
+      if (dataExit) dataExitImportName = dataExit.importName
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -5292,6 +5331,17 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
           members: ['default', 'defaultEncryptionMaps'],
           fallback: emptyArray(),
           castType: "Module['defaultEncryptionMaps']",
+        }),
+      })
+    }
+    if (dataExitImportName) {
+      moduleEntries.push({
+        name: 'dataExit',
+        value: namespaceFallback({
+          importName: dataExitImportName,
+          members: ['default', 'dataExit'],
+          fallback: identifier('undefined'),
+          castType: "Module['dataExit']",
         }),
       })
     }
