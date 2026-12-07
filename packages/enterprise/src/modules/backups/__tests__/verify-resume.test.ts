@@ -1,0 +1,304 @@
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { BackupRun } from '../data/entities'
+import { generateX25519Identity, identityToRecipient } from '../lib/engine/crypto'
+import { bytes } from '../lib/engine/streams'
+import type { BackupSource, Snapshot } from '../lib/engine/types'
+import { executeBackupRun } from '../lib/runService'
+import { executeBackupVerify } from '../lib/verifyService'
+
+const mockAuth = {
+  sub: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  orgId: null as string | null,
+  isApiKey: false,
+}
+
+let mockContainer: Record<string, unknown> = {}
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: jest.fn(async () => mockAuth),
+}))
+jest.mock('@open-mercato/shared/lib/di/request-scope', () => ({
+  getRequestScopeContainer: jest.fn(() => mockContainer),
+}))
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(async () => mockContainer),
+}))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
+}))
+jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
+  runRouteMutationGuards: jest.fn(async () => ({
+    ok: true,
+    modifiedPayload: {},
+    runAfterSuccess: async () => undefined,
+  })),
+}))
+jest.mock('../events', () => ({
+  emitBackupEvent: jest.fn().mockResolvedValue(undefined),
+}))
+jest.mock('../lib/runService', () => {
+  const actual = jest.requireActual('../lib/runService')
+  return {
+    ...actual,
+    enqueueBackupRun: jest.fn().mockResolvedValue(undefined),
+    enqueueBackupVerify: jest.fn().mockResolvedValue(undefined),
+  }
+})
+
+import { POST as postResume } from '../api/runs/[id]/resume/route'
+import { POST as postVerify } from '../api/runs/[id]/verify/route'
+import { enqueueBackupRun, enqueueBackupVerify } from '../lib/runService'
+
+function buildEm(initial: BackupRun[]) {
+  const map = new Map<string, BackupRun>(initial.map((r) => [r.id, r]))
+  const em = {
+    fork: () => em,
+    persist: (row: BackupRun) => map.set(row.id, row),
+    flush: async () => undefined,
+    findOne: async (_entity: unknown, where: { id?: string }) => (where.id ? map.get(where.id) ?? null : null),
+    findOneOrFail: async (_entity: unknown, where: { id: string }) => {
+      const row = map.get(where.id)
+      if (!row) throw new Error(`Missing ${where.id}`)
+      return row
+    },
+    find: async (_entity: unknown, where: { status?: { $in?: string[] } } = {}) => {
+      const all = Array.from(map.values())
+      if (where.status?.$in) return all.filter((r) => where.status?.$in?.includes(r.status))
+      return all
+    },
+    map,
+  }
+  return em as unknown as EntityManager & { map: Map<string, BackupRun> }
+}
+
+function createMinimalSource(): BackupSource {
+  return {
+    async open(): Promise<Snapshot> {
+      return {
+        identity: {
+          clusterIncarnation: 'cluster-verify-1',
+          databaseOid: '16384',
+          serverMajor: 17,
+          encoding: 'UTF8',
+          collation: 'en_US.UTF-8',
+        },
+        evidence: { xmax: '10', xipList: [] },
+        catalogDigest: 'c'.repeat(64),
+        migrationFingerprint: 'd'.repeat(64),
+        entities: [
+          {
+            key: 'e0001',
+            schema: 'public',
+            table: 'settings',
+            columns: ['id'],
+            label: 'core · Setting (settings)',
+            estimatedRows: '2',
+            estimatedBytes: '256',
+            primaryKeys: ['id'],
+          },
+        ],
+        foreignKeys: [],
+        async boundary() {
+          return {
+            identity: {
+              clusterIncarnation: 'cluster-verify-1',
+              databaseOid: '16384',
+              serverMajor: 17,
+              encoding: 'UTF8',
+              collation: 'en_US.UTF-8',
+            },
+            evidence: { xmax: '10', xipList: [] },
+          }
+        },
+        schema(section) {
+          return bytes(Buffer.from(`-- ${section}\n`))
+        },
+        async *chunks() {
+          yield {
+            sequence: 0,
+            rows: '2',
+            keyFrom: ['1'],
+            keyTo: ['2'],
+            stream: bytes(Buffer.from('1\n2\n')),
+          }
+        },
+        async sequences() {
+          return []
+        },
+        async close() {
+          return
+        },
+      }
+    },
+    async close() {
+      return
+    },
+  }
+}
+
+describe('backups verify worker and resume/verify endpoints', () => {
+  const originalEnv = { ...process.env }
+  let tempDir: string
+  let recipientsFile: string
+  let identityFile: string
+  let outputDir: string
+  let workspaceDir: string
+
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    tempDir = await mkdtemp(join(tmpdir(), 'om-backups-verify-'))
+    await chmod(tempDir, 0o700)
+    const identity = await generateX25519Identity()
+    const recipient = await identityToRecipient(identity)
+    recipientsFile = join(tempDir, 'recipients.txt')
+    identityFile = join(tempDir, 'identity.txt')
+    await writeFile(recipientsFile, `${recipient}\n`, { mode: 0o600 })
+    await writeFile(identityFile, `${identity}\n`, { mode: 0o600 })
+    outputDir = join(tempDir, 'output')
+    workspaceDir = join(tempDir, 'workspace')
+  })
+
+  afterEach(async () => {
+    process.env = { ...originalEnv }
+    await rm(tempDir, { recursive: true, force: true })
+  })
+
+  it('verifies a real encrypted backup offline and detects tampering without changing completed status', async () => {
+    const run = Object.assign(new BackupRun(), {
+      id: '44444444-4444-4444-8444-444444444444',
+      status: 'pending' as const,
+      trigger: 'manual' as const,
+      resumable: false,
+      verifyStatus: 'none' as const,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+    const em = buildEm([run])
+    const container = {
+      resolve: (key: string, opts?: { allowUnregistered?: boolean }) => {
+        if (key === 'em') return em
+        if (opts?.allowUnregistered) return undefined
+        return undefined
+      },
+      hasRegistration: (key: string) => key === 'em',
+    } as unknown as AppContainer
+
+    const env = {
+      OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
+      OM_BACKUP_IDENTITY_FILE: identityFile,
+      OM_BACKUP_OUTPUT_DIR: outputDir,
+      OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_RESERVE_BYTES: '0',
+    }
+
+    const created = await executeBackupRun(
+      container,
+      { runId: run.id, trigger: 'manual' },
+      { env, sourceFactory: () => createMinimalSource() },
+    )
+    expect(created.status).toBe('completed')
+
+    const noopSchemaInspector = async (stream: AsyncIterable<Uint8Array>) => {
+      for await (const chunk of stream) {
+        void chunk
+      }
+    }
+
+    const passed = await executeBackupVerify(
+      container,
+      { runId: run.id },
+      { env, schemaInspector: noopSchemaInspector },
+    )
+    expect(passed.status).toBe('passed')
+    expect(run.verifyStatus).toBe('passed')
+    expect(run.verifiedAt).toBeInstanceOf(Date)
+    expect(run.status).toBe('completed')
+
+    // Tamper with a data chunk and verify offline verification catches it
+    const chunkPath = join(outputDir, run.engineBackupId!, 'data', 'e0001', '0.chunk')
+    await writeFile(chunkPath, Buffer.from('corrupted-ciphertext'), { mode: 0o600 })
+
+    const failed = await executeBackupVerify(
+      container,
+      { runId: run.id },
+      { env, schemaInspector: noopSchemaInspector },
+    )
+    expect(failed.status).toBe('failed')
+    expect(run.status).toBe('completed')
+    expect(run.verifyStatus).toBe('failed')
+  })
+
+  it('guards POST /resume by local workspace presence and queues POST /verify for completed runs', async () => {
+    process.env.OM_BACKUP_RECIPIENTS_FILE = recipientsFile
+    process.env.OM_BACKUP_OUTPUT_DIR = outputDir
+    process.env.OM_BACKUP_WORKSPACE = workspaceDir
+    await mkdir(outputDir, { recursive: true, mode: 0o700 })
+    await mkdir(workspaceDir, { recursive: true, mode: 0o700 })
+
+    const engineBackupId = '55555555-5555-4555-8555-555555555555'
+    const resumableRun = Object.assign(new BackupRun(), {
+      id: '66666666-6666-4666-8666-666666666666',
+      status: 'interrupted' as const,
+      trigger: 'manual' as const,
+      engineBackupId,
+      resumable: true,
+      verifyStatus: 'none' as const,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+    const completedRun = Object.assign(new BackupRun(), {
+      id: '77777777-7777-4777-8777-777777777777',
+      status: 'completed' as const,
+      trigger: 'manual' as const,
+      engineBackupId: '88888888-8888-4888-8888-888888888888',
+      storagePrefix: '88888888-8888-4888-8888-888888888888',
+      manifestSha256: 'e'.repeat(64),
+      resumable: false,
+      verifyStatus: 'none' as const,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+
+    const em = buildEm([resumableRun, completedRun])
+    mockContainer = {
+      resolve: (key: string, opts?: { allowUnregistered?: boolean }) => {
+        if (key === 'em') return em
+        if (key === 'rbacService') return { userHasAllFeatures: async () => true }
+        if (opts?.allowUnregistered) return undefined
+        return undefined
+      },
+    }
+
+    // Without partial directory on host -> 409 workspace_unavailable
+    const missingWs = await postResume(
+      new Request(`http://localhost/api/backups/runs/${resumableRun.id}/resume`, { method: 'POST' }),
+      { params: Promise.resolve({ id: resumableRun.id }) },
+    )
+    expect(missingWs.status).toBe(409)
+    expect((await missingWs.json()).code).toBe('workspace_unavailable')
+
+    // With partial directory present -> 202 queued
+    await mkdir(join(outputDir, `.${engineBackupId}.partial`), { mode: 0o700 })
+    const okResume = await postResume(
+      new Request(`http://localhost/api/backups/runs/${resumableRun.id}/resume`, { method: 'POST' }),
+      { params: Promise.resolve({ id: resumableRun.id }) },
+    )
+    expect(okResume.status).toBe(202)
+    expect(enqueueBackupRun).toHaveBeenCalledWith(expect.objectContaining({ runId: resumableRun.id, resume: true }))
+
+    // Verify completed run -> 202 queued
+    const okVerify = await postVerify(
+      new Request(`http://localhost/api/backups/runs/${completedRun.id}/verify`, { method: 'POST' }),
+      { params: Promise.resolve({ id: completedRun.id }) },
+    )
+    expect(okVerify.status).toBe(202)
+    expect(enqueueBackupVerify).toHaveBeenCalledWith(expect.objectContaining({ runId: completedRun.id }))
+  })
+})
