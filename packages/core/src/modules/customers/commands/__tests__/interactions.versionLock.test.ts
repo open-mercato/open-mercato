@@ -211,6 +211,7 @@ function createHarness(options: HarnessOptions = {}) {
         if (key === 'dataEngine') return { setCustomFields: jest.fn(async () => undefined) }
         if (key === 'eventBus') return { emitEvent: jest.fn(async () => undefined) }
         if (key === 'organizationHierarchyService') return { resolveAncestorIds: async () => [] }
+        if (key === 'tenantEncryptionService') return undefined
         throw new Error(`[internal] Unexpected dependency: ${key}`)
       },
     },
