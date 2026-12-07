@@ -10,7 +10,7 @@
 2. In `src/modules.ts`, change `from` to the new package, for example `{ id: 'cart', from: '@open-mercato/cart' }`. Entries that still say `from: '@open-mercato/core'` (or have no `from`) keep working while the package is installed: the CLI redirects them and prints a deprecation warning. If the package is missing, `yarn generate` stops with an error that names it, and `mercato module doctor` reports it.
 3. Run `yarn generate`. `yarn db:migrate` finds no new migration.
 
-**Imports.** `@open-mercato/core/modules/<id>/...` imports keep resolving through deprecated re-exports for at least one minor release, provided the new package is installed. Switch to `@open-mercato/<package>/modules/<id>/...`. The re-exports cover every `.ts`/`.tsx` path except tests and migrations; the list is `packages/core/src/compat/moved-modules.manifest.json`. Locale JSON files (`modules/<id>/i18n/*.json`) and migration classes have no re-export: import them from the new package.
+**Imports.** `@open-mercato/core/modules/<id>/...` imports keep resolving through deprecated re-exports (`earliest-removal=0.13.0`), provided the new package is installed. Switch to `@open-mercato/<package>/modules/<id>/...`. The re-exports cover every `.ts`/`.tsx` path except tests and migrations; the list is `packages/core/src/compat/moved-modules.manifest.json`. Locale JSON files (`modules/<id>/i18n/*.json`) and migration classes have no re-export: import them from the new package.
 
 ## Encryption compatibility check: five-minute, configurable time budget (#11815)
 

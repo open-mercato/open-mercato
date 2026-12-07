@@ -92,6 +92,7 @@ function shimSource({ directives, hasDefault, newSpecifier }) {
   if (directives.length > 0) lines.push('')
   lines.push('/**')
   lines.push(` * @deprecated Import from \`${newSpecifier}\` instead.`)
+  lines.push(' * earliest-removal=0.13.0')
   lines.push(' * Kept as a re-export for at least one minor release after the module moved out of @open-mercato/core.')
   lines.push(' */')
   lines.push(`export * from '${newSpecifier}'`)
