@@ -13,6 +13,7 @@
     "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
     "channel_smtp.credentials.host.placeholder": "smtp.example.com",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
+    "sales.portal.quotes.value.notAvailable": "—",
     "sales.quotes.public.documentTitle": "{{organization}} – {{number}}",
     "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",
     "storage_s3.credentials.region.placeholder": "eu-central-1",
@@ -23,17 +24,20 @@
       "auth.audit.resources.role.fields.name": "Name",
       "auth.audit.resources.user.fields.name": "Name",
       "data_exit.list.columns.status": "Status",
+      "sales.portal.quotes.column.status": "Status",
       "sales.quotes.public.tracking.details": "Details",
       "sales.quotes.views.channel.publicLink": "Link"
     },
     "es": {
       "auth.audit.resources.user.fields.roles": "Roles",
-      "data_exit.common.no": "No"
+      "data_exit.common.no": "No",
+      "sales.portal.quotes.column.total": "Total"
     },
     "pl": {
       "auth.audit.resources.user.fields.email": "Email",
       "channel_imap.credentials.imapTls.options.starttls": "STARTTLS (port 143)",
       "channel_imap.credentials.smtpTls.options.starttls": "STARTTLS (port 587)",
+      "sales.portal.quotes.column.status": "Status",
       "sales.quotes.views.channel.publicLink": "Link"
     }
   }
