@@ -151,6 +151,43 @@ describe('POST /api/search/reindex', () => {
     expect(strategy.clearIndex).not.toHaveBeenCalled()
   })
 
+  test.each([
+    { organizations: ['org-456'], jobOrganization: 'org-457', visible: false },
+    { organizations: ['org-456'], jobOrganization: null, visible: false },
+    { organizations: ['org-456'], jobOrganization: 'org-456', visible: true },
+    { organizations: null, jobOrganization: null, visible: true },
+  ])('returns 409 with progress visibility $visible for scope $organizations and job $jobOrganization', async ({
+    organizations, jobOrganization, visible,
+  }) => {
+    const startedAt = new Date().toISOString()
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(organizations)
+    mockGetReindexLockStatus.mockResolvedValue({
+      type: 'fulltext', action: 'reindex', tenantId: 'tenant-123',
+      organizationId: jobOrganization, startedAt, processedCount: 2, totalCount: 5,
+    })
+    mockCreateRequestContainer.mockResolvedValue({ resolve: (name: string) => {
+      if (name === 'em') return { getKysely: () => ({}) }
+      if (name === 'rbacService') return {}
+      throw new Error(`[internal] Unexpected service ${name}`)
+    }, dispose: jest.fn() })
+
+    const response = await fulltextReindexPost(makeRequest({ action: 'clear' }))
+
+    expect(response.status).toBe(409)
+    const body = await response.json()
+    if (visible) {
+      expect(body).toEqual({ error: expect.any(String), lock: {
+        type: 'fulltext', action: 'reindex', startedAt, elapsedMinutes: expect.any(Number),
+        processedCount: 2, totalCount: 5,
+      } })
+    } else {
+      expect(body).toEqual({ error: expect.any(String) })
+    }
+    expect(mockAcquireReindexLock).not.toHaveBeenCalled()
+    expect(mockClearReindexLock).not.toHaveBeenCalled()
+    expect(mockSetReindexLockTotal).not.toHaveBeenCalled()
+  })
+
   test('denies whole-index recreation before acquiring a lock for an organization-scoped actor', async () => {
     mockResolveFeatureScopedOrganizationIds.mockResolvedValue(['org-456'])
     const dispose = jest.fn()
