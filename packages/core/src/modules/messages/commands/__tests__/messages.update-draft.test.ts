@@ -150,6 +150,31 @@ describe('messages.messages.update_draft command send transition', () => {
     jest.clearAllMocks()
   })
 
+  it('keeps an older draft editable until its unavailable action link is replaced', async () => {
+    const action = { id: 'details', label: 'View details', href: 'https://example.test/details' }
+    const { command, draft, emFork, ctx } = createHarness(
+      { actionData: { actions: [action] } },
+      [{ recipientUserId, recipientType: 'to', deletedAt: null }],
+    )
+
+    await expect(command.execute(updateInput(), ctx)).rejects.toMatchObject({ status: 409 })
+    expect(draft.isDraft).toBe(true)
+    expect(draft.actionData).toEqual({ actions: [action] })
+    expect(emFork.flush).not.toHaveBeenCalled()
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+
+    const correctedAction = { ...action, href: '/backend/messages' }
+    await expect(command.execute(updateInput({ actionData: { actions: [correctedAction] } }), ctx))
+      .resolves.toEqual({ ok: true, id: messageId })
+    expect(draft.isDraft).toBe(false)
+    expect(draft.actionData).toEqual({ actions: [correctedAction] })
+    expect(emitMessagesEventMock).toHaveBeenCalledWith(
+      'messages.message.sent',
+      expect.objectContaining({ messageId }),
+      { persistent: true },
+    )
+  })
+
   it('routes the saved content through the mailbox and marks the same draft sent', async () => {
     const { command, draft, emFork, ctx } = createHarness({
       visibility: 'public',
