@@ -4,6 +4,7 @@ import {
   COMPANY_RELATIONSHIP_TYPE_DEFAULTS,
   COMPANY_RELATIONSHIP_TYPE_KIND,
   COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND,
+  isReservedTagCategoryKind,
 } from '../../../lib/companyRelationshipTypeConstants'
 import { CUSTOMER_DICTIONARY_DEFAULTS } from '../../../lib/dictionaryDefaults'
 import { BUILTIN_DICTIONARY_ROUTE_KINDS, mapDictionaryKind } from '../context'
@@ -61,6 +62,23 @@ describe('company relationship type options', () => {
     expect(COMPANY_RELATIONSHIP_TYPE_DEFAULTS.map(({ value }) => value)).toEqual([
       'customer_account', 'partner', 'reseller', 'supplier', 'competitor', 'investor',
     ])
+  })
+
+  it('keeps the legacy company-relationship-types slug a custom dictionary that reads its own rows', async () => {
+    const legacy = mapDictionaryKind('company-relationship-types')
+    expect(legacy).toEqual({ kind: 'company-relationship-types', mappedKind: 'company-relationship-types' })
+    expect(BUILTIN_DICTIONARY_ROUTE_KINDS).not.toContain('company-relationship-types')
+    expect(isReservedTagCategoryKind('company-relationship-types')).toBe(false)
+    expect(COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND).not.toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    findEntries.mockResolvedValueOnce([entry(organizationId, 'legacy-partner', 'Legacy partner')])
+    const response = await GET(
+      new Request(`https://example.test/api/customers/dictionaries/company-relationship-types?organizationId=${organizationId}&labels=base`),
+      { params: { kind: 'company-relationship-types' } },
+    )
+    expect(response.status).toBe(200)
+    expect(findEntries).toHaveBeenCalledTimes(1)
+    expect(findEntries.mock.calls[0]?.[2]).toMatchObject({ tenantId, kind: 'company-relationship-types' })
+    await expect(response.json()).resolves.toMatchObject({ items: [{ value: 'legacy-partner', label: 'Legacy partner' }] })
   })
 
   it('gives a company viewer self and nearest-first ancestors even when a sibling is readable', async () => {

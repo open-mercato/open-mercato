@@ -915,7 +915,6 @@
   "customers.companies.relationshipTypes.empty": "Brak typów firm",
   "customers.companies.relationshipTypes.errors.filterTooBroad": "Zbyt wiele firm spełnia warunki tego filtra typów firm. Zawęź kryteria.",
   "customers.companies.relationshipTypes.errors.invalid": "Podaj prawidłowe typy firm.",
-  "customers.companies.relationshipTypes.errors.reservedCategory": "Ta nazwa kategorii jest zarezerwowana.",
   "customers.companies.relationshipTypes.errors.tooLong": "Typ firmy może mieć maksymalnie 150 znaków.",
   "customers.companies.relationshipTypes.errors.tooMany": "Wybierz maksymalnie 32 typy firm.",
   "customers.companies.relationshipTypes.errors.unknown": "Ten typ firmy jest niedostępny w organizacji, do której należy firma.",

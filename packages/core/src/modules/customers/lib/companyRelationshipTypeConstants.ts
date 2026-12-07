@@ -1,4 +1,4 @@
-export const COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND = 'company-relationship-types'
+export const COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND = 'company_relationship_types'
 export const COMPANY_RELATIONSHIP_TYPE_KIND = 'company_relationship_type'
 export const COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD = 'relationship_type'
 

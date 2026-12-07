@@ -310,7 +310,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     PATCH: {
       summary: 'Update dictionary entry',
-      description: 'Updates value, label, color, or icon for an existing customer dictionary entry. For the company-relationship-types kind the value is immutable: a change to a different normalized token returns 400 with fieldErrors.value; letter-case changes, labels, colors and icons are allowed.',
+      description: 'Updates value, label, color, or icon for an existing customer dictionary entry. For the company_relationship_types kind the value is immutable: a change to a different normalized token returns 400 with fieldErrors.value; letter-case changes, labels, colors and icons are allowed.',
       requestBody: {
         contentType: 'application/json',
         schema: patchSchema,

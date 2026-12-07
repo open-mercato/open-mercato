@@ -14,7 +14,7 @@ import { relationshipTypeFixtures } from './helpers/companyRelationshipTypeFixtu
 export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'directory'] }
 
 const companiesPath = '/api/customers/companies'
-const dictionaryPath = '/api/customers/dictionaries/company-relationship-types'
+const dictionaryPath = '/api/customers/dictionaries/company_relationship_types'
 
 type Scope = { tenantId: string; organizationId: string }
 type Actor = Scope & { token: string }

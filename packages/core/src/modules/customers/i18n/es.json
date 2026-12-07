@@ -915,7 +915,6 @@
   "customers.companies.relationshipTypes.empty": "Sin tipos de empresa",
   "customers.companies.relationshipTypes.errors.filterTooBroad": "Demasiadas empresas coinciden con este filtro de tipos de empresa. Restringe la selección.",
   "customers.companies.relationshipTypes.errors.invalid": "Introduce tipos de empresa válidos.",
-  "customers.companies.relationshipTypes.errors.reservedCategory": "Este nombre de categoría está reservado.",
   "customers.companies.relationshipTypes.errors.tooLong": "Un tipo de empresa puede tener como máximo 150 caracteres.",
   "customers.companies.relationshipTypes.errors.tooMany": "Selecciona como máximo 32 tipos de empresa.",
   "customers.companies.relationshipTypes.errors.unknown": "Este tipo de empresa no está disponible en la organización a la que pertenece la empresa.",

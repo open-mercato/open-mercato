@@ -60,7 +60,7 @@ beforeEach(() => {
 it('uses the normalized dictionary labels for company list chips and multi-value filter options', async () => {
   const entry = { value: ' Strategic PARTNER ', label: 'Alliance', color: null, icon: null }
   jest.mocked(ensureCustomerDictionary).mockImplementation(async (_client, kind) => ({
-    entries: kind === 'company-relationship-types' ? [entry] : [], map: {}, fullEntries: [],
+    entries: kind === 'company_relationship_types' ? [entry] : [], map: {}, fullEntries: [],
   }))
   read.mockResolvedValue({ ...response([]), result: {
     items: [{ id: 'existing', relationship_type: ['strategic partner', 'retired'] }, { id: 'legacy' }],
@@ -134,7 +134,7 @@ it('matches normalized tokens to dictionary labels and only adds offered options
   fireEvent.change(input, { target: { value: 'Vendor' } })
   fireEvent.click(screen.getByRole('option', { name: 'Vendor' }))
   expect(props.onChange).toHaveBeenCalledWith(['strategic partner', 'key supplier'])
-  expect(read.mock.calls[0][0]).toBe('/api/customers/dictionaries/company-relationship-types?organizationId=record-org&locale=en')
+  expect(read.mock.calls[0][0]).toBe('/api/customers/dictionaries/company_relationship_types?organizationId=record-org&locale=en')
 })
 
 it('clears create selections on a scope change and ignores the aborted lookup even when it finishes late', async () => {

@@ -62,6 +62,23 @@ describe('seedCompanyRelationshipTypes', () => {
     expect(manager.flush).toHaveBeenCalled()
   })
 
+  it('seeds the built-in kind next to a legacy custom company-relationship-types dictionary without reading or writing it', async () => {
+    const legacyKind = 'company-relationship-types'
+    const legacyMarker = { tenantId: scope.tenantId, organizationId: 'root', kind: legacyKind, visibleInTags: true }
+    const legacyEntry = { tenantId: scope.tenantId, organizationId: 'root', kind: legacyKind, value: 'legacy-partner' }
+    const byKind = (where: unknown) => (where as { kind?: string }).kind
+    jest.mocked(findOneWithDecryption).mockImplementation(async (_em, _entity, where) => (byKind(where) === legacyKind ? legacyMarker : null) as never)
+    jest.mocked(findWithDecryption).mockImplementation(async (_em, _entity, where) => (byKind(where) === legacyKind ? [legacyEntry] : []) as never)
+    const { manager, seed } = seedContext()
+    await expect(seed()).resolves.toBe('seeded')
+    const queriedKinds = [...jest.mocked(findOneWithDecryption).mock.calls, ...jest.mocked(findWithDecryption).mock.calls].map(([, , where]) => byKind(where))
+    expect(new Set(queriedKinds)).toEqual(new Set([kind]))
+    for (const [, written] of jest.mocked(ensureDictionaryEntry).mock.calls) expect(written).toMatchObject({ kind })
+    for (const [, written] of manager.create.mock.calls) expect(written).toMatchObject({ kind })
+    expect(legacyMarker).toEqual({ tenantId: scope.tenantId, organizationId: 'root', kind: legacyKind, visibleInTags: true })
+    expect(legacyEntry).toEqual({ tenantId: scope.tenantId, organizationId: 'root', kind: legacyKind, value: 'legacy-partner' })
+  })
+
   it('serializes seeding per tenant before reading the marker so sibling organizations cannot both seed one ancestor', async () => {
     const { manager, seed } = seedContext()
     await seed()

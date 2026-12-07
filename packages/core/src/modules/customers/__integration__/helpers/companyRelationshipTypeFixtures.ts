@@ -3,7 +3,7 @@ import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 const companiesPath = '/api/customers/companies'
-const dictionaryPath = '/api/customers/dictionaries/company-relationship-types'
+const dictionaryPath = '/api/customers/dictionaries/company_relationship_types'
 
 type Company = {
   id: string

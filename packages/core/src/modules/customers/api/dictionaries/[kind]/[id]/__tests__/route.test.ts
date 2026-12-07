@@ -91,13 +91,13 @@ describe('customer dictionary entry routes', () => {
   it('passes command field errors through on PATCH', async () => {
     const body = { error: 'The value of a company type cannot be changed.', fieldErrors: { value: 'The value of a company type cannot be changed.' } }
     mockCommandBus.execute.mockRejectedValue(new CrudHttpError(400, body))
-    jest.mocked(mapDictionaryKind).mockReturnValueOnce({ kind: 'company-relationship-types', mappedKind: 'company_relationship_type' } as ReturnType<typeof mapDictionaryKind>)
+    jest.mocked(mapDictionaryKind).mockReturnValueOnce({ kind: 'company_relationship_types', mappedKind: 'company_relationship_type' } as ReturnType<typeof mapDictionaryKind>)
     const { PATCH } = await import('../route')
     const response = await PATCH(
-      new Request('http://localhost/api/customers/dictionaries/company-relationship-types/11111111-1111-4111-8111-111111111111', {
+      new Request('http://localhost/api/customers/dictionaries/company_relationship_types/11111111-1111-4111-8111-111111111111', {
         method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: 'renamed' }),
       }),
-      { params: { kind: 'company-relationship-types', id: '11111111-1111-4111-8111-111111111111' } },
+      { params: { kind: 'company_relationship_types', id: '11111111-1111-4111-8111-111111111111' } },
     )
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual(body)

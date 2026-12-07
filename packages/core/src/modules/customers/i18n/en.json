@@ -915,7 +915,6 @@
   "customers.companies.relationshipTypes.empty": "No company types",
   "customers.companies.relationshipTypes.errors.filterTooBroad": "This company types filter matches too many companies. Narrow it down.",
   "customers.companies.relationshipTypes.errors.invalid": "Enter valid company types.",
-  "customers.companies.relationshipTypes.errors.reservedCategory": "This category name is reserved.",
   "customers.companies.relationshipTypes.errors.tooLong": "A company type can have at most 150 characters.",
   "customers.companies.relationshipTypes.errors.tooMany": "Select at most 32 company types.",
   "customers.companies.relationshipTypes.errors.unknown": "This company type is not available for the company's organization.",

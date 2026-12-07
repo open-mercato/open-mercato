@@ -915,7 +915,6 @@
   "customers.companies.relationshipTypes.empty": "회사 유형 없음",
   "customers.companies.relationshipTypes.errors.filterTooBroad": "이 유형 필터에 해당하는 회사가 너무 많습니다. 필터 범위를 좁혀 주세요.",
   "customers.companies.relationshipTypes.errors.invalid": "유효한 회사 유형을 입력하세요.",
-  "customers.companies.relationshipTypes.errors.reservedCategory": "이 카테고리 이름은 예약되어 있습니다.",
   "customers.companies.relationshipTypes.errors.tooLong": "회사 유형은 최대 150자까지 입력할 수 있습니다.",
   "customers.companies.relationshipTypes.errors.tooMany": "회사 유형은 최대 32개까지 선택할 수 있습니다.",
   "customers.companies.relationshipTypes.errors.unknown": "이 회사가 속한 조직에서는 이 회사 유형을 사용할 수 없습니다.",

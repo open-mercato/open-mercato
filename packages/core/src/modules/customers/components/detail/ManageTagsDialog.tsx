@@ -888,10 +888,6 @@ export function ManageTagsDialog({ open, onClose }: ManageTagsDialogProps) {
       )
       return
     }
-    if (isReservedTagCategoryKind(kind)) {
-      flash(t('customers.companies.relationshipTypes.errors.reservedCategory'), 'error')
-      return
-    }
     if (categories.some((category) => category.kind === kind)) {
       setActiveTab(kind)
       setCreateCategoryOpen(false)

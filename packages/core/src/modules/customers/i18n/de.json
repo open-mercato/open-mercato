@@ -915,7 +915,6 @@
   "customers.companies.relationshipTypes.empty": "Keine Unternehmenstypen",
   "customers.companies.relationshipTypes.errors.filterTooBroad": "Zu viele Unternehmen entsprechen diesem Typenfilter. Grenzen Sie die Auswahl ein.",
   "customers.companies.relationshipTypes.errors.invalid": "Geben Sie gültige Unternehmenstypen ein.",
-  "customers.companies.relationshipTypes.errors.reservedCategory": "Dieser Kategoriename ist reserviert.",
   "customers.companies.relationshipTypes.errors.tooLong": "Ein Unternehmenstyp darf höchstens 150 Zeichen lang sein.",
   "customers.companies.relationshipTypes.errors.tooMany": "Wählen Sie höchstens 32 Unternehmenstypen aus.",
   "customers.companies.relationshipTypes.errors.unknown": "Dieser Unternehmenstyp ist für die Organisation des Unternehmens nicht verfügbar.",

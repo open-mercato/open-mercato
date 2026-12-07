@@ -4,6 +4,7 @@ import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-m
 import {
   createOrganizationFixture, createUserFixture, deleteOrganizationIfExists, deleteUserIfExists, setUserAclVisibility,
 } from '@open-mercato/core/helpers/integration/authFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectOperation, redoOk, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
@@ -14,7 +15,11 @@ import { relationshipTypeFixtures } from './helpers/companyRelationshipTypeFixtu
 export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'directory', 'audit_logs'] }
 
 const companiesPath = '/api/customers/companies'
-const dictionaryPath = '/api/customers/dictionaries/company-relationship-types'
+const dictionaryPath = '/api/customers/dictionaries/company_relationship_types'
+const legacyKind = 'company-relationship-types'
+const legacyDictionaryPath = `/api/customers/dictionaries/${legacyKind}`
+const kindSettingsPath = '/api/customers/dictionaries/kind-settings'
+const upgradeActionsPath = '/api/upgrade_actions/actions'
 type Fixtures = ReturnType<typeof relationshipTypeFixtures>
 
 const test = base.extend<{ token: string; fixtures: Fixtures }>({
@@ -387,5 +392,88 @@ listTest('TC-CRM-7700 CSV and JSON export every company in the unfiltered and fi
     expect(rows.map((cells) => [cells[idColumn], cells[typesColumn]])).toEqual(
       expected.map((row) => [row.id, row.relationship_type.join(', ')]),
     )
+  }
+})
+
+test('TC-CRM-7700 keeps a custom dictionary at the legacy company-relationship-types slug readable, editable, tag-visible and assigned', async ({ request, token }) => {
+  const parent = getTokenContext(token)
+  const root = await withCredentialIsolatedRequest((login) => getAuthToken(login, 'superadmin'))
+  const organizationId = await createOrganizationFixture(request, root, {
+    name: `Legacy company types ${randomUUID()}`, tenantId: parent.tenantId, parentId: parent.organizationId,
+  })
+  const headers = { Cookie: `om_selected_tenant=${parent.tenantId}; om_selected_org=${organizationId}` }
+  const send = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, data?: Record<string, unknown>) =>
+    apiRequest(request, method, path, { token: root, headers, data, retryTransport: false })
+  const companies = relationshipTypeFixtures(request, root, { tenantId: parent.tenantId, organizationId })
+  const legacyValue = `legacy-${randomUUID()}`
+  const categoryField = `crmTagCategory:${legacyKind}`
+  let legacyId: string | null = null
+  let upgradeLedgerWritten = false
+
+  const legacyItems = async () => {
+    const response = await send('GET', `${legacyDictionaryPath}?labels=base`)
+    await expectStatus(response, 200)
+    return (await readJsonSafe<{ items?: Array<{ id: string; value: string; label: string }> }>(response))?.items ?? []
+  }
+  const expectLegacyDictionaryIntact = async (label: string) => {
+    expect(await legacyItems()).toEqual([expect.objectContaining({ id: legacyId, value: legacyValue, label })])
+    const settings = await send('GET', kindSettingsPath)
+    await expectStatus(settings, 200)
+    expect((await readJsonSafe<{ items?: Array<{ kind: string }> }>(settings))?.items).toContainEqual(
+      expect.objectContaining({ kind: legacyKind, selectionMode: 'multi', visibleInTags: true }),
+    )
+    const builtIn = await send('GET', `${dictionaryPath}?labels=base`)
+    await expectStatus(builtIn, 200)
+    const builtInValues = ((await readJsonSafe<{ items?: Array<{ value: string }> }>(builtIn))?.items ?? []).map(({ value }) => value)
+    expect(builtInValues).toEqual(expect.arrayContaining(['customer_account', 'partner']))
+    expect(builtInValues).not.toContain(legacyValue)
+  }
+
+  try {
+    const created = await send('POST', legacyDictionaryPath, { value: legacyValue, label: 'Legacy partner' })
+    await expectStatus(created, 201)
+    legacyId = expectId((await readJsonSafe<{ id: string }>(created))?.id, 'Legacy dictionary entry ID')
+    await expectStatus(await send('PATCH', kindSettingsPath, { kind: legacyKind, selectionMode: 'multi', visibleInTags: true }), 200)
+    const companyId = await companies.createCompany(`Legacy category company ${randomUUID()}`)
+    await expectStatus(await send('PUT', companiesPath, { id: companyId, customFields: { [categoryField]: [legacyValue] } }), 200)
+    await expectLegacyDictionaryIntact('Legacy partner')
+
+    const probe = await send('POST', upgradeActionsPath, { actionId: '' })
+    if (probe.status() === 400) {
+      upgradeLedgerWritten = true
+      const applied = await send('POST', upgradeActionsPath, { actionId: 'customers.seed-company-relationship-types' })
+      await expectStatus(applied, 200)
+      expect(['completed', 'already_completed']).toContain((await readJsonSafe<{ status?: string }>(applied))?.status)
+      await expectLegacyDictionaryIntact('Legacy partner')
+    }
+
+    await expectStatus(await send('PATCH', `${legacyDictionaryPath}/${legacyId}`, { label: 'Legacy partner (renamed)' }), 200)
+    await expectLegacyDictionaryIntact('Legacy partner (renamed)')
+    const detail = await send('GET', `${companiesPath}/${companyId}`)
+    await expectStatus(detail, 200)
+    expect(JSON.stringify(await readJsonSafe(detail))).toContain(legacyValue)
+    expect(await companies.company(companyId)).toMatchObject({ relationshipType: [] })
+    await expectFieldError(
+      await send('PUT', companiesPath, { id: companyId, relationshipType: [legacyValue] }),
+      'relationshipType',
+    )
+
+    await expectStatus(await send('DELETE', `${legacyDictionaryPath}/${legacyId}`), 200)
+    legacyId = null
+    expect(await legacyItems()).toEqual([])
+  } finally {
+    try {
+      if (legacyId) await send('DELETE', `${legacyDictionaryPath}/${legacyId}`)
+      await companies.cleanup()
+      await withClient((client) => client.query(
+        'delete from customer_dictionary_kind_settings where organization_id = $1 and tenant_id = $2',
+        [organizationId, parent.tenantId],
+      ))
+      if (upgradeLedgerWritten) {
+        await withClient((client) => client.query('delete from upgrade_action_runs where organization_id = $1', [organizationId]))
+      }
+    } finally {
+      await deleteOrganizationIfExists(request, root, organizationId)
+    }
   }
 })

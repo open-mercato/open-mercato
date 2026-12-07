@@ -13,7 +13,7 @@ export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'perspe
 
 const companies = '/api/customers/companies'
 const listPath = '/backend/customers/companies'
-const dictionary = '/api/customers/dictionaries/company-relationship-types'
+const dictionary = '/api/customers/dictionaries/company_relationship_types'
 const perspectives = '/api/perspectives/customers.companies.list'
 const detailPath = (id: string) => `/backend/customers/companies-v2/${id}`
 const uniqueMarker = () => `crm${randomUUID().replaceAll('-', '')}`
@@ -264,7 +264,7 @@ test('TC-CRM-7700 the Company types settings section adds and renames entries wi
   const value = `${marker}-partner`
   const label = `New ${marker}`
   const renamed = `Renamed ${marker}`
-  await page.goto('/backend/config/customers#customer-dictionary-company-relationship-types')
+  await page.goto('/backend/config/customers#customer-dictionary-company_relationship_types')
   const section = page.getByRole('region', { name: 'Company types', exact: true })
   await expect(page.getByRole('heading', { name: 'Company types', exact: true }).first()).toBeVisible()
   const search = section.getByPlaceholder('Search entries…')
