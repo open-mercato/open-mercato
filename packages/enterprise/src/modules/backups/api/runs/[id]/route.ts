@@ -45,10 +45,10 @@ export async function GET(
   const fork = ctx.em.fork()
   const [run, newestCompleted] = await Promise.all([
     fork.findOne(BackupRun, { id: parsedId.data.id }),
-    fork.findOne(
+    ctx.em.fork().findOne(
       BackupRun,
       { status: 'completed' },
-      { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }], fields: ['id'] },
+      { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }] },
     ),
   ])
 
@@ -103,10 +103,10 @@ export async function DELETE(
   }
 
   if (run.status === 'completed') {
-    const newestCompleted = await fork.findOne(
+    const newestCompleted = await ctx.em.fork().findOne(
       BackupRun,
       { status: 'completed' },
-      { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }], fields: ['id'] },
+      { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }] },
     )
     if (newestCompleted?.id === run.id) {
       return backupsApiError('cannot_delete_newest_completed', 409)

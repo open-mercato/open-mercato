@@ -114,7 +114,7 @@ export function BackupKpiRow({ status, loading }: BackupKpiRowProps) {
 
       <KpiCard
         title={t('backups.ui.kpi.target.title', 'Target')}
-        value={status?.target ? 1 : null}
+        value={status ? 1 : null}
         loading={loading}
         formatValue={() => targetValue}
         footer={<span className="text-xs text-muted-foreground">{targetFooter}</span>}

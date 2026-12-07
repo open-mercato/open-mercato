@@ -31,7 +31,7 @@ export async function GET(req: Request) {
       { status: 'completed', verifyStatus: 'passed' },
       { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }] },
     ),
-    fork.find(BackupRun, { status: 'completed' }, { fields: ['id', 'sizeBytes'] }),
+    ctx.em.fork().find(BackupRun, { status: 'completed' }),
   ])
   const latestRun = latestRuns[0] ?? null
 

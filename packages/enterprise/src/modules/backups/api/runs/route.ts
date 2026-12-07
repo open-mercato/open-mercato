@@ -87,10 +87,10 @@ export async function GET(req: Request) {
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       limit: pageSize + 1,
     }),
-    fork.findOne(
+    ctx.em.fork().findOne(
       BackupRun,
       { status: 'completed' },
-      { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }], fields: ['id'] },
+      { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }] },
     ),
   ])
 
