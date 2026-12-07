@@ -5,7 +5,9 @@ import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
+import type { AttachmentService } from '@open-mercato/core/modules/attachments/lib/attachment-service'
 import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import { DataExitRun } from '../data/entities'
 import { estimatePlan } from './estimator'
@@ -35,6 +37,8 @@ import {
   loadDataExitPlan,
 } from './runtime'
 import { DataExitError } from './tableJsonExporter'
+import { buildSubjectPlanItems, executeSubjectExport } from './subjectExecutor'
+import { buildSubjectPrivacyRegistry, resolvePrivacyHandler } from './subjectRegistry'
 
 const logger = createLogger('enterprise:data_exit')
 
@@ -165,6 +169,46 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
         await fork.flush()
       }
       run.estimate = snapshot
+    },
+    async executeSubject(run, ctx) {
+      const scope = runScope(run)
+      const decryptedRun = await findOneWithDecryption(
+        em.fork(),
+        DataExitRun,
+        { id: run.id },
+        undefined,
+        { tenantId: run.tenantId, organizationId: run.organizationId ?? undefined },
+      )
+      const subjectRequest = decryptedRun?.subjectRequest ?? run.subjectRequest
+      if (!subjectRequest || !Array.isArray(subjectRequest.subjects) || subjectRequest.subjects.length === 0) {
+        throw new DataExitError('invalid_subject_request', 'Subject export run is missing subject request payload')
+      }
+      const registry = buildSubjectPrivacyRegistry()
+      const planItems = buildSubjectPlanItems(registry, subjectRequest.subjects)
+      await ensureRunItems(em.fork(), run, { items: planItems })
+      const attachmentService = tryResolve<AttachmentService>(container, 'attachmentService')
+      return executeSubjectExport(
+        {
+          runId: run.id,
+          scope,
+          subjectRequest,
+          includeFiles: run.includeFiles,
+          partSizeBytes: Number(run.partSizeBytes),
+          workspaceDir: ctx.workspaceDir,
+          registry,
+          resume: ctx.resume,
+        },
+        {
+          resolveHandler: (dataClass) => resolvePrivacyHandler(container, dataClass),
+          readAttachmentsByIds: attachmentService?.readByIds
+            ? (privacyScope, ids) => attachmentService.readByIds!(privacyScope, ids)
+            : undefined,
+          onSeal: ctx.onSeal,
+          onProgress: ctx.onProgress,
+          isCancelled: ctx.isCancelled,
+          now: ctx.now,
+        },
+      )
     },
   }
 }
