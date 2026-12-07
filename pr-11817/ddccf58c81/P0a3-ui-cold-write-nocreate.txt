@@ -1,0 +1,5 @@
+# P0-a (3) UI: cold tenant H (no Vault key), token om-repairable (read only), reject. 07:18:10
+capability-check failed lines: 1
+before: customer_entities=0 customer_people=0 action_logs=0 vault_key=absent
+{"url":"/backend/customers/people/create","responses":["POST 503 /api/customers/people"],"toasts":["Service temporarily unavailable. Please try again in a moment.",""]}
+after: customer_entities=0 customer_people=0 action_logs=0 vault_key=absent
