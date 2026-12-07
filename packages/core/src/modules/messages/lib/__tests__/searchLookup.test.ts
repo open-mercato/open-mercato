@@ -1,5 +1,5 @@
 import { findMessageIdsBySearchTokens } from '../searchLookup'
-import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { tokenizeQuery } from '@open-mercato/shared/lib/search/tokenize'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 
 type KyselyCall = {
@@ -91,7 +91,7 @@ describe('findMessageIdsBySearchTokens', () => {
     expect(fieldFilter?.args[2]).toEqual(['subject', 'body', 'external_name'])
 
     const hashFilter = whereCalls.find((call) => call.args[0] === 'token_hash' && call.args[1] === 'in')
-    const expected = tokenizeText('Hello', resolveSearchConfig()).hashes
+    const expected = tokenizeQuery('Hello', resolveSearchConfig()).hashes
     expect(hashFilter?.args[2]).toEqual(expected)
 
     const havingCall = calls.find((call) => call.method === 'having')
