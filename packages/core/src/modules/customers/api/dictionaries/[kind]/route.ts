@@ -29,8 +29,9 @@ import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../../lib/dic
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { localizeCustomerDictionaryEntries } from '../../../lib/dictionaryLabels'
+import { COMPANY_RELATIONSHIP_TYPE_KIND } from '../../../lib/companyRelationshipTypeConstants'
+import { resolveCompanyRelationshipTypeOrganizationChain } from '../../../lib/companyRelationshipTypes'
 import { calendarEventTypeBehaviorSchema } from '../../../calendar-event-types'
-import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 
 const logger = createLogger('customers')
 
@@ -100,13 +101,8 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
     const settings = await loadCustomerSettings(em, { tenantId, organizationId })
     const sortMode = resolveDictionaryEntrySortMode(settings?.dictionarySortModes?.[kind])
     let scopedOrganizationIds = readableOrganizationIds.length > 0 ? readableOrganizationIds : [organizationId]
-    if (mappedKind === 'activity_type') {
-      const hierarchy = container.resolve('organizationHierarchyService') as OrganizationHierarchyService
-      const ancestors = await hierarchy.resolveAncestorIds({ tenantId, organizationId })
-      if (ancestors === null) {
-        throw new CrudHttpError(403, { error: translate('customers.errors.organization_forbidden', 'Organization not accessible') })
-      }
-      scopedOrganizationIds = Array.from(new Set([organizationId, ...ancestors.slice().reverse()]))
+    if (mappedKind === 'activity_type' || mappedKind === COMPANY_RELATIONSHIP_TYPE_KIND) {
+      scopedOrganizationIds = await resolveCompanyRelationshipTypeOrganizationChain(container, { tenantId, organizationId })
     }
     const canUseCache = Boolean(cache) && mappedKind !== 'person_company_role'
 
@@ -359,7 +355,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List dictionary entries',
-      description: 'Returns dictionary entries for the requested kind within the currently selected organization. Labels are localized for the request locale unless `labels=base` is passed.',
+      description: 'Returns dictionary entries for the requested kind. Company relationship types and activity types are limited to the selected organization and its ancestors. Labels are localized for the request locale unless `labels=base` is passed.',
       query: querySchema,
       responses: [
         { status: 200, description: 'Dictionary entries', schema: dictionaryListResponseSchema },

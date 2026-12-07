@@ -54,6 +54,7 @@ import {
 } from '@open-mercato/ui/primitives/dialog'
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isReservedTagCategoryKind } from '../../lib/companyRelationshipTypeConstants'
 
 const logger = createLogger('customers')
 
@@ -548,7 +549,7 @@ export function ManageTagsDialog({ open, onClose }: ManageTagsDialogProps) {
       }
 
       const customCategories = kindSettings
-        .filter((setting) => !BUILTIN_CATEGORY_KINDS.has(setting.kind))
+        .filter(({ kind }) => !BUILTIN_CATEGORY_KINDS.has(kind) && !isReservedTagCategoryKind(kind))
         .sort((left, right) => left.sortOrder - right.sortOrder || left.kind.localeCompare(right.kind))
         .map((setting) => createCustomCategoryDef(setting.kind))
       const resolvedCategories = [...BUILTIN_CATEGORIES, ...customCategories]
@@ -885,6 +886,10 @@ export function ManageTagsDialog({ open, onClose }: ManageTagsDialogProps) {
         t('customers.tags.manage.addCategoryRequired', 'Enter a category name first.'),
         'error',
       )
+      return
+    }
+    if (isReservedTagCategoryKind(kind)) {
+      flash(t('customers.companies.relationshipTypes.errors.reservedCategory'), 'error')
       return
     }
     if (categories.some((category) => category.kind === kind)) {

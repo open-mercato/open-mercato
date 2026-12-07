@@ -242,6 +242,7 @@ describe('customers.companies.delete — dependent guard', () => {
     await expect(handler.execute({ body: { id: COMPANY_ID } }, ctx)).resolves.toEqual({
       entityId: COMPANY_ID,
       labelAssignments: [],
+      relationshipTypes: { before: [], after: [], changed: false },
     })
 
     expect(em.nativeDelete).toHaveBeenCalledWith(CustomerPersonCompanyLink, {

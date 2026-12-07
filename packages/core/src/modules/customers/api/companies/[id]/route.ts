@@ -46,6 +46,7 @@ import { hydrateCanonicalInteractions } from '../../../lib/interactionReadModel'
 import { buildEmailVisibilityMikroFilter } from '../../../lib/visibilityFilter'
 import { listGrantsForViewer, listSharedChannelIds } from '../../../lib/conversationShares'
 import { resolveCustomerDetailTenantScope } from '../../../lib/detailTenantScope'
+import { loadCompanyRelationshipTypeRows } from '../../../lib/companyRelationshipTypes'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -160,7 +161,7 @@ function buildCompanyDetailCacheKey(parts: {
   const allowedIds = parts.allowedIds ? sortKeys(parts.allowedIds).join(',') : 'all'
   const includeTokens = sortKeys(parts.includeTokens).join(',')
   return [
-    'customers:companies:detail:v2',
+    'customers:companies:detail:v3',
     `tenant:${parts.tenantId ?? 'null'}`,
     `org:${parts.organizationId ?? 'null'}`,
     `company:${parts.companyId}`,
@@ -583,7 +584,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   // These reads only depend on the resolved company + scope + email visibility
   // filter, so dispatch them together to avoid a server-side request waterfall
   // before the detail surface can render (issue #3203).
-  const [profile, addresses, tagAssignments, labelAssignments, comments, canonicalInteractionRows] = await Promise.all([
+  const [profile, addresses, tagAssignments, labelAssignments, comments, canonicalInteractionRows, relationshipTypes] = await Promise.all([
     company.companyProfile
       ? findOneWithDecryption(
           em,
@@ -677,6 +678,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           companyScope,
         )
       : Promise.resolve<CustomerInteraction[]>([]),
+    loadCompanyRelationshipTypeRows(em, {
+      companyEntityId: company.id,
+      tenantId: company.tenantId,
+      organizationId: company.organizationId,
+    }),
   ])
   const canonicalActiveInteractions = canonicalInteractionRows.filter((interaction) => !interaction.deletedAt)
   const canonicalInteractions = shouldLoadCanonicalInteractions
@@ -1024,6 +1030,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       primaryPhone: company.primaryPhone,
       status: company.status,
       lifecycleStage: company.lifecycleStage,
+      relationshipType: relationshipTypes.map(({ value }) => value),
       source: company.source,
       nextInteractionAt: view.interactions && company.nextInteractionAt ? company.nextInteractionAt.toISOString() : null,
       nextInteractionName: view.interactions ? company.nextInteractionName : null,
@@ -1269,6 +1276,7 @@ const companyDetailResponseSchema = z.object({
     primaryPhone: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
     lifecycleStage: z.string().nullable().optional(),
+    relationshipType: z.array(z.string()),
     source: z.string().nullable().optional(),
     nextInteractionAt: z.string().nullable().optional(),
     nextInteractionName: z.string().nullable().optional(),

@@ -577,3 +577,65 @@ describe('company hierarchy forms', () => {
     expect(buildCompanyEditPayload(values)).not.toHaveProperty('parentCompanyId')
   })
 })
+
+describe('company relationship types', () => {
+  const options = { includeParentCompany: true, includeRelationshipTypes: true }
+  const company = { id: COMPANY_ID, displayName: 'Acme' }
+  const overview: CompanyOverview = {
+    company, profile: null, customFields: {}, tags: [], comments: [],
+    activities: [], interactions: [], deals: [], todos: [], people: [],
+  }
+
+  it.each([
+    [createCompanyFormFields, createCompanyFormGroups, 'profile'],
+    [createCompanyEditFields, createCompanyDaneFiremyGroups, 'businessProfile'],
+  ] as const)('adds the opt-in field next to the parent in its existing group', (fields, groups, groupId) => {
+    expect(fields(t, options).find((field) => field.id === 'relationshipType')).toMatchObject({
+      type: 'custom',
+      label: 'customers.companies.relationshipTypes.label',
+    })
+    const groupFields = groups(t, options).find((group) => group.id === groupId)?.fields ?? []
+    expect(groupFields.slice(-2)).toEqual(['parentCompanyId', 'relationshipType'])
+    expect(fields(t, { includeParentCompany: true }).map((field) => field.id)).not.toContain('relationshipType')
+    expect(groups(t, { includeParentCompany: true }).find((group) => group.id === groupId)?.fields).not.toContain('relationshipType')
+  })
+
+  it('hydrates detail tokens from the company and handles older responses', () => {
+    const relationshipType = ['retired', 'supplier']
+    expect(mapCompanyOverviewToFormValues({ ...overview, company: { ...company, relationshipType } }).relationshipType).toEqual(relationshipType)
+    expect(mapCompanyOverviewToFormValues(overview)).not.toHaveProperty('relationshipType')
+    expect(mapCompanyOverviewToFormValues({ ...overview, company: { ...company, relationshipType: [] } }).relationshipType).toEqual([])
+  })
+
+  it('uses the company type validation rules only on opted-in forms', () => {
+    const invalid = { ...company, relationshipType: null }
+    for (const schema of [createCompanyFormSchema, createCompanyEditSchema]) {
+      expect(schema(options).safeParse(invalid).success).toBe(false)
+      expect(schema().safeParse(invalid).success).toBe(true)
+      expect(schema(options).parse({ ...company, relationshipType: [' Partner ', 'PARTNER'] }).relationshipType).toEqual(['partner'])
+    }
+  })
+
+  it('submits only a nonempty selection from an enabled create form in code-point order', () => {
+    const values = { ...company, relationshipType: [' Supplier ', '𐀀', 'Ｐ', 'partner', 'SUPPLIER'] }
+    expect(buildCompanyPayload(values)).not.toHaveProperty('relationshipType')
+    expect(buildCompanyPayload({ ...values, relationshipType: [] }, undefined, undefined, options)).not.toHaveProperty('relationshipType')
+    expect(buildCompanyPayload(values, undefined, undefined, options).relationshipType).toEqual(['partner', 'supplier', 'ｐ', '𐀀'])
+  })
+
+  it('compares the normalized edit selection with its baseline and distinguishes omission from clearing', () => {
+    const relationshipType = [' Supplier ', 'PARTNER', 'supplier']
+    const initial = { includeRelationshipTypes: true, initialRelationshipType: ['PARTNER', 'supplier'] }
+    expect(buildCompanyEditPayload({ ...company, relationshipType })).not.toHaveProperty('relationshipType')
+    expect(buildCompanyEditPayload({ ...company, relationshipType }, undefined, undefined, initial)).not.toHaveProperty('relationshipType')
+    expect(buildCompanyEditPayload(company, undefined, undefined, initial)).not.toHaveProperty('relationshipType')
+    expect(buildCompanyEditPayload({ ...company, relationshipType: [] }, undefined, undefined, {
+      ...initial, includeRelationshipTypes: false,
+    })).not.toHaveProperty('relationshipType')
+    expect(buildCompanyEditPayload({ ...company, relationshipType: [] }, undefined, undefined, initial).relationshipType).toEqual([])
+    expect(buildCompanyEditPayload({ ...company, parentCompanyId: PERSON_ID, relationshipType }, undefined, undefined, {
+      includeRelationshipTypes: true, initialRelationshipType: [],
+    })).toMatchObject({ relationshipType: ['partner', 'supplier'] })
+    expect(buildCompanyEditPayload({ ...company, parentCompanyId: PERSON_ID }, undefined, undefined, initial)).not.toHaveProperty('parentCompanyId')
+  })
+})

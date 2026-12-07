@@ -22,6 +22,7 @@ import {
 import { resolveReturnTo } from '../../../../lib/returnTo'
 
 const LIST_HREF = '/backend/customers/companies'
+const companyFormOptions = { includeParentCompany: true, includeRelationshipTypes: true }
 const COMPANY_CREATE_LEGACY_INJECTION_SPOT_ID = crudFormExtensionSpotId('customers.customer_entity')
 
 export default function CreateCompanyPage() {
@@ -30,9 +31,9 @@ export default function CreateCompanyPage() {
   const searchParams = useSearchParams()
   const { organizationId } = useOrganizationScopeDetail()
 
-  const formSchema = React.useMemo(() => createCompanyFormSchema(), [])
-  const fields = React.useMemo(() => createCompanyFormFields(t, { includeParentCompany: true }), [t])
-  const groups = React.useMemo(() => createCompanyFormGroups(t, { includeParentCompany: true }), [t])
+  const formSchema = React.useMemo(() => createCompanyFormSchema(companyFormOptions), [])
+  const fields = React.useMemo(() => createCompanyFormFields(t, companyFormOptions), [t])
+  const groups = React.useMemo(() => createCompanyFormGroups(t, companyFormOptions), [t])
   const requestedReturnTo = searchParams.get('returnTo')
   const returnTo = requestedReturnTo === null ? null : resolveReturnTo(requestedReturnTo) ?? LIST_HREF
 
@@ -58,7 +59,7 @@ export default function CreateCompanyPage() {
             const addresses = Array.isArray(values.addresses) ? values.addresses : []
             let payload: Record<string, unknown>
             try {
-              payload = buildCompanyPayload(values, organizationId, locale)
+              payload = buildCompanyPayload(values, organizationId, locale, companyFormOptions)
             } catch (err) {
               if (err instanceof Error) {
                 if (err.message === 'DISPLAY_NAME_REQUIRED') {

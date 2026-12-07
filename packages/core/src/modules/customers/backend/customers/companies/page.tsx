@@ -9,6 +9,7 @@ import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { Tag } from '@open-mercato/ui/primitives/tag'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildCrudExportUrl } from '@open-mercato/ui/backend/utils/crud'
@@ -32,9 +33,15 @@ import {
   DictionaryValue,
   createEmptyCustomerDictionaryMaps,
   dictionaryValueAppearance,
+  renderDictionaryIcon,
   type CustomerDictionaryKind,
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
+import {
+  COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD,
+  COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND,
+  normalizeCompanyRelationshipToken,
+} from '../../../lib/companyRelationshipTypeConstants'
 import {
   useCustomFieldDefs,
 } from '@open-mercato/ui/backend/utils/customFieldDefs'
@@ -110,6 +117,7 @@ type CompanyRow = {
   taxId?: string | null
   status?: string | null
   lifecycleStage?: string | null
+  relationshipType: string[]
   nextInteractionAt?: string | null
   nextInteractionName?: string | null
   nextInteractionIcon?: string | null
@@ -160,6 +168,9 @@ function mapApiItem(item: Record<string, unknown>): CompanyRow | null {
         : null
   const status = typeof item.status === 'string' ? item.status : null
   const lifecycleStage = typeof item.lifecycle_stage === 'string' ? item.lifecycle_stage : null
+  const relationshipType = Array.isArray(item.relationship_type)
+    ? item.relationship_type.filter((value): value is string => typeof value === 'string')
+    : []
   const nextInteractionAt = typeof item.next_interaction_at === 'string' ? item.next_interaction_at : null
   const nextInteractionName = typeof item.next_interaction_name === 'string' ? item.next_interaction_name : null
   const nextInteractionIcon = typeof item.next_interaction_icon === 'string' ? item.next_interaction_icon : null
@@ -190,6 +201,7 @@ function mapApiItem(item: Record<string, unknown>): CompanyRow | null {
     taxId,
     status,
     lifecycleStage,
+    relationshipType,
     nextInteractionAt,
     nextInteractionName,
     nextInteractionIcon,
@@ -287,18 +299,6 @@ export default function CustomersCompaniesPage() {
     contextId: singleMutationContextId,
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
   })
-  const fetchDictionaryEntries = React.useCallback(async (kind: DictionaryKindKey) => {
-    try {
-      const data = await ensureCustomerDictionary(queryClient, kind, scopeVersion)
-      setDictionaryMaps((prev) => ({
-        ...prev,
-        [kind]: data.map,
-      }))
-      return data.entries
-    } catch {
-      return []
-    }
-  }, [queryClient, scopeVersion])
   const dictionaryOptions = React.useMemo(() => {
     const toOptions = (map?: DictionaryMap | null): DictionaryOptionWithTone[] =>
       Object.values(map ?? {})
@@ -313,25 +313,34 @@ export default function CustomersCompaniesPage() {
       statuses: toOptions(dictionaryMaps.statuses),
       sources: toOptions(dictionaryMaps.sources),
       lifecycleStages: toOptions(dictionaryMaps['lifecycle-stages']),
+      relationshipTypes: toOptions(dictionaryMaps[COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND]),
     }
   }, [dictionaryMaps])
 
   React.useEffect(() => {
     let cancelled = false
-    async function loadAll() {
-      if (cancelled) return
-      setDictionaryMaps(createEmptyCustomerDictionaryMaps())
-      await Promise.all([
-        fetchDictionaryEntries('statuses'),
-        fetchDictionaryEntries('sources'),
-        fetchDictionaryEntries('lifecycle-stages'),
-      ])
+    setDictionaryMaps(createEmptyCustomerDictionaryMaps())
+    async function fetchDictionaryEntries(kind: DictionaryKindKey) {
+      const data = await ensureCustomerDictionary(queryClient, kind, scopeVersion).catch(() => null)
+      if (cancelled || !data) return
+      const map = kind === COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND
+        ? Object.fromEntries(data.entries.map((entry) => {
+            const value = normalizeCompanyRelationshipToken(entry.value)
+            return [value, { ...entry, value }] as const
+          }))
+        : data.map
+      setDictionaryMaps((prev) => ({ ...prev, [kind]: map }))
     }
-    loadAll().catch(() => {})
+    void Promise.all([
+      fetchDictionaryEntries('statuses'),
+      fetchDictionaryEntries('sources'),
+      fetchDictionaryEntries('lifecycle-stages'),
+      fetchDictionaryEntries(COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND),
+    ])
     return () => {
       cancelled = true
     }
-  }, [fetchDictionaryEntries, scopeVersion, reloadToken])
+  }, [queryClient, scopeVersion, reloadToken])
 
   const { data: customFieldDefs = [], isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefs(
     [E.customers.customer_entity, E.customers.customer_company_profile],
@@ -686,6 +695,34 @@ export default function CustomersCompaniesPage() {
         cell: ({ row }) => renderDictionaryCell('lifecycle-stages', row.original.lifecycleStage),
       },
       {
+        accessorKey: 'relationshipType',
+        header: t('customers.companies.relationshipTypes.list.column'),
+        enableSorting: false,
+        meta: {
+          columnChooserGroup: t('customers.columnGroups.basicInfo'),
+          filterGroup: t('customers.columnGroups.crm'),
+          filterKey: COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD,
+          filterType: 'tags',
+          filterOptions: dictionaryOptions.relationshipTypes,
+        },
+        cell: ({ row }) => row.original.relationshipType.length ? (
+          <div className="flex flex-wrap gap-1">
+            {row.original.relationshipType.map((token) => {
+              const entry = dictionaryMaps[COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND][normalizeCompanyRelationshipToken(token)]
+              return (
+                <Tag
+                  key={token}
+                  variant={mapDictionaryColorToTone(entry?.color) ?? 'neutral'}
+                  leading={renderDictionaryIcon(entry?.icon)}
+                >
+                  {entry?.label ?? token}
+                </Tag>
+              )
+            })}
+          </div>
+        ) : noValue,
+      },
+      {
         accessorKey: 'nextInteractionAt',
         header: t('customers.companies.list.columns.nextInteraction'),
         meta: {
@@ -870,7 +907,12 @@ export default function CustomersCompaniesPage() {
     return [...baseColumns, ...customColumns]
   }, [customFieldDefs, dictionaryMaps, dictionaryOptions, loadOwnerFilterOptions, resolvedOwnerFilterOptions, t])
 
-  const { advancedFilterFields } = useAutoDiscoveredFields({ columns, customFieldDefs })
+  const { advancedFilterFields: discoveredFields } = useAutoDiscoveredFields({ columns, customFieldDefs })
+  const advancedFilterFields = React.useMemo(() => discoveredFields.map((field) =>
+    field.key === COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD
+      ? { ...field, label: t('customers.companies.relationshipTypes.list.filter') }
+      : field,
+  ), [discoveredFields, t])
 
   // Sync auto-discovered fields into the `filterPanel` declared at the top of
   // the component. See the comment on the `panelFields` state for why this

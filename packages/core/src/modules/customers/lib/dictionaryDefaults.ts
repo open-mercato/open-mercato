@@ -1,3 +1,5 @@
+import { COMPANY_RELATIONSHIP_TYPE_DEFAULTS, COMPANY_RELATIONSHIP_TYPE_KIND } from './companyRelationshipTypeConstants'
+
 type DictionaryDefault = {
   value: string
   label: string
@@ -141,4 +143,5 @@ export const CUSTOMER_DICTIONARY_DEFAULTS: Record<string, readonly DictionaryDef
   industry: INDUSTRY_DEFAULTS,
   temperature: TEMPERATURE_DEFAULTS,
   person_company_role: PERSON_COMPANY_ROLE_DEFAULTS,
+  [COMPANY_RELATIONSHIP_TYPE_KIND]: COMPANY_RELATIONSHIP_TYPE_DEFAULTS,
 }
