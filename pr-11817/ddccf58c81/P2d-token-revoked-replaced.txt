@@ -1,0 +1,16 @@
+# P2d: replacing a revoked token needs a restart. Token omrevoke1 (policy om-app). Server pid 41448
+## A write with the valid token
+HTTP 201 retry-after=none time=0.141864s  [POST /api/customers/people as a at 07:21:38]
+## 07:21:38 revoke omrevoke1 (vault token revoke)
+Success! Revoked token (if it existed)
+## A writes after revocation (A's key cached in the process from the write above? first one shows)
+HTTP 201 retry-after=none time=0.052525s  [POST /api/customers/people as a at 07:21:38]
+## 07:21:39 new token omrevoke2 issued; running process still has omrevoke1. Wait 35 s (> cooldown) and write again, no restart
+HTTP 201 retry-after=none time=0.091781s  [POST /api/customers/people as a at 07:22:14]
+## tenant G (key not cached in this process): read path with the revoked token
+HTTP 503 retry-after=30 time=0.045677s  [POST /api/customers/people as g at 07:22:14]
+## restart with VAULT_TOKEN = omrevoke2
+up after 6s pid 43390
+HTTP 201 retry-after=none time=0.124162s  [POST /api/customers/people as a at 07:22:29]
+HTTP 201 retry-after=none time=0.060809s  [POST /api/customers/people as g at 07:22:29]
+## server pid 43449
