@@ -892,6 +892,7 @@
   "customers.companies.list.deleteError": "Nie udało się usunąć firmy.",
   "customers.companies.list.deleteFallbackName": "tę firmę",
   "customers.companies.list.deleteSuccess": "Firma została usunięta.",
+  "customers.companies.list.dictionaryLoadError": "Nie udało się wczytać części wartości słownikowych. Może brakować etykiet i opcji filtrów.",
   "customers.companies.list.error.load": "Nie udało się pobrać listy firm",
   "customers.companies.list.export.full": "Eksportuje wszystkie pola firmy, w tym ukryte pola własne.",
   "customers.companies.list.export.view": "Eksportuje bieżącą listę z uwzględnieniem filtrów i widocznych kolumn.",

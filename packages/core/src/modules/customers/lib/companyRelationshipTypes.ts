@@ -230,7 +230,11 @@ export async function prepareCompanyRelationshipTypeCacheInvalidation(
     cache = container.resolve<CacheStrategy | undefined>('cache', { allowUnregistered: true })
   } catch (err) {
     logger.warn('Dictionary cache unavailable; company type defaults stay cached until expiry', { err })
-    getTelemetryRuntime()?.reportError(err, { module: 'customers', code: 'customers.company_relationship_type_seed_cache_unavailable' })
+    try {
+      getTelemetryRuntime()?.reportError(err, { module: 'customers', code: 'customers.company_relationship_type_seed_cache_unavailable' })
+    } catch (reportErr) {
+      logger.warn('Failed to report the unavailable dictionary cache', { err: reportErr })
+    }
     return null
   }
   if (!cache) return null

@@ -79,6 +79,28 @@ it('uses the normalized dictionary labels for company list chips and multi-value
   })]))
 })
 
+it('reports a failed company list dictionary lookup, shows a retry and loads the labels on retry', async () => {
+  const entry = { value: 'partner', label: 'Alliance', color: null, icon: null }
+  const failure = new Error('[internal] Dictionary unavailable')
+  let failing = true
+  jest.mocked(ensureCustomerDictionary).mockImplementation(async (_client, kind) => {
+    if (kind === 'company_relationship_types' && failing) throw failure
+    return { entries: kind === 'company_relationship_types' ? [entry] : [], map: {}, fullEntries: [] }
+  })
+  read.mockResolvedValue({ ...response([]), result: { items: [{ id: 'existing', relationship_type: ['partner'] }] } })
+  renderWithProviders(<CustomersCompaniesPage />, options)
+  expect(await screen.findByRole('alert')).toHaveTextContent(en['customers.companies.list.dictionaryLoadError'])
+  expect(screen.getByText('partner')).toBeVisible()
+  expect(reportTelemetryError).toHaveBeenCalledWith(failure, {
+    module: 'customers', code: 'customers.companies_list_dictionary_lookup_failed',
+  })
+  failing = false
+  fireEvent.click(screen.getByRole('button', { name: en['customers.companies.detail.error.retry'] }))
+  expect(await screen.findByText('Alliance')).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(reportTelemetryError).toHaveBeenCalledTimes(1)
+})
+
 it('explains a create form without a target organization instead of rendering an unexplained disabled picker', async () => {
   scope.mockReturnValue({ tenantId: 'tenant', organizationId: null })
   renderWithProviders(<CompanyRelationshipTypeField {...props} companyId={undefined} organizationId={null} />, options)

@@ -892,6 +892,7 @@
   "customers.companies.list.deleteError": "Unternehmen konnte nicht gelöscht werden.",
   "customers.companies.list.deleteFallbackName": "dieses Unternehmen",
   "customers.companies.list.deleteSuccess": "Unternehmen wurde gelöscht.",
+  "customers.companies.list.dictionaryLoadError": "Einige Wörterbuchwerte konnten nicht geladen werden. Beschriftungen und Filteroptionen fehlen möglicherweise.",
   "customers.companies.list.error.load": "Unternehmensliste konnte nicht geladen werden",
   "customers.companies.list.export.full": "Exportiert alle Unternehmensfelder, einschließlich versteckter benutzerdefinierter Felder.",
   "customers.companies.list.export.view": "Exportiert die aktuelle Liste mit Filtern und sichtbaren Spalten.",

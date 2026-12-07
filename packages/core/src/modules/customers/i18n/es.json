@@ -892,6 +892,7 @@
   "customers.companies.list.deleteError": "No se pudo eliminar la empresa.",
   "customers.companies.list.deleteFallbackName": "esta empresa",
   "customers.companies.list.deleteSuccess": "Empresa eliminada.",
+  "customers.companies.list.dictionaryLoadError": "No se pudieron cargar algunos valores del diccionario. Es posible que falten etiquetas y opciones de filtro.",
   "customers.companies.list.error.load": "No se pudo cargar la lista de empresas",
   "customers.companies.list.export.full": "Exporta todos los campos de la empresa, incluidos los campos personalizados ocultos.",
   "customers.companies.list.export.view": "Exporta la lista actual respetando filtros y columnas visibles.",

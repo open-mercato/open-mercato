@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asFunction, asValue, createContainer } from 'awilix'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { registerTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ensureDictionaryEntry } from '../../commands/shared'
 import { seedCustomerDictionaries } from '../../cli'
 import { CustomerDictionaryEntry, CustomerDictionaryKindSetting } from '../../data/entities'
@@ -177,5 +178,19 @@ describe('prepareCompanyRelationshipTypeCacheInvalidation', () => {
     await expect(prepareCompanyRelationshipTypeCacheInvalidation(createContainer(), scope)).resolves.toBeNull()
     const unavailable = createContainer().register({ cache: asFunction(() => { throw new Error('[internal] Cache unavailable') }) })
     await expect(prepareCompanyRelationshipTypeCacheInvalidation(unavailable, scope)).resolves.toBeNull()
+  })
+
+  it('still returns nothing when the telemetry reporter throws while reporting an unavailable cache', async () => {
+    const reportError = jest.fn(() => { throw new Error('[internal] Reporter unavailable') })
+    const unregister = registerTelemetryRuntime({ reportError } as unknown as Parameters<typeof registerTelemetryRuntime>[0])
+    try {
+      const unavailable = createContainer().register({ cache: asFunction(() => { throw new Error('[internal] Cache unavailable') }) })
+      await expect(prepareCompanyRelationshipTypeCacheInvalidation(unavailable, scope)).resolves.toBeNull()
+      expect(reportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+        module: 'customers', code: 'customers.company_relationship_type_seed_cache_unavailable',
+      }))
+    } finally {
+      unregister()
+    }
   })
 })

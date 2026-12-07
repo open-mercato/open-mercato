@@ -892,6 +892,7 @@
   "customers.companies.list.deleteError": "회사를 삭제할 수 없습니다.",
   "customers.companies.list.deleteFallbackName": "이 회사",
   "customers.companies.list.deleteSuccess": "회사가 삭제되었습니다.",
+  "customers.companies.list.dictionaryLoadError": "일부 사전 값을 불러오지 못했습니다. 레이블과 필터 옵션이 누락될 수 있습니다.",
   "customers.companies.list.error.load": "회사 목록을 불러올 수 없습니다",
   "customers.companies.list.export.full": "숨겨진 사용자 정의 필드를 포함한 모든 회사 필드를 내보냅니다.",
   "customers.companies.list.export.view": "필터와 표시된 열이 적용된 현재 목록을 내보냅니다.",

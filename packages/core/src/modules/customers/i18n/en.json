@@ -892,6 +892,7 @@
   "customers.companies.list.deleteError": "Unable to delete company.",
   "customers.companies.list.deleteFallbackName": "this company",
   "customers.companies.list.deleteSuccess": "Company deleted.",
+  "customers.companies.list.dictionaryLoadError": "Some dictionary values could not be loaded. Labels and filter options may be missing.",
   "customers.companies.list.error.load": "Unable to load companies list",
   "customers.companies.list.export.full": "Exports every company field, including hidden custom fields.",
   "customers.companies.list.export.view": "Exports the current list with filters and visible columns.",

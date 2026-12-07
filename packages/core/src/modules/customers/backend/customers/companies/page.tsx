@@ -20,6 +20,8 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import type { FilterOption } from '@open-mercato/ui/backend/FilterOverlay'
 import type { FilterFieldDef, FilterOption as AdvancedFilterOption } from '@open-mercato/shared/lib/query/advanced-filter'
@@ -317,12 +319,24 @@ export default function CustomersCompaniesPage() {
     }
   }, [dictionaryMaps])
 
+  const [dictionaryAttempt, retryDictionaries] = React.useReducer((previous: number) => previous + 1, 0)
+  const [dictionaryLoadFailed, setDictionaryLoadFailed] = React.useState(false)
+
   React.useEffect(() => {
     let cancelled = false
     setDictionaryMaps(createEmptyCustomerDictionaryMaps())
+    setDictionaryLoadFailed(false)
     async function fetchDictionaryEntries(kind: DictionaryKindKey) {
-      const data = await ensureCustomerDictionary(queryClient, kind, scopeVersion).catch(() => null)
-      if (cancelled || !data) return
+      let data: Awaited<ReturnType<typeof ensureCustomerDictionary>>
+      try {
+        data = await ensureCustomerDictionary(queryClient, kind, scopeVersion)
+      } catch (err) {
+        if (cancelled) return
+        setDictionaryLoadFailed(true)
+        reportTelemetryError(err, { module: 'customers', code: 'customers.companies_list_dictionary_lookup_failed' })
+        return
+      }
+      if (cancelled) return
       const map = kind === COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND
         ? Object.fromEntries(data.entries.map((entry) => {
             const value = normalizeCompanyRelationshipToken(entry.value)
@@ -340,7 +354,7 @@ export default function CustomersCompaniesPage() {
     return () => {
       cancelled = true
     }
-  }, [queryClient, scopeVersion, reloadToken])
+  }, [queryClient, scopeVersion, reloadToken, dictionaryAttempt])
 
   const { data: customFieldDefs = [], isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefs(
     [E.customers.customer_entity, E.customers.customer_company_profile],
@@ -939,6 +953,17 @@ export default function CustomersCompaniesPage() {
   return (
     <Page>
       <PageBody>
+        {dictionaryLoadFailed ? (
+          <ErrorMessage
+            className="mb-4"
+            label={t('customers.companies.list.dictionaryLoadError')}
+            action={(
+              <Button type="button" size="sm" variant="outline" onClick={retryDictionaries}>
+                {t('customers.companies.detail.error.retry')}
+              </Button>
+            )}
+          />
+        ) : null}
         <DataTable<CompanyRow>
           stickyFirstColumn
           stickyActionsColumn
