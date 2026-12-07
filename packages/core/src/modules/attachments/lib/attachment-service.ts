@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream'
 import { attachmentPartitionVisibility, indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
 import { evaluateAttachmentAccess, type AttachmentAccessContext } from './access-runner'
 import { ATTACHMENT_ROW_WRITE_LOCK, moveAttachmentOwnerAssignments } from './access-rows'
@@ -215,6 +216,40 @@ export type ReleaseScopedAttachmentInput = {
 
 export type AttachmentProviderCleanup = () => Promise<void>
 
+export type PrivacyAttachmentScope = {
+  tenantId: string
+  organizationId?: string | null
+}
+
+export type AttachmentRecordOwnerRef = {
+  entityType: string
+  recordId: string
+}
+
+export type AttachmentSummaryForExport = {
+  attachmentId: string
+  fileName: string
+  mimeType: string
+  fileSize: number
+  entityId: string
+  recordId: string
+  partitionCode: string
+  createdAt: string
+}
+
+export type AttachmentReadByIdsEntry = {
+  id: string
+  fileName: string
+  mimeType: string
+  fileSize: number
+  partitionCode: string
+  entityId: string
+  recordId: string
+  organizationId: string | null
+  tenantId: string | null
+  openStream: () => Promise<Readable>
+}
+
 export interface AttachmentService {
   validateUpload(input: {
     contentLength?: string | null
@@ -256,6 +291,14 @@ export interface AttachmentService {
     input: ReleaseScopedAttachmentInput,
     options?: { em?: EntityManager; flush?: boolean },
   ): Promise<AttachmentProviderCleanup | void>
+  listByRecordRefs?(
+    scope: PrivacyAttachmentScope,
+    refs: readonly AttachmentRecordOwnerRef[],
+  ): Promise<AttachmentSummaryForExport[]>
+  readByIds?(
+    scope: PrivacyAttachmentScope,
+    ids: readonly string[],
+  ): Promise<AttachmentReadByIdsEntry[]>
 }
 
 async function readRequestBodyWithinLimit(request: Request, maxBytes: number): Promise<Uint8Array> {
@@ -734,5 +777,109 @@ export class DefaultAttachmentService implements AttachmentService {
     if (!removal.removed) throw new CrudHttpError(404, { error: 'Attachment not found' })
     if (removal.releaseStorage) await deleteProviderBytes()
     await this.emitReleasedSideEffects(attachment)
+  }
+
+  async listByRecordRefs(
+    scope: PrivacyAttachmentScope,
+    refs: readonly AttachmentRecordOwnerRef[],
+  ): Promise<AttachmentSummaryForExport[]> {
+    if (!scope.tenantId || refs.length === 0) return []
+    const uniqueRefs = Array.from(
+      new Map(
+        refs
+          .filter((ref) => ref.entityType && ref.recordId)
+          .map((ref) => [`${ref.entityType}\0${ref.recordId}`, ref]),
+      ).values(),
+    )
+    if (uniqueRefs.length === 0) return []
+
+    const results: AttachmentSummaryForExport[] = []
+    const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined }
+    const batchSize = 100
+
+    for (let offset = 0; offset < uniqueRefs.length; offset += batchSize) {
+      const batch = uniqueRefs.slice(offset, offset + batchSize)
+      const where: Record<string, unknown> = {
+        tenantId: scope.tenantId,
+        $or: batch.map((ref) => ({ entityId: ref.entityType, recordId: ref.recordId })),
+      }
+      if (scope.organizationId) {
+        where.$and = [
+          { $or: [{ organizationId: scope.organizationId }, { organizationId: null }] },
+        ]
+      }
+      const rows = await findWithDecryption(
+        this.em,
+        Attachment,
+        where,
+        { orderBy: { createdAt: 'asc', id: 'asc' } },
+        decryptScope,
+      )
+      for (const row of rows) {
+        results.push({
+          attachmentId: row.id,
+          fileName: row.fileName,
+          mimeType: row.mimeType,
+          fileSize: Math.max(0, Number(row.fileSize ?? 0)),
+          entityId: row.entityId,
+          recordId: row.recordId,
+          partitionCode: row.partitionCode,
+          createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt ?? ''),
+        })
+      }
+    }
+
+    const deduped = Array.from(new Map(results.map((item) => [item.attachmentId, item])).values())
+    deduped.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.attachmentId.localeCompare(b.attachmentId))
+    return deduped
+  }
+
+  async readByIds(
+    scope: PrivacyAttachmentScope,
+    ids: readonly string[],
+  ): Promise<AttachmentReadByIdsEntry[]> {
+    if (!scope.tenantId || ids.length === 0) return []
+    const uniqueIds = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.trim().length > 0)))
+    if (uniqueIds.length === 0) return []
+
+    const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined }
+    const where: Record<string, unknown> = {
+      tenantId: scope.tenantId,
+      id: { $in: uniqueIds },
+    }
+    if (scope.organizationId) {
+      where.$or = [{ organizationId: scope.organizationId }, { organizationId: null }]
+    }
+
+    const rows = await findWithDecryption(
+      this.em,
+      Attachment,
+      where,
+      { orderBy: { createdAt: 'asc', id: 'asc' } },
+      decryptScope,
+    )
+
+    return rows.map((row) => ({
+      id: row.id,
+      fileName: row.fileName,
+      mimeType: row.mimeType,
+      fileSize: Math.max(0, Number(row.fileSize ?? 0)),
+      partitionCode: row.partitionCode,
+      entityId: row.entityId,
+      recordId: row.recordId,
+      organizationId: row.organizationId ?? null,
+      tenantId: row.tenantId ?? null,
+      openStream: async (): Promise<Readable> => {
+        const driver = await this.storageDriverFactory.resolveForPartition(row.partitionCode, {
+          tenantId: scope.tenantId,
+          organizationId: row.organizationId ?? scope.organizationId ?? null,
+        })
+        if (typeof driver.readStream === 'function') {
+          return driver.readStream(row.partitionCode, row.storagePath)
+        }
+        const stored = await driver.read(row.partitionCode, row.storagePath)
+        return Readable.from(stored.buffer)
+      },
+    }))
   }
 }
