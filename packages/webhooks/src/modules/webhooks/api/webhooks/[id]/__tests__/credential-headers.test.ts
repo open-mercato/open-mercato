@@ -3,6 +3,7 @@
 const WEBHOOK_ID = '123e4567-e89b-12d3-a456-426614174237'
 const REDACTED = '••••••••'
 const DESTINATION = 'https://example.com/hook?ref=sample'
+const STRATEGY_CONFIG = { queueUrl: 'https://queue.example.test/demo' }
 
 type StoredWebhook = Record<string, unknown> & { customHeaders: Record<string, string> | null }
 
@@ -29,7 +30,7 @@ function makeWebhook(): StoredWebhook {
       'x-mock-webhook-token': 'shared-secret',
       'x-source': 'open-mercato',
     },
-    strategyConfig: null,
+    strategyConfig: STRATEGY_CONFIG,
     timeoutMs: 5000,
     rateLimitPerMinute: 0,
     autoDisableThreshold: 5,
@@ -156,6 +157,14 @@ describe('webhook custom credential headers (issue #7237)', () => {
       expect(headers?.Authorization).toBe(REDACTED)
     })
 
+    it('hides the strategy destination from a view-only caller', async () => {
+      grantedFeatures = ['webhooks.view']
+
+      const response = await GET(request('GET'), context)
+
+      await expect(response.json()).resolves.toMatchObject({ strategyConfig: null })
+    })
+
     it('returns values verbatim to a webhooks.secrets holder', async () => {
       grantedFeatures = ['webhooks.view', 'webhooks.secrets']
 
@@ -164,6 +173,7 @@ describe('webhook custom credential headers (issue #7237)', () => {
       await expect(response.json()).resolves.toMatchObject({
         url: DESTINATION,
         customHeaders: makeWebhook().customHeaders,
+        strategyConfig: STRATEGY_CONFIG,
       })
     })
 
@@ -200,7 +210,12 @@ describe('webhook custom credential headers (issue #7237)', () => {
       const response = await PUT(request('PUT', payload), context)
 
       expect(response.status).toBe(200)
-      await expect(response.json()).resolves.toMatchObject({ name: 'Renamed', url: initialValues.url })
+      await expect(response.json()).resolves.toMatchObject({
+        name: 'Renamed',
+        url: initialValues.url,
+        strategyConfig: null,
+      })
+      expect(webhookRecord.strategyConfig).toEqual(STRATEGY_CONFIG)
       expect(webhookRecord.url).toBe(DESTINATION)
       expect(webhookRecord.customHeaders).toEqual(makeWebhook().customHeaders)
     })

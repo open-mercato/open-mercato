@@ -171,7 +171,7 @@ export function serializeWebhookDetail(
     customHeaders: options.revealCredentialHeaders
       ? item.customHeaders ?? null
       : redactWebhookCustomHeaders(item.customHeaders),
-    strategyConfig: item.strategyConfig ?? null,
+    strategyConfig: options.revealCredentialHeaders ? item.strategyConfig ?? null : null,
     timeoutMs: item.timeoutMs,
     rateLimitPerMinute: item.rateLimitPerMinute,
     autoDisableThreshold: item.autoDisableThreshold,

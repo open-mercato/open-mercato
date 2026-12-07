@@ -1385,6 +1385,17 @@ The `webhook_custom` provider enables admin-configurable webhooks without code. 
 
 ## 12. Backward Compatibility Considerations
 
+### Migration & Backward Compatibility — Strategy configuration (#7594)
+
+Webhook detail and update responses return `strategyConfig: null` for callers
+without `webhooks.secrets` in the webhook's organization. Strategies can place
+a delivery destination in this object. Authorized callers still receive the
+stored object, and the response schema continues to accept an object or null.
+API clients should omit `strategyConfig` on unrelated updates instead of
+copying this field from a redacted response. The webhook editor already omits it.
+Startup, operator configuration, and stored values require no migration.
+
+
 ### Initial Rollout Compatibility (2026-03)
 
 The initial rollout introduced only new code:
