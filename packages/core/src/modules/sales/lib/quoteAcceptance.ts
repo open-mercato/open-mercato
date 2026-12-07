@@ -127,6 +127,7 @@ export async function acceptSentQuote(
   const ctx: CommandRuntimeContext = {
     container: deps.container,
     auth: null,
+    tenantId: quote.tenantId,
     organizationScope: null,
     selectedOrganizationId: quote.organizationId,
     organizationIds: [quote.organizationId],

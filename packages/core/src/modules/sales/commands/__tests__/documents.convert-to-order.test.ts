@@ -1,9 +1,10 @@
 /** @jest-environment node */
 
-import { LockMode } from '@mikro-orm/core'
+import { EventManager, LockMode, type TransactionEventArgs } from '@mikro-orm/core'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
+import { deferAfterTransactionCommit, transactionCommitSubscriber } from '@open-mercato/shared/lib/db/afterCommit'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -45,6 +46,16 @@ jest.mock('#generated/entities.ids.generated', () => ({
     },
   },
 }))
+
+jest.mock('@open-mercato/shared/lib/db/afterCommit', () => {
+  const afterCommit = jest.requireActual<typeof import('@open-mercato/shared/lib/db/afterCommit')>(
+    '@open-mercato/shared/lib/db/afterCommit',
+  )
+  return {
+    ...afterCommit,
+    deferAfterTransactionCommit: jest.fn(),
+  }
+})
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -218,9 +229,11 @@ describe('sales.quotes.convert_to_order', () => {
       return []
     })
 
+    const markOrmEntityChange = jest.fn()
     const container = createContainer({ injectionMode: InjectionMode.PROXY })
     container.register({
       em: asValue(em),
+      dataEngine: asValue({ markOrmEntityChange }),
       salesDocumentNumberGenerator: asValue({
         generate: jest.fn(async () => ({ number: `SO-${createdOrderIds.length + 1}` })),
       }),
@@ -259,6 +272,17 @@ describe('sales.quotes.convert_to_order', () => {
     expect(rejected[0].reason).toBeInstanceOf(CrudHttpError)
     expect((rejected[0].reason as CrudHttpError).status).toBe(404)
     expect(createdOrderIds).toEqual(['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'])
+    expect(markOrmEntityChange).toHaveBeenCalledTimes(1)
+    expect(markOrmEntityChange).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'created',
+      entity: expect.objectContaining({ orderNumber: expect.any(String) }),
+      indexer: { entityType: 'sales.sales_order' },
+      identifiers: {
+        id: fulfilled[0].value.orderId,
+        tenantId: quote.tenantId,
+        organizationId: quote.organizationId,
+      },
+    }))
     expect(lockOptions).toContainEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
     expect(em.nativeUpdate).toHaveBeenCalledWith(
       SalesQuoteView,
@@ -267,7 +291,7 @@ describe('sales.quotes.convert_to_order', () => {
     )
   })
 
-  test('reuses ctx.transactionalEm and does not open its own transaction (issue #2114)', async () => {
+  test.each(['commit', 'rollback'] as const)('handles indexing after the caller transaction ends with %s', async (outcome) => {
     const handler = commandRegistry.get<ConvertToOrderInput, ConvertToOrderResult>(
       'sales.quotes.convert_to_order',
     )
@@ -294,11 +318,13 @@ describe('sales.quotes.convert_to_order', () => {
       deletedAt: null,
     }
 
-    // The EM passed in via ctx.transactionalEm is the one that must perform every
-    // write; it deliberately has NO `transactional` method so a nested
-    // transaction would throw, proving the conversion runs in-line.
     const lockOptions: unknown[] = []
+    const transaction = {} as NonNullable<TransactionEventArgs['transaction']>
+    const eventManager = new EventManager([transactionCommitSubscriber])
     const providedEm = {
+      getContext: () => providedEm,
+      getEventManager: () => eventManager,
+      getTransactionContext: () => transaction,
       findOne: jest.fn(async () => null),
       find: jest.fn(async () => []),
       create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
@@ -325,9 +351,11 @@ describe('sales.quotes.convert_to_order', () => {
       return []
     })
 
+    const dataEngine = { markOrmEntityChange: jest.fn(), flushOrmEntityChanges: jest.fn() }
     const container = createContainer({ injectionMode: InjectionMode.PROXY })
     container.register({
       em: asValue(containerEm),
+      dataEngine: asValue(dataEngine),
       salesDocumentNumberGenerator: asValue({
         generate: jest.fn(async () => ({ number: 'SO-TX-1' })),
       }),
@@ -342,6 +370,10 @@ describe('sales.quotes.convert_to_order', () => {
       transactionalEm: providedEm as unknown as CommandRuntimeContext['transactionalEm'],
     }
 
+    const afterCommit = jest.requireActual<typeof import('@open-mercato/shared/lib/db/afterCommit')>(
+      '@open-mercato/shared/lib/db/afterCommit',
+    )
+    jest.mocked(deferAfterTransactionCommit).mockImplementationOnce(afterCommit.deferAfterTransactionCommit)
     const result = await handler!.execute(
       { quoteId: quote.id, orderId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' },
       ctx,
@@ -352,6 +384,25 @@ describe('sales.quotes.convert_to_order', () => {
     expect(providedEm.persist).toHaveBeenCalled()
     expect(providedEm.remove).toHaveBeenCalledWith(quote)
     expect(providedEm.flush).toHaveBeenCalled()
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+    expect(deferAfterTransactionCommit).toHaveBeenLastCalledWith(providedEm, expect.any(Function))
+    const args = { em: ctx.transactionalEm!, transaction }
+    if (outcome === 'rollback') {
+      await eventManager.dispatchEvent('afterTransactionRollback', args)
+      await eventManager.dispatchEvent('afterTransactionCommit', args)
+      expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+      expect(dataEngine.flushOrmEntityChanges).not.toHaveBeenCalled()
+      return
+    }
+
+    await eventManager.dispatchEvent('afterTransactionCommit', args)
+    expect(dataEngine.markOrmEntityChange).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'created',
+      entity: expect.objectContaining({ orderNumber: 'SO-TX-1' }),
+      indexer: { entityType: 'sales.sales_order' },
+      identifiers: { id: result.orderId, tenantId: quote.tenantId, organizationId: quote.organizationId },
+    }))
+    expect(dataEngine.flushOrmEntityChanges).toHaveBeenCalledTimes(1)
     expect(lockOptions).toContainEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
   })
 })
@@ -545,6 +596,7 @@ describe('sales.quotes.convert_to_order — shipping and surcharge totals', () =
     const container = createContainer({ injectionMode: InjectionMode.PROXY })
     container.register({
       em: asValue({ fork: jest.fn() }),
+      dataEngine: asValue({ markOrmEntityChange: jest.fn() }),
       salesDocumentNumberGenerator: asValue({ generate: jest.fn(async () => ({ number: 'SO-FEES-1' })) }),
     })
     const ctx: CommandRuntimeContext = {

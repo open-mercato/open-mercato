@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Page, type Response } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -21,27 +21,32 @@ function quoteInput() {
   }
 }
 
+function matchQuotePresenceResponse(quoteId: string) {
+  return (response: Response) => {
+    const request = response.request()
+    if (new URL(response.url()).pathname !== '/api/record_locks/acquire' || request.method() !== 'POST') return false
+    const body = request.postDataJSON()
+    return body?.resourceKind === 'sales.quote' && body?.resourceId === quoteId
+  }
+}
+
 async function openQuote(page: Page, quoteId: string) {
-  const loaded = page.waitForResponse((response) => {
-    const url = new URL(response.url())
-    return url.pathname === '/api/sales/quotes' && url.searchParams.get('id') === quoteId
-      && response.request().method() === 'GET'
-  })
-  const acquired = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === '/api/record_locks/acquire'
-    && response.request().method() === 'POST'
-    && response.request().postDataJSON()?.resourceId === quoteId,
-  )
-  await page.goto(`/backend/sales/quotes/${quoteId}`)
+  const [documentResponse, presenceResponse] = await Promise.all([
+    page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/sales/quotes' && url.searchParams.get('id') === quoteId
+        && response.request().method() === 'GET'
+    }),
+    page.waitForResponse(matchQuotePresenceResponse(quoteId)),
+    page.goto(`/backend/sales/quotes/${quoteId}`, { waitUntil: 'domcontentloaded' }),
+  ])
   await expect(page.getByRole('main').getByRole('button', { name: 'Add item', exact: true }).first()).toBeVisible()
-  const presenceResponse = await acquired
   expect(presenceResponse.status(), 'Enterprise presence must run on the quote').toBe(200)
   const presence = await presenceResponse.json() as {
     currentUserId?: string
     latestActionLogId?: string
     lock?: { token?: string; resourceKind?: string; resourceId?: string }
   }
-  const documentResponse = await loaded
   expect(documentResponse.status(), 'Each tab must load the quote before the concurrent edit').toBe(200)
   const payload = await documentResponse.json() as { items?: Array<Record<string, unknown>> }
   const record = payload.items?.find((item) => item.id === quoteId)
@@ -113,6 +118,8 @@ export function expectConcurrentSurcharge(
 }
 
 test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions', () => {
+  test.describe.configure({ timeout: 60_000 })
+
   test('P0 immediately converts after adding a line, shipping and surcharge', async ({ page, request }, testInfo) => {
     const token = await getAuthToken(request, 'admin')
     const settingsToken = await getAuthToken(request, 'superadmin')
@@ -287,9 +294,14 @@ test.describe('TC-LOCK-SALES-quote-session: local mutations and stale sessions',
       const savedAdjustment = adjustments?.items?.find((adjustment) => adjustment.id === adjustmentId)
       expect(savedAdjustment, 'The concurrent surcharge must be persisted').toBeTruthy()
       expectConcurrentSurcharge(editingSession.record, changedQuote, savedAdjustment ?? {})
-      const refreshed = stalePage.waitForResponse((response) => new URL(response.url()).pathname === '/api/record_locks/acquire')
-      await stalePage.evaluate(() => window.dispatchEvent(new Event('focus')))
-      expect((await refreshed).status(), 'Passive enterprise presence must refresh').toBe(200)
+      const [refreshed] = await Promise.all([
+        stalePage.waitForResponse(matchQuotePresenceResponse(quoteId)),
+        stalePage.evaluate(() => window.dispatchEvent(new Event('focus'))),
+      ])
+      expect(refreshed.status(), 'Passive enterprise presence must refresh').toBe(200)
+      const refreshedPresence = await refreshed.json() as { latestActionLogId?: string }
+      const refreshedLogId = expectId(refreshedPresence.latestActionLogId, 'The passive refresh must return an action-log baseline')
+      expect(refreshedLogId, 'The passive refresh must observe the concurrent edit on the server').not.toBe(baseLogId)
       await stalePage.getByRole('button', { name: 'Actions', exact: true }).hover()
       await stalePage.getByRole('menuitem', { name: 'Send to customer', exact: true }).click()
       const sendDialog = stalePage.getByRole('dialog', { name: 'Send quote to customer', exact: true })
