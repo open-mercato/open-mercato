@@ -11,7 +11,7 @@ import {
 } from '@open-mercato/shared/lib/search/tokenLookup'
 import { createSearchTokenAvailability, type SearchTokenProbeDb } from '@open-mercato/shared/lib/search/availability'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
-import { compileTreeToWhere, type AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
@@ -25,8 +25,6 @@ const { withScopedPayload, parseScopedCommandInput } = createScopedApiHelpers({
 })
 
 const NO_MATCH_ID = '00000000-0000-0000-0000-000000000000'
-const CUSTOM_FIELD_SELECTOR = /(^|\.)cf[_:]/
-const INDEXED_FILTER_SELECTOR = /(^|\.)(?:cf[_:]|l10n:)/
 
 const logger = createLogger('customers')
 
@@ -254,48 +252,26 @@ async function hasSearchTokensInListScope(ctx: CrudCtx, entityType: string): Pro
   )
 }
 
-function referencesIndexedFields(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(referencesIndexedFields)
-  if (!value || typeof value !== 'object') return false
-  return Object.entries(value).some(
-    ([key, nested]) => INDEXED_FILTER_SELECTOR.test(key) || referencesIndexedFields(nested),
-  )
-}
-
-function listRequestUsesIndexedFields(
-  listQuery: Record<string, unknown>,
-  advancedFilterTree: AdvancedFilterTree | null,
-): boolean {
-  const sortField = listQuery.sortField ?? listQuery.sort
-  if (typeof sortField === 'string' && CUSTOM_FIELD_SELECTOR.test(sortField.trim())) return true
-  if (referencesIndexedFields(listQuery)) return true
-  return advancedFilterTree !== null && referencesIndexedFields(compileTreeToWhere(advancedFilterTree))
-}
-
 /**
  * Entity ids a list search can be restricted to. `null` means the caller must
- * run its text filter. An empty array means that filter could not find anything
- * either: it would resolve through the same tokens, across the organizations the
- * list covers. Custom-field sorts and index-backed filters can route the
- * request to the basic engine, which may run the text filter as ILIKE.
+ * run its text filter (blank/unindexable query, search disabled, or no indexed
+ * tokens in the list scope). An empty array means the token lookup answered
+ * with zero matches across the organizations the list covers, so falling back
+ * to per-column `$ilike` is skipped (token-only list search semantics).
  */
 export async function resolveListSearchEntityIds({
   ctx,
   listEntityType,
-  listQuery,
-  advancedFilterTree,
   sources,
   query,
 }: SearchTokenSourcesInput & {
   listEntityType: string
-  listQuery: Record<string, unknown>
-  advancedFilterTree: AdvancedFilterTree | null
+  listQuery?: Record<string, unknown>
+  advancedFilterTree?: AdvancedFilterTree | null
 }): Promise<string[] | null> {
   const selected = await lookupSearchTokensAcrossSources({ ctx, sources, query })
   if (!selected.matched) return null
   if (selected.ids.length > 0) return selected.ids
-  if (resolveSearchConfig().useIlikeForNonEncryptedFields) return null
-  if (listRequestUsesIndexedFields(listQuery, advancedFilterTree)) return null
   return (await hasSearchTokensInListScope(ctx, listEntityType)) ? [] : null
 }
 
