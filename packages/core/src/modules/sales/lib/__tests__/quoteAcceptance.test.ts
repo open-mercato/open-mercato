@@ -103,7 +103,7 @@ describe('acceptSentQuote', () => {
     expect(quote.status).toBe('confirmed')
     expect(deps.commandBus.execute).toHaveBeenCalledWith('sales.quotes.convert_to_order', expect.objectContaining({
       input: { quoteId: QUOTE_ID, acceptance: { via: 'public_link' } },
-      ctx: expect.objectContaining({ auth: null, transactionalEm: trx, selectedOrganizationId: ORG }),
+      ctx: expect.objectContaining({ auth: null, tenantId: TENANT, transactionalEm: trx, selectedOrganizationId: ORG }),
     }))
   })
 
