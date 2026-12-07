@@ -122,8 +122,8 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const formFields = React.useMemo(() => createCompanyEditFields(t, companyFormOptions), [t, companyFormOptions])
   const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, companyFormOptions), [t, companyFormOptions])
   const initialValues = React.useMemo(
-    () => (data ? mapCompanyOverviewToFormValues(data) : undefined),
-    [data],
+    () => (data ? mapCompanyOverviewToFormValues(data, locale) : undefined),
+    [data, locale],
   )
   const zoneSections = React.useMemo<ZoneSectionDescriptor[]>(() => [
     { id: 'identity', icon: Building2, label: t('customers.companies.form.sections.identity', 'Identity') },

@@ -3,7 +3,7 @@
 import { extractResponseEnricherNamespaces } from '@open-mercato/shared/lib/crud/response-enricher-namespaces'
 import * as React from 'react'
 import { z } from 'zod'
-import { isNegativeDecimal, isWithinDecimalCaps } from '@open-mercato/shared/lib/decimal'
+import { isDecimalInput, isNegativeDecimal, isWithinDecimalCaps } from '@open-mercato/shared/lib/decimal'
 import Link from 'next/link'
 import { Check, Pencil, Plus, Settings } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -34,7 +34,7 @@ import { apiCall, apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { PhoneNumberField, type PhoneCountry } from '@open-mercato/ui/backend/inputs/PhoneNumberField'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
-import { parseLocaleDecimal } from '@open-mercato/shared/lib/number'
+import { formatLocaleDecimalInput, parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 import type {
   CrudCustomFieldRenderProps,
   CrudField,
@@ -2436,9 +2436,10 @@ export type PersonOverview = {
 // API response → form values mapping
 // ---------------------------------------------------------------------------
 
-export function mapCompanyOverviewToFormValues(overview: CompanyOverview): Partial<CompanyEditFormValues> {
+export function mapCompanyOverviewToFormValues(overview: CompanyOverview, locale = 'en'): Partial<CompanyEditFormValues> {
   const rawPhone = overview.company.primaryPhone
   const phoneValue = rawPhone == null ? '' : String(rawPhone)
+  const annualRevenue = overview.profile?.annualRevenue ?? ''
   return {
     ...extractResponseEnricherNamespaces(overview.company),
     id: overview.company.id,
@@ -2460,7 +2461,7 @@ export function mapCompanyOverviewToFormValues(overview: CompanyOverview): Parti
     industry: overview.profile?.industry ?? '',
     sizeBucket: overview.profile?.sizeBucket ?? '',
     taxId: overview.profile?.taxId ?? '',
-    annualRevenue: overview.profile?.annualRevenue ?? '',
+    annualRevenue: isDecimalInput(annualRevenue) ? formatLocaleDecimalInput(annualRevenue, locale) : annualRevenue,
     ...extractCustomFieldEntries({ customFields: overview.customFields }),
   }
 }

@@ -533,6 +533,50 @@ describe('company VAT / tax ID (required company field)', () => {
   })
 })
 
+describe('company annual revenue redisplay', () => {
+  const overview: CompanyOverview = {
+    company: { id: COMPANY_ID, displayName: 'Acme', relationshipType: ['partner'] },
+    profile: { annualRevenue: '2345.67' },
+    customFields: {}, tags: [], comments: [], activities: [], interactions: [], deals: [], todos: [], people: [],
+  }
+
+  it.each(['pl', 'de', 'es'])('redisplays a saved decimal using the %s separator', (locale) => {
+    const values = mapCompanyOverviewToFormValues(overview, locale)
+
+    expect(values.annualRevenue).toBe('2345,67')
+    expect(buildCompanyEditPayload({ ...values, id: COMPANY_ID, displayName: 'Acme', relationshipType: ['supplier'] }, undefined, locale, { includeRelationshipTypes: true }))
+      .toMatchObject({ annualRevenue: '2345.67', relationshipType: ['supplier'] })
+  })
+
+  it.each([undefined, 'en', 'ko'])('keeps decimal-dot display for %s', (locale) => {
+    expect(mapCompanyOverviewToFormValues(overview, locale).annualRevenue).toBe('2345.67')
+  })
+
+  it('preserves every digit when an untouched localized amount is submitted', () => {
+    const exact = '9007199254740993.123456'
+    const values = mapCompanyOverviewToFormValues({ ...overview, profile: { annualRevenue: exact } }, 'pl')
+
+    expect(values.annualRevenue).toBe('9007199254740993,123456')
+    expect(buildCompanyEditPayload({ ...values, id: COMPANY_ID, displayName: 'Acme' }, undefined, 'pl').annualRevenue).toBe(exact)
+  })
+
+  it.each([null, '', '0'])('keeps blank and zero amounts distinct for %s', (annualRevenue) => {
+    const values = mapCompanyOverviewToFormValues({ ...overview, profile: { annualRevenue } }, 'pl')
+
+    expect(values.annualRevenue).toBe(annualRevenue ?? '')
+    expect(buildCompanyEditPayload({ ...values, id: COMPANY_ID, displayName: 'Acme' }, undefined, 'pl').annualRevenue)
+      .toBe(annualRevenue === '0' ? '0' : null)
+  })
+
+  it('keeps missing revenue blank and invalid input available for validation', () => {
+    expect(mapCompanyOverviewToFormValues({ ...overview, profile: null }, 'pl').annualRevenue).toBe('')
+    const values = mapCompanyOverviewToFormValues({ ...overview, profile: { annualRevenue: 'invalid' } }, 'pl')
+    expect(values.annualRevenue).toBe('invalid')
+    expect(() => buildCompanyEditPayload({ ...values, id: COMPANY_ID, displayName: 'Acme' }, undefined, 'pl'))
+      .toThrow('ANNUAL_REVENUE_INVALID')
+  })
+})
+
 describe('company hierarchy forms', () => {
   const parentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
   const parentCompany = { id: parentId, displayName: 'Parent', isActive: true, updatedAt: '2026-11-01T00:00:00.000Z' }
