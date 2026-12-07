@@ -70,6 +70,11 @@ export type SearchResult = {
   metadata?: Record<string, unknown>
   /** Organization scope of the result, when known by the strategy. */
   organizationId?: string | null
+  /**
+   * `true` when the record matched only some of the query words: the strategy found no record
+   * holding every word and fell back to partial matches. Absent on full matches.
+   */
+  partialMatch?: boolean
 }
 
 // =============================================================================
