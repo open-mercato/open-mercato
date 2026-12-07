@@ -23,7 +23,7 @@ import {
   uniqueStamp,
   type ScopedActor,
   type SecondTenantActor,
-} from '../../ecommerce/__integration__/helpers';
+} from '@open-mercato/ecommerce/modules/ecommerce/__integration__/helpers';
 
 /**
  * TC-ASSIST-001: assisted selling store settings API.

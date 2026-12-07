@@ -7,3 +7,8 @@
 - External skill URLs: none
 - Decision: trial run on the fork `adeptofvoltron/open-mercato`; branch pushed to the `fork` remote; no upstream PR, comments or labels.
 - Decision: temporary `@open-mercato/core` dependency for the new packages (pkarw), move first and decouple later, `assisted_selling` moves.
+
+## 2026-12-07T12:54:27Z — step 1.3 scope decisions
+- Decision: `packages/cli/src/lib/generators/openapi.ts` resolved `#generated/*` only against core's generated dir, so `yarn generate` failed on the moved promotions/ecommerce route files. The esbuild resolver now tries the importer's package `generated/` first, then core's. Without it, step 3.1 activation cannot generate.
+- Decision: step 1.1's six `jest.config.cjs` files were syntactically broken (shell `$'` substitution). They are rewritten from core's jest config, reusing core's `jest.mocks` and `jest.setup.ts`.
+- Decision: `ecommerce` TC-ECOM-020 imports the cart integration helper, but no dependency is declared because cart depends on ecommerce. Integration specs resolve through the hoisted workspace.

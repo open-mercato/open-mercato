@@ -1,5 +1,5 @@
-import { buildFeatureNotificationFromType } from '../../notifications/lib/notificationBuilder'
-import type { NotificationService } from '../../notifications/lib/notificationService'
+import { buildFeatureNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
+import type { NotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
 import { E } from '#generated/entities.ids.generated'
 import { notificationTypes } from '../notifications'
 import {

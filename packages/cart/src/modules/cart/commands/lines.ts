@@ -41,9 +41,9 @@ import type {
 // `tryResolvePolicyResolutionService` below, mirroring `routeContext.ts`'s
 // `tryResolveStoreContextService` pattern: absent module, absent service, graceful
 // fallback to the catalog product's own min/max/increment columns.
-import { deriveQuantityRules } from '@open-mercato/core/modules/availability/lib/quantityRules'
-import type { QuantityRulePolicy, QuantityRules } from '@open-mercato/core/modules/availability/lib/quantityRules'
-import type { PolicyResolutionService } from '@open-mercato/core/modules/availability/lib/policyResolution'
+import { deriveQuantityRules } from '@open-mercato/availability/modules/availability/lib/quantityRules'
+import type { QuantityRulePolicy, QuantityRules } from '@open-mercato/availability/modules/availability/lib/quantityRules'
+import type { PolicyResolutionService } from '@open-mercato/availability/modules/availability/lib/policyResolution'
 
 import type { SalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import type { SalesAdjustmentDraft } from '@open-mercato/core/modules/sales/lib/types'

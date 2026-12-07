@@ -10,7 +10,6 @@ import { extractTreeValidationIssues, issueTouchesPath } from '../RuleTreeBuilde
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { benefitInputSchema } from '../../data/validators'
 import polish from '../../i18n/pl.json'
-import cartPolish from '../../../cart/i18n/pl.json'
 
 describe('extractTreeValidationIssues', () => {
   it('returns an empty array when the error carries no issues', () => {
@@ -64,10 +63,9 @@ describe('extractTreeValidationIssues', () => {
 })
 
 describe('Polish promotion copy', () => {
-  const translate = createTranslator({ ...cartPolish, ...polish })
+  const translate = createTranslator(polish)
 
-  it('names the permission groups in Polish', () => {
-    expect(translate('auth.acl.modules.cart', 'Cart')).toBe('Koszyk')
+  it('names the permission group in Polish', () => {
     expect(translate('auth.acl.modules.promotions', 'Promotions')).toBe('Promocje')
   })
 

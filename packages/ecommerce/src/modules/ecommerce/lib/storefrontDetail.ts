@@ -3,9 +3,9 @@ import { LoadStrategy, type EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { sanitizeRichTextHtml } from '@open-mercato/shared/lib/html/sanitizeRichText'
 import { SortDir, type QueryEngine, type Where } from '@open-mercato/shared/lib/query/types'
-import { E } from '#generated/entities.ids.generated'
+import { CATALOG_PRODUCT_ENTITY_ID } from './constants'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
-import { deriveQuantityRules } from '@open-mercato/core/modules/availability/lib/quantityRules'
+import { deriveQuantityRules } from '@open-mercato/availability/modules/availability/lib/quantityRules'
 import {
   CatalogProduct,
   CatalogProductCategory,
@@ -200,7 +200,7 @@ function lookupClause(idOrHandle: string): Where {
  */
 async function findScopedProductId(runtime: DetailRuntime, idOrHandle: string): Promise<string | null> {
   const scope = buildStorefrontProductScope(runtime.ctx)
-  const result = await runtime.queryEngine.query<{ id: string }>(E.catalog.catalog_product, {
+  const result = await runtime.queryEngine.query<{ id: string }>(CATALOG_PRODUCT_ENTITY_ID, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     withDeleted: scope.withDeleted,
@@ -295,7 +295,7 @@ function toLoadedProduct(runtime: DetailRuntime, product: CatalogProduct): Loade
 async function findRelatedProductIds(runtime: DetailRuntime, product: LoadedProduct): Promise<string[]> {
   if (!product.categories.length) return []
   const scope = buildStorefrontProductScope(runtime.ctx)
-  const result = await runtime.queryEngine.query<{ id: string }>(E.catalog.catalog_product, {
+  const result = await runtime.queryEngine.query<{ id: string }>(CATALOG_PRODUCT_ENTITY_ID, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     withDeleted: scope.withDeleted,
@@ -333,7 +333,7 @@ async function loadMedia(runtime: DetailRuntime, product: CatalogProduct): Promi
     runtime.em,
     Attachment,
     {
-      entityId: E.catalog.catalog_product,
+      entityId: CATALOG_PRODUCT_ENTITY_ID,
       recordId: product.id,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,

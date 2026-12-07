@@ -4,7 +4,7 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { QueryEngine, Where } from '@open-mercato/shared/lib/query/types'
 import { PRODUCT_SCOPE_KEYS_DOC_KEY } from '@open-mercato/core/modules/catalog/lib/productScopeKeys'
-import { E } from '#generated/entities.ids.generated'
+import { CATALOG_PRODUCT_ENTITY_ID } from './constants'
 import { ecommerceAssortmentScopeSchema } from '../data/validators'
 import { resolveAnonymousAssortmentScope } from './buyerContext'
 import type { Translate } from './crudSupport'
@@ -110,7 +110,7 @@ async function countStorefrontProducts(
 ): Promise<number> {
   if (Array.isArray(assortmentScope) && assortmentScope.length === 0) return 0
   const productScope = buildStorefrontProductScope({ ...scope, buyer: { assortmentScope } })
-  const result = await queryEngine.query(E.catalog.catalog_product, {
+  const result = await queryEngine.query(CATALOG_PRODUCT_ENTITY_ID, {
     tenantId: productScope.tenantId,
     organizationId: productScope.organizationId,
     withDeleted: productScope.withDeleted,

@@ -13,7 +13,7 @@ import {
   cartStorefrontRequest,
   createStorefrontCart,
   deleteCartRowIfExists,
-} from '../../cart/__integration__/helpers';
+} from '@open-mercato/cart/modules/cart/__integration__/helpers';
 import {
   cleanupSecondTenantActor,
   cleanupStorefrontFixture,

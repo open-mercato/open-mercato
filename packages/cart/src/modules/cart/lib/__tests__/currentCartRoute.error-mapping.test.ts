@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import { StorefrontResolutionError, type StorefrontResolutionErrorCode, type StorefrontResolutionStatus } from '@open-mercato/core/modules/ecommerce/lib/storeContext'
+import { StorefrontResolutionError, type StorefrontResolutionErrorCode, type StorefrontResolutionStatus } from '@open-mercato/ecommerce/modules/ecommerce/lib/storeContext'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { mapRouteErrorToResponse } from '../currentCartRoute'
@@ -108,7 +108,7 @@ describe('storefront resolution HTTP boundary', () => {
   it('recognizes errors from another bundle layer', async () => {
     let error: unknown
     jest.isolateModules(() => {
-      const duplicate: typeof import('@open-mercato/core/modules/ecommerce/lib/storeContext') = require('@open-mercato/core/modules/ecommerce/lib/storeContext')
+      const duplicate: typeof import('@open-mercato/ecommerce/modules/ecommerce/lib/storeContext') = require('@open-mercato/ecommerce/modules/ecommerce/lib/storeContext')
       error = new duplicate.StorefrontResolutionError(404, 'store_not_found')
     })
     expect(error).not.toBeInstanceOf(StorefrontResolutionError)

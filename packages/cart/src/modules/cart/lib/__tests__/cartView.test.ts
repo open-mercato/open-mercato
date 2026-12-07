@@ -13,7 +13,7 @@ let seededPromotionApplications: Row[] = []
 let seededPromotions: Row[] = []
 
 import { CatalogProductPrice } from '@open-mercato/core/modules/catalog/data/entities'
-import { Promotion } from '@open-mercato/core/modules/promotions/data/entities'
+import { Promotion } from '@open-mercato/promotions/modules/promotions/data/entities'
 import { Cart, CartLine, CartPromotionApplication } from '../../data/entities'
 
 function matchesSimpleWhere(row: Row, where: Row): boolean {

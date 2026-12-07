@@ -6,7 +6,7 @@ import {
 } from '@open-mercato/core/modules/catalog/lib/productScopeKeys'
 import { matchesScope } from '@open-mercato/shared/lib/catalog-visibility'
 import type { EffectiveAssortmentScope, ScopedProduct } from '@open-mercato/shared/lib/catalog-visibility'
-import type { CustomerGroupsService } from '@open-mercato/core/modules/customer_groups/services/customerGroupsService'
+import type { CustomerGroupsService } from '@open-mercato/customer-groups/modules/customer_groups/services/customerGroupsService'
 import type { NormalizedPromotion, NormalizedRuleGroup } from './types'
 
 // SPEC-055 §Cart-Facing Endpoints — `GET /dynamic-labels` / `POST /free-products` /

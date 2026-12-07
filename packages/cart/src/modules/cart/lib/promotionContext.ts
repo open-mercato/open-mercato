@@ -14,7 +14,7 @@ import { CatalogProduct, CatalogProductVariant } from '@open-mercato/core/module
 import type { ScopedProductScope } from '@open-mercato/core/modules/catalog/services/catalogScopedProductService'
 import type { SalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import type { SalesAdjustmentDraft } from '@open-mercato/core/modules/sales/lib/types'
-import { CodeReservation } from '@open-mercato/core/modules/promotions/data/entities'
+import { CodeReservation } from '@open-mercato/promotions/modules/promotions/data/entities'
 import type {
   AddFreeItemEffect,
   BuyerContext,
@@ -24,7 +24,7 @@ import type {
   LineDiscountEffect,
   PromotionsService,
   ResolvedEffect,
-} from '@open-mercato/core/modules/promotions/lib/types'
+} from '@open-mercato/promotions/modules/promotions/lib/types'
 import { Cart, CartLine, CartPromotionApplication } from '../data/entities'
 import { cartVisibilityKey, evaluateCartVisibility, isVisible } from './visibility'
 import type { CartVisibilityResult, ResolvedAssortmentScope } from './visibility'

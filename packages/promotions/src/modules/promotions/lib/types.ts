@@ -5,7 +5,7 @@
 //
 // Everything under "Public TypeScript Contract" below is frozen the moment Phase 1 ships
 // (SPEC-055 §Release 4 Contract Freeze) — `cart` and any other in-process caller import
-// these types verbatim from `@open-mercato/core/modules/promotions/lib/types`. Do not
+// these types verbatim from `@open-mercato/promotions/modules/promotions/lib/types`. Do not
 // rename or restructure field names, optionality, or literal unions without following the
 // deprecation protocol in `BACKWARD_COMPATIBILITY.md`.
 

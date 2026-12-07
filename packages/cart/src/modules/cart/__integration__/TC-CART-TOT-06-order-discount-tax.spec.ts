@@ -8,7 +8,7 @@ import {
   deletePromotionIfExists,
   getPromotionDetail,
   promotionTreePath,
-} from '../../promotions/__integration__/helpers';
+} from '@open-mercato/promotions/modules/promotions/__integration__/helpers';
 import type { CartResponseEnvelope, CartView } from '../lib/cartView';
 import {
   CART_CURRENT_PATH,

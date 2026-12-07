@@ -14,9 +14,9 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { E } from '#generated/entities.ids.generated'
 
 import { CatalogProduct } from '@open-mercato/core/modules/catalog/data/entities'
-import { deriveQuantityRules } from '@open-mercato/core/modules/availability/lib/quantityRules'
-import type { QuantityRulePolicy } from '@open-mercato/core/modules/availability/lib/quantityRules'
-import type { PolicyResolutionService } from '@open-mercato/core/modules/availability/lib/policyResolution'
+import { deriveQuantityRules } from '@open-mercato/availability/modules/availability/lib/quantityRules'
+import type { QuantityRulePolicy } from '@open-mercato/availability/modules/availability/lib/quantityRules'
+import type { PolicyResolutionService } from '@open-mercato/availability/modules/availability/lib/policyResolution'
 
 import { MAX_CART_LINE_QUANTITY } from '../data/validators'
 import { addCartQuantities, assertCartQuantity, toWritableCartQuantity } from '../lib/quantity'

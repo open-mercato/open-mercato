@@ -21,7 +21,7 @@ import type {
   ResolvedLinePrice,
 } from '@open-mercato/core/modules/catalog/services/catalogBuyerPricingService'
 import type { SalesDocumentAmounts } from '@open-mercato/core/modules/sales/lib/types'
-import { Promotion } from '@open-mercato/core/modules/promotions/data/entities'
+import { Promotion } from '@open-mercato/promotions/modules/promotions/data/entities'
 
 import { Cart, CartLine, CartPromotionApplication } from '../data/entities'
 import type { CartPromotionScope, CartStatus, CartTaxMode } from '../data/entities'

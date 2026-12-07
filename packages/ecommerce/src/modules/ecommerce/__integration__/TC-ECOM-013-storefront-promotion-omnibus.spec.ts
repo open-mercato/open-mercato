@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
-import { patchOmnibusConfig, runOmnibusBackfillCli } from '../../catalog/__integration__/omnibusHelpers';
+import { patchOmnibusConfig, runOmnibusBackfillCli } from '@open-mercato/core/modules/catalog/__integration__/omnibusHelpers';
 import {
   cleanupSecondTenantActor,
   cleanupStorefrontFixture,

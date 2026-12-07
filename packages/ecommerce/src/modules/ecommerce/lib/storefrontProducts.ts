@@ -5,7 +5,7 @@ import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { sanitizeSearchTerm } from '@open-mercato/shared/lib/query/sanitizeSearchTerm'
 import { SortDir, type QueryEngine, type Sort, type Where } from '@open-mercato/shared/lib/query/types'
-import { E } from '#generated/entities.ids.generated'
+import { CATALOG_PRODUCT_ENTITY_ID } from './constants'
 import {
   CatalogProductCategory,
   CatalogProductCategoryAssignment,
@@ -390,7 +390,7 @@ async function queryCandidates(
   sort: Sort[],
   pageSize: number,
 ): Promise<{ items: Candidate[]; total: number }> {
-  const result = await runtime.queryEngine.query<ProductRecord>(E.catalog.catalog_product, {
+  const result = await runtime.queryEngine.query<ProductRecord>(CATALOG_PRODUCT_ENTITY_ID, {
     tenantId: runtime.scope.tenantId,
     organizationId: runtime.scope.organizationId,
     withDeleted: runtime.scope.withDeleted,
@@ -407,7 +407,7 @@ async function queryCandidates(
 
 async function queryProductsByIds(runtime: Runtime, ids: string[]): Promise<ProductRecord[]> {
   if (!ids.length) return []
-  const result = await runtime.queryEngine.query<ProductRecord>(E.catalog.catalog_product, {
+  const result = await runtime.queryEngine.query<ProductRecord>(CATALOG_PRODUCT_ENTITY_ID, {
     tenantId: runtime.scope.tenantId,
     organizationId: runtime.scope.organizationId,
     withDeleted: runtime.scope.withDeleted,
@@ -888,7 +888,7 @@ export async function listStorefrontProducts(
     records = await queryProductsByIds(runtime, pageIds)
   } else {
     const sqlOrder: EcommerceStorefrontProductSort = appliedSort === 'relevance' ? 'title_asc' : appliedSort
-    const result = await runtime.queryEngine.query<ProductRecord>(E.catalog.catalog_product, {
+    const result = await runtime.queryEngine.query<ProductRecord>(CATALOG_PRODUCT_ENTITY_ID, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       withDeleted: scope.withDeleted,

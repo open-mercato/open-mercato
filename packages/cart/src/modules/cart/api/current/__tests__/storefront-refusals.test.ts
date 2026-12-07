@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import { StorefrontResolutionError, type StorefrontResolutionErrorCode, type StorefrontResolutionStatus } from '@open-mercato/core/modules/ecommerce/lib/storeContext'
+import { StorefrontResolutionError, type StorefrontResolutionErrorCode, type StorefrontResolutionStatus } from '@open-mercato/ecommerce/modules/ecommerce/lib/storeContext'
 import { GET, POST } from '../route'
 import { POST as addLine } from '../lines/route'
 import { POST as bulkAdd } from '../lines/bulk/route'

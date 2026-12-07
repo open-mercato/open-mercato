@@ -78,7 +78,15 @@
     }
   },
   "dependencies": {
-    "@open-mercato/core": "workspace:*"
+    "@dnd-kit/core": "^6.3.1",
+    "@mikro-orm/core": "^7.1.14",
+    "@mikro-orm/decorators": "^7.1.14",
+    "@open-mercato/cache": "workspace:*",
+    "@open-mercato/core": "workspace:*",
+    "@open-mercato/customer-groups": "workspace:*",
+    "@open-mercato/queue": "workspace:*",
+    "@open-mercato/ui": "workspace:*",
+    "zod": "^4.6.6"
   },
   "peerDependencies": {
     "@mikro-orm/postgresql": "^7.0.14",

@@ -9,7 +9,7 @@ import { resolveSupportedLocale } from '@open-mercato/shared/lib/i18n/locale'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import type { QueryEngine, Where } from '@open-mercato/shared/lib/query/types'
-import { E } from '#generated/entities.ids.generated'
+import { CATALOG_PRODUCT_ENTITY_ID } from './constants'
 import {
   CatalogOptionSchemaTemplate,
   CatalogProductCategory,
@@ -238,7 +238,7 @@ export async function queryStorefrontProductUniverse(
   filters: Where,
   cap: number = STOREFRONT_FACET_UNIVERSE_CAP,
 ): Promise<UniverseRecord[] | null> {
-  const result = await runtime.queryEngine.query<UniverseRecord>(E.catalog.catalog_product, {
+  const result = await runtime.queryEngine.query<UniverseRecord>(CATALOG_PRODUCT_ENTITY_ID, {
     tenantId: runtime.scope.tenantId,
     organizationId: runtime.scope.organizationId,
     withDeleted: runtime.scope.withDeleted,

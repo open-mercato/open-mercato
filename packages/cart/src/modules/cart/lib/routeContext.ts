@@ -1,5 +1,5 @@
 import type { EffectiveAssortmentScope } from '@open-mercato/shared/lib/catalog-visibility'
-import type { StoreContextService } from '@open-mercato/core/modules/ecommerce/lib/storeContextService'
+import type { StoreContextService } from '@open-mercato/ecommerce/modules/ecommerce/lib/storeContextService'
 import type { CartChannel, CartTaxMode } from '../data/entities'
 
 // §6a.1a: scope, store and channel are resolved at the route edge, never caller-supplied.

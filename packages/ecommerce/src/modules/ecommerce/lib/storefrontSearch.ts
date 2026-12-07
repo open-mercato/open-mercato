@@ -9,7 +9,7 @@ import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
 import { tokenizeQuery } from '@open-mercato/shared/lib/search/tokenize'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { SearchStrategy } from '@open-mercato/shared/modules/search'
-import { E } from '#generated/entities.ids.generated'
+import { CATALOG_PRODUCT_ENTITY_ID } from './constants'
 import { CatalogProductVariant } from '@open-mercato/core/modules/catalog/data/entities'
 import { scoreProductSearchRelevance } from '@open-mercato/core/modules/catalog/lib/productFilters'
 import { compareCodeUnits } from '@open-mercato/core/modules/catalog/lib/productScopeKeys'
@@ -206,14 +206,14 @@ async function rankWithStrategy(
   const results = await strategy.search(term, {
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
-    entityTypes: [E.catalog.catalog_product],
+    entityTypes: [CATALOG_PRODUCT_ENTITY_ID],
     limit,
     indexDocFilter: buildStorefrontSearchIndexDocFilter(ctx),
   })
   const seen = new Set<string>()
   const ranked: RankedProduct[] = []
   for (const result of results) {
-    if (result.entityId !== E.catalog.catalog_product || seen.has(result.recordId)) continue
+    if (result.entityId !== CATALOG_PRODUCT_ENTITY_ID || seen.has(result.recordId)) continue
     seen.add(result.recordId)
     ranked.push({
       id: result.recordId,
@@ -227,7 +227,7 @@ async function rankWithStrategy(
 async function rankWithIlike(runtime: Runtime, term: string, limit: number): Promise<RankedProduct[]> {
   const { scope } = runtime
   const clause = await buildStorefrontProductFilterClause(runtime.container, runtime.ctx, { search: term })
-  const result = await runtime.queryEngine.query<ProductRecord>(E.catalog.catalog_product, {
+  const result = await runtime.queryEngine.query<ProductRecord>(CATALOG_PRODUCT_ENTITY_ID, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     withDeleted: scope.withDeleted,
@@ -278,7 +278,7 @@ async function rankProducts(
 async function loadProductsByIds(runtime: Runtime, ids: string[]): Promise<ProductRecord[]> {
   if (!ids.length) return []
   const { scope } = runtime
-  const result = await runtime.queryEngine.query<ProductRecord>(E.catalog.catalog_product, {
+  const result = await runtime.queryEngine.query<ProductRecord>(CATALOG_PRODUCT_ENTITY_ID, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     withDeleted: scope.withDeleted,
