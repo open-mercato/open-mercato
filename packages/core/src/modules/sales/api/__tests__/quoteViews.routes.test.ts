@@ -259,6 +259,14 @@ describe('POST /api/sales/quote-views/objections', () => {
     expect(response.status).toBe(503)
     expect(response.headers.get('cache-control')).toBe('no-store')
   })
+
+  test('passes an encryption outage through with Retry-After', async () => {
+    ;(storeObjectionAndDiscardOpenVisits as jest.Mock).mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 15 }))
+    const response = await objectToTracking(request('http://localhost/api/sales/quote-views/objections', { token: TOKEN }))
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('15')
+    expect(await response.json()).toEqual(expect.objectContaining({ code: 'ENCRYPTION_UNAVAILABLE' }))
+  })
 })
 
 describe('POST /api/sales/quote-views/[viewId]/discard', () => {

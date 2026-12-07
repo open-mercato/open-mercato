@@ -116,7 +116,7 @@ export async function GET(req: Request, routeContext?: QuoteCustomerSettingsRout
     }
     return NextResponse.json(body)
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     const { translate } = await resolveTranslations()
     logger.error('sales.settings.quote-customer.get failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'sales', code: 'sales.quote_customer_settings_load_failed' })
@@ -204,7 +204,7 @@ export async function PUT(req: Request, routeContext?: QuoteCustomerSettingsRout
     }
     return jsonResponse
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
