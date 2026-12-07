@@ -322,7 +322,7 @@ Every item below refers to `BACKWARD_COMPATIBILITY.md` (linked from root `AGENTS
 - [ ] No required fields removed from `BootstrapData`
 
 ### Deprecation Protocol (when changing any of the above)
-- [ ] `@deprecated` JSDoc added with migration guidance and target removal version
+- [ ] `@deprecated` JSDoc added with migration guidance and `earliest-removal=X.Y.Z`
 - [ ] Bridge provided (re-export, alias, or dual-emit) for at least one minor version
 - [ ] Documented in UPGRADE_NOTES.md
 - [ ] Spec in `.ai/specs/` with "Migration & Backward Compatibility" section
