@@ -68,6 +68,11 @@ export function DictionarySortSettings() {
       description: t('customers.config.dictionaries.sections.dealStatuses.description', 'Manage the statuses available for deals.'),
     },
     {
+      kind: 'deal_types',
+      title: t('customers.config.dictionaries.sections.dealTypes.title'),
+      description: t('customers.config.dictionaries.sections.dealTypes.description'),
+    },
+    {
       kind: 'pipeline-stages',
       title: t('customers.config.dictionaries.sections.pipelineStages.title', 'Pipeline stages'),
       description: t('customers.config.dictionaries.sections.pipelineStages.description', 'Define the stages used in your deal pipeline.'),

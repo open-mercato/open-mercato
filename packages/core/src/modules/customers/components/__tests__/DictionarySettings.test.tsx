@@ -5,6 +5,8 @@ import * as React from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import DictionarySettings from '../DictionarySettings'
+import DictionarySortSettings from '../DictionarySortSettings'
+import de from '../../i18n/de.json'
 
 const apiCallOrThrowMock = jest.fn()
 const readApiResultOrThrowMock = jest.fn()
@@ -151,6 +153,23 @@ describe('DictionarySettings', () => {
       }),
     )
     expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+  })
+
+  it('loads the deal types management section under its localized heading', async () => {
+    renderWithProviders(<DictionarySettings />, { locale: 'de', dict: de })
+
+    expect(await screen.findByRole('heading', { name: de['customers.config.dictionaries.sections.dealTypes.title'] })).toBeVisible()
+    expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
+      '/api/customers/dictionaries/deal_types?labels=base', undefined, expect.any(Object),
+    )
+  })
+
+  it('shows the configured sort mode for deal types', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ dictionarySortModes: { deal_types: 'created_at_desc' } })
+    renderWithProviders(<DictionarySortSettings />, { locale: 'de', dict: de })
+
+    expect(await screen.findByText(de['customers.config.dictionaries.sections.dealTypes.title'])).toBeVisible()
+    expect(screen.getByText('Newest first')).toBeVisible()
   })
 
   it('renders the Interaction statuses management section', async () => {

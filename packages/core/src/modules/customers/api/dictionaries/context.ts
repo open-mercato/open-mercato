@@ -12,6 +12,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { DEAL_TYPE_KIND, DEAL_TYPE_ROUTE_KIND } from '../../lib/dealTypeConstants'
 
 const logger = createLogger('customers')
 
@@ -89,6 +90,7 @@ export const BUILTIN_DICTIONARY_ROUTE_KINDS = [
   'address-types',
   'activity-types',
   'deal-statuses',
+  DEAL_TYPE_ROUTE_KIND,
   'pipeline-stages',
   'job-titles',
   'industries',
@@ -120,6 +122,7 @@ const KIND_MAP: Record<BuiltinDictionaryRouteKind, DictionaryEntityKind> = {
   'address-types': 'address_type',
   'activity-types': 'activity_type',
   'deal-statuses': 'deal_status',
+  [DEAL_TYPE_ROUTE_KIND]: DEAL_TYPE_KIND,
   'pipeline-stages': 'pipeline_stage',
   'job-titles': 'job_title',
   industries: 'industry',

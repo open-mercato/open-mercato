@@ -88,6 +88,11 @@ export default function DictionarySettings() {
       description: t('customers.config.dictionaries.sections.dealStatuses.description', 'Manage the statuses available for deals.'),
     },
     {
+      kind: 'deal_types',
+      title: t('customers.config.dictionaries.sections.dealTypes.title'),
+      description: t('customers.config.dictionaries.sections.dealTypes.description'),
+    },
+    {
       kind: 'job-titles',
       title: t('customers.config.dictionaries.sections.jobTitles.title', 'Job titles'),
       description: t('customers.config.dictionaries.sections.jobTitles.description', 'Configure job titles with their appearance.'),
