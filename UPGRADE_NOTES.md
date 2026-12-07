@@ -1,5 +1,17 @@
 # Upgrade Notes
 
+## eCommerce modules move to their own packages
+
+**No database migration.** `cart`, `promotions`, `ecommerce`, `customer_groups`, `availability` and `assisted_selling` moved out of `@open-mercato/core` into `@open-mercato/cart`, `@open-mercato/promotions`, `@open-mercato/ecommerce`, `@open-mercato/customer-groups`, `@open-mercato/availability` and `@open-mercato/assisted-selling`. Module ids, tables, migration history (`mikro_orm_migrations_<id>`), API routes, events, ACL features, DI tokens, widget spots and notification ids are unchanged. Spec: `.ai/specs/2026-11-15-modularize-core-business-modules.md`.
+
+**Action, for apps that enable any of these modules:**
+
+1. Add each package you use to the app's `package.json` (`@open-mercato/<package>` at the same version as `@open-mercato/core`). `@open-mercato/core` no longer ships the code, so this step is required.
+2. In `src/modules.ts`, change `from` to the new package, for example `{ id: 'cart', from: '@open-mercato/cart' }`. Entries that still say `from: '@open-mercato/core'` (or have no `from`) keep working while the package is installed: the CLI redirects them and prints a deprecation warning. If the package is missing, `yarn generate` stops with an error that names it, and `mercato module doctor` reports it.
+3. Run `yarn generate`. `yarn db:migrate` finds no new migration.
+
+**Imports.** `@open-mercato/core/modules/<id>/...` imports keep resolving through deprecated re-exports for at least one minor release, provided the new package is installed. Switch to `@open-mercato/<package>/modules/<id>/...`. The re-exports cover every `.ts`/`.tsx` path except tests and migrations; the list is `packages/core/src/compat/moved-modules.manifest.json`. Locale JSON files (`modules/<id>/i18n/*.json`) and migration classes have no re-export: import them from the new package.
+
 ## Customer group terms gain four Release 5 fields (#10005)
 
 **Additive, with an override note (`customer_groups`).** `customer_group_terms` gains four nullable columns (null = inherit from the parent group, then the tenant default; no backfill): `terms_currency_code` (ISO 4217, three uppercase letters; `eur` is refused with `400`), `approval_policy` (`buyer` \| `merchant` \| `both`), `allow_quote_requests` and `requires_po_number`. `customerGroupsService.resolveTerms` now also resolves `termsCurrencyCode` (`string | null`), `approvalPolicy` (default `'buyer'`), `allowQuoteRequests` and `requiresPoNumber` (default `false`), each with its `sources` entry. On the existing `ResolvedTerms` / `ResolvedTermsSources` types these four fields are optional, so code written against the previous shape keeps compiling; the new `NormalizedResolvedTerms` / `NormalizedResolvedTermsSources` types carry all of them as required. `resolveTerms` accepts an optional `organizationId`: when no group sets `terms_currency_code`, it returns the organization's base currency and sets `sources.termsCurrencyCode` to the sentinel `'base_currency'`, which is not a group id. Explain-terms returns rows for the four fields and an additive per-field `source` (`group` \| `tenant_default` \| `base_currency`). Nothing reads the four fields yet; cart, checkout and the approval service start using them in later Release 5 steps.
