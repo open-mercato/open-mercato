@@ -86,6 +86,8 @@ COPY tsconfig.base.json tsconfig.json ./
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
+COPY packages/assisted-selling/package.json ./packages/assisted-selling/
+COPY packages/availability/package.json ./packages/availability/
 COPY packages/cache/package.json ./packages/cache/
 COPY packages/cache-provider-aws-elasticache/package.json ./packages/cache-provider-aws-elasticache/
 COPY packages/cache-provider-azure-managed-redis/package.json ./packages/cache-provider-azure-managed-redis/
@@ -105,6 +107,7 @@ COPY packages/cache-provider-valkey/package.json ./packages/cache-provider-valke
 COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
+COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
 COPY packages/channel-expo/package.json ./packages/channel-expo/
@@ -120,7 +123,9 @@ COPY packages/cli/package.json ./packages/cli/
 COPY packages/content/package.json ./packages/content/
 COPY packages/core/package.json ./packages/core/
 COPY packages/create-app/package.json ./packages/create-app/
+COPY packages/customer-groups/package.json ./packages/customer-groups/
 COPY packages/documents/package.json ./packages/documents/
+COPY packages/ecommerce/package.json ./packages/ecommerce/
 COPY packages/enterprise/package.json ./packages/enterprise/
 COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
@@ -135,6 +140,7 @@ COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/onboarding/package.json ./packages/onboarding/
+COPY packages/promotions/package.json ./packages/promotions/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
@@ -241,6 +247,8 @@ COPY tsconfig.base.json tsconfig.json ./
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
+COPY packages/assisted-selling/package.json ./packages/assisted-selling/
+COPY packages/availability/package.json ./packages/availability/
 COPY packages/cache/package.json ./packages/cache/
 COPY packages/cache-provider-aws-elasticache/package.json ./packages/cache-provider-aws-elasticache/
 COPY packages/cache-provider-azure-managed-redis/package.json ./packages/cache-provider-azure-managed-redis/
@@ -260,6 +268,7 @@ COPY packages/cache-provider-valkey/package.json ./packages/cache-provider-valke
 COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
+COPY packages/cart/package.json ./packages/cart/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
 COPY packages/channel-expo/package.json ./packages/channel-expo/
@@ -275,7 +284,9 @@ COPY packages/cli/package.json ./packages/cli/
 COPY packages/content/package.json ./packages/content/
 COPY packages/core/package.json ./packages/core/
 COPY packages/create-app/package.json ./packages/create-app/
+COPY packages/customer-groups/package.json ./packages/customer-groups/
 COPY packages/documents/package.json ./packages/documents/
+COPY packages/ecommerce/package.json ./packages/ecommerce/
 COPY packages/enterprise/package.json ./packages/enterprise/
 COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
@@ -290,6 +301,7 @@ COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/onboarding/package.json ./packages/onboarding/
+COPY packages/promotions/package.json ./packages/promotions/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
@@ -384,6 +396,12 @@ COPY --from=dev-build /app/packages/cache-provider-sqlite/dist /opt/prebuilt/dis
 COPY --from=dev-build /app/packages/kms-driver-vault/dist /opt/prebuilt/dist/kms-driver-vault
 COPY --from=dev-build /app/packages/content/dist /opt/prebuilt/dist/content
 COPY --from=dev-build /app/packages/checkout/dist /opt/prebuilt/dist/checkout
+COPY --from=dev-build /app/packages/assisted-selling/dist /opt/prebuilt/dist/assisted-selling
+COPY --from=dev-build /app/packages/availability/dist /opt/prebuilt/dist/availability
+COPY --from=dev-build /app/packages/cart/dist /opt/prebuilt/dist/cart
+COPY --from=dev-build /app/packages/customer-groups/dist /opt/prebuilt/dist/customer-groups
+COPY --from=dev-build /app/packages/ecommerce/dist /opt/prebuilt/dist/ecommerce
+COPY --from=dev-build /app/packages/promotions/dist /opt/prebuilt/dist/promotions
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events
 COPY --from=dev-build /app/packages/onboarding/dist /opt/prebuilt/dist/onboarding
 COPY --from=dev-build /app/packages/queue/dist /opt/prebuilt/dist/queue
@@ -446,6 +464,8 @@ COPY tsconfig.base.json tsconfig.json ./
 COPY --from=builder /app/.yarn ./.yarn
 COPY --from=builder /app/apps/mercato/package.json ./apps/mercato/
 COPY --from=builder /app/packages/ai-assistant/package.json ./packages/ai-assistant/
+COPY --from=builder /app/packages/assisted-selling/package.json ./packages/assisted-selling/
+COPY --from=builder /app/packages/availability/package.json ./packages/availability/
 COPY --from=builder /app/packages/cache/package.json ./packages/cache/
 COPY --from=builder /app/packages/cache-provider-aws-elasticache/package.json ./packages/cache-provider-aws-elasticache/
 COPY --from=builder /app/packages/cache-provider-azure-managed-redis/package.json ./packages/cache-provider-azure-managed-redis/
@@ -465,6 +485,7 @@ COPY --from=builder /app/packages/cache-provider-valkey/package.json ./packages/
 COPY --from=builder /app/packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY --from=builder /app/packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY --from=builder /app/packages/carrier-inpost/package.json ./packages/carrier-inpost/
+COPY --from=builder /app/packages/cart/package.json ./packages/cart/
 COPY --from=builder /app/packages/channel-apns/package.json ./packages/channel-apns/
 COPY --from=builder /app/packages/channel-discord/package.json ./packages/channel-discord/
 COPY --from=builder /app/packages/channel-expo/package.json ./packages/channel-expo/
@@ -480,7 +501,9 @@ COPY --from=builder /app/packages/cli/package.json ./packages/cli/
 COPY --from=builder /app/packages/content/package.json ./packages/content/
 COPY --from=builder /app/packages/core/package.json ./packages/core/
 COPY --from=builder /app/packages/create-app/package.json ./packages/create-app/
+COPY --from=builder /app/packages/customer-groups/package.json ./packages/customer-groups/
 COPY --from=builder /app/packages/documents/package.json ./packages/documents/
+COPY --from=builder /app/packages/ecommerce/package.json ./packages/ecommerce/
 COPY --from=builder /app/packages/enterprise/package.json ./packages/enterprise/
 COPY --from=builder /app/packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY --from=builder /app/packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
@@ -495,6 +518,7 @@ COPY --from=builder /app/packages/gateway-tpay/package.json ./packages/gateway-t
 COPY --from=builder /app/packages/gus-regon/package.json ./packages/gus-regon/
 COPY --from=builder /app/packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY --from=builder /app/packages/onboarding/package.json ./packages/onboarding/
+COPY --from=builder /app/packages/promotions/package.json ./packages/promotions/
 COPY --from=builder /app/packages/queue/package.json ./packages/queue/
 COPY --from=builder /app/packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
 COPY --from=builder /app/packages/queue-provider-kit/package.json ./packages/queue-provider-kit/
