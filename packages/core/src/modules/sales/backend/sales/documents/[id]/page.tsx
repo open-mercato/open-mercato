@@ -85,7 +85,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from '@open-mercato/ui/backend/injection/recordContext'
 import { useSalesChannelsEnabled } from '@open-mercato/core/modules/sales/components/useSalesChannelsEnabled'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { commitPendingCc, isQuoteCcAddress } from '@open-mercato/core/modules/sales/lib/quoteSendCc'
 import type { SalesRecurrenceFrequency } from '@open-mercato/core/modules/sales/lib/recurrence'
 import { formatRecurringTotalLabel } from '@open-mercato/core/modules/sales/lib/recurrenceLabel'
@@ -3862,7 +3862,7 @@ export default function SalesDocumentDetailPage({
     } catch (err) {
       logger.error('sales.quotes.send', { err })
       try {
-        getTelemetryRuntime()?.reportError(err, { module: 'sales', code: 'sales.quote_send_failed' })
+        reportTelemetryError(err, { module: 'sales', code: 'sales.quote_send_failed' })
       } catch (reportFailure) {
         logger.warn('sales.quotes.send.reportFailed', { err: reportFailure })
       }
@@ -3899,7 +3899,7 @@ export default function SalesDocumentDetailPage({
     } catch (err) {
       logger.error('sales.documents.amounts.switchToComputed', { err })
       try {
-        getTelemetryRuntime()?.reportError(err, {
+        reportTelemetryError(err, {
           module: 'sales',
           code: 'sales.amounts_switch_to_computed_failed',
           attributes: { orderId: record.id },
