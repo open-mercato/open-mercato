@@ -5,7 +5,6 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { withAdvisoryXactLock, AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { quoteViewDiscardSchema, quoteViewIdParamSchema } from '../../../../data/validators'
 import {
@@ -15,7 +14,7 @@ import {
 } from '../../../../lib/quoteViewRateLimits'
 import {
   quoteViewChoiceNotSaved,
-  quoteViewCrudErrorJson,
+  quoteViewEncryptionUnavailableResponse,
   quoteViewNoContent,
   quoteViewNotFound,
   readQuoteViewBody,
@@ -83,7 +82,8 @@ export async function POST(req: Request, ctx: { params: { viewId: string } }) {
     }
     return quoteViewNoContent()
   } catch (err) {
-    if (isCrudHttpError(err)) return quoteViewCrudErrorJson(err)
+    const unavailable = quoteViewEncryptionUnavailableResponse(err, translate, 'sales.quote_view_discard_encryption_unavailable')
+    if (unavailable) return unavailable
     logger.error('sales.quote_view.discard_failed', { err })
     reportQuoteViewFailure(err, 'sales.quote_view_discard_failed')
     return quoteViewChoiceNotSaved(translate)

@@ -74,6 +74,7 @@ import { POST as objectToTracking } from '@open-mercato/core/modules/sales/api/q
 import { POST as discardVisit } from '@open-mercato/core/modules/sales/api/quote-views/[viewId]/discard/route'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { emitSalesEvent } from '@open-mercato/core/modules/sales/events'
 import { maybeEnqueueQuoteViewPurge } from '@open-mercato/core/modules/sales/lib/quoteViewRetention'
 import {
@@ -188,6 +189,13 @@ describe('POST /api/sales/quote-views (start)', () => {
     expect(response.headers.get('Retry-After')).toBe('30')
     expect(response.headers.get('Cache-Control')).toBe('no-store')
     expect(await response.json()).toEqual(expect.objectContaining({ code: 'ENCRYPTION_UNAVAILABLE' }))
+  })
+
+  test('any other typed error still answers the generic 500', async () => {
+    ;(startQuoteVisit as jest.Mock).mockRejectedValueOnce(new CrudHttpError(409, { error: 'internal detail' }))
+    const response = await startRequest()
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'The visit could not be recorded.' })
   })
 
   test('answers 404 for a deleted quote, like the public quote page', async () => {
@@ -327,6 +335,14 @@ describe('POST /api/sales/quote-views/[viewId]/discard', () => {
       throw new AdvisoryLockUnavailableError('transient_db', `sales_quote_view:${QUOTE_ID}`)
     }
     expect((await discard(SECRET)).status).toBe(503)
+  })
+
+  test('passes an encryption outage through with Retry-After', async () => {
+    ;(findQuoteViewForDiscard as jest.Mock).mockResolvedValueOnce(visit)
+    ;(storeObjectionAndDiscardOpenVisits as jest.Mock).mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 12 }))
+    const response = await discard(SECRET)
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('12')
   })
 })
 

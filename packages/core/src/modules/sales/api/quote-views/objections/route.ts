@@ -7,7 +7,6 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { withAdvisoryXactLock, AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { SalesQuoteViewObjection } from '../../../data/entities'
@@ -21,7 +20,7 @@ import {
 import {
   findQuoteByPublicToken,
   quoteViewChoiceNotSaved,
-  quoteViewCrudErrorJson,
+  quoteViewEncryptionUnavailableResponse,
   quoteViewNoContent,
   quoteViewNotFound,
   quoteViewRouteAuth,
@@ -99,7 +98,8 @@ export async function POST(req: Request, routeContext?: QuoteViewRouteContext) {
     }
     return quoteViewNoContent()
   } catch (err) {
-    if (isCrudHttpError(err)) return quoteViewCrudErrorJson(err)
+    const unavailable = quoteViewEncryptionUnavailableResponse(err, translate, 'sales.quote_view_objection_encryption_unavailable')
+    if (unavailable) return unavailable
     logger.error('sales.quote_view.objection_failed', { err })
     reportQuoteViewFailure(err, 'sales.quote_view_objection_failed')
     return quoteViewChoiceNotSaved(translate)
