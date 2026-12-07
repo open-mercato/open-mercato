@@ -99,7 +99,11 @@ export async function rotateUnmappedStores(options: Options): Promise<number> {
           const rotate = async (value: string): Promise<string> => {
             if (target && decryptWithAesGcm(value, target, { requireValidUtf8: true }) !== null) return value
             const plaintext = previous ? decryptWithAesGcm(value, previous, { requireValidUtf8: true }) : null
-            if (plaintext === null) throw new Error(`[internal] Could not authenticate a value in ${table} with the rotation keys`)
+            if (plaintext === null) {
+              throw new Error(
+                `[internal] Could not authenticate a value in ${table} (row=${String(row.id ?? 'unknown')}, tenant=${rowScope.tenantId}, org=${rowScope.organizationId ?? 'null'}) with the rotation keys`,
+              )
+            }
             wouldChange = true
             if (dryRun) return value
             if (!target) throw new Error(`[internal] Could not resolve the target key for ${table}`)

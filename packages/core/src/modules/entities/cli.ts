@@ -679,6 +679,10 @@ const rotateEncryptionKey: ModuleCli = {
     const oldKey = oldKeyEnvironment || oldKeyArgument
     const dryRun = Boolean(args['dry-run'] || args.dry)
     const debug = Boolean(args.debug)
+    const includeSystem = parseBooleanToken(String(args['include-system'] ?? args.includeSystem ?? '')) === true
+    if (includeSystem && (tenantIdArg || organizationIdArg)) {
+      failCli('--include-system cannot be combined with --tenant or --org because system-scoped records are deployment-wide.')
+    }
     const { translate } = await resolveTranslations()
     if (oldKey && !tenantIdArg) {
       rotationNotice(
@@ -696,7 +700,7 @@ const rotateEncryptionKey: ModuleCli = {
     const declaredMaps = getDefaultEncryptionMaps(await resolveEncryptionMapModules())
     const tenantMaps = declaredMaps.filter(map => map.keyScope !== 'system')
     const systemMaps = declaredMaps.filter(map => map.keyScope === 'system')
-    const systemRotationMaps = !tenantIdArg && !organizationIdArg ? systemMaps : []
+    const systemRotationMaps = includeSystem ? systemMaps : []
     const systemScopedEntityIds = new Set(systemMaps.map(map => map.entityId))
     return runEncryptionMaintenance(
       container,
@@ -720,13 +724,15 @@ const rotateEncryptionKey: ModuleCli = {
       failCli('Unable to access raw connection; aborting.')
     }
 
+    const rotationKms = providers?.kms ?? createKmsService()
     const encryptionService = new TenantDataEncryptionService(em, {
-      kms: providers?.kms ?? createKmsService(),
+      kms: rotationKms,
       isolatedKeyCache: Boolean(providers),
       strictProvider: true,
       defaultEncryptionMaps: declaredMaps,
     })
     const oldKms = providers ? providers.previousKms : rotate && oldKey ? new DerivedKeyKmsService(oldKey) : null
+    const usesVaultWriteKeys = !providers && typeof rotationKms.resolveTenantWriteDek === 'function'
     if (!encryptionService.isEnabled()) {
       failCli('Encryption service is not enabled (KMS unhealthy or no DEK). Aborting.')
     }
@@ -735,6 +741,7 @@ const rotateEncryptionKey: ModuleCli = {
       console.log('[rotate-encryption-key]', {
         hasOldKey: Boolean(oldKey),
         rotate,
+        includeSystem,
         tenantId: tenantIdArg ?? null,
         organizationId: organizationIdArg ?? null,
       })
@@ -799,13 +806,51 @@ const rotateEncryptionKey: ModuleCli = {
     if (customDocuments > 0) {
       console.log(`${dryRun ? '[dry-run] ' : ''}Encrypted ${customDocuments} custom entity document(s).`)
     }
+    // A dry run must not provision key material. `encryptEntityPayload` creates and
+    // persists a tenant DEK in KMS/Vault the first time it runs for a tenant, so a
+    // read-only preview would silently mutate KMS state (#5950). Probe read-only
+    // once per key and report what a real run would rewrite.
+    const dekAvailability = new Map<string, boolean>()
+    const hasExistingDek = async (keyId: string): Promise<boolean> => {
+      const cached = dekAvailability.get(keyId)
+      if (cached !== undefined) return cached
+      let available = false
+      let unreachable = false
+      try {
+        available = Boolean(await encryptionService.getWriteDek(keyId))
+      } catch (err) {
+        if (!usesVaultWriteKeys) throw err
+        unreachable = true
+      }
+      dekAvailability.set(keyId, available)
+      const isSystemKey = keyId.startsWith('system:')
+      const scopeLabel = isSystemKey ? `System key ${keyId}` : `Tenant ${keyId}`
+      const subject = isSystemKey ? 'this key' : 'this tenant'
+      if (unreachable) {
+        rotationNotice(
+          `[dry-run] ${scopeLabel}: no write key available (Vault unreachable or denied). Reporting the rows a real run would rewrite; the real run stops for ${subject} until Vault answers.`,
+        )
+      } else if (!available && usesVaultWriteKeys) {
+        rotationNotice(
+          `[dry-run] ${scopeLabel} has no Vault key yet, created on the real run. Reporting the rows a real run would rewrite; no key material was provisioned.`,
+        )
+      } else if (!available) {
+        rotationNotice(
+          `[dry-run] ${scopeLabel} has no data-encryption key yet. Reporting the rows a real run would encrypt; no key material was provisioned.`,
+        )
+      }
+      return available
+    }
     if (oldKms) {
       const updated = await rotateUnmappedStores({
         scope: { tenantId: tenantIdArg, organizationId: organizationIdArg },
         connection: conn,
         dryRun,
         previousKey: async id => (await oldKms.getTenantDek(id))?.key,
-        targetKey: async id => (await encryptionService.getWriteDek(id))?.key,
+        targetKey: async id => {
+          if (dryRun && !(await hasExistingDek(id))) return undefined
+          return (await encryptionService.getWriteDek(id))?.key
+        },
         providers,
         ownsColumn: (table, scope, column) => resolvedMaps.some(({ map, mapMeta }) =>
           mapMeta.meta.tableName === table && (mapMeta.meta.schema ?? 'public') === 'public'
@@ -849,23 +894,6 @@ const rotateEncryptionKey: ModuleCli = {
       if (unrecoverableRows.length < 20) unrecoverableRows.push({ entityId, field })
       rotationNotice(notice)
     }
-    // A dry run must not provision key material. `encryptEntityPayload` creates and
-    // persists a tenant DEK in KMS/Vault the first time it runs for a tenant, so a
-    // read-only preview would silently mutate KMS state (#5950). Probe read-only
-    // once per key and report what a real run would rewrite.
-    const dekAvailability = new Map<string, boolean>()
-    const hasExistingDek = async (tenantId: string): Promise<boolean> => {
-      const cached = dekAvailability.get(tenantId)
-      if (cached !== undefined) return cached
-      const available = Boolean(await encryptionService.getWriteDek(tenantId))
-      dekAvailability.set(tenantId, available)
-      if (!available) {
-        rotationNotice(
-          `[dry-run] Tenant ${tenantId} has no data-encryption key yet. Reporting the rows a real run would encrypt; no key material was provisioned.`,
-        )
-      }
-      return available
-    }
     const processScope = async (
       operationId: string,
       entityId: string,
@@ -890,7 +918,7 @@ const rotateEncryptionKey: ModuleCli = {
       const committedWrites: Array<{ row: Record<string, unknown>; updates: Record<string, unknown> }> = []
       const dekAvailable = dryRun ? await hasExistingDek(keyId) : true
       // The scope pins one tenant, so the current DEK is the same for every row here.
-      const currentDek = rotate && oldKms ? await encryptionService.getWriteDek(keyId) : null
+      const currentDek = rotate && oldKms && dekAvailable ? await encryptionService.getWriteDek(keyId) : null
       if (rotate && oldKms && !oldDekCache.has(keyId)) {
         oldDekCache.set(keyId, await oldKms.getTenantDek(keyId))
       }

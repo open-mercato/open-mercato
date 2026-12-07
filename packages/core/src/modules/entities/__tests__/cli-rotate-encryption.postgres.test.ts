@@ -171,6 +171,8 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     await command.run([...flags, '--tenant', randomUUID()])
     expect(await readSystem()).toBe(original)
     await command.run(flags)
+    expect(await readSystem()).toBe(original)
+    await command.run([...flags, '--include-system'])
     expect(decryptWithAesGcm(await readSystem(), mockKey)).toBe('fixture system value')
     const restored = await pool.query('SELECT comments FROM mapless_sales_orders')
     expect(decryptWithAesGcm(restored.rows[0].comments, mockKey)).toBe('fixture sale')
