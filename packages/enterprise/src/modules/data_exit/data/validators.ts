@@ -30,3 +30,29 @@ export const dataExitListRunsQuerySchema = z.object({
 export type DataExitListRunsQuery = z.infer<typeof dataExitListRunsQuerySchema>
 
 export const dataExitRunIdSchema = z.string().uuid()
+
+export const dataExitSubjectIdentifierSchema = z.object({
+  kind: z.string().trim().min(1).max(100),
+  value: z.string().trim().min(1).max(500),
+})
+
+export const dataExitSubjectRefSchema = z.object({
+  kind: z.string().trim().min(1).max(100),
+  id: z.string().trim().min(1).max(200),
+  maskedLabel: z.string().max(200).optional(),
+})
+
+export const dataExitSubjectResolveSchema = z.object({
+  tenantId: z.string().uuid().optional(),
+  organizationId: z.string().uuid().nullable().optional(),
+  identifiers: z.array(dataExitSubjectIdentifierSchema).min(1).max(10),
+})
+export type DataExitSubjectResolveRequest = z.infer<typeof dataExitSubjectResolveSchema>
+
+export const dataExitSubjectEstimateSchema = z.object({
+  tenantId: z.string().uuid().optional(),
+  organizationId: z.string().uuid().nullable().optional(),
+  subjects: z.array(dataExitSubjectRefSchema).min(1).max(20),
+  identifiers: z.array(dataExitSubjectIdentifierSchema).max(10).optional(),
+})
+export type DataExitSubjectEstimateRequest = z.infer<typeof dataExitSubjectEstimateSchema>

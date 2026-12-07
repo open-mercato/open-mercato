@@ -26,7 +26,7 @@
 | 3 | 3.1 | Data exit subject run schema, migration, encryption map and data_exit privacy handler | inline | done | 95b82eb2f0 |
 | 3 | 3.2 | Subject masking, registry, resolver, estimator and DSR audit logging | inline | done | 85ea02751e |
 | 3 | 3.3 | Subject export executor, subject.json archive layout and worker branch | inline | done | 2c2e408631 |
-| 3 | 3.4 | Subject API routes: identifier-kinds, resolve and estimate | inline | todo | — |
+| 3 | 3.4 | Subject API routes: identifier-kinds, resolve and estimate | inline | done | 2df1641b93 |
 | 3 | 3.5 | Extend data_exit runs, detail, resume and download routes for subject runs | inline | todo | — |
 | 3 | 3.6 | Data exit list and detail page support for subject runs | inline | todo | — |
 | 4 | 4.1 | Entities FieldDefinitionsEditor injection spot for custom field definition fields | inline | todo | — |

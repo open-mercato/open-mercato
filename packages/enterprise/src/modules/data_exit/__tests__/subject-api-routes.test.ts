@@ -1,0 +1,147 @@
+import { GET as getIdentifierKinds } from '../api/subjects/identifier-kinds/route'
+import { POST as postResolve } from '../api/subjects/resolve/route'
+import { POST as postEstimate } from '../api/subjects/estimate/route'
+import * as apiContextMod from '../lib/apiContext'
+import * as registryMod from '../lib/subjectRegistry'
+import * as auditMod from '../lib/subjectAudit'
+import * as i18nMod from '@open-mercato/shared/lib/i18n/server'
+
+jest.mock('../lib/apiContext', () => {
+  const actual = jest.requireActual('../lib/apiContext')
+  return {
+    ...actual,
+    resolveDataExitRequest: jest.fn(),
+    authorizeSubjectScope: jest.fn(),
+  }
+})
+
+jest.mock('../lib/subjectRegistry', () => {
+  const actual = jest.requireActual('../lib/subjectRegistry')
+  return {
+    ...actual,
+    buildSubjectPrivacyRegistry: jest.fn(),
+  }
+})
+
+jest.mock('../lib/subjectAudit', () => ({
+  recordSubjectDsrAction: jest.fn(async () => {}),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
+}))
+
+const resolveDataExitRequestMock = apiContextMod.resolveDataExitRequest as jest.Mock
+const authorizeSubjectScopeMock = apiContextMod.authorizeSubjectScope as jest.Mock
+const buildRegistryMock = registryMod.buildSubjectPrivacyRegistry as jest.Mock
+const recordAuditMock = auditMod.recordSubjectDsrAction as jest.Mock
+
+describe('data_exit subject API routes', () => {
+  const tenantId = '00000000-0000-4000-8000-000000000001'
+  const orgId = '00000000-0000-4000-8000-000000000002'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    const actualRegistry = jest.requireActual('../lib/subjectRegistry').buildSubjectPrivacyRegistry([
+      {
+        id: 'customers',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'customers.people',
+              subjectKinds: ['customers:person'],
+              tables: ['customer_entities'],
+              handler: 'customersPrivacyHandler',
+              eraseMode: 'delete',
+              identifierKinds: ['email', 'person_id'],
+            },
+          ],
+        },
+      },
+    ])
+    buildRegistryMock.mockReturnValue(actualRegistry)
+    const handler = {
+      findSubjects: async () => [{ kind: 'customers:person', id: 'person-1' }],
+      countSubject: async () => ({ sections: [{ key: 'person', records: 2 }], files: 1, bytes: 500 }),
+      exportSubject: async () => ({
+        sections: [{ key: 'person', records: [{ displayName: 'Jane Doe', primaryEmail: 'jane@example.com' }] }],
+      }),
+    }
+    const container = {
+      hasRegistration: (k: string) => k === 'customersPrivacyHandler',
+      resolve: () => handler,
+    }
+    resolveDataExitRequestMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: { sub: 'admin-1', tenantId, isApiKey: false },
+        container,
+      },
+    })
+    authorizeSubjectScopeMock.mockResolvedValue({
+      ok: true,
+      scope: { tenantId, organizationId: orgId },
+    })
+    void i18nMod
+  })
+
+  it('GET /subjects/identifier-kinds returns declared kinds', async () => {
+    const res = await getIdentifierKinds(new Request('http://localhost/api/data_exit/subjects/identifier-kinds'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.items.map((i: any) => i.kind)).toEqual(['email', 'person_id'])
+  })
+
+  it('POST /subjects/resolve returns 422 on unknown_identifier_kind', async () => {
+    const res = await postResolve(
+      new Request('http://localhost/api/data_exit/subjects/resolve', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ identifiers: [{ kind: 'national_id', value: '90010112345' }] }),
+      }),
+    )
+    expect(res.status).toBe(422)
+    const body = await res.json()
+    expect(body.code).toBe('unknown_identifier_kind')
+  })
+
+  it('POST /subjects/resolve returns masked candidates and writes DSR audit log', async () => {
+    const res = await postResolve(
+      new Request('http://localhost/api/data_exit/subjects/resolve', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ identifiers: [{ kind: 'email', value: 'jane@example.com' }] }),
+      }),
+    )
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.subjects).toHaveLength(1)
+    expect(body.subjects[0].maskedLabel).toContain('J***')
+    expect(recordAuditMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ action: 'resolve', identifierKinds: ['email'], subjectCount: 1 }),
+    )
+  })
+
+  it('POST /subjects/estimate returns per-module counts and writes DSR audit log', async () => {
+    const res = await postEstimate(
+      new Request('http://localhost/api/data_exit/subjects/estimate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          subjects: [{ kind: 'customers:person', id: 'person-1' }],
+          identifiers: [{ kind: 'email', value: 'jane@example.com' }],
+        }),
+      }),
+    )
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.totals).toEqual({ records: 2, files: 1, bytes: 500 })
+    expect(recordAuditMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ action: 'estimate', subjectCount: 1, totalRecords: 2, totalFiles: 1 }),
+    )
+  })
+})

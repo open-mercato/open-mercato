@@ -54,6 +54,8 @@ export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
   estimate_failed: 'The dry run failed. Try again later.',
   part_expired: 'This archive part expired and is no longer available.',
   storage_unavailable: 'The archive storage is unavailable. Try again later.',
+  unknown_identifier_kind: 'No enabled module supports this identifier kind.',
+  subject_forbidden: 'You do not have permission to run GDPR subject exports for this scope.',
 }
 
 export async function apiError(code: string, status: number, extra: Record<string, unknown> = {}) {
@@ -170,6 +172,34 @@ export async function authorizeScope(
   }
   if (request.mode === 'plain' && !(await hasScopeFeatures(ctx, scope, ['data_exit.export_plain']))) {
     return { ok: false, response: await apiError('plain_forbidden', 403) }
+  }
+  return { ok: true, scope }
+}
+
+export async function authorizeSubjectScope(
+  ctx: DataExitRequestContext,
+  request: { tenantId?: string | null; organizationId?: string | null },
+): Promise<{ ok: true; scope: AuthorizedScope } | { ok: false; response: NextResponse }> {
+  const tenantId = resolveTargetTenantId(request.tenantId ?? null, ctx.access)
+  if (!tenantId) {
+    return {
+      ok: false,
+      response: await apiError(request.tenantId ? 'subject_forbidden' : 'tenant_required', request.tenantId ? 403 : 400),
+    }
+  }
+  if (tenantId !== ctx.auth.tenantId && !(await tenantExists(ctx.em, tenantId))) {
+    return { ok: false, response: await apiError('tenant_not_found', 404) }
+  }
+  const organizationId = request.organizationId ?? null
+  const scope = { tenantId, organizationId }
+  if (organizationId) {
+    const organizations = await listTenantOrganizations(ctx, tenantId)
+    if (!organizations.some((organization) => organization.id === organizationId && !organization.archived)) {
+      return { ok: false, response: await apiError('organization_not_found', 404) }
+    }
+  }
+  if (!(await hasScopeFeatures(ctx, scope, ['data_exit.subject_export']))) {
+    return { ok: false, response: await apiError('subject_forbidden', 403) }
   }
   return { ok: true, scope }
 }
