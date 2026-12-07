@@ -12,7 +12,7 @@ import { DealTypeField } from '../DealTypeField'
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
-  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({ useOrganizationScopeVersion: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ readApiResultOrThrow: jest.fn() }))

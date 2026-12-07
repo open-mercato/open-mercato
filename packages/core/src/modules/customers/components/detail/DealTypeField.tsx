@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
@@ -42,7 +42,7 @@ export function DealTypeField({ id, value, onChange, organizationId, mode, disab
 
   React.useEffect(() => {
     if (dictionary.error && !organizationRequired) {
-      getTelemetryRuntime()?.reportError(dictionary.error, { module: 'customers', code: 'customers.deal_type_lookup_failed' })
+      reportTelemetryError(dictionary.error, { module: 'customers', code: 'customers.deal_type_lookup_failed' })
     }
   }, [dictionary.error, organizationRequired])
 
