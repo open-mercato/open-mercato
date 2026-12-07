@@ -634,6 +634,7 @@ export class TenantDataEncryptionService {
    * earlier than 0.14.0. Entity-field encrypt/decrypt, `getReadDeks`, `getWriteDek` and
    * `getCurrentReadDek` all resolve the current key through this method, so a subclass override
    * keeps applying to them.
+   * earliest-removal=0.14.0
    */
   async getDek(tenantId: string | null | undefined): Promise<TenantDek | null> {
     return this.getLegacyDek(tenantId)
@@ -977,6 +978,7 @@ export class TenantDataEncryptionService {
    * @deprecated Provisioning moves to the write-key resolver; until then keep using it only after
    * `getWriteDek()` returned `null` on a write path. Kept with today's results; removal no earlier
    * than 0.14.0.
+   * earliest-removal=0.14.0
    */
   async createDek(tenantId: string): Promise<TenantDek | null> {
     const dek = await this.kms.createTenantDek(tenantId)
@@ -1407,6 +1409,16 @@ export class TenantDataEncryptionService {
       const policy = this.applyPolicyDefaults(entityId, rawPolicy)
       return [entityId, policy.fields.map((rule) => rule.field)] as const
     })))
+  }
+
+  async describeFieldPolicy(
+    entityId: string,
+    tenantId: string,
+    organizationId: string | null,
+    em?: EntityManager,
+  ): Promise<Array<{ field: string; hashField?: string }>> {
+    const { fields } = await this.resolvePolicy({ entityId, tenantId, organizationId }, em)
+    return fields.map(({ field, hashField }) => hashField ? { field, hashField } : { field })
   }
 
   async getLookupHashRules(
