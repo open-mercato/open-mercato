@@ -19,8 +19,8 @@ export async function GET(req: Request) {
   const activeRun = await reconcileStaleAndFindActiveRun(ctx.em, config.heartbeatStaleMs)
   const fork = ctx.em.fork()
 
-  const [latestRun, latestCompleted, latestVerifiedCompleted, completedRuns] = await Promise.all([
-    fork.findOne(BackupRun, {}, { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
+  const [latestRuns, latestCompleted, latestVerifiedCompleted, completedRuns] = await Promise.all([
+    fork.find(BackupRun, {}, { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], limit: 1 }),
     fork.findOne(
       BackupRun,
       { status: 'completed' },
@@ -33,6 +33,7 @@ export async function GET(req: Request) {
     ),
     fork.find(BackupRun, { status: 'completed' }, { fields: ['id', 'sizeBytes'] }),
   ])
+  const latestRun = latestRuns[0] ?? null
 
   const freshnessState = computeFreshnessState({
     latestCompleted: latestCompleted
