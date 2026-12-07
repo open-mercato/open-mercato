@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import type { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { translateCrudErrorBody, type CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { hashAuthToken } from '../../auth/lib/tokenHash'
@@ -25,10 +27,20 @@ export function quoteViewJson(body: unknown, status = 200): NextResponse {
   return NextResponse.json(body, { status, headers: QUOTE_VIEW_NO_STORE_HEADERS })
 }
 
-export function quoteViewCrudErrorJson(err: CrudHttpError): NextResponse {
+export function quoteViewCrudErrorJson(err: CrudHttpError, translate: QuoteViewTranslate): NextResponse {
   const headers = new Headers(err.headers)
   for (const [name, value] of Object.entries(QUOTE_VIEW_NO_STORE_HEADERS)) headers.set(name, value)
-  return NextResponse.json(err.body, { status: err.status, headers })
+  return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status, headers })
+}
+
+export function quoteViewEncryptionUnavailableResponse(
+  err: unknown,
+  translate: QuoteViewTranslate,
+  code: string,
+): NextResponse | null {
+  if (!isEncryptionUnavailableError(err)) return null
+  getTelemetryRuntime()?.reportError(err, { module: 'sales', code })
+  return quoteViewCrudErrorJson(err, translate)
 }
 
 export function quoteViewNoContent(): NextResponse {

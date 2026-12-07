@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError, notFound, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -136,7 +136,9 @@ export function quoteViewDocumentVisitsWhere(
 }
 
 export function quoteViewStaffErrorResponse(err: unknown, translate: Translate, code: string): NextResponse {
-  if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status, headers: err.headers })
+  if (isCrudHttpError(err)) {
+    return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status, headers: err.headers })
+  }
   if (err instanceof z.ZodError) {
     return NextResponse.json(
       { error: translate('sales.quote_views.errors.invalidQuery', 'Invalid query parameters.') },

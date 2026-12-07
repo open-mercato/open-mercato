@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { badRequest, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest } from '@open-mercato/shared/lib/crud/errors'
 import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -31,7 +31,7 @@ import {
 import { maybeEnqueueQuoteViewPurge } from '../../lib/quoteViewRetention'
 import {
   findQuoteByPublicToken,
-  quoteViewCrudErrorJson,
+  quoteViewEncryptionUnavailableResponse,
   quoteViewJson,
   quoteViewNoContent,
   quoteViewNotFound,
@@ -175,7 +175,8 @@ export async function POST(req: Request, routeContext?: QuoteViewRouteContext) {
       201,
     )
   } catch (err) {
-    if (isCrudHttpError(err)) return quoteViewCrudErrorJson(err)
+    const unavailable = quoteViewEncryptionUnavailableResponse(err, translate, 'sales.quote_view_start_encryption_unavailable')
+    if (unavailable) return unavailable
     logger.error('sales.quote_view.start_failed', { err })
     reportQuoteViewFailure(err, 'sales.quote_view_start_failed')
     return quoteViewJson(

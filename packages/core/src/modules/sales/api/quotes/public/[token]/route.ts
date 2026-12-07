@@ -16,7 +16,7 @@ import { Organization } from "@open-mercato/core/modules/directory/data/entities
 import { resolveDocumentLogoUrl } from "@open-mercato/core/modules/directory/lib/documentLogo";
 import { serializePublicQuote } from "../../../../lib/publicQuoteSerializer";
 import { loadPublicViewTracking } from "../../../../lib/quoteViewTracking";
-import { quoteViewRouteAuth, type QuoteViewRouteContext } from "../../../../lib/quoteViewRoutes";
+import { quoteViewCrudErrorJson, quoteViewRouteAuth, type QuoteViewRouteContext } from "../../../../lib/quoteViewRoutes";
 import { isForeignTenantActor } from "../../../../lib/publicQuoteTenantScope";
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -103,12 +103,8 @@ export async function GET(req: Request, ctx: QuoteViewRouteContext & { params: {
       { headers: NO_STORE_HEADERS },
     );
   } catch (err) {
-    if (isCrudHttpError(err)) {
-      const headers = new Headers(err.headers);
-      headers.set("Cache-Control", "no-store");
-      return NextResponse.json(err.body, { status: err.status, headers });
-    }
     const { translate } = await resolveTranslations();
+    if (isCrudHttpError(err)) return quoteViewCrudErrorJson(err, translate);
     logger.error('sales.quotes.public failed', { err });
     return NextResponse.json(
       {

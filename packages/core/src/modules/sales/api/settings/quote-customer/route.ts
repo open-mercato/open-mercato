@@ -10,6 +10,7 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { badRequest, CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -116,7 +117,7 @@ export async function GET(req: Request, routeContext?: QuoteCustomerSettingsRout
     }
     return NextResponse.json(body)
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status, headers: err.headers })
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     const { translate } = await resolveTranslations()
     logger.error('sales.settings.quote-customer.get failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'sales', code: 'sales.quote_customer_settings_load_failed' })
@@ -204,7 +205,7 @@ export async function PUT(req: Request, routeContext?: QuoteCustomerSettingsRout
     }
     return jsonResponse
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status, headers: err.headers })
+    if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
