@@ -1,5 +1,6 @@
 'use client'
 
+import { formatResource } from '../lib/display-helpers'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/audit_logs/extension-points'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -53,7 +54,7 @@ export function AccessLogsTable({ items, isLoading, actions, pagination, filters
     {
       accessorKey: 'resourceKind',
       header: t('audit_logs.access.columns.resource'),
-      cell: (info) => formatResource(info.row.original, noneLabel),
+      cell: (info) => formatResource(info.row.original, noneLabel, t),
     },
     {
       accessorKey: 'accessType',
@@ -134,11 +135,6 @@ export function AccessLogsTable({ items, isLoading, actions, pagination, filters
       {selected ? <AccessLogDetailsDialog item={selected} onClose={() => setSelected(null)} /> : null}
     </>
   )
-}
-
-function formatResource(item: { resourceKind?: string | null; resourceId?: string | null }, fallback: string) {
-  if (!item.resourceKind && !item.resourceId) return fallback
-  return [item.resourceKind, item.resourceId].filter(Boolean).join(' · ')
 }
 
 function formatDate(value: string, locale?: string) {

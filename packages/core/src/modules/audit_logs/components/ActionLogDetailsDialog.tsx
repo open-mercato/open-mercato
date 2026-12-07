@@ -102,7 +102,7 @@ export function ActionLogDetailsDialog({ item, onClose }: { item: ActionLogItem;
                   {t('audit_logs.actions.columns.resource')}
                 </dt>
                 <dd className="text-sm break-words">
-                  {formatResource(item, noneLabel)}
+                  {formatResource(item, noneLabel, t)}
                 </dd>
               </div>
               <div>
@@ -120,7 +120,7 @@ export function ActionLogDetailsDialog({ item, onClose }: { item: ActionLogItem;
             </dl>
           </section>
 
-          <ChangedFieldsTable changeRows={changeRows} noneLabel={noneLabel} t={t} />
+          <ChangedFieldsTable changeRows={changeRows} resourceKind={item.resourceKind} noneLabel={noneLabel} t={t} />
 
           {hasContext ? (
             <section>

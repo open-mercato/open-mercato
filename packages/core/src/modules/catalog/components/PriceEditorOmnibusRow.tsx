@@ -9,7 +9,7 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OmnibusApplicabilityReason, OmnibusBlock } from '../lib/omnibusTypes'
 
 const logger = createLogger('catalog').child({ component: 'PriceEditorOmnibusRow' })
@@ -120,7 +120,7 @@ export function PriceEditorOmnibusRow({
       })
       .catch((err) => {
         logger.error('catalog.omnibus.preview.load failed', { err })
-        getTelemetryRuntime()?.reportError(err, { module: 'catalog', code: 'catalog.omnibus_preview_load_failed' })
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.omnibus_preview_load_failed' })
         if (!cancelled) setState({ status: 'error' })
       })
     return () => {
