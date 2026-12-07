@@ -14,7 +14,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Shared privacy data-class contract, identifiers, countSubject and normalization | inline | todo | — |
+| 1 | 1.1 | Shared privacy data-class contract, identifiers, countSubject and normalization | inline | done | 0efdcd40ac |
 | 1 | 1.2 | Module.privacy registry collector and CLI auto-discovery generators | inline | todo | — |
 | 1 | 1.3 | Privacy table coverage checker, identifierKinds rule and baseline test | inline | todo | — |
 | 1 | 1.4 | Module decoupling test for inert privacy declarations without data_exit | inline | todo | — |
