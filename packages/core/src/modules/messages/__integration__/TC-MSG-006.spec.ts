@@ -63,12 +63,9 @@ test.describe('TC-MSG-006: Execute Message Action And Lock State', () => {
       });
 
       await acknowledgeGlobalNotices(page);
-      const [chromeResponse] = await Promise.all([
-        page.waitForResponse((response) => new URL(response.url()).pathname === '/api/auth/admin/nav'),
-        page.goto(`/backend/messages/${messageId}`, { waitUntil: 'domcontentloaded' }),
-      ]);
-      expect(chromeResponse.ok()).toBe(true);
-      await expect(page.getByRole('heading', { name: subject, exact: true })).toBeVisible();
+      await page.goto(`/backend/messages/${messageId}`, { waitUntil: 'domcontentloaded' });
+      await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true');
+      await expect(page.getByRole('heading', { level: 1 }).getByText(subject, { exact: true })).toBeVisible();
       await expect(page.getByText(body, { exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: action.label, exact: true })).toHaveCount(0);
 
