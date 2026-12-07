@@ -1303,6 +1303,7 @@ emergency compatibility waiver before merge; automated review cannot grant it.
 
 [Specification](.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md).
 
+
 ## `sync_akeneo` no longer requires `sales` (#9211)
 
 `sync_akeneo` now declares `requires: ['integrations', 'data_sync', 'catalog', 'progress']`.
@@ -2546,6 +2547,7 @@ No database schema, event id, or CLI command signature changes — only the new 
 (`--host` / `MCP_HTTP_HOST` for `mcp:serve-http`, `MCP_DEV_HOST` for `mcp:dev`) and the changed
 default.
 
+
 ### Passkey enrollment requires a WebAuthn registration response (#6800)
 
 Enterprise Security no longer accepts the passkey confirmation shortcut
@@ -3143,6 +3145,7 @@ Concretely: `mercato auth setup --orgSlug 'Bad Slug!'` printed a validation erro
 `POST /api/cart/current/lines` and `POST /api/cart/current/lines/bulk` release pooled connections while waiting for the existing cart transaction lock. If contention lasts for the 15-second wait budget, they now return `503` with `code: "cart_busy"`, a localized `error`, `Retry-After: 1` and `Cache-Control: no-store`. This response is issued only after an unsuccessful pre-mutation lock attempt has rolled back; the requested line add/bulk-add mutation phases did not run and no successful idempotency response was recorded. Existing preflight cart activity/reactivation or context-triggered repricing may already have persisted; normal optimistic-lock checks still apply to a retry.
 
 **Client action:** wait at least one second and retry the same body and `Idempotency-Key`. Do not apply this safe-retry rule to unrelated `500` responses or uncertain commit outcomes. Successful responses, request schemas and database structure are unchanged; no operator migration is required. See [Cart API](apps/docs/docs/api/cart.mdx) and the [cart specification](.ai/specs/2026-08-14-cart-module.md).
+
 
 ### `customers`, `portal`, and `workflows` now declare their full runtime module dependencies (#7587)
 
@@ -6428,6 +6431,7 @@ module look empty to the agent harness.
 plain literals. Gate behavior *inside* a widget or wrapper, or declare
 `metadata.requiredModules` on the widget; do not branch the exported registry value itself.
 
+
 ### Generated facts gain a v2 sidecar, and extension joins now derive irregular plurals (#4897)
 
 `BACKWARD_COMPATIBILITY.md` §14 freezes the `hosts`, `contributions`, and `unresolved` arrays of
@@ -6497,6 +6501,7 @@ existing constructors, mocks, and wrappers. `ListConfig.csv` (`packages/shared/s
 in the other direction and needs no action: `headers` accepts a function in addition to
 `string[]`, and `row` gains a second `ctx` parameter, so every existing `(item) => …`
 implementation stays assignable.
+
 
 ### Settings sections are identified by their untranslated group id (#4843)
 
@@ -6687,6 +6692,7 @@ settings page and the picker. Both new fields are optional and additive.
 on each item; `commandId` and `requiredFeatures` are unchanged.
 
 Details: [`apps/docs/docs/framework/workflows/entity-updates.mdx`](apps/docs/docs/framework/workflows/entity-updates.mdx).
+
 
 ### Workflows: existing tolerated-failure runs will start reporting `partial_failure`
 
@@ -7062,6 +7068,7 @@ Contributor action:
 
 **Action for proxied deployments:** set `RATE_LIMIT_TRUST_PROXY_DEPTH` to the exact number of trusted reverse proxies between the client and the app (for example, `1` for a single nginx/ALB hop). Without that explicit setting, all traffic shares each endpoint's configured fallback bucket, which is secure against header spoofing but can reduce availability under load. Direct deployments should leave the value unset or set it to `0`.
 
+
 ### Tenant-scoped search settings + verified provider availability (#3092)
 
 Vector/fulltext search settings (Cmd+K strategies, embedding provider/model, auto-index flag) were stored in a single global `module_configs` row, so any tenant admin's save overwrote every tenant's configuration. Settings are now scoped per tenant: a tenant reads/writes only its own row and inherits the instance default (legacy global row) → env-derived default when unset. Four downstream-visible changes:
@@ -7134,6 +7141,7 @@ This applies monorepo-wide, so it also lifts `node-forge` for any other workspac
 ### New root `resolutions` entry: `websocket-driver@0.7.5`
 
 GHSA-xv26-6w52-cph6 (critical, published 2026-07-15) affects `websocket-driver < 0.7.5`, which the graph resolves transitively via two chains: `@docusaurus/core → webpack-dev-server → sockjs → faye-websocket` (already present on `develop`) and `@firebase/database → faye-websocket` (new with `channel-fcm`). Both declare ranges that satisfy `0.7.5`, so a plain re-resolve would eventually pick it up — the pin makes the floor explicit and keeps `yarn npm audit` (the CI `audit` job) green deterministically. Safe to remove once every chain's own minimum moves past 0.7.5.
+
 
 ### Versioned browser-storage envelopes for shared UI preference slots (#3457)
 
@@ -7974,6 +7982,7 @@ Client applications must send compliant passwords for customer signup, invitatio
 ### Access-log overload admission
 
 The new access-log backlog cap reserves capacity across tenants: one tenant can occupy at most half of `AUDIT_LOGS_MAX_PENDING` (rounded down), shared across its organizations. Values below 2 fall back to 256. Global saturation can still drop best-effort audit writes. Existing retention sweeps no longer hold unrelated writers open; `flushAccessLog()` still drains rotation during shutdown.
+
 
 ## Setup service isolation and remote database acknowledgement
 
