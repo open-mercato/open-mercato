@@ -53,6 +53,13 @@ function hasEnvKeySource(env: EnvRecord): boolean {
 
 function describeVaultFailure(result: Exclude<InitVaultPreflightResult, { ok: true }>, env: EnvRecord): { problem: string; remedy: string } {
   const mountPath = normalizeValue(env.VAULT_KV_PATH) || 'secret/data'
+  if (result.code === 'unavailable' && (result.check === 'token' || result.check === 'capabilities')) {
+    const endpoint = result.check === 'token' ? 'auth/token/lookup-self' : 'sys/capabilities-self'
+    return {
+      problem: `Vault did not answer the ${result.check} check (${endpoint}${result.status ? `, HTTP ${result.status}` : ', no response in time'}).`,
+      remedy: 'Check that Vault is up and reachable at VAULT_ADDR and not overloaded, then run init again.',
+    }
+  }
   switch (result.check) {
     case 'health':
       return {
