@@ -979,7 +979,7 @@ export function serializeBackupRun(
     startedAt: run.startedAt ? run.startedAt.toISOString() : null,
     finishedAt: run.finishedAt ? run.finishedAt.toISOString() : null,
     durationMs,
-    sizeBytes: run.sizeBytes ?? null,
+    sizeBytes: run.sizeBytes !== null && run.sizeBytes !== undefined ? String(run.sizeBytes) : null,
     chunkCount: run.chunkCount ?? null,
     manifestSha256: run.manifestSha256 ?? null,
     recipientSetFingerprint: run.recipientSetFingerprint ?? null,

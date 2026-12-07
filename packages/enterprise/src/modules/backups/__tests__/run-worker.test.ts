@@ -11,6 +11,7 @@ import {
   BackupProgressTracker,
   executeBackupRun,
   reconcileStaleAndFindActiveRun,
+  serializeBackupRun,
 } from '../lib/runService'
 import { BackupStorageError, type BackupArtifactStorage } from '../lib/storage'
 
@@ -424,5 +425,21 @@ describe('backups run worker', () => {
     expect(snap.recentCompleted).toHaveLength(3)
     expect(snap.recentCompleted[0].entityKey).toBe('public.t4')
     expect(snap.entitiesQueued).toBe(1)
+  })
+
+  it('serializes MikroORM v7 native bigint sizeBytes safely to JSON string', () => {
+    const row = Object.assign(new BackupRun(), {
+      id: '99999999-9999-4999-8999-999999999999',
+      status: 'completed' as const,
+      trigger: 'manual' as const,
+      sizeBytes: 724n as unknown as string,
+      resumable: false,
+      verifyStatus: 'passed' as const,
+      createdAt: new Date('2026-12-07T12:00:00.000Z'),
+      updatedAt: new Date('2026-12-07T12:00:00.000Z'),
+    })
+    const serialized = serializeBackupRun(row, { isNewestCompleted: true })
+    expect(serialized.sizeBytes).toBe('724')
+    expect(() => JSON.stringify(serialized)).not.toThrow()
   })
 })

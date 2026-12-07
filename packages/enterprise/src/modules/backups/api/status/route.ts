@@ -58,8 +58,11 @@ export async function GET(req: Request) {
 
   let totalBytes = 0n
   for (const row of completedRuns) {
-    if (row.sizeBytes && /^\d+$/.test(row.sizeBytes)) {
-      totalBytes += BigInt(row.sizeBytes)
+    if (row.sizeBytes !== null && row.sizeBytes !== undefined) {
+      const text = String(row.sizeBytes)
+      if (/^\d+$/.test(text)) {
+        totalBytes += BigInt(text)
+      }
     }
   }
 
