@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { z } from 'zod'
+import { resolveDefinitionScopeFromOrganizationScope } from '../lib/definition-scope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CustomEntity, CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
@@ -9,7 +11,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { isSystemEntitySelectable } from '@open-mercato/shared/lib/entities/system-entities'
 import { SYSTEM_ENTITY_RECORDS_BLOCKED_CODE, isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { invalidateCustomEntityNavigation, persistCustomEntityMetadata } from '../lib/custom-entity-metadata'
 import { canReadEntityMetadata, getDeclaredCustomEntityRestriction } from '../lib/entityAcl'
@@ -30,12 +32,23 @@ export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId || (!auth.orgId && !auth.isSuperAdmin)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const { resolve } = await createRequestContainer()
+  const container = await createRequestContainer()
+  const { resolve } = container
+  const organizationScope = await resolveOrganizationScopeForRequest({ auth, container, request: req })
+  if (
+    organizationScope.selectionRejected
+    || (auth.tenantId && organizationScope.tenantId && organizationScope.tenantId !== auth.tenantId)
+  ) throw forbidden()
+  const readScope = resolveDefinitionScopeFromOrganizationScope(auth, organizationScope)
+  if (
+    (organizationScope.allowedIds && (!readScope.organizationId || !organizationScope.allowedIds.includes(readScope.organizationId)))
+    || (organizationScope.filterIds && (!readScope.organizationId || !organizationScope.filterIds.includes(readScope.organizationId)))
+  ) throw forbidden()
   const em = resolve('em') as any
   const rbac = resolve('rbacService') as RbacService
   const acl = await rbac.loadAcl(auth.sub ?? '', {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
+    tenantId: readScope.tenantId,
+    organizationId: readScope.organizationId ?? null,
   })
 
   // Generated entities from code
@@ -53,8 +66,8 @@ export async function GET(req: Request) {
   // Custom user-defined entities (global/org/tenant scoped)
   const where: any = { isActive: true }
   where.$and = [
-    { $or: [ { organizationId: auth.orgId ?? undefined as any }, { organizationId: null } ] },
-    { $or: [ { tenantId: auth.tenantId ?? undefined as any }, { tenantId: null } ] },
+    { $or: [ { organizationId: readScope.organizationId ?? undefined as any }, { organizationId: null } ] },
+    { $or: [ { tenantId: readScope.tenantId ?? undefined as any }, { tenantId: null } ] },
   ]
   const customs = await em.find(CustomEntity as any, where as any, { orderBy: { entityId: 'asc' } as any })
   // Resolve overlay precedence: prefer organization/tenant-specific over global
@@ -110,7 +123,7 @@ export async function GET(req: Request) {
   const defsWhere: any = { isActive: true, entityId: { $in: Array.from(visibleEntityIds) } }
   defsWhere.$and = [
     //{ $or: [ { organizationId: auth.orgId ?? undefined as any }, { organizationId: null } ] }, // the entities and custom fields are defined per tenant
-    { tenantId: auth.tenantId ?? undefined as any },
+    { tenantId: readScope.tenantId ?? undefined as any },
   ]
   const defs = await em.find(CustomFieldDef as any, defsWhere as any)
   // Count distinct field names (keys) per entityId
