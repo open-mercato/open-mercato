@@ -69,7 +69,7 @@ test('selected organization metadata survives a label-only editor save', async (
       { name: 'om_selected_org', value: selectedId, url },
     ])
     await page.goto(`/backend/entities/user/${encodeURIComponent(entityId)}`)
-    const labelInput = page.getByLabel('Label', { exact: true })
+    const labelInput = page.getByLabel(/^Label(?:\s*\*)?$/)
     await expect(labelInput).toHaveValue(metadata[1].label)
     await expect(page.getByLabel('Description', { exact: true })).toHaveValue(metadata[1].description)
     await fillControlledInput(labelInput, 'Selected label changed')
