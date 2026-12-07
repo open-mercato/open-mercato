@@ -22,3 +22,8 @@
 - Phase 3 closed: app and template activate the new packages; Docker, compose, CI and guards wired; cross-package tests repointed (core path tables resolve module dirs across packages).
 - Typecheck 10/10; tests green except 5 core suites unrelated to the move (3 confirmed failing on the primary main checkout).
 - Delegations: Steps 3.2 and 3.3 ran in executor subagents.
+
+## 2026-12-07T15:47:54Z — final gate
+- validation.commands: build, generate, i18n, typecheck and build:app pass. `yarn test` 74/75: one enterprise suite fails only under the pl_PL machine locale and passes with en_US.
+- Integration (7 modules): 312 passed, 1 failed. TC-CHKT-PRECISION-002 also fails on a clean origin/main worktree (same 8 px overflow), so it is not a regression.
+- DS pass skipped: move-only, no new UI source.
