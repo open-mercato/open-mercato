@@ -1,0 +1,10 @@
+# seed derived-only rows for E, F (env-key profile, auto-spawned workers drain the queue under env-key) 2026-12-07T07:07:12Z
+login e HTTP 200
+login f HTTP 200
+HTTP 201 retry-after=none time=0.118203s  [POST /api/customers/people as e at 07:07:13]
+{"id":"ab020209-c057-44fc-ac72-98d28f5e0da6","personId":"3b885dc6-afcf-4197-a1ab-fc4e9f557d85"}
+HTTP 201 retry-after=none time=0.050325s  [POST /api/customers/people as f at 07:07:13]
+{"id":"3a3e5d8e-d72a-4940-bdcb-492f5d5ffc31","personId":"617010dd-5011-4154-8d19-1e186cbe2039"}
+## which key opens E, F rows (Vault keys exist?)
+{"tenant_id":"bbb7eeae-cef6-487e-9435-c2264fb90919","vaultKeyExists":false,"id":{"stored":"PLAINTEXT_OR_NON_ENVELOPE","value":"ab020209-c057-44fc-ac72-98d28f5e0da6"},"display_name":{"stored":"ENVELOPE","opensWith":"derived","value":"Edna Cold","ciphertextPrefix":"1tRxekmvR2wtEa/H"},"primary_email":{"stored":"ENVELOPE","opensWith":"derived","value":"edna.cold@qa.local","ciphertextPrefix":"RZc7187PkLNyyB17"}}
+{"tenant_id":"409c8fb1-b169-4bdc-a963-8ba3558a0ac4","vaultKeyExists":false,"id":{"stored":"PLAINTEXT_OR_NON_ENVELOPE","value":"3a3e5d8e-d72a-4940-bdcb-492f5d5ffc31"},"display_name":{"stored":"ENVELOPE","opensWith":"derived","value":"Fred Derived","ciphertextPrefix":"kUPgPm6P2Ifg2wP2"},"primary_email":{"stored":"ENVELOPE","opensWith":"derived","value":"fred.derived@qa.local","ciphertextPrefix":"xwrRfHqzPqbgAPGb"}}
