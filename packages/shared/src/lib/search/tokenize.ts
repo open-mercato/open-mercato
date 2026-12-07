@@ -141,7 +141,7 @@ export function tokenizeText(text: string, config?: SearchConfig): TokenizationR
 export function tokenizeStrictQuery(text: string, cfg: SearchConfig): TokenizationResult {
   const expanded = collectIndexTokens(text, cfg)
   // Under the legacy prefix budget, the longest selected token may be a truncated word.
-  const sorted = cfg.enablePartials ? [...expanded].sort() : []
+  const sorted = cfg.enablePartials ? [...expanded].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : []
   const redundant = new Set(sorted.filter((token, index) => sorted[index + 1]?.startsWith(token)))
   const tokens = expanded.filter((token) => !redundant.has(token))
   return { tokens, hashes: tokens.map((token) => hashToken(token, cfg)) }
