@@ -165,17 +165,6 @@ export function DashboardScreen() {
       }
     } catch (err) {
       logger.error('Failed to load dashboard layout', { err })
-      if (getDashboardWidgets().length === 0) {
-        setHasRegisteredWidgets(false)
-        setLayout([])
-        setWidgetCatalog([])
-        setAllowedWidgetIds([])
-        setCanConfigure(false)
-        setContext(null)
-        setEditing(false)
-        setSettingsId(null)
-        return
-      }
       setError(tRef.current('dashboard.loadError'))
     } finally {
       setLoading(false)
