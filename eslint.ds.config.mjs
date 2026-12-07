@@ -67,6 +67,7 @@ export default [
   {
     files: [
       'packages/core/src/modules/**/backend/**/*.{ts,tsx}',
+      'packages/{assisted-selling,availability,cart,customer-groups,ecommerce,promotions}/src/modules/**/backend/**/*.{ts,tsx}',
       'packages/enterprise/src/modules/**/backend/**/*.{ts,tsx}',
       'packages/ui/src/backend/**/*.{ts,tsx}',
     ],

@@ -26,6 +26,7 @@
 | 4 | 4.2 | Update module paths in eCommerce specs | dispatch:cheap | done | 3f418055f0 |
 | 5 | 5.1-review-fix | Keep the i18n debt budget of modules moved out of core | inline | done | pending |
 | 5 | 5.2-review-fix | Add earliest-removal=0.13.0 to the deprecated core re-exports | inline | done | pending |
+| 5 | 5.3-review-fix | Keep the moved backend pages under the structural DS lint rules | inline | done | pending |
 
 ## Goal
 
