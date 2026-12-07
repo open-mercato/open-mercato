@@ -11,6 +11,7 @@ import { toObjectAction } from '../utils'
 
 type ObjectsPanelProps = {
   detail: MessageDetail
+  canExecuteActions: boolean
   objectActionsByObjectId: Map<string, Map<string, MessageAction>>
   onExecuteAction: (action: MessageAction, payload?: Record<string, unknown>) => Promise<void>
 }
@@ -28,14 +29,14 @@ export function MessageDetailObjectsSection(props: ObjectsPanelProps) {
         {(props.detail.objects ?? []).map((item) => {
           const componentKey = `${item.entityModule}:${item.entityType}`
           const DetailComponent = messageUiRegistry.objectDetailComponents[componentKey] ?? null
-          const objectActions = props.objectActionsByObjectId.get(item.id)
+          const objectActions = props.canExecuteActions ? props.objectActionsByObjectId.get(item.id) : undefined
           const objectType = getMessageObjectType(item.entityModule, item.entityType)
 
           if (DetailComponent) {
             const storedActions: MessageObjectAction[] = objectActions
               ? Array.from(objectActions.entries()).map(([actionId, action]) => toObjectAction(actionId, action))
               : []
-            const typeDefinitionActions: MessageObjectAction[] = storedActions.length === 0
+            const typeDefinitionActions: MessageObjectAction[] = props.canExecuteActions && storedActions.length === 0
               ? (objectType?.actions ?? [])
               : []
             const actions = storedActions.length > 0 ? storedActions : typeDefinitionActions
@@ -48,9 +49,9 @@ export function MessageDetailObjectsSection(props: ObjectsPanelProps) {
                 entityType={item.entityType}
                 snapshot={item.snapshot ?? undefined}
                 previewData={item.preview ?? undefined}
-                actionRequired={item.actionRequired}
-                actionType={item.actionType ?? undefined}
-                actionLabel={item.actionLabel ?? undefined}
+                actionRequired={props.canExecuteActions && item.actionRequired}
+                actionType={props.canExecuteActions ? item.actionType ?? undefined : undefined}
+                actionLabel={props.canExecuteActions ? item.actionLabel ?? undefined : undefined}
                 actionTaken={props.detail.actionTaken ?? null}
                 actionTakenAt={props.detail.actionTakenAt ? new Date(props.detail.actionTakenAt) : null}
                 actionTakenByUserId={props.detail.actionTakenByUserId ?? null}
