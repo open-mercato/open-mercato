@@ -48,13 +48,31 @@ describe('portal MFA grace notice widget', () => {
   })
 
   it('renders the warning with a link to the Security page inside the grace window', async () => {
-    mockApiCall.mockResolvedValue(statusResult({ enrolled: false, enforced: true, deadline: '2999-12-01T00:00:00.000Z', compliant: true }))
+    mockApiCall.mockResolvedValue(statusResult({ enrolled: false, enforced: true, deadline: '2999-12-01T00:00:00.000Z', compliant: false, canManage: true }))
 
     renderWidget()
 
     expect(await screen.findByTestId('portal-mfa-grace-notice')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Set up now' })).toHaveAttribute('href', '/acme/portal/security')
     expect(mockApiCall).toHaveBeenCalledWith('/api/security/portal/mfa/status')
+  })
+
+  it('renders the warning when enrolled only in a disallowed method inside the grace window', async () => {
+    mockApiCall.mockResolvedValue(statusResult({ enrolled: true, enforced: true, deadline: '2999-12-01T00:00:00.000Z', compliant: false, canManage: true }))
+
+    renderWidget()
+
+    expect(await screen.findByTestId('portal-mfa-grace-notice')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Set up now' })).toHaveAttribute('href', '/acme/portal/security')
+  })
+
+  it('links to /portal/mfa/setup when the customer lacks portal.security.mfa.manage', async () => {
+    mockApiCall.mockResolvedValue(statusResult({ enrolled: false, enforced: true, deadline: '2999-12-01T00:00:00.000Z', compliant: false, canManage: false }))
+
+    renderWidget()
+
+    expect(await screen.findByTestId('portal-mfa-grace-notice')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Set up now' })).toHaveAttribute('href', '/acme/portal/mfa/setup')
   })
 
   it.each([

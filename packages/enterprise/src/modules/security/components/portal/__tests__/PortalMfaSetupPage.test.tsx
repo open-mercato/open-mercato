@@ -119,6 +119,59 @@ describe('PortalMfaSetupPage', () => {
     expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/acme/portal/login')
   })
 
+  it('supports authenticated grace-period enrolment with re-authentication for customers without portal.security.mfa.manage', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.endsWith('/challenge')) {
+        return { ok: false, status: 401, result: { ok: false } }
+      }
+      if (url.endsWith('/status')) {
+        return {
+          ok: true,
+          status: 200,
+          result: {
+            enrolled: false,
+            enforced: true,
+            deadline: '2999-12-01T00:00:00.000Z',
+            compliant: false,
+            canManage: false,
+          },
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        result: {
+          providers: [{ type: 'totp', label: 'Authenticator app', icon: 'Smartphone', allowMultiple: false }],
+          policy: { enforced: true, allowedMethods: ['totp'], deadline: '2999-12-01T00:00:00.000Z' },
+        },
+      }
+    })
+    mockReadApiResultOrThrow.mockImplementation(async (_url: string, init: RequestInit) => {
+      if (init.method === 'POST') {
+        return { providerType: 'totp', setupId: 'setup-grace-1', clientData: { secret: 'JBSWY3DPEHPK3PXP' } }
+      }
+      return { ok: true, recoveryCodes: RECOVERY_CODES }
+    })
+
+    renderPage()
+
+    expect(await screen.findByRole('link', { name: 'Back to dashboard' })).toHaveAttribute('href', '/acme/portal/dashboard')
+    fireEvent.click(screen.getByRole('button', { name: 'Authenticator app' }))
+
+    const passwordInput = await screen.findByLabelText('Current password')
+    fireEvent.change(passwordInput, { target: { value: 'correct-password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+
+    expect(await screen.findByTestId('portal-mfa-totp-secret')).toHaveValue('JBSWY3DPEHPK3PXP')
+    expect(JSON.parse(String(mockReadApiResultOrThrow.mock.calls[0][1].body))).toEqual({
+      reauth: { currentPassword: 'correct-password' },
+    })
+
+    fireEvent.change(screen.getByLabelText('6-digit code'), { target: { value: '123456' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    expect(await screen.findByText('aaaa-1111')).toBeInTheDocument()
+  })
+
   it('keeps the user on the setup step when the confirmation code is rejected', async () => {
     mockPendingEnrollment()
     mockReadApiResultOrThrow.mockImplementation(async (_url: string, init: RequestInit) => {

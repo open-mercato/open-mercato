@@ -156,6 +156,7 @@ describe('admin portal user MFA routes', () => {
       recoveryCodesRemaining: 7,
       enforced: true,
       compliant: true,
+      deadline: null,
     })
     expect(harness.mfaService.getUserMethods).toHaveBeenCalledWith({ type: 'customer_user', id: CUSTOMER_ID })
     expect(harness.mfaService.countRemainingRecoveryCodes).toHaveBeenCalledWith(

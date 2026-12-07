@@ -24,6 +24,9 @@ import {
   resolveEffectiveEnforcement,
   type EnforcementPolicyLayer,
 } from '../lib/enforcement-precedence'
+import { mfaProviderSupportsAudience } from '../lib/mfa-provider-interface'
+import type { MfaProviderRegistry } from '../lib/mfa-provider-registry'
+import { mfaProviders as defaultMfaProviders } from '../security.mfa-providers'
 
 function readStringList(value: unknown): string[] {
   const parsed = typeof value === 'string' ? safeParseJson(value) : value
@@ -177,7 +180,10 @@ export async function resolveEffectivePortalPolicy(
 }
 
 export class MfaEnforcementService {
-  constructor(private readonly em: EntityManager) {}
+  constructor(
+    private readonly em: EntityManager,
+    private readonly mfaProviderRegistry?: MfaProviderRegistry,
+  ) {}
 
   async isEnforced(
     tenantId: string,
@@ -325,6 +331,7 @@ export class MfaEnforcementService {
     const audience = data.audience ?? EnforcementAudience.BACKOFFICE
     const effectiveScope: MfaEnforcementAuthScope = scope ?? { tenantId: null, isSuperAdmin: false }
     this.assertCreatePolicyScope(normalized, effectiveScope)
+    this.assertAllowedMethodsSupported(audience, normalized.allowedMethods)
 
 
     const existing = await this.findPolicyByScope(
@@ -422,7 +429,7 @@ export class MfaEnforcementService {
       tenantId: data.tenantId ?? policy.tenantId ?? undefined,
       organizationId: data.organizationId ?? policy.organizationId ?? undefined,
       isEnforced: data.isEnforced ?? policy.isEnforced,
-      allowedMethods: data.allowedMethods ?? policy.allowedMethods ?? null,
+      allowedMethods: data.allowedMethods === undefined ? (policy.allowedMethods ?? null) : data.allowedMethods,
       enforcementDeadline:
         data.enforcementDeadline === undefined
           ? (policy.enforcementDeadline ?? null)
@@ -430,6 +437,7 @@ export class MfaEnforcementService {
     })
 
     this.assertUpdatePolicyScope(policy, mergedInput, effectiveScope)
+    this.assertAllowedMethodsSupported(audience, mergedInput.allowedMethods)
 
     if (
       mergedInput.scope !== policy.scope ||
@@ -883,7 +891,34 @@ export class MfaEnforcementService {
     if (!allowedMethods || allowedMethods.length === 0) {
       return null
     }
-    return Array.from(new Set(allowedMethods.map((method) => method.trim()).filter(Boolean)))
+    const normalized = Array.from(new Set(allowedMethods.map((method) => method.trim()).filter(Boolean)))
+    return normalized.length > 0 ? normalized : null
+  }
+
+  private getSupportedMethodTypesForAudience(audience: EnforcementAudience): Set<string> {
+    if (this.mfaProviderRegistry) {
+      return new Set(this.mfaProviderRegistry.listForAudience(audience).map((provider) => provider.type))
+    }
+    return new Set(
+      defaultMfaProviders
+        .filter((provider) => mfaProviderSupportsAudience(provider, audience))
+        .map((provider) => provider.type),
+    )
+  }
+
+  private assertAllowedMethodsSupported(
+    audience: EnforcementAudience,
+    allowedMethods: string[] | null,
+  ): void {
+    if (!allowedMethods || allowedMethods.length === 0) return
+    const supported = this.getSupportedMethodTypesForAudience(audience)
+    const unsupported = allowedMethods.filter((method) => !supported.has(method))
+    if (unsupported.length > 0) {
+      throw new MfaEnforcementServiceError(
+        `Unsupported MFA method(s) for audience '${audience}': ${unsupported.join(', ')}`,
+        400,
+      )
+    }
   }
 
   private buildAllowedMethodsFilter(

@@ -1479,4 +1479,43 @@ describe('MfaEnforcementService', () => {
     em.execute.mockResolvedValueOnce([])
     await expect(service.checkUserCompliance('missing')).rejects.toMatchObject({ statusCode: 404 })
   })
+
+  test('createPolicy and updatePolicy reject unsupported allowedMethods for the target audience', async () => {
+    const { service } = createContext()
+    const superAdminScope = { tenantId: 'tenant-1', organizationId: 'org-1', isSuperAdmin: true }
+
+    await expect(service.createPolicy({
+      audience: EnforcementAudience.PORTAL,
+      scope: EnforcementScope.ORGANISATION,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      isEnforced: true,
+      allowedMethods: ['otp_email'],
+    }, 'admin-1', superAdminScope)).rejects.toMatchObject({ statusCode: 400 })
+
+    const created = await service.createPolicy({
+      audience: EnforcementAudience.PORTAL,
+      scope: EnforcementScope.ORGANISATION,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      isEnforced: true,
+      allowedMethods: ['totp'],
+    }, 'admin-1', superAdminScope)
+
+    await expect(service.updatePolicy(created.id, {
+      allowedMethods: ['does_not_exist'],
+    }, 'admin-1', superAdminScope)).rejects.toMatchObject({ statusCode: 400 })
+
+    await expect(service.createPolicy({
+      audience: EnforcementAudience.BACKOFFICE,
+      scope: EnforcementScope.ORGANISATION,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      isEnforced: true,
+      allowedMethods: ['otp_email'],
+    }, 'admin-1', superAdminScope)).resolves.toMatchObject({
+      audience: EnforcementAudience.BACKOFFICE,
+      allowedMethods: ['otp_email'],
+    })
+  })
 })

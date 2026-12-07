@@ -366,7 +366,6 @@ describe('GET /portal/mfa/status', () => {
     const response = await getStatus(buildRequest('/status', 'GET'))
 
     expect(response.status).toBe(200)
-    expect(harness.rbacService.userHasAllFeatures).not.toHaveBeenCalled()
     expect(harness.mfaEnforcementService.checkPrincipalCompliance).toHaveBeenCalledWith(
       { type: 'customer_user', id: CUSTOMER_ID },
       { tenantId: TENANT_ID, organizationId: ORG_ID },
@@ -376,6 +375,7 @@ describe('GET /portal/mfa/status', () => {
       enforced: true,
       deadline: deadline.toISOString(),
       compliant: false,
+      canManage: false,
     })
   })
 })
@@ -393,13 +393,34 @@ describe('POST /portal/mfa/provider/[providername]', () => {
     expect(createRequestContainer).not.toHaveBeenCalled()
   })
 
-  test('returns 403 without the manage feature', async () => {
+  test('returns 403 without the manage feature when no portal policy requires enrolment', async () => {
     const harness = createHarness({ hasManageFeature: false })
 
     const response = await setupProvider(buildRequest('/provider/totp', 'POST', {}), providerParams())
 
     expect(response.status).toBe(403)
     expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
+  })
+
+  test('allows authenticated grace-period enrolment without the manage feature when policy is enforced and customer is non-compliant', async () => {
+    const harness = createHarness({
+      hasManageFeature: false,
+      policy: {
+        isEnforced: true,
+        allowedMethods: ['totp'],
+        enforcementDeadline: new Date('2999-12-31T00:00:00.000Z'),
+      },
+    })
+
+    const providersRes = await getProviders(buildRequest('/providers', 'GET'))
+    expect(providersRes.status).toBe(200)
+
+    const setupRes = await setupProvider(
+      buildRequest('/provider/totp', 'POST', { reauth: { currentPassword: 'correct-password' } }),
+      providerParams(),
+    )
+    expect(setupRes.status).toBe(200)
+    expect(harness.mfaService.setupMethod).toHaveBeenCalled()
   })
 
   test('returns the rate-limit response when the limiter trips', async () => {
@@ -897,5 +918,16 @@ describe('POST /portal/mfa/recovery-codes/regenerate', () => {
     )
 
     expect(response.status).toBe(403)
+  })
+
+  test('returns 409 when the customer has zero active MFA methods', async () => {
+    const harness = createHarness({ methods: [] })
+
+    const response = await regenerateRecoveryCodes(
+      buildRequest('/recovery-codes/regenerate', 'POST', { reauth: { currentPassword: 'correct-password' } }),
+    )
+
+    expect(response.status).toBe(409)
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
   })
 })

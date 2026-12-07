@@ -40,8 +40,10 @@ export type PageMetadata = {
   requireAuth?: boolean
   /** @deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed */
   requireRoles?: readonly string[]
-  // Optional fine-grained feature requirements
+  // Optional fine-grained feature requirements (all must match)
   requireFeatures?: readonly string[]
+  // Optional fine-grained feature requirements (at least one must match)
+  requireAnyFeatures?: readonly string[]
   // Portal: require customer (portal user) authentication instead of staff auth
   requireCustomerAuth?: boolean
   // Portal: require customer-specific features (checked against CustomerRbacService)
@@ -105,8 +107,10 @@ export type ModuleRoute = {
   requireAuth?: boolean
   /** @deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed */
   requireRoles?: string[]
-  // Optional fine-grained feature requirements
+  // Optional fine-grained feature requirements (all must match)
   requireFeatures?: string[]
+  // Optional fine-grained feature requirements (at least one must match)
+  requireAnyFeatures?: string[]
   // Portal: require customer (portal user) authentication instead of staff auth
   requireCustomerAuth?: boolean
   // Portal: require customer-specific features (checked against CustomerRbacService)

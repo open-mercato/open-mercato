@@ -30,7 +30,11 @@ export const metadata = {
 }
 
 export async function GET(req: Request) {
-  const enrollment = await resolvePortalMfaEnrollmentContext(req, { mutation: false, requireManageFeature: true })
+  const enrollment = await resolvePortalMfaEnrollmentContext(req, {
+    mutation: false,
+    requireManageFeature: true,
+    allowGraceEnrollment: true,
+  })
   if (enrollment instanceof NextResponse) return enrollment
   const { context } = enrollment
   const organizationId = context.organizationId ?? undefined

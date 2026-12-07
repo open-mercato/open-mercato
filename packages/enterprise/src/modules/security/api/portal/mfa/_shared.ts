@@ -59,6 +59,7 @@ export type PortalMfaCustomerContext = {
 export type PortalMfaCustomerContextOptions = {
   mutation: boolean
   requireManageFeature: boolean
+  allowGraceEnrollment?: boolean
 }
 
 function resolveOptional<T>(container: RequestContainer, key: string): T | null {
@@ -138,25 +139,35 @@ export async function buildPortalMfaCustomerContext(
     if (error) return error
   }
 
+  const principal: MfaPrincipal = { type: PrincipalType.CUSTOMER_USER, id: auth.sub }
+  const mfaEnforcementService = container.resolve<MfaEnforcementService>('mfaEnforcementService')
+
   if (options.requireManageFeature) {
     const allowed = await rbacService.userHasAllFeatures(
       auth.sub,
       [PORTAL_MFA_MANAGE_FEATURE],
       { tenantId: auth.tenantId, organizationId: auth.orgId },
     )
-    if (!allowed) return securityApiError(403, 'Forbidden')
+    if (!allowed) {
+      if (!options.allowGraceEnrollment) return securityApiError(403, 'Forbidden')
+      const compliance = await mfaEnforcementService.checkPrincipalCompliance(principal, {
+        tenantId: auth.tenantId,
+        organizationId: auth.orgId,
+      })
+      if (!compliance.enforced || compliance.compliant) return securityApiError(403, 'Forbidden')
+    }
   }
 
   return {
     auth,
     container,
-    principal: { type: PrincipalType.CUSTOMER_USER, id: auth.sub },
+    principal,
     tenantId: auth.tenantId,
     organizationId: auth.orgId,
     resolver,
     mfaService: container.resolve<MfaService>('mfaService'),
     mfaVerificationService: container.resolve<MfaVerificationService>('mfaVerificationService'),
-    mfaEnforcementService: container.resolve<MfaEnforcementService>('mfaEnforcementService'),
+    mfaEnforcementService,
     failureLimiter: createPortalMfaFailureLimiter(),
   }
 }

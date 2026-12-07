@@ -79,7 +79,11 @@ async function mapProviderRouteError(enrollment: PortalMfaEnrollmentContext, err
 }
 
 export async function POST(req: Request, routeContext: ProviderRouteContext) {
-  const enrollment = await resolvePortalMfaEnrollmentContext(req, { mutation: true, requireManageFeature: true })
+  const enrollment = await resolvePortalMfaEnrollmentContext(req, {
+    mutation: true,
+    requireManageFeature: true,
+    allowGraceEnrollment: true,
+  })
   if (enrollment instanceof NextResponse) return enrollment
   const { context } = enrollment
 
@@ -172,7 +176,11 @@ async function confirmForPendingEnrollment(
 }
 
 export async function PUT(req: Request, routeContext: ProviderRouteContext) {
-  const enrollment = await resolvePortalMfaEnrollmentContext(req, { mutation: true, requireManageFeature: true })
+  const enrollment = await resolvePortalMfaEnrollmentContext(req, {
+    mutation: true,
+    requireManageFeature: true,
+    allowGraceEnrollment: true,
+  })
   if (enrollment instanceof NextResponse) return enrollment
 
   const params = await routeContext.params

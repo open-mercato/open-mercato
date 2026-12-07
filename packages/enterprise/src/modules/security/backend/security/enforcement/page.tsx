@@ -57,6 +57,7 @@ export default function SecurityEnforcementPage() {
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [policies, setPolicies] = React.useState<EnforcementPolicyDto[]>([])
+  const [canManageBackoffice, setCanManageBackoffice] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const { runMutation, retryLastMutation } = useGuardedMutation<Record<string, unknown>>({
@@ -98,6 +99,26 @@ export default function SecurityEnforcementPage() {
     void loadPolicies()
   }, [loadPolicies])
 
+  React.useEffect(() => {
+    let cancelled = false
+    apiCall<{ granted?: string[] }>('/api/auth/feature-check', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ features: ['security.admin.manage', 'security.portal_mfa.manage'] }),
+    })
+      .then((res) => {
+        if (cancelled) return
+        const granted = Array.isArray(res.result?.granted) ? res.result.granted : []
+        if (granted.length > 0 && !granted.includes('security.admin.manage') && granted.includes('security.portal_mfa.manage')) {
+          setCanManageBackoffice(false)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const filteredPolicies = React.useMemo(() => {
     const normalizedSearch = search.trim().toLowerCase()
     const selectedAudience = typeof filterValues.audience === 'string' ? filterValues.audience : ''
@@ -138,39 +159,45 @@ export default function SecurityEnforcementPage() {
     return filteredPolicies.slice(start, start + PAGE_SIZE)
   }, [filteredPolicies, page])
 
-  const filterDefs = React.useMemo<FilterDef[]>(() => [
-    {
-      id: 'audience',
-      label: t('security.admin.enforcement.list.audience', 'Audience'),
-      type: 'select',
-      options: [
-        { value: '', label: t('ui.filters.all', 'All') },
-        { value: 'backoffice', label: t('security.admin.enforcement.audience.backoffice', 'Backoffice users') },
-        { value: 'portal', label: t('security.admin.enforcement.audience.portal', 'Customer portal users') },
-      ],
-    },
-    {
-      id: 'scope',
-      label: t('security.admin.enforcement.list.scope', 'Scope'),
-      type: 'select',
-      options: [
-        { value: '', label: t('ui.filters.all', 'All') },
-        { value: 'platform', label: t('security.admin.enforcement.scope.platform', 'Platform') },
-        { value: 'tenant', label: t('security.admin.enforcement.scope.tenant', 'Tenant') },
-        { value: 'organisation', label: t('security.admin.enforcement.scope.organisation', 'Organisation') },
-      ],
-    },
-    {
-      id: 'status',
-      label: t('security.admin.enforcement.list.status', 'Status'),
-      type: 'select',
-      options: [
-        { value: '', label: t('ui.filters.all', 'All') },
-        { value: 'enforced', label: t('security.admin.enforcement.status.enforced', 'Enforced') },
-        { value: 'disabled', label: t('security.admin.enforcement.status.disabled', 'Disabled') },
-      ],
-    },
-  ], [t])
+  const filterDefs = React.useMemo<FilterDef[]>(() => {
+    const defs: FilterDef[] = []
+    if (canManageBackoffice) {
+      defs.push({
+        id: 'audience',
+        label: t('security.admin.enforcement.list.audience', 'Audience'),
+        type: 'select',
+        options: [
+          { value: '', label: t('ui.filters.all', 'All') },
+          { value: 'backoffice', label: t('security.admin.enforcement.audience.backoffice', 'Backoffice users') },
+          { value: 'portal', label: t('security.admin.enforcement.audience.portal', 'Customer portal users') },
+        ],
+      })
+    }
+    defs.push(
+      {
+        id: 'scope',
+        label: t('security.admin.enforcement.list.scope', 'Scope'),
+        type: 'select',
+        options: [
+          { value: '', label: t('ui.filters.all', 'All') },
+          { value: 'platform', label: t('security.admin.enforcement.scope.platform', 'Platform') },
+          { value: 'tenant', label: t('security.admin.enforcement.scope.tenant', 'Tenant') },
+          { value: 'organisation', label: t('security.admin.enforcement.scope.organisation', 'Organisation') },
+        ],
+      },
+      {
+        id: 'status',
+        label: t('security.admin.enforcement.list.status', 'Status'),
+        type: 'select',
+        options: [
+          { value: '', label: t('ui.filters.all', 'All') },
+          { value: 'enforced', label: t('security.admin.enforcement.status.enforced', 'Enforced') },
+          { value: 'disabled', label: t('security.admin.enforcement.status.disabled', 'Disabled') },
+        ],
+      },
+    )
+    return defs
+  }, [canManageBackoffice, t])
 
   const columns = React.useMemo<ColumnDef<EnforcementPolicyDto>[]>(() => [
     {

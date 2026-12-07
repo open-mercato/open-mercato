@@ -218,4 +218,36 @@ describe('security enforcement [id] route', () => {
     expect(response.status).toBe(403)
     expect(commandExecute).not.toHaveBeenCalled()
   })
+
+  test.each(['PUT', 'DELETE'] as const)('%s returns 403 before loading the policy for users without any enforcement feature (no UUID oracle)', async (method) => {
+    const existingLookup = jest.fn(async () => ({
+      id: policyId,
+      audience: 'portal',
+      scope: EnforcementScope.TENANT,
+      tenantId: tenantA,
+      organizationId: null,
+    }))
+    const missingLookup = jest.fn(async () => null)
+
+    mockedResolveEnforcementContext.mockResolvedValueOnce(buildContext({
+      getPolicyById: existingLookup,
+      grantedFeatures: [],
+    }))
+    const existingRes = method === 'PUT'
+      ? await PUT(new Request(`https://example.test/api/security/enforcement/${policyId}`, { method, body: JSON.stringify({ isEnforced: false }) }), params())
+      : await DELETE(new Request(`https://example.test/api/security/enforcement/${policyId}`, { method }), params())
+
+    mockedResolveEnforcementContext.mockResolvedValueOnce(buildContext({
+      getPolicyById: missingLookup,
+      grantedFeatures: [],
+    }))
+    const missingRes = method === 'PUT'
+      ? await PUT(new Request(`https://example.test/api/security/enforcement/${policyId}`, { method, body: JSON.stringify({ isEnforced: false }) }), params())
+      : await DELETE(new Request(`https://example.test/api/security/enforcement/${policyId}`, { method }), params())
+
+    expect(existingRes.status).toBe(403)
+    expect(missingRes.status).toBe(403)
+    expect(existingLookup).not.toHaveBeenCalled()
+    expect(missingLookup).not.toHaveBeenCalled()
+  })
 })

@@ -2,13 +2,18 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../openapi'
 import { mapMfaError } from '../../../mfa/_shared'
-import { listPortalActiveMethods, resolvePortalMfaCustomerContext } from '../_shared'
+import {
+  PORTAL_MFA_MANAGE_FEATURE,
+  listPortalActiveMethods,
+  resolvePortalMfaCustomerContext,
+} from '../_shared'
 
 const statusResponseSchema = z.object({
   enrolled: z.boolean(),
   enforced: z.boolean(),
   deadline: z.string().nullable(),
   compliant: z.boolean(),
+  canManage: z.boolean(),
 })
 
 export const metadata = {
@@ -20,18 +25,27 @@ export async function GET(req: Request) {
   if (context instanceof NextResponse) return context
 
   try {
-    const [methods, compliance] = await Promise.all([
+    const rbacService = context.resolver.getRbacService()
+    const [methods, compliance, canManage] = await Promise.all([
       listPortalActiveMethods(context),
       context.mfaEnforcementService.checkPrincipalCompliance(context.principal, {
         tenantId: context.tenantId,
         organizationId: context.organizationId,
       }),
+      rbacService
+        ? rbacService.userHasAllFeatures(
+            context.auth.sub,
+            [PORTAL_MFA_MANAGE_FEATURE],
+            { tenantId: context.tenantId, organizationId: context.organizationId },
+          )
+        : Promise.resolve(false),
     ])
     return NextResponse.json({
       enrolled: methods.length > 0,
       enforced: compliance.enforced,
       deadline: compliance.deadline ? new Date(compliance.deadline).toISOString() : null,
       compliant: compliance.compliant,
+      canManage,
     })
   } catch (error) {
     return await mapMfaError(error)

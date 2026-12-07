@@ -31,6 +31,7 @@ export type PortalMfaStatus = {
   enforced: boolean
   deadline: string | null
   compliant: boolean
+  canManage?: boolean
 }
 
 export type PortalMfaMethod = {
@@ -108,7 +109,7 @@ export function readAttemptsRemaining(error: unknown): number | null {
 }
 
 export function isPortalMfaGraceActive(status: PortalMfaStatus | null, now: number = Date.now()): boolean {
-  if (!status || !status.enforced || status.enrolled || !status.deadline) return false
+  if (!status || !status.enforced || status.compliant || !status.deadline) return false
   const deadline = new Date(status.deadline).getTime()
   return Number.isFinite(deadline) && deadline > now
 }

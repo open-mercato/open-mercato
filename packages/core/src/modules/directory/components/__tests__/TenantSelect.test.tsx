@@ -155,6 +155,24 @@ describe('TenantSelect', () => {
     })
   })
 
+  it('falls back to organization switcher tenantId when tenants array is empty for non-superadmins and auto-selects when autoSelectSingle is set', async () => {
+    const onChange = jest.fn()
+    ;(readApiResultOrThrow as jest.Mock)
+      .mockRejectedValueOnce(new Error('403 Forbidden'))
+      .mockResolvedValueOnce({
+        tenantId: 't-own',
+        tenants: [],
+        isSuperAdmin: false,
+      })
+
+    renderWithProviders(<TenantSelect includeEmptyOption autoSelectSingle value={null} onChange={onChange} />, { dict })
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: 't-own' })).toBeInTheDocument()
+      expect(onChange).toHaveBeenCalledWith('t-own')
+    })
+  })
+
   it('shows an error option when both fetch attempts fail', async () => {
     ;(readApiResultOrThrow as jest.Mock)
       .mockRejectedValueOnce(new Error('directory down'))

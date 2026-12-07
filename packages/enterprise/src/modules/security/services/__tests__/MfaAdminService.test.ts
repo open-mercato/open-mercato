@@ -363,6 +363,8 @@ describe('MfaAdminService', () => {
         enrolled: true,
         methodCount: 1,
         compliant: true,
+        enforced: true,
+        deadline: null,
         lastLoginAt: new Date('2026-03-08T09:15:00.000Z'),
       },
       {
@@ -371,6 +373,8 @@ describe('MfaAdminService', () => {
         enrolled: false,
         methodCount: 0,
         compliant: false,
+        enforced: true,
+        deadline: null,
       },
     ])
   })
@@ -597,6 +601,20 @@ describe('MfaAdminService', () => {
         }),
         { expiresAt: expect.any(Date) },
       )
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          userId: 'shared-id',
+          principalType: 'customer_user',
+          tenantId: 'tenant-1',
+        },
+        expect.objectContaining({
+          attempts: 0,
+          lockedUntil: null,
+          resetAt: expect.any(Date),
+          updatedAt: expect.any(Date),
+        }),
+      )
       expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.reset', expect.objectContaining({
         adminId: 'admin-1',
         targetUserId: 'shared-id',
@@ -620,8 +638,8 @@ describe('MfaAdminService', () => {
       expect(em.nativeUpdate).not.toHaveBeenCalled()
     })
 
-    test('resetUserMfa leaves a customer principal sharing the id untouched', async () => {
-      const { service, methods, recoveryCodes } = createContext()
+    test('resetUserMfa leaves a customer principal sharing the id untouched and clears staff verification lockout', async () => {
+      const { service, em, methods, recoveryCodes } = createContext()
       seedSharedIdFactors(methods, recoveryCodes)
       for (const method of methods) method.userId = 'user-1'
       for (const code of recoveryCodes) code.userId = 'user-1'
@@ -630,6 +648,18 @@ describe('MfaAdminService', () => {
 
       expect(methods.find((method) => method.id === 'customer-method')?.isActive).toBe(true)
       expect(methods.find((method) => method.id === 'user-method')?.isActive).toBe(false)
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          userId: 'user-1',
+          principalType: 'user',
+          tenantId: 'tenant-1',
+        }),
+        expect.objectContaining({
+          attempts: 0,
+          lockedUntil: null,
+        }),
+      )
       expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.reset', expect.objectContaining({
         principalType: 'user',
         methodCount: 1,

@@ -9,7 +9,11 @@ export const metadata = {
 }
 
 export async function POST(req: Request) {
-  const context = await resolvePortalMfaCustomerContext(req, { mutation: true, requireManageFeature: true })
+  const context = await resolvePortalMfaCustomerContext(req, {
+    mutation: true,
+    requireManageFeature: true,
+    allowGraceEnrollment: true,
+  })
   if (context instanceof NextResponse) return context
 
   try {

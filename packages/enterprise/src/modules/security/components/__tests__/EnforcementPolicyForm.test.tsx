@@ -64,3 +64,27 @@ test.each([403, 500])('editing a deadline preserves the saved restriction after 
     enforcementDeadline: '2027-01-01T10:00',
   }))
 })
+
+test('defaults audience to portal and loads portal methods when restricted to portal-only audience', async () => {
+  jest.mocked(apiCall).mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    result: { audience: 'portal', methods: [{ type: 'totp', label: 'Authenticator app' }] },
+  } as Awaited<ReturnType<typeof apiCall>>)
+  const onSubmit = jest.fn()
+  render(
+    <I18nProvider locale="en" dict={{}}>
+      <EnforcementPolicyForm
+        allowedAudiences={['portal']}
+        submitting={false}
+        backHref="/backend/security/enforcement"
+        onCancel={jest.fn()}
+        onSubmit={onSubmit}
+      />
+    </I18nProvider>,
+  )
+
+  await waitFor(() => expect(apiCall).toHaveBeenCalledWith('/api/security/enforcement/methods?audience=portal'))
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ audience: 'portal' }))
+})

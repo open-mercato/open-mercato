@@ -102,6 +102,44 @@ describe('portal user MFA section widget', () => {
     expect(screen.getByText('No verification methods enrolled.')).toBeInTheDocument()
   })
 
+  it('shows Pending instead of Overdue when unenrolled inside an active grace period', async () => {
+    mockApiCall.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: {
+        enrolled: false,
+        methods: [],
+        recoveryCodesRemaining: 0,
+        enforced: true,
+        compliant: false,
+        deadline: '2999-12-01T00:00:00.000Z',
+      },
+    })
+    renderWidget()
+
+    expect(await screen.findByText('Pending')).toBeInTheDocument()
+    expect(screen.queryByText('Overdue')).not.toBeInTheDocument()
+  })
+
+  it('shows Overdue when unenrolled after the enforcement deadline has expired', async () => {
+    mockApiCall.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: {
+        enrolled: false,
+        methods: [],
+        recoveryCodesRemaining: 0,
+        enforced: true,
+        compliant: false,
+        deadline: '2000-01-01T00:00:00.000Z',
+      },
+    })
+    renderWidget()
+
+    expect(await screen.findByText('Overdue')).toBeInTheDocument()
+    expect(screen.queryByText('Pending')).not.toBeInTheDocument()
+  })
+
   it('renders an error message when the status cannot be loaded', async () => {
     mockApiCall.mockResolvedValueOnce({ ok: false, status: 404, result: null })
     renderWidget()

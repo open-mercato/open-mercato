@@ -214,6 +214,10 @@ export async function deletePortalMfaRows(customerUserId: string | null): Promis
   if (!customerUserId) return
   await withClient(async (client) => {
     await client.query(
+      "delete from mfa_verification_states where user_id = $1 and principal_type = 'customer_user'",
+      [customerUserId],
+    )
+    await client.query(
       "delete from mfa_recovery_codes where user_id = $1 and principal_type = 'customer_user'",
       [customerUserId],
     )
@@ -231,6 +235,7 @@ export async function deletePortalMfaRows(customerUserId: string | null): Promis
 export async function deleteStaffMfaRows(userId: string | null): Promise<void> {
   if (!userId) return
   await withClient(async (client) => {
+    await client.query("delete from mfa_verification_states where user_id = $1 and principal_type = 'user'", [userId])
     await client.query("delete from mfa_recovery_codes where user_id = $1 and principal_type = 'user'", [userId])
     await client.query("delete from mfa_challenges where user_id = $1 and principal_type = 'user'", [userId])
     await client.query("delete from user_mfa_methods where user_id = $1 and principal_type = 'user'", [userId])
@@ -480,6 +485,7 @@ export type PortalMfaStatusBody = {
   enforced?: boolean
   deadline?: string | null
   compliant?: boolean
+  canManage?: boolean
 }
 
 export type PortalPendingProvidersBody = {
@@ -593,8 +599,9 @@ export async function deleteCustomerRoleInOrganization(
 export async function createPortalMfaUserInOrganization(
   request: APIRequestContext,
   organization: DedicatedPortalOrganization,
+  features: string[] = [PORTAL_MFA_MANAGE_FEATURE],
 ): Promise<PortalMfaUserFixture> {
-  const roleId = await createCustomerRoleInOrganization(request, organization)
+  const roleId = await createCustomerRoleInOrganization(request, organization, features)
   try {
     const suffix = uniqueSuffix()
     const user: CustomerUserFixture = {

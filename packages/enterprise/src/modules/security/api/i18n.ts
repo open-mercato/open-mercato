@@ -95,6 +95,7 @@ const exactMessageMap = new Map<string, MessageDescriptor>([
   ['This sign-in attempt is no longer valid. Please sign in again.', { key: 'security.api.errors.portalMfaChallengeGone', fallback: 'This sign-in attempt is no longer valid. Please sign in again.' }],
   ['This MFA method is not allowed by the portal policy.', { key: 'security.api.errors.portalMfaMethodNotAllowed', fallback: 'This MFA method is not allowed by the portal policy.' }],
   ['Cannot remove the last MFA method while MFA is enforced.', { key: 'security.api.errors.lastMfaMethodEnforced', fallback: 'Cannot remove the last MFA method while MFA is enforced.' }],
+  ['At least one active MFA method is required to generate recovery codes.', { key: 'security.api.errors.activeMfaMethodRequiredForRecoveryCodes', fallback: 'At least one active MFA method is required to generate recovery codes.' }],
 ])
 
 const patternMessageMap: Array<{
@@ -131,6 +132,14 @@ const patternMessageMap: Array<{
       key: 'security.api.errors.mfaMethodByTypeNotFound',
       fallback: 'MFA method "{method}" was not found.',
       params: { method: match[1] ?? '' },
+    }),
+  },
+  {
+    pattern: /^Unsupported MFA method\(s\) for audience '(.+)': (.+)$/,
+    resolve: (match) => ({
+      key: 'security.api.errors.unsupportedAllowedMethodsForAudience',
+      fallback: 'Unsupported MFA method(s) for audience "{audience}": {methods}.',
+      params: { audience: match[1] ?? '', methods: match[2] ?? '' },
     }),
   },
 ]

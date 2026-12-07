@@ -8,6 +8,7 @@ import { mapMfaError, readJsonRecord } from '../../../../mfa/_shared'
 import {
   buildPortalCommandContext,
   enforcePortalReauth,
+  listPortalActiveMethods,
   resolvePortalMfaCustomerContext,
 } from '../../_shared'
 
@@ -31,6 +32,11 @@ export async function POST(req: Request) {
     const reauthError = await enforcePortalReauth(context, parsed.data.reauth, req)
     if (reauthError) return reauthError
 
+    const activeMethods = await listPortalActiveMethods(context)
+    if (activeMethods.length === 0) {
+      return securityApiError(409, 'At least one active MFA method is required to generate recovery codes.')
+    }
+
     const commandBus = context.container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute('security.mfa.recovery_codes.regenerate', {
       input: {},
@@ -47,7 +53,7 @@ export const openApi = buildSecurityOpenApi({
   methods: {
     POST: {
       summary: 'Regenerate portal MFA recovery codes',
-      description: 'Customer-authenticated. Requires portal.security.mfa.manage and `reauth` when the customer user has an active MFA method.',
+      description: 'Customer-authenticated. Requires portal.security.mfa.manage, at least one active MFA method, and `reauth`.',
       requestBody: {
         contentType: 'application/json',
         schema: portalMfaRegenerateRecoveryCodesRequestSchema,
@@ -58,6 +64,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 401, description: 'Customer authentication required', schema: securityErrorSchema },
         { status: 403, description: 'Cross-site request, missing feature, or re-authentication required/failed', schema: securityErrorSchema },
         { status: 404, description: 'Customer accounts module unavailable', schema: securityErrorSchema },
+        { status: 409, description: 'No active MFA method enrolled', schema: securityErrorSchema },
         { status: 429, description: 'Too many requests or failed re-authentication attempts', schema: securityErrorSchema },
       ],
     },

@@ -19,6 +19,7 @@ function readOrgSlug(context: unknown): string {
 export default function PortalMfaGraceNoticeWidget({ context }: InjectionWidgetComponentProps) {
   const orgSlug = readOrgSlug(context)
   const [deadline, setDeadline] = React.useState<string | null>(null)
+  const [canManage, setCanManage] = React.useState<boolean>(true)
 
   React.useEffect(() => {
     let cancelled = false
@@ -27,9 +28,13 @@ export default function PortalMfaGraceNoticeWidget({ context }: InjectionWidgetC
         if (cancelled) return
         const status = call.ok ? call.result : null
         setDeadline(isPortalMfaGraceActive(status) && status?.deadline ? status.deadline : null)
+        setCanManage(status?.canManage !== false)
       })
       .catch(() => {
-        if (!cancelled) setDeadline(null)
+        if (!cancelled) {
+          setDeadline(null)
+          setCanManage(true)
+        }
       })
     return () => {
       cancelled = true
@@ -37,5 +42,10 @@ export default function PortalMfaGraceNoticeWidget({ context }: InjectionWidgetC
   }, [])
 
   if (!deadline) return null
-  return <PortalMfaGraceNotice deadline={deadline} securityHref={orgSlug ? `/${orgSlug}/portal/security` : undefined} />
+  const securityHref = orgSlug
+    ? canManage
+      ? `/${orgSlug}/portal/security`
+      : `/${orgSlug}/portal/mfa/setup`
+    : undefined
+  return <PortalMfaGraceNotice deadline={deadline} securityHref={securityHref} />
 }

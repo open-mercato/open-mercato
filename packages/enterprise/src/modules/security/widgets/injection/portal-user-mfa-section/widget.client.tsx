@@ -40,6 +40,7 @@ type PortalUserMfaStatus = {
   recoveryCodesRemaining: number
   enforced: boolean
   compliant: boolean
+  deadline?: string | null
 }
 
 function readCustomerUserId(context: unknown): string {
@@ -259,7 +260,11 @@ function PortalUserMfaSection({ customerUserId }: { customerUserId: string }) {
             <div className="space-y-1">
               <p className="text-xs text-muted-foreground">{t('security.admin.portalMfa.fields.status', 'Status')}</p>
               {status.enrolled || status.enforced ? (
-                <MfaComplianceBadge enrolled={status.enrolled} compliant={status.compliant} />
+                <MfaComplianceBadge
+                  enrolled={status.enrolled}
+                  compliant={status.compliant}
+                  deadline={status.deadline}
+                />
               ) : (
                 <Badge variant="neutral">{t('security.admin.portalMfa.status.notEnrolled', 'Not enrolled')}</Badge>
               )}

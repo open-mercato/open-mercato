@@ -13,7 +13,10 @@ import {
   resolveEnforcementContext,
   type EnforcementRequestContext,
 } from '../_shared'
-import { assertEnforcementAudienceAccess } from '../_access'
+import {
+  canAccessEnforcementAudience,
+  resolveEnforcementAudienceAccess,
+} from '../_access'
 
 const paramsSchema = z.object({
   id: z.string().uuid(),
@@ -76,12 +79,18 @@ export async function PUT(req: Request, context: { params: Promise<{ id: string 
   }
 
   try {
+    const access = await resolveEnforcementAudienceAccess(requestContext)
+    if (!access.backoffice && !access.portal) {
+      return securityApiError(403, 'Forbidden')
+    }
     const policy = await requestContext.enforcementService.getPolicyById(params.data.id)
     if (!policy) {
       return securityApiError(404, 'Enforcement policy not found')
     }
     const policyAudience = policy.audience ?? EnforcementAudience.BACKOFFICE
-    await assertEnforcementAudienceAccess(requestContext, policyAudience)
+    if (!canAccessEnforcementAudience(access, policyAudience)) {
+      return securityApiError(403, 'Forbidden')
+    }
     if (parsedBody.data.audience !== undefined && parsedBody.data.audience !== policyAudience) {
       return securityApiError(400, ENFORCEMENT_AUDIENCE_IMMUTABLE_MESSAGE)
     }
@@ -112,11 +121,18 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
   }
 
   try {
+    const access = await resolveEnforcementAudienceAccess(requestContext)
+    if (!access.backoffice && !access.portal) {
+      return securityApiError(403, 'Forbidden')
+    }
     const policy = await requestContext.enforcementService.getPolicyById(params.data.id)
     if (!policy) {
       return securityApiError(404, 'Enforcement policy not found')
     }
-    await assertEnforcementAudienceAccess(requestContext, policy.audience ?? EnforcementAudience.BACKOFFICE)
+    const policyAudience = policy.audience ?? EnforcementAudience.BACKOFFICE
+    if (!canAccessEnforcementAudience(access, policyAudience)) {
+      return securityApiError(403, 'Forbidden')
+    }
     await assertActorOwnsEnforcementScope(requestContext, policy.scope, scopeIdFromPolicy(policy))
 
     const commandBus = requestContext.container.resolve<CommandBus>('commandBus')

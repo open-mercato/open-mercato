@@ -25,6 +25,7 @@ const statusResponseSchema = z.object({
   recoveryCodesRemaining: z.number().int().nonnegative(),
   enforced: z.boolean(),
   compliant: z.boolean(),
+  deadline: z.string().datetime().nullable(),
 })
 
 type PortalUserMfaStatusResponse = z.infer<typeof statusResponseSchema>
@@ -66,6 +67,7 @@ export async function GET(req: Request, routeContext: { params: Promise<{ id: st
       recoveryCodesRemaining,
       enforced: compliance.enforced,
       compliant: compliance.compliant,
+      deadline: compliance.deadline ? new Date(compliance.deadline).toISOString() : null,
     }
     return NextResponse.json(body)
   } catch (error) {

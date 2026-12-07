@@ -342,6 +342,16 @@ export class MfaService {
       throw new MfaServiceError('User not found', 404)
     }
 
+    const activeMethodCount = await this.em.count(UserMfaMethod, {
+      ...principalFilter(principal),
+      tenantId: user.tenantId,
+      isActive: true,
+      deletedAt: null,
+    })
+    if (activeMethodCount === 0) {
+      throw new MfaServiceError('At least one active MFA method is required to generate recovery codes.', 409)
+    }
+
     const existingCodes = await this.em.find(MfaRecoveryCode, {
       ...principalFilter(principal),
       isUsed: false,

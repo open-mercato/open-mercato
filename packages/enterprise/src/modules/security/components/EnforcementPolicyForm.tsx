@@ -27,6 +27,7 @@ export type EnforcementPolicyFormValue = {
 }
 type EnforcementPolicyFormProps = {
   value?: Partial<EnforcementPolicyFormValue> | null
+  allowedAudiences?: EnforcementAudience[]
   submitting: boolean
   onSubmit: (value: EnforcementPolicyFormValue) => Promise<void> | void
   onCancel: () => void
@@ -93,36 +94,48 @@ function useEnforcementMethodOptions(audience: EnforcementAudience): MethodOptio
   return options
 }
 
-function AudienceField({ value, setValue, disabled, autoFocus, labelId }: CrudCustomFieldRenderProps) {
-  const t = useT()
-  const audience = resolveAudience(value)
-  return (
-    <div className="space-y-2">
-      <select
-        className="w-full h-9 rounded border px-2 text-sm"
-        value={audience}
-        onChange={(event) => setValue(resolveAudience(event.target.value))}
-        autoFocus={autoFocus}
-        disabled={disabled}
-        aria-labelledby={labelId}
-        data-crud-focus-target=""
-        data-testid="enforcement-audience-select"
-      >
-        <option value="backoffice">{t('security.admin.enforcement.audience.backoffice', 'Backoffice users')}</option>
-        <option value="portal">{t('security.admin.enforcement.audience.portal', 'Customer portal users')}</option>
-      </select>
-      {audience === 'portal' ? (
-        <Alert status="warning" style="lighter" size="sm" data-testid="enforcement-portal-deadline-hint">
-          <AlertDescription>
-            {t(
-              'security.admin.enforcement.form.portalDeadlineHint',
-              'Set an enforcement deadline so customers can enrol at their own pace. Without a deadline, every customer without MFA must complete setup at their next sign-in.',
-            )}
-          </AlertDescription>
-        </Alert>
-      ) : null}
-    </div>
-  )
+function createAudienceField(allowedAudiences?: EnforcementAudience[]) {
+  const audiences: EnforcementAudience[] = allowedAudiences && allowedAudiences.length > 0
+    ? allowedAudiences
+    : ['backoffice', 'portal']
+
+  return function AudienceField({ value, setValue, disabled, autoFocus, labelId }: CrudCustomFieldRenderProps) {
+    const t = useT()
+    const resolved = resolveAudience(value)
+    const audience = audiences.includes(resolved) ? resolved : audiences[0]
+    const isSingleAudience = audiences.length === 1
+    return (
+      <div className="space-y-2">
+        <select
+          className="w-full h-9 rounded border px-2 text-sm"
+          value={audience}
+          onChange={(event) => setValue(resolveAudience(event.target.value))}
+          autoFocus={autoFocus}
+          disabled={disabled || isSingleAudience}
+          aria-labelledby={labelId}
+          data-crud-focus-target=""
+          data-testid="enforcement-audience-select"
+        >
+          {audiences.includes('backoffice') ? (
+            <option value="backoffice">{t('security.admin.enforcement.audience.backoffice', 'Backoffice users')}</option>
+          ) : null}
+          {audiences.includes('portal') ? (
+            <option value="portal">{t('security.admin.enforcement.audience.portal', 'Customer portal users')}</option>
+          ) : null}
+        </select>
+        {audience === 'portal' ? (
+          <Alert status="warning" style="lighter" size="sm" data-testid="enforcement-portal-deadline-hint">
+            <AlertDescription>
+              {t(
+                'security.admin.enforcement.form.portalDeadlineHint',
+                'Set an enforcement deadline so customers can enrol at their own pace. Without a deadline, every customer without MFA must complete setup at their next sign-in.',
+              )}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+      </div>
+    )
+  }
 }
 
 function toDatetimeLocal(value: string | null | undefined): string {
@@ -153,6 +166,7 @@ function ScopeTenantField({ value, setValue, values, disabled }: CrudCustomField
       onChange={(next) => setValue(next ?? '')}
       disabled={disabled}
       includeEmptyOption
+      autoSelectSingle
       emptyOptionLabel={t('security.admin.enforcement.form.tenantPlaceholder', 'Select tenant')}
       className="h-9 w-full rounded-md border bg-background px-3 text-sm"
     />
@@ -310,6 +324,7 @@ function AllowedMethodsField({ value, setValue, values, disabled }: CrudCustomFi
 
 export default function EnforcementPolicyForm({
   value,
+  allowedAudiences,
   backHref,
   submitting = false,
   onSubmit,
@@ -318,11 +333,19 @@ export default function EnforcementPolicyForm({
   const t = useT()
   const formId = 'security-enforcement-policy-form'
   const isEditing = Boolean(value?.id)
+  const effectiveAudiences = React.useMemo<EnforcementAudience[]>(
+    () => (allowedAudiences && allowedAudiences.length > 0 ? allowedAudiences : ['backoffice', 'portal']),
+    [allowedAudiences],
+  )
+  const defaultAudience: EnforcementAudience = React.useMemo(() => {
+    if (value?.audience) return resolveAudience(value.audience)
+    return effectiveAudiences.includes('backoffice') ? 'backoffice' : effectiveAudiences[0]
+  }, [effectiveAudiences, value?.audience])
 
   const initialValues = React.useMemo<EnforcementPolicyFormValue>(
     () => ({
       id: value?.id,
-      audience: resolveAudience(value?.audience),
+      audience: defaultAudience,
       scope: value?.scope === 'tenant' || value?.scope === 'organisation' ? value.scope : 'platform',
       tenantId: value?.tenantId ?? '',
       organizationId: value?.organizationId ?? '',
@@ -330,7 +353,7 @@ export default function EnforcementPolicyForm({
       enforcementDeadline: toDatetimeLocal(value?.enforcementDeadline),
       allowedMethods: Array.isArray(value?.allowedMethods) ? value.allowedMethods : [],
     }),
-    [value],
+    [defaultAudience, value],
   )
   const [selectedScope, setSelectedScope] = React.useState<EnforcementScope>(initialValues.scope)
 
@@ -381,6 +404,11 @@ export default function EnforcementPolicyForm({
 
   type EnforcementPolicyCrudValues = z.infer<typeof schema>
 
+  const audienceFieldComponent = React.useMemo(
+    () => createAudienceField(effectiveAudiences),
+    [effectiveAudiences],
+  )
+
   const fields = React.useMemo<CrudField[]>(
     () => {
       const baseFields: CrudField[] = [
@@ -389,8 +417,8 @@ export default function EnforcementPolicyForm({
           label: t('security.admin.enforcement.form.audience', 'Audience'),
           type: 'custom',
           required: true,
-          disabled: submitting || isEditing,
-          component: AudienceField,
+          disabled: submitting || isEditing || effectiveAudiences.length === 1,
+          component: audienceFieldComponent,
         },
         {
           id: 'scope',
@@ -469,7 +497,7 @@ export default function EnforcementPolicyForm({
 
       return baseFields
     },
-    [isEditing, selectedScope, submitting, t],
+    [audienceFieldComponent, effectiveAudiences.length, isEditing, selectedScope, submitting, t],
   )
 
   const handleSubmit = React.useCallback(

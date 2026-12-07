@@ -440,8 +440,27 @@ describe('MfaService', () => {
     expect(generateSpy).not.toHaveBeenCalled()
   })
 
-  test('generateRecoveryCodes rotates previous codes and returns new plaintext set', async () => {
+  test('generateRecoveryCodes rejects principals without any active MFA method', async () => {
     const { service, recoveryCodes } = createServiceContext()
+
+    await expect(service.generateRecoveryCodes('user-1')).rejects.toMatchObject({
+      statusCode: 409,
+    })
+    expect(recoveryCodes).toHaveLength(0)
+  })
+
+  test('generateRecoveryCodes rotates previous codes and returns new plaintext set', async () => {
+    const { service, methods, recoveryCodes } = createServiceContext()
+    methods.push({
+      id: 'method-1',
+      principalType: 'user',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      deletedAt: null,
+    })
     recoveryCodes.push({
       userId: 'user-1',
       codeHash: 'old-hash',
@@ -463,12 +482,22 @@ describe('MfaService', () => {
   })
 
   test('generateRecoveryCodes respects the configured recovery code count', async () => {
-    const { service, recoveryCodes } = createServiceContext({
+    const { service, methods, recoveryCodes } = createServiceContext({
       ...defaultSecurityModuleConfig,
       recoveryCodes: {
         ...defaultSecurityModuleConfig.recoveryCodes,
         count: 3,
       },
+    })
+    methods.push({
+      id: 'method-1',
+      principalType: 'user',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      deletedAt: null,
     })
 
     const plaintextCodes = await service.generateRecoveryCodes('user-1')
@@ -478,7 +507,17 @@ describe('MfaService', () => {
   })
 
   test('verifyRecoveryCode accepts normalized lowercase and hyphenated input', async () => {
-    const { service, recoveryCodes } = createServiceContext()
+    const { service, methods, recoveryCodes } = createServiceContext()
+    methods.push({
+      id: 'method-1',
+      principalType: 'user',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      deletedAt: null,
+    })
     const [firstCode] = await service.generateRecoveryCodes('user-1')
     expect(firstCode).toBeTruthy()
 
@@ -495,7 +534,17 @@ describe('MfaService', () => {
   })
 
   test('verifyRecoveryCode rejects a code consumed after the bcrypt comparison', async () => {
-    const { service, em } = createServiceContext()
+    const { service, em, methods } = createServiceContext()
+    methods.push({
+      id: 'method-1',
+      principalType: 'user',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      deletedAt: null,
+    })
     const [code] = await service.generateRecoveryCodes('user-1')
     mockedEmitSecurityEvent.mockClear()
     em.execute.mockResolvedValueOnce([])
@@ -510,7 +559,17 @@ describe('MfaService', () => {
   })
 
   test('claimRecoveryCode uses the given entity manager and leaves the event to the caller', async () => {
-    const { service, em } = createServiceContext()
+    const { service, em, methods } = createServiceContext()
+    methods.push({
+      id: 'method-1',
+      principalType: 'user',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      deletedAt: null,
+    })
     const [code] = await service.generateRecoveryCodes('user-1')
     mockedEmitSecurityEvent.mockClear()
     const transactionalEm = {
@@ -728,7 +787,17 @@ describe('MfaService', () => {
 
     test('recovery codes are generated and consumed per principal type', async () => {
       const resolver = createCustomerResolver()
-      const { service, recoveryCodes } = createServiceContext(defaultSecurityModuleConfig, resolver)
+      const { service, methods, recoveryCodes } = createServiceContext(defaultSecurityModuleConfig, resolver)
+      methods.push({
+        id: 'customer-method-1',
+        principalType: 'customer_user',
+        userId: 'customer-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        type: 'totp',
+        isActive: true,
+        deletedAt: null,
+      })
 
       const [code] = await service.generateRecoveryCodes(customerPrincipal)
 

@@ -11,14 +11,17 @@ import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { StepIndicator, type StepIndicatorStep } from '@open-mercato/ui/primitives/step-indicator'
+import PortalReauthDialog from './PortalReauthDialog'
 import PortalRecoveryCodes from './PortalRecoveryCodes'
 import PortalTotpSetupForm from './PortalTotpSetupForm'
 import {
+  PORTAL_MFA_PASSWORD_REQUIRED_CODE,
   PORTAL_PASSKEY_PROVIDER,
   PORTAL_SUPPORTED_PROVIDER_TYPES,
   PORTAL_TOTP_PROVIDER,
   confirmPortalMfaSetup,
   portalMfaPath,
+  readErrorCode,
   readErrorMessage,
   readErrorStatus,
   readTotpSetup,
@@ -28,6 +31,8 @@ import {
   type PortalMfaConfirmResult,
   type PortalMfaProvider,
   type PortalMfaProvidersResponse,
+  type PortalMfaReauth,
+  type PortalMfaStatus,
   type PortalTotpSetupData,
 } from './portalMfaClient'
 
@@ -41,9 +46,11 @@ type PendingChallengeResponse = {
 
 type SetupStep = 'choose' | 'setup' | 'codes'
 
+type SetupMode = 'pending' | 'grace'
+
 type LoadState =
   | { phase: 'loading' }
-  | { phase: 'ready'; providers: PortalMfaProvider[] }
+  | { phase: 'ready'; mode: SetupMode; providers: PortalMfaProvider[]; enrolled: boolean }
   | { phase: 'expired' }
   | { phase: 'error' }
 
@@ -70,20 +77,11 @@ export default function PortalMfaSetupPage({ orgSlug }: PortalMfaSetupPageProps)
   const [recoveryCodes, setRecoveryCodes] = React.useState<string[]>([])
   const [redirect, setRedirect] = React.useState(dashboardPath)
   const [acknowledged, setAcknowledged] = React.useState(false)
+  const [pendingReauthProvider, setPendingReauthProvider] = React.useState<string | null>(null)
 
   React.useEffect(() => {
     let cancelled = false
-    const load = async () => {
-      const challenge = await apiCall<PendingChallengeResponse>(portalMfaPath('challenge'))
-      if (cancelled) return
-      if (!challenge.ok || !challenge.result) {
-        setLoadState(EXPIRED_STATUSES.has(challenge.status) ? { phase: 'expired' } : { phase: 'error' })
-        return
-      }
-      if (challenge.result.step !== 'enroll') {
-        replaceWithPageReload(`/${orgSlug}/portal/mfa/challenge`)
-        return
-      }
+    const loadProviders = async (mode: SetupMode, enrolled: boolean) => {
       const providers = await apiCall<PortalMfaProvidersResponse>(portalMfaPath('providers'))
       if (cancelled) return
       if (!providers.ok || !providers.result) {
@@ -92,7 +90,34 @@ export default function PortalMfaSetupPage({ orgSlug }: PortalMfaSetupPageProps)
       }
       const supported = (providers.result.providers ?? [])
         .filter((provider) => PORTAL_SUPPORTED_PROVIDER_TYPES.includes(provider.type))
-      setLoadState({ phase: 'ready', providers: supported })
+      setLoadState({ phase: 'ready', mode, providers: supported, enrolled })
+    }
+    const load = async () => {
+      const challenge = await apiCall<PendingChallengeResponse>(portalMfaPath('challenge'))
+      if (cancelled) return
+      if (challenge.ok && challenge.result) {
+        if (challenge.result.step !== 'enroll') {
+          replaceWithPageReload(`/${orgSlug}/portal/mfa/challenge`)
+          return
+        }
+        await loadProviders('pending', false)
+        return
+      }
+      if (challenge.status === 401) {
+        const status = await apiCall<PortalMfaStatus>(portalMfaPath('status'))
+        if (cancelled) return
+        if (status.ok && status.result) {
+          if (status.result.enforced && !status.result.compliant) {
+            await loadProviders('grace', status.result.enrolled)
+            return
+          }
+          if (status.result.compliant) {
+            replaceWithPageReload(dashboardPath)
+            return
+          }
+        }
+      }
+      setLoadState(EXPIRED_STATUSES.has(challenge.status) ? { phase: 'expired' } : { phase: 'error' })
     }
     load().catch(() => {
       if (!cancelled) setLoadState({ phase: 'error' })
@@ -100,7 +125,7 @@ export default function PortalMfaSetupPage({ orgSlug }: PortalMfaSetupPageProps)
     return () => {
       cancelled = true
     }
-  }, [orgSlug])
+  }, [dashboardPath, orgSlug])
 
   const failureMessage = React.useCallback((failure: unknown, fallback: string): string => {
     const status = readErrorStatus(failure)
@@ -123,11 +148,19 @@ export default function PortalMfaSetupPage({ orgSlug }: PortalMfaSetupPageProps)
     setStep('codes')
   }, [dashboardPath, orgSlug])
 
-  const chooseTotp = React.useCallback(async () => {
+  const isGraceMode = loadState.phase === 'ready' && loadState.mode === 'grace'
+  const isGraceEnrolled = loadState.phase === 'ready' && loadState.mode === 'grace' && loadState.enrolled
+
+  const chooseTotp = React.useCallback(async (reauth?: PortalMfaReauth) => {
+    if (isGraceMode && !reauth) {
+      setError(null)
+      setPendingReauthProvider(PORTAL_TOTP_PROVIDER)
+      return
+    }
     setWorking(true)
     setError(null)
     try {
-      const start = await startPortalMfaSetup(PORTAL_TOTP_PROVIDER)
+      const start = await startPortalMfaSetup(PORTAL_TOTP_PROVIDER, reauth ? { reauth } : {})
       setTotpSetup(readTotpSetup(start))
       setProviderType(PORTAL_TOTP_PROVIDER)
       setStep('setup')
@@ -136,7 +169,7 @@ export default function PortalMfaSetupPage({ orgSlug }: PortalMfaSetupPageProps)
     } finally {
       setWorking(false)
     }
-  }, [failureMessage, t])
+  }, [failureMessage, isGraceMode, t])
 
   const choosePasskey = React.useCallback(() => {
     setProviderType(PORTAL_PASSKEY_PROVIDER)
@@ -157,17 +190,46 @@ export default function PortalMfaSetupPage({ orgSlug }: PortalMfaSetupPageProps)
     }
   }, [completeEnrollment, failureMessage, t, totpSetup])
 
-  const registerPasskey = React.useCallback(async () => {
+  const registerPasskey = React.useCallback(async (reauth?: PortalMfaReauth) => {
+    if (isGraceMode && !reauth) {
+      setError(null)
+      setPendingReauthProvider(PORTAL_PASSKEY_PROVIDER)
+      return
+    }
     setWorking(true)
     setError(null)
     try {
-      completeEnrollment(await registerPortalPasskey())
+      completeEnrollment(await registerPortalPasskey(reauth))
     } catch (failure) {
       setError(failureMessage(failure, t('security.portal.passkey.error', 'Passkey registration failed. Please try again.')))
     } finally {
       setWorking(false)
     }
-  }, [completeEnrollment, failureMessage, t])
+  }, [completeEnrollment, failureMessage, isGraceMode, t])
+
+  const submitGraceReauth = React.useCallback(async (reauth: PortalMfaReauth): Promise<string | null> => {
+    if (!pendingReauthProvider) return null
+    try {
+      if (pendingReauthProvider === PORTAL_TOTP_PROVIDER) {
+        const start = await startPortalMfaSetup(PORTAL_TOTP_PROVIDER, { reauth })
+        setTotpSetup(readTotpSetup(start))
+        setProviderType(PORTAL_TOTP_PROVIDER)
+        setStep('setup')
+      } else {
+        completeEnrollment(await registerPortalPasskey(reauth))
+      }
+      setPendingReauthProvider(null)
+      return null
+    } catch (failure) {
+      if (readErrorCode(failure) === PORTAL_MFA_PASSWORD_REQUIRED_CODE) {
+        return t('security.portal.reauth.passwordRequired', 'Set a password for your account before adding a sign-in method.')
+      }
+      const status = readErrorStatus(failure)
+      if (status === 403) return t('security.portal.reauth.failed', 'We could not verify it is you. Please try again.')
+      if (status === 429) return t('security.portal.challenge.tooManyAttempts', 'Too many failed attempts. Try again later.')
+      return failureMessage(failure, t('security.portal.setup.startError', 'Could not start the setup. Please try again.'))
+    }
+  }, [completeEnrollment, failureMessage, pendingReauthProvider, t])
 
   const backToChoice = React.useCallback(() => {
     setStep('choose')
@@ -296,10 +358,26 @@ export default function PortalMfaSetupPage({ orgSlug }: PortalMfaSetupPageProps)
       ) : null}
 
       {step !== 'codes' ? (
-        <Link href={loginPath} className="self-center text-sm text-muted-foreground underline underline-offset-4 hover:opacity-80">
-          {t('security.portal.actions.backToSignIn', 'Back to sign in')}
+        <Link
+          href={isGraceMode ? dashboardPath : loginPath}
+          className="self-center text-sm text-muted-foreground underline underline-offset-4 hover:opacity-80"
+        >
+          {isGraceMode
+            ? t('security.portal.actions.backToDashboard', 'Back to dashboard')
+            : t('security.portal.actions.backToSignIn', 'Back to sign in')}
         </Link>
       ) : null}
+
+      <PortalReauthDialog
+        open={pendingReauthProvider !== null}
+        description={isGraceEnrolled
+          ? t('security.portal.reauth.addDescription', 'Confirm it is you to add another verification method.')
+          : t('security.portal.reauth.addFirstDescription', 'Enter your current password to add your first verification method.')}
+        allowTotp={isGraceEnrolled}
+        allowPasskey={isGraceEnrolled}
+        onSubmit={submitGraceReauth}
+        onClose={() => setPendingReauthProvider(null)}
+      />
     </div>
   )
 }
