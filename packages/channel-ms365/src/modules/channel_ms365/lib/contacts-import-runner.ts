@@ -208,7 +208,7 @@ export type ContactsImportAccess =
       withClient<T>(operation: (client: GraphContactsClient) => Promise<T>): Promise<T>
       /**
        * Per-item re-check before the Graph read: the row's channel is still
-       * connected, the per-user credentials still belong to its mailbox, and
+       * connected, its own credentials row still holds its mailbox's token, and
        * the token is refreshed when it is inside its refresh window.
        */
       prepareItem(): Promise<ContactsImportItemAccessCheck>

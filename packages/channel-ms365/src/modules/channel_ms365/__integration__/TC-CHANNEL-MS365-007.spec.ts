@@ -131,9 +131,11 @@ test.describe('TC-CHANNEL-MS365-007: contacts import status and access gates', (
         contacts: [contact],
         mailbox: sandboxMailbox(box, twoMailboxes, 'later'),
       })
-      await expectGate(twoMailboxes, null)
+      const bothConnected = await expectGate(twoMailboxes, null)
+      expect(bothConnected.channel?.email).toBe(sandboxMailbox(box, twoMailboxes, 'later'))
       await disconnectChannel(box, twoMailboxes, laterChannel)
-      await expectGate(twoMailboxes, 'reauth_required')
+      const olderOnly = await expectGate(twoMailboxes, null)
+      expect(olderOnly.channel?.email).toBe(sandboxMailbox(box, twoMailboxes, 'older'))
 
       const clientConfigOnly = await newImporter('client-config-only')
       await connectContactsChannel(box, clientConfigOnly, { contacts: [], withoutUserCredentials: true })

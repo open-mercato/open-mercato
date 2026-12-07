@@ -226,7 +226,7 @@ describe('resolveContactsAccess gates', () => {
     expect(flagged.refreshCredentials).not.toHaveBeenCalled()
   })
 
-  it('reauth_required when the stored token belongs to a mailbox that is no longer connected', async () => {
+  it('reauth_required when the channel credentials row (a legacy shared row) holds the token of another mailbox', async () => {
     const kept = channel({ id: 'kept', externalIdentifier: 'alice@contoso.com' })
     const { deps, refreshCredentials, createClient } = buildDeps({
       channels: [kept],
