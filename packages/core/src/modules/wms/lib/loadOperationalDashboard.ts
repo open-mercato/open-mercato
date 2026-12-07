@@ -584,6 +584,8 @@ async function loadPastDueLotCount(
     from wms_inventory_lots l
     join wms_inventory_balances b
       on b.lot_id = l.id
+     and b.organization_id = l.organization_id
+     and b.tenant_id = l.tenant_id
      and b.deleted_at is null
      and (
        coalesce(b.quantity_on_hand, 0)
@@ -667,6 +669,8 @@ async function loadPastDueDailyCounts(
      and l.expires_at < bucket.day
      join wms_inventory_balances b
        on b.lot_id = l.id
+      and b.organization_id = l.organization_id
+      and b.tenant_id = l.tenant_id
       and b.deleted_at is null
       and (
         coalesce(b.quantity_on_hand, 0)
