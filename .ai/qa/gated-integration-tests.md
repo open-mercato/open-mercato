@@ -1,11 +1,11 @@
-# Gated AI Integration Tests
+# Gated Integration Tests
 
-Some AI integration specs run only when the app under test has a provider key or was started in a
-non-default mode. Without that, they **skip**, and a skipped spec passes silently. CI provides
-none of these settings except `OM_ENABLE_ENTERPRISE_MODULES_AGENTS`, so these specs protect
-nothing unless someone runs them locally. The exception is the MS365 contacts rows whose Needs
-column says CI or the ephemeral runner provides the setting (the test seam, managed workers and
-encryption): CI covers those, and the rows matter only for an app you start yourself.
+Some integration specs require a provider key, a non-default app mode, or a disposable identity
+provider. Standard CI enables the enterprise agents module, while the other prerequisites below
+require an explicit test run. Check the report for skipped cases.
+The MS365 contacts rows whose Needs column says CI or the ephemeral runner provides the setting
+(the test seam, managed workers and encryption) are covered by CI; those rows matter only for an
+app you start yourself.
 
 **When you change a path in the "Run when you change" column, run that group locally before you
 push and report the pass/skip counts in the PR.** A run where the specs skipped does not count as
@@ -48,6 +48,7 @@ Check the Playwright report for `skipped`. Each spec states its skip reason, for
 | MS365 contacts import without workers | App and Playwright process both with `AUTO_SPAWN_WORKERS=false` (the ephemeral runner defaults to `true`) and `OM_ENABLE_TEST_CHANNEL_SEEDING=true` (the drained worker runs with the Playwright process environment and reads the seam there); the specs drain `channel-ms365-contacts-import` themselves | `channel_ms365` TC-CHANNEL-MS365-010 (permission_revoked case), TC-CHANNEL-MS365-012 (queued import case) | `channel_ms365/workers/contacts-import.ts`, `channel_ms365/lib/contacts-import-runner.ts`, `channel_ms365/api/contacts/imports/**`, the contacts import page |
 | MS365 contacts import with managed workers | `AUTO_SPAWN_WORKERS` unset or `true` in the app and the Playwright process (the ephemeral runner default) | `channel_ms365` TC-CHANNEL-MS365-010 (cross-user in-worker purge case) | `channel_ms365/lib/contact-import-{reconciliation,store}.ts`, `channel_ms365/workers/contacts-import.ts` |
 | MS365 contacts import encryption | `TENANT_DATA_ENCRYPTION` on (the default) in the app and the Playwright process. The spec seeds an organization-scoped `channel_ms365:ms365_contact_import` map for its sandbox organization and removes it in teardown. With encryption off the case passes and only records an `encryption` annotation, so check the report | `channel_ms365` TC-CHANNEL-MS365-009 | `channel_ms365/encryption.ts`, `channel_ms365/lib/contact-import-store.ts` |
+| Real OIDC, MFA and SCIM sign-in | Run `bash packages/enterprise/src/modules/sso/__integration__/helpers/run-keycloak-tests.sh` from the repository root. In a fresh checkout, run `yarn install`, `yarn build:packages`, `yarn generate`, then `yarn build:packages` before the launcher. Requires Docker, OpenSSL, curl, Chromium and NSS `certutil`. The launcher starts a loopback HTTPS Keycloak with temporary CA trust and a fresh ephemeral app. | `sso` TC-SSO-UI-002 | OIDC callback and assurance, staff MFA verification, SCIM deactivation, configured staff autologin |
 
 The exact variables for each spec are in its header comment. Read it when this table and the spec
 disagree, then fix the table.

@@ -80,8 +80,10 @@ const logger = createLogger('channel_gmail')
  *     `buildOAuthAuthorizeUrl` + `exchangeOAuthCode` + `refreshCredentials`.
  *
  * Sync model:
- *   - First poll on a fresh channel reads `gmail.users.getProfile.historyId`
- *     and persists it; no message fetch is done on the bootstrap call (the
+ *   - Connect reads `gmail.users.getProfile.historyId` and returns it as the
+ *     initial cursor, so mail received after the connect is ingested.
+ *   - A poll on a channel with no cursor reads the current `historyId` and
+ *     persists it; no message fetch is done on that bootstrap call (the
  *     existing inbox is intentionally not back-filled, matching the spec).
  *   - Subsequent polls call `gmail.users.history.list?startHistoryId=…` and
  *     fetch each `messagesAdded` entry's RAW payload.
@@ -169,7 +171,9 @@ const CONNECT_PROFILE_LOOKUP_OPTIONS = { maxRetries: 1, timeoutMs: 10_000 } as c
  * the display name; `users.getProfile` is the fallback when userinfo fails or
  * returns no email (custom scopes without `userinfo.email`).
  */
-async function resolveConnectedMailbox(accessToken: string): Promise<{ email: string; name?: string }> {
+async function resolveConnectedMailbox(
+  accessToken: string,
+): Promise<{ email: string; name?: string; historyId?: string }> {
   let name: string | undefined
   try {
     const userInfo = await getGoogleOAuthClient().fetchUserInfo(accessToken)
@@ -190,7 +194,29 @@ async function resolveConnectedMailbox(accessToken: string): Promise<{ email: st
   if (!profile.emailAddress) {
     throw new Error('[internal] Gmail connect could not resolve the mailbox address')
   }
-  return { email: profile.emailAddress, name }
+  return { email: profile.emailAddress, name, historyId: profile.historyId }
+}
+
+/**
+ * Reads the mailbox cursor at connect time. Best-effort: on failure the connect
+ * still succeeds and the first fetch bootstraps the cursor instead.
+ */
+async function readConnectHistoryId(accessToken: string): Promise<string | undefined> {
+  try {
+    const profile = await getGmailApiClient().getProfile({ accessToken }, CONNECT_PROFILE_LOOKUP_OPTIONS)
+    return profile.historyId
+  } catch (error) {
+    logger.warn('could not read the Gmail history cursor during connect', { err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'channel_gmail',
+        code: 'channel_gmail.connect_history_id_failed',
+      })
+    } catch (telemetryError) {
+      logger.warn('could not report a connect history cursor failure to telemetry', { err: telemetryError })
+    }
+    return undefined
+  }
 }
 
 class GmailChannelAdapter implements ChannelAdapter {
@@ -318,7 +344,9 @@ class GmailChannelAdapter implements ChannelAdapter {
       redirectUri: input.redirectUri,
       code: input.code,
     })
-    const { email, name } = await resolveConnectedMailbox(token.access_token)
+    const mailbox = await resolveConnectedMailbox(token.access_token)
+    const { email, name } = mailbox
+    const historyId = mailbox.historyId ?? (await readConnectHistoryId(token.access_token))
     const expiresAt = tokenResponseToExpiresAt(token)
     const credentials: GmailUserCredentials = {
       accessToken: token.access_token,
@@ -332,6 +360,7 @@ class GmailChannelAdapter implements ChannelAdapter {
       externalIdentifier: email,
       displayName: name ?? email,
       expiresAt,
+      ...(historyId ? { initialChannelState: { historyId } } : {}),
     }
   }
 

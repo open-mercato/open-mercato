@@ -749,6 +749,7 @@ export class StepInstance {
    * lasted 2^31 ms (~24.86 days) or longer, which a Postgres `integer` cannot
    * hold. Derive the duration from `exitedAt - enteredAt` instead; the column
    * is scheduled for removal no earlier than 0.11.0 (see UPGRADE_NOTES.md).
+   * earliest-removal=0.11.0
    */
   @Property({ name: 'execution_time_ms', type: 'integer', nullable: true })
   executionTimeMs?: number | null
