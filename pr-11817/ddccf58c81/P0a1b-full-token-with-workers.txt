@@ -1,0 +1,17 @@
+# P0-a (1b) same as (1) but AUTO_SPAWN_WORKERS=true (web server + auto-spawned queue workers in one log). Boot 2026-12-07T07:05:47Z
+## processes in the server process group
+  PID COMMAND
+89599 node <local> mercato server start
+89604 <local> ./scripts/mercato-cli.mjs server start
+89658 next-server (v16.4.5)    
+89659 <local> <home>/Programming/open-mercato-folder/open-mercato/.ai/cezar/wor
+## KMS mode / capability lines (ISO time, pid)
+2026-12-07T07:05:53.538Z INFO pid=89658 {"name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+2026-12-07T07:05:55.583Z INFO pid=89659 {"name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+2026-12-07T07:05:55.736Z INFO pid=89659 {"name":"shared","component":"kms","tenantId":"1ec3d7cd-c693-4ff5-8090-118a175640c2","path":"secret/data/tenant_key_1ec3d7cd-c693-4ff5-8090-118a175640c2","msg":"Stored tenant DEK in Vault"}
+2026-12-07T07:05:55.808Z INFO pid=89659 {"name":"shared","component":"kms","tenantId":"3a3a3cb7-096e-4c41-a949-cde177a46246","path":"secret/data/tenant_key_3a3a3cb7-096e-4c41-a949-cde177a46246","msg":"Stored tenant DEK in Vault"}
+2026-12-07T07:05:57.060Z INFO pid=89658 {"name":"shared","component":"kms","snapshot":"boot-time snapshot; not re-checked while the process runs","msg":"Vault capability check passed: the token can read and create tenant keys under VAULT_KV_PATH"}
+## 'Vault capability check' lines: 1; 'Tenant data encryption: KMS mode' banners: 2
+## Vault audit capabilities-self since boot
+2026-12-07T07:05:57.054764676Z token-omapp read auth/token/lookup-self
+2026-12-07T07:05:57.057995676Z token-omapp update sys/capabilities-self
