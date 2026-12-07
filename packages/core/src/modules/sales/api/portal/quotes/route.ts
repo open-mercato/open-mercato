@@ -2,13 +2,12 @@ import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { SalesQuote } from '../../../data/entities'
 import { portalQuoteListQuerySchema } from '../../../data/validators'
 import { buildPortalQuoteFilter } from '../../../lib/portalQuoteVisibility'
-import { quoteViewCrudErrorJson, quoteViewError, quoteViewJson } from '../../../lib/quoteViewRoutes'
+import { quoteViewEncryptionUnavailableResponse, quoteViewError, quoteViewJson } from '../../../lib/quoteViewRoutes'
 import {
   loadPortalViewer,
   PORTAL_QUOTES_VIEW_FEATURE,
@@ -87,7 +86,8 @@ export async function GET(req: Request) {
       })
     })
   } catch (err) {
-    if (isCrudHttpError(err)) return quoteViewCrudErrorJson(err)
+    const unavailable = quoteViewEncryptionUnavailableResponse(err, translate, 'sales.portal_quotes_list_encryption_unavailable')
+    if (unavailable) return unavailable
     logger.error('sales.portal_quotes.list_failed', { err })
     reportPortalQuoteFailure(err, 'sales.portal_quotes_list_failed')
     return quoteViewError(translate, 500, 'sales.portal.quotes.errors.loadFailed', 'Failed to load quotes.')

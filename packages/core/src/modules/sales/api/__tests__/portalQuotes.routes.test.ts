@@ -263,6 +263,13 @@ describe('portal quote routes: authentication and features', () => {
 })
 
 describe('GET /api/sales/portal/quotes', () => {
+  test('passes an encryption outage through as a retryable 503', async () => {
+    mockFindMany.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 20 }))
+    const response = await listQuotes(getRequest('http://localhost/api/sales/portal/quotes'))
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('20')
+  })
+
   test('lists sent quotes visible to the user, newest first, scoped to tenant and organization', async () => {
     mockFindMany.mockResolvedValueOnce([sentQuote])
     const response = await listQuotes(getRequest('http://localhost/api/sales/portal/quotes?page=2&pageSize=5'))
@@ -342,6 +349,13 @@ describe('GET /api/sales/portal/quotes/[id]', () => {
     await expect(response.json()).resolves.toEqual(expect.objectContaining({ code: 'ENCRYPTION_UNAVAILABLE' }))
   })
 
+  test('answers any other typed error with the generic failure', async () => {
+    mockFindOne.mockRejectedValueOnce(new CrudHttpError(409, { error: 'internal detail' }))
+    const response = await getQuote(getRequest(base), params)
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toEqual({ error: 'Failed to load quote.' })
+  })
+
   test('canAccept is false without portal.quotes.accept or for an expired quote', async () => {
     const { db } = createCapturingKysely(() => [])
     mockEm.getKysely = () => db
@@ -410,6 +424,14 @@ describe('POST /api/sales/portal/quotes/[id]/accept', () => {
     expect(response.status).toBe(404)
     mockAcceptSentQuote.mockRejectedValueOnce(new CrudHttpError(400, { error: 'This quote has expired.' }))
     expect((await acceptQuote(postRequest(`${base}/accept`, {}), params)).status).toBe(400)
+  })
+
+  test('passes an encryption outage through with Retry-After and no-store', async () => {
+    mockAcceptSentQuote.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 20 }))
+    const response = await acceptQuote(postRequest(`${base}/accept`, {}), params)
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('20')
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
   })
 
   test('a rate-limited user gets the limiter response', async () => {
@@ -507,5 +529,12 @@ describe('POST /api/sales/portal/quotes/[id]/objections', () => {
     mockLock.impl = null
     mockStoreObjection.mockRejectedValueOnce(new Error('db down'))
     expect((await objectPortalTracking(postRequest(`${base}/objections`, {}), params)).status).toBe(503)
+  })
+
+  test('passes an encryption outage through with Retry-After', async () => {
+    mockStoreObjection.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 20 }))
+    const response = await objectPortalTracking(postRequest(`${base}/objections`, {}), params)
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('20')
   })
 })
