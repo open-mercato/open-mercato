@@ -565,6 +565,13 @@ export interface ValidateCredentialsResult {
    * heals the existing channel instead of inserting a duplicate row.
    */
   externalIdentifier?: string
+  /**
+   * Resumption cursor read while validating, for polled providers whose first
+   * poll would otherwise start from the mailbox state at poll time and skip what
+   * arrived since the connect. The connect flow stores it as `channelState` only
+   * when the channel has none, so a reconnect keeps its existing cursor.
+   */
+  initialChannelState?: Record<string, unknown>
 }
 
 // ── The adapter contract ─────────────────────────────────────
