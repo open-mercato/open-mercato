@@ -6,6 +6,7 @@ import {
   createDerivedKeyKmsService,
   createKmsService,
   describeKmsMode,
+  resetKmsServiceForTests,
   resetLegacyDerivedKeyWarningForTests,
   resetMissingVaultTokenWarningForTests,
   type KmsService,
@@ -92,8 +93,13 @@ function policyEm() {
   }
 }
 
-/** One simulated request: a fresh `KmsService`, as the default runtime builds per request (D55, R7). */
+/**
+ * One simulated request with a cold `KmsService` (empty key cache, closed breaker), as the default
+ * runtime built per request before the process-wide KMS (#11821), so these cases test the service's
+ * own process-wide maps without help from the KMS cache or breaker (D55, R7).
+ */
 function requestService(options: { kms?: KmsService; isolatedKeyCache?: boolean } = {}) {
+  if (!options.kms) resetKmsServiceForTests()
   return new TenantDataEncryptionService(policyEm() as never, {
     kms: options.kms ?? createKmsService(),
     isolatedKeyCache: options.isolatedKeyCache,
@@ -110,6 +116,7 @@ beforeEach(() => {
   TenantDataEncryptionService.resetProcessKeyCachesForTests()
   resetPlaintextWriteWarningsForTests()
   resetLegacyDerivedKeyWarningForTests()
+  resetKmsServiceForTests()
   resetMissingVaultTokenWarningForTests()
   loggerMock.warn.mockClear()
 })

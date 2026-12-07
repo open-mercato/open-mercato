@@ -3,7 +3,7 @@ import {
   findEntityIdsBySearchTokensCompat,
 } from '../tokenLookup'
 import { resolveSearchConfig } from '../config'
-import { tokenizeText } from '../tokenize'
+import { hashToken, tokenizeQuery } from '../tokenize'
 
 type KyselyCall = {
   method: string
@@ -41,6 +41,12 @@ function compileSql(raw: unknown): string {
   }
   if (raw && typeof raw === 'object' && 'sql' in raw) return String(raw.sql)
   return String(raw)
+}
+
+function havingThreshold(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || !('toOperationNode' in raw) || typeof raw.toOperationNode !== 'function') return undefined
+  const node = raw.toOperationNode() as { parameters?: Array<{ value?: unknown }> }
+  return node.parameters?.[0]?.value
 }
 
 function rawWhereFragments(calls: KyselyCall[]): string[] {
@@ -84,12 +90,33 @@ describe('findEntityIdsBySearchTokens', () => {
     const { db, calls } = createKyselyMock([{ entity_id: 'a' }])
     await findEntityIdsBySearchTokens({ ...baseInput, db, query: 'ada lovelace' })
 
-    const expectedHashes = tokenizeText('ada lovelace', resolveSearchConfig()).hashes
+    const expectedHashes = tokenizeQuery('ada lovelace', resolveSearchConfig()).hashes
     const hashFilter = calls.find((call) => call.args[0] === 'token_hash' && call.args[1] === 'in')
     expect(hashFilter?.args[2]).toEqual(expectedHashes)
+    expect(expectedHashes).toHaveLength(2)
 
     const having = calls.find((call) => call.method === 'having')
     expect(compileSql(having?.args[0])).toContain('count(distinct token_hash) >=')
+    expect(havingThreshold(having?.args[0])).toBe(2)
+  })
+
+  it('looks up only the full-word hash of each query word (#11484)', async () => {
+    const config = resolveSearchConfig()
+    const { db, calls } = createKyselyMock([{ entity_id: 'a' }])
+    await findEntityIdsBySearchTokens({ ...baseInput, db, query: 'Lina', config })
+
+    const hashFilter = calls.find((call) => call.args[0] === 'token_hash' && call.args[1] === 'in')
+    expect(hashFilter?.args[2]).toEqual([hashToken('lina', config)])
+    expect(havingThreshold(calls.find((call) => call.method === 'having')?.args[0])).toBe(1)
+  })
+
+  it('keeps the longest prefix selected under the existing field token budget', async () => {
+    const config = { ...resolveSearchConfig(), enablePartials: true, minTokenLength: 3, maxTokensPerField: 1 }
+    const { db, calls } = createKyselyMock([{ entity_id: 'a' }])
+    const result = await findEntityIdsBySearchTokens({ ...baseInput, db, query: 'Lina Lowe', config })
+
+    expect(calls).toContainEqual({ method: 'where', args: ['token_hash', 'in', [hashToken('lin', config)]] })
+    expect(result).toEqual({ matched: true, ids: ['a'] })
   })
 
   it('returns the matched ids and drops non-string rows', async () => {

@@ -1,4 +1,4 @@
-import { type Kysely, sql, type SqlBool } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import type {
   SearchStrategy,
   SearchStrategyId,
@@ -13,7 +13,12 @@ import { buildIndexDocFilterExists } from '../lib/index-doc-filter'
  * Configuration for TokenSearchStrategy.
  */
 export type TokenStrategyConfig = {
-  /** Minimum number of query tokens that must match (0-1 ratio, default 0.5) */
+  /**
+   * Share of query words a record must match (0-1 ratio, default 1 = every word). Each word is
+   * looked up as one full-word hash, which also matches longer indexed words it prefixes. Records
+   * below that share are returned too, after the full matches and flagged `partialMatch`; callers
+   * keep them only when no full match survives their own filters (`preferFullMatches`).
+   */
   minMatchRatio?: number
   /** Default limit for search results */
   defaultLimit?: number
@@ -96,7 +101,7 @@ export class TokenSearchStrategy implements SearchStrategy {
     private readonly db: Kysely<any>,
     config?: TokenStrategyConfig,
   ) {
-    this.minMatchRatio = config?.minMatchRatio ?? 0.5
+    this.minMatchRatio = config?.minMatchRatio ?? 1
     this.defaultLimit = config?.defaultLimit ?? 50
   }
 
@@ -113,8 +118,8 @@ export class TokenSearchStrategy implements SearchStrategy {
     if (organizationIds && organizationIds.length === 0) return []
 
     // Dynamically import tokenization to avoid circular dependencies
-    const { tokenizeText } = await import('@open-mercato/shared/lib/search/tokenize')
-    const { resolveSearchConfig } = await import('@open-mercato/shared/lib/search/config')
+    const { tokenizeQuery } = await import('@open-mercato/shared/lib/search/tokenize')
+    const { resolveSearchConfig, resolveSearchMaxQueryTerms } = await import('@open-mercato/shared/lib/search/config')
     const { listSearchTokenExcludedEntityTypes } = await import(
       '@open-mercato/core/modules/query_index/lib/search-entity-policy'
     )
@@ -133,10 +138,10 @@ export class TokenSearchStrategy implements SearchStrategy {
       : undefined
     if (options.entityTypes?.length && !requestedEntityTypes?.length) return []
 
-    const { hashes } = tokenizeText(query, config)
+    const { hashes } = tokenizeQuery(query, config, { maxTerms: resolveSearchMaxQueryTerms(config) })
     if (hashes.length === 0) return []
 
-    const minMatches = Math.max(1, Math.ceil(hashes.length * this.minMatchRatio))
+    const minMatches = Math.min(hashes.length, Math.max(1, Math.ceil(hashes.length * this.minMatchRatio)))
     const limit = options.limit ?? this.defaultLimit
 
     // Entity types declared as platform-wide catalogues are indexed once, under the
@@ -160,7 +165,7 @@ export class TokenSearchStrategy implements SearchStrategy {
         'entity_type' as any,
         'entity_id' as any,
         'organization_id' as any,
-        sql<string>`count(*)`.as('match_count'),
+        sql<string>`count(distinct token_hash)`.as('match_count'),
       ])
       .where('token_hash' as any, 'in', hashes)
       .where(buildQueryIndexSearchScopePredicate(scope, { entityTypeRef: 'search_tokens.entity_type', recordIdRef: 'search_tokens.entity_id', organizationIdRef: 'search_tokens.organization_id' }, options.tenantId))
@@ -174,7 +179,6 @@ export class TokenSearchStrategy implements SearchStrategy {
           ]),
         ])))
       .groupBy(['entity_type' as any, 'entity_id' as any, 'organization_id' as any])
-      .having(sql<SqlBool>`count(distinct token_hash) >= ${minMatches}`)
       .orderBy(sql`count(distinct token_hash) desc`)
       .orderBy('entity_type')
       .orderBy('entity_id')
@@ -230,19 +234,18 @@ export class TokenSearchStrategy implements SearchStrategy {
       match_count: string | number
     }>
 
+    // Rows arrive best-first, so the full matches are a prefix of the page. The partial ones are
+    // flagged, not dropped: whether any full match is left can only be decided after the per-record
+    // visibility filters that run downstream (`preferFullMatches`).
     return rows.map((row) => {
-      const matchCount = typeof row.match_count === 'string'
-        ? parseInt(row.match_count, 10)
-        : row.match_count
-      // Calculate score based on match ratio
-      const score = matchCount / hashes.length
-
+      const matchCount = typeof row.match_count === 'string' ? parseInt(row.match_count, 10) : row.match_count
       return {
         entityId: row.entity_type as EntityId,
         recordId: row.entity_id,
-        score,
+        score: matchCount / hashes.length,
         source: this.id,
         organizationId: row.organization_id ?? null,
+        ...(matchCount < minMatches ? { partialMatch: true } : {}),
       }
     })
   }
