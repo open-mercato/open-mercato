@@ -24,10 +24,10 @@
 | 3 | 3.3 | Repoint cross-package tests and path tables to the new packages | dispatch | done | aba0489e0a |
 | 4 | 4.1 | Document the move: AGENTS router, docs, UPGRADE_NOTES and spec changelog | inline | done | a19f1e7773 |
 | 4 | 4.2 | Update module paths in eCommerce specs | dispatch:cheap | done | 3f418055f0 |
-| 5 | 5.1-review-fix | Keep the i18n debt budget of modules moved out of core | inline | done | pending |
-| 5 | 5.2-review-fix | Add earliest-removal=0.13.0 to the deprecated core re-exports | inline | done | pending |
-| 5 | 5.3-review-fix | Keep the moved backend pages under the structural DS lint rules | inline | done | pending |
-| 5 | 5.4-review-fix | Publish package previews for the six new packages | inline | done | pending |
+| 5 | 5.1-review-fix | Keep the i18n debt budget of modules moved out of core | inline | done | dca6e520e6 |
+| 5 | 5.2-review-fix | Add earliest-removal=0.13.0 to the deprecated core re-exports | inline | done | 1ce499e516 |
+| 5 | 5.3-review-fix | Keep the moved backend pages under the structural DS lint rules | inline | done | 3254c16464 |
+| 5 | 5.4-review-fix | Publish package previews for the six new packages | inline | done | ebe3ebfdf4 |
 
 ## Goal
 
