@@ -30,7 +30,7 @@
 | 3 | 3.5 | Extend data_exit runs, detail, resume and download routes for subject runs | inline | done | aa61812cb3 |
 | 3 | 3.6 | Data exit list and detail page support for subject runs | inline | done | 2dd4d87073 |
 | 4 | 4.1 | Entities FieldDefinitionsEditor injection spot for custom field definition fields | inline | done | 8f579b1d96 |
-| 4 | 4.2 | Data exit injection widget for custom field privacyIdentifierKind | inline | todo | — |
+| 4 | 4.2 | Data exit injection widget for custom field privacyIdentifierKind | inline | done | 25df485344 |
 | 4 | 4.3 | GDPR subject export page with identifier lookup, confirmation and dry run | inline | todo | — |
 | 4 | 4.4 | Complete i18n translations across en, pl, de, es and ko locales | inline | todo | — |
 | 5 | 5.1 | Playwright integration tests TC-DXGDPR-001 through TC-DXGDPR-004 | inline | todo | — |

@@ -113,3 +113,43 @@ export type DataExitRunDetail = {
   parts: DataExitPartRow[]
   failedFiles: number
 }
+
+export type SubjectIdentifierKindItem = {
+  kind: string
+  label: string
+  normalize: string
+  subjectKind?: string
+  modules: string[]
+}
+
+export type ResolvedSubjectCandidate = {
+  kind: string
+  id: string
+  maskedLabel: string
+  matchedBy: Array<{ kind: string; moduleId: string }>
+  defaultSelected: boolean
+}
+
+export type SubjectResolveResponse = {
+  subjects: ResolvedSubjectCandidate[]
+  unmatchedKinds: string[]
+  scanIncomplete: boolean
+}
+
+export type SubjectEstimateClassRow = {
+  classId: string
+  moduleId: string
+  sections: Array<{ key: string; records: number }>
+  records: number
+  files: number
+  bytes: number | null
+  method: 'count' | 'full_read'
+  capped: boolean
+  status: 'ok' | 'failed'
+}
+
+export type SubjectEstimateResponse = {
+  classes: SubjectEstimateClassRow[]
+  totals: { records: number; files: number; bytes: number }
+  notCovered: Array<{ moduleId: string; reason: string }>
+}
