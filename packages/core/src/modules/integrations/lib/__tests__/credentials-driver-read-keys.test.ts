@@ -143,7 +143,7 @@ describe('credentials under a selected driver with read keys and no cache (Step 
 
   it('the OAuth pin wrapper forwards the flag, so a pinned read reaches undecryptable too', async () => {
     const kms = await selectStubDriver(stubDriverService({}))
-    const pinned = pinTenantDek(kms)
+    const pinned = pinTenantDek(kms, async () => null)
     mockFindOne.mockResolvedValue({ id: 'row-1', credentials: sealedEnvelope({ apiKey: 'x' }, FOREIGN_KEY) } as never)
 
     expect(pinned.readKeyListingIsComplete).toBe(true)
@@ -154,7 +154,7 @@ describe('credentials under a selected driver with read keys and no cache (Step 
     const kms = stubDriverService({})
     mockFindOne.mockResolvedValue({ id: 'row-1', credentials: sealedEnvelope({ apiKey: 'x' }, FOREIGN_KEY) } as never)
 
-    expect(pinTenantDek(kms).readKeyListingIsComplete).toBeUndefined()
+    expect(pinTenantDek(kms, async () => null).readKeyListingIsComplete).toBeUndefined()
     await expect(readReason(kms)).resolves.toBe('no-dek')
   })
 })
