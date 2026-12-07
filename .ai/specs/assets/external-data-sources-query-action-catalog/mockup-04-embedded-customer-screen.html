@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Open Mercato — Live Embedded Screen &amp; Guarded Business Action (Proposal Mockup)</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --sidebar: #fafafa;
+    --muted: #f5f5f5;
+    --border: #e5e5e5;
+    --ink: #0a0a0a;
+    --ink-muted: #707070;
+    --primary: #171717;
+    --primary-fg: #fafafa;
+    --indigo: #6366f1;
+    --success-bg: #f0fdf4; --success-fg: #14532d; --success-bd: #bbf7d0; --success-dot: #16a34a;
+    --info-bg: #eef2ff; --info-fg: #312e81; --info-bd: #c7d2fe; --info-dot: #4f46e5;
+    --warn-bg: #fffbeb; --warn-fg: #78350f; --warn-bd: #fde68a; --warn-dot: #d97706;
+    --neutral-bg: #f5f5f5; --neutral-fg: #404040; --neutral-bd: #e5e5e5; --neutral-dot: #737373;
+    --purple-bg: #efebff; --purple-fg: #351a75; --purple-bd: #d8ccff;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Consolas, Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--font-sans); background: var(--bg); color: var(--ink); font-size: 14px; line-height: 1.5; }
+  .shell { display: flex; min-height: 920px; }
+  .sidebar { width: 224px; background: var(--sidebar); border-right: 1px solid var(--border); padding: 16px 12px; flex-shrink: 0; display: flex; flex-direction: column; gap: 18px; }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-weight: 700; font-size: 16px; }
+  .brand-mark { width: 24px; height: 24px; border-radius: 6px; background: var(--primary); color: var(--primary-fg); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+  .nav-group-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-muted); padding: 0 8px 6px; }
+  .nav-item { display: flex; align-items: center; padding: 8px 10px; border-radius: 8px; color: var(--ink-muted); text-decoration: none; font-size: 14px; font-weight: 500; }
+  .nav-item.active { background: #eef2ff; color: #312e81; font-weight: 600; }
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .topbar { height: 56px; border-bottom: 1px solid var(--border); padding: 0 24px; display: flex; align-items: center; justify-content: space-between; }
+  .breadcrumbs { display: flex; align-items: center; gap: 8px; color: var(--ink-muted); }
+  .breadcrumbs strong { color: var(--ink); }
+  .content { padding: 22px 24px; display: flex; flex-direction: column; gap: 18px; }
+  .record-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+  .record-title { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .record-meta { margin-top: 6px; display: flex; gap: 14px; align-items: center; color: var(--ink-muted); font-size: 13px; }
+  .btn-row { display: flex; gap: 8px; align-items: center; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-size: 14px; font-weight: 500; border: 1px solid var(--border); background: var(--bg); color: var(--ink); box-shadow: 0 1px 2px rgb(16 24 40 / 0.05); }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+  .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 9999px; font-size: 12px; font-weight: 500; border: 1px solid transparent; white-space: nowrap; }
+  .dot { width: 6px; height: 6px; border-radius: 9999px; }
+  .badge-success { background: var(--success-bg); color: var(--success-fg); border-color: var(--success-bd); }
+  .badge-success .dot { background: var(--success-dot); }
+  .badge-info { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-bd); }
+  .badge-info .dot { background: var(--info-dot); }
+  .badge-warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+  .badge-warn .dot { background: var(--warn-dot); }
+  .badge-neutral { background: var(--neutral-bg); color: var(--neutral-fg); border-color: var(--neutral-bd); }
+  .badge-ai { background: rgba(188, 154, 255, 0.16); color: #0c0c0c; border-color: rgba(188, 154, 255, 0.5); }
+  .badge-purple { background: var(--purple-bg); color: var(--purple-fg); border-color: var(--purple-bd); }
+  .tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--border); }
+  .tab { padding: 10px 2px; font-size: 14px; font-weight: 500; color: var(--ink-muted); border-bottom: 2px solid transparent; display: flex; align-items: center; gap: 8px; }
+  .tab.active { color: var(--ink); font-weight: 600; border-bottom-color: var(--indigo); }
+  .grid-2 { display: grid; grid-template-columns: 1.45fr 1fr; gap: 18px; align-items: start; }
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 1px 3px rgb(16 24 40 / 0.08), 0 1px 2px rgb(16 24 40 / 0.06); overflow: hidden; }
+  .card-header { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card-title { font-size: 14px; font-weight: 600; }
+  .mono { font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); }
+  .live-banner { padding: 10px 16px; background: var(--info-bg); color: var(--info-fg); border-bottom: 1px solid var(--info-bd); font-size: 12px; display: flex; align-items: center; justify-content: space-between; }
+  .table { width: 100%; border-collapse: collapse; }
+  .table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--ink-muted); background: var(--muted); padding: 9px 14px; border-bottom: 1px solid var(--border); }
+  .table td { padding: 11px 14px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .table tr:last-child td { border-bottom: none; }
+  .dialog-card { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 32px rgb(16 24 40 / 0.10); overflow: hidden; }
+  .dialog-body { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .field-box { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--sidebar); display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+  .field-row { display: flex; justify-content: space-between; }
+  .dialog-footer { padding: 12px 16px; border-top: 1px solid var(--border); background: var(--sidebar); display: flex; justify-content: flex-end; gap: 8px; }
+  .reuse-stack { display: flex; flex-direction: column; gap: 14px; }
+  .ai-card { border: 1px solid rgba(188, 154, 255, 0.55); background: rgba(188, 154, 255, 0.08); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+  .wf-card { border: 1px solid var(--border); background: var(--sidebar); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-mark">OM</div><span>Open Mercato</span></div>
+    <div>
+      <div class="nav-group-label">CRM</div>
+      <a class="nav-item active" href="#"><span>Companies</span></a>
+      <a class="nav-item" href="#"><span>People</span></a>
+      <a class="nav-item" href="#"><span>Deals</span></a>
+    </div>
+    <div>
+      <div class="nav-group-label">Operations</div>
+      <a class="nav-item" href="#"><span>Sales Orders</span></a>
+      <a class="nav-item" href="#"><span>External Data Sources</span></a>
+      <a class="nav-item" href="#"><span>Query &amp; Action Catalog</span></a>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="breadcrumbs"><span>Customers</span><span>/</span><span>Companies</span><span>/</span><strong>Acme Logistics Sp. z o.o.</strong></div>
+      <span class="badge badge-info">UMES Spot Injection Demo</span>
+    </header>
+
+    <div class="content">
+      <div class="record-header">
+        <div>
+          <div class="record-title">
+            <span>Acme Logistics Sp. z o.o.</span>
+            <span class="badge badge-success"><span class="dot"></span>ERP Credit: Good Standing</span>
+          </div>
+          <div class="record-meta">
+            <span>External Code: <strong class="mono" style="color:var(--ink);">ACME-PL-0412</strong></span>
+            <span>Warsaw, PL</span>
+            <span>Account Owner: Anna Kowalska</span>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="btn">Track Latest Shipment</button>
+          <button class="btn btn-primary">Retry Order Export</button>
+        </div>
+      </div>
+
+      <div class="tabs">
+        <div class="tab">Overview</div>
+        <div class="tab">Contacts (4)</div>
+        <div class="tab">Deals (2)</div>
+        <div class="tab">Activities</div>
+        <div class="tab active">ERP Orders (Live) <span class="badge badge-info">External Query</span></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Open Customer Orders — Live from ERP</div>
+              <div class="mono">Binding: open-customer-orders v2 — customerCode = {{record.externalCode}}</div>
+            </div>
+            <button class="btn btn-sm">Refresh</button>
+          </div>
+          <div class="live-banner">
+            <span>Read on demand from ERP Production Replica (PostgreSQL) — Not imported into OM tables</span>
+            <span class="mono" style="color:var(--info-fg);">Cached 24s ago</span>
+          </div>
+          <table class="table">
+            <thead>
+              <tr>
+                <th>ERP Order</th>
+                <th>Status</th>
+                <th>Gross Total</th>
+                <th>Tracking</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <div class="mono" style="color:var(--ink);font-weight:600;">ERP-2026-88412</div>
+                  <div class="mono">2026-12-07 09:14</div>
+                </td>
+                <td><span class="badge badge-warn"><span class="dot"></span>PARTIAL</span></td>
+                <td class="mono" style="color:var(--ink);">14,820.00 EUR</td>
+                <td class="mono">JD01460000849120</td>
+                <td><button class="btn btn-sm">Shipment Status</button></td>
+              </tr>
+              <tr>
+                <td>
+                  <div class="mono" style="color:var(--ink);font-weight:600;">ERP-2026-88390</div>
+                  <div class="mono">2026-12-06 16:40</div>
+                </td>
+                <td><span class="badge badge-info"><span class="dot"></span>OPEN</span></td>
+                <td class="mono" style="color:var(--ink);">6,340.50 EUR</td>
+                <td class="mono">Pending label</td>
+                <td><button class="btn btn-sm">Retry Export</button></td>
+              </tr>
+              <tr>
+                <td>
+                  <div class="mono" style="color:var(--ink);font-weight:600;">ERP-2026-88105</div>
+                  <div class="mono">2026-12-04 11:05</div>
+                </td>
+                <td><span class="badge badge-info"><span class="dot"></span>OPEN</span></td>
+                <td class="mono" style="color:var(--ink);">2,190.00 EUR</td>
+                <td class="mono">JD01460000841004</td>
+                <td><button class="btn btn-sm">Shipment Status</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="reuse-stack">
+          <div class="dialog-card">
+            <div class="card-header">
+              <div class="card-title">Confirm Action — Retry Order Export</div>
+              <span class="badge badge-warn"><span class="dot"></span>Guarded Action</span>
+            </div>
+            <div class="dialog-body">
+              <div style="font-size:13px;color:var(--ink-muted);">
+                Support runs this approved business action without knowing API payloads or credentials. Executes via OM <span class="mono" style="color:var(--ink);">CommandBus</span>.
+              </div>
+              <div class="field-box">
+                <div class="field-row"><span class="mono">operation</span><strong class="mono" style="color:var(--ink);">retry-order-export v1</strong></div>
+                <div class="field-row"><span class="mono">target</span><span class="mono" style="color:var(--ink);">OM Command: data_sync.run</span></div>
+                <div class="field-row"><span class="mono">orderNumber</span><strong class="mono" style="color:var(--ink);">ERP-2026-88390</strong></div>
+                <div class="field-row"><span class="mono">customerCode</span><span class="mono" style="color:var(--ink);">ACME-PL-0412</span></div>
+              </div>
+              <div style="font-size:12px;color:var(--success-fg);">
+                Recorded in DataOperationExecution and ActionLog with undoToken support.
+              </div>
+            </div>
+            <div class="dialog-footer">
+              <button class="btn btn-sm">Cancel (Esc)</button>
+              <button class="btn btn-sm btn-primary">Confirm &amp; Run (⌘↵)</button>
+            </div>
+          </div>
+
+          <div class="ai-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <strong style="font-size:13px;">Same Action in AI Assistant</strong>
+              <span class="badge badge-ai">prepareMutation Gate</span>
+            </div>
+            <div style="font-size:12px;color:var(--ink);">
+              Tool <span class="mono" style="color:var(--ink);">data_sources.run_action</span> renders a frozen <span class="mono" style="color:var(--ink);">mutation-preview-card</span> and requires explicit user approval before executing under caller RBAC.
+            </div>
+          </div>
+
+          <div class="wf-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <strong style="font-size:13px;">Same Operation in Workflows</strong>
+              <span class="badge badge-purple">EXECUTE_FUNCTION / RUN_CATALOG_OPERATION</span>
+            </div>
+            <div style="font-size:12px;color:var(--ink-muted);">
+              Reusable step with typed JSON Schema input/output ports and full run correlation.
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
