@@ -15,6 +15,7 @@ import {
 import { GET, PUT, openApi } from '../[id]/credentials/route'
 import { MASKED_SECRET_VALUE } from '../../lib/credentials-masking'
 import { CredentialsEncryptionUnavailableError } from '../../lib/credentials-service'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -370,6 +371,106 @@ describe('integrations credentials route — credentials sealed before the encry
     )
     expect(response.status).toBe(503)
     expect(saveMock).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * A key outage answers one 503 on every credentials path: the translated message, the
+ * `ENCRYPTION_UNAVAILABLE` code and `Retry-After`, including on the optimistic-lock read, where the
+ * generic CRUD-error branch used to return the raw i18n key without headers (QA N2).
+ */
+describe('integrations credentials route — key outage answer (QA N2)', () => {
+  const saveMock = jest.fn()
+  const resolveMock = jest.fn()
+  const resolveUpdatedAtMock = jest.fn()
+  const savedEnv = { ...process.env }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    saveMock.mockReset()
+    resolveMock.mockReset().mockResolvedValue(null)
+    resolveUpdatedAtMock.mockReset().mockResolvedValue(null)
+    process.env.VAULT_ADDR = 'http://vault.test'
+    process.env.VAULT_TOKEN = 'token'
+    process.env.VAULT_RECOVERY_COOLDOWN_MS = '5000'
+    delete process.env.OM_KMS_DRIVER
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: 't1', orgId: 'o1', sub: 'u1' })
+    ;(getIntegration as jest.Mock).mockReturnValue({ id: 'sync_akeneo', title: 'Akeneo PIM' })
+    ;(runIntegrationMutationGuards as jest.Mock).mockResolvedValue({ ok: true })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      resolve: (key: string) => {
+        if (key === 'integrationCredentialsService') {
+          return { getSchema: () => secretSchema, save: saveMock, resolve: resolveMock, resolveUpdatedAt: resolveUpdatedAtMock }
+        }
+        throw new Error(`unexpected resolve(${key})`)
+      },
+    })
+  })
+
+  afterEach(() => {
+    process.env = { ...savedEnv }
+  })
+
+  async function expectOutageAnswer(response: Response) {
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('5')
+    expect(await response.json()).toEqual({
+      error: 'integrations.credentials.errors.unavailable',
+      code: 'ENCRYPTION_UNAVAILABLE',
+    })
+  }
+
+  it.each([
+    ['CredentialsEncryptionUnavailableError', () => new CredentialsEncryptionUnavailableError('t1', 'no-dek')],
+    ['EncryptionUnavailableError', () => new EncryptionUnavailableError({ retryAfterSeconds: 5 })],
+  ])('PUT answers the outage from the optimistic-lock read (%s), not the generic CRUD error body', async (_label, error) => {
+    resolveUpdatedAtMock.mockRejectedValue(error())
+    const response = await PUT(
+      buildRequest({ apiUrl: 'https://akeneo.example', clientSecret: 'freshly-typed' }),
+      { params: { id: 'sync_akeneo' } },
+    )
+    await expectOutageAnswer(response)
+    expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  it('PUT answers the outage from the save', async () => {
+    saveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'no-dek'))
+    const response = await PUT(
+      buildRequest({ apiUrl: 'https://akeneo.example', clientSecret: 'freshly-typed' }),
+      { params: { id: 'sync_akeneo' } },
+    )
+    await expectOutageAnswer(response)
+  })
+
+  it('GET answers the outage from the read', async () => {
+    resolveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'no-dek'))
+    const response = await GET(
+      new Request('http://localhost/api/integrations/sync_akeneo/credentials'),
+      { params: { id: 'sync_akeneo' } },
+    )
+    await expectOutageAnswer(response)
+  })
+
+  it('GET answers the outage when the version read after an unreadable blob hits it', async () => {
+    resolveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'sealed-while-disabled'))
+    resolveUpdatedAtMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'no-dek'))
+    const response = await GET(
+      new Request('http://localhost/api/integrations/sync_akeneo/credentials'),
+      { params: { id: 'sync_akeneo' } },
+    )
+    await expectOutageAnswer(response)
+  })
+
+  it('omits Retry-After when no remote key store is configured', async () => {
+    delete process.env.VAULT_ADDR
+    delete process.env.VAULT_TOKEN
+    resolveMock.mockRejectedValue(new CredentialsEncryptionUnavailableError('t1', 'no-dek'))
+    const response = await GET(
+      new Request('http://localhost/api/integrations/sync_akeneo/credentials'),
+      { params: { id: 'sync_akeneo' } },
+    )
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBeNull()
   })
 })
 

@@ -205,6 +205,7 @@ async function withRequestDeadline<T>(
 
 export class VaultKmsClient {
   private cache = new Map<string, VaultTenantDek>()
+  private missing = new Map<string, { outcome: 'absent' | 'key_deleted'; until: number }>()
   private readonly vaultAddr: string
   private readonly vaultToken: string
   private readonly mountPath: string
@@ -283,6 +284,35 @@ export class VaultKmsClient {
 
   getCachedTenantDek(tenantId: string): VaultTenantDek | null {
     return this.cacheHit(tenantId)
+  }
+
+  /**
+   * The outcome Vault last gave for a tenant without a usable key (`absent`, or `key_deleted`, D73),
+   * kept for one recovery cooldown so the repeated lookups of a request send no further reads (QA F8,
+   * like D57). The breaker is not involved: these outcomes leave it closed. A create bypasses the
+   * memory (D66) and a remembered key clears it.
+   */
+  private rememberedMissing(tenantId: string): 'absent' | 'key_deleted' | null {
+    const entry = this.missing.get(tenantId)
+    if (!entry) return null
+    if (this.now() < entry.until) return entry.outcome
+    this.missing.delete(tenantId)
+    return null
+  }
+
+  private noteMissing(tenantId: string, outcome: VaultReadOutcome): void {
+    const missing = outcome.status === 'not_found'
+      ? 'absent'
+      : outcome.status === 'failed' && outcome.error.code === 'key_deleted' ? 'key_deleted' : null
+    if (missing) this.missing.set(tenantId, { outcome: missing, until: this.now() + this.recoveryCooldownMs })
+  }
+
+  private answersRememberedMissing(tenantId: string, strict: boolean): boolean {
+    const remembered = this.rememberedMissing(tenantId)
+    if (remembered === 'key_deleted' && strict) {
+      throw new VaultKmsError('key_deleted', 'The tenant key is deleted or destroyed in Vault.')
+    }
+    return remembered !== null
   }
 
   private logContext(details: Record<string, unknown>, code: string): Record<string, unknown> {
@@ -408,6 +438,7 @@ export class VaultKmsClient {
   }
 
   private remember(entry: VaultTenantDek): VaultTenantDek {
+    this.missing.delete(entry.tenantId)
     this.cache.set(entry.tenantId, entry)
     return entry
   }
@@ -426,14 +457,28 @@ export class VaultKmsClient {
     return key
   }
 
+  /**
+   * The tenant key: the cached key first, otherwise one read. A strict client sends no request while
+   * its circuit breaker is open and throws `VaultKmsError('unavailable')`; once the cooldown elapses
+   * one read probes Vault again. "No tenant DEK found" is logged only when Vault answered that the
+   * key is absent; a failed read has already logged its own reason. An `absent` or `key_deleted`
+   * answer is remembered for one cooldown and answered again without a request (QA F8).
+   */
   async getTenantDek(tenantId: string): Promise<VaultTenantDek | null> {
     const cached = this.cacheHit(tenantId)
     if (cached) return cached
+    if (this.strict && !this.ensureUsable() && !this.isHealthy()) {
+      throw new VaultKmsError('unavailable', 'Vault is cooling down after a failure; no request is sent.')
+    }
+    if (this.answersRememberedMissing(tenantId, this.strict)) return null
     const path = this.buildKeyPath(tenantId)
     const outcome = await this.readVault(path)
+    this.noteMissing(tenantId, outcome)
     const key = this.strict ? this.strictKey(outcome) : this.storedKey(outcome)
     if (!key) {
-      this.logger.warn('No tenant DEK found in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+      if (outcome.status !== 'failed') {
+        this.logger.warn('No tenant DEK found in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+      }
       return null
     }
     return this.remember({ tenantId, key, fetchedAt: this.now() })
@@ -466,8 +511,55 @@ export class VaultKmsClient {
     return null
   }
 
+  /**
+   * The one key a write for `tenantId` may use, with every failure classified, whatever this
+   * instance's `strict` flag: the cached key first; while the circuit breaker is open no request and
+   * `VaultKmsError('unavailable')`; otherwise one read, and with `createIfMissing` a create (CAS:0)
+   * only after Vault answered that the key is absent. Returns `null` only for an absent key without
+   * `createIfMissing`. A refused, misrouted, deleted or unreachable key throws `VaultKmsError`
+   * (`denied`, `bad_route`, `key_deleted`, `unavailable`); a client without an address or token
+   * throws `misconfigured`. A key it obtains is cached, so `getCachedTenantDek` sees it. Without
+   * `createIfMissing` a remembered `absent` or `key_deleted` answer (one cooldown) is given again
+   * without a request; `createIfMissing` always reads (D66).
+   */
+  async resolveTenantWriteDek(
+    tenantId: string,
+    options?: { createIfMissing?: boolean },
+  ): Promise<VaultTenantDek | null> {
+    const unusable = this.ensureUsable()
+    if (unusable) throw unusable
+    const cached = this.cacheHit(tenantId)
+    if (cached) return cached
+    if (!this.isHealthy()) {
+      throw new VaultKmsError('unavailable', 'Vault is cooling down after a failure; no request is sent.')
+    }
+    if (options?.createIfMissing !== true && this.answersRememberedMissing(tenantId, true)) return null
+    const path = this.buildKeyPath(tenantId)
+    const read = await this.readVault(path)
+    this.noteMissing(tenantId, read)
+    const existing = this.strictKey(read)
+    if (existing) return this.remember({ tenantId, key: existing, fetchedAt: this.now() })
+    if (options?.createIfMissing !== true) return null
+    const key = generateVaultDek()
+    const outcome = await this.writeVault(path, key, { cas: 0 })
+    if (outcome === 'ok') {
+      this.logger.info('Stored tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+      return this.remember({ tenantId, key, fetchedAt: this.now() })
+    }
+    if (outcome === 'conflict') {
+      const winner = this.strictKey(await this.readVault(path))
+      if (winner) {
+        this.logger.info('Adopted concurrently-created tenant DEK', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+        return this.remember({ tenantId, key: winner, fetchedAt: this.now() })
+      }
+    }
+    this.logger.warn('Failed to store tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+    throw new VaultKmsError('not_provisioned', 'Vault did not confirm the tenant key.')
+  }
+
   invalidateDek(tenantId: string): void {
     this.cache.delete(tenantId)
+    this.missing.delete(tenantId)
   }
 
   /**
