@@ -12,3 +12,8 @@
 - Decision: `packages/cli/src/lib/generators/openapi.ts` resolved `#generated/*` only against core's generated dir, so `yarn generate` failed on the moved promotions/ecommerce route files. The esbuild resolver now tries the importer's package `generated/` first, then core's. Without it, step 3.1 activation cannot generate.
 - Decision: step 1.1's six `jest.config.cjs` files were syntactically broken (shell `$'` substitution). They are rewritten from core's jest config, reusing core's `jest.mocks` and `jest.setup.ts`.
 - Decision: `ecommerce` TC-ECOM-020 imports the cart integration helper, but no dependency is declared because cart depends on ecommerce. Integration specs resolve through the hoisted workspace.
+
+## 2026-12-07T13:49:12Z — checkpoint 1 (Steps 1.1–2.2)
+- Typecheck green in core, cli and the six packages; their tests green; core has 4 expected failures owned by Step 3.3 and 5 unrelated environment failures.
+- Delegations: Steps 1.3, 2.1, 2.2 ran in executor subagents (capable/standard tiers).
+- Decision: the Commit column is filled with real SHAs at checkpoints; the earlier helper recorded pre-amend SHAs, corrected here.
