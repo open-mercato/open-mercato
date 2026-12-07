@@ -2,8 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { expect, test as base, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
-import { expectId } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { acknowledgeGlobalNotices, login } from '@open-mercato/core/helpers/integration/auth'
+import {
+  createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { CONFLICT_DIALOG_TESTID, expectConflictBanner } from '@open-mercato/core/helpers/integration/optimisticLockUi'
 import { fillControlledInput, waitForApiMutation } from '@open-mercato/core/helpers/integration/ui'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
@@ -56,6 +59,20 @@ async function showBusinessProfile(page: Page) {
   await expect(section).toBeVisible()
   if ((await section.getAttribute('aria-expanded')) !== 'true') await section.click()
   await expect(typeField(page)).toBeEnabled()
+}
+
+async function loginWithCredentials(page: Page, email: string, password: string) {
+  await page.context().clearCookies()
+  await acknowledgeGlobalNotices(page)
+  const response = await page.request.post('/api/auth/login', { form: { email, password } })
+  expect(response.status(), 'Company viewer login').toBe(200)
+  const token = expectId((await readJsonSafe<{ token?: string }>(response))?.token, 'Company viewer token')
+  const scope = getTokenContext(token)
+  const url = process.env.BASE_URL || 'http://localhost:3000'
+  await page.context().addCookies([
+    { name: 'om_selected_tenant', value: scope.tenantId, url, sameSite: 'Lax' },
+    { name: 'om_selected_org', value: scope.organizationId, url, sameSite: 'Lax' },
+  ])
 }
 
 async function selectTypes(page: Page, options: Option[]) {
@@ -186,6 +203,40 @@ test('TC-CRM-7700 the first v2 type edit persists and a second stale editor sees
     await expect(removeType(page, original)).toHaveCount(0)
   } finally {
     await second.close()
+  }
+})
+
+test('TC-CRM-7700 a company viewer reads the assigned v2 types without a picker or remove control', async ({ page, request, records, adminToken }) => {
+  const marker = uniqueMarker()
+  const investor = await records.createOption(`investor-${marker}`, `Investor ${marker}`)
+  const id = await records.createCompany(`${marker} Viewed company`, [investor.token])
+  const scope = getTokenContext(adminToken)
+  const email = `types-viewer-${marker}@example.test`
+  const password = `Qa1!${randomUUID()}`
+  let roleId: string | null = null
+  let userId: string | null = null
+  try {
+    roleId = await createRoleFixture(request, adminToken, { name: `types-viewer-${marker}`, tenantId: scope.tenantId })
+    await setRoleAclFeatures(request, adminToken, {
+      roleId, features: ['customers.companies.view'], organizations: [scope.organizationId],
+    })
+    userId = await createUserFixture(request, adminToken, {
+      email, password, organizationId: scope.organizationId, roles: [roleId],
+    })
+    await loginWithCredentials(page, email, password)
+    await page.goto(detailPath(id))
+    const section = page.getByRole('button', { name: /^Business profile$/i }).first()
+    await expect(section).toBeVisible()
+    if ((await section.getAttribute('aria-expanded')) !== 'true') await section.click()
+    const types = page.getByRole('group', { name: 'Company types', exact: true })
+    await expect(types.getByText(investor.label, { exact: true })).toBeVisible()
+    await expect(types.getByRole('button')).toHaveCount(0)
+    await expect(typeField(page)).toHaveCount(0)
+    await expect(removeType(page, investor)).toHaveCount(0)
+    expect((await records.company(id)).relationshipType).toEqual([investor.token])
+  } finally {
+    await deleteUserIfExists(request, adminToken, userId)
+    await deleteRoleIfExists(request, adminToken, roleId)
   }
 })
 

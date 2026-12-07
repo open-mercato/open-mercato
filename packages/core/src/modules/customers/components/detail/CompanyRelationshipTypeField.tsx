@@ -28,13 +28,14 @@ type Props = {
   onChange: (value: string[]) => void
   autoFocus?: boolean
   disabled?: boolean
+  readOnly?: boolean
   error?: string
 }
 
 type DictionaryEntry = { value: string; label: string }
 type DictionaryLoad = { status: 'loading' | 'failed' } | { status: 'ready'; labels: Map<string, string> }
 
-function ScopedTypeInput({ id, ariaLabelledBy, organizationId, value, onChange, autoFocus, disabled, error }: Omit<Props, 'companyId'>) {
+function ScopedTypeInput({ id, ariaLabelledBy, organizationId, value, onChange, autoFocus, disabled, readOnly, error }: Omit<Props, 'companyId'>) {
   const locale = useLocale()
   const t = useT()
   const [load, setLoad] = React.useState<DictionaryLoad>({ status: 'loading' })
@@ -86,6 +87,7 @@ function ScopedTypeInput({ id, ariaLabelledBy, organizationId, value, onChange, 
   const fieldLabel = t('customers.companies.relationshipTypes.label')
   const placeholder = t('customers.companies.relationshipTypes.placeholder')
   const remove = (token: string) => onChange(Array.from(selected).filter((item) => item !== token))
+  const needsLabels = !readOnly || selected.size > 0
 
   return (
     <div className="space-y-2">
@@ -100,7 +102,7 @@ function ScopedTypeInput({ id, ariaLabelledBy, organizationId, value, onChange, 
                 variant={label ? 'default' : 'neutral'}
                 sublabel={labels && !label ? t('customers.companies.relationshipTypes.retained') : undefined}
                 disabled={disabled}
-                onRemove={() => remove(token)}
+                onRemove={readOnly ? undefined : () => remove(token)}
                 removeAriaLabel={t('ui.inputs.tagsInput.removeTag', { label: label || token })}
               >
                 {label || token}
@@ -109,41 +111,44 @@ function ScopedTypeInput({ id, ariaLabelledBy, organizationId, value, onChange, 
           })}
         </div>
       )}
-      <Dropdown>
-        <DropdownTrigger asChild>
-          <Button
-            type="button" id={id} variant="outline" aria-labelledby={ariaLabelledBy}
-            aria-label={ariaLabelledBy ? undefined : fieldLabel} aria-invalid={Boolean(error)}
-            disabled={disabled || !labels?.size} autoFocus={autoFocus}
-            className="w-full justify-between font-normal"
-          >
-            {placeholder}
-            <ChevronDown className="size-4" aria-hidden />
-          </Button>
-        </DropdownTrigger>
-        <DropdownContent align="start" aria-label={fieldLabel} commandProps={{ label: fieldLabel }}>
-          <DropdownInput placeholder={placeholder} aria-label={fieldLabel} />
-          <DropdownList aria-multiselectable>
-            <DropdownEmpty>{t('customers.companies.relationshipTypes.empty')}</DropdownEmpty>
-            {labels && Array.from(labels, ([token, label]) => {
-              const checked = selected.has(token)
-              return (
-                <DropdownItem
-                  key={token} value={token} keywords={[label]} checked={checked} aria-checked={checked}
-                  disabled={disabled || (!checked && selected.size >= COMPANY_RELATIONSHIP_TYPE_MAX_DISTINCT)}
-                  onSelect={() => checked ? remove(token) : onChange([...selected, token])}
-                >
-                  {label}
-                </DropdownItem>
-              )
-            })}
-          </DropdownList>
-        </DropdownContent>
-      </Dropdown>
-      {!organizationId && <p className="text-sm text-muted-foreground">{t('customers.companies.relationshipTypes.organizationRequired')}</p>}
-      {organizationId && load.status === 'loading' && <LoadingMessage label={t('customers.companies.detail.sectionLoading')} />}
-      {labels?.size === 0 && <p className="text-sm text-muted-foreground">{t('customers.companies.relationshipTypes.empty')}</p>}
-      {load.status === 'failed' && (
+      {readOnly && selected.size === 0 && <p className="text-sm text-muted-foreground">{t('customers.companies.relationshipTypes.empty')}</p>}
+      {!readOnly && (
+        <Dropdown>
+          <DropdownTrigger asChild>
+            <Button
+              type="button" id={id} variant="outline" aria-labelledby={ariaLabelledBy}
+              aria-label={ariaLabelledBy ? undefined : fieldLabel} aria-invalid={Boolean(error)}
+              disabled={disabled || !labels?.size} autoFocus={autoFocus}
+              className="w-full justify-between font-normal"
+            >
+              {placeholder}
+              <ChevronDown className="size-4" aria-hidden />
+            </Button>
+          </DropdownTrigger>
+          <DropdownContent align="start" aria-label={fieldLabel} commandProps={{ label: fieldLabel }}>
+            <DropdownInput placeholder={placeholder} aria-label={fieldLabel} />
+            <DropdownList aria-multiselectable>
+              <DropdownEmpty>{t('customers.companies.relationshipTypes.empty')}</DropdownEmpty>
+              {labels && Array.from(labels, ([token, label]) => {
+                const checked = selected.has(token)
+                return (
+                  <DropdownItem
+                    key={token} value={token} keywords={[label]} checked={checked} aria-checked={checked}
+                    disabled={disabled || (!checked && selected.size >= COMPANY_RELATIONSHIP_TYPE_MAX_DISTINCT)}
+                    onSelect={() => checked ? remove(token) : onChange([...selected, token])}
+                  >
+                    {label}
+                  </DropdownItem>
+                )
+              })}
+            </DropdownList>
+          </DropdownContent>
+        </Dropdown>
+      )}
+      {!readOnly && !organizationId && <p className="text-sm text-muted-foreground">{t('customers.companies.relationshipTypes.organizationRequired')}</p>}
+      {needsLabels && organizationId && load.status === 'loading' && <LoadingMessage label={t('customers.companies.detail.sectionLoading')} />}
+      {!readOnly && labels?.size === 0 && <p className="text-sm text-muted-foreground">{t('customers.companies.relationshipTypes.empty')}</p>}
+      {needsLabels && load.status === 'failed' && (
         <ErrorMessage
           label={t('customers.companies.relationshipTypes.loadError')}
           action={<Button type="button" size="sm" variant="outline" onClick={retry}>{t('customers.companies.detail.error.retry')}</Button>}

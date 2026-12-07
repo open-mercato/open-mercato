@@ -103,6 +103,8 @@ export type CustomerFormFieldOptions = {
   /** Adds the parent company picker. Callers that opt in on an edit form must pass `initialParentCompanyId` to `buildCompanyEditPayload`. */
   includeParentCompany?: boolean
   includeRelationshipTypes?: boolean
+  /** Shows the assigned company types without the picker or remove controls, for users who cannot manage companies. */
+  readOnlyRelationshipTypes?: boolean
 }
 
 type PersonFormFieldOptions = CustomerFormFieldOptions & {
@@ -1487,6 +1489,7 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
               value={Array.isArray(value) ? value.filter((token): token is string => typeof token === 'string') : []}
               onChange={setValue}
               disabled={disabled}
+              readOnly={options?.readOnlyRelationshipTypes}
               error={error}
               autoFocus={autoFocus}
             />

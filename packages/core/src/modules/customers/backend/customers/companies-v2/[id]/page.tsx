@@ -26,6 +26,8 @@ import { CollapsibleZoneLayout, type ZoneSectionDescriptor } from '@open-mercato
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
@@ -105,10 +107,16 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
   const { organizationId } = useOrganizationScopeDetail()
+  const { payload: chrome } = useBackendChrome()
+  const canManageCompany = hasFeature(chrome?.grantedFeatures, 'customers.companies.manage')
   const relationshipTypesLoaded = Array.isArray(data?.company?.relationshipType)
   const companyFormOptions = React.useMemo(
-    () => ({ includeParentCompany: true, includeRelationshipTypes: relationshipTypesLoaded }),
-    [relationshipTypesLoaded],
+    () => ({
+      includeParentCompany: true,
+      includeRelationshipTypes: relationshipTypesLoaded,
+      readOnlyRelationshipTypes: !canManageCompany,
+    }),
+    [relationshipTypesLoaded, canManageCompany],
   )
   const formSchema = React.useMemo(() => createCompanyEditSchema(companyFormOptions), [companyFormOptions])
   const formFields = React.useMemo(() => createCompanyEditFields(t, companyFormOptions), [t, companyFormOptions])

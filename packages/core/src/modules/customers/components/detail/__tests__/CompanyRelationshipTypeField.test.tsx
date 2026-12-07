@@ -7,6 +7,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import en from '../../../i18n/en.json'
 import { CompanyRelationshipTypeField } from '../CompanyRelationshipTypeField'
+import { createCompanyEditFields } from '../../formConfig'
 import CustomersCompaniesPage from '../../../backend/customers/companies/page'
 import { ensureCustomerDictionary } from '../hooks/useCustomerDictionary'
 
@@ -222,4 +223,44 @@ it('reloads choices after any new field error, whatever its wording, when an opt
   expect(editProps.onChange).not.toHaveBeenCalled()
   rerender(<CompanyRelationshipTypeField {...editProps} />)
   expect(read).toHaveBeenCalledTimes(2)
+})
+
+function renderCompanyEditTypeField(readOnlyRelationshipTypes: boolean, value: string[]) {
+  const field = createCompanyEditFields((key, fallback) => fallback ?? key, { includeRelationshipTypes: true, readOnlyRelationshipTypes })
+    .find((entry) => entry.id === 'relationshipType')
+  if (field?.type !== 'custom') throw new Error('[internal] The company edit form must offer the company types field')
+  const setValue = jest.fn()
+  renderWithProviders(
+    <>{field.component({ id: 'relationshipType', value, values: { id: 'company', organizationId: 'record-org' }, setValue })}</>,
+    options,
+  )
+  return setValue
+}
+
+it('shows a viewer the assigned company types without the picker or remove controls', async () => {
+  read.mockResolvedValue(response([{ value: 'investor', label: 'Investor' }]))
+  const setValue = renderCompanyEditTypeField(true, ['investor', 'retired'])
+  expect(await screen.findByText('Investor')).toBeVisible()
+  expect(screen.getByText(en['customers.companies.relationshipTypes.retained'])).toBeVisible()
+  expect(screen.queryByRole('button')).toBeNull()
+  expect(screen.queryByText(en['customers.companies.relationshipTypes.placeholder'])).toBeNull()
+  expect(setValue).not.toHaveBeenCalled()
+})
+
+it('keeps the picker and remove controls on the company edit form for a company manager', async () => {
+  read.mockResolvedValue(response([{ value: 'investor', label: 'Investor' }]))
+  const setValue = renderCompanyEditTypeField(false, ['investor'])
+  fireEvent.click(await screen.findByRole('button', { name: 'Remove Investor' }))
+  expect(setValue).toHaveBeenCalledWith([])
+  expect(picker()).toBeEnabled()
+})
+
+it('tells a viewer the company has no types and hides a dictionary failure it does not need', async () => {
+  read.mockResolvedValue(response([], 503))
+  renderWithProviders(<CompanyRelationshipTypeField {...props} readOnly />, options)
+  expect(screen.getByText(en['customers.companies.relationshipTypes.empty'])).toBeVisible()
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+  await act(async () => {})
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByRole('button')).toBeNull()
 })
