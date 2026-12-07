@@ -23,7 +23,8 @@
       "auth.audit.resources.user.fields.name": "Name"
     },
     "es": {
-      "auth.audit.resources.user.fields.roles": "Roles"
+      "auth.audit.resources.user.fields.roles": "Roles",
+      "data_exit.common.no": "No"
     },
     "pl": {
       "auth.audit.resources.user.fields.email": "Email",
