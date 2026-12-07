@@ -98,10 +98,7 @@ async function selectStubKmsDriver(keyFor: (tenantId: string) => string | null, 
 }
 
 function clearSharedKeyCaches(): void {
-  const sharedKeyCaches = TenantDataEncryptionService as unknown as Record<string, Map<string, unknown>>
-  for (const name of ['globalDekCache', 'globalInflightDeks', 'globalReadDekLists', 'globalInflightReadDekLists']) {
-    sharedKeyCaches[name]?.clear()
-  }
+  TenantDataEncryptionService.resetProcessKeyCachesForTests()
 }
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip

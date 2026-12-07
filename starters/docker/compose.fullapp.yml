@@ -38,6 +38,7 @@ services:
         if (process.env.OM_KMS_DRIVER !== undefined && !selectedDriver) fail('OM_KMS_DRIVER is set but empty. Remove it or name a registered driver id such as open-mercato/vault.')
         const requiresLegacyOrVault = !selectedDriver || selectedDriver === 'open-mercato/vault'
         if (requiresLegacyOrVault && !secret && (!address || !token)) fail('supply a tenant encryption key or both VAULT_ADDR and VAULT_TOKEN')
+        if (requiresLegacyOrVault && address && !token) fail('VAULT_ADDR is set but VAULT_TOKEN is empty; set VAULT_TOKEN or unset VAULT_ADDR')
         if (address && token) {
           try {
             const url = new URL(address)

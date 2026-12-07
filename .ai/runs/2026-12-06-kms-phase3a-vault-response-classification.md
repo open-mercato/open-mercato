@@ -1,6 +1,6 @@
 # KMS-unavailable policy, Phase 3a — Vault response classification
 
-Source doc: .ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md (Phase 3, step 3a; D21, D61, D73, D74)
+Source doc: .ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md (Phase 3, step 3a; D21, D61, D73, D74)
 
 ## Goal
 

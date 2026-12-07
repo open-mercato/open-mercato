@@ -82,10 +82,7 @@ async function selectStubKmsDriver(keyFor: (tenantId: string) => string | null, 
 }
 
 function clearSharedKeyCaches(): void {
-  const sharedKeyCaches = TenantDataEncryptionService as unknown as Record<string, Map<string, unknown>>
-  for (const name of ['globalDekCache', 'globalInflightDeks', 'globalReadDekLists', 'globalInflightReadDekLists']) {
-    sharedKeyCaches[name]?.clear()
-  }
+  TenantDataEncryptionService.resetProcessKeyCachesForTests()
 }
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
@@ -224,10 +221,7 @@ describeWithPostgres('staff login on a Vault-only instance during a Vault outage
   }, 60_000)
 
   it('keeps a session signed in during the outage valid after Vault recovers', async () => {
-    const sharedKeyCaches = TenantDataEncryptionService as unknown as Record<string, Map<string, unknown>>
-    for (const name of ['globalDekCache', 'globalInflightDeks', 'globalReadDekLists', 'globalInflightReadDekLists']) {
-      sharedKeyCaches[name]?.clear()
-    }
+    clearSharedKeyCaches()
     vault?.setMode('hang')
     await startAppProcess()
     const response = await POST(loginRequest({ email: EMAIL, password: PASSWORD, tenantId }))
@@ -237,6 +231,7 @@ describeWithPostgres('staff login on a Vault-only instance during a Vault outage
     expect(claims?.email).toBe(EMAIL)
 
     vault?.setMode('up')
+    clearSharedKeyCaches()
     const recovered = await startAppProcess()
     const canonical = await resolveCanonicalStaffAuthContext(recovered.orm.em.fork(), claims)
 

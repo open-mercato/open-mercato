@@ -469,12 +469,15 @@ describe('session secret read keys', () => {
 
   it.each([
     ['sealed with the Vault key', true],
-    ['sealed with the derived key during a Vault outage', false],
+    ['sealed with the derived key before Phase 3', false],
   ])('reads back a secret %s once Vault is up, without rewriting it', async (_label, vaultUpAtWrite) => {
     configureVaultWithFallback()
     const vaultKey = generateDek()
     setVault(vaultUpAtWrite ? vaultKey : null)
-    const { em, created, secret } = await mintSessionKey(actualKms.createKmsService())
+    const writeKms = vaultUpAtWrite
+      ? actualKms.createKmsService()
+      : actualKms.createDerivedKeyKmsService(String(process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY))
+    const { em, created, secret } = await mintSessionKey(writeKms)
     const stored = created[0].sessionSecretEncrypted
     expect(looksLikeEncryptedPayload(stored)).toBe(true)
     expect(aes.decryptWithAesGcm(stored as string, vaultKey)).toBe(vaultUpAtWrite ? secret : null)
@@ -488,6 +491,15 @@ describe('session secret read keys', () => {
     expect(created[0].sessionSecretEncrypted).toBe(stored)
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('stores no session secret when it is opened during a Vault+fallback outage, and the session answers unavailable (D59)', async () => {
+    configureVaultWithFallback()
+    setVault(null)
+    const { em, created } = await mintSessionKey(actualKms.createKmsService())
+    expect(created[0].sessionSecretEncrypted ?? null).toBeNull()
+    await expect(lookupSessionApiKeyWithSecret(em as never, 'sess_alice', { kms: actualKms.createKmsService() }))
+      .resolves.toEqual({ status: 'unavailable', reason: 'secret-missing' })
   })
 
   it.each([

@@ -24,9 +24,9 @@ skip decryption entirely, see [Declining decryption per query](#declining-decryp
 
 - `TENANT_DATA_ENCRYPTION` – `yes|no` (default `yes`). Set to `no` to run unencrypted (hooks no-op, validation stays).
 - `TENANT_DATA_ENCRYPTION_DEBUG` – `yes` to log map evaluation, Vault calls, cache hits, and fallback selection.
-- `VAULT_ADDR`, `VAULT_TOKEN` – required for HashiCorp Vault KMS. Example: `https://vault.example.com`.
+- `VAULT_ADDR`, `VAULT_TOKEN` – required for HashiCorp Vault KMS. Example: `https://vault.example.com`. A non-empty `VAULT_ADDR` alone selects Vault: with `VAULT_TOKEN` empty no tenant key can be written (the startup line reports the configuration error), so set the token or unset `VAULT_ADDR`.
 - `VAULT_KV_PATH` – KV v2 mount for tenant keys (default `secret/data`).
-- Fallback (dev / when Vault is down): set `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (preferred) or legacy `TENANT_DATA_ENCRYPTION_KEY`. `AUTH_SECRET` and `NEXTAUTH_SECRET` are not used for data encryption. The built-in dev fallback is disabled unless `ALLOW_DERIVED_KMS_FALLBACK=true`; production without a dedicated fallback secret falls back to noop KMS.
+- Fallback key: set `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (preferred) or legacy `TENANT_DATA_ENCRYPTION_KEY`. Without Vault it is the tenant key source; with Vault configured it is read-only (see [Vault with a fallback key](#vault-with-a-fallback-key)). `AUTH_SECRET` and `NEXTAUTH_SECRET` are not used for data encryption. The built-in dev fallback is disabled unless `ALLOW_DERIVED_KMS_FALLBACK=true`; production without a dedicated fallback secret falls back to noop KMS.
 - `OM_ENCRYPTION_UNAVAILABLE_POLICY` – `reject|plaintext` (default `reject`; a blank or unknown value counts as `reject` and logs one warning). Decides what a write does when encryption is on but no tenant key is available. See [When no key is available](#when-no-key-is-available).
 
 Note: changing encryption maps or toggling the **Encrypted** flag on a custom field only applies to data written after the change; previously stored values stay as they were unless you re-save or migrate them.
@@ -42,7 +42,7 @@ In practice, reconstructing the original text from embeddings is difficult, but 
 
 ## When no key is available
 
-With encryption on, every write of an encrypted field needs a usable tenant key. When none is available (Vault unreachable, sealed or refusing the token; no key configured at all), `OM_ENCRYPTION_UNAVAILABLE_POLICY` decides:
+With encryption on, every write of an encrypted field needs a usable tenant key. When none is available (Vault unreachable, sealed, refusing the token or unable to create a missing key, also with a fallback key configured; no key configured at all), `OM_ENCRYPTION_UNAVAILABLE_POLICY` decides:
 
 - **`reject` (default)** – the write is refused. CRUD routes answer HTTP 503 with `{ "error": "<translated message>", "code": "ENCRYPTION_UNAVAILABLE" }`. While Vault is configured but down they add `Retry-After` (the Vault recovery cooldown, 30 seconds by default); with no key configured at all the header is omitted, because retrying will not help. Nothing is written: no row, no custom field value, no audit entry, no event.
 - **`plaintext`** – the encrypted fields are stored unencrypted and a throttled warning is logged. This is the behaviour before this policy existed; use it only as a temporary bridge.
@@ -67,7 +67,9 @@ A selected KMS driver (`OM_KMS_DRIVER`) ignores the policy: a driver outage alwa
 
 ### Startup message and `mercato init` check
 
-Every process prints one line at startup naming the KMS mode (`vault`, `env-key`, `none`, or `driver:<id>`) and, except under a driver, the policy.
+Every process prints one line at startup naming the KMS mode (`vault`, `vault+env-fallback`, `env-key`, `none`, or `driver:<id>`) and, except under a driver, the policy. In `vault+env-fallback` it marks the fallback key as read-only, and under `plaintext` it warns that encrypted fields are stored without encryption while Vault is unavailable. With `VAULT_ADDR` set and `VAULT_TOKEN` empty it reports a configuration error naming the variables, never their values.
+
+In the `vault+env-fallback` mode the web server also checks, once at web server start, whether the token can `read` and `create` tenant keys, and logs the result. It is a boot-time snapshot and refuses nothing; if it reports Vault unreachable, run `vault token capabilities <VAULT_KV_PATH>/tenant_key_<any tenant id>` with the app's token yourself.
 
 `mercato init` checks the key source before it migrates or, with `--reinstall`, before it drops anything:
 
@@ -97,14 +99,25 @@ A failed check exits with code 78 and names the failed check and the fix under `
    - `VAULT_TOKEN=<token>`
    - `VAULT_KV_PATH=secret/data`
    - `TENANT_DATA_ENCRYPTION=yes`
-3. Start the app; DEKs are created per tenant at `secret/data/tenant_key_<tenantId>`.
+3. Start the app; DEKs are created per tenant at `secret/data/tenant_key_<tenantId>`, on the tenant's first encrypted write if setup did not create one. The token needs `read` and `create` on `<VAULT_KV_PATH>/tenant_key_*`.
 4. To pre-create a key manually (optional): `vault kv put secret/tenant_key_<tenantId> key=$(openssl rand -base64 32)`.
+
+A key is created only after Vault answers that it does not exist (404 with an empty error list), with check-and-set 0, so an existing key is never overwritten. A denied or expired token (401/403), a `VAULT_KV_PATH` with no KV v2 route behind it, rate limiting (429) and server errors count as Vault being unavailable: the runtime stops calling Vault for `VAULT_RECOVERY_COOLDOWN_MS` (30 s by default), logs the reason, creates nothing and applies the policy. If you repair the policy for the same token, requests can resume after the cooldown. If you replace an expired or revoked token, update `VAULT_TOKEN` and restart the affected processes. A key whose latest version was deleted or destroyed in Vault is never replaced: writes follow the policy, and the log says whether `vault kv undelete` can restore it or only a backup of the original key can.
+
+### Vault with a fallback key
+
+With Vault configured and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` also set (mode `vault+env-fallback`), new values are sealed only with the tenant's Vault key. The key derived from the fallback secret is read-only: values sealed with it (written before this rule, or by an older release during a Vault outage) stay readable and are re-sealed under the Vault key on their next write.
+
+- During a Vault outage a tenant whose Vault key the process already holds keeps working; other tenants get the policy (503 under `reject`, plaintext under `plaintext`). Integration credentials, API keys, OAuth connections and MCP chat sessions of such a tenant cannot be saved until Vault recovers.
+- A tenant that has no Vault key yet gets one on its first encrypted write; reads never create a key.
+- The first write after Vault recovers is sealed with the Vault key, without a restart.
+- `mercato entities rotate-encryption-key` with `TENANT_DATA_ENCRYPTION_OLD_KEY=<fallback secret>` re-seals the derived-sealed values it covers and creates a missing Vault key on the real run; the dry run reports `no Vault key yet, created on the real run` or `no write key available (Vault unreachable or denied)` and creates nothing. Keep the fallback secret until no data needs it.
 
 ### Selecting a KMS driver explicitly
 
 Both app templates register the packaged Vault driver in `src/providers/kms.ts`. Leaving `OM_KMS_DRIVER` unset keeps the behavior above. Upgraded deployments need no key rotation; verify that previously encrypted records still read before accepting writes.
 
-If the deployment ran with Vault and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, anything written while Vault was unreachable is sealed with the fallback-derived key. An explicit driver never reads that key, so those records show as ciphertext after the switch. Move them onto the Vault key first, with Vault up, `OM_KMS_DRIVER` still unset and writers paused:
+If the deployment ran with Vault and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, anything an earlier release wrote while Vault was unreachable, or before the tenant had a Vault key, is sealed with the fallback-derived key. An explicit driver never reads that key, so those records show as ciphertext after the switch. Move them onto the Vault key first, with Vault up, `OM_KMS_DRIVER` still unset and writers paused:
 
 1. Take a recoverable database backup.
 2. Run `TENANT_DATA_ENCRYPTION_OLD_KEY=<fallback secret> yarn mercato entities rotate-encryption-key --tenant <tenantId> --dry-run`, then the same command without `--dry-run`. Pass the secret through your secret manager, never on the command line. The command currently stops on some stock encryption maps and does not re-seal everything ([#11662](https://github.com/open-mercato/open-mercato/issues/11662)).
@@ -388,7 +401,7 @@ Malformed ciphertext makes the command exit non-zero. When `--deactivate-maps` i
 
 - Turn on `TENANT_DATA_ENCRYPTION_DEBUG=yes` to see KMS cache hits/misses, Vault calls, and which fields were encrypted.
 - Debug logs also call out Vault health and the selected KMS path (Vault vs derived vs noop) so you can verify `VAULT_ADDR`, `VAULT_TOKEN`, and `VAULT_KV_PATH` without exposing the token value.
-- If Vault is unreachable, the runtime logs a warning and falls back to the derived-key KMS when a dedicated fallback secret is present. Without one, writes of encrypted fields follow `OM_ENCRYPTION_UNAVAILABLE_POLICY` ([When no key is available](#when-no-key-is-available)).
+- If Vault is unreachable, writes of encrypted fields for tenants whose key is not cached follow `OM_ENCRYPTION_UNAVAILABLE_POLICY` ([When no key is available](#when-no-key-is-available)). A configured fallback secret only keeps values sealed with it readable; it is never used to write while Vault is configured.
 - An HTTP 503 with code `ENCRYPTION_UNAVAILABLE` means no usable tenant key was available for the request. Check the startup line for the KMS mode, then restore Vault or configure a key before retrying. Clearing an encrypted custom field still works without a key. Custom-field rejections are logged once per tenant, entity, and field until the tenant key recovers; the warning contains the field key and omits the submitted value.
 - Use **Configuration → System status** to confirm the active values of the encryption env vars in the running instance.
 
@@ -399,7 +412,7 @@ If you don’t want to depend on Vault, set a fallback secret and the runtime wi
 - `TENANT_DATA_ENCRYPTION=yes`
 - `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=<32+ char secret>` (preferred) or `TENANT_DATA_ENCRYPTION_KEY=<secret>`
 
-When Vault is down or not configured, a warning banner appears and shows which env var supplied the derived key. Avoid short/shared secrets—treat this like any other encryption root and store it securely.
+Leave `VAULT_ADDR` unset: once it is set, Vault is the only key source for writes. A warning banner shows which env var supplied the derived key; with Vault configured it says the key is in use for reading only. Avoid short/shared secrets—treat this like any other encryption root and store it securely.
 
 ### Offline policy retirement
 
