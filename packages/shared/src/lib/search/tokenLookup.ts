@@ -1,6 +1,6 @@
 import { type Kysely, sql } from 'kysely'
 import { resolveSearchConfig, type SearchConfig } from './config'
-import { tokenizeQuery } from './tokenize'
+import { tokenizeStrictQuery } from './tokenize'
 
 export type SearchTokenDatabase = {
   search_tokens: {
@@ -56,9 +56,8 @@ export type FindEntityIdsBySearchTokensInput = {
  * hashes of the plaintext and keeps matching. See issue #2990.
  *
  * Matching requires ALL query words to be present on the record, each as a
- * whole indexed word or as a prefix of one. Only the full query word is looked
- * up (see `tokenizeQuery`): a record carrying `lina` also carries `lin`, so the
- * shorter prefixes add postings to read without changing the result (#11484).
+ * whole indexed word or as a prefix of one. The strict query keeps the existing expanded-token budget and looks up only
+ * the longest selected prefixes. A record carrying `lina` also carries `lin` (#11484).
  */
 export async function findEntityIdsBySearchTokens({
   db,
@@ -74,7 +73,7 @@ export async function findEntityIdsBySearchTokens({
   const searchConfig = config ?? resolveSearchConfig()
   if (!searchConfig.enabled) return { matched: false, reason: 'search-disabled' }
 
-  const { hashes } = tokenizeQuery(trimmed, searchConfig)
+  const { hashes } = tokenizeStrictQuery(trimmed, searchConfig)
   if (!hashes.length) return { matched: false, reason: 'no-tokens' }
 
   let builder = db

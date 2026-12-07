@@ -10,7 +10,7 @@ import type {
   PresenterEnricherFn,
 } from './types'
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
-import { mergeAndRankResults } from './lib/merger'
+import { mergeAndRankResults, searchResultMergeKey } from './lib/merger'
 import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
 import { searchError } from './lib/debug'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -242,15 +242,18 @@ export class SearchService {
         seenCatalogueHits.add(key)
         return [{ ...result, organizationId: null }]
       })
-    // Visibility runs per strategy row, before the merge, so the tokens strategy's full-or-partial
-    // choice sees only rows the viewer may read and is made among tokens rows alone: another
-    // engine's hits neither hide its partial matches nor count as its full ones (#11484).
-    const readable = await this.filterResultsByVisibility(scoped, options)
-    const visible = mergeAndRankResults(preferFullTokenMatches(readable), this.mergeConfig)
+    const merged = mergeAndRankResults(scoped, this.mergeConfig)
+    const readable = await this.filterResultsByVisibility(merged, options)
+    const readableKeys = new Set(readable.map(searchResultMergeKey))
+    const readableRows = scoped.filter((result) => readableKeys.has(searchResultMergeKey(result)))
+    const preferredRows = preferFullTokenMatches(readableRows)
+    const visible = preferredRows.length === readableRows.length
+      ? readable
+      : mergeAndRankResults(preferredRows, this.mergeConfig)
 
     const pageSize = options.limit
     if (
-      visible.length === 0 && scoped.length > 0 && options.viewer && options.offset === undefined
+      visible.length === 0 && merged.length > 0 && options.viewer && options.offset === undefined
       && pageSize && pageSize <= TOKEN_VISIBILITY_RETRY_LIMIT
       && allResults.filter((result) => result.source === 'tokens').length === pageSize
     ) {

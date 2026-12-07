@@ -110,6 +110,15 @@ describe('findEntityIdsBySearchTokens', () => {
     expect(havingThreshold(calls.find((call) => call.method === 'having')?.args[0])).toBe(1)
   })
 
+  it('keeps the longest prefix selected under the existing field token budget', async () => {
+    const config = { ...resolveSearchConfig(), enablePartials: true, minTokenLength: 3, maxTokensPerField: 1 }
+    const { db, calls } = createKyselyMock([{ entity_id: 'a' }])
+    const result = await findEntityIdsBySearchTokens({ ...baseInput, db, query: 'Lina Lowe', config })
+
+    expect(calls).toContainEqual({ method: 'where', args: ['token_hash', 'in', [hashToken('lin', config)]] })
+    expect(result).toEqual({ matched: true, ids: ['a'] })
+  })
+
   it('returns the matched ids and drops non-string rows', async () => {
     const { db, tableNameRef } = createKyselyMock([
       { entity_id: 'id-1' },

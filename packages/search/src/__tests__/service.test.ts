@@ -1140,6 +1140,25 @@ describe('tokens partial matches (#11484)', () => {
     expect(result.partialMatch).toBeUndefined()
   })
 
+  it('passes one merged row per record to visibility hooks before selecting token fallback', async () => {
+    const tokens = createMockStrategy({
+      id: 'tokens',
+      search: jest.fn().mockResolvedValue([person('full', 'tokens'), person('partial', 'tokens', true)]),
+    })
+    const vector = createMockStrategy({ id: 'vector', search: jest.fn().mockResolvedValue([person('full', 'vector')]) })
+    const filter = jest.fn(({ results }: { results: SearchResult[] }) =>
+      results.filter((result) => result.recordId !== 'full'))
+
+    const results = await searchWith([tokens, vector], () => filter).search('acme invoice', viewerOptions)
+
+    expect(filter).toHaveBeenCalledTimes(1)
+    expect(filter.mock.calls[0]?.[0].results).toEqual([
+      expect.objectContaining({ recordId: 'full', metadata: expect.objectContaining({ _sources: ['tokens', 'vector'] }) }),
+      expect.objectContaining({ recordId: 'partial' }),
+    ])
+    expect(ids(results)).toEqual(['partial'])
+  })
+
   it('recovers visible partial matches from the retry page when the full first page is hidden', async () => {
     const hiddenFirst = createMockResult({ entityId: 'messages:message', recordId: 'message-1', source: 'tokens' })
     const hiddenSecond = createMockResult({ entityId: 'messages:message', recordId: 'message-2', source: 'tokens' })

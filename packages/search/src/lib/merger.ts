@@ -16,7 +16,7 @@ const RRF_K = 60
  * merging, but keying on org here ensures the merger can never silently coalesce
  * results across tenants if that upstream filter is bypassed.
  */
-function dedupeKey(result: SearchResult): string {
+export function searchResultMergeKey(result: SearchResult): string {
   return `${result.organizationId ?? ''}:${result.entityId}:${result.recordId}`
 }
 
@@ -64,7 +64,7 @@ export function mergeAndRankResults(
 
     for (let rank = 0; rank < sourceResults.length; rank++) {
       const result = sourceResults[rank]
-      const key = dedupeKey(result)
+      const key = searchResultMergeKey(result)
       const rrfScore = weight / (RRF_K + rank + 1)
 
       const existing = seen.get(key)
@@ -155,7 +155,7 @@ export function deduplicateResults(results: SearchResult[]): SearchResult[] {
   const seen = new Map<string, SearchResult>()
 
   for (const result of results) {
-    const key = dedupeKey(result)
+    const key = searchResultMergeKey(result)
     const existing = seen.get(key)
 
     if (!existing || result.score > existing.score) {

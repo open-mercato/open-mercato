@@ -117,8 +117,7 @@ export function hashToken(token: string, config?: SearchConfig): string {
   return crypto.createHash(cfg.hashAlgorithm).update(token).digest('hex')
 }
 
-export function tokenizeText(text: string, config?: SearchConfig): TokenizationResult {
-  const cfg = config ?? resolveSearchConfig()
+function collectIndexTokens(text: string, cfg: SearchConfig): string[] {
   const limits = resolveSearchTokenLimits(cfg)
   const boundedText = limits.maxFieldChars > 0 ? text.slice(0, limits.maxFieldChars) : text
   const tokenLimit = limits.maxTokensPerField > 0 ? limits.maxTokensPerField : Number.POSITIVE_INFINITY
@@ -130,8 +129,22 @@ export function tokenizeText(text: string, config?: SearchConfig): TokenizationR
     appendExpandedToken(token, cfg, seen, tokens, tokenLimit)
   }
 
-  const hashes = tokens.map((token) => hashToken(token, cfg))
-  return { tokens, hashes }
+  return tokens
+}
+
+export function tokenizeText(text: string, config?: SearchConfig): TokenizationResult {
+  const cfg = config ?? resolveSearchConfig()
+  const tokens = collectIndexTokens(text, cfg)
+  return { tokens, hashes: tokens.map((token) => hashToken(token, cfg)) }
+}
+
+export function tokenizeStrictQuery(text: string, cfg: SearchConfig): TokenizationResult {
+  const expanded = collectIndexTokens(text, cfg)
+  // Under the legacy prefix budget, the longest selected token may be a truncated word.
+  const sorted = cfg.enablePartials ? [...expanded].sort() : []
+  const redundant = new Set(sorted.filter((token, index) => sorted[index + 1]?.startsWith(token)))
+  const tokens = expanded.filter((token) => !redundant.has(token))
+  return { tokens, hashes: tokens.map((token) => hashToken(token, cfg)) }
 }
 
 /**
