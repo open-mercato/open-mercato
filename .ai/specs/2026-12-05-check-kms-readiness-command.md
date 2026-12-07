@@ -99,7 +99,7 @@ Three additive exports in `packages/shared/src/lib/encryption/` (which already d
 
 | Export | Purpose |
 |--------|---------|
-| `createStrictVaultKeyReader(settings)` | The `@open-mercato/kms-driver-vault` client in `strict` mode with the Phase 3 classification. Returns the key, or `null` only for `absent`; `denied`, `bad_route`, unavailable and invalid responses throw. Never writes. |
+| `createStrictVaultKeyReader(settings)` | The `@open-mercato/kms-driver-vault` client in `strict` mode with the Phase 3 classification. Returns `{ status: 'ok', key }`, `{ status: 'absent' }`, or `{ status: 'key_deleted' }` (catching `VaultKmsError('key_deleted')` per tenant without opening the breaker or aborting the scan); `denied`, `bad_route`, `unavailable` and invalid responses throw and abort as `unverifiable`. Never writes. |
 | `resolveDerivedKeySecret()` | Exports the existing private helper (`kms.ts:321`) implementing the implicit profile's secret precedence: `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, then `TENANT_DATA_ENCRYPTION_KEY`, then the non-production dev default when `ALLOW_DERIVED_KMS_FALLBACK` is on. Returns the secret and which source was used. |
 | `resolveKmsDriverSettings(driverId)` | Parses a registered driver's settings from the environment without activating it (no probe, no key reads). Replaces the app-only mapping in `apps/mercato/src/providers/kms.ts:20-26` for this use. |
 
@@ -122,7 +122,7 @@ Keys are never printed or logged.
 
 Sealed shape is decided by `isEncryptedPayloadShape` (`aes.ts:118-132`). Every tenant-sealed store uses the same `iv:ct:tag:v1` envelope. Plaintext values are ignored and never tried. Inside JSON the walk recurses through objects and arrays. It also recurses into a decrypted plaintext that is itself JSON or an envelope, so the integration-credentials inner blob (`__om_encrypted_credentials_blob_v1`) is checked even when the outer column already opens with the Vault key.
 
-A tenant with no Vault key (`absent`) is reported by name as such, in addition to its counts.
+A tenant with no Vault key (`absent`) or a deleted/destroyed Vault key (`key_deleted`, D73) is reported by name with that status, in addition to its counts. A `key_deleted` tenant does not abort the scan for other tenants: its sealed values are still tested against the derived key (`fallback_only` or `neither`), and the tenant blocks `READY` only when it has blocking sealed values (a crypto-shredded or fully cleared tenant with zero sealed rows does not block `READY`).
 
 ### Coverage
 
@@ -139,7 +139,7 @@ The key id comes from the row:
 | Other row with `tenant_id` | That value |
 | Sealed value with no resolvable key id | `neither` |
 
-`customer_user_sessions` has no `tenant_id` and holds no sealed values today. It needs no special rule; a sealed value appearing there is reported as `neither`.
+`customer_user_sessions` has no `tenant_id` and receives no newly sealed values today, though older databases can retain historical sealed `ip_address` / `user_agent` rows (skipped by `rotate-encryption-key` since #11818). Consistent with expired API-key session secrets (A8), expired session rows (`expires_at < now`) are reported on their own line as non-blocking dead data; non-expired rows with sealed values are classified as `neither` and block `READY`.
 
 **Batching.** Keyset batches over a single-column, orderable primary key. A table without one is not scanned and makes the result `INCOMPLETE`, with the table named.
 
@@ -165,7 +165,7 @@ The agent-artifact source reads every reference: `agent_runs.output_artifact_key
 
 ### Warnings, not failures
 
-When `LOOKUP_HASH_PEPPER` is unset, lookup hashes use `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, or else `TENANT_DATA_ENCRYPTION_KEY`, as pepper (`aes.ts:198-221`). The command names the variable in use and warns that removing it after the switch breaks lookups such as sign-in by e-mail, even when every value is Vault-sealed. It warns the same way that checkout and backups read `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`.
+When `LOOKUP_HASH_PEPPER` is unset, lookup hashes use `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, or else `TENANT_DATA_ENCRYPTION_KEY`, as pepper (`aes.ts:198-221`). The command names the variable in use and warns that removing it after the switch breaks lookups such as sign-in by e-mail, even when every value is Vault-sealed. It warns the same way that checkout and backups read `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, and advises draining any pending background queue jobs before switching `OM_KMS_DRIVER` (queue payloads are not scanned, so fallback-sealed persisted jobs would fail to open after the switch).
 
 ### Commands and events
 
@@ -200,15 +200,16 @@ Remediation printed when blocked. All repairs come from #11662 and Phase 3; the 
 
 | Blocking values | Remediation |
 |-----------------|-------------|
-| `fallback_only` in tenant-scoped stores #11662 (#11818) re-seals (mapped columns, custom field values, custom-entity documents, both credentials layers, API-key session secrets, web-search secrets) | Run `yarn mercato entities rotate-encryption-key` (or with `--tenant <uuid>`) with `TENANT_DATA_ENCRYPTION_OLD_KEY=<fallback secret>` injected via your secret manager (dry-run first; never pass `--old-key` on argv), then run the check again |
+| `fallback_only` in tenant-scoped stores #11662 (#11818) re-seals: mapped columns, `custom_entities_storage`, both `integration_credentials` layers, `custom_field_values` (`value_text`, `value_multiline`, `tenant_id IS NOT NULL`), `api_keys.session_secret_encrypted` (`tenant_id IS NOT NULL`), and `module_configs.value_json` (`module_id = 'agent_orchestrator'`, `name = 'web_search'`, `tenant_id IS NOT NULL`) | Run `yarn mercato entities rotate-encryption-key` (or with `--tenant <uuid>`) with `TENANT_DATA_ENCRYPTION_OLD_KEY=<fallback secret>` injected via your secret manager (dry-run first; never pass `--old-key` on argv), then run the check again |
 | `fallback_only` in `system:` scoped rows | Run `yarn mercato entities rotate-encryption-key --include-system` (without `--tenant` or `--org`) with `TENANT_DATA_ENCRYPTION_OLD_KEY=<fallback secret>` injected via your secret manager (dry-run first), then run the check again |
 | `reindex_needed` | Run `yarn mercato query_index reindex [--tenant <uuid>] --force` and, when vector search is enabled, `yarn mercato search reindex [--tenant <uuid>] --force` (wait for vector jobs to finish); delete index rows whose source record is gone |
 | Declared encrypted fields with no active `encryption_maps` row for that tenant and entity | Restore or seed the missing map (for example `yarn mercato entities seed-encryption --tenant <uuid>`) before rerunning `rotate-encryption-key` (which refuses before writing when maps are missing) |
-| Rows the repair does not select: no resolvable key id or an organization that no longer exists | "manual repair required", with table and row count |
+| Rows the repair does not select: unmapped stores outside #11818's scope (e.g. other `module_configs` keys, system-scoped `custom_field_values` without `tenant_id`), active legacy `customer_user_sessions`, unresolvable key id, or an organization that no longer exists | "manual repair required", with table and row count |
+| A tenant whose Vault key is `key_deleted` and still has sealed rows | Check the key metadata in Vault (also logged as `VAULT_KEY_DELETED` or `VAULT_KEY_DESTROYED`); restore a soft-deleted version with `vault kv undelete`, or restore a destroyed key from an approved backup / re-enter or remove the affected rows, then run the check again |
 | A tenant whose Vault key fails `isDekKey` | Replace the key in Vault, then run the check again |
 | `neither` | Not repairable by rotation; restore the key that sealed the value or re-enter it |
 
-Session secrets of expired or soft-deleted API keys (`expires_at < now`, `deleted_at` set) are dead data: reported on their own line and not blocking.
+Session secrets of expired or soft-deleted API keys (`expires_at < now`, `deleted_at` set) and expired historical `customer_user_sessions` rows (`expires_at < now`) are dead data: reported on their own line and not blocking.
 
 ## Internationalization
 
@@ -248,7 +249,7 @@ Until Phase 2 ships, a deployment with any artifact reference gets `INCOMPLETE`,
 
 ### Testing
 
-Unit: each class; a `varchar` column; a non-`public` pgvector schema; a Vault key that fails `isDekKey`; dead session secrets; `--tenant` never exits 0; nested JSON and the credentials inner blob; system key ids from the row's entity type; a table without a single-column primary key; an unowned non-empty table; Vault unavailable, `denied` and `bad_route` abort without counting; the fake Vault receives no write request; exit codes.
+Unit: each class; a `varchar` column; a non-`public` pgvector schema; a Vault key that fails `isDekKey`; `key_deleted` per-tenant (blocking when sealed rows remain, non-blocking when 0 sealed rows remain, never aborting other tenants); dead API-key session secrets and expired vs active legacy `customer_user_sessions`; `--tenant` never exits 0; nested JSON and the credentials inner blob; system key ids from the row's entity type; narrow unmapped-store remediation routing (exact #11818 scope vs manual repair); a table without a single-column primary key; an unowned non-empty table; Vault unavailable, `denied` and `bad_route` abort without counting; the fake Vault receives no write request; exit codes.
 
 Integration tests use the containerized Vault setup (`scripts/test-vault-people.mjs`), made configurable for the KV path. They run serially in a dedicated CI job with a fresh environment, not the shared reusable test environment, and use their own fixtures with cleanup in `finally`. No API or UI paths are affected.
 
@@ -306,22 +307,26 @@ Integration tests use the containerized Vault setup (`scripts/test-vault-people.
 
 ## Resolved assumptions
 
-Command shape, coverage and full scan were decided by the task owner. A1 and A10 were confirmed by the owner on 2026-12-05; the rest are defaults open to override.
+Command shape, coverage and full scan were decided by the task owner. A1 and A10 were confirmed on 2026-12-05; A2–A9 and A11–A14 were confirmed by the owner on 2026-12-07.
 
 | # | Question | Decision | Why |
 |---|----------|----------|-----|
-| A1 | Order relative to #11662 and the KMS-unavailable policy | After #11662 and Phase 3 (owner, 2026-12-05) | The printed repair must work, and `READY` must not go stale at the next outage. |
-| A2 | Do values that open with neither key block? | Yes | Fail closed. |
-| A3 | One spec or a split for outside-database sources | One spec, two phases | Phase 1 is safe alone because it reports `INCOMPLETE`. |
-| A4 | How to cover "every store" | Schema discovery, the unowned-table rule, registered sources | A hand list goes stale. |
-| A5 | Which drivers | Packaged Vault driver only | The only target of the issue. |
-| A6 | Default tenant scope | All tenants | The driver switch is deployment-wide. |
-| A7 | `reindex_needed` blocks | Yes | Stale index copies read as ciphertext too. |
-| A8 | Do expired or deleted session secrets, and retention-deleted artifacts, block? | No, reported only | Nothing reads them again. |
-| A9 | Can a `--tenant` run exit 0? | No | It does not establish readiness. |
-| A10 | Who repairs custom field values, the vector index and system-scoped rows | #11662 (owner, 2026-12-05) | Every blocking class needs a working repair. |
+| A1 | Order relative to #11662 and the KMS-unavailable policy | After #11662 and Phase 3 (owner, 2026-12-05; both now merged) | The printed repair must work, and `READY` must not go stale at the next outage. |
+| A2 | Do values that open with neither key block? | Yes (owner, 2026-12-07) | Fail closed. |
+| A3 | One spec or a split for outside-database sources | One spec, two phases (owner, 2026-12-07) | Phase 1 is safe alone because it reports `INCOMPLETE`. |
+| A4 | How to cover "every store" | Schema discovery, the unowned-table rule, registered sources (owner, 2026-12-07) | A hand list goes stale. |
+| A5 | Which drivers | Packaged Vault driver only (owner, 2026-12-07) | The only target of the issue. |
+| A6 | Default tenant scope | All tenants (owner, 2026-12-07) | The driver switch is deployment-wide. |
+| A7 | `reindex_needed` blocks | Yes (owner, 2026-12-07) | Stale index copies read as ciphertext too. |
+| A8 | Do expired or deleted session secrets, expired legacy customer sessions, and retention-deleted artifacts block? | No, reported only (owner, 2026-12-07) | Nothing reads them again. |
+| A9 | Can a `--tenant` run exit 0? | No (owner, 2026-12-07) | It does not establish readiness. |
+| A10 | Who repairs custom field values, the vector index and system-scoped rows | #11662 (owner, 2026-12-05; merged in #11818) | Every blocking class needs a working repair. |
+| A11 | How to handle `key_deleted` (D73, #11800) | Per-tenant, never aborts scan; blocks `READY` only if the tenant still has sealed rows (owner, 2026-12-07) | Supports crypto-shredding without hiding real unreadable rows; fail-closed for remaining data. |
+| A12 | Separate `soft_deleted` vs `destroyed` error codes for `key_deleted`? | No — shared remediation text; keep `@open-mercato/kms-driver-vault` error contract unchanged (owner, 2026-12-07) | Minimizes code/BC surface; Vault client logs already distinguish `VAULT_KEY_DELETED` vs `VAULT_KEY_DESTROYED`. |
+| A13 | Unmapped stores outside #11818's exact rotation scope | Route to "manual repair required" instead of naming `rotate-encryption-key` (owner, 2026-12-07) | The command must never recommend a repair that cannot reach the row. |
+| A14 | Queue payloads (ahead of #11360) | Do not scan; print a one-line operational warning to drain pending queue jobs before switching `OM_KMS_DRIVER` (owner, 2026-12-07) | Ephemeral queue jobs do not warrant a scan, but draining avoids stuck fallback-sealed jobs after cutover. |
 
-## Final Compliance Report — 2026-12-05
+## Final Compliance Report — 2026-12-07
 
 ### AGENTS.md files reviewed
 Root, `.ai/specs/AGENTS.md`, `packages/core/AGENTS.md`, `BACKWARD_COMPATIBILITY.md`.
@@ -333,17 +338,17 @@ Root, `.ai/specs/AGENTS.md`, `packages/core/AGENTS.md`, `BACKWARD_COMPATIBILITY.
 | root | No cross-tenant exposure | Compliant | Counts only; key per row |
 | root | Never bypass encryption helpers | Compliant | Uses the existing AES helpers, KMS clients and `isDekKey` |
 | root | No direct ORM relations between modules | Compliant | None added; the scan is read-only SQL |
-| root | Backward compatibility | Compliant | Additive; categories 2, 3, 4, 9, 13 listed |
+| root | Backward compatibility | Compliant | Additive; categories 2, 3, 4, 9, 13 listed; `kms-driver-vault` error contract unchanged |
 | root | Integration coverage listed | Compliant | TC-KMS-READY-001–005 |
 | core | Optional peers resolved softly | Compliant | `kmsReadinessSource:<moduleId>`; no `enterprise` import |
 | core | `findWithDecryption` for encrypted reads | N/A | The check must see raw stored values |
-| lessons | Security registries fail closed | Compliant | Unowned tables, unreadable stores and unverifiable Vault give non-zero |
+| lessons | Security registries fail closed | Compliant | Unowned tables, unreadable stores, active sealed legacy sessions, `key_deleted` tenants with sealed rows, and unverifiable Vault give non-zero |
 
 ### Internal consistency
 Data models, API contracts, dependencies and risks agree; no cache, UI or domain-command surface.
 
 ### Verdict
-Compliant. Both prerequisites (#11662 / #11818 and Phase 3 of the KMS-unavailable policy) are merged on `main`; open design decisions following those merges (notably `key_deleted` handling from D73) are pending confirmation before moving back to review.
+Compliant. Both prerequisites (#11662 / #11818 and Phase 3 of the KMS-unavailable policy) are merged on `main`, and all assumptions (A1–A14) are confirmed. Ready for review and implementation.
 
 ## Changelog
 
@@ -354,6 +359,11 @@ Compliant. Both prerequisites (#11662 / #11818 and Phase 3 of the KMS-unavailabl
   - Renamed error code literal `bad-route` → `bad_route` (D61, #11800).
   - Updated remediation commands to use `TENANT_DATA_ENCRYPTION_OLD_KEY` (instead of deprecated `--old-key`), `--include-system` for `system:` scoped rows, exact `query_index reindex --force` / `search reindex --force` commands, and missing-map restoration matching #11818.
   - Updated shifted code line references (`entities/cli.ts:1324`, `kms-driver-vault/src/client.ts:114-125, 373-399`, `kms.ts:321, 422, 689`), back-office unreadable-value wording (#11816), and `preflight()` deadline note (#11817).
+- Recorded owner-confirmed decisions (A2–A9, A11–A14):
+  - `key_deleted` (D73) handled per-tenant without aborting the deployment scan, blocking `READY` only when sealed rows remain, with shared remediation text (no change to `@open-mercato/kms-driver-vault` error contract).
+  - Expired legacy `customer_user_sessions` rows treated as non-blocking dead data; active sealed rows block as `neither`.
+  - Narrowed unmapped-store `rotate-encryption-key` remediation strictly to #11818's three stores; other unmapped rows route to "manual repair required".
+  - Added operational warning to drain pending queue jobs before switching `OM_KMS_DRIVER`.
 
 ### 2026-12-05
 - Initial specification.
