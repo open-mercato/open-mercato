@@ -10,10 +10,12 @@ import { CustomerSessionService } from '@open-mercato/core/modules/customer_acco
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { adminUpdateUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminCustomerUserLookup'
 import { isCustomerEntityRegistered, isOwnedCompanyEntity, isOwnedPersonEntity } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveCustomerUserVersion } from '@open-mercato/core/modules/customer_accounts/lib/customerUserVersion'
 
 export const metadata = {}
 
@@ -38,23 +40,24 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  const user = await findOneWithDecryption(
+  const lookup = await findAdminScopedCustomerUser({
+    container,
+    auth,
+    request: req,
     em,
-    CustomerUser,
-    { id: params.id, tenantId: auth.tenantId, organizationId: auth.orgId, deletedAt: null } as any,
-    undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId },
-  )
-  if (!user) {
-    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
-  }
+    userId: params.id,
+    requiredFeatures: ['customer_accounts.view'],
+  })
+  if (!lookup.ok) return lookup.response
+  const user = lookup.user
+  const userScope = { tenantId: user.tenantId, organizationId: user.organizationId }
 
   const userRoles = await findWithDecryption(
     em,
     CustomerUserRole,
     { user: user.id as any, deletedAt: null } as any,
     { populate: ['role'] },
-    { tenantId: auth.tenantId, organizationId: auth.orgId },
+    userScope,
   )
   const roles = userRoles.map((ur) => ({
     id: (ur.role as any).id,
@@ -71,7 +74,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       expiresAt: { $gt: new Date() },
     } as any,
     { orderBy: { lastUsedAt: 'DESC' } },
-    { tenantId: auth.tenantId, organizationId: auth.orgId },
+    userScope,
   )
 
   const sessions = activeSessions.map((session) => ({
@@ -95,7 +98,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     customerEntityId: user.customerEntityId || null,
     personEntityId: user.personEntityId || null,
     createdAt: user.createdAt,
-    updatedAt: user.updatedAt || null,
+    organizationId: user.organizationId,
+    updatedAt: resolveCustomerUserVersion(user),
     roles,
     sessions,
   })
@@ -128,16 +132,18 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  const user = await findOneWithDecryption(
+  const lookup = await findAdminScopedCustomerUser({
+    container,
+    auth,
+    request: req,
     em,
-    CustomerUser,
-    { id: params.id, tenantId: auth.tenantId, organizationId: auth.orgId, deletedAt: null } as any,
-    undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId },
-  )
-  if (!user) {
-    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
-  }
+    userId: params.id,
+    requiredFeatures: ['customer_accounts.manage'],
+    mutation: true,
+  })
+  if (!lookup.ok) return lookup.response
+  const user = lookup.user
+  const userScope = { tenantId: user.tenantId, organizationId: user.organizationId }
 
   // Optimistic lock: refuse a stale overwrite so two admins editing the same
   // customer user in parallel cannot silently clobber each other (#2055). The
@@ -146,7 +152,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     await enforceCommandOptimisticLockWithGuards(container, {
       resourceKind: 'customer_accounts.user',
       resourceId: user.id,
-      current: user.updatedAt ?? null,
+      current: resolveCustomerUserVersion(user),
       request: req,
     })
   } catch (err) {
@@ -160,10 +166,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   // (unlink) needs no ownership check.
   const { customerEntityId, personEntityId } = parsed.data
   if (customerEntityId) {
-    const owned = await isOwnedCompanyEntity(em, customerEntityId, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-    })
+    const owned = await isOwnedCompanyEntity(em, customerEntityId, userScope)
     if (!owned && (customerEntityId !== user.customerEntityId || await isCustomerEntityRegistered(em))) {
       return NextResponse.json({ ok: false, error: 'Company not found' }, { status: 400 })
     }
@@ -175,13 +178,37 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   // account status into the other org's people list via the account-status
   // enricher. A null value (unlink) needs no ownership check.
   if (personEntityId) {
-    const owned = await isOwnedPersonEntity(em, personEntityId, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-    })
+    const owned = await isOwnedPersonEntity(em, personEntityId, userScope)
     if (!owned && (personEntityId !== user.personEntityId || await isCustomerEntityRegistered(em))) {
       return NextResponse.json({ ok: false, error: 'Person not found' }, { status: 400 })
     }
+  }
+
+  // Resolve requested roles before any write, so a rejected role leaves the record untouched.
+  // Roles are org-scoped (#2693): only the target user's organization roles are accepted.
+  let validRoles: CustomerRole[] | null = null
+  if (parsed.data.roleIds !== undefined) {
+    const requestedRoleIds = parsed.data.roleIds
+    const foundRoles = requestedRoleIds.length > 0
+      ? await findWithDecryption(
+          em,
+          CustomerRole,
+          {
+            id: { $in: requestedRoleIds } as any,
+            tenantId: user.tenantId,
+            organizationId: user.organizationId,
+            deletedAt: null,
+          } as any,
+          undefined,
+          userScope,
+        )
+      : []
+    if (foundRoles.length !== requestedRoleIds.length) {
+      const foundIds = new Set(foundRoles.map((role) => role.id))
+      const missingId = requestedRoleIds.find((roleId) => !foundIds.has(roleId))
+      return NextResponse.json({ ok: false, error: `Role ${missingId} not found` }, { status: 400 })
+    }
+    validRoles = foundRoles
   }
 
   // `display_name` is encrypted at rest, and `nativeUpdate` skips the flush hooks the
@@ -210,32 +237,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     organizationId: user.organizationId,
   }, updates)
 
-  let rolesChanged = false
-  if (parsed.data.roleIds !== undefined) {
-    const requestedRoleIds = parsed.data.roleIds
-    // Scope role resolution to the caller's organization too — CustomerRole is
-    // org-scoped, so a tenant-only filter would let an admin link roles from
-    // another org in the same tenant (#2693).
-    const validRoles = requestedRoleIds.length > 0
-      ? await findWithDecryption(
-          em,
-          CustomerRole,
-          {
-            id: { $in: requestedRoleIds } as any,
-            tenantId: auth.tenantId,
-            organizationId: auth.orgId,
-            deletedAt: null,
-          } as any,
-          undefined,
-          { tenantId: auth.tenantId, organizationId: auth.orgId },
-        )
-      : []
-    if (validRoles.length !== requestedRoleIds.length) {
-      const foundIds = new Set(validRoles.map((role) => role.id))
-      const missingId = requestedRoleIds.find((roleId) => !foundIds.has(roleId))
-      return NextResponse.json({ ok: false, error: `Role ${missingId} not found` }, { status: 400 })
-    }
-
+  if (validRoles) {
     await em.nativeDelete(CustomerUserRole, { user: user.id } as Record<string, unknown>)
 
     for (const role of validRoles) {
@@ -247,10 +249,9 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       em.persist(userRole)
     }
     await em.flush()
-    rolesChanged = true
   }
 
-  if (rolesChanged) {
+  if (validRoles) {
     const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
     await customerRbacService.invalidateUserCache(user.id)
   }
@@ -282,16 +283,18 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  const user = await findOneWithDecryption(
+  const lookup = await findAdminScopedCustomerUser({
+    container,
+    auth,
+    request: req,
     em,
-    CustomerUser,
-    { id: params.id, tenantId: auth.tenantId, organizationId: auth.orgId, deletedAt: null } as any,
-    undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId },
-  )
-  if (!user) {
-    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
-  }
+    userId: params.id,
+    requiredFeatures: ['customer_accounts.manage'],
+    mutation: true,
+  })
+  if (!lookup.ok) return lookup.response
+  const user = lookup.user
+  const userScope = { tenantId: user.tenantId, organizationId: user.organizationId }
 
   // Optimistic lock: refuse a stale delete (e.g. deleting a record another admin
   // already modified). Strictly additive — a no-op without the expected-version header.
@@ -299,7 +302,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     await enforceCommandOptimisticLockWithGuards(container, {
       resourceKind: 'customer_accounts.user',
       resourceId: user.id,
-      current: user.updatedAt ?? null,
+      current: resolveCustomerUserVersion(user),
       request: req,
     })
   } catch (err) {
@@ -310,10 +313,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
   const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
 
-  await customerUserService.softDelete(user.id, {
-    tenantId: user.tenantId,
-    organizationId: user.organizationId,
-  })
+  await customerUserService.softDelete(user.id, userScope)
   await customerSessionService.revokeAllUserSessions(user.id)
 
   void emitCustomerAccountsEvent('customer_accounts.user.deleted', {
@@ -330,6 +330,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
 const roleSchema = z.object({ id: z.string().uuid(), name: z.string(), slug: z.string() })
 const userDetailSchema = z.object({
   id: z.string().uuid(),
+  organizationId: z.string().uuid().optional(),
   email: z.string(),
   displayName: z.string(),
   emailVerified: z.boolean(),
