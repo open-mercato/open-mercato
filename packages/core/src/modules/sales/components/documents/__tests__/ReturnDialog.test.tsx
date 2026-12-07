@@ -167,7 +167,9 @@ describe('ReturnDialog error surfacing', () => {
       'Returns cannot change an invoiced recurring order. Issue a credit memo to refund the customer.',
     )
     expect(screen.queryByText('No items available to return.')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /create return/i })).toBeDisabled()
+    const submitButton = screen.getByRole('button', { name: /create return/i })
+    expect(submitButton).toBeDisabled()
+    fireEvent.keyDown(submitButton, { key: 'Enter', ctrlKey: true })
     expect(mockApiCallOrThrow).not.toHaveBeenCalled()
   })
 })

@@ -396,7 +396,7 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
       />
 
       <ReturnEditDialog
-        open={editRecord !== null}
+        open={editRecord !== null && !recurrenceLocked}
         returnRecord={editRecord}
         orderId={orderId}
         organizationId={organizationId ?? null}

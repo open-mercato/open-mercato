@@ -99,7 +99,38 @@ describe('SalesReturnsSection recurrence lock', () => {
     })
     expect(screen.getByText('RET-001')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /create return/i })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /edit/i })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /delete/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /open actions/i })).not.toBeInTheDocument()
+  })
+
+  it('keeps Create return and row actions available when recurrenceLocked is false', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/sales/returns')) {
+        return {
+          ok: true,
+          status: 200,
+          result: {
+            items: [
+              {
+                id: 'ret-1',
+                return_number: 'RET-001',
+                status: 'approved',
+                returned_at: '2026-12-01T00:00:00.000Z',
+                total_gross_amount: 50,
+              },
+            ],
+          },
+        }
+      }
+      return { ok: true, status: 200, result: { items: [] } }
+    })
+
+    render(<SalesReturnsSection orderId="order-1" currencyCode="USD" recurrenceLocked={false} />)
+
+    await waitFor(() => {
+      expect(screen.getByText('RET-001')).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('sales-returns-recurrence-locked')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /create return/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /open actions/i })).toBeInTheDocument()
   })
 })

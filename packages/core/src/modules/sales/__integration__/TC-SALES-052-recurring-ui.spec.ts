@@ -34,6 +34,12 @@ async function readJson(response: APIResponse): Promise<JsonRecord> {
   }
 }
 
+function appBaseUrl(): string {
+  const baseUrl = new URL(process.env.BASE_URL || 'http://localhost:3000')
+  if (baseUrl.hostname === '127.0.0.1') baseUrl.hostname = 'localhost'
+  return baseUrl.origin
+}
+
 function isoDayFromToday(offsetDays: number): string {
   const date = new Date()
   date.setDate(date.getDate() + offsetDays)
@@ -315,7 +321,8 @@ test.describe('TC-SALES-052 recurring billing UI', () => {
         expect(result.rowCount).toBe(1)
       })
 
-      const acceptResponse = await request.post('/api/sales/quotes/accept', {
+      const acceptResponse = await request.post(`${appBaseUrl()}/api/sales/quotes/accept`, {
+        headers: { 'Content-Type': 'application/json', Origin: appBaseUrl() },
         data: { token: publicToken },
       })
       expect(acceptResponse.status()).toBe(200)
@@ -362,13 +369,26 @@ test.describe('TC-SALES-052 recurring billing UI', () => {
         has: page.locator('p', { hasText: /^Status$/i }),
       }).first()
       await statusCard.getByRole('button', { name: 'Edit' }).click()
+      const saveButton = statusCard.getByRole('button', { name: /Save/i })
       const cancelButton = statusCard.getByRole('button', { name: 'Cancel', exact: true })
+      await expect(saveButton).toBeVisible()
       await expect(cancelButton).toBeVisible()
       const cardBox = await statusCard.boundingBox()
+      const saveBox = await saveButton.boundingBox()
       const cancelBox = await cancelButton.boundingBox()
       expect(cardBox).not.toBeNull()
+      expect(saveBox).not.toBeNull()
       expect(cancelBox).not.toBeNull()
+      expect(saveBox!.x).toBeGreaterThanOrEqual(cardBox!.x - 1)
+      expect(saveBox!.x + saveBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width + 1)
+      expect(cancelBox!.x).toBeGreaterThanOrEqual(cardBox!.x - 1)
       expect(cancelBox!.x + cancelBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width + 1)
+      const hitCancel = await cancelButton.evaluate((el) => {
+        const rect = el.getBoundingClientRect()
+        const target = document.elementFromPoint(rect.left + rect.width * 0.85, rect.top + rect.height * 0.5)
+        return target === el || (target ? el.contains(target) : false)
+      })
+      expect(hitCancel, 'right edge of Cancel button should remain clickable inside the Status card').toBe(true)
       await cancelButton.click()
 
       // F-04 UI: Returns tab shows localized credit-memo refusal and hides Create return
