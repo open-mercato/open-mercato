@@ -1,5 +1,5 @@
 import { sql, type RawBuilder } from 'kysely'
-import { tokenizeText } from '../search/tokenize'
+import { tokenizeStrictQuery } from '../search/tokenize'
 import type { SearchConfig } from '../search/config'
 import { fieldNameCandidates } from './encrypted-sort'
 import type { NormalizedFilter } from './join-utils'
@@ -42,7 +42,7 @@ export async function prepareNotIlikeFilters(
     const resolvedContext = await resolveContext(filter.field)
     const context = { ...resolvedContext, mixedValues: resolvedContext.mixedValues || filter.field.startsWith('cf:') }
     if (!context.mixedValues && !isPlaintext(context) && (
-      !context.searchEnabled || !tokenizeText(filter.value, context.searchConfig).hashes.length
+      !context.searchEnabled || !tokenizeStrictQuery(filter.value, context.searchConfig).hashes.length
     )) {
       throw new TypeError('[internal] QueryEngine: encrypted text negation requires an indexable search term and search tokens')
     }
@@ -57,7 +57,7 @@ function isPrepared(value: unknown): value is PreparedNegatedText {
 
 function buildTokenExclusion(expression: RawBuilder<unknown>, pattern: string, context: NegatedTextContext): RawBuilder<boolean> {
   if (!context.searchEnabled) return sql<boolean>`false`
-  const { hashes } = tokenizeText(pattern, context.searchConfig)
+  const { hashes } = tokenizeStrictQuery(pattern, context.searchConfig)
   if (!hashes.length) return sql<boolean>`false`
   const scope = sql<boolean>`entity_type = ${context.entity}
     and entity_id = ${sql.ref(context.recordIdColumn)}::text
