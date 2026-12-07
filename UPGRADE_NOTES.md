@@ -1228,7 +1228,9 @@ also require their existing translation feature and a live target in the
 effective tenant and organization. Unregistered entity types and unregistered
 PUT field keys return 400. Missing permissions return 403. Missing targets
 return 404. Stored keys outside the registration are omitted from reads, lists,
-and view exports.
+and view exports. PUT responses now also filter translations to fields visible
+to the caller. Clients should read only registered, permitted fields from the
+returned translations.
 
 **Clients** should register each translated text field in the module's `translations.ts`
 and regenerate the application. Request translation operations for existing
