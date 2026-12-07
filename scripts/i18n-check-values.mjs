@@ -188,7 +188,7 @@ function checkBaseline(perLocale, opts) {
         for (const budget of budgets) {
           const allowed = new Set(budget[locale]?.[module]?.[kind] ?? [])
           const added = debt[kind].filter((key) => !allowed.has(key))
-          if (added.length) throw new Error(`New ${kind} translations in ${locale}/${module}: ${added.join(', ')}`)
+          if (added.length) throw new Error(`New ${kind} translations in ${locale}/${module}: ${added.join(', ')}. For intentional exceptions, see scripts/i18n-values-allowlist.json.`)
         }
       }
     }

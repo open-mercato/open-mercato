@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -35,15 +36,22 @@ type RouteContext = {
   params: Promise<{ id: string }> | { id: string }
 }
 
-async function pollRefusal(key: string, fallback: string, code?: string): Promise<Response> {
+async function pollRefusal(key: string, fallback: string, code: string): Promise<Response> {
   let error = fallback
   try {
     const { translate } = await resolveTranslations()
     error = translate(key, fallback)
-  } catch {
-    // Preserve the refusal when the request dictionary is unavailable.
+  } catch (cause) {
+    try {
+      getTelemetryRuntime()?.reportError(cause, {
+        module: 'communication_channels',
+        code: 'communication_channels.poll_refusal_translation_failed',
+      })
+    } catch {
+      // A telemetry failure must preserve the poll refusal.
+    }
   }
-  return NextResponse.json({ error, ...(code ? { code } : {}) }, { status: 409 })
+  return NextResponse.json({ error, code }, { status: 409 })
 }
 
 /**
@@ -145,6 +153,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     return pollRefusal(
       'communication_channels.errors.pollNowPushDriven',
       'Channel is push-driven — polling does not apply. Inbound messages arrive through the provider push connection.',
+      'channel_push_driven',
     )
   }
 
@@ -180,6 +189,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       return pollRefusal(
         'communication_channels.errors.pollNowAlreadyQueued',
         'A poll is already queued or running for this channel. Try again in a moment.',
+        'channel_poll_already_queued',
       )
     }
   }

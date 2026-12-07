@@ -13,7 +13,7 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { showRecordConflict, surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useCustomFieldDefs } from '@open-mercato/ui/backend/utils/customFieldDefs'
@@ -95,6 +95,16 @@ function useTranslationLocales() {
     },
     staleTime: 60_000,
   })
+}
+
+function readTranslationFields(data: TranslationsResponse | null | undefined) {
+  const parsed: Record<string, Record<string, string>> = {}
+  for (const [locale, fields] of Object.entries(data?.translations ?? {})) {
+    parsed[locale] = Object.fromEntries(Object.entries(fields).map(([key, val]) =>
+      [key, typeof val === 'string' ? val : ''],
+    ))
+  }
+  return parsed
 }
 
 export function TranslationManager({
@@ -264,12 +274,7 @@ export function TranslationManager({
     }
     if (hasUserEditedRef.current) return
     persistedRef.current = translationData ?? null
-    const parsed: Record<string, Record<string, string>> = {}
-    for (const [locale, fields] of Object.entries(translationData?.translations ?? {})) {
-      parsed[locale] = Object.fromEntries(Object.entries(fields).map(([key, val]) =>
-        [key, typeof val === 'string' ? val : ''],
-      ))
-    }
+    const parsed = readTranslationFields(translationData)
     editedTranslationsRef.current = parsed
     setEditedTranslations(parsed)
   }, [draftKey, translationData, hasUserEdited])
@@ -291,6 +296,42 @@ export function TranslationManager({
     }
     flash(scopeChangedMessage, 'error')
     return false
+  }
+
+  const showEditorConflict = (message: string) => {
+    const isCurrentEditor = () => draftKeyRef.current === draftKey && !hasEditorScopeChanged()
+    showRecordConflict({
+      message,
+      currentUpdatedAt: null,
+      onRefresh: () => {
+        if (!isCurrentEditor()) return
+        const original = persistedRef.current
+        void refetchTranslation().then((refreshed) => {
+          if (!isCurrentEditor() || persistedRef.current !== original) return
+          if (refreshed.isError) {
+            showEditorConflict(message)
+            return
+          }
+          const current = refreshed.data ?? null
+          const next = readTranslationFields(current)
+          let dirty = false
+          for (const [locale, fields] of Object.entries(editedTranslationsRef.current)) {
+            for (const [key, draft] of Object.entries(fields)) {
+              if (draft.trim() === (original?.translations[locale]?.[key] ?? '')) continue
+              if (draft.trim() === (next[locale]?.[key] ?? '')) continue
+              const localeFields = next[locale] ??= {}
+              localeFields[key] = draft
+              dirty = true
+            }
+          }
+          persistedRef.current = current
+          editedTranslationsRef.current = next
+          hasUserEditedRef.current = dirty
+          setEditedTranslations(next)
+          setHasUserEdited(dirty)
+        })
+      },
+    })
   }
 
   const mutation = useMutation({
@@ -383,6 +424,11 @@ export function TranslationManager({
       }
       if (surfaceRecordConflict(err, t)) return
       const message = err instanceof Error ? err.message : t('translations.manager.errors.save', 'Failed to save translations')
+      if (err instanceof Error && 'status' in err && err.status === 409 &&
+        'code' in err && err.code === 'translation_editor_conflict') {
+        if (draftKeyRef.current === draftKey) showEditorConflict(message)
+        return
+      }
       flash(message, 'error')
     },
   })

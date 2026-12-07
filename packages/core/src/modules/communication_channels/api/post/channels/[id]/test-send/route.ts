@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -159,8 +160,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     )
   }
   if (!channel.isActive || channel.status !== 'connected') {
+    const { t } = await resolveTranslations()
     return NextResponse.json(
-      { error: `Channel is in status '${channel.status}' (not connected)` },
+      { error: t(
+        'communication_channels.errors.sendNotConnected',
+        "Channel is in status '{status}' (not connected)",
+        { status: channel.status },
+      ) },
       { status: 409 },
     )
   }

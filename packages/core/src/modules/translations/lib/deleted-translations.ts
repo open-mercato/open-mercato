@@ -1,3 +1,4 @@
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LockMode } from '@mikro-orm/core'
 import type { registerDeletedTranslationHooks } from '@open-mercato/core/helpers/localization/deletedTranslations'
 import { EntityTranslation } from '../data/entities'
@@ -6,11 +7,11 @@ export const deletedTranslationHooks: Parameters<typeof registerDeletedTranslati
   async capture(em, scope, owners) {
     if (!owners.length) return []
     if (!em.isInTransaction()) throw new Error('[internal] Translation deletion must share the owner transaction')
-    const rows = await em.find(EntityTranslation, { ...scope, $or: owners }, {
+    const rows = await findWithDecryption<EntityTranslation>(em, EntityTranslation, { ...scope, $or: owners }, {
       lockMode: LockMode.PESSIMISTIC_WRITE,
       refresh: true,
       orderBy: { id: 'asc' },
-    })
+    }, scope)
     if (rows.length) await em.nativeDelete(EntityTranslation, { ...scope, id: { $in: rows.map(({ id }) => id) } })
     return rows.map(({ id, entityType, entityId, translations, createdAt }) => ({
       id, entityType, entityId, translations, createdAt: createdAt.toISOString(),

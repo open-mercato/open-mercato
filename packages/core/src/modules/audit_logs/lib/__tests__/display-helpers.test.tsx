@@ -36,6 +36,7 @@ describe('ChangedFieldsTable', () => {
     ['auth.user', 'Użytkownik', 'name', 'Imię i nazwisko'],
     ['auth.user', 'Użytkownik', 'is_confirmed', 'Potwierdzony'],
     ['auth.user', 'Użytkownik', 'isConfirmed', 'Potwierdzony'],
+    ['auth.user', 'Użytkownik', 'user.isConfirmed', 'Potwierdzony'],
     ['auth.role', 'Rola', 'name', 'Nazwa'],
     ['auth.role', 'Rola', 'cf_name', 'Name'],
     ['custom.record', 'custom.record', 'someField', 'Some Field'],

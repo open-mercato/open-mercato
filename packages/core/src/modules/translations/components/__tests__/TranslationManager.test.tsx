@@ -40,9 +40,11 @@ jest.mock('@open-mercato/ui/backend/utils/optimisticLock', () => ({
   buildOptimisticLockHeader: (...args: [string | undefined]) => buildOptimisticLockHeaderMock(...args),
 }))
 
+const showRecordConflictMock = jest.fn<void, [{ onRefresh: () => void }]>()
 const surfaceRecordConflictMock = jest.fn((..._args: unknown[]) => false)
 
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({
+  showRecordConflict: (entry: { onRefresh: () => void }) => showRecordConflictMock(entry),
   surfaceRecordConflict: (...args: unknown[]) => surfaceRecordConflictMock(...args),
 }))
 
@@ -453,6 +455,41 @@ describe('TranslationManager guarded mutations (#3316)', () => {
     const [error] = surfaceRecordConflictMock.mock.calls[0] as [Record<string, unknown>]
     expect(error).toMatchObject({ status: 409, code: 'optimistic_lock_conflict' })
     expect(flashMock).not.toHaveBeenCalledWith(expect.anything(), 'error')
+  })
+
+  it('refreshes a first-save conflict and keeps the draft alongside untouched server fields', async () => {
+    let saved = false
+    const fallback = apiCallMock.getMockImplementation()
+    const attempts: Array<{ headers: Record<string, string>; body: string }> = []
+    apiCallMock.mockImplementation(async (url, init) => {
+      if (!url.startsWith('/api/translations/catalog')) return fallback?.(url, init)
+      if (init?.method === 'PUT') {
+        attempts.push(init)
+        if (attempts.length > 1) return { ok: true }
+        saved = true
+        return { ok: false, response: new Response(JSON.stringify({
+          code: 'translation_editor_conflict', error: 'Translations changed',
+        }), { status: 409 }) }
+      }
+      return saved
+        ? { ok: true, result: { translations: { en: { name: 'Other edit', description: 'Keep me' } }, editorVersion: 'winner' } }
+        : { ok: false, response: new Response(null, { status: 404 }) }
+    })
+    renderWithProviders(<TranslationManager mode="embedded" entityType="catalog:product" recordId="rec-1"
+      translatableFields={['name', 'description']} />)
+    const input = await screen.findByRole('textbox', { name: /name/i })
+    fireEvent.change(input, { target: { value: 'My draft' } })
+    fireEvent.click(screen.getByTestId('translations-save'))
+
+    await waitFor(() => expect(showRecordConflictMock).toHaveBeenCalled())
+    expect(attempts[0].headers['x-om-translation-editor-version']).toBe('absent')
+    await act(async () => showRecordConflictMock.mock.lastCall?.[0].onRefresh())
+    expect(await screen.findByDisplayValue('Keep me')).toBeInTheDocument()
+    expect(input).toHaveValue('My draft')
+    fireEvent.click(screen.getByTestId('translations-save'))
+    await waitFor(() => expect(attempts).toHaveLength(2))
+    expect(attempts[1].headers['x-om-translation-editor-version']).toBe('winner')
+    expect(JSON.parse(attempts[1].body)).toEqual({ en: { name: 'My draft', description: 'Keep me' } })
   })
 
   it('shows the server rejection message instead of a generic save failure', async () => {

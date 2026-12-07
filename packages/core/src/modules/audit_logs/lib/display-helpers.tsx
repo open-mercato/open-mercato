@@ -70,9 +70,10 @@ function auditLabelPrefix(kind: string | null) {
 
 function changeFieldLabel(field: string, kind: string | null, t: TranslateFn) {
   const fallback = humanizeField(normalizeChangeField(field))
+  const keyField = field.replace(/^[a-zA-Z0-9_]+\./, '')
   const prefix = auditLabelPrefix(kind)
-  if (!prefix || !/^[a-z][a-zA-Z0-9_]*$/.test(field)) return fallback
-  const key = field.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)
+  if (!prefix || !/^[a-z][a-zA-Z0-9_]*$/.test(keyField)) return fallback
+  const key = keyField.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)
   return t(`${prefix}.fields.${key}`, fallback)
 }
 
