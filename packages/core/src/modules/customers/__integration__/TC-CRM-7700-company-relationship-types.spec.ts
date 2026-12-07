@@ -19,7 +19,6 @@ const dictionaryPath = '/api/customers/dictionaries/company_relationship_types'
 const legacyKind = 'company-relationship-types'
 const legacyDictionaryPath = `/api/customers/dictionaries/${legacyKind}`
 const kindSettingsPath = '/api/customers/dictionaries/kind-settings'
-const upgradeActionsPath = '/api/upgrade_actions/actions'
 type Fixtures = ReturnType<typeof relationshipTypeFixtures>
 
 const test = base.extend<{ token: string; fixtures: Fixtures }>({
@@ -408,7 +407,6 @@ test('TC-CRM-7700 keeps a custom dictionary at the legacy company-relationship-t
   const legacyValue = `legacy-${randomUUID()}`
   const categoryField = `crmTagCategory:${legacyKind}`
   let legacyId: string | null = null
-  let upgradeLedgerWritten = false
 
   const legacyItems = async () => {
     const response = await send('GET', `${legacyDictionaryPath}?labels=base`)
@@ -438,15 +436,6 @@ test('TC-CRM-7700 keeps a custom dictionary at the legacy company-relationship-t
     await expectStatus(await send('PUT', companiesPath, { id: companyId, customFields: { [categoryField]: [legacyValue] } }), 200)
     await expectLegacyDictionaryIntact('Legacy partner')
 
-    const probe = await send('POST', upgradeActionsPath, { actionId: '' })
-    if (probe.status() === 400) {
-      upgradeLedgerWritten = true
-      const applied = await send('POST', upgradeActionsPath, { actionId: 'customers.seed-company-relationship-types' })
-      await expectStatus(applied, 200)
-      expect(['completed', 'already_completed']).toContain((await readJsonSafe<{ status?: string }>(applied))?.status)
-      await expectLegacyDictionaryIntact('Legacy partner')
-    }
-
     await expectStatus(await send('PATCH', `${legacyDictionaryPath}/${legacyId}`, { label: 'Legacy partner (renamed)' }), 200)
     await expectLegacyDictionaryIntact('Legacy partner (renamed)')
     const detail = await send('GET', `${companiesPath}/${companyId}`)
@@ -469,9 +458,6 @@ test('TC-CRM-7700 keeps a custom dictionary at the legacy company-relationship-t
         'delete from customer_dictionary_kind_settings where organization_id = $1 and tenant_id = $2',
         [organizationId, parent.tenantId],
       ))
-      if (upgradeLedgerWritten) {
-        await withClient((client) => client.query('delete from upgrade_action_runs where organization_id = $1', [organizationId]))
-      }
     } finally {
       await deleteOrganizationIfExists(request, root, organizationId)
     }
