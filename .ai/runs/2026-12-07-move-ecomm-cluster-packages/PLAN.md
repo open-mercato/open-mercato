@@ -15,7 +15,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Scaffold the six workspace packages | inline | done | f25a188912 |
-| 1 | 1.2 | Move the six module directories out of core (pure renames) | inline | todo | — |
+| 1 | 1.2 | Move the six module directories out of core (pure renames) | inline | done | 9206073fac |
 | 1 | 1.3 | Repoint imports, generated ids and package dependencies after the move | dispatch:capable | todo | — |
 | 2 | 2.1 | Add deprecated core compatibility shims, manifest and compat test | dispatch | todo | — |
 | 2 | 2.2 | Redirect legacy core activation of moved modules in the CLI resolver | dispatch | todo | — |
