@@ -1030,6 +1030,7 @@
   "customers.config.dictionaries.inherited.label": "Geerbt",
   "customers.config.dictionaries.inherited.notice": "Geerbte Einträge werden in der übergeordneten Organisation verwaltet.",
   "customers.config.dictionaries.inherited.tooltip": "In der übergeordneten Organisation verwaltet",
+  "customers.config.dictionaries.organizationRequired": "Wählen Sie eine Organisation aus, um diese Einträge zu verwalten.",
   "customers.config.dictionaries.roleTypes.deleteBlocked.text": "Dieser Rollentyp ist {{count}} Datensätzen zugewiesen. Entfernen oder ersetzen Sie diese Zuordnungen, bevor Sie den Rollentyp löschen.",
   "customers.config.dictionaries.roleTypes.deleteBlocked.title": "Rollentyp wird verwendet",
   "customers.config.dictionaries.roleTypes.usageCount": "Verwendet in {{count}} Datensätzen",

@@ -1030,6 +1030,7 @@
   "customers.config.dictionaries.inherited.label": "Heredado",
   "customers.config.dictionaries.inherited.notice": "Las entradas heredadas se administran en la organización superior.",
   "customers.config.dictionaries.inherited.tooltip": "Gestionado en la organización superior",
+  "customers.config.dictionaries.organizationRequired": "Selecciona una organización para gestionar estas entradas.",
   "customers.config.dictionaries.roleTypes.deleteBlocked.text": "Este tipo de rol está asignado a {{count}} registros. Elimina o reemplaza esas asignaciones antes de borrar el tipo de rol.",
   "customers.config.dictionaries.roleTypes.deleteBlocked.title": "El tipo de rol está en uso",
   "customers.config.dictionaries.roleTypes.usageCount": "En uso en {{count}} registros",

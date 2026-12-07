@@ -1030,6 +1030,7 @@
   "customers.config.dictionaries.inherited.label": "Dziedziczone",
   "customers.config.dictionaries.inherited.notice": "Pozycje dziedziczone są zarządzane w organizacji nadrzędnej.",
   "customers.config.dictionaries.inherited.tooltip": "Zarządzane w organizacji nadrzędnej",
+  "customers.config.dictionaries.organizationRequired": "Wybierz organizację, aby zarządzać tymi pozycjami.",
   "customers.config.dictionaries.roleTypes.deleteBlocked.text": "Ten typ roli jest przypisany do {{count}} rekordów. Usuń lub zamień te przypisania przed usunięciem typu roli.",
   "customers.config.dictionaries.roleTypes.deleteBlocked.title": "Typ roli jest używany",
   "customers.config.dictionaries.roleTypes.usageCount": "Używany w {{count}} rekordach",

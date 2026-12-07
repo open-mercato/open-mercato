@@ -141,6 +141,7 @@ export type DictionaryRouteContext = {
   translate: (key: string, fallback?: string) => string
   em: EntityManager
   organizationId: string | null
+  allOrganizationsSelected?: boolean
   tenantId: string
   readableOrganizationIds: string[]
   cache?: CacheStrategy
@@ -259,6 +260,7 @@ export async function resolveDictionaryRouteContext(
     translate,
     em,
     organizationId,
+    allOrganizationsSelected: !scope?.selectedId,
     tenantId,
     readableOrganizationIds: Array.from(readableOrganizationIds),
     cache,

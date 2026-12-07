@@ -67,7 +67,7 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
       organizationId: url.searchParams.get('organizationId') ?? undefined,
       labels: url.searchParams.get('labels') ?? undefined,
     })
-    const { auth, translate, em, organizationId, readableOrganizationIds, tenantId, cache, container } = await resolveDictionaryRouteContext(req, {
+    const { auth, translate, em, organizationId, allOrganizationsSelected, readableOrganizationIds, tenantId, cache, container } = await resolveDictionaryRouteContext(req, {
       selectedId: query.organizationId ?? undefined,
     })
     const parsedKind = paramsSchema.safeParse({ kind: ctx.params?.kind })
@@ -93,7 +93,7 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
         ),
       }
     }
-    if (!organizationId) {
+    if (!organizationId || (mappedKind === DEAL_TYPE_KIND && allOrganizationsSelected)) {
       throw new CrudHttpError(400, {
         error: translate('customers.errors.organization_required', 'Organization context is required'),
         code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE,

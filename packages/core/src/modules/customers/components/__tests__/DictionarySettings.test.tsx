@@ -3,10 +3,15 @@
  */
 import * as React from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { QueryClient } from '@tanstack/react-query'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import DictionarySettings from '../DictionarySettings'
 import DictionarySortSettings from '../DictionarySortSettings'
+import { customerDictionaryQueryKey } from '../detail/hooks/useCustomerDictionary'
+import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../lib/dictionaries'
 import de from '../../i18n/de.json'
+import en from '../../i18n/en.json'
 
 const apiCallOrThrowMock = jest.fn()
 const readApiResultOrThrowMock = jest.fn()
@@ -69,19 +74,23 @@ jest.mock('../ActivityTypeEditor', () => ({
 jest.mock('@open-mercato/core/modules/dictionaries/components/DictionaryTable', () => ({
   DictionaryTable: ({
     entries,
+    canManage,
     onEdit,
     onDelete,
     translations,
   }: {
     entries: Array<Record<string, unknown>>
+    canManage?: boolean
     onEdit?: (entry: Record<string, unknown>) => void
     onDelete?: (entry: Record<string, unknown>) => void
-    translations: { title: string }
+    translations: { title: string; emptyLabel: string }
   }) => {
     const firstEntry = entries[0]
     return (
       <div>
         <div>{translations.title}</div>
+        {canManage ? null : <span>{`read-only-${translations.title}`}</span>}
+        {firstEntry ? null : <span>{translations.emptyLabel}</span>}
         {firstEntry ? (
           <>
             <span>{`${translations.title}-label-${String(firstEntry.label)}`}</span>
@@ -241,6 +250,41 @@ describe('DictionarySettings', () => {
       { method: 'DELETE' },
       expect.any(Object),
     )
+  })
+
+  it('shows an organization hint instead of a load error when deal types need a concrete organization', async () => {
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => {
+      if (path === '/api/customers/dictionaries/deal_types?labels=base') {
+        throw Object.assign(new Error('Organization context is required'), { code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE })
+      }
+      return { items: [] }
+    })
+
+    renderWithProviders(<DictionarySettings />, { dict: en })
+
+    expect(await screen.findByText(en['customers.config.dictionaries.organizationRequired'])).toBeVisible()
+    expect(screen.getByText('read-only-Deal types')).toBeInTheDocument()
+    expect(screen.queryByText('read-only-Statuses')).not.toBeInTheDocument()
+    expect(flash).not.toHaveBeenCalledWith(expect.anything(), 'error')
+  })
+
+  it('invalidates cached deal type pickers after deleting an entry', async () => {
+    confirmMock.mockResolvedValue(true)
+    apiCallOrThrowMock.mockResolvedValue(undefined)
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => path === '/api/customers/dictionaries/deal_types?labels=base'
+      ? { items: [{ id: 'type-1', value: 'renewal', label: 'Renewal', updatedAt: '2026-01-01T00:00:00.000Z' }] }
+      : { items: [] })
+    const queryClient = new QueryClient()
+    const pickerKey = customerDictionaryQueryKey('deal_types', 0, 'org-1')
+    const statusKey = customerDictionaryQueryKey('statuses', 0)
+    queryClient.setQueryData(pickerKey, { entries: [], map: {} })
+    queryClient.setQueryData(statusKey, { entries: [], map: {} })
+
+    renderWithProviders(<DictionarySettings />, { dict: en, queryClient })
+    fireEvent.click(await screen.findByRole('button', { name: 'delete-Deal types' }))
+
+    await waitFor(() => expect(queryClient.getQueryState(pickerKey)?.isInvalidated).toBe(true))
+    expect(queryClient.getQueryState(statusKey)?.isInvalidated).toBe(false)
   })
 
   it('edits the stored base label under a non-English locale', async () => {

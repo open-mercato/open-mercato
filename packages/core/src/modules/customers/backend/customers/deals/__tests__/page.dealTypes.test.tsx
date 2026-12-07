@@ -14,6 +14,7 @@ type TestColumn = {
 }
 
 const mockReadDealTypes = jest.fn()
+const mockReportError = jest.fn()
 let mockScopeVersion = 0
 const mockTokens = ['renewal', 'Renewal', 'none', 'Renewal', null]
 const captured = { columns: [] as TestColumn[] }
@@ -43,6 +44,10 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
     ? mockReadDealTypes(url)
     : Promise.resolve({ items: [] }),
 }))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
+}))
 jest.mock('@open-mercato/ui/backend/utils/useCurrentUserId', () => ({ useCurrentUserId: () => '' }))
 jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({ useCustomFieldDefs: () => ({ data: [] }) }))
 jest.mock('../../../../components/DealsKpiStrip', () => ({ DealsKpiStrip: () => null }))
@@ -58,6 +63,7 @@ beforeEach(() => {
   captured.columns = []
   mockScopeVersion = 0
   mockReadDealTypes.mockReset()
+  mockReportError.mockReset()
 })
 
 it.each([false, true])('offers exact dictionary and row tokens when organization required is %s', async (organizationRequired) => {
@@ -104,4 +110,19 @@ it('ignores a late vocabulary response after switching to all organizations', as
 
   expect(screen.getAllByTestId('deal-type-cell')[0]).toHaveTextContent('renewal')
   expect(screen.queryByText('Contract extension')).toBeNull()
+})
+
+it.each([
+  ['reports', new Error('Failed to load dictionary entries.'), 1],
+  ['does not report', { code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE }, 0],
+] as const)('%s a failed vocabulary read and still renders raw tokens', async (_label, failure, reports) => {
+  mockReadDealTypes.mockRejectedValue(failure)
+  renderWithProviders(<CustomersDealsPage />, { dict: messages })
+
+  await waitFor(() => expect(mockReadDealTypes).toHaveBeenCalled())
+  await waitFor(() => expect(screen.getAllByTestId('deal-type-cell')[0]).toHaveTextContent('renewal'))
+  expect(mockReportError).toHaveBeenCalledTimes(reports)
+  if (reports) {
+    expect(mockReportError).toHaveBeenCalledWith(failure, { module: 'customers', code: 'customers.deals_list_dictionary_failed' })
+  }
 })

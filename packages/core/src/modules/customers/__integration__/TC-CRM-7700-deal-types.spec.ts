@@ -12,9 +12,9 @@ import {
 import { withClient } from '@open-mercato/core/modules/core/__integration__/helpers/dbFixtures'
 import { deleteGeneralEntityIfExists, getTokenContext } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import { expectOperation, redoOk, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
-import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { serializeTree, type FilterOperator } from '@open-mercato/shared/lib/query/advanced-filter'
+import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../lib/dictionaries'
 import { isReservedTagCategoryKind } from '../lib/reservedTagCategoryKinds'
 
 export const integrationMeta = {
@@ -188,13 +188,17 @@ class FixtureScopes {
     return { tenantId, organizationId }
   }
 
-  async user(scope: Scope, features: string[] = ['customers.*', 'example.view', 'audit_logs.undo_self', 'audit_logs.redo_self']) {
+  async user(
+    scope: Scope,
+    features: string[] = ['customers.*', 'example.view', 'audit_logs.undo_self', 'audit_logs.redo_self'],
+    organizations: string[] | null = [scope.organizationId],
+  ) {
     const email = `dt-${randomUUID()}@example.test`
     const password = `Fixture-${randomUUID()}!7`
     const userId = await createUserFixture(this.request, this.root, { email, password, organizationId: scope.organizationId, roles: [] })
     this.cleanup(() => deleteUserIfExists(this.request, this.root, userId))
     await status(await apiRequest(this.request, 'PUT', '/api/auth/users/acl', {
-      token: this.root, data: { userId, tenantId: scope.tenantId, organizations: [scope.organizationId], features, isSuperAdmin: false },
+      token: this.root, data: { userId, tenantId: scope.tenantId, organizations, features, isSuperAdmin: false },
     }))
     const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, email, password))
     expect(getTokenContext(token)).toEqual(scope)
@@ -469,6 +473,22 @@ test.describe('TC-CRM-7700-DT-05 tenant and organization isolation', () => {
     }
     for (const record of [...records].reverse()) await check(record)
   })
+
+  test('requires a concrete organization for deal types when all organizations are selected', async ({ scopes }) => {
+    const home = await scopes.organization()
+    const other = await scopes.organization()
+    const homeEntry = await (await scopes.user(home)).entry('home only')
+    const otherEntry = await (await scopes.user(other)).entry('other only')
+    const reader = await scopes.user(home, ['customers.deals.view', 'customers.settings.manage'], null)
+    const read = (path: string) => apiRequestWithSelectedOrg(reader.request, 'GET', path, { token: reader.token, selectedOrgId: '__all__' })
+
+    const allOrganizations = await status(await read(`${dictionary}?labels=base`), 400)
+    expect(await readJsonSafe(allOrganizations)).toMatchObject({ code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE })
+    expect((await json(await read(`${dictionary}?labels=base&organizationId=${other.organizationId}`), dictionarySchema)).items)
+      .toEqual([otherEntry])
+    expect((await json(await reader.send('GET', `${dictionary}?labels=base`), dictionarySchema)).items).toEqual([homeEntry])
+    await status(await read(`${dictionaries}/statuses?labels=base`))
+  })
 })
 
 test.describe('TC-CRM-7700-DT-06 optimistic locking and undo', () => {
@@ -572,11 +592,13 @@ test.describe('TC-CRM-7700-DT-07 dictionary administration', () => {
 
 const upgrades = test.extend<{ upgradeOrg: (parent?: Scope) => Promise<DealApi> }>({
   upgradeOrg: async ({ scopes }, use) => {
-    test.skip(parseBooleanToken(process.env.UPGRADE_ACTIONS_ENABLED ?? '') !== true, 'Requires UPGRADE_ACTIONS_ENABLED.')
     const inventory = await json(await apiRequest(scopes.request, 'GET', '/api/configs/modules', { token: scopes.root }), z.object({
       modules: z.array(z.object({ id: z.string() })),
     }))
     test.skip(!inventory.modules.some(({ id }) => id === 'upgrade_actions'), 'Requires the upgrade_actions module.')
+    const probe = await apiRequest(scopes.request, 'POST', '/api/configs/upgrade-actions', { token: scopes.root, data: { actionId: '' } })
+    expect([400, 403]).toContain(probe.status())
+    test.skip(probe.status() === 403, 'Requires the app server to run with UPGRADE_ACTIONS_ENABLED=true.')
     await use(async (parent) => {
       const scope = await scopes.organization(parent?.tenantId, parent?.organizationId)
       scopes.cleanup(() => withClient((client) => client.query(

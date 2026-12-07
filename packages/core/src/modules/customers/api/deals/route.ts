@@ -295,39 +295,64 @@ function readDealTypeTokens(value: unknown): string[] {
   return parsed.tokens
 }
 
-function normalizeDealTypeRule(rule: FilterRule): FilterRule | FilterGroup {
+const SCALAR_DEAL_TYPE_OPERATORS = new Set(['is', 'equals', 'is_not', 'not_equals'])
+
+function keepScalarDealTypeValuesLiteral(query: Record<string, unknown>) {
+  for (const [key, field] of Object.entries(query)) {
+    if (field !== DEAL_TYPE_FILTER_FIELD || !key.startsWith('filter[') || !key.endsWith('[field]')) continue
+    const prefix = key.slice(0, -'[field]'.length)
+    const value = query[`${prefix}[value]`]
+    if (typeof value === 'string' && SCALAR_DEAL_TYPE_OPERATORS.has(String(query[`${prefix}[op]`]))) {
+      query[`${prefix}[value]`] = JSON.stringify([value])
+    }
+  }
+}
+
+function normalizeDealTypeRule(rule: FilterRule): FilterRule {
   if (rule.operator === 'is_empty' || rule.operator === 'is_not_empty') return rule
   const tokens = readDealTypeTokens(rule.value)
   if (!tokens.length) throw invalidDealTypeFilter()
 
-  let normalized: FilterRule
   switch (rule.operator) {
     case 'is':
     case 'equals':
     case 'is_not':
     case 'not_equals':
       if (tokens.length !== 1) throw invalidDealTypeFilter()
-      normalized = { ...rule, operator: rule.operator === 'is' || rule.operator === 'equals' ? 'is' : 'is_not', value: tokens[0] }
-      break
+      return { ...rule, operator: rule.operator === 'is' || rule.operator === 'equals' ? 'is' : 'is_not', value: tokens[0] }
     case 'is_any_of':
     case 'is_none_of':
-      normalized = { ...rule, value: tokens }
-      break
+      return { ...rule, value: tokens }
     default:
       throw invalidDealTypeFilter()
   }
-  if (normalized.operator === 'is_not' || normalized.operator === 'is_none_of') {
-    return {
-      id: `${rule.id}-including-empty`,
-      type: 'group',
-      combinator: 'or',
-      children: [
-        normalized,
-        { ...rule, id: `${rule.id}-empty`, operator: 'is_empty', value: null },
-      ],
-    }
+}
+
+function isDealTypeExclusion(node: FilterGroup | FilterRule): node is FilterRule {
+  return node.type === 'rule' && node.field === DEAL_TYPE_FILTER_FIELD && (node.operator === 'is_not' || node.operator === 'is_none_of')
+}
+
+function includeUntypedDeals(rule: FilterRule): FilterGroup {
+  return {
+    id: `${rule.id}-including-empty`,
+    type: 'group',
+    combinator: 'or',
+    children: [rule, { ...rule, id: `${rule.id}-empty`, operator: 'is_empty', value: null }],
   }
-  return normalized
+}
+
+function includeUntypedDealsInExclusions(group: FilterGroup): FilterGroup['children'] {
+  const exclusions = group.children.filter(isDealTypeExclusion)
+  if (!exclusions.length) return group.children
+  if (group.combinator === 'or' || exclusions.length === 1) {
+    return group.children.map((child) => (isDealTypeExclusion(child) ? includeUntypedDeals(child) : child))
+  }
+  const excluded = new Set(exclusions.flatMap((rule) => (Array.isArray(rule.value) ? rule.value : [rule.value])))
+  const merged = includeUntypedDeals({ ...exclusions[0], operator: 'is_none_of', value: [...excluded] })
+  return group.children.flatMap((child) => {
+    if (child === exclusions[0]) return [merged]
+    return isDealTypeExclusion(child) ? [] : [child]
+  })
 }
 
 export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) {
@@ -347,11 +372,13 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
   else if (query.dealTypeEmpty !== undefined) filters.deal_type = query.dealTypeEmpty ? { $eq: null } : { $ne: null }
 
   const liftedDealTypeFilters: Record<string, unknown>[] = []
+  keepScalarDealTypeValuesLiteral(query)
   const advancedFilterTree = consumeAdvancedFilterState(query)
   if (advancedFilterTree) {
     const walk = (node: FilterGroup | FilterRule): FilterGroup | FilterRule => {
       if (node.type === 'group') {
         node.children = node.children.map(walk)
+        node.children = includeUntypedDealsInExclusions(node)
       } else if (node.field === DEAL_TYPE_FILTER_FIELD) {
         remainingDealTypeRules -= 1
         return normalizeDealTypeRule(node)

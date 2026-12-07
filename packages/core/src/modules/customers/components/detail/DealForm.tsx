@@ -1076,7 +1076,7 @@ export function DealForm({
           value={typeof value === 'string' || value === null ? value : undefined}
           onChange={(next) => {
             setValue(next)
-            setFormValue?.('dealTypeTouched', true)
+            if (mode === 'edit' && !hasInitialDealType) setFormValue?.('dealTypeTouched', true)
           }}
         />
       ),
@@ -1243,7 +1243,7 @@ export function DealForm({
         />
       ),
     } as CrudField,
-  ], [currencyDictionaryLabels, dealOrganizationId, fetchCurrencyOptions, resolvedCurrencyError, pipelines, pipelineStages, loadStagesForPipeline, dictionaryLabels.status, disabled, fetchCompaniesByIds, fetchPeopleByIds, initialOwnerOption, mode, searchCompanies, searchPeople, t])
+  ], [currencyDictionaryLabels, dealOrganizationId, fetchCurrencyOptions, resolvedCurrencyError, pipelines, pipelineStages, loadStagesForPipeline, dictionaryLabels.status, disabled, fetchCompaniesByIds, fetchPeopleByIds, hasInitialDealType, initialOwnerOption, mode, searchCompanies, searchPeople, t])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => {
     const nextGroups: CrudFormGroup[] = [

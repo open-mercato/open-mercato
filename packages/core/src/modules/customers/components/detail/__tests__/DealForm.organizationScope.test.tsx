@@ -116,6 +116,26 @@ describe('DealForm dictionary organization scoping', () => {
     expect(custom).toEqual({})
   })
 
+  it.each([
+    ['edit', { dealType: 'Renewal' }],
+    ['create', {}],
+  ] as const)('leaves the %s form clean after the type is changed and restored', (mode, initialValues) => {
+    const { form } = renderDealTypeForm(mode, initialValues)
+    const draft = { ...form.initialValues }
+    const element = form.fields.find((field) => field.id === 'dealType')?.component?.({
+      id: 'dealType',
+      value: draft.dealType,
+      setValue: (next) => { draft.dealType = next },
+      setFormValue: (id, next) => { draft[id] = next },
+    })
+    if (!element) throw new Error('[internal] Missing deal type control')
+    const field = element.props as React.ComponentProps<typeof DealTypeField>
+    field.onChange('Upsell')
+    field.onChange('Renewal')
+    expect(draft).not.toHaveProperty('dealTypeTouched')
+    if (mode === 'edit') expect(draft).toEqual(form.initialValues)
+  })
+
   it.each([null, 'ReTiReD'])('preserves the hydrated deal type %s on a title-only edit', async (dealType) => {
     const { form, onSubmit } = renderDealTypeForm('edit', { dealType })
     await act(() => form.onSubmit({ ...form.initialValues, title: 'Retitled deal' }))

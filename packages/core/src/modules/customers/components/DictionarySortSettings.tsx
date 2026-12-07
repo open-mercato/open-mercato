@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import {
   Select,
@@ -21,6 +22,7 @@ import {
 } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import type { CustomerDictionaryKind } from '../lib/dictionaries'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { invalidateCustomerDictionary } from './detail/hooks/useCustomerDictionary'
 
 const logger = createLogger('customers')
 
@@ -41,6 +43,7 @@ function isDictionaryEntrySortMode(value: string): value is DictionaryEntrySortM
 export function DictionarySortSettings() {
   const t = useT()
   const scopeVersion = useOrganizationScopeVersion()
+  const queryClient = useQueryClient()
   const [sortModes, setSortModes] = React.useState<SortModeMap>({})
   const [loading, setLoading] = React.useState(true)
   const [savingKind, setSavingKind] = React.useState<CustomerDictionaryKind | null>(null)
@@ -205,6 +208,7 @@ export function DictionarySortSettings() {
         },
       })
       flash(t('customers.config.dictionarySorting.success', 'Dictionary sorting settings saved.'), 'success')
+      await invalidateCustomerDictionary(queryClient, kind)
     } catch (err) {
       setSortModes(previous)
       const message = err instanceof Error && err.message
@@ -215,7 +219,7 @@ export function DictionarySortSettings() {
     } finally {
       setSavingKind(null)
     }
-  }, [retryLastMutation, runMutation, sortModes, t])
+  }, [queryClient, retryLastMutation, runMutation, sortModes, t])
 
   return (
     <section className="space-y-4 rounded-lg border bg-background p-4">

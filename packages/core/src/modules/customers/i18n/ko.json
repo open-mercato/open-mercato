@@ -1030,6 +1030,7 @@
   "customers.config.dictionaries.inherited.label": "상속됨",
   "customers.config.dictionaries.inherited.notice": "상속된 항목은 상위 조직에서 관리됩니다.",
   "customers.config.dictionaries.inherited.tooltip": "상위 조직에서 관리 중",
+  "customers.config.dictionaries.organizationRequired": "이 항목을 관리하려면 조직을 선택하세요.",
   "customers.config.dictionaries.roleTypes.deleteBlocked.text": "이 역할 유형은 {{count}}개의 레코드에 지정되어 있습니다. 삭제하기 전에 해당 지정을 제거하거나 다른 값으로 변경하세요.",
   "customers.config.dictionaries.roleTypes.deleteBlocked.title": "사용 중인 역할 유형입니다",
   "customers.config.dictionaries.roleTypes.usageCount": "{{count}}개의 레코드에서 사용 중",

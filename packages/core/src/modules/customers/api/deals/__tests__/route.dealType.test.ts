@@ -111,7 +111,7 @@ describe('deal type list filters', () => {
     expect(await filterTree(group('and', rule('is_empty', null)))).toEqual({ deal_type: { $eq: null } })
     expect(await filterTree(group('and', rule('is_not_empty', null)))).toEqual({ deal_type: { $ne: null } })
     expect(await filterTree(group('and',
-      rule('equals', [' Upsell ', 'Upsell']), rule('is_any_of', ['Upsell', 'a,b']),
+      rule('equals', ' Upsell '), rule('is_any_of', ['Upsell', 'a,b']),
     ), { pipelineStage: 'marketing_qualified_lead' })).toMatchObject({
       $and: [
         { $or: expect.any(Array) },
@@ -124,12 +124,48 @@ describe('deal type list filters', () => {
 
   it.each([
     ['is_not', ' upsell ', { $ne: 'upsell' }],
-    ['not_equals', [' upsell '], { $ne: 'upsell' }],
+    ['not_equals', ' upsell ', { $ne: 'upsell' }],
     ['is_none_of', ['Upsell', 'Upsell', 'a,b'], { $nin: ['Upsell', 'a,b'] }],
   ] as const)('includes untyped deals for %s', async (operator, value, predicate) => {
     expect(await filterTree(group('and', rule(operator, value)))).toEqual({ id: { $in: [dealId] } })
     expect(fetchIds).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       filters: { $or: [{ deal_type: predicate }, { deal_type: { $exists: false } }] },
+    }))
+  })
+
+  it.each(['["renewal"]', '{}'])('keeps the single-value token %s literal in the list and the current-view export', async (literal) => {
+    expect(await filterTree(group('and', rule('is', literal)))).toEqual({ deal_type: { $in: [literal] } })
+    await filterTree(group('and', rule('not_equals', literal)))
+    expect(fetchIds).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      filters: { $or: [{ deal_type: { $ne: literal } }, { deal_type: { $exists: false } }] },
+    }))
+    fetchIds.mockReset().mockResolvedValue({ items: [{ id: dealId, deal_type: literal }], total: 1 })
+    const params = new URLSearchParams(serializeTree({ root: group('and', rule('is', literal)) }))
+    const response = await GET(new Request(`https://example.test/api/customers/deals?${params}&format=csv&exportScope=current`))
+    expect(response.status).toBe(200)
+    expect(fetchIds).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      filters: { deal_type: { $in: [literal] } },
+    }))
+  })
+
+  it('merges ANDed exclusions into one untyped-inclusive branch and keeps OR exclusions separate', async () => {
+    const exclusions = Array.from({ length: 10 }, (_, index) => index % 2
+      ? rule('is_not', `type ${index}`)
+      : rule('is_none_of', [`type ${index}`, 'shared']))
+    await filterTree(group('and', rule('is_any_of', ['kept']), group('and', ...exclusions)))
+    const excluded = ['type 0', 'shared', 'type 1', 'type 2', 'type 3', 'type 4', 'type 5', 'type 6', 'type 7', 'type 8', 'type 9']
+    expect(fetchIds).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      filters: { $and: [
+        { deal_type: { $in: ['kept'] } },
+        { $or: [{ deal_type: { $nin: excluded } }, { deal_type: { $exists: false } }] },
+      ] },
+    }))
+    await filterTree(group('or', rule('is_not', 'a'), rule('is_none_of', ['b'])))
+    expect(fetchIds).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      filters: { $or: [
+        { $or: [{ deal_type: { $ne: 'a' } }, { deal_type: { $exists: false } }] },
+        { $or: [{ deal_type: { $nin: ['b'] } }, { deal_type: { $exists: false } }] },
+      ] },
     }))
   })
 
@@ -159,8 +195,8 @@ describe('deal type list filters', () => {
   })
 
   it.each([
-    ['contains', 'a'], ['has_any_of', ['a']], ['is', ['a', 'b']], ['is_any_of', [' ']],
-    ['is', null], ['is', { token: 'bad' }], ['is_none_of', ['a', 3]], ['is_any_of', Array(33).fill('a')],
+    ['contains', 'a'], ['has_any_of', ['a']], ['is', ' '], ['is_any_of', [' ']],
+    ['is', null], ['is_not', 'a'.repeat(151)], ['is_none_of', ['a', 3]], ['is_any_of', Array(33).fill('a')],
   ] as const)('rejects malformed or unsupported nested %s rules before looking up IDs', async (operator, value) => {
     await expect(filterTree(group('or', rule('is', 'other'), group('and', rule(operator, value))))).rejects.toMatchObject({
       status: 400, body: { error: 'customers.deals.filters.invalidDealType' },

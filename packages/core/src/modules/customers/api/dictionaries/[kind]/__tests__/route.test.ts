@@ -563,6 +563,28 @@ describe('deal type dictionary reads', () => {
     expect(() => mapDictionaryKind('deal_type')).toThrow()
   })
 
+  it('requires a concrete organization for deal types when all organizations are selected', async () => {
+    userHasAllFeaturesMock.mockResolvedValue(true)
+    jest.mocked(resolveDictionaryRouteContext).mockResolvedValue({
+      auth: defaultAuth,
+      translate: (key: string, fallback?: string) => fallback ?? key,
+      em, tenantId, organizationId, allOrganizationsSelected: true,
+      readableOrganizationIds: [organizationId], cache, container: defaultContainer,
+    } as never)
+    em.find.mockResolvedValue([entry(organizationId, 'home_only', 'Home only')])
+
+    const dealTypes = await readDictionary('deal_types')
+
+    expect(dealTypes.status).toBe(400)
+    await expect(dealTypes.json()).resolves.toMatchObject({ code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE })
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(em.find).not.toHaveBeenCalled()
+
+    const statuses = await readDictionary('statuses')
+    expect(statuses.status).toBe(200)
+    expect((await statuses.json()).items.map(({ value }: { value: string }) => value)).toEqual(['home_only'])
+  })
+
   it('returns 403 before reading a cached vocabulary when the organization no longer resolves', async () => {
     em.find.mockResolvedValue([])
     expect((await readDictionary('deal_types')).status).toBe(200)

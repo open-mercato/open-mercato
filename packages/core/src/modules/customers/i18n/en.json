@@ -1030,6 +1030,7 @@
   "customers.config.dictionaries.inherited.label": "Inherited",
   "customers.config.dictionaries.inherited.notice": "Inherited entries are managed at the parent organization.",
   "customers.config.dictionaries.inherited.tooltip": "Managed in parent organization",
+  "customers.config.dictionaries.organizationRequired": "Select an organization to manage these entries.",
   "customers.config.dictionaries.roleTypes.deleteBlocked.text": "This role type is assigned to {{count}} records. Remove or replace those assignments before deleting it.",
   "customers.config.dictionaries.roleTypes.deleteBlocked.title": "Role type is in use",
   "customers.config.dictionaries.roleTypes.usageCount": "In use on {{count}} records",

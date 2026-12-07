@@ -55,7 +55,8 @@ import {
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
 import { DEAL_TYPE_FILTER_FIELD, DEAL_TYPE_ROUTE_KIND } from '../../../lib/dealTypeConstants'
-import { getDealTypeFilterOptions } from '../../../components/detail/utils'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getDealTypeFilterOptions, isCustomerDictionaryOrganizationRequired } from '../../../components/detail/utils'
 import {
   ensureCustomerDictionary,
   invalidateCustomerDictionary,
@@ -277,7 +278,12 @@ export default function CustomersDealsPage() {
   React.useEffect(() => {
     let cancelled = false
     async function fetchDictionaryEntries(kind: DictionaryKey) {
-      const data = await ensureCustomerDictionary(queryClient, kind, scopeVersion).catch(() => undefined)
+      const data = await ensureCustomerDictionary(queryClient, kind, scopeVersion).catch((error: unknown) => {
+        if (!isCustomerDictionaryOrganizationRequired(error)) {
+          reportTelemetryError(error, { module: 'customers', code: 'customers.deals_list_dictionary_failed' })
+        }
+        return undefined
+      })
       if (cancelled) return
       setDictionaryState((previous) => ({
         scopeVersion,
