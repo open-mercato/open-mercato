@@ -221,6 +221,7 @@ const sidebars: SidebarsConfig = {
         "enterprise/maintenance-mode",
         "enterprise/database-usage",
         "enterprise/data-exit",
+        "enterprise/gdpr-subject-export",
         {
           type: "category",
           label: "Security",

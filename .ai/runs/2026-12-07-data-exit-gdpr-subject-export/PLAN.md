@@ -33,7 +33,7 @@
 | 4 | 4.2 | Data exit injection widget for custom field privacyIdentifierKind | inline | done | 25df485344 |
 | 4 | 4.3 | GDPR subject export page with identifier lookup, confirmation and dry run | inline | done | ebdc242a4c |
 | 4 | 4.4 | Complete i18n translations across en, pl, de, es and ko locales | inline | done | bb24d72993 |
-| 5 | 5.1 | Playwright integration tests TC-DXGDPR-001 through TC-DXGDPR-004 | inline | todo | — |
+| 5 | 5.1 | Playwright integration tests TC-DXGDPR-001 through TC-DXGDPR-004 | inline | done | e87302c822 |
 | 5 | 5.2 | Official documentation for GDPR subject export and privacy contract | inline | todo | — |
 
 ## Goal
