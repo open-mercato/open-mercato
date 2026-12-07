@@ -36,8 +36,8 @@ Deliver the Enterprise-only instance-level **Backups** admin panel (`Settings �
 
 ### Phase 2: Schedules & retention
 
-- [ ] 2.1 Schedules API via soft-optional schedulerService, cron validation, and setup.ts default seeding with unit tests
-- [ ] 2.2 Retention worker (never deletes newest completed backup) with unit tests
+- [x] 2.1 Schedules API via soft-optional schedulerService, cron validation, and setup.ts default seeding with unit tests — 58f4ddd6c1
+- [x] 2.2 Retention worker (never deletes newest completed backup) with unit tests — 13f252eb8f
 
 ### Phase 3: Verify & resume
 
