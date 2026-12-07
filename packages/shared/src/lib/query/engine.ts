@@ -2105,30 +2105,30 @@ export class BasicQueryEngine implements QueryEngine {
     const buildSub = (eb: any) => {
       let sub: AnyBuilder = eb
         .selectFrom(`search_tokens as ${alias}`)
-        .select(sql<number>`1`.as('one'))
+        .select(`${alias}.entity_id`)
         .where(`${alias}.entity_type`, '=', opts.entity)
         .where(`${alias}.field`, '=', opts.field)
-        .where(sql<boolean>`${sql.ref(`${alias}.entity_id`)} = ${sql.ref(opts.recordIdColumn)}::text`)
         .where(`${alias}.token_hash`, 'in', opts.hashes)
-        .groupBy([`${alias}.entity_id`, `${alias}.field`])
+        .groupBy(`${alias}.entity_id`)
         .having(sql<boolean>`count(distinct ${sql.ref(`${alias}.token_hash`)}) >= ${opts.hashes.length}`)
       if (opts.tenantId !== undefined) {
-        sub = sub.where(sql<boolean>`${sql.ref(`${alias}.tenant_id`)} is not distinct from ${opts.tenantId ?? null}`)
+        sub = opts.tenantId === null
+          ? sub.where(`${alias}.tenant_id`, 'is', null)
+          : sub.where(`${alias}.tenant_id`, '=', opts.tenantId)
       }
       if (opts.organizationScope) {
         sub = engine.applyOrganizationScope(sub, `${alias}.organization_id`, opts.organizationScope)
       }
       return sub
     }
+    const buildPredicate = (eb: any) =>
+      sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${buildSub(eb)}`
     const combiner = opts.combineWith === 'or' ? 'or' : 'and'
     if (combiner === 'or') {
-      // When OR combining, caller expects a raw predicate to include in eb.or([...]).
-      // We keep the same semantics as the previous knex orWhereExists by mutating the outer builder with a WHERE EXISTS.
-      // Return the mutated builder; callers that need per-predicate control should build the sub themselves.
-      const next = q.where((eb: any) => eb.or([eb.exists(buildSub(eb))]))
+      const next = q.where((eb: any) => eb.or([buildPredicate(eb)]))
       return { applied: true, builder: next }
     }
-    const next = q.where((eb: any) => eb.exists(buildSub(eb)))
+    const next = q.where((eb: any) => buildPredicate(eb))
     return { applied: true, builder: next }
   }
 
