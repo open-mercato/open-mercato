@@ -7,6 +7,7 @@ import {
   createDerivedKeyKmsService,
   createKmsService,
   HashicorpVaultKmsService,
+  resetKmsServiceForTests,
 } from '@open-mercato/shared/lib/encryption/kms'
 import {
   TenantDataEncryptionService,
@@ -100,6 +101,7 @@ async function indexRowWithAggregate(
 
 beforeEach(() => {
   resetCiphertextGuardState()
+  resetKmsServiceForTests()
   process.env = { ...originalEnv }
 })
 
