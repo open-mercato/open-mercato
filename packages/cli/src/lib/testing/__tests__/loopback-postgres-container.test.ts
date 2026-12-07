@@ -83,7 +83,7 @@ describe('native ephemeral PostgreSQL loopback publication', () => {
     },
   )
 
-  it.each([{}, { '5432/tcp': [] }])('stops and refuses missing Docker bindings: %j', async (ports) => {
+  it.each<InspectResult['ports']>([{}, { '5432/tcp': [] }])('stops and refuses missing Docker bindings: %j', async (ports) => {
     const stop = jest.fn().mockResolvedValue(undefined)
     const container = { stop } as unknown as StartedTestContainer
     await expect(createContainer().verifyBindings(container, ports)).rejects.toThrow('must be published only on IPv4 loopback')
