@@ -25,6 +25,8 @@ Deliver the Enterprise-only instance-level **Backups** admin panel (`Settings �
 
 ## Progress
 
+PR: #11884
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Run now
@@ -48,5 +50,5 @@ Deliver the Enterprise-only instance-level **Backups** admin panel (`Settings �
 - [x] 4.1 Settings Backups page, components, and i18n across all 5 locales — 165fecf28b
 - [x] 4.2 Operator docs update for admin-panel backups — 4001e26889
 - [x] 4.3 Integration tests TC-BACKUPS-UI-001 through TC-BACKUPS-UI-004 — cab85b4d98
-- [ ] 4.4 Full validation gate
-- [ ] 4.5 Code review autofix loop and browser QA with PR screenshots
+- [x] 4.4 Full validation gate — d88bacea0c
+- [x] 4.5 Code review autofix loop and browser QA with PR screenshots — d88bacea0c
