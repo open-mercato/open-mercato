@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { GET as getPublicQuote } from '@open-mercato/core/modules/sales/api/quotes/public/[token]/route'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 const TOKEN = '00000000-0000-4000-8000-000000000001'
 const TENANT_ID = '00000000-0000-4000-8000-00000000000a'
@@ -98,6 +99,17 @@ describe('public quote route — seller and caching', () => {
     const body = await (await requestFor(TOKEN)).json()
     expect(body.seller.name).toBe('')
     expect(body.viewTracking.mode).toBe('off')
+  })
+
+  it('answers an encryption outage with a retryable 503 and no-store', async () => {
+    lookups.quote = () => {
+      throw new EncryptionUnavailableError({ retryAfterSeconds: 30 })
+    }
+    const response = await requestFor(TOKEN)
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    await expect(response.json()).resolves.toEqual(expect.objectContaining({ code: 'ENCRYPTION_UNAVAILABLE' }))
   })
 
   it('sends Cache-Control no-store on a 404', async () => {
