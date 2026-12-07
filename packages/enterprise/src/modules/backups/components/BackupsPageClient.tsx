@@ -314,7 +314,7 @@ export function BackupsPageClient() {
       </div>
 
       {!configured && status ? (
-        <Alert variant="warning" data-testid="backups-not-configured-banner">
+        <Alert status="warning" style="lighter" data-testid="backups-not-configured-banner">
           <AlertTitle>
             {t('backups.ui.unconfigured.title', 'Backups are not configured yet')}
           </AlertTitle>
