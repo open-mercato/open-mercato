@@ -11,6 +11,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { resolveFeatureAccess } from './lib/time-tracking/featureAccess'
 import { resolveStaffProjectAccess } from './lib/time-tracking/listProjectAccess'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
@@ -164,7 +165,13 @@ export async function filterVisibleTimeProjects(ctx: SearchResultVisibilityConte
 
   const accessByOrganization = new Map<string, Awaited<ReturnType<typeof resolveStaffProjectAccess>>>()
   for (const organizationId of new Set(projects.map((project) => project.organizationId))) {
-    accessByOrganization.set(organizationId, await resolveStaffProjectAccess(container, auth.sub ?? null, ctx.tenantId, organizationId))
+    const userId = auth.sub ?? null
+    const feature = await resolveFeatureAccess(container, userId, ['staff.timesheets.projects.view'], {
+      tenantId: ctx.tenantId,
+      organizationId,
+    })
+    if (!feature.allowed) continue
+    accessByOrganization.set(organizationId, await resolveStaffProjectAccess(container, userId, ctx.tenantId, organizationId))
   }
   const allowed = new Set(projects.filter(({ id, organizationId }) => {
     const access = accessByOrganization.get(organizationId)

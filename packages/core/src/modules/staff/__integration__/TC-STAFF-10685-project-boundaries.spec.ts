@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
-import { createRoleFixture, deleteRoleIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
+import {
+  apiRequestWithSelectedOrg,
+  createOrganizationFixture,
+  createRoleFixture,
+  createUserFixture,
+  deleteOrganizationIfExists,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { STAFF_TIME_PROJECT_ENTITY_ID } from '../lib/recordLinks'
@@ -175,6 +184,84 @@ test('project membership scopes search, dashboard counts and report operations',
 
       expect((await unlock(member.token, own)).status()).toBe(200)
       expect((await addSegment(`${date}T12:00:00.000Z`, `${date}T13:00:00.000Z`)).status()).toBe(201)
+    } finally {
+      await cleanup.run()
+    }
+  })
+})
+
+test('all-organizations project search checks the view grant in each organization', async () => {
+  await withCredentialIsolatedRequest(async (request) => {
+    const admin = await getAuthToken(request, 'admin')
+    const { tenantId, organizationId } = getTokenScope(admin)
+    const operator = await getAuthToken(request, 'superadmin')
+    const stamp = randomUUID().slice(0, 8)
+    const searchTerm = `QAProject${stamp}`
+    const cleanup = new Cleanup()
+    try {
+      const otherOrg = await createOrganizationFixture(request, operator, { tenantId, name: `QA project org ${stamp}` })
+      cleanup.add(() => deleteOrganizationIfExists(request, operator, otherOrg))
+      const names = [`qa-staff-split-a-${stamp}`, `qa-staff-split-b-${stamp}`]
+      const scopeA = ['search.view', 'staff.timesheets.projects.view']
+      const roleIds = []
+      for (const [index, selectedOrgId] of [organizationId, otherOrg].entries()) {
+        const roleId = await createRoleFixture(request, operator, { tenantId, name: names[index] })
+        cleanup.add(() => deleteRoleIfExists(request, operator, roleId))
+        await setRoleAclFeatures(request, operator, {
+          roleId, organizations: [selectedOrgId], features: index === 0 ? scopeA : ['search.view'],
+        })
+        roleIds.push(roleId)
+      }
+      const email = `qa-staff-split-${stamp}@example.test`
+      const password = `QaStaffSplit!${randomUUID()}`
+      const userId = await createUserFixture(request, operator, { email, password, organizationId, roles: names })
+      cleanup.add(() => deleteUserIfExists(request, operator, userId))
+      const memberToken = await getAuthToken(request, email, password)
+      const fixtureIds: string[] = []
+      for (const [index, selectedOrgId] of [organizationId, otherOrg].entries()) {
+        const create = async (path: string, data: Record<string, unknown>) => {
+          const response = await apiRequestWithSelectedOrg(request, 'POST', path, { token: operator, selectedOrgId, data })
+          expect(response.status(), `POST ${path}`).toBe(201)
+          const value = await readJsonSafe<{ id?: string; entityId?: string }>(response)
+          const id = expectId(value?.entityId ?? value?.id, `POST ${path} fixture`)
+          cleanup.add(() => apiRequestWithSelectedOrg(request, 'DELETE', `${path}?id=${id}`, {
+            token: operator, selectedOrgId,
+          }))
+          return id
+        }
+        const customerId = await create('/api/customers/companies', { displayName: `QA customer ${stamp} ${index}` })
+        const memberId = await create('/api/staff/team-members', {
+          displayName: `QA member ${stamp} ${index}`, ...(index === 0 ? { userId } : {}), isActive: true,
+        })
+        if (index !== 0) {
+          const linked = await withClient((client) => client.query(
+            'update staff_team_members set user_id = $1 where id = $2 and tenant_id = $3 and organization_id = $4',
+            [userId, memberId, tenantId, selectedOrgId],
+          ))
+          expect(linked.rowCount).toBe(1)
+        }
+        const projectId = await create('/api/staff/timesheets/time-projects', {
+          name: `${searchTerm} ${index}`, code: `Q${index}${stamp}`, customerId, projectType: 'internal', status: 'active',
+        })
+        await create(`/api/staff/timesheets/time-projects/${projectId}/employees`, {
+          staffMemberId: memberId, status: 'active', assignedStartDate: '2020-01-01',
+        })
+        fixtureIds.push(projectId)
+      }
+
+      const search = async (token: string, selectedOrgId: string) => {
+        const query = new URLSearchParams({ q: searchTerm, entityTypes: STAFF_TIME_PROJECT_ENTITY_ID })
+        const response = await apiRequestWithSelectedOrg(request, 'GET', `/api/search/search?${query}`, { token, selectedOrgId })
+        expect(response.status()).toBe(200)
+        const results = (await readJsonSafe<{ results: { recordId: string }[] }>(response))?.results ?? []
+        return results.map(({ recordId }) => recordId).filter(id => fixtureIds.includes(id)).sort()
+      }
+      for (const [index, selectedOrgId] of [organizationId, otherOrg].entries()) {
+        await expect.poll(() => search(operator, selectedOrgId)).toEqual([fixtureIds[index]])
+      }
+      expect(await search(memberToken, '__all__')).toEqual([fixtureIds[0]])
+      await setRoleAclFeatures(request, operator, { roleId: roleIds[1], organizations: [otherOrg], features: scopeA })
+      await expect.poll(() => search(memberToken, '__all__')).toEqual([...fixtureIds].sort())
     } finally {
       await cleanup.run()
     }
