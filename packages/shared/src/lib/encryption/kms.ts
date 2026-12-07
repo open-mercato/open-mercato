@@ -11,7 +11,7 @@ import { parseBooleanToken } from '../boolean'
 import { createLogger } from '../logger'
 import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { resolveTimeoutMs } from '../http/fetchWithTimeout'
-import { VaultKmsClient } from '@open-mercato/kms-driver-vault/client'
+import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-driver-vault/client'
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
 
 const logger = createLogger('shared').child({ component: 'kms' })
@@ -534,6 +534,17 @@ export function buildKmsBootBannerLines(mode: KmsMode, policy: EncryptionUnavail
       policyLine,
     ]
   }
+  if (mode === 'vault+env-fallback') {
+    const lines = [
+      header,
+      'Env fallback key: read-only. Values sealed with it stay readable; new values are sealed with the Vault key only.',
+    ]
+    if (policy === 'plaintext') {
+      lines.push('While Vault is unavailable, encrypted fields are stored without encryption (secrets are still refused). Set OM_ENCRYPTION_UNAVAILABLE_POLICY=reject to refuse those writes instead.')
+    }
+    lines.push(policyLine)
+    return lines
+  }
   return [header, policyLine]
 }
 
@@ -561,6 +572,113 @@ export function resetKmsBootBannerForTests(): void {
   delete state[KMS_BOOT_BANNER_KEY]
 }
 
+const VAULT_CAPABILITY_CHECK_KEY = Symbol.for('@open-mercato/shared/kms-vault-capability-check')
+
+type VaultCapabilityCheckLogger = Pick<typeof logger, 'info' | 'warn'>
+
+type VaultCapabilityCheckClient = {
+  preflight(signal?: AbortSignal): Promise<VaultPreflightResult>
+  close(): void
+}
+
+export type VaultCapabilityCheckOptions = {
+  logger?: VaultCapabilityCheckLogger
+  createClient?: () => VaultCapabilityCheckClient
+  /**
+   * Waits this long before the first Vault request. The web server passes a delay so the check
+   * does not run while Next.js is still loading the server bundle: that work blocks the event loop
+   * past `VAULT_REQUEST_TIMEOUT_MS`, and every request would then time out on a healthy Vault.
+   */
+  startDelayMs?: number
+}
+
+/** Delay the web server's `instrumentation.ts` passes to {@link startVaultCapabilityCheck}. */
+export const VAULT_CAPABILITY_CHECK_START_DELAY_MS = 5_000
+
+function waitBeforeCapabilityCheck(delayMs: number | undefined): Promise<void> {
+  if (!delayMs || delayMs <= 0) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, delayMs)
+    timer.unref?.()
+  })
+}
+
+/**
+ * Whether the D58 capability check applies to this process configuration: encryption on, no
+ * selected KMS driver, Vault with its address and token, and an env fallback key (the
+ * `vault+env-fallback` mode). Never under `NODE_ENV=test`.
+ */
+export function shouldRunVaultCapabilityCheck(): boolean {
+  if (process.env.NODE_ENV === 'test') return false
+  if (!isTenantDataEncryptionEnabled()) return false
+  if (describeKmsDriverSelection().kind === 'driver') return false
+  return isVaultConfigured() && resolveDerivedKeySecret() !== null
+}
+
+/**
+ * Logs the result of the boot-time Vault capability check (`preflight()`). The line is a snapshot
+ * taken at boot and names variables and Vault checks only, never the address, token, path or key.
+ */
+export function logVaultCapabilityCheckResult(
+  result: VaultPreflightResult,
+  log: VaultCapabilityCheckLogger = logger,
+): void {
+  const snapshot = 'boot-time snapshot; not re-checked while the process runs'
+  if (result.ok) {
+    log.info('Vault capability check passed: the token can read and create tenant keys under VAULT_KV_PATH', { snapshot })
+    return
+  }
+  const fields = { snapshot, check: result.check, code: result.code, status: result.status }
+  if (result.code === 'unavailable' || result.code === 'closed' || result.code === 'misconfigured') {
+    log.warn('Vault capability check skipped: Vault unreachable. Run the manual token capability check from UPGRADE_NOTES.md (vault token capabilities).', fields)
+    return
+  }
+  if (result.check === 'capabilities') {
+    log.warn('Vault capability check failed: the token cannot read and create tenant keys under VAULT_KV_PATH. Encrypted writes for a tenant without a Vault key follow OM_ENCRYPTION_UNAVAILABLE_POLICY (503 under reject) until the token policy grants them.', {
+      ...fields,
+      missingCapabilities: result.missingCapabilities ?? [],
+    })
+    return
+  }
+  log.warn('Vault capability check failed: Vault rejected VAULT_TOKEN. No tenant key can be read or created until the token is fixed.', fields)
+}
+
+/**
+ * Starts the log-only Vault capability check (D58, D68) once per process. Meant for the web
+ * server's `instrumentation.ts` `register()`: it never awaits, never rejects and never touches the
+ * process KMS; it runs `preflight()` on its own Vault client and closes it afterwards. Returns the
+ * running check (for tests), or `null` when it does not apply or already started in this process.
+ */
+export function startVaultCapabilityCheck(options: VaultCapabilityCheckOptions = {}): Promise<void> | null {
+  const state = globalThis as typeof globalThis & { [VAULT_CAPABILITY_CHECK_KEY]?: boolean }
+  if (state[VAULT_CAPABILITY_CHECK_KEY]) return null
+  if (!shouldRunVaultCapabilityCheck()) return null
+  state[VAULT_CAPABILITY_CHECK_KEY] = true
+  const log = options.logger ?? logger
+  const run = async () => {
+    await waitBeforeCapabilityCheck(options.startDelayMs)
+    const client = options.createClient ? options.createClient() : new HashicorpVaultKmsService()
+    try {
+      logVaultCapabilityCheckResult(await client.preflight(), log)
+    } finally {
+      client.close()
+    }
+  }
+  return run().catch((err: unknown) => {
+    try {
+      log.warn('Vault capability check could not run', { err })
+    } catch {
+      return
+    }
+  })
+}
+
+/** Test seam for the once-per-process Vault capability check. */
+export function resetVaultCapabilityCheckForTests(): void {
+  const state = globalThis as typeof globalThis & { [VAULT_CAPABILITY_CHECK_KEY]?: boolean }
+  delete state[VAULT_CAPABILITY_CHECK_KEY]
+}
+
 export function createDerivedKeyKmsService(secret: string): KmsService {
   const normalized = normalizeEnv(secret)
   if (!normalized) throw new Error('[internal] ROTATION_KEY_UNAVAILABLE')
@@ -576,11 +694,6 @@ export function createDerivedKeyKmsService(secret: string): KmsService {
   return { isHealthy: () => provider.isHealthy(), getTenantDek: get, createTenantDek: get, invalidateDek() {} }
 }
 
-/**
- * The process KMS service. With `OM_KMS_DRIVER` set this is the initialized handle of the
- * explicitly selected npm driver (see `./kms-driver`); otherwise the legacy Vault / derived-key /
- * disabled selection below applies unchanged.
- */
 const MISSING_VAULT_TOKEN_WARNING_KEY = Symbol.for('@open-mercato/shared/kms-missing-vault-token-warning')
 
 function warnMissingVaultTokenOnce(message: string): void {
@@ -596,10 +709,75 @@ export function resetMissingVaultTokenWarningForTests(): void {
   delete state[MISSING_VAULT_TOKEN_WARNING_KEY]
 }
 
+const KMS_SERVICE_MEMO_KEY = Symbol.for('@open-mercato/shared/kms-service')
+
+type KmsServiceMemo = {
+  fingerprintKey: Buffer
+  entry?: { fingerprint: string; service: KmsService; vault: HashicorpVaultKmsService | null }
+}
+
+type ImplicitKmsService = { service: KmsService; vault: HashicorpVaultKmsService | null }
+
+function readKmsServiceMemo(): KmsServiceMemo {
+  const state = globalThis as typeof globalThis & { [KMS_SERVICE_MEMO_KEY]?: KmsServiceMemo }
+  state[KMS_SERVICE_MEMO_KEY] ??= { fingerprintKey: crypto.randomBytes(32) }
+  return state[KMS_SERVICE_MEMO_KEY]
+}
+
+function fingerprintSecret(memo: KmsServiceMemo, value: string): string {
+  if (!value) return ''
+  return crypto.createHmac('sha256', memo.fingerprintKey).update(value).digest('hex')
+}
+
+/**
+ * Every setting the implicit KMS selection reads when it is built. Secrets enter only as an HMAC
+ * under a random per-process key, so the memo never holds a token or a hash that could be guessed
+ * offline.
+ */
+function fingerprintImplicitKmsConfiguration(memo: KmsServiceMemo): string {
+  if (!isTenantDataEncryptionEnabled()) return 'disabled'
+  const derived = resolveDerivedKeySecret()
+  return JSON.stringify([
+    isEncryptionDebugEnabled(),
+    process.env.VAULT_ADDR ?? '',
+    fingerprintSecret(memo, process.env.VAULT_TOKEN ?? ''),
+    process.env.VAULT_KV_PATH ?? '',
+    resolveVaultRequestTimeoutMs(),
+    resolveVaultRecoveryCooldownMs(),
+    derived ? [derived.source, derived.envName, fingerprintSecret(memo, derived.secret)] : null,
+  ])
+}
+
+/**
+ * The process KMS service. With `OM_KMS_DRIVER` set this is the initialized handle of the
+ * explicitly selected npm driver (see `./kms-driver`). Otherwise it is the implicit Vault /
+ * derived-key / disabled selection, built once per process for the current configuration (#11821):
+ * every caller shares its Vault key cache and circuit breaker, so a breaker opened by one request
+ * holds for the next. A configuration change already needs a restart; a call that sees other
+ * settings than the memoized instance was built for gets a new instance, which replaces it, and so
+ * does a call after a caller closed the shared Vault client. Tests that need a cold instance with
+ * unchanged settings call {@link resetKmsServiceForTests}.
+ */
 export function createKmsService(): KmsService {
   const selected = getSelectedKmsDriverService()
   if (selected) return selected
-  if (!isTenantDataEncryptionEnabled()) return new NoopKmsService()
+  const memo = readKmsServiceMemo()
+  const fingerprint = fingerprintImplicitKmsConfiguration(memo)
+  const entry = memo.entry
+  if (entry?.fingerprint === fingerprint && entry.vault?.isConfigured() !== false) return entry.service
+  const built = buildImplicitKmsService()
+  memo.entry = { fingerprint, ...built }
+  return built.service
+}
+
+/** Test seam: forgets the process KMS, so the next `createKmsService()` builds a cold instance. */
+export function resetKmsServiceForTests(): void {
+  const state = globalThis as typeof globalThis & { [KMS_SERVICE_MEMO_KEY]?: KmsServiceMemo }
+  delete state[KMS_SERVICE_MEMO_KEY]
+}
+
+function buildImplicitKmsService(): ImplicitKmsService {
+  if (!isTenantDataEncryptionEnabled()) return { service: new NoopKmsService(), vault: null }
   const primary = new HashicorpVaultKmsService()
 
   const derived = resolveDerivedKeySecret()
@@ -607,22 +785,26 @@ export function createKmsService(): KmsService {
 
   if (isVaultAddressConfigured()) {
     if (fallback && derived) {
-      if (!primary.isConfigured()) {
+      const vault = primary.isConfigured() ? primary : null
+      if (!vault) {
         warnMissingVaultTokenOnce('VAULT_ADDR is set but VAULT_TOKEN is empty: no tenant key can be written; the env fallback key is read-only')
       }
-      return new FallbackKmsService(primary, fallback, () => logDerivedKeyFallbackBanner(derived, 'vault+env-fallback'))
+      return {
+        service: new FallbackKmsService(primary, fallback, () => logDerivedKeyFallbackBanner(derived, 'vault+env-fallback')),
+        vault,
+      }
     }
-    if (primary.isConfigured()) return primary
+    if (primary.isConfigured()) return { service: primary, vault: primary }
     warnMissingVaultTokenOnce('VAULT_ADDR is set but VAULT_TOKEN is empty and no fallback secret is provided; falling back to noop KMS')
-    return new NoopKmsService()
+    return { service: new NoopKmsService(), vault: null }
   }
 
   if (fallback && derived) {
     logDerivedKeyFallbackBanner(derived, 'env-key')
-    return fallback
+    return { service: fallback, vault: null }
   }
   logger.warn('Vault not configured (missing VAULT_ADDR) and no fallback secret provided; falling back to noop KMS')
-  return new NoopKmsService()
+  return { service: new NoopKmsService(), vault: null }
 }
 
 export { hashForLookup }
