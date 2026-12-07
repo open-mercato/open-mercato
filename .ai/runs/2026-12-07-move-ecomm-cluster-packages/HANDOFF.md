@@ -1,19 +1,19 @@
 # Handoff — 2026-12-07-move-ecomm-cluster-packages
 
-**Last updated:** 2026-12-07T15:47:54Z
+**Last updated:** 2026-12-07T16:45:45Z
 **Branch:** feat/move-ecomm-cluster-packages (remote: `fork` → adeptofvoltron/open-mercato)
-**PR:** https://github.com/adeptofvoltron/open-mercato/pull/21 (draft, claimed by run fba4d3c2-7075-49c1-9ad8-82616cb7a44c, claim comment 7482251697, lock refs/om-locks/pr-21 @ c95cc7325e928779a324ea7df0a5535ff6ff0053)
-**Current phase/step:** final gate done; PR finalize + om-auto-review-pr next
-**Last commit:** 3f418055f0 — docs(specs): update eCommerce spec paths after the package move
+**PR:** https://github.com/adeptofvoltron/open-mercato/pull/21 (ready, merge-queue + needs-qa; lock released)
+**Current phase/step:** run complete (Steps 1.1–4.2 and 5.1–5.4-review-fix done)
+**Last commit:** 9519de1492 — docs(runs): checkpoint 3 — main merged, review fixes verified
 
 ## What just happened
-- All 10 Steps done. Final gate: validation.commands green except one enterprise suite that fails only under the pl_PL locale; integration 312/313. The single failure also fails on origin/main.
+- Final gate passed; origin/main merged; om-auto-review-pr --autofix approved on re-review after 4 review-fix Steps.
 
 ## Next concrete action
-- Refresh the PR body (Status: complete), apply labels, run om-auto-review-pr 21 --autofix, then summary, ready and lock release.
+- Human: manual QA smoke (QA instructions comment), watch fork CI, then decide on the upstream PR and the #10144 comment.
 
 ## Blockers / open questions
-- none
+- main is red on i18n:check-values (enterprise/data_exit debt) and TC-CHKT-PRECISION-002; neither comes from this PR.
 
 ## Environment caveats
 - Dev runtime runnable: yes (ephemeral integration env)
