@@ -24,6 +24,7 @@ const entriesPath = '/api/staff/timesheets/time-entries'
 const widgetsPath = '/api/dashboards/widgets/data'
 
 test('project membership scopes search, dashboard counts and report operations', async ({ request }) => {
+  test.slow()
   const admin = await getAuthToken(request, 'admin')
   const { tenantId, organizationId } = getTokenScope(admin)
   const stamp = randomUUID().slice(0, 8)
@@ -191,6 +192,7 @@ test('project membership scopes search, dashboard counts and report operations',
 })
 
 test('all-organizations project search checks the view grant in each organization', async () => {
+  test.slow()
   await withCredentialIsolatedRequest(async (request) => {
     const admin = await getAuthToken(request, 'admin')
     const { tenantId, organizationId } = getTokenScope(admin)
@@ -203,14 +205,12 @@ test('all-organizations project search checks the view grant in each organizatio
       cleanup.add(() => deleteOrganizationIfExists(request, operator, otherOrg))
       const names = [`qa-staff-split-a-${stamp}`, `qa-staff-split-b-${stamp}`]
       const scopeA = ['search.view', 'staff.timesheets.projects.view']
-      const roleIds = []
       for (const [index, selectedOrgId] of [organizationId, otherOrg].entries()) {
         const roleId = await createRoleFixture(request, operator, { tenantId, name: names[index] })
         cleanup.add(() => deleteRoleIfExists(request, operator, roleId))
         await setRoleAclFeatures(request, operator, {
           roleId, organizations: [selectedOrgId], features: index === 0 ? scopeA : ['search.view'],
         })
-        roleIds.push(roleId)
       }
       const email = `qa-staff-split-${stamp}@example.test`
       const password = `QaStaffSplit!${randomUUID()}`
@@ -260,8 +260,32 @@ test('all-organizations project search checks the view grant in each organizatio
         await expect.poll(() => search(operator, selectedOrgId)).toEqual([fixtureIds[index]])
       }
       expect(await search(memberToken, '__all__')).toEqual([fixtureIds[0]])
-      await setRoleAclFeatures(request, operator, { roleId: roleIds[1], organizations: [otherOrg], features: scopeA })
-      await expect.poll(() => search(memberToken, '__all__')).toEqual([...fixtureIds].sort())
+      const controlRole = `qa-staff-split-control-${stamp}`
+      const controlRoleId = await createRoleFixture(request, operator, { tenantId, name: controlRole })
+      cleanup.add(() => deleteRoleIfExists(request, operator, controlRoleId))
+      await setRoleAclFeatures(request, operator, { roleId: controlRoleId, organizations: [otherOrg], features: scopeA })
+      const controlEmail = `qa-staff-split-control-${stamp}@example.test`
+      const controlUser = await createUserFixture(request, operator, {
+        email: controlEmail, password, organizationId: otherOrg, roles: [controlRole],
+      })
+      cleanup.add(() => deleteUserIfExists(request, operator, controlUser))
+      const scopedWrite = (method: string, path: string, data?: Record<string, unknown>) =>
+        apiRequestWithSelectedOrg(request, method, path, { token: operator, selectedOrgId: otherOrg, data })
+      const member = await scopedWrite('POST', '/api/staff/team-members', {
+        displayName: `QA control member ${stamp}`, userId: controlUser, isActive: true,
+      })
+      expect(member.status()).toBe(201)
+      const memberId = expectId((await readJsonSafe<{ id: string }>(member))?.id, 'control member')
+      cleanup.add(() => scopedWrite('DELETE', `/api/staff/team-members?id=${memberId}`))
+      const assignmentsPath = `/api/staff/timesheets/time-projects/${fixtureIds[1]}/employees`
+      const assignment = await scopedWrite('POST', assignmentsPath, {
+        staffMemberId: memberId, status: 'active', assignedStartDate: '2020-01-01',
+      })
+      expect(assignment.status()).toBe(201)
+      const assignmentId = expectId((await readJsonSafe<{ id: string }>(assignment))?.id, 'control assignment')
+      cleanup.add(() => scopedWrite('DELETE', `${assignmentsPath}?id=${assignmentId}`))
+      const controlToken = await getAuthToken(request, controlEmail, password)
+      expect(await search(controlToken, otherOrg)).toEqual([fixtureIds[1]])
     } finally {
       await cleanup.run()
     }

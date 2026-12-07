@@ -65,12 +65,13 @@ test('TC-SEARCH-10610: an organization-scoped maintenance role cannot recreate t
           data: { action: 'clear' },
         })
         expect(conflict.status()).toBe(409)
-        const body = await readJsonSafe(conflict)
+        const body = await readJsonSafe<{ error: string; lock?: { startedAt: string } }>(conflict)
         if (jobOrganization === organizationId) {
           expect(body).toEqual({ error: expect.any(String), lock: {
-            type: 'fulltext', action: 'reindex', startedAt: fixtureStartedAt,
+            type: 'fulltext', action: 'reindex', startedAt: expect.any(String),
             elapsedMinutes: expect.any(Number), processedCount: 2, totalCount: 5,
           } })
+          expect(Date.parse(body?.lock?.startedAt ?? '')).toBe(Date.parse(fixtureStartedAt))
         } else {
           expect(body).toEqual({ error: expect.any(String) })
         }
