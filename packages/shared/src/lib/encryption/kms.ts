@@ -694,11 +694,6 @@ export function createDerivedKeyKmsService(secret: string): KmsService {
   return { isHealthy: () => provider.isHealthy(), getTenantDek: get, createTenantDek: get, invalidateDek() {} }
 }
 
-/**
- * The process KMS service. With `OM_KMS_DRIVER` set this is the initialized handle of the
- * explicitly selected npm driver (see `./kms-driver`); otherwise the legacy Vault / derived-key /
- * disabled selection below applies unchanged.
- */
 const MISSING_VAULT_TOKEN_WARNING_KEY = Symbol.for('@open-mercato/shared/kms-missing-vault-token-warning')
 
 function warnMissingVaultTokenOnce(message: string): void {
@@ -714,10 +709,75 @@ export function resetMissingVaultTokenWarningForTests(): void {
   delete state[MISSING_VAULT_TOKEN_WARNING_KEY]
 }
 
+const KMS_SERVICE_MEMO_KEY = Symbol.for('@open-mercato/shared/kms-service')
+
+type KmsServiceMemo = {
+  fingerprintKey: Buffer
+  entry?: { fingerprint: string; service: KmsService; vault: HashicorpVaultKmsService | null }
+}
+
+type ImplicitKmsService = { service: KmsService; vault: HashicorpVaultKmsService | null }
+
+function readKmsServiceMemo(): KmsServiceMemo {
+  const state = globalThis as typeof globalThis & { [KMS_SERVICE_MEMO_KEY]?: KmsServiceMemo }
+  state[KMS_SERVICE_MEMO_KEY] ??= { fingerprintKey: crypto.randomBytes(32) }
+  return state[KMS_SERVICE_MEMO_KEY]
+}
+
+function fingerprintSecret(memo: KmsServiceMemo, value: string): string {
+  if (!value) return ''
+  return crypto.createHmac('sha256', memo.fingerprintKey).update(value).digest('hex')
+}
+
+/**
+ * Every setting the implicit KMS selection reads when it is built. Secrets enter only as an HMAC
+ * under a random per-process key, so the memo never holds a token or a hash that could be guessed
+ * offline.
+ */
+function fingerprintImplicitKmsConfiguration(memo: KmsServiceMemo): string {
+  if (!isTenantDataEncryptionEnabled()) return 'disabled'
+  const derived = resolveDerivedKeySecret()
+  return JSON.stringify([
+    isEncryptionDebugEnabled(),
+    process.env.VAULT_ADDR ?? '',
+    fingerprintSecret(memo, process.env.VAULT_TOKEN ?? ''),
+    process.env.VAULT_KV_PATH ?? '',
+    resolveVaultRequestTimeoutMs(),
+    resolveVaultRecoveryCooldownMs(),
+    derived ? [derived.source, derived.envName, fingerprintSecret(memo, derived.secret)] : null,
+  ])
+}
+
+/**
+ * The process KMS service. With `OM_KMS_DRIVER` set this is the initialized handle of the
+ * explicitly selected npm driver (see `./kms-driver`). Otherwise it is the implicit Vault /
+ * derived-key / disabled selection, built once per process for the current configuration (#11821):
+ * every caller shares its Vault key cache and circuit breaker, so a breaker opened by one request
+ * holds for the next. A configuration change already needs a restart; a call that sees other
+ * settings than the memoized instance was built for gets a new instance, which replaces it, and so
+ * does a call after a caller closed the shared Vault client. Tests that need a cold instance with
+ * unchanged settings call {@link resetKmsServiceForTests}.
+ */
 export function createKmsService(): KmsService {
   const selected = getSelectedKmsDriverService()
   if (selected) return selected
-  if (!isTenantDataEncryptionEnabled()) return new NoopKmsService()
+  const memo = readKmsServiceMemo()
+  const fingerprint = fingerprintImplicitKmsConfiguration(memo)
+  const entry = memo.entry
+  if (entry?.fingerprint === fingerprint && entry.vault?.isConfigured() !== false) return entry.service
+  const built = buildImplicitKmsService()
+  memo.entry = { fingerprint, ...built }
+  return built.service
+}
+
+/** Test seam: forgets the process KMS, so the next `createKmsService()` builds a cold instance. */
+export function resetKmsServiceForTests(): void {
+  const state = globalThis as typeof globalThis & { [KMS_SERVICE_MEMO_KEY]?: KmsServiceMemo }
+  delete state[KMS_SERVICE_MEMO_KEY]
+}
+
+function buildImplicitKmsService(): ImplicitKmsService {
+  if (!isTenantDataEncryptionEnabled()) return { service: new NoopKmsService(), vault: null }
   const primary = new HashicorpVaultKmsService()
 
   const derived = resolveDerivedKeySecret()
@@ -725,22 +785,26 @@ export function createKmsService(): KmsService {
 
   if (isVaultAddressConfigured()) {
     if (fallback && derived) {
-      if (!primary.isConfigured()) {
+      const vault = primary.isConfigured() ? primary : null
+      if (!vault) {
         warnMissingVaultTokenOnce('VAULT_ADDR is set but VAULT_TOKEN is empty: no tenant key can be written; the env fallback key is read-only')
       }
-      return new FallbackKmsService(primary, fallback, () => logDerivedKeyFallbackBanner(derived, 'vault+env-fallback'))
+      return {
+        service: new FallbackKmsService(primary, fallback, () => logDerivedKeyFallbackBanner(derived, 'vault+env-fallback')),
+        vault,
+      }
     }
-    if (primary.isConfigured()) return primary
+    if (primary.isConfigured()) return { service: primary, vault: primary }
     warnMissingVaultTokenOnce('VAULT_ADDR is set but VAULT_TOKEN is empty and no fallback secret is provided; falling back to noop KMS')
-    return new NoopKmsService()
+    return { service: new NoopKmsService(), vault: null }
   }
 
   if (fallback && derived) {
     logDerivedKeyFallbackBanner(derived, 'env-key')
-    return fallback
+    return { service: fallback, vault: null }
   }
   logger.warn('Vault not configured (missing VAULT_ADDR) and no fallback secret provided; falling back to noop KMS')
-  return new NoopKmsService()
+  return { service: new NoopKmsService(), vault: null }
 }
 
 export { hashForLookup }
