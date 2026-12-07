@@ -3,7 +3,8 @@ import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveEntityTableName as resolveFallbackEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import { decryptIndexDocForSearch, encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { decryptIndexDocForTokens } from './decrypt-for-tokens'
 import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   buildCustomFieldDefinitionIndexFromRows,
@@ -487,13 +488,12 @@ export async function reindexSearchTokensForRecord(
   }
   const encryption = resolveTenantEncryptionService(em as any)
   const decryptStatus: DecryptStatus = {}
-  const tokenDoc = args.searchTokenDoc ?? await decryptIndexDocForSearch(
+  const tokenDoc = args.searchTokenDoc ?? await decryptIndexDocForTokens(
     args.entityType,
     args.doc,
     { tenantId: args.tenantId ?? null, organizationId: args.organizationId ?? null },
     encryption,
     new Map<string | null, string | null>(),
-    undefined,
     decryptStatus,
   )
   const guardCiphertext = resolveCiphertextGuard(encryption, decryptStatus)

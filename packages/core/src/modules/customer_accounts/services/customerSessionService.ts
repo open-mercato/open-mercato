@@ -1,3 +1,4 @@
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerUser, CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { generateSecureToken, hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
@@ -37,6 +38,10 @@ export function resolveCustomerSessionRetentionConfig(
     sessionTtlDays,
     maxSessionsPerUser: resolveMaxSessionsPerUser(env),
   }
+}
+
+function readableIdentityValue(value: string | null | undefined): string {
+  return value && !isEncryptedPayloadShape(value) ? value : ''
 }
 
 export class CustomerSessionService {
@@ -83,8 +88,8 @@ export class CustomerSessionService {
         type: 'customer',
         tenantId: user.tenantId,
         orgId: user.organizationId,
-        email: user.email,
-        displayName: user.displayName || '',
+        email: readableIdentityValue(user.email),
+        displayName: readableIdentityValue(user.displayName),
         customerEntityId: user.customerEntityId || null,
         personEntityId: user.personEntityId || null,
         resolvedFeatures,
