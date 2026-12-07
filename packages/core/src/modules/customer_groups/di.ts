@@ -21,11 +21,11 @@ export function register(container: AppContainer) {
     customerGroupsService: asFunction((cradle: AppCradle) =>
       createCustomerGroupsService(cradle.em, cradle.optionalBaseCurrencyService),
     )
+      .scoped()
+      .proxy()
       .inject((scope) => ({
         optionalBaseCurrencyService: tryResolve<BaseCurrencyService>(scope, 'baseCurrencyService') ?? null,
-      }))
-      .scoped()
-      .proxy(),
+      })),
     CustomerGroup: asValue(CustomerGroup),
     CustomerGroupMembership: asValue(CustomerGroupMembership),
   })
