@@ -17,3 +17,8 @@
 - Typecheck green in core, cli and the six packages; their tests green; core has 4 expected failures owned by Step 3.3 and 5 unrelated environment failures.
 - Delegations: Steps 1.3, 2.1, 2.2 ran in executor subagents (capable/standard tiers).
 - Decision: the Commit column is filled with real SHAs at checkpoints; the earlier helper recorded pre-amend SHAs, corrected here.
+
+## 2026-12-07T14:45:31Z — checkpoint 2 (Steps 3.1–3.3)
+- Phase 3 closed: app and template activate the new packages; Docker, compose, CI and guards wired; cross-package tests repointed (core path tables resolve module dirs across packages).
+- Typecheck 10/10; tests green except 5 core suites unrelated to the move (3 confirmed failing on the primary main checkout).
+- Delegations: Steps 3.2 and 3.3 ran in executor subagents.

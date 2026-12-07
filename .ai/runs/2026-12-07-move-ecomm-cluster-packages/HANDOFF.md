@@ -1,17 +1,17 @@
 # Handoff — 2026-12-07-move-ecomm-cluster-packages
 
-**Last updated:** 2026-12-07T13:49:12Z
+**Last updated:** 2026-12-07T14:45:31Z
 **Branch:** feat/move-ecomm-cluster-packages (remote: `fork` → adeptofvoltron/open-mercato)
 **PR:** https://github.com/adeptofvoltron/open-mercato/pull/21 (draft, claimed by run fba4d3c2-7075-49c1-9ad8-82616cb7a44c, claim comment 7482251697, lock refs/om-locks/pr-21 @ c95cc7325e928779a324ea7df0a5535ff6ff0053)
-**Current phase/step:** Phase 3 Step 3.1
-**Last commit:** e4c10af5fc — feat(cli): redirect legacy core activation of moved eCommerce modules
+**Current phase/step:** Phase 4 Step 4.1
+**Last commit:** aba0489e0a — test(ecommerce): repoint cross-package tests and path tables
 
 ## What just happened
-- Phases 1–2 landed: packages scaffolded, modules moved, imports repointed, 343 deprecated core shims + manifest + identity test, CLI redirect for legacy core activation.
-- Checkpoint 1: typecheck green everywhere; package and CLI tests green; 4 core suites wait for Step 3.3, 5 core failures are unrelated to the move.
+- Phases 1–3 landed: packages, move, imports, shims, CLI redirect, app/template activation, Docker/CI wiring, cross-package tests.
+- Checkpoint 2: typecheck and tests green except 5 unrelated core suites.
 
 ## Next concrete action
-- Step 3.1 — switch apps/mercato and the create-app template to the new packages.
+- Step 4.1 — AGENTS router, apps/docs, UPGRADE_NOTES and the modularization spec changelog.
 
 ## Blockers / open questions
 - none
