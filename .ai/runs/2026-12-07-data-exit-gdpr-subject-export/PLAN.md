@@ -19,7 +19,7 @@
 | 1 | 1.3 | Privacy table coverage checker, identifierKinds rule and baseline test | inline | done | 5723259bb4 |
 | 1 | 1.4 | Module decoupling test for inert privacy declarations without data_exit | inline | done | cdf4c97bac |
 | 2 | 2.1 | Attachments readByIds and listByRecordRefs seam plus attachments privacy handler | inline | done | 2977c35385 |
-| 2 | 2.2 | Entities privacyIdentifierKind schema, entitiesPrivacyService and decrypting identifier resolver | inline | todo | — |
+| 2 | 2.2 | Entities privacyIdentifierKind schema, entitiesPrivacyService and decrypting identifier resolver | inline | done | 8cb139c7d4 |
 | 2 | 2.3 | Auth module privacy declaration and authPrivacyHandler | inline | todo | — |
 | 2 | 2.4 | Customers module privacy declaration and customersPrivacyHandler | inline | todo | — |
 | 2 | 2.5 | Customer accounts module privacy declaration and customerAccountsPrivacyHandler | inline | todo | — |
