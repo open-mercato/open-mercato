@@ -18,6 +18,10 @@ const execute = jest.fn()
 const find = jest.fn()
 const getAllMetadata = jest.fn()
 
+jest.mock('../lib/rotate-unmapped-stores', () => ({
+  rotateUnmappedStores: jest.fn(async () => 0),
+}))
+
 jest.mock('@open-mercato/core/modules/entities/lib/install-from-ce', () => ({
   installCustomEntitiesFromModules: jest.fn(async () => ({ processed: 0, synchronized: 0, fieldChanges: 0, skipped: 0 })),
   getAggregatedCustomEntityConfigs: jest.fn(() => []),
@@ -827,6 +831,30 @@ describe('entities rotate-encryption-key CLI', () => {
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('no write key available (Vault unreachable or denied)'))
       expect(encryptEntityPayload).not.toHaveBeenCalled()
       expect(execute).toHaveBeenCalledTimes(2)
+      warnSpy.mockRestore(); logSpy.mockRestore()
+    })
+
+    it('dry run: reports no write key when Vault refuses the lookup across mapped and unmapped stores and writes nothing', async () => {
+      process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = fallbackSecret
+      getDek.mockRejectedValue(new Error('[internal] Vault denied the tenant key read (HTTP 403)'))
+      const { rotateUnmappedStores } = require('../lib/rotate-unmapped-stores') as { rotateUnmappedStores: jest.Mock }
+      let resolvedUnmappedTarget: string | undefined = 'sentinel'
+      rotateUnmappedStores.mockImplementationOnce(async (options: { targetKey: (id: string) => Promise<string | undefined> }) => {
+        resolvedUnmappedTarget = await options.targetKey('tenant-1')
+        return 1
+      })
+      const sealed = actualAes.encryptWithAesGcm('derived-value', await derivedKey()).value
+      singleMapFixture()
+      execute.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'row-1', resource_id: sealed, context_json: null }])
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+
+      await rotate().run(['--acknowledge-unprotected-key-rotation', '--tenant', 'tenant-1', '--org', 'org-1', '--dry-run'])
+
+      expect(resolvedUnmappedTarget).toBeUndefined()
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Tenant tenant-1: no write key available (Vault unreachable or denied)'))
+      expect(encryptEntityPayload).not.toHaveBeenCalled()
+      expect(execute.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE'))).toBe(false)
       warnSpy.mockRestore(); logSpy.mockRestore()
     })
 

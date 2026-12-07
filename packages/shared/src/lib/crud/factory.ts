@@ -51,6 +51,7 @@ import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureCo
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors'
 import { tryResolve } from '../di/tryResolve'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
+import { resolveEncryptionWriteHttpError } from '../encryption/encryptionWriteHttpError'
 import { requireServiceWriteDek, type WriteKeyService } from '../encryption/serviceKeys'
 import { guardWriteBody, withIgnoredFieldsReport, type CrudWriteGuardConfig } from './write-payload'
 export type { CrudWriteGuardConfig } from './write-payload'
@@ -750,11 +751,12 @@ function translateZodIssues(issues: z.ZodIssue[], translate: TranslateWithFallba
 
 async function handleError(err: unknown, request?: Request): Promise<Response> {
   if (err instanceof Response) return err
-  if (isCrudHttpError(err)) {
+  const httpError = resolveEncryptionWriteHttpError(err, request?.method) ?? err
+  if (isCrudHttpError(httpError)) {
     const { translate } = await resolveTranslations()
-    return json(translateCrudErrorBody(err.body, translate), {
-      status: err.status,
-      ...(err.headers ? { headers: err.headers } : {}),
+    return json(translateCrudErrorBody(httpError.body, translate), {
+      status: httpError.status,
+      ...(httpError.headers ? { headers: httpError.headers } : {}),
     })
   }
   // A command interceptor that blocked with an explicit status is a deliberate business
