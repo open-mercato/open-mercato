@@ -23,7 +23,11 @@ export function rotationMapExclusion(
   return undefined
 }
 
+const staleSalesRotationFields: Record<string, ReadonlySet<string>> = {
+  'sales:sales_order': new Set(['catalog_snapshot', 'promotion_snapshot']),
+  'sales:sales_quote': new Set(['catalog_snapshot', 'promotion_snapshot', 'internal_notes']),
+}
+
 export function isStaleSalesRotationField(entityId: string, rule: EncryptedFieldRule): boolean {
-  return (entityId === 'sales:sales_order' || entityId === 'sales:sales_quote')
-    && rule.field === 'catalog_snapshot' && !rule.hashField
+  return !rule.hashField && Boolean(staleSalesRotationFields[entityId]?.has(rule.field))
 }

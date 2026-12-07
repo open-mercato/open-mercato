@@ -216,8 +216,8 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
 
   test('repairs persisted stock maps and rotates every supported credential envelope layout', async () => {
     for (const [entityId, fields] of [
-      ['sales:sales_order', ['comments', 'catalog_snapshot']],
-      ['sales:sales_quote', ['comments', 'catalog_snapshot']],
+      ['sales:sales_order', ['comments', 'catalog_snapshot', 'promotion_snapshot']],
+      ['sales:sales_quote', ['comments', 'catalog_snapshot', 'promotion_snapshot', 'internal_notes']],
       ['customer_accounts:customer_user_session', ['ip_address', 'user_agent']],
       ['vector:vector_search', ['payload', 'links']],
       ['integrations:integration_credentials', ['credentials']],
