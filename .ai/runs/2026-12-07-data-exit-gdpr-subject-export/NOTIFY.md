@@ -17,3 +17,8 @@
 - Range: 2b75d90600..a5366ef98e (plus typecheck fix for customers/attachments)
 - Result: PASS — build:packages, yarn generate (440 artifacts), @open-mercato/core typecheck (0 errors), 36 tests across 7 suites; baseline 398 → 339.
 - UI verification skipped: Phase 2 touches backend privacy seams and root handlers only.
+
+## 2026-12-07T15:25:00Z — checkpoint 3 (Steps 3.1..3.6)
+- Range: 95b82eb2f0..2dd4d87073
+- Result: PASS — @open-mercato/enterprise typecheck (0 errors), 25 data_exit test suites (190 passed, 1 pre-existing live-PG skipped); baseline 339 → 335.
+- UI verification skipped: full browser verification & screenshots land at Checkpoint 4 after `/backend/config/data-exit/subject` and the custom-field injection widget are implemented.
