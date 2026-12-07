@@ -21,7 +21,7 @@ import { hashCartToken } from '../lib/token';
  * `TC-CART-SWEEP-*`).
  *
  * A cart storefront request is addressed by its `Host` header, exactly like `ecommerce`'s own
- * TC-ECOM-* suite (`packages/core/src/modules/ecommerce/__integration__/helpers.ts`) — reused here
+ * TC-ECOM-* suite (`packages/ecommerce/src/modules/ecommerce/__integration__/helpers.ts`) — reused here
  * as a parallel, cart-local fixture builder rather than importing that module's helpers directly,
  * since `cart` has no hard dependency on `ecommerce`'s test-only exports and the fixture shape this
  * suite needs (store + domain mapping + one channel binding, optionally scope-restricted) is a small

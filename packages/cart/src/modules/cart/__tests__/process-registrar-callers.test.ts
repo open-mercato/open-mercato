@@ -1,10 +1,10 @@
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
-import { register as registerCart } from '../modules/cart/di'
-import { register as registerPromotions } from '../modules/promotions/di'
-import type { CartService } from '../modules/cart/lib/cartService'
-import type { PromotionsServiceImpl } from '../modules/promotions/lib/promotions-service'
+import { register as registerCart } from '../di'
+import { register as registerPromotions } from '@open-mercato/promotions/modules/promotions/di'
+import type { CartService } from '../lib/cartService'
+import type { PromotionsServiceImpl } from '@open-mercato/promotions/modules/promotions/lib/promotions-service'
 
 function container(): AppContainer {
   return createContainer({ injectionMode: InjectionMode.CLASSIC })

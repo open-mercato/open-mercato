@@ -27,7 +27,7 @@ import {
 /**
  * TC-CART-SWEEP-01..04 — integration coverage for the four Step 4.8 sweepers
  * (`sweepAbandonedCarts`/`sweepExpiredCarts`/`releaseStaleCartLocks`/`purgeExpiredCarts`,
- * `packages/core/src/modules/cart/lib/sweepers.ts`). Step 4.8 only unit-tested these against a
+ * `packages/cart/src/modules/cart/lib/sweepers.ts`). Step 4.8 only unit-tested these against a
  * fake `EntityManager` (`cart/lib/__tests__/sweepers.test.ts`); this suite exercises the real
  * SQL translation against a live Postgres by creating a cart through the API, backdating its
  * `last_activity_at`/`expires_at`/`lock_expires_at`/`resolved_at` via direct SQL, enqueuing one

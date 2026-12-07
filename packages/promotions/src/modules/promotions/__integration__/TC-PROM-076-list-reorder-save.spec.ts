@@ -11,7 +11,7 @@ import { createPromotionFixture, deletePromotionIfExists, PROMOTIONS_PATH, uniqu
  * Plan Phase 1 step 18 — "list drag-sort and save".
  *
  * No repo precedent exists for simulating an actual dnd-kit pointer drag in
- * Playwright (`packages/core/src/modules/customer_groups/__integration__/TC-CGRP-017-drag-reorder-ui.spec.ts`
+ * Playwright (`packages/customer-groups/src/modules/customer_groups/__integration__/TC-CGRP-017-drag-reorder-ui.spec.ts`
  * asserts the drag handle's presence but does not attempt a real drag
  * simulation either). `backend/promotions/page.tsx` ships a
  * keyboard/mouse-free alternative specifically for this — explicit "Move
