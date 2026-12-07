@@ -1,26 +1,23 @@
 # Handoff — 2026-12-07-data-exit-gdpr-subject-export
 
-**Last updated:** 2026-12-07T15:52:00Z
+**Last updated:** 2026-12-07T16:03:00Z
 **Branch:** feat/data-exit-gdpr-subject-export
 **PR:** https://github.com/open-mercato/open-mercato/pull/11885
-**Current phase/step:** Phase 5 Step 5.1
-**Last commit:** Phase 4 complete + Checkpoint 4
+**Status:** complete
+**Current phase/step:** All 21/21 steps complete + Final Gate + Review APPROVE + UI QA evidence posted
+**Last commit:** Final gate checks and run handoff
 
 ## What just happened
-- Completed Phase 4 (Steps 4.1–4.4): `FieldDefinitionsEditor` `renderFieldExtras` + `crud-form:entities:custom_field_definition:fields` injection spot, `data_exit` `privacyIdentifierKind` injection widget, `/backend/config/data-exit/subject` workbench page, and complete 5-locale translations.
-- Verified live in Playwright against ephemeral Enterprise app (`http://127.0.0.1:54314`) and posted 6 inline verification screenshots to PR #11885 (`qa-evidence-pr-11885`).
+- Completed all 5 phases (21/21 steps) implementing #10673 GDPR subject export via Data Exit Kit (`.ai/specs/enterprise/GDPR/2026-11-25-data-exit-gdpr-subject-export.md`), including OSS `privacy.ts` contract/discovery/coverage/decoupling, root handlers (`attachments`, `entities`, `auth`, `customers`, `customer_accounts`), full Enterprise `data_exit` subject runner/API/worker/encryption/DSR audit, `/backend/config/data-exit/subject` workbench UI, custom-field `privacyIdentifierKind` injection widget, 5-locale translations, Playwright integration tests (`TC-DXGDPR-001`..`004`), and official documentation (`apps/docs/docs/enterprise/gdpr-subject-export.mdx`).
+- Independent security & architecture review caught 4 MAJOR, 6 MINOR, and 1 NIT; all fixed in `f47babd622` + `7b105d8b73` and re-verified **APPROVE**.
+- Full Final Gate passed (`build:packages`, `generate`, `i18n:*`, `typecheck`, workspace unit tests, `build:app`, `open-mercato-docs build`, and Playwright 17/17 PASS).
+- 6 live browser screenshots uploaded to `qa-evidence-pr-11885` and posted inline on PR #11885 (`#issuecomment-7487667816`).
 
 ## Next concrete action
-- Commit Step 5.1 (Playwright integration tests `TC-DXGDPR-001`..`004` — already 4/4 passing!) + run regression check on existing `TC-DATAEXIT-*`, then commit Step 5.2 (official documentation in `apps/docs/` — already built cleanly!), then run Final Gate + review + QA + cleanup.
+- Human maintainer confirmation of spec assumptions Q1 & Q2 (`⚠ NEEDS HUMAN CONFIRMATION` in PR body), then mark PR #11885 ready for merge / manual QA sign-off (`needs-qa`).
 
 ## Blockers / open questions
-- None.
+- Spec assumptions Q1 (reusing `privacy.ts` + `PrivacyHandler`) and Q2 (`data_exit` hosting subject export vs `privacy` module) are flagged `⚠ NEEDS HUMAN CONFIRMATION`; PR remains draft per `om-auto-implement-spec` policy until confirmed.
 
 ## Environment caveats
-- Dev runtime runnable: yes (validation runner: local mode).
-- Ephemeral Enterprise server currently running at `http://127.0.0.1:54314` (`task-575`); will be stopped cleanly after Final Gate & QA.
-- Database/migration state: clean.
-
-## Worktree
-- Path: /Users/piotrkarwatka/Projects/mercato-development/.ai/tmp/om-auto-create-pr-loop/data-exit-gdpr-subject-export-20261207-144849
-- Created this run: yes
+- Temporary worktree removed and claim lock released at run end.

@@ -26,3 +26,8 @@
 ## 2026-12-07T15:52:00Z — checkpoint 4 (Steps 4.1..4.4)
 - Range: 8f579b1d96..bb24d72993
 - Result: PASS — build:packages + yarn generate + 5-locale i18n sync/values + eslint DS check + 205 unit tests + 6 live browser screenshots verified and uploaded to `qa-evidence-pr-11885` and posted inline on PR #11885.
+
+## 2026-12-07T16:03:00Z — final gate & run complete
+- Steps 5.1 (`e87302c822`) & 5.2 (`12553f0643`) landed; independent security/code review findings & explicit sort comparators fixed in `f47babd622` + `7b105d8b73` (re-review verdict: APPROVE).
+- Final Gate PASS: build:packages (74/74), generate, i18n:check-sync + i18n:check-values --baseline + i18n:check-usage, typecheck (72/72), workspace unit tests (`shared`, `cli`, `ui`, `enterprise/data_exit`, `core`), build:app, open-mercato-docs build, and Playwright integration suite 17/17 PASS (36.7s).
+- PR #11885 body, SDLC labels (`review`, `feature`, `enterprise`, `needs-qa`, `screenshots`, `priority-medium`, `risk-high`), consolidated label-rationale comment, and final summary comment updated; kept draft pending human confirmation of spec Q1 & Q2.
