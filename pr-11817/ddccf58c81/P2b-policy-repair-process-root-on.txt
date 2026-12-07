@@ -1,0 +1,38 @@
+# P2b: same as P2 but OM_PROCESS_CONTAINER_ROOT=on (one process-wide DI root, so one Vault client and breaker per process). Token om-repairable reset to read-only. Cold tenant G. Default cooldown 30 s. Boot 2026-12-07T07:11:16
+## kms lines at boot
+2026-12-07T07:11:22.766Z INFO pid=9598 {"name":"shared","component":"kms","mode":"vault+env-fallback","policy":"reject","msg":"Tenant data encryption KMS mode"}
+2026-12-07T07:11:26.776Z WARN pid=9598 {"name":"shared","component":"kms","snapshot":"boot-time snapshot; not re-checked while the process runs","check":"capabilities","code":"denied","status":200,"missingCapabilities":["create"],"msg":"Vault capability check failed: the token cannot read and create tenant keys under VAULT_KV_PATH. Encrypted writes for a tenant without a Vault key follow OM_ENCRYPTION_UNAVAILABLE_POL
+2026-12-07T07:11:37.902Z WARN pid=9598 {"name":"shared","component":"kms","tenantId":"4270999d-5b19-4fed-b6f4-8c6a062efd97","path":"secret/data/tenant_key_4270999d-5b19-4fed-b6f4-8c6a062efd97","msg":"No tenant DEK found in Vault"}
+## G writes before repair: one, then two more right after
+HTTP 503 retry-after=30 time=0.085123s  [POST /api/customers/people as g at 07:11:38]
+HTTP 503 retry-after=30 time=0.017628s  [POST /api/customers/people as g at 07:11:38]
+HTTP 503 retry-after=30 time=0.023277s  [POST /api/customers/people as g at 07:11:38]
+   Vault requests by the app token:
+2026-12-07T07:11:38.301839875Z read secret/data/tenant_key_<G> -> ok
+2026-12-07T07:11:38.304264417Z create secret/data/tenant_key_<G> -> DENIED
+2026-12-07T07:11:38.366269584Z read secret/data/tenant_key_<G> -> ok
+2026-12-07T07:11:38.367539209Z create secret/data/tenant_key_<G> -> DENIED
+2026-12-07T07:11:38.440842375Z read secret/data/tenant_key_<G> -> ok
+2026-12-07T07:11:38.442879375Z create secret/data/tenant_key_<G> -> DENIED
+   counts: customer_entities=0 customer_people=0 action_logs=0 vault_key=absent
+## REPAIRED policy om-repairable (same token) at 07:11:38
+## G writes every 5 s until one succeeds
+HTTP 201 retry-after=none time=0.081693s  [POST /api/customers/people as g at 07:11:38]
+   Vault requests by the app token since repair:
+2026-12-07T07:11:38.301839875Z read secret/data/tenant_key_<G> -> ok
+2026-12-07T07:11:38.304264417Z create secret/data/tenant_key_<G> -> DENIED
+2026-12-07T07:11:38.366269584Z read secret/data/tenant_key_<G> -> ok
+2026-12-07T07:11:38.367539209Z create secret/data/tenant_key_<G> -> DENIED
+2026-12-07T07:11:38.440842375Z read secret/data/tenant_key_<G> -> ok
+2026-12-07T07:11:38.442879375Z create secret/data/tenant_key_<G> -> DENIED
+2026-12-07T07:11:38.820106209Z read secret/data/tenant_key_<G> -> ok
+2026-12-07T07:11:38.821497792Z create secret/data/tenant_key_<G> -> ok
+   counts: customer_entities=1 customer_people=1 action_logs=1 vault_key=present; server listener pid 9598 (boot pid group 9423), no restart
+## kms lines since the first write
+2026-12-07T07:11:38.305Z WARN pid=9598 {"name":"shared","component":"kms","path":"secret/data/tenant_key_4270999d-5b19-4fed-b6f4-8c6a062efd97","status":403,"msg":"Vault write failed"}
+2026-12-07T07:11:38.305Z WARN pid=9598 {"name":"shared","component":"kms","tenantId":"4270999d-5b19-4fed-b6f4-8c6a062efd97","path":"secret/data/tenant_key_4270999d-5b19-4fed-b6f4-8c6a062efd97","msg":"Failed to store tenant DEK in Vault"}
+2026-12-07T07:11:38.368Z WARN pid=9598 {"name":"shared","component":"kms","path":"secret/data/tenant_key_4270999d-5b19-4fed-b6f4-8c6a062efd97","status":403,"msg":"Vault write failed"}
+2026-12-07T07:11:38.368Z WARN pid=9598 {"name":"shared","component":"kms","tenantId":"4270999d-5b19-4fed-b6f4-8c6a062efd97","path":"secret/data/tenant_key_4270999d-5b19-4fed-b6f4-8c6a062efd97","msg":"Failed to store tenant DEK in Vault"}
+2026-12-07T07:11:38.444Z WARN pid=9598 {"name":"shared","component":"kms","path":"secret/data/tenant_key_4270999d-5b19-4fed-b6f4-8c6a062efd97","status":403,"msg":"Vault write failed"}
+2026-12-07T07:11:38.444Z WARN pid=9598 {"name":"shared","component":"kms","tenantId":"4270999d-5b19-4fed-b6f4-8c6a062efd97","path":"secret/data/tenant_key_4270999d-5b19-4fed-b6f4-8c6a062efd97","msg":"Failed to store tenant DEK in Vault"}
+2026-12-07T07:11:38.822Z INFO pid=9598 {"name":"shared","component":"kms","tenantId":"4270999d-5b19-4fed-b6f4-8c6a062efd97","path":"secret/data/tenant_key_4270999d-5b19-4fed-b6f4-8c6a062efd97","msg":"Stored tenant DEK in Vault"}
