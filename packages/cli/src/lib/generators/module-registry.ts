@@ -3516,6 +3516,88 @@ function sourceDeclaresCliCommand(filePath: string, commandName: string): boolea
     }
   }
 
+  const unwrapExpression = (expression: ts.Expression): ts.Expression => {
+    let current = expression
+    while (
+      ts.isParenthesizedExpression(current)
+      || ts.isAsExpression(current)
+      || ts.isSatisfiesExpression(current)
+    ) {
+      current = current.expression
+    }
+    return current
+  }
+
+  const callbackPreservesCommand = (callbackArg: ts.Expression, seen: Set<string>): boolean => {
+    let callback = unwrapExpression(callbackArg)
+    if (ts.isIdentifier(callback)) {
+      if (seen.has(callback.text)) return false
+      const initializer = declarations.get(callback.text)
+      if (!initializer) return false
+      const nextSeen = new Set(seen)
+      nextSeen.add(callback.text)
+      return callbackPreservesCommand(initializer, nextSeen)
+    }
+    if (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback)) return false
+    const firstParam = callback.parameters[0]
+    if (!firstParam || !ts.isIdentifier(firstParam.name)) return false
+    const paramName = firstParam.name.text
+
+    let returnedExpression: ts.Expression | null = null
+    if (ts.isBlock(callback.body)) {
+      if (callback.body.statements.length !== 1) return false
+      const onlyStatement = callback.body.statements[0]
+      if (!ts.isReturnStatement(onlyStatement) || !onlyStatement.expression) return false
+      returnedExpression = onlyStatement.expression
+    } else {
+      returnedExpression = callback.body
+    }
+
+    const returned = unwrapExpression(returnedExpression)
+    if (ts.isIdentifier(returned)) return returned.text === paramName
+    if (!ts.isObjectLiteralExpression(returned)) return false
+
+    let preservesCommand = false
+    for (const property of returned.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        const spreadTarget = unwrapExpression(property.expression)
+        preservesCommand = ts.isIdentifier(spreadTarget) && spreadTarget.text === paramName
+        continue
+      }
+      if (!property.name || ts.isComputedPropertyName(property.name)) {
+        preservesCommand = false
+        continue
+      }
+      const propertyName = ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)
+        ? property.name.text
+        : null
+      if (propertyName !== 'command') continue
+      if (!ts.isPropertyAssignment(property)) {
+        preservesCommand = false
+        continue
+      }
+      const init = unwrapExpression(property.initializer)
+      const isParamCommandAccess = (
+        ts.isPropertyAccessExpression(init)
+        && ts.isIdentifier(unwrapExpression(init.expression))
+        && (unwrapExpression(init.expression) as ts.Identifier).text === paramName
+        && init.name.text === 'command'
+      ) || (
+        ts.isElementAccessExpression(init)
+        && ts.isIdentifier(unwrapExpression(init.expression))
+        && (unwrapExpression(init.expression) as ts.Identifier).text === paramName
+        && ts.isStringLiteralLike(init.argumentExpression)
+        && init.argumentExpression.text === 'command'
+      )
+      const isTargetLiteral = (
+        (ts.isStringLiteralLike(init) || ts.isNoSubstitutionTemplateLiteral(init))
+        && init.text === commandName
+      )
+      preservesCommand = isParamCommandAccess || isTargetLiteral
+    }
+    return preservesCommand
+  }
+
   const expressionDeclaresCommand = (expression: ts.Expression, seen = new Set<string>()): boolean => {
     if (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression)) {
       return expressionDeclaresCommand(expression.expression, seen)
@@ -3527,6 +3609,17 @@ function sourceDeclaresCliCommand(filePath: string, commandName: string): boolea
       const nextSeen = new Set(seen)
       nextSeen.add(expression.text)
       return expressionDeclaresCommand(initializer, nextSeen)
+    }
+    if (ts.isCallExpression(expression)) {
+      if (
+        ts.isPropertyAccessExpression(expression.expression)
+        && expression.expression.name.text === 'map'
+        && expression.arguments.length >= 1
+        && callbackPreservesCommand(expression.arguments[0], seen)
+      ) {
+        return expressionDeclaresCommand(expression.expression.expression, seen)
+      }
+      return false
     }
     if (ts.isArrayLiteralExpression(expression)) {
       return expression.elements.some((element) => (
@@ -4975,27 +5068,13 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
   const devSupervisorWorkers: DevSupervisorWorkerDescriptor[] = []
   let schedulerStartStatus: DevSupervisorSchedulerStartStatus = 'missing-module'
   let requiresFullBootstrap = selectsRegistryOutput(options, 'supervisor') && (
-    discovery.modules.some((module) => Boolean(module.resolve(databaseDeclarationsPlugin.conventionFile)))
-    || enabled.some((entry) => entry.devSupervisorRequiresFullBootstrap === true)
+    enabled.some((entry) => entry.devSupervisorRequiresFullBootstrap === true)
     || appDeclaresProgrammaticDevSupervisorOverrides(resolver.getAppDir())
   )
 
   for (const discovered of discovery.modules) {
     const { modId, imps, appImportBase } = discovered
     commandLoaderEntries.push(...discovered.commandLoaderEntries)
-
-    const generatorSource = discovered.resolve('generators.ts')
-    if (generatorSource) {
-      assertGeneratorPluginUsesTypeOnlyImports(generatorSource.absolutePath)
-      try {
-        const pluginModule = await import(buildCacheBustedSourceImportUrl(generatorSource.absolutePath))
-        const plugins: import('@open-mercato/shared/modules/generators').GeneratorPlugin[] =
-          pluginModule.generatorPlugins ?? pluginModule.default ?? []
-        requiresFullBootstrap ||= plugins.some((plugin) => Boolean(plugin.bootstrapRegistration))
-      } catch {
-        requiresFullBootstrap = true
-      }
-    }
 
     let cliImportName: string | null = null
     const translations: GeneratedObjectEntry[] = []
