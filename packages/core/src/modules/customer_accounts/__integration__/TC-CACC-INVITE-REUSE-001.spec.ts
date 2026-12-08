@@ -10,7 +10,6 @@ import {
   uniqueSuffix,
 } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 /**
@@ -109,12 +108,10 @@ test.describe('TC-CACC-INVITE-REUSE-001: a soft-deleted portal user does not blo
     let registrationId: string | null = null
     let invitedId: string | null = null
     let roleId: string | null = null
-    let companyId: string | null = null
     const invitationIds: string[] = []
 
     try {
       roleId = (await createCustomerRoleFixture(request, adminToken)).id
-      companyId = await createCompanyFixture(request, adminToken, `QA CACC Invite ${stamp}`)
       const registration = await request.post('/api/customer_accounts/signup', {
         data: { email, displayName: 'Pending customer', tenantId, organizationId },
       })
@@ -127,7 +124,7 @@ test.describe('TC-CACC-INVITE-REUSE-001: a soft-deleted portal user does not blo
 
       const invitation = await apiRequest(request, 'POST', '/api/customer_accounts/admin/users-invite', {
         token: adminToken,
-        data: { email, roleIds: [roleId], customerEntityId: companyId },
+        data: { email, roleIds: [roleId] },
       })
       expect(invitation.status()).toBe(201)
       const created = await readJsonSafe<{ invitation: { id: string } }>(invitation)
@@ -143,15 +140,11 @@ test.describe('TC-CACC-INVITE-REUSE-001: a soft-deleted portal user does not blo
       expect(invitedId).not.toBe(registrationId)
       expect(accepted?.user?.emailVerified).toBe(true)
       expect(await readDeletedAt(registrationId)).toBeInstanceOf(Date)
-      const user = await apiRequest(request, 'GET', `${adminUsers}/${invitedId}`, { token: adminToken })
-      expect(user.status()).toBe(200)
-      expect(await readJsonSafe<{ customerEntityId: string }>(user)).toMatchObject({ customerEntityId: companyId })
     } finally {
       await deleteCustomerUserFixture(request, adminToken, invitedId)
       await deleteCustomerUserFixture(request, adminToken, registrationId)
       await deleteInvitationRows(invitationIds)
       await deleteCustomerRoleFixture(request, adminToken, roleId)
-      await deleteEntityIfExists(request, adminToken, '/api/customers/companies', companyId)
     }
   })
 

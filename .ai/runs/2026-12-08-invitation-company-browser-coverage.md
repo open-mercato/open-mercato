@@ -47,3 +47,9 @@ Native preparation previously exceeded 300 seconds. Diagnose preparation from it
 
 - [x] 3.1 Complete configured validation and review the final diff. — Local runner: all nine configured commands passed in order on `a57fe647fa`; full workspace test gate passed 71 tasks, followed by a successful production app build. Final documentation changes passed `yarn lessons:check` and `git diff --check`.
 - [x] 3.2 Update the existing PR and issue linkage, report evidence, and release owned claims. — The existing PR closes #11918 and carries the browser evidence. The issue claim was handed off and released. The driver retains the PR claim through final independent review and releases it in the final tracker completion transaction; that review and release are reported on the PR.
+
+## Independent review follow-up
+
+The final review of `200698b610` identified one Medium finding: adding a Customers fixture to the existing independent re-invitation spec made it fail in reduced-module installations. Restored that spec byte-for-byte to current main. The linked pending-signup assertions remain in `TC-CACC-INVITE-COMPANY-002.spec.ts`, whose supported dependency metadata already requires Customers and Portal.
+
+The actual discovery API selected only the independent re-invitation spec with Customer Accounts and Portal enabled, and all four specs when Customers was added. Core typechecking passed. The native disposable runner then passed all 13 cases (eleven company browser cases plus both original re-invitation cases), with zero skipped or flaky tests. No production behavior, assertion, test budget, or skip policy changed. The revised head returns to the same independent reviewer before tracker finalization.
