@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { SHADOW_INDEX_SPECS } from '../modules/query_index/lib/search-tokens-backfill'
 
 /**
  * Hot-path index guard (#2966).
@@ -61,6 +62,54 @@ describe('hot-path indexes (#2966)', () => {
       expect(sql).toContain('on "search_tokens" ("entity_type", "entity_id")')
       expect(sql).toContain('create index "search_tokens_presence_idx"')
       expect(sql).toContain('on "search_tokens" ("entity_type", "tenant_id", "organization_id")')
+    })
+
+    it('keeps SHADOW_INDEX_SPECS in strict parity with Migration20261208000000', () => {
+      const migrationSource = readFileSync(
+        join(modulesRoot, 'query_index', 'migrations', 'Migration20261208000000_query_index_compact_search_tokens.ts'),
+        'utf8',
+      )
+      const normalizeSql = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase()
+
+      const canonicalMatches = Array.from(
+        migrationSource.matchAll(
+          /create index(?:\s+if not exists)?\s+"([^"]+)"\s+on\s+"search_tokens"\s+([^;]+);/gi,
+        ),
+      )
+      // All three compact creation branches (idempotent compact, fresh table, empty replace) emit the canonical indexes.
+      expect(canonicalMatches.length).toBe(SHADOW_INDEX_SPECS.length * 3)
+
+      const definitionsByCanonicalName = new Map<string, Set<string>>()
+      for (const match of canonicalMatches) {
+        const indexName = match[1]!
+        const def = normalizeSql(match[2]!)
+        const defs = definitionsByCanonicalName.get(indexName) ?? new Set<string>()
+        defs.add(def)
+        definitionsByCanonicalName.set(indexName, defs)
+      }
+
+      const expectedCanonicalNames = SHADOW_INDEX_SPECS.map((spec) => spec.canonicalName).sort()
+      expect(Array.from(definitionsByCanonicalName.keys()).sort()).toEqual(expectedCanonicalNames)
+
+      for (const spec of SHADOW_INDEX_SPECS) {
+        expect(Array.from(definitionsByCanonicalName.get(spec.canonicalName) ?? [])).toEqual([
+          normalizeSql(spec.definition),
+        ])
+      }
+
+      const shadowMatches = Array.from(
+        migrationSource.matchAll(
+          /create index(?:\s+if not exists)?\s+"([^"]+)"\s+on\s+"search_tokens_v2"\s+([^;]+);/gi,
+        ),
+      )
+      expect(shadowMatches.length).toBeGreaterThanOrEqual(1)
+      for (const match of shadowMatches) {
+        const shadowName = match[1]!
+        const def = normalizeSql(match[2]!)
+        const spec = SHADOW_INDEX_SPECS.find((entry) => entry.shadowName === shadowName)
+        expect(spec).toBeDefined()
+        expect(def).toBe(normalizeSql(spec!.definition))
+      }
     })
 
     it('records the new dictionary and backfill-state tables (and not non-ORM search_tokens) in the query_index schema snapshot', () => {

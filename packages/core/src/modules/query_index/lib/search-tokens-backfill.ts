@@ -1976,7 +1976,7 @@ export async function swapSearchTokensTables(
                 and c.relname = 'search_tokens_v2'
                 and c.relkind = 'r';
 
-              if v_old_acl is null then
+              if v_old_acl is null or coalesce(array_length(v_old_acl, 1), 0) = 0 then
                 return;
               end if;
 
@@ -1992,12 +1992,16 @@ export async function swapSearchTokensTables(
                   and old_acl.grantee <> v_new_owner
                   and old_acl.privilege_type in ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
                   and (old_acl.grantee = 0 or r.rolname is not null)
-                  and not exists (
-                    select 1
-                    from aclexplode(coalesce(v_new_acl, array[]::aclitem[])) as new_acl
-                    where new_acl.grantee = old_acl.grantee
-                      and new_acl.privilege_type = old_acl.privilege_type
-                      and (not old_acl.is_grantable or new_acl.is_grantable)
+                  and (
+                    v_new_acl is null
+                    or coalesce(array_length(v_new_acl, 1), 0) = 0
+                    or not exists (
+                      select 1
+                      from aclexplode(v_new_acl) as new_acl
+                      where new_acl.grantee = old_acl.grantee
+                        and new_acl.privilege_type = old_acl.privilege_type
+                        and (not old_acl.is_grantable or new_acl.is_grantable)
+                    )
                   )
                 group by old_acl.grantee, r.rolname, old_acl.privilege_type
               loop
@@ -2356,14 +2360,17 @@ export async function rekeySearchTokens(
           ? sql<boolean>`and entity_id > ${catchUpCursor}::uuid`
           : sql``
         const staleRows = await sql<{ entity_id: string }>`
-          select distinct entity_id::text as entity_id
-          from "search_tokens"
-          where entity_type = ${entityTypeId}
-            and ${tenantScopePredicate}
-            and key_version <> ${targetKeyVersion}
-            ${cursorPredicate}
-          order by entity_id asc
-          limit ${batchSize}
+          select entity_id::text as entity_id
+          from (
+            select distinct entity_id
+            from "search_tokens"
+            where entity_type = ${entityTypeId}
+              and ${tenantScopePredicate}
+              and key_version <> ${targetKeyVersion}
+              ${cursorPredicate}
+            order by entity_id asc
+            limit ${batchSize}
+          ) as stale_entities
         `.execute(db)
 
         if (!staleRows.rows.length) break

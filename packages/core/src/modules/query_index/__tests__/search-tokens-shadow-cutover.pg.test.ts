@@ -1252,8 +1252,8 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         insert into search_token_backfill_state (scope_key, phase, entity_type, tenant_id, partition_index, partition_count, last_entity_id, target_key_version, records_processed)
         values
           (${currentScopeKey}, 'running', ${CUSTOMER_ENTITY}, ${tenantId}::uuid, 0, 1, ${ids[1]}::uuid, ${v2Key.keyVersion}, 2),
-          (${`rekey:force:${CUSTOMER_ENTITY}#p0/5:t:${tenantId}`}, 'running', ${CUSTOMER_ENTITY}, ${tenantId}::uuid, 0, 5, ${ids[0]}::uuid, ${v3Key.keyVersion}, 1),
-          (${`rekey:${CUSTOMER_ENTITY}#p0/1:t:${otherTenantId}`}, 'running', ${CUSTOMER_ENTITY}, ${otherTenantId}::uuid, 0, 1, ${ids[0]}::uuid, ${v2Key.keyVersion}, 1)
+          (${`rekey:force:${CUSTOMER_ENTITY}#p0/5#t:${tenantId}`}, 'running', ${CUSTOMER_ENTITY}, ${tenantId}::uuid, 0, 5, ${ids[0]}::uuid, ${v3Key.keyVersion}, 1),
+          (${`rekey:${CUSTOMER_ENTITY}#p0/1#t:${otherTenantId}`}, 'running', ${CUSTOMER_ENTITY}, ${otherTenantId}::uuid, 0, 1, ${ids[0]}::uuid, ${v2Key.keyVersion}, 1)
       `.execute(db)
 
       const v3Res = await rekeySearchTokens(orm.em, {
@@ -1274,7 +1274,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       `.execute(db)
       expect(remainingAfterV3.rows).toEqual([
         {
-          scope_key: `rekey:${CUSTOMER_ENTITY}#p0/1:t:${otherTenantId}`,
+          scope_key: `rekey:${CUSTOMER_ENTITY}#p0/1#t:${otherTenantId}`,
           tenant_id: otherTenantId,
         },
       ])
@@ -1495,6 +1495,290 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       expect(Number(surviving.rows[0]?.count ?? 0)).toBe(0)
     } finally {
       releaseLiveDelete()
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('--tenant null backfill uses #t:null scope_key and does not skip unscoped backfill or allow partial swap', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture('st_tenant_null_scope')
+    try {
+      await sql.raw('alter table "customer_entities" alter column "tenant_id" drop not null').execute(db)
+      await sql.raw('alter table "customer_entities" alter column "organization_id" drop not null').execute(db)
+
+      const globalCustId = randomUUID()
+      const tenantCustId = randomUUID()
+      await sql`
+        insert into customer_entities (id, tenant_id, organization_id, kind, display_name, status, is_active, created_at, updated_at)
+        values
+          (${globalCustId}::uuid, null, null, 'person', 'Global NullTenant Customer', 'active', true, now(), now()),
+          (${tenantCustId}::uuid, ${tenantId}::uuid, ${orgId}::uuid, 'person', 'Scoped Tenant Customer', 'active', true, now(), now())
+      `.execute(db)
+
+      // 1. Run --tenant null backfill -> must record #t:null scope_key and only backfill null-tenant rows
+      const nullBackfill = await backfillSearchTokens(orm.em, {
+        tenantId: null,
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      expect(nullBackfill.rowsScanned).toBe(1)
+      expect(nullBackfill.rowsWritten).toBe(1)
+
+      const stateAfterNull = await sql<{ scope_key: string; phase: string }>`
+        select scope_key, phase
+        from search_token_backfill_state
+        where scope_key <> '__migration__'
+        order by scope_key
+      `.execute(db)
+      expect(stateAfterNull.rows).toEqual([
+        { scope_key: `${CUSTOMER_ENTITY}#p0/1#t:null`, phase: 'completed' },
+      ])
+
+      expect((await readShadowHashesForRecord(db, globalCustId)).size).toBeGreaterThan(0)
+      expect((await readShadowHashesForRecord(db, tenantCustId)).size).toBe(0)
+
+      // 2. Partial --tenant null backfill must NOT satisfy cutover guardrails
+      await expect(buildSearchTokenIndexes(orm.em, { concurrently: false }))
+        .rejects.toThrow(/unscoped backfill has not completed/i)
+      await expect(swapSearchTokensTables(orm.em))
+        .rejects.toThrow(/unscoped backfill has not completed/i)
+
+      // 3. Subsequent unscoped backfill (without --force) must NOT be skipped by #t:null
+      const unscopedBackfill = await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      expect(unscopedBackfill.rowsScanned).toBe(2)
+      expect(unscopedBackfill.rowsWritten).toBe(2)
+      expect((await readShadowHashesForRecord(db, tenantCustId)).size).toBeGreaterThan(0)
+
+      // 4. Cutover succeeds once unscoped backfill completes
+      const idxRes = await buildSearchTokenIndexes(orm.em, { concurrently: false })
+      expect(idxRes.phase).toBe('ready_to_swap')
+      const swapRes = await swapSearchTokensTables(orm.em, { dropLegacy: true })
+      expect(swapRes.swapped).toBe(true)
+    } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('unscoped backfill --force clears prior failed --tenant <uuid> backfill state rows', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture('st_unscoped_force_clear')
+    try {
+      const custId = randomUUID()
+      const em = orm.em.fork()
+      em.create(CustomerEntity, {
+        id: custId,
+        kind: 'person',
+        displayName: 'Unscoped Force Recovery Contact',
+        primaryEmail: 'recovery@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      await em.flush()
+
+      const failedTenantScopeKey = `${CUSTOMER_ENTITY}#p0/3#t:${tenantId}`
+      await sql`
+        insert into search_token_backfill_state (scope_key, phase, entity_type, tenant_id, partition_index, partition_count, error_message)
+        values (${failedTenantScopeKey}, 'failed', ${CUSTOMER_ENTITY}, ${tenantId}::uuid, 0, 3, 'simulated tenant-scoped failure')
+      `.execute(db)
+
+      // Unscoped --force must wipe the prior failed --tenant <uuid> row so cutover succeeds
+      await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        force: true,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+
+      const remainingFailed = await sql<{ scope_key: string }>`
+        select scope_key
+        from search_token_backfill_state
+        where scope_key = ${failedTenantScopeKey}
+      `.execute(db)
+      expect(remainingFailed.rows).toEqual([])
+
+      const idxRes = await buildSearchTokenIndexes(orm.em, { concurrently: false })
+      expect(idxRes.phase).toBe('ready_to_swap')
+      const swapRes = await swapSearchTokensTables(orm.em, { dropLegacy: true })
+      expect(swapRes.swapped).toBe(true)
+    } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('rekeySearchTokens post-pass catch-up cleans orphan and behind-cursor stale old-key_version rows', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture('st_rekey_catchup')
+    try {
+      const custEarly = '00000000-0000-4000-8000-000000000010'
+      const custLate = '00000000-0000-4000-8000-000000000020'
+      const custOrphan = '00000000-0000-4000-8000-000000000030'
+
+      const em = orm.em.fork()
+      for (const [id, name] of [
+        [custEarly, 'EarlyLiveCatchup'],
+        [custLate, 'LateLiveCatchup'],
+        [custOrphan, 'OrphanStaleRecord'],
+      ] as const) {
+        em.create(CustomerEntity, {
+          id,
+          kind: 'person',
+          displayName: name,
+          primaryEmail: `${name.toLowerCase()}@acme.example`,
+          status: 'active',
+          tenantId,
+          organizationId: orgId,
+          isActive: true,
+        })
+      }
+      await em.flush()
+
+      await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      await buildSearchTokenIndexes(orm.em, { concurrently: false })
+      await swapSearchTokensTables(orm.em, { dropLegacy: true })
+
+      const v1Key = await resolveSearchTokenWriteKey({ tenantId }, { kmsService: kmsHarness.kms })
+      const entityTypeId = await ensureSearchTokenEntityTypeId(db, CUSTOMER_ENTITY)
+
+      // Hard-delete custOrphan without deleting its search_tokens rows so orphan old-version tokens remain
+      await sql`delete from customer_entities where id = ${custOrphan}::uuid`.execute(db)
+      const orphanBefore = await sql<{ count: string }>`
+        select count(*)::text as count
+        from search_tokens
+        where entity_type = ${entityTypeId} and entity_id = ${custOrphan}::uuid and key_version = ${v1Key.keyVersion}
+      `.execute(db)
+      expect(Number(orphanBefore.rows[0]?.count ?? 0)).toBeGreaterThan(0)
+
+      // Rotate key to v2 and simulate a stale v1 row re-appearing behind the partition cursor
+      // right as the partition scan reaches custLate
+      kmsHarness.rotate(tenantId)
+      const v2Key = await resolveSearchTokenWriteKey({ tenantId }, { kmsService: kmsHarness.kms })
+      expect(v2Key.keyVersion).not.toBe(v1Key.keyVersion)
+
+      const existingField = await sql<{ field: number }>`
+        select field from search_tokens where entity_type = ${entityTypeId} and entity_id = ${custEarly}::uuid limit 1
+      `.execute(db)
+      const sampleFieldId = Number(existingField.rows[0]!.field)
+
+      let injectedBehindCursor = false
+      const rekeyRes = await rekeySearchTokens(orm.em, {
+        tenantId,
+        entityType: CUSTOMER_ENTITY,
+        batchSize: 1,
+        partitions: 1,
+        kmsService: kmsHarness.kms,
+        onCandidatesEnumerated: async ({ candidateIds }) => {
+          if (!injectedBehindCursor && candidateIds.includes(custLate)) {
+            injectedBehindCursor = true
+            await sql`
+              insert into search_tokens (token_hash, created_at, tenant_id, organization_id, entity_id, entity_type, field, key_version)
+              values (987654321, now(), ${tenantId}::uuid, ${orgId}::uuid, ${custEarly}::uuid, ${entityTypeId}, ${sampleFieldId}, ${v1Key.keyVersion})
+            `.execute(db)
+          }
+        },
+      })
+
+      expect(injectedBehindCursor).toBe(true)
+      expect(rekeyRes.targetKeyVersion).toBe(v2Key.keyVersion)
+      expect(rekeyRes.remainingStaleRows).toBe(0)
+      expect(rekeyRes.recordsRekeyed).toBeGreaterThanOrEqual(4)
+
+      // Zero stale key_version rows may remain in scope, and orphan tokens must be completely removed
+      const remainingStale = await sql<{ count: string }>`
+        select count(*)::text as count
+        from search_tokens
+        where entity_type = ${entityTypeId}
+          and tenant_id = ${tenantId}::uuid
+          and key_version <> ${v2Key.keyVersion}
+      `.execute(db)
+      expect(Number(remainingStale.rows[0]?.count ?? 0)).toBe(0)
+
+      const orphanAfter = await sql<{ count: string }>`
+        select count(*)::text as count
+        from search_tokens
+        where entity_type = ${entityTypeId} and entity_id = ${custOrphan}::uuid
+      `.execute(db)
+      expect(Number(orphanAfter.rows[0]?.count ?? 0)).toBe(0)
+
+      // Rekey checkpoints must be cleaned up when remainingStaleRows === 0
+      const remainingCkpts = await sql<{ scope_key: string }>`
+        select scope_key from search_token_backfill_state where scope_key like 'rekey:%'
+      `.execute(db)
+      expect(remainingCkpts.rows).toEqual([])
+    } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('swapSearchTokensTables fails closed on RLS or custom-trigger mismatch and preserves non-owner DML GRANTs', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture('st_swap_rls_trig')
+    try {
+      const custId = randomUUID()
+      const em = orm.em.fork()
+      em.create(CustomerEntity, {
+        id: custId,
+        kind: 'person',
+        displayName: 'Swap Guardrails Contact',
+        primaryEmail: 'guardrails@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      await em.flush()
+
+      await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      await buildSearchTokenIndexes(orm.em, { concurrently: false })
+
+      // 1. RLS mismatch on search_tokens vs search_tokens_v2 must fail closed
+      await sql.raw('alter table "search_tokens" enable row level security').execute(db)
+      await expect(swapSearchTokensTables(orm.em)).rejects.toThrow(/row-level security/i)
+      expect(await detectSearchTokenStorageMode(db, { forceRefresh: true })).toBe('legacy_v1_with_shadow')
+      await sql.raw('alter table "search_tokens" disable row level security').execute(db)
+
+      // 2. Custom non-internal trigger mismatch on search_tokens vs search_tokens_v2 must fail closed
+      await sql.raw(`
+        create or replace function search_tokens_noop_trigger() returns trigger language plpgsql as $$
+        begin
+          return new;
+        end;
+        $$
+      `).execute(db)
+      await sql.raw(`
+        create trigger "search_tokens_custom_audit_trg"
+        before insert on "search_tokens"
+        for each row execute function search_tokens_noop_trigger()
+      `).execute(db)
+      await expect(swapSearchTokensTables(orm.em)).rejects.toThrow(/custom trigger mismatch/i)
+      expect(await detectSearchTokenStorageMode(db, { forceRefresh: true })).toBe('legacy_v1_with_shadow')
+      await sql.raw('drop trigger "search_tokens_custom_audit_trg" on "search_tokens"').execute(db)
+
+      // 3. Non-owner DML GRANTs on search_tokens are copied onto search_tokens_v2 during swap
+      await sql.raw('grant select on table "search_tokens" to public').execute(db)
+      const swapRes = await swapSearchTokensTables(orm.em, { dropLegacy: true })
+      expect(swapRes.swapped).toBe(true)
+
+      const publicSelectRes = await sql<{ has_priv: boolean }>`
+        select has_table_privilege('public', current_schema() || '.search_tokens', 'SELECT') as has_priv
+      `.execute(db)
+      expect(publicSelectRes.rows[0]?.has_priv).toBe(true)
+    } finally {
       await orm.close(true)
     }
   }, 60_000)
