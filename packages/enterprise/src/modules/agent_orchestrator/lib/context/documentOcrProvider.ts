@@ -152,11 +152,14 @@ function extensionForMime(mimeType: string, fileName?: string): string {
  * `extract` fails closed — ingest then yields no facts (optional fill).
  */
 export function resolveDefaultOcrProvider(container: AwilixContainer): DocumentOcrProvider {
-  const service = resolveOcrService(container)
-  return new OpenAiVisionOcrProvider(service)
+  const containerService = resolveContainerOcrService(container)
+  if (containerService) {
+    return new OpenAiVisionOcrProvider(containerService)
+  }
+  return new ManagedAttachmentOcrProvider()
 }
 
-function resolveOcrService(container: AwilixContainer): OcrServiceLike {
+function resolveContainerOcrService(container: AwilixContainer): OcrServiceLike | null {
   const hasRegistration =
     typeof container.hasRegistration === 'function' ? container.hasRegistration.bind(container) : null
   if (!hasRegistration || hasRegistration('ocrService')) {
@@ -164,26 +167,63 @@ function resolveOcrService(container: AwilixContainer): OcrServiceLike {
       const resolved = container.resolve('ocrService') as OcrServiceLike
       if (resolved && typeof resolved.processFile === 'function') return resolved
     } catch {
-      // fall through to env-backed lazy construction
+      return null
     }
   }
-  return new LazyEnvOcrService()
+  return null
+}
+
+function provenanceIdForManagedProvider(providerId: string | null): string {
+  if (!providerId || providerId === 'open-mercato/openai') return 'ocr_openai_vision'
+  const normalized = providerId.replace(/^open-mercato\//, '').replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '')
+  return normalized ? `ocr_${normalized}` : 'ocr_managed'
 }
 
 /**
- * Lazily constructs the attachments `OcrService` from env when the container has
- * no `ocrService` registration. The import is deferred so this module never pulls
- * the AI SDK into a context-only build, and so tests can inject a fake provider
- * without touching the OpenAI path at all.
+ * Default agent OCR provider backed by the deployment-managed attachment OCR host facade.
+ * Preserves `ocr_openai_vision` identity when OpenAI executes and emits a distinct provenance
+ * id when another provider is configured. Never falls back to env OpenAI when `off` or an
+ * explicit provider fails.
  */
-class LazyEnvOcrService implements OcrServiceLike {
-  get available(): boolean {
-    return Boolean(process.env.OPENAI_API_KEY)
+class ManagedAttachmentOcrProvider implements DocumentOcrProvider {
+  private resolvedId = 'ocr_openai_vision'
+
+  get id(): string {
+    return this.resolvedId
   }
 
-  async processFile(input: { filePath: string; mimeType: string | null }): Promise<{ content: string; pageCount?: number } | null> {
-    const { OcrService } = await import('@open-mercato/core/modules/attachments/lib/ocrService')
-    const service = new OcrService()
-    return service.processFile({ filePath: input.filePath, mimeType: input.mimeType })
+  async extract(input: DocumentOcrInput): Promise<DocumentOcrResult> {
+    const { resolveAttachmentOcrHost } = await import('@open-mercato/core/modules/attachments/lib/ocrHost')
+    const host = await resolveAttachmentOcrHost()
+    if (host.kind === 'off') {
+      throw new Error('[internal] agent_orchestrator: document OCR is disabled by deployment configuration (OM_DOCUMENT_OCR_PROVIDER=off)')
+    }
+    if (host.kind !== 'ready') {
+      throw new Error(
+        `[internal] agent_orchestrator: document OCR provider is not configured (${host.snapshot.reasonCode ?? 'unavailable'})`,
+      )
+    }
+
+    this.resolvedId = provenanceIdForManagedProvider(host.provenance.providerId)
+
+    const { writeFile, mkdtemp, rm } = await import('fs/promises')
+    const { tmpdir } = await import('os')
+    const { join } = await import('path')
+
+    const dir = await mkdtemp(join(tmpdir(), 'agent-doc-ingest-'))
+    const ext = extensionForMime(input.mimeType, input.fileName)
+    const filePath = join(dir, `source${ext}`)
+    try {
+      await writeFile(filePath, input.buffer)
+      const ocr = await host.processor.processFile({ filePath, mimeType: input.mimeType })
+      const text = (ocr?.content ?? '').trim()
+      const pageCount = Math.max(1, ocr?.pageCount ?? 1)
+      return {
+        text,
+        pages: splitMarkdownPages(text, pageCount),
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    }
   }
 }

@@ -70,4 +70,95 @@ describe('agent_orchestrator DocumentOcrProvider baseline characterization', () 
     expect(result.text).toBe('Container text')
     expect(customService.processFile).toHaveBeenCalledTimes(1)
   })
+
+  it('routes managed host OCR for explicit non-OpenAI provider with distinct provenance id and respects off', async () => {
+    const {
+      defineOcrProvider,
+      defineOcrProviderRegistration,
+      OCR_PROVIDER_CONTRACT_VERSION,
+      OCR_PROVIDER_ENV,
+      resetOcrProviderRuntimeForTests,
+      setOcrProviderRegistrations,
+    } = await import('@open-mercato/shared/lib/ocr/provider')
+    const { z } = await import('zod')
+
+    const prevProvider = process.env[OCR_PROVIDER_ENV]
+    const prevKey = process.env.OPENAI_API_KEY
+    try {
+      setOcrProviderRegistrations([
+        defineOcrProviderRegistration({
+          packageMetadata: {
+            name: '@open-mercato/ocr-provider-tesseract',
+            version: '0.11.0',
+            openMercato: {
+              ocrProvider: {
+                contractVersion: 1,
+                id: 'open-mercato/tesseract',
+                edition: 'oss',
+                label: 'Tesseract',
+                processingLocation: 'on-host',
+                acceptsPartitionModelOverride: false,
+              },
+            },
+          },
+          load: async () =>
+            defineOcrProvider({
+              contractVersion: OCR_PROVIDER_CONTRACT_VERSION,
+              id: 'open-mercato/tesseract',
+              edition: 'oss',
+              label: 'Tesseract',
+              processingLocation: 'on-host',
+              acceptsPartitionModelOverride: false,
+              supportedMediaTypes: ['image/png'],
+              settingsSchema: z.object({}),
+              create: () => ({
+                id: 'open-mercato/tesseract',
+                label: 'Tesseract',
+                processingLocation: 'on-host',
+                acceptsPartitionModelOverride: false,
+                supportedMediaTypes: ['image/png'],
+                async recognizePage() {
+                  return { text: 'Local Tesseract Text' }
+                },
+              }),
+            }),
+          settings: () => ({}),
+        }),
+      ])
+
+      const emptyContainer = {
+        hasRegistration: () => false,
+        resolve: () => {
+          throw new Error('not registered')
+        },
+      } as unknown as AwilixContainer
+
+      process.env[OCR_PROVIDER_ENV] = 'open-mercato/tesseract'
+      process.env.OPENAI_API_KEY = 'sk-ignored'
+      const provider = resolveDefaultOcrProvider(emptyContainer)
+      const result = await provider.extract({
+        buffer: Buffer.from([137, 80, 78, 71]),
+        mimeType: 'image/png',
+        scope: { tenantId: 't-1', organizationId: 'o-1' },
+      })
+      expect(result.text).toBe('Local Tesseract Text')
+      expect(provider.id).toBe('ocr_tesseract')
+
+      process.env[OCR_PROVIDER_ENV] = 'off'
+      const offProvider = resolveDefaultOcrProvider(emptyContainer)
+      await expect(
+        offProvider.extract({
+          buffer: Buffer.from([137, 80, 78, 71]),
+          mimeType: 'image/png',
+          scope: { tenantId: 't-1', organizationId: 'o-1' },
+        }),
+      ).rejects.toThrow(/disabled/i)
+    } finally {
+      await resetOcrProviderRuntimeForTests()
+      if (prevProvider === undefined) delete process.env[OCR_PROVIDER_ENV]
+      else process.env[OCR_PROVIDER_ENV] = prevProvider
+      if (prevKey === undefined) delete process.env.OPENAI_API_KEY
+      else process.env.OPENAI_API_KEY = prevKey
+    }
+  })
 })

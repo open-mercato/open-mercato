@@ -1,7 +1,7 @@
 import { resolveAttachmentPartition } from './partitionScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Attachment } from '../data/entities'
-import { OcrService } from './ocrService'
+import { resolveAttachmentOcrHost } from './ocrHost'
 import type { StorageDriver } from './drivers/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveOcrMaxConcurrency, resolveOcrMaxWaitQueue } from './ocrLimits'
@@ -73,19 +73,52 @@ export async function processAttachmentOcr(
   logger.info('Processing started', { attachmentId })
   const startTime = Date.now()
 
+  const host = await resolveAttachmentOcrHost()
+  if (host.kind === 'off') {
+    logger.info('Document OCR disabled by deployment configuration, skipping OCR', { attachmentId })
+    return
+  }
+  if (host.kind !== 'ready') {
+    logger.warn('OCR provider unavailable, skipping OCR', {
+      attachmentId,
+      providerId: host.snapshot.providerId,
+      reasonCode: host.snapshot.reasonCode,
+    })
+    return
+  }
+
+  const partition = await resolveAttachmentPartition(em, partitionCode, payload)
+  if (partition && partition.requiresOcr === false) {
+    logger.info('Partition OCR policy revoked before worker started; skipping OCR', {
+      attachmentId,
+      partitionCode,
+    })
+    return
+  }
+
+  const preCheckAttachment = await em.findOne(Attachment, { id: attachmentId })
+  if (!preCheckAttachment) {
+    logger.info('Attachment not found before OCR started; skipping', { attachmentId })
+    return
+  }
+  if (
+    (preCheckAttachment.storagePath !== undefined && preCheckAttachment.storagePath !== storagePath)
+    || (preCheckAttachment.partitionCode !== undefined && preCheckAttachment.partitionCode !== partitionCode)
+  ) {
+    logger.info('Attachment storage reference changed before OCR started; skipping stale job', {
+      attachmentId,
+      partitionCode,
+    })
+    return
+  }
+
   const { filePath, cleanup } = await driver.toLocalPath(partitionCode, storagePath)
   try {
-    const partition = await resolveAttachmentPartition(em, partitionCode, payload)
-    const resolvedModel = partition?.ocrModel ?? process.env.OCR_MODEL ?? 'gpt-4o'
+    const resolvedModel = host.processor.acceptsPartitionModelOverride
+      ? (partition?.ocrModel ?? process.env.OCR_MODEL ?? 'gpt-4o')
+      : undefined
 
-    const ocrService = new OcrService()
-
-    if (!ocrService.available) {
-      logger.warn('OPENAI_API_KEY not configured, skipping OCR', { attachmentId })
-      return
-    }
-
-    const result = await ocrService.processFile({
+    const result = await host.processor.processFile({
       filePath,
       mimeType,
       model: resolvedModel,
@@ -96,9 +129,29 @@ export async function processAttachmentOcr(
       return
     }
 
+    // Re-check policy and source identity before committing extracted text (fences stale late writes)
+    const latestPartition = await resolveAttachmentPartition(em, partitionCode, payload)
+    if (latestPartition && latestPartition.requiresOcr === false) {
+      logger.info('Partition OCR policy revoked before commit; discarding OCR output', {
+        attachmentId,
+        partitionCode,
+      })
+      return
+    }
+
     const attachment = await em.findOne(Attachment, { id: attachmentId })
     if (!attachment) {
       logger.error('Attachment not found', { attachmentId })
+      return
+    }
+    if (
+      (attachment.storagePath !== undefined && attachment.storagePath !== storagePath)
+      || (attachment.partitionCode !== undefined && attachment.partitionCode !== partitionCode)
+    ) {
+      logger.info('Attachment storage reference changed before commit; discarding stale OCR output', {
+        attachmentId,
+        partitionCode,
+      })
       return
     }
 
@@ -107,13 +160,14 @@ export async function processAttachmentOcr(
 
     logger.info('Processing completed', {
       attachmentId,
+      providerId: host.provenance.providerId,
       pageCount: result.pageCount,
       contentLength: result.content.length,
       timeMs: result.processingTimeMs,
       totalTimeMs: Date.now() - startTime,
     })
   } catch (error) {
-    logger.error('Processing failed', { attachmentId, err: error })
+    logger.error('Processing failed', { attachmentId, providerId: host.provenance.providerId, err: error })
   } finally {
     await cleanup().catch((cleanupError) => {
       logger.warn('Temp file cleanup failed', { err: cleanupError })
